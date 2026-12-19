@@ -1039,9 +1039,8 @@ UNPLACED = ('no recorded save or global_step places this load; record saves with
 
 
 def record_saves(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """Every save a record carries, oldest first: its `checkpoint.save`, and those under `checkpoint.more_saves`, which
-    found no step's record free of a save before the newest was written (an asynchronous save that completed after
-    the last update). Entries that are not objects are passed over."""
+    """Every save a record carries, oldest first. For saves at the same position, the writer puts earlier
+    ones in `more_saves` in order and the newest in `save`. Ignore entries that are not objects."""
     checkpoint = record.get("checkpoint")
     if not isinstance(checkpoint, Mapping):
         return []
@@ -1155,29 +1154,38 @@ class ResumeState:
         self.placed: dict[str, Any] | None = None
 
     def row(self, attempt: Any, step: int, record: Mapping[str, Any]) -> None:
-        """Judge a resume against earlier attempts only. Inside an attempt, a displaced save from before
-        its first step necessarily predates the load, even when both ride this row."""
+        """Judge a resume against earlier attempts only. Within an attempt, saves carried on the load's
+        row are available to it only if they predate this step, including a save made after a flush."""
         self.placed = None
         load = _load(record)
+        after_step = load is not None and _int(load.get("after_step")) is not None
         saves = record_saves(record)
         if self.attempt is _NO_ATTEMPT:
             self.attempt, self.run_start, self.attempt_start = attempt, step, step
-            if load is not None:
+            if load is not None and not after_step:
                 self._loaded_fresh(attempt, step, record, load)
         elif attempt != self.attempt:
             self.attempt, self.first_attempt, self.attempt_start = attempt, False, step
             self.loads = []
-            self._resumed(attempt, step, record)
-        elif load is not None:
-            early = 0
+            first = record
+            if after_step:
+                checkpoint = dict(record["checkpoint"])
+                del checkpoint["load"]
+                first = {**record, "checkpoint": checkpoint or None}
+            self._resumed(attempt, step, first)
+        elif load is not None and not after_step:
+            later = []
             for save in saves:
-                if not _before_first_step(save):
-                    break
-                self._keep_save(save, step)
-                early += 1
-            saves = saves[early:]
+                after = _int(save.get("after_step"))
+                if _before_first_step(save) or (after is not None and after < step):
+                    self._keep_save(save, step)
+                else:
+                    later.append(save)
+            saves = later
             self._loaded_inside(attempt, step, record, load)
-        if load is not None:
+        if load is not None and after_step:
+            self._loaded_inside(attempt, step, record, load)
+        elif load is not None:
             self.loads = [*self.loads, (step, _slim(load))][-SAVES_KEPT:]
         if self.first_attempt and self.first_scale is None:
             self.first_scale = _number(record.get("grad_scale"))

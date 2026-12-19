@@ -53,18 +53,28 @@ if TYPE_CHECKING:
 
 _watching: list["Session"] = []
 _original_next: Any = None
+_timed_next: Any = None
 
 
-def _timed_next(self: Any) -> Any:
-    original = _original_next
+def _timer(original: Any) -> Any:
+    """A bound method cached by a caller must still reach its original after unwatch or a new installation."""
+    def timed(iterator: Any) -> Any:
+        if timed is not _timed_next:
+            return original(iterator)
+        return _fetch(iterator, original)
+
+    return timed
+
+
+def _fetch(iterator: Any, original: Any) -> Any:
     sessions = _counting()
     if not sessions:
-        return original(self)
+        return original(iterator)
     for session, _ in sessions:
         session._fetching = True
     start = time.perf_counter()
     try:
-        return original(self)
+        return original(iterator)
     finally:
         elapsed = time.perf_counter() - start
         for session, watch in sessions:
@@ -97,12 +107,13 @@ def watch(session: "Session") -> None:
     Another library may wrap `__next__` on top of the timer while it is installed. Then the
     timer cannot be taken out from under it, so it stays in that chain, passing through
     while no session watches, and `_original_next` keeps the method it wraps."""
-    global _original_next
+    global _original_next, _timed_next
     if session in _watching:
         return
     current = _BaseDataLoaderIter.__dict__.get("__next__")
     if _original_next is None:
         _original_next = current
+        _timed_next = _timer(current)
         _BaseDataLoaderIter.__next__ = _timed_next  # type: ignore[method-assign]
     elif current is _original_next:
         _BaseDataLoaderIter.__next__ = _timed_next  # type: ignore[method-assign]
@@ -110,14 +121,14 @@ def watch(session: "Session") -> None:
 
 
 def unwatch(session: "Session") -> None:
-    global _original_next
+    global _original_next, _timed_next
     if session in _watching:
         _watching.remove(session)
         session._loader_watch += 1
     if not _watching and _original_next is not None:
         if _BaseDataLoaderIter.__dict__.get("__next__") is _timed_next:
             _BaseDataLoaderIter.__next__ = _original_next  # type: ignore[method-assign]
-            _original_next = None
+            _original_next = _timed_next = None
 
 
 class TimedData:
@@ -150,12 +161,14 @@ class _TimedIterator:
 
     def __next__(self) -> Any:
         session = self._session
-        if not _counts(session, threading.get_ident()):
+        generation = session._data_timer_generation
+        if not session._data_timing or not _counts(session, threading.get_ident()):
             return next(self._iterator)
         session._fetching = True
         start = time.perf_counter()
         try:
             return next(self._iterator)
         finally:
-            session._pending_data_wait += time.perf_counter() - start
+            if session._data_timing and session._data_timer_generation == generation:
+                session._pending_data_wait += time.perf_counter() - start
             session._fetching = False

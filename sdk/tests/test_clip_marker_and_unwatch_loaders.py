@@ -851,6 +851,45 @@ def test_unwatching_from_another_thread_during_a_timed_fetch_preserves_only_comp
     assert record["data_wait"] == expected
 
 
+@pytest.mark.parametrize("independent, expected", [(False, 0.0), (True, 4.0)])
+def test_a_wrapped_loader_counts_only_fetches_whose_time_data_timer_stayed_on(clock, independent, expected):
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, grads=False, weights=False)
+
+    class Restart(_Costly):
+        def __getitem__(self, i):
+            if i == 0:
+                session.unwatch_loaders()
+                assert session.watch_loaders()
+            return super().__getitem__(i)
+
+    if not independent:
+        session.watch_loaders()
+    batches = iter(session.time_data(DataLoader(Restart(clock, 4.0), batch_size=1)))
+    if independent:
+        session.watch_loaders()
+    _train(session, model, opt, clock, batches)
+    session.close()
+    assert [r["data_wait"] for r in _steps(sink.records)] == [expected, 4.0]
+
+
+@pytest.mark.parametrize("stop", ["unwatch", "close"])
+def test_a_cached_loader_next_still_fetches_after_the_timer_is_removed(stop):
+    session = _open(_model(), data_wait=True)
+    batches = iter(DataLoader([11, 12, 13], batch_size=1))
+    fetch = batches.__next__
+    assert fetch().item() == 11
+    if stop == "unwatch":
+        session.unwatch_loaders()
+    else:
+        session.close()
+    assert fetch().item() == 12
+    assert next(batches).item() == 13
+    session.close()
+
+
 def test_another_wrapper_over_the_timer_keeps_working_after_unwatch_loaders(clock):
     """A library that wraps `__next__` over the timer keeps its wrapper; the timer stays under it, passing through."""
     original = _BaseDataLoaderIter.__dict__["__next__"]

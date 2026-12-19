@@ -924,6 +924,7 @@ class Session:
         self._data_step: DataStep | None = None
         self._ring_data: list[Any] = []
         self._pending_checkpoint: dict[str, Any] = {}
+        self._pending_worker_save = False
         self._ring_checkpoint: list[dict[str, Any] | None] = []
         self._handed_checkpoints: collections.deque[dict[str, Any]] = collections.deque()
         self._deferred_saves: list[dict[str, Any]] = []
@@ -978,6 +979,7 @@ class Session:
                 self._pinned_mode = self.pinned_flush = True
         self._system = SystemReadings(self.device) if system else None
         self._data_timing = False
+        self._data_timer_generation = 0
         self._timed_before_loaders = False
         self._data_thread = threading.get_ident()
         self._fetching = False
@@ -2684,6 +2686,7 @@ class Session:
         """At `close()`: saves still waiting for a row go on the newest step in memory (`_ride_newest`); with none in
         memory, no record is left to carry them, and they are left out and said once in a warning, as a load after the
         last step is that finds no row (`_attach_pending_load`)."""
+        self._deferred_saves.extend(self._pending_checkpoint.pop("more_saves", []))
         pending = self._pending_checkpoint.pop("save", None)
         if pending is not None:
             self._deferred_saves.append(pending)
@@ -2969,8 +2972,8 @@ class Session:
 
         The manifest names the components found (model, optimizer, scheduler, scaler, rng,
         data position) with cheap identities: counts, the optimizer's step, the scheduler's
-        `last_epoch`, the loss scale. A save is recorded with the last step taken (as
-        `after_step`); a load with the next step, the first of the resumed run. The detectors
+        `last_epoch`, the loss scale. A save names the last step taken at the start of the call
+        (`after_step`, null before the first step). A load goes on the next step. The detectors
         then say what a resume did not restore, for a load inside an attempt too, compared at the
         step it resumes at (`data_checks.ResumeState._loaded_inside`).
 
@@ -2990,6 +2993,7 @@ class Session:
         """
         if self._closed_call("checkpoint()"):
             return
+        after_step = self._checkpoint_step()
         try:
             manifest = (load_manifest(state, self._model, model_state=model_state) if event == "load"
                         else checkpoint_manifest(state))
@@ -3005,8 +3009,8 @@ class Session:
         if identity:
             manifest["state_id"] = identity
         if resume_config is not None:
-            self._resume_config(manifest, event, resume_config, path, resume_allowed)
-        self._record_manifest(manifest, event)
+            self._resume_config(manifest, event, resume_config, path, resume_allowed, after_step)
+        self._record_manifest(manifest, event, after_step)
 
     def _live_optimizers(self) -> list[Any]:
         """The lead optimizer and those seen stepping since it last did: the ones whose state a checkpoint dict may hold."""
@@ -3047,7 +3051,8 @@ class Session:
 
         `after_step=` names the step a save followed, for a save that completed in the background while later steps
         ran (OLMo-core's asynchronous checkpoint): it goes on that step's record while the step is in memory, else on
-        the oldest later one that carries no save, else on the next step's, keeping its own `after_step`. One still
+        the oldest later one that carries no save, else on the next step's, keeping its own `after_step`. An
+        intervening load keeps the save under `more_saves` if needed so the reader sees it in time. One still
         waiting at `flush()` or `close()` goes on the newest record under `more_saves` (OLMo-core's save of an
         earlier step completing after the last update); one with no step in memory at `close()` is left out, said
         once. A save from a thread other than the one that made the session is
@@ -3058,6 +3063,7 @@ class Session:
         Python 3.12 and PyTorch 2.15.0, Dec 17, 2026."""
         if self._closed_call("checkpoint_files()"):
             return
+        saved_at = self._checkpoint_step() if after_step is None else after_step
         if after_step is not None and (type(after_step) is not int or after_step < 0):
             raise TypeError(f"after_step= takes the step a checkpoint followed, a whole number from 0, not {after_step!r}")
         text = os.fspath(folder)
@@ -3083,10 +3089,9 @@ class Session:
                 manifest["tensors"] = {**FOLDER_TENSORS, "why": "error"}
         if event == "load" and after_step is not None:
             manifest["saved_after_step"] = after_step
-            after_step = None
         if resume_config is not None:
-            self._resume_config(manifest, event, resume_config, folder, resume_allowed)
-        self._record_manifest(manifest, event, after_step)
+            self._resume_config(manifest, event, resume_config, folder, resume_allowed, saved_at)
+        self._record_manifest(manifest, event, saved_at, explicit=after_step is not None)
 
     def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
         """Record a checkpoint note taken earlier with `tensorquill.load_manifest` (a load) or
@@ -3111,9 +3116,15 @@ class Session:
         if not isinstance(manifest, dict):
             raise TypeError("checkpoint_manifest() takes the dict tensorquill.load_manifest or "
                             f"checkpoint_manifest returns, not {type(manifest).__name__}")
-        self._record_manifest(dict(manifest), event)
+        after_step = self._checkpoint_step()
+        self._record_manifest(dict(manifest), event, after_step)
 
-    def _resume_config(self, manifest: dict[str, Any], event: str, given: Any, target: Any, allowed: Any) -> None:
+    def _checkpoint_step(self) -> int | None:
+        """Read once before building a manifest. A worker can still be reading it when another step ends."""
+        return self._next_step - 1 if self._steps_committed else None
+
+    def _resume_config(self, manifest: dict[str, Any], event: str, given: Any, target: Any, allowed: Any,
+                       after_step: int | None) -> None:
         """`manifest["resume_config"]` for `checkpoint` and `checkpoint_files` (`resume_config.save_entry`,
         `load_entry`). Never raises: a failure is recorded as a sidecar not written, or a load not compared."""
         if event not in ("save", "load"):
@@ -3124,7 +3135,7 @@ class Session:
             if event == "save":
                 manifest["resume_config"] = _resume_config.save_entry(
                     snapshot, target, rank=rank, world_size=_world_size(), attempt=self.attempt,
-                    after_step=self._next_step - 1 if self._steps_committed else None)
+                    after_step=after_step)
             else:
                 allow = [allowed] if isinstance(allowed, str) else list(allowed or ())
                 manifest["resume_config"] = _resume_config.load_entry(snapshot, target, rank=rank, allowed=allow)
@@ -3133,17 +3144,17 @@ class Session:
                                          else {"v": _resume_config.CONFIG_VERSION, "state": "unavailable",
                                                "why": "error"})
 
-    def _record_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None = None) -> None:
+    def _record_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None, *,
+                         explicit: bool = False) -> None:
         if event not in ("save", "load"):
             raise ValueError('event must be "save" or "load"')
-        if event == "save" and threading.get_ident() != self._data_thread:
-            if after_step is None and self._steps_committed:
-                after_step = self._next_step - 1
+        if event == "save":
             manifest["after_step"] = after_step
-            self._handed_checkpoints.append(manifest)
-            return
+            if threading.get_ident() != self._data_thread:
+                self._handed_checkpoints.append(manifest)
+                return
         self._place_handed(later=True)
-        self._place_manifest(manifest, event, after_step)
+        self._place_manifest(manifest, event, explicit)
         if self._deferred_saves:
             self._place_deferred()
 
@@ -3156,16 +3167,28 @@ class Session:
                 manifest = handed.popleft()
             except IndexError:
                 break
+            if manifest["after_step"] is None and not self._steps_committed:
+                self._add_save(self._pending_checkpoint, manifest)
+                self._pending_worker_save = True
+                continue
             self._deferred_saves.append(manifest)
         if self._deferred_saves and not later:
             self._place_deferred()
+
+    @staticmethod
+    def _add_save(row: dict[str, Any], manifest: dict[str, Any]) -> None:
+        """Keep tied saves together in the order record_saves reads them, newest in save."""
+        if "save" in row:
+            row.setdefault("more_saves", []).append(row["save"])
+        row["save"] = manifest
 
     def _place_deferred(self) -> None:
         """Saves given with the step they followed (`after_step=`, or handed from another thread): each on that step's
         row while it is in memory, else on the oldest row of a later step that carries no save; one with no such row
         waits for the next step's row. A save takes its own step's row from a save of an earlier step placed there,
         which is placed again. A save taken before the first step (`after_step` None) followed no step: it is earlier
-        than every step, so any row free of a save takes it."""
+        than every step, so any row free of a save takes it. Keep an earlier save beside a load under
+        more_saves if necessary. Once the reader reaches the load it cannot look ahead for that save."""
         rows = list(zip(range(len(self._ring_checkpoint)), self._steps))
         waiting, moved = [], []
         for manifest in self._deferred_saves:
@@ -3184,20 +3207,24 @@ class Session:
         for manifest in waiting + moved:
             step = manifest["after_step"]
             for at, at_step in rows:
+                if step is not None and at_step <= step:
+                    continue
                 row = self._ring_checkpoint[at] or {}
-                if (step is None or at_step > step) and "save" not in row:
-                    row["save"] = manifest
+                if "save" not in row or row["save"]["after_step"] == step:
+                    self._add_save(row, manifest)
                     self._ring_checkpoint[at] = row
+                    break
+                if "load" in row:
+                    row.setdefault("more_saves", []).append(manifest)
                     break
             else:
                 left.append(manifest)
         self._deferred_saves = left
 
-    def _place_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None) -> None:
-        last = self._next_step - 1 if self._steps_committed else None
+    def _place_manifest(self, manifest: dict[str, Any], event: str, explicit: bool) -> None:
         if event == "save":
-            manifest["after_step"] = last if after_step is None else after_step
-            if after_step is not None:
+            last = manifest["after_step"]
+            if explicit:
                 self._deferred_saves.append(manifest)
                 return
             if self._steps:
@@ -3208,6 +3235,10 @@ class Session:
                 if isinstance(riding, dict) and riding.get("after_step") != last:
                     self._deferred_saves.append(riding)
                     self._place_deferred()
+                return
+            if last is None and self._pending_worker_save:
+                self._pending_worker_save = False
+                self._add_save(self._pending_checkpoint, manifest)
                 return
             if "save" in self._pending_checkpoint:
                 when = "before the first step" if last is None else f"after step {last}"
@@ -4931,6 +4962,7 @@ class Session:
 
     def _start_data_timing(self) -> None:
         if not self._data_timing:
+            self._data_timer_generation += 1
             self._data_timing = True
             self._pending_data_wait = 0.0
             self._last_step_clock = None

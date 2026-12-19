@@ -452,7 +452,7 @@ def test_a_pending_save_and_a_handed_save_are_both_kept_or_left_out_with_one_war
         assert not _saves_on(sink.records)
         assert len(said) == 1 and "before the first step" in said[0] and "None" not in said[0]
     else:
-        assert sorted(_saves_on(sink.records)) == [(100, None, 0), (101, None, 0)]
+        assert _saves_on(sink.records) == [(100, None, 0), (101, None, 0)]
         assert not said
 
 

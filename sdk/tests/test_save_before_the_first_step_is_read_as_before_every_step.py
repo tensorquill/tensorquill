@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import copy
 import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -138,7 +139,9 @@ def test_the_rollback_judged_in_pieces_is_build_evidence(late):
 
 @pytest.mark.parametrize("steps, late", [(1, 0), (2, 1)])
 @pytest.mark.parametrize("more", [False, True])
-def test_a_rollback_can_be_placed_by_a_displaced_early_save_on_the_loads_own_record(steps, late, more):
+@pytest.mark.parametrize("continue_training", [False, True])
+def test_a_rollback_can_be_placed_by_a_displaced_early_save_on_the_loads_own_record(
+        steps, late, more, continue_training):
     model = nn.Linear(4, 2)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
     sink = MemorySink()
@@ -154,13 +157,35 @@ def test_a_rollback_can_be_placed_by_a_displaced_early_save_on_the_loads_own_rec
     _batch(session, model, optimizer, 5 + late)
     if more:
         session.checkpoint(_state(model, optimizer, 6 + late))
+    if continue_training:
+        _batch(session, model, optimizer, 6 + late)
     session.close()
     loaded = 5 + steps
     assert (loaded, "more_saves" if more else "save", None) in _carried(sink.records, 5)
-    assert "load" in sink.records[-1]["checkpoint"]
+    assert "load" in sink.records[steps]["checkpoint"]
     expected = [("resume_data_mismatch", {"step": 5, "from": "save"})] if late else []
     assert _resume_findings(ev.build_evidence(sink.records), loaded) == (expected, [])
     assert _hold_the_prefix_rule("displaced save and load", sink.records) > 0
+
+
+@pytest.mark.parametrize("flush", [False, True])
+def test_a_load_on_the_next_step_can_use_the_save_even_if_the_previous_record_was_flushed(flush):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None)
+    _batch(session, model, optimizer, 0)
+    if flush:
+        session.flush()
+    saved = _state(model, optimizer, 1)
+    session.checkpoint(saved)
+    session.checkpoint(saved, event="load", model_state=saved["model"])
+    _batch(session, model, optimizer, 0)
+    session.close()
+    assert _carried(sink.records, 0) == [(1 if flush else 0, "save", 0)]
+    assert _resume_findings(ev.build_evidence(sink.records), 1) == (
+        [("resume_data_mismatch", {"step": 1, "from": "save"})], [])
+    assert _hold_the_prefix_rule("save after a flush", sink.records) > 0
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
@@ -255,6 +280,77 @@ def _first_attempt_saved_after_step_4():
     return model, optimizer, saved, sink.records
 
 
+@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize("missing", [False, True])
+def test_loading_weights_after_a_short_resume_checks_only_the_loaded_tensors(steps, missing):
+    model, optimizer, saved, records = _first_attempt_saved_after_step_4()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
+    for number in range(5, 5 + steps):
+        _batch(session, model, optimizer, number)
+    weights = dict(saved["model"])
+    if missing:
+        del weights["bias"]
+    model.load_state_dict(weights, strict=False)
+    session.checkpoint({"model": weights}, event="load", model_state=weights)
+    session.close()
+    records += sink.records
+    evidence = ev.build_evidence(records)
+    changes = [change for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
+               for change in incident["changes"]]
+    assert [finding["finding"] for change in changes for finding in change["findings"]] == (
+        ["missing_tensors"] if missing else [])
+    if missing:
+        assert changes[0]["after_step"] is True and changes[0]["step"] == 4 + steps
+    assert _hold_the_prefix_rule("load after the last step", records) > 0
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_worker_save_keeps_the_step_at_call_even_if_a_step_ends_during_the_read(first, folder, tmp_path):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None, start_step=5)
+    if not first:
+        _batch(session, model, optimizer, 5)
+    at = 5 if first else 6
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowState(dict):
+        def items(self):
+            entered.set()
+            assert release.wait(10)
+            return super().items()
+
+    class SlowFolder:
+        def __fspath__(self):
+            entered.set()
+            assert release.wait(10)
+            return str(tmp_path)
+
+    saved = _state(model, optimizer, at)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = (worker.submit(session.checkpoint_files, SlowFolder()) if folder else
+                  worker.submit(session.checkpoint, SlowState(saved)))
+        try:
+            assert entered.wait(10)
+            _batch(session, model, optimizer, at)
+        finally:
+            release.set()
+        future.result(timeout=10)
+    _batch(session, model, optimizer, at + 1)
+    if not folder:
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(copy.deepcopy(saved["optimizer"]))
+        session.checkpoint(saved, event="load", model_state=saved["model"])
+        _batch(session, model, optimizer, at)
+    session.close()
+    assert _carried(sink.records, 5) == [(5, "save", None if first else 5)]
+    if not folder:
+        assert _resume_findings(ev.build_evidence(sink.records), at + 2) == ([], [])
+
+
 @pytest.mark.parametrize("late", [0, 1])
 def test_a_rollback_to_a_save_that_stands_where_the_save_resumed_from_stands_is_placed(late):
     """The second attempt loads the save after step 4 and saves again before its first step: both stand at step 5
@@ -278,7 +374,9 @@ def test_a_rollback_to_a_save_that_stands_where_the_save_resumed_from_stands_is_
 
 
 @pytest.mark.parametrize("whole", [True, False])
-def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first_step(whole):
+@pytest.mark.parametrize("threads", ["main", "main-worker", "worker-main", "worker-worker"])
+@pytest.mark.parametrize("flush", [False, True])
+def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first_step(whole, threads, flush):
     """The first attempt saves a whole checkpoint after step 4; the second starts at 5 and saves before its first
     step; the third starts at 5 and records no load. The newest save that stands at step 5 is the second attempt's,
     as the newest of two saves after one step is: where it holds the model alone the resume is `resume_incomplete`
@@ -288,10 +386,21 @@ def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first
         sink = MemorySink()
         session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
         if attempt == 2:
-            session.checkpoint(_state(model, optimizer, 5, whole), event="save")
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for index, thread in enumerate(threads.split("-")):
+                    state = _state(model, optimizer, 5, whole if index or threads == "main" else not whole)
+                    if thread == "worker":
+                        worker.submit(session.checkpoint, state).result(timeout=10)
+                    else:
+                        session.checkpoint(state)
         for number in (5, 6):
             _batch(session, model, optimizer, number)
+            if flush and number == 5:
+                session.flush()
         session.close()
+        if attempt == 2 and "-" in threads:
+            assert [("optimizer" in save["components"]) for row in sink.records
+                    for save in record_saves(row)] == [not whole, whole]
         records += sink.records
     second, third = records[-3]["attempt"], records[-1]["attempt"]
     evidence = ev.build_evidence(records)
