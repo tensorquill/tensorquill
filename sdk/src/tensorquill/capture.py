@@ -3138,7 +3138,8 @@ class Session:
         """Saves given with the step they followed (`after_step=`, or handed from another thread): each on that step's
         row while it is in memory, else on the oldest row of a later step that carries no save; one with no such row
         waits for the next step's row. A save takes its own step's row from a save of an earlier step placed there,
-        which is placed again."""
+        which is placed again. A save taken before the first step (`after_step` None) followed no step: it is earlier
+        than every step, so any row free of a save takes it."""
         rows = list(zip(range(len(self._ring_checkpoint)), self._steps))
         waiting, moved = [], []
         for manifest in self._deferred_saves:
@@ -3158,7 +3159,7 @@ class Session:
             step = manifest["after_step"]
             for at, at_step in rows:
                 row = self._ring_checkpoint[at] or {}
-                if at_step > step and "save" not in row:
+                if (step is None or at_step > step) and "save" not in row:
                     row["save"] = manifest
                     self._ring_checkpoint[at] = row
                     break

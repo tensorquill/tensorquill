@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import copy
 import gc
+import itertools
 import threading
 import warnings
 
@@ -371,3 +372,110 @@ def test_a_note_the_writer_cannot_encode_stops_capture_with_one_warning_and_neve
     assert len(said) == 1 and "stopped capturing" in said[0], said
     assert path.with_name("odd.rank0.stop.json").exists()
     assert not path.with_name("odd.rank0.end.json").exists()
+
+
+def _saved(model, optimizer, at):
+    return {"model": copy.deepcopy(model.state_dict()), "optimizer": copy.deepcopy(optimizer.state_dict()),
+            "rng": torch.get_rng_state(), "dataloader": {"position": at}, "step": at}
+
+
+def _record_save(session, way, state):
+    if way == "checkpoint":
+        session.checkpoint(state, event="save")
+    else:
+        session.checkpoint_manifest(checkpoint_manifest(state), event="save")
+
+
+def _saves_on(records):
+    """Each save on the records, as `(counters.step, after_step)`, with the records' steps that carry it."""
+    found = []
+    for record in records:
+        held = record.get("checkpoint", {})
+        for save in [*held.get("more_saves", []), *([held["save"]] if "save" in held else [])]:
+            found.append((save["counters"]["step"], save["after_step"], record["step"]))
+    return found
+
+
+@pytest.mark.parametrize("way", ["checkpoint", "note"])
+def test_a_save_before_the_first_step_then_a_later_save_raises_nothing_and_both_are_recorded(way):
+    model, optimizer, session, sink = _session()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _record_save(session, way, {"model": model.state_dict(), "step": 100})
+        _step(model, optimizer)
+        _record_save(session, way, {"model": model.state_dict(), "step": 101})
+        session.close()
+    saves = sorted(_saves_on(sink.records))
+    assert [(tag, after) for tag, after, _ in saves] == [(100, None), (101, 0)]
+
+
+@pytest.mark.parametrize("way", ["checkpoint", "note"])
+def test_every_order_of_saves_and_steps_puts_each_kept_save_on_one_record_once(way):
+    """Every order of saves and steps up to five calls long, then `close()`, with warnings as errors: nothing raises,
+    and every save that no later save after the same step replaced is on exactly one record, once, with the step it
+    followed (None before the first step). Two saves after one step keep the newer, as they always have."""
+    for length in range(1, 6):
+        for calls in itertools.product(("save", "step"), repeat=length):
+            model, optimizer, session, sink = _session()
+            kept = {}
+            steps = 0
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                for at, call in enumerate(calls):
+                    if call == "step":
+                        _step(model, optimizer)
+                        steps += 1
+                    else:
+                        _record_save(session, way, {"model": model.state_dict(), "step": at})
+                        kept[steps - 1 if steps else None] = at
+                session.close()
+            expected = sorted((at, after) for after, at in kept.items()) if steps else []
+            found = sorted((tag, after) for tag, after, _ in _saves_on(sink.records))
+            assert found == expected, calls
+            ev.build_evidence(sink.records)
+
+
+def _resumed_records(early, left_out):
+    """Two attempts with Adam: the first saves before its first step when `early`, steps once and saves, which takes
+    the early save's place on the step's record; the second loads that last save, with `left_out` left out of what it
+    loads, and steps twice."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    first = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=first, heartbeat_seconds=None)
+    if early:
+        session.checkpoint(_saved(model, optimizer, 0), event="save")
+    _step(model, optimizer)
+    saved = _saved(model, optimizer, 1)
+    session.checkpoint(saved, event="save")
+    session.close()
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    loaded = {k: v for k, v in saved.items() if k not in left_out}
+    model.load_state_dict(loaded["model"])
+    if "optimizer" in loaded:
+        optimizer.load_state_dict(loaded["optimizer"])
+    second = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=second, heartbeat_seconds=None, start_step=1)
+    session.checkpoint(loaded, event="load", model_state=loaded["model"])
+    for _ in range(2):
+        _step(model, optimizer)
+    session.close()
+    return first.records + second.records
+
+
+@pytest.mark.parametrize("left_out", [(), ("optimizer",)])
+def test_a_resume_from_the_newest_save_is_judged_as_without_a_save_before_the_first_step(left_out):
+    with_early, without = _resumed_records(True, left_out), _resumed_records(False, left_out)
+    assert sorted((tag, after) for tag, after, _ in _saves_on(with_early)) == [(0, None), (1, 0)]
+    judged = {name: _without(ev.build_evidence(records), _VARYING)
+              for name, records in (("with", with_early), ("without", without))}
+    assert judged["with"]["incidents"] == judged["without"]["incidents"]
+    found = [i for i in judged["with"]["incidents"] if i["kind"] == "resume_incomplete"]
+    if left_out:
+        [incident] = found
+        assert {"component": "optimizer", "finding": "missing"} in incident["changes"][0]["findings"]
+    else:
+        assert found == []
