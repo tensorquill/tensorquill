@@ -8,7 +8,9 @@ does not parse on one row (chosen by a fixed seed) and on every row that holds i
 uncorrupted, every kind whose incidents or `kind_checks` entry differs must be in that column's list and read
 `unavailable`, and the `columns_not_read` entry must name the column with its list. Before Nov 30, 2026 the list
 of `extra_json` left out `non_finite`, which reads a layer's field the struct has no place for (wave AL's case
-6, `{"p99": "nan"}`). The whole sweep (384 corruptions of 236 record sets in protocol 5's layout alone since Dec 6, 2026; 850 with
+6, `{"p99": "nan"}`), and before Dec 19, 2026 the list of `checkpoint_json` left out `resume_data_mismatch`, which
+places a rollback inside an attempt by the save and the load that column carries (the golden set "rollbacks to saves
+on the load record"). The whole sweep (404 corruptions of 292 record sets in protocol 5's layout alone on Dec 19, 2026, 384 of 236 on Dec 6; 850 with
 protocol 4's beside it before, 818 of 232 before the two keys of protocol 7 joined `OVERFLOWS`) took about 11 s on an
 Apple M1 Pro with both layouts (Nov 30, 2026), so it runs whole in every job, the plain ones too; nothing is sampled but the one row. Dropping any
 one kind from any list makes it fail, except `replica_activation_mismatch` from `extra_json`,
@@ -172,7 +174,7 @@ def test_a_column_not_read_changes_no_kind_outside_its_list():
     assert sum(name.startswith("fixture: ") for name, _ in sets) > 100
     count, wrong, seen = _sweep(sets)
     assert wrong == [], "\n".join(wrong[:40])
-    assert count > 350, count  # 384 on Dec 6, 2026, in protocol 5's layout alone
+    assert count > 350, count  # 404 on Dec 19, 2026, in protocol 5's layout alone
     # Each column's list is reached: every listed kind of each column differs somewhere (a listed kind turns
     # `unavailable` once its column is not read), so the sweep judged it.
     for column in flight.JSON_OBJECT_COLUMNS:

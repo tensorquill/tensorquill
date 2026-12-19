@@ -10,9 +10,10 @@ with the reason `not_checked`, which tells "stored but unreadable" from an input
 An incident found on the records that could be read stands.
 
 Held through `row_to_record`; through `build_evidence` (the smallest case where an unreadable checkpoint column hid a
-resume finding; `extra_json` unreadable on one row of 1,000 and on every row; each column with text that does not
+resume finding; a rollback inside an attempt with the column unreadable on the save's row, the load's row or every row,
+and a data mismatch found from the batches alone beside one such row elsewhere; `extra_json` unreadable on one row of 1,000 and on every row; each column with text that does not
 parse; each column with a JSON value that is not an object); through the report the judge makes and `read_server_report` reads back; through the judge beside a real
-server given rows over DoPut, the one-read command line, the all-ranks view, `runs`, `compare`, the compact file
+server given rows over DoPut (also the rollback, its load's row unreadable), the one-read command line, the all-ranks view, `runs`, `compare`, the compact file
 and the MCP server; and a `.jsonl` record that carries a `columns_not_read` key of its own, which changes nothing.
 `test_rank_judge.py` holds the prefix rule on lists that carry such records. Before Nov 30, 2026 the reader raised
 at such a row, and then (one commit) read it with the field absent and no check named.
@@ -43,7 +44,9 @@ KINDS = {
     "probe_json": ["attention_collapse", "attention_uniform", "attention_logit_growth"],
     "data_json": ["resume_data_mismatch", "data_stalled", "epoch_order_repeated", "loss_mask_empty",
                   "reply_terminator_masked"],
-    "checkpoint_json": ["resume_incomplete", "resume_lr_change", "resume_config_mismatch"],  # the second since a load inside an attempt places the rate's comparison (Dec 5, 2026)
+    # The second since a load inside an attempt places the rate's comparison (Dec 5, 2026); the fourth since a rollback
+    # inside an attempt is placed by the save and load this column carries (Dec 19, 2026).
+    "checkpoint_json": ["resume_incomplete", "resume_lr_change", "resume_config_mismatch", "resume_data_mismatch"],
     "system_json": ["memory_growth", "memory_pressure", "allocator_retries", "hardware_errors", "gpu_throttled"],
 }
 # JSON values that are not an object: the record's own value in every column but extra_json.
@@ -158,7 +161,7 @@ def test_an_unreadable_checkpoint_column_that_hid_a_resume_finding_reads_not_che
     got = ev.build_evidence(stored)
     assert got["incidents"] == []
     entry = _entry(got, "checkpoint_json")
-    assert (entry["kinds"], entry["records"], entry["first_step"], entry["last_step"]) == (["resume_incomplete", "resume_lr_change", "resume_config_mismatch"], 1, 6, 6)
+    assert (entry["kinds"], entry["records"], entry["first_step"], entry["last_step"]) == (KINDS["checkpoint_json"], 1, 6, 6)
     assert entry["reason"].startswith("checkpoint_json was stored but could not be read on 1 record (step 6; the first:")
     check = got["kind_checks"]["resume_incomplete"]
     assert (check["value"], check["check"], check["reason"]) == ("unavailable", "columns_not_read", entry["reason"])
@@ -170,6 +173,78 @@ def test_an_unreadable_checkpoint_column_that_hid_a_resume_finding_reads_not_che
     other = ev.build_evidence(never)
     assert not [i for i in other.get("not_checked", ()) if i.get("check") == "columns_not_read"]
     assert other["kind_checks"]["resume_incomplete"].get("check") != "columns_not_read"
+
+
+def _rolled_back_in_place() -> list[dict]:
+    """The smallest rollback inside an attempt: a save after step 0 on step 0's record and, on step 1's, a load of it
+    whose loader was put back to batch 0. The save places the load at step 1, whose batch should follow step 0's, so
+    the repeated batch raises `resume_data_mismatch`."""
+    save = {"components": {"data": {}}, "counters": {"step": 1}}
+    records = [{"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": 1, "step": s, "ts": 1000.0 + s,
+                "grad_norm": 1.0, "data": {"batches": 1, "batch_hash": f"v2:{s:016x}"}} for s in range(4)]
+    records[0]["checkpoint"] = {"save": {**save, "after_step": 0}}
+    records[1]["checkpoint"] = {"load": dict(save)}
+    records[1]["data"] = dict(records[0]["data"])
+    return records
+
+
+ROLLBACK_ROWS = {"the load's row": {1}, "the save's row": {0}, "every row": {0, 1, 2, 3}}
+NOT_JSON = {"text that does not parse": "{bad json", "text nested too deep": '{"a":' * 3_000 + "1" + "}" * 3_000}
+
+
+@pytest.mark.parametrize("text", list(NOT_JSON))
+@pytest.mark.parametrize("where", list(ROLLBACK_ROWS))
+def test_an_unreadable_checkpoint_column_that_hid_a_rollback_reads_not_checked(tmp_path, where, text):
+    """Before Dec 19, 2026 a checkpoint_json not read on the load's row (or on every row) took the load away, so the
+    rollback was not compared and `resume_data_mismatch` read `checked` with its incident gone. The kind is in the
+    column's list since: it reads `unavailable` wherever the column could not be read, and the judge (its pieces and
+    its report read back) says the same."""
+    from test_judge_report import _j5
+    from test_rank_judge import _hold_the_prefix_rule
+
+    records = _rolled_back_in_place()
+    found = ev.build_evidence(records)
+    assert [(i["kind"], i["step"]) for i in found["incidents"]] == [("resume_data_mismatch", 1)]
+    assert found["kind_checks"]["resume_data_mismatch"]["value"] == "checked"
+    stored = unreadable(records, ROLLBACK_ROWS[where], "checkpoint_json", NOT_JSON[text])
+    got = ev.build_evidence(stored)
+    assert got["incidents"] == []
+    entry = _entry(got, "checkpoint_json")
+    assert (entry["kinds"], entry["records"]) == (KINDS["checkpoint_json"], len(ROLLBACK_ROWS[where]))
+    assert got["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    assert got["run_state"]["state"] == "degraded"
+    assert _hold_the_prefix_rule(f"rollback, {where}", stored) > 0
+    assert _j5(tmp_path, stored) == []
+
+
+def test_one_unreadable_checkpoint_column_takes_away_a_data_mismatch_found_from_the_batches_alone():
+    """How far the list reaches, as decided on Dec 19, 2026: `resume_data_mismatch` reads `unavailable` on a rank
+    with a single checkpoint_json not read, also where its finding needed no checkpoint. Here attempt 2 resumes at
+    step 5 with attempt 1's batch of step 7, a mismatch read from the batches alone, and the save on attempt 1's
+    step 2 cannot be read: the incident stands beside its kind read `unavailable` (it read `checked` before), the
+    resume is not judged complete or not, and the run reads degraded, as it did before for the column's entry."""
+    full = {"model": {"tensors": 4}, "optimizer": {"entries": 2, "step": 3}, "scheduler": {"last_epoch": 3}, "rng": {},
+            "data": {}}
+
+    def rec(step, attempt, batch):
+        return {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": attempt, "step": step, "ts": 1000.0 + step,
+                "grad_norm": 1.0, "lr": [1e-3], "data": {"batches": 1, "batch_hash": f"v2:{batch:016x}"}}
+
+    records = [rec(s, 1, s) for s in range(10)] + [rec(s, 2, s + 2) for s in range(5, 9)]
+    records[2]["checkpoint"] = {"save": {"components": full, "after_step": 2}}
+    clean = ev.build_evidence(records)
+    assert [(i["kind"], i["step"]) for i in clean["incidents"]] == [("resume_data_mismatch", 5), ("resume_incomplete", 5)]
+    got = ev.build_evidence(unreadable(records, {2}, "checkpoint_json"))
+    assert [(i["kind"], i["step"]) for i in got["incidents"]] == [("resume_data_mismatch", 5)]
+    entry = _entry(got, "checkpoint_json")
+    assert "resume_data_mismatch" in entry["kinds"]
+    for kind in KINDS["checkpoint_json"]:
+        check = got["kind_checks"][kind]
+        assert (check["value"], check["check"], check["reason"]) == ("unavailable", "columns_not_read", entry["reason"])
+    assert got["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    assert got["run_state"]["state"] == "degraded"
+    assert [(r["code"], r.get("checks") or r.get("kinds")) for r in got["run_state"]["reasons"]] == [
+        ("not_checked", ["columns_not_read"]), ("observations", ["resume_data_mismatch"])]
 
 
 def _spiky(count: int) -> list[dict]:
@@ -449,7 +524,7 @@ def test_the_judge_and_every_reader_take_a_stored_row_whose_checkpoint_text_is_n
     assert report["last_step"] == 59
     [entry] = [i for i in report["not_checked"] if i["check"] == "columns_not_read"]
     assert (entry["column"], entry["records"], entry["first_step"], entry["kinds"]) == (
-        "checkpoint_json", 1, 30, ["resume_incomplete", "resume_lr_change", "resume_config_mismatch"])
+        "checkpoint_json", 1, 30, KINDS["checkpoint_json"])
     assert report["kind_checks"]["resume_incomplete"]["value"] == "unavailable"
     # The store read back: the records with no checkpoint on row 30, and the entry, from the parts.
     stored = ev.load_records(folder / "rank=0", all_attempts=True)
@@ -492,5 +567,86 @@ def test_the_judge_and_every_reader_take_a_stored_row_whose_checkpoint_text_is_n
         listed = client.call("list_incidents")
         assert "columns_not_read" in json.dumps(listed)
         client.call("get_all_ranks_status")
+    finally:
+        client.kill()
+
+
+def test_the_judge_and_every_reader_say_a_rollback_whose_load_row_is_not_json_was_not_checked(tmp_path):
+    """The rollback of `_rolled_back_in_place` given to a real server with its load's checkpoint_json text that does
+    not parse: the judge's report, one read of the store, the all-ranks view, `runs`, `compare` against the same
+    records read whole, the compact file and the MCP server each read `resume_data_mismatch` as not checked."""
+    pa = pytest.importorskip("pyarrow")
+    fl = pytest.importorskip("pyarrow.flight")
+    from _judge_harness import HAS_BINARY, JudgedServer, bearer, judged
+    from conftest import ProofSource
+
+    if not HAS_BINARY:
+        pytest.skip("tensorquill-server is not built")
+    run_id = f"{RUN}-rollback"
+    records = [{**r, "run_id": run_id} for r in _rolled_back_in_place()]
+    rows = [flight.record_to_row(r) for r in records]
+    rows[1]["checkpoint_json"] = "{bad json"
+    store = tmp_path / "store"
+    server = JudgedServer(store, 0, "--flush-steps", "10", "--flush-seconds", "0.2", "--watchdog-seconds", "0.3")
+    try:
+        batch, proof = ProofSource(run_id).prove(pa.RecordBatch.from_pylist(rows, schema=flight.flight_schema()), 1000)
+        client = fl.FlightClient(server.endpoint)
+        try:
+            writer, reader = client.do_put(fl.FlightDescriptor.for_path("runs", run_id, "rank=0"), batch.schema,
+                                           fl.FlightCallOptions(headers=bearer(server.endpoint)))
+            metadata = {"schema_version": flight.SCHEMA_VERSION, "run_id": run_id, "rank": 0, "min_step": 0,
+                        "max_step": 3, "end_byte_offset": 1000, **proof}
+            writer.write_with_metadata(batch, pa.py_buffer(json.dumps(metadata).encode()))
+            writer.done_writing()
+            while reader.read() is not None:
+                pass
+            writer.close()
+        finally:
+            client.close()
+        deadline = time.monotonic() + 90
+        while not judged(store, run_id, {0: 3}):
+            assert time.monotonic() < deadline, "the judge gave no report through step 3:\n" + "\n".join(server.err)
+            time.sleep(0.1)
+    finally:
+        assert server.terminate() == 0
+    folder = store / "runs" / run_id
+    report = json.loads((folder / "rank=0" / "incidents.json").read_text(encoding="utf-8"))
+    assert report["incidents"] == []
+    [entry] = [i for i in report["not_checked"] if i["check"] == "columns_not_read"]
+    assert (entry["column"], entry["records"], entry["first_step"], entry["kinds"]) == (
+        "checkpoint_json", 1, 1, KINDS["checkpoint_json"])
+    assert report["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    env = {**os.environ, "PYTHONPATH": str(SDK / "src")}
+
+    def run(*argv) -> subprocess.CompletedProcess:
+        done = subprocess.run([sys.executable, "-m", "tensorquill", *argv], capture_output=True, text=True,
+                              timeout=300, cwd=tmp_path, env=env)
+        assert done.returncode == 0 and "Traceback" not in done.stderr, done.stdout + done.stderr
+        return done
+
+    one = run(str(folder), "--rank", "0", "-o", str(tmp_path / "one.json"))
+    assert "columns_not_read" in one.stdout, one.stdout
+    read = json.loads((tmp_path / "one.json").read_text(encoding="utf-8"))
+    assert read["incidents"] == [] and read["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    run(str(folder), "--rank", "all", "-o", str(tmp_path / "all.json"))
+    every = json.loads((tmp_path / "all.json").read_text(encoding="utf-8"))
+    assert every["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    assert run_id in run("runs", str(store), "--json").stdout
+    plain = tmp_path / "plain" / f"{run_id}-plain.rank0.jsonl"
+    plain.parent.mkdir()
+    plain.write_text("".join(json.dumps({**r, "run_id": f"{run_id}-plain"}) + "\n" for r in records), encoding="utf-8")
+    compared = run("compare", str(folder), str(plain))
+    assert "resume_data_mismatch: unavailable in A; checked" in compared.stdout, compared.stdout
+    from tensorquill.compact import compact_evidence
+
+    compact = compact_evidence(read)
+    assert compact["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
+    from test_mcp_server import Client
+
+    client = Client(folder, cwd=tmp_path, log=tmp_path / "mcp.log")
+    try:
+        client.initialize()
+        listed = json.dumps(client.call("list_incidents"))
+        assert "columns_not_read" in listed and "resume_data_mismatch" in listed
     finally:
         client.kill()

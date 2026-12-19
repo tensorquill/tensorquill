@@ -198,6 +198,6 @@ COLUMN_KINDS: dict[str, tuple[str, ...]] = {
     "probe_json": _ev_common.ATTN_KINDS,
     "data_json": ("resume_data_mismatch", "data_stalled", "epoch_order_repeated", "loss_mask_empty",
                   "reply_terminator_masked"),
-    "checkpoint_json": ("resume_incomplete", "resume_lr_change", "resume_config_mismatch"),
+    "checkpoint_json": ("resume_incomplete", "resume_lr_change", "resume_config_mismatch", "resume_data_mismatch"),
     "system_json": ("memory_growth", "memory_pressure", "allocator_retries", "hardware_errors", "gpu_throttled"),
 }
