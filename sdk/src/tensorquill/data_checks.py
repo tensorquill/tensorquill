@@ -1108,6 +1108,8 @@ def _slim(manifest: Mapping[str, Any]) -> dict[str, Any]:
     for key in ("counters", "optimizers", "other", "shares_live", "state_id", "contents"):
         if key in manifest:
             slim[key] = copy.deepcopy(manifest[key])
+    if manifest.get("after_load") is True:
+        slim["after_load"] = True
     return slim
 
 
@@ -1138,6 +1140,7 @@ class ResumeState:
         self.attempt: Any = _NO_ATTEMPT
         self.run_start = 0
         self.attempt_start = 0
+        self.last_step: int | None = None
         self.first_attempt = True
         self.seen_data = self.seen_checkpoint = False
         self.first_scale: float | None = None
@@ -1182,9 +1185,9 @@ class ResumeState:
                 else:
                     later.append(save)
             saves = later
-            self._loaded_inside(attempt, step, record, load)
+            self._loaded_inside(attempt, step, record, load, self.last_step)
         if load is not None and after_step:
-            self._loaded_inside(attempt, step, record, load)
+            self._loaded_inside(attempt, step, record, load, _int(load.get("after_step")))
         elif load is not None:
             self.loads = [*self.loads, (step, _slim(load))][-SAVES_KEPT:]
         if self.first_attempt and self.first_scale is None:
@@ -1202,6 +1205,7 @@ class ResumeState:
             self.lrs[step] = tuple(float(v) for v in lr)
         for save in saves:
             self._keep_save(save, step)
+        self.last_step = step
 
     def _keep_save(self, save: Mapping[str, Any], step: int) -> None:
         after = _int(save.get("after_step"))
@@ -1237,12 +1241,13 @@ class ResumeState:
         self._entry(attempt, step, load)
         self._change(attempt, step, findings, fresh=where)
 
-    def _place(self, load: Mapping[str, Any], step: int) -> tuple[int, str, Mapping[str, Any] | None] | None:
+    def _place(self, load: Mapping[str, Any], step: int, saves: list[tuple[int, Mapping[str, Any]]],
+               ) -> tuple[int, str, Mapping[str, Any] | None] | None:
         """The step a load inside an attempt resumes at, what gave it, and the save it repeats (lane H1, round 4): exactly
         one save recorded in this run that it repeats (`_is_save`; its `after_step` + 1), else the checkpoint's
         `global_step`. Two saves it repeats, or none and no `global_step`, place nothing: the comparisons that need a
         place are then `not_checked`, never passed and never raised."""
-        matched = [(a, save) for a, save in self.saves if a < step and _is_save(save, load)]
+        matched = [(a, save) for a, save in saves if a < step and _is_save(save, load)]
         if len({a for a, _ in matched}) == 1:
             return matched[-1][0] + 1, "save", matched[-1][1]
         counters = load.get("counters")
@@ -1251,19 +1256,20 @@ class ResumeState:
             return value, "global_step", None
         return None
 
-    def _unplaced_why(self, load: Mapping[str, Any], step: int) -> str:
+    def _unplaced_why(self, load: Mapping[str, Any], step: int, saves: list[tuple[int, Mapping[str, Any]]]) -> str:
         """Why `_place` placed nothing, for the `not_checked` entries: several recorded saves give the facts the load
         repeats; or saves were recorded and the load holds no fact that moves with the steps (an optimizer with no step
         counter, no counter of the checkpoint's own), so none can be shown to be the one loaded; else `UNPLACED`."""
-        matched = {a for a, save in self.saves if a < step and _is_save(save, load)}
+        matched = {a for a, save in saves if a < step and _is_save(save, load)}
         if len(matched) > 1:
             return f"{len(matched)} recorded saves give the facts it repeats, so which one was loaded is not known"
-        if self.saves and not set(_place_facts(load)) & _STEPPED:
+        if saves and not set(_place_facts(load)) & _STEPPED:
             return ("the checkpoint's manifest gives no optimizer step counter and no global_step, so no recorded"
                     " save is shown to be the one loaded")
         return UNPLACED
 
-    def _changed_since(self, step: int, load: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _changed_since(self, step: int, load: Mapping[str, Any], saves: list[tuple[int, Mapping[str, Any]]],
+                       ) -> dict[str, Any] | None:
         """A checkpoint kept in memory that training moved on since an earlier load (or save) of it (lane H1): the same
         dict object, by the identities of its optimizer state's tensors (`state_id`: each tensor numbered on first sight
         in the session, its number dropped when the tensor is freed, so a copy's tensors are new numbers), loaded again after steps were taken, its
@@ -1277,7 +1283,7 @@ class ResumeState:
             return None
         now = _optimizer_step(_components(load))
         for kind, earlier, at in ([("load", m, s) for s, m in reversed(self.loads)]
-                                  + [("save", m, a + 1) for a, m in reversed(self.saves)]):
+                                  + [("save", m, a + 1) for a, m in reversed(saves)]):
             if earlier.get("state_id") != identity or step - at <= 0:
                 continue
             if kind == "save":
@@ -1293,7 +1299,8 @@ class ResumeState:
                     **({"step_then": then, "step_now": now} if now is not None and then is not None else {})}
         return None
 
-    def _loaded_inside(self, attempt: Any, step: int, record: Mapping[str, Any], load: Mapping[str, Any]) -> None:
+    def _loaded_inside(self, attempt: Any, step: int, record: Mapping[str, Any], load: Mapping[str, Any],
+                       followed: int | None) -> None:
         """A load recorded on a later row of an attempt: a rollback in the same process, an EMA swap, a restore of the
         best weights (lane H1, round 4). Only what the checkpoint holds is judged, and only where the records show it:
 
@@ -1308,7 +1315,13 @@ class ResumeState:
         - Where it is not placed, each of those with its input recorded is `not_checked` (`UNPLACED`).
 
         A load after the last step (`after_step`, recorded at close: the Trainer's `load_best_model_at_end`, weights
-        only) is judged on its tensors alone."""
+        only) is judged on its tensors alone.
+
+        `followed` is the step the load was taken after: that of the row before it in the attempt (records may skip step
+        numbers, `Session.step(step=...)`), or the load's own `after_step`. A save marked `after_load: true` (exactly
+        true) that followed that same step was made after this load, so it is not among the saves the load can repeat,
+        nor one it was moved on since; for any later load it is a save like any other. Records written before capture
+        wrote the mark, and records no session wrote, carry none and are read as before."""
         rank = self.rank
         after = _int(load.get("after_step")) is not None
         findings = _tensor_findings(load)
@@ -1324,11 +1337,12 @@ class ResumeState:
             self._change(attempt, step, findings, inside=True, after_step=True)
             return
         components = _components(load)
-        place = self._place(load, step)
+        saves = [(a, save) for a, save in self.saves if not (a == followed and save.get("after_load") is True)]
+        place = self._place(load, step, saves)
         at, by, save = place if place is not None else (None, "", None)
         unjudged: list[str] = []
         unplaced: dict[str, list[str]] = {}
-        changed = self._changed_since(step, load)
+        changed = self._changed_since(step, load, saves)
         if changed is not None:
             findings.insert(0, changed)
         else:
@@ -1381,7 +1395,7 @@ class ResumeState:
                 "check": "resume_state", "step": step, "rank": rank,
                 "reason": f"a checkpoint loaded inside attempt {attempt}, at step {step}: {', '.join(unjudged)}",
             })
-        why = self._unplaced_why(load, step) if unplaced else UNPLACED
+        why = self._unplaced_why(load, step, saves) if unplaced else UNPLACED
         for check, parts in unplaced.items():
             entry = {"check": check, "step": step, "rank": rank,
                      "reason": f"{', '.join(parts)} of the checkpoint loaded inside attempt {attempt}, at step {step},"

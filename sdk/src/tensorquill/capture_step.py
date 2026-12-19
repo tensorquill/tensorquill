@@ -1422,6 +1422,7 @@ class _StepAccount:
         s._pending_checkpoint = {}
         s._next_step = current + 1
         s._commit_scalars()
+        s._load_waiting = None
         self.commit_cut, self.consumed_now = None, set()
         if self.commit_abandoned is not None:
             self.mend_abandoned()

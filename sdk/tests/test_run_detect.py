@@ -133,6 +133,8 @@ PARITY_DUPLICATED = {
     "a resume from a checkpoint it cannot have loaded": 4,
     # Steps 0 and 3 of the four-step set are the shared third steps, so two duplicated steps.
     "rollbacks to saves on the load record": 2,
+    # Steps 0, 3 and 6 of the eight-step set are the shared third steps, so three duplicated steps.
+    "rollbacks beside saves made after the load": 3,
     # Steps 0 and 3 of the five-step set are the shared third steps, so two duplicated steps.
     "loss mask empty": 2,
     "reply terminator masked": 2,

@@ -182,6 +182,18 @@ def inside(load):
     return rows
 
 
+def after_load_rows(carrier, mark):
+    """Fifteen steps of one attempt: a save after step 3 with the scheduler at `last_epoch` 4, a rollback at step 10 to
+    a checkpoint at the same optimizer step with the scheduler at 2, and a save of the restored state after step 9 with
+    `after_load` given `mark`, riding the record of step `carrier` (10 after a flush, 9 without one)."""
+    held = {**COMPONENTS, "scheduler": {"last_epoch": 2}}
+    rows = [{"step": s, "rank": 0, "attempt": FIRST, "lr": [1e-3], "grad_norm": 1.0} for s in range(15)]
+    rows[3]["checkpoint"] = {"save": {"components": {**COMPONENTS, "scheduler": {"last_epoch": 4}}, "after_step": 3}}
+    rows[10]["checkpoint"] = {"load": {"components": held, "tensors": COMPLETE}}
+    rows[carrier].setdefault("checkpoint", {})["save"] = {"components": held, "after_step": 9, "after_load": mark}
+    return rows
+
+
 def entry(tensors, attempt=SECOND):
     """The evidence's entry for the resume at step 10: the `tensors` object as the readers pass it
     on (numbers, and each list's count and names)."""
@@ -422,6 +434,24 @@ cases = {
                                     "tensors": COMPLETE}}}],
         True, [{"component": "scheduler", "finding": "position", "last_epoch": 2, "saved_last_epoch": 5,
                 "resumes_at": 10}], block=[entry(COMPLETE, FIRST)]),
+    "a_save_after_the_load_on_its_record": records(
+        "A rollback at step 10 and, after a flush, at once a save of the restored state, which rides the load's"
+        " record marked `after_load`. That save is not one the load can repeat: the load is placed by the save after"
+        " step 3, whose scheduler stood elsewhere.",
+        after_load_rows(10, True), True,
+        [{"component": "scheduler", "finding": "position", "last_epoch": 2, "saved_last_epoch": 4, "resumes_at": 4}],
+        block=[entry(COMPLETE, FIRST)]),
+    "a_save_after_the_load_on_the_record_before": records(
+        "The same with no flush: the save of the restored state rides step 9's record, marked `after_load`, and the"
+        " load is placed by the save after step 3 as before.",
+        after_load_rows(9, True), True,
+        [{"component": "scheduler", "finding": "position", "last_epoch": 2, "saved_last_epoch": 4, "resumes_at": 4}],
+        block=[entry(COMPLETE, FIRST)]),
+    "a_save_after_the_load_marked_with_another_value": records(
+        "A mark that is not exactly true, as records no session wrote may hold, is read as absent: two recorded saves"
+        " give the facts the load repeats, so the scheduler and the learning rate are not compared and are listed under"
+        " `not_checked`.",
+        after_load_rows(10, "yes"), False, block=[entry(COMPLETE, FIRST)], not_checked=["resume_state", "resume_lr"]),
     "a_resume_with_every_tensor_verified": records(
         "The load compared the checkpoint with the model and every tensor is there. Nothing is raised, and"
         " the evidence says the comparison was made.",
