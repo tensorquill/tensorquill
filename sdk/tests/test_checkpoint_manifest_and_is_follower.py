@@ -268,6 +268,11 @@ def test_a_save_note_is_placed_as_checkpoint_places_a_save():
         saves[1], {"after_step", "state_id", "counters"})
 
 
+def test_load_manifest_is_a_name_of_the_package_beside_checkpoint_manifest():
+    assert tensorquill.load_manifest is load_manifest and tensorquill.checkpoint_manifest is checkpoint_manifest
+    assert {"load_manifest", "checkpoint_manifest"} <= set(tensorquill.__all__)
+
+
 def test_the_session_keeps_its_own_copy_and_never_writes_to_the_dict_given():
     model, optimizer, session, sink = _session()
     _step(model, optimizer)

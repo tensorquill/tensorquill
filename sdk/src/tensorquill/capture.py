@@ -779,6 +779,7 @@ class Session:
         self._clip_recorded = False
         self._clip_unread: str | None = None
         self._clip_unread_said = False
+        self._clip_unreadable_said = False
         self._foreign_steps = 0
         self._clip_calls: int | _ClipCall = 0
         self._clip_calls_most = 0
@@ -2181,14 +2182,31 @@ class Session:
         records nothing, so the norm is on the step once; so too inside a compiled region. Nothing is read from a
         tensor: the checks compare object ids on the host.
 
-        `parameters` must be readable twice: a generator such as `model.parameters()` raises `TypeError`, since
-        reading it here would leave the clipping function part of it; pass `list(model.parameters())`. On a closed
-        session, or one whose capture stopped, nothing is checked and the marker records nothing."""
+        `parameters` must be readable twice: pass `list(model.parameters())`. A generator such as
+        `model.parameters()` is not read, since reading it here would leave the clipping function part of it, and
+        neither is something that holds no parameters at all: the marker then records nothing, and the session says
+        why once, in a warning that never raises. A clip the function makes through
+        `torch.nn.utils.clip_grad_norm_` is still recorded by torch's own watch. On a closed session, or one whose
+        capture stopped, nothing is checked and the marker records nothing."""
         if self._closed_call("before_clip()"):
             return _ClipMarker(None)
-        if not isinstance(parameters, torch.Tensor) and iter(parameters) is parameters:
-            raise TypeError("before_clip() reads the parameters, which would use up an iterator before the clipping "
-                            "function reads it; pass a list, such as list(model.parameters())")
+        if not isinstance(parameters, torch.Tensor):
+            try:
+                read_once = iter(parameters) is parameters
+            except TypeError:
+                read_once = True
+            if read_once:
+                if not self._clip_unreadable_said:
+                    self._clip_unreadable_said = True
+                    _warn(
+                        f"TensorQuill's before_clip() was given a {type(parameters).__name__}, not a list of parameters "
+                        "or one tensor: an iterator would be used up before the clipping function reads it, so it "
+                        "was not read and this marker records no clip_grad_norm (pass a list, such as "
+                        "list(model.parameters())). A clip made through torch.nn.utils.clip_grad_norm_ is still "
+                        "recorded. Said once per session.",
+                        stacklevel=3,
+                    )
+                return _ClipMarker(None)
         if self._clip_watched and _clip_is_l2((), {"norm_type": norm_type}) and _clips_session(self, parameters):
             return _ClipMarker(self, self._clip_calls)
         return _ClipMarker(None)
@@ -3064,8 +3082,8 @@ class Session:
         self._record_manifest(manifest, event, after_step)
 
     def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
-        """Record a checkpoint note taken earlier with `tensorquill.data.load_manifest` (a load) or
-        `tensorquill.data.checkpoint_manifest` (a save), as `checkpoint` and `checkpoint_files` record theirs:
+        """Record a checkpoint note taken earlier with `tensorquill.load_manifest` (a load) or
+        `tensorquill.checkpoint_manifest` (a save), as `checkpoint` and `checkpoint_files` record theirs:
         for a checkpoint read before the session existed, whose dict is no longer at hand once it does (a
         framework restores before capture starts, say).
 
@@ -3084,7 +3102,7 @@ class Session:
         if self._closed_call("checkpoint_manifest()"):
             return
         if not isinstance(manifest, dict):
-            raise TypeError("checkpoint_manifest() takes the dict tensorquill.data.load_manifest or "
+            raise TypeError("checkpoint_manifest() takes the dict tensorquill.load_manifest or "
                             f"checkpoint_manifest returns, not {type(manifest).__name__}")
         self._record_manifest(dict(manifest), event)
 

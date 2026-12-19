@@ -310,11 +310,37 @@ def test_one_tensor_is_read_as_that_one_parameter():
     lambda model: (p for p in model.parameters()),
     lambda model: iter(list(model.parameters())),
 ])
-def test_an_iterator_that_can_be_read_once_raises_type_error(make):
+def test_an_iterator_that_can_be_read_once_is_not_read_and_the_marker_records_nothing(make):
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model)
+    opt.zero_grad()
+    _backward(model)
+    params = make(model)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        marker = session.before_clip(params)
+        assert len(list(params)) == 4  # not used up
+        marker.record(torch.tensor(1.0))
+        session.before_clip(make(model)).record(torch.tensor(1.0))
+    said = [str(w.message) for w in caught if "before_clip()" in str(w.message)]
+    assert len(said) == 1 and "pass a list" in said[0]
+    torch.nn.utils.clip_grad_norm_(model.parameters(), 0.05)
+    opt.step()
+    session.close()
+    [record] = _steps(session._sink.records)
+    assert record["clip_grad_norm"] < 1.0 and "clip_calls" not in record
+
+
+@pytest.mark.parametrize("given", [None, 3.0, lambda model: model.parameters()])
+def test_before_clip_never_raises_for_what_it_cannot_read_also_with_warnings_as_errors(given):
     model = _model()
     session = _open(model)
-    with pytest.raises(TypeError, match="pass a list"):
-        session.before_clip(make(model))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        marker = session.before_clip(given(model) if callable(given) else given)
+        marker.record(torch.tensor(1.0))
+    assert session._clip_calls == 0
     session.close()
 
 
