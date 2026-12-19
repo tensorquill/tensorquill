@@ -459,6 +459,13 @@ TENSORS_NAMED = 5
 _PLACED_FROM = {"save": "the save of this run it repeats"}
 
 
+def _saved_when(found: Mapping[str, Any]) -> str:
+    """When the save a change or finding names was taken: after its `saved_after_step`, or, where that is null,
+    before the first step."""
+    step = found.get("saved_after_step")
+    return f"after step {step}" if step is not None else "before the first step"
+
+
 def _num(value: Any) -> str:
     """A number in words as `:g` gives it, and "unknown" for anything else (a null a report carries)."""
     return f"{value:g}" if isinstance(value, (int, float)) and not isinstance(value, bool) else "unknown"
@@ -755,7 +762,7 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
         if moved is not None:
             loaded = moved.get("finding") == "changed_since_loaded"
             then = (f"the one loaded at step {moved.get('first_loaded_at')}" if loaded else
-                    f"the one saved after step {moved.get('saved_after_step')}")
+                    f"the one saved {_saved_when(moved)}")
             counted = (f"its optimizer's step counter is {_num(moved.get('step_now'))} where it was"
                        f" {_num(moved.get('step_then'))} at that {'load' if loaded else 'save'}"
                        if "step_now" in moved else "its optimizer's state is the training's own since")
@@ -768,7 +775,7 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
                 + (f"; {incident['resumes']} resumes affected" if incident["resumes"] > 1 else "")
             )
         source = {"load": " (from the loaded checkpoint's manifest and the first step)",
-                  "save": f" (assuming it loaded the save after step {change.get('saved_after_step')})"}.get(change["source"], "")
+                  "save": f" (assuming it loaded the save {_saved_when(change)})"}.get(change["source"], "")
         what = f"Resume at step {change['step']}"
         if change.get("inside"):
             placed = change.get("position") if isinstance(change.get("position"), Mapping) else {}

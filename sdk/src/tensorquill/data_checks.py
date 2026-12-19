@@ -1048,7 +1048,15 @@ def record_saves(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     more = checkpoint.get("more_saves")
     found = [save for save in [*(more if isinstance(more, list) else []), checkpoint.get("save")]
              if isinstance(save, Mapping)]
-    return sorted(found, key=lambda save: _int(save.get("after_step")) or 0)
+    return sorted(found, key=lambda save: -1 if _before_first_step(save) else _int(save.get("after_step")) or 0)
+
+
+def _before_first_step(save: Mapping[str, Any]) -> bool:
+    """Whether a save was taken before its session's first step: its `after_step` is there and null. Such a save
+    followed no step of its attempt, whichever record carries it (the first step's, a later one's when a save after
+    the first step took that record, or the newest under `more_saves`). A save with no `after_step` at all is from a
+    build that wrote none, and followed the step of the record that carries it."""
+    return "after_step" in save and save["after_step"] is None
 
 
 def _load(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
@@ -1117,7 +1125,10 @@ class ResumeState:
     attempts first appear, each attempt's steps in order and each once (`row`). Kept per step, for
     the run's history as it stands (every earlier attempt with each rollback applied, and the attempt
     being read): the batch hash, the loss scale, the learning rates and the steps the loss scaler skipped; the
-    checkpoint saves (the newest `SAVES_KEPT`, each slim); and the loads of the attempt being read. Every row that
+    checkpoint saves (the newest `SAVES_KEPT`, each slim, with the step it followed; one taken before its attempt's
+    first step, `_before_first_step`, is kept as following the step before that one, so a load that repeats it
+    resumes at the attempt's first step, and is named with no step where that would be a step before 0); and the
+    loads of the attempt being read. Every row that
     carries a checkpoint load is judged: an attempt's first row as a resume (`_resumed`), the rank's first row and an
     attempt that restarts the numbering on the tensors (`_loaded_fresh`), and any other row as a load inside the attempt
     (`_loaded_inside`). `placed` is `{"step", "from"}`, the step the last row fed resumes at and what gave it, when it is
@@ -1127,6 +1138,7 @@ class ResumeState:
         self.rank = rank
         self.attempt: Any = _NO_ATTEMPT
         self.run_start = 0
+        self.attempt_start = 0
         self.first_attempt = True
         self.seen_data = self.seen_checkpoint = False
         self.first_scale: float | None = None
@@ -1146,11 +1158,11 @@ class ResumeState:
         self.placed = None
         load = _load(record)
         if self.attempt is _NO_ATTEMPT:
-            self.attempt, self.run_start = attempt, step
+            self.attempt, self.run_start, self.attempt_start = attempt, step, step
             if load is not None:
                 self._loaded_fresh(attempt, step, record, load)
         elif attempt != self.attempt:
-            self.attempt, self.first_attempt = attempt, False
+            self.attempt, self.first_attempt, self.attempt_start = attempt, False, step
             self.loads = []
             self._resumed(attempt, step, record)
         elif load is not None:
@@ -1172,7 +1184,9 @@ class ResumeState:
             self.lrs[step] = tuple(float(v) for v in lr)
         for save in record_saves(record):
             after = _int(save.get("after_step"))
-            self.saves = [*self.saves, (step if after is None else after, _slim(save))][-SAVES_KEPT:]
+            if after is None:
+                after = self.attempt_start - 1 if _before_first_step(save) else step
+            self.saves = [*self.saves, (after, _slim(save))][-SAVES_KEPT:]
 
     def _change(self, attempt: Any, step: int, findings: list[dict[str, Any]], **more: Any) -> None:
         if findings:
@@ -1254,7 +1268,7 @@ class ResumeState:
                 continue
             return {"component": "optimizer",
                     "finding": "changed_since_loaded" if kind == "load" else "changed_since_saved",
-                    **({"first_loaded_at": at} if kind == "load" else {"saved_after_step": at - 1}),
+                    **({"first_loaded_at": at} if kind == "load" else {"saved_after_step": at - 1 if at > 0 else None}),
                     **({"step_then": then, "step_now": now} if now is not None and then is not None else {})}
         return None
 
@@ -1415,7 +1429,7 @@ class ResumeState:
                 change: dict[str, Any] = {"step": resumed_at, "rank": rank, "attempt": attempt, "source": source,
                                           "findings": findings}
                 if source == "save":
-                    change["saved_after_step"] = saved[0]  # type: ignore[index]
+                    change["saved_after_step"] = saved[0] if saved[0] >= 0 else None  # type: ignore[index]
                 self.state_changes.append(change)
             elif not checked and has_checkpoint and not unjudged:
                 self.state_skipped.append({
