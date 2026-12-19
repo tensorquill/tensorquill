@@ -243,14 +243,43 @@ def _probe_target(model: nn.Module) -> nn.Module:
     return model
 
 
+_PLAIN = (str, int, float, bool, type(None))
+
+
+def _same(one: Any, other: Any) -> bool:
+    """`_differ`'s comparison: the same object, or plain values alike (dicts, lists and tuples of the same type, and
+    strings, numbers, booleans and None, a NaN equal to a NaN). Any other value is never compared by value."""
+    if one is other:
+        return True
+    kind = type(one)
+    if kind is not type(other):
+        return False
+    if kind is float:
+        return one == other or (one != one and other != other)
+    if kind in _PLAIN:
+        return one == other
+    if kind is dict:
+        return one.keys() == other.keys() and all(_same(value, other[key]) for key, value in one.items())
+    if kind is list or kind is tuple:
+        return len(one) == len(other) and all(_same(a, b) for a, b in zip(one, other))
+    return False
+
+
 def _differ(one: Any, other: Any) -> bool:
-    """Whether two checkpoint notes differ, for the warning of a replaced save. A note the caller gave may hold a
-    value whose comparison raises (a tensor of several elements): such a pair counts as differing, and nothing is
-    raised into training."""
+    """Whether two checkpoint notes differ, for the warning of a replaced save. Only their plain values are compared
+    (`_same`): a value of any other type, a tensor among them, counts as the same only where both notes hold that
+    very object, so a tensor's values are never read and no device is synchronised. Nothing is raised into training:
+    a note that cannot be walked (one that holds itself) counts as differing."""
     try:
-        return bool(one != other)
+        return not _same(one, other)
     except Exception:  # noqa: BLE001
         return True
+
+
+def _after_load_beside(kept: Any, newer: Mapping[str, Any]) -> bool:
+    """Whether a newer save after the same step goes beside a kept one rather than in its place: the newer was made
+    after a load still waiting for its record (`after_load`) and the kept one before it, which that load may repeat."""
+    return newer.get("after_load") is True and isinstance(kept, dict) and kept.get("after_load") is not True
 
 
 def _warn(message: str, stacklevel: int = 2) -> None:
@@ -935,6 +964,7 @@ class Session:
         self._ring_data: list[Any] = []
         self._pending_checkpoint: dict[str, Any] = {}
         self._pending_worker_save = False
+        self._load_waiting: tuple[int | None] | None = None
         self._ring_checkpoint: list[dict[str, Any] | None] = []
         self._handed_checkpoints: collections.deque[dict[str, Any]] = collections.deque()
         self._deferred_saves: list[dict[str, Any]] = []
@@ -3003,6 +3033,7 @@ class Session:
         """
         if self._closed_call("checkpoint()"):
             return
+        waiting = self._load_waiting
         after_step = self._checkpoint_step()
         try:
             manifest = (load_manifest(state, self._model, model_state=model_state) if event == "load"
@@ -3020,7 +3051,7 @@ class Session:
             manifest["state_id"] = identity
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, path, resume_allowed, after_step)
-        self._record_manifest(manifest, event, after_step)
+        self._record_manifest(manifest, event, after_step, waiting=waiting)
 
     def _live_optimizers(self) -> list[Any]:
         """The lead optimizer and those seen stepping since it last did: the ones whose state a checkpoint dict may hold."""
@@ -3073,6 +3104,7 @@ class Session:
         Python 3.12 and PyTorch 2.15.0, Dec 17, 2026."""
         if self._closed_call("checkpoint_files()"):
             return
+        waiting = self._load_waiting
         saved_at = self._checkpoint_step() if after_step is None else after_step
         if after_step is not None and (type(after_step) is not int or after_step < 0):
             raise TypeError(f"after_step= takes the step a checkpoint followed, a whole number from 0, not {after_step!r}")
@@ -3101,7 +3133,7 @@ class Session:
             manifest["saved_after_step"] = after_step
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, folder, resume_allowed, saved_at)
-        self._record_manifest(manifest, event, saved_at, explicit=after_step is not None)
+        self._record_manifest(manifest, event, saved_at, explicit=after_step is not None, waiting=waiting)
 
     def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
         """Record a checkpoint note taken earlier with `tensorquill.load_manifest` (a load) or
@@ -3126,8 +3158,9 @@ class Session:
         if not isinstance(manifest, dict):
             raise TypeError("checkpoint_manifest() takes the dict tensorquill.load_manifest or "
                             f"checkpoint_manifest returns, not {type(manifest).__name__}")
+        waiting = self._load_waiting
         after_step = self._checkpoint_step()
-        self._record_manifest(dict(manifest), event, after_step)
+        self._record_manifest(dict(manifest), event, after_step, waiting=waiting)
 
     def _checkpoint_step(self) -> int | None:
         """Read once before building a manifest. A worker can still be reading it when another step ends."""
@@ -3155,11 +3188,23 @@ class Session:
                                                "why": "error"})
 
     def _record_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None, *,
-                         explicit: bool = False) -> None:
+                         explicit: bool = False, waiting: tuple[int | None] | None = None) -> None:
+        """`waiting` is `_load_waiting` as the call read it, before it read the step. A save carries `after_load: true`
+        when a load recorded on the training thread was still waiting for its step's record then and the save followed
+        the same step that load did: it was made after that load, so the readers do not take it as a save the load
+        could have repeated (`data_checks.ResumeState`); for any later load it is a save like any other. The key is
+        absent on every other save, also one given with `after_step=` that names an earlier step. `_load_waiting` is
+        cleared only once the step that carries the load has been counted, so a call that reads it before the step and
+        the step after, in any order the step's end comes between them, gets either the mark with the step the load
+        followed or no mark with a later step."""
         if event not in ("save", "load"):
             raise ValueError('event must be "save" or "load"')
         if event == "save":
             manifest["after_step"] = after_step
+            if waiting is not None and waiting[0] == after_step:
+                manifest["after_load"] = True
+            else:
+                manifest.pop("after_load", None)
             if threading.get_ident() != self._data_thread:
                 self._handed_checkpoints.append(manifest)
                 return
@@ -3240,6 +3285,10 @@ class Session:
             if self._steps:
                 row = self._ring_checkpoint[-1] or {}
                 riding = row.get("save")
+                if isinstance(riding, dict) and riding.get("after_step") == last and _after_load_beside(riding, manifest):
+                    self._add_save(row, manifest)
+                    self._ring_checkpoint[-1] = row
+                    return
                 row["save"] = manifest
                 self._ring_checkpoint[-1] = row
                 if isinstance(riding, dict) and riding.get("after_step") != last:
@@ -3254,15 +3303,36 @@ class Session:
                 self._pending_worker_save = False
                 self._add_save(self._pending_checkpoint, manifest)
                 return
+            if "save" in self._pending_checkpoint and _after_load_beside(self._pending_checkpoint["save"], manifest):
+                self._add_save(self._pending_checkpoint, manifest)
+                return
             if "save" in self._pending_checkpoint and _differ(self._pending_checkpoint["save"], manifest):
                 when = "before the first step" if last is None else f"after step {last}"
                 _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
                       stacklevel=4)
         else:
+            if "load" in self._pending_checkpoint:
+                self._unmark_saves()
+            self._load_waiting = (self._checkpoint_step(),)
             self._snapshot_due = True
             self._each_snapshot = {} if isinstance(manifest.get("optimizers"), list) else None
             self._each_lead_steps = 0
         self._pending_checkpoint[event] = manifest
+
+    def _unmark_saves(self) -> None:
+        """A load replaced by another before a step, or lost with a step taken back: the saves marked `after_load` for it
+        that are still in memory (pending, waiting for a row, or on the newest row) lose the mark, since they were made
+        before the load that will be written, if any. One already handed to the writer keeps it, and the readers then
+        leave out a save the next load could have repeated."""
+        if self._load_waiting is None:
+            return
+        step = self._load_waiting[0]
+        rows = [self._pending_checkpoint, *(self._ring_checkpoint[-1:] if self._steps else [])]
+        found = [*self._deferred_saves, *(save for row in rows if row
+                                          for save in [row.get("save"), *row.get("more_saves", [])])]
+        for save in found:
+            if isinstance(save, dict) and save.get("after_load") is True and save.get("after_step") == step:
+                del save["after_load"]
 
     def _ensure_spread_buffers(self) -> tuple[torch.Tensor, torch.Tensor]:
         if self._spread is None or self._ring_spread is None:
@@ -3841,6 +3911,8 @@ class Session:
             lost = sorted(self._pending_scalars) + [
                 f"the checkpoint note ({', '.join(sorted(self._pending_checkpoint))})" for _ in [0]
                 if self._pending_checkpoint]
+            self._unmark_saves()
+            self._load_waiting = None
             self._pending_scalars, self._pending_checkpoint = {}, {}
             return lost
         finally:

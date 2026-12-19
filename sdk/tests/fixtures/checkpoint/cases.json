@@ -5354,6 +5354,879 @@
     ]
    }
   },
+  "a_save_after_the_load_on_its_record": {
+   "group": "records",
+   "status": "new",
+   "says": "A rollback at step 10 and, after a flush, at once a save of the restored state, which rides the load's record marked `after_load`. That save is not one the load can repeat: the load is placed by the save after step 3, whose scheduler stood elsewhere.",
+   "records": [
+    {
+     "step": 0,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 1,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 2,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 3,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 4
+        }
+       },
+       "after_step": 3
+      }
+     }
+    },
+    {
+     "step": 4,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 5,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 6,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 7,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 8,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 9,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 10,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "load": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "tensors": {
+        "state": "compared",
+        "entry": "model",
+        "by": "name",
+        "model": 7,
+        "trainable": 7,
+        "checkpoint": 7,
+        "matched": 7
+       }
+      },
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "after_step": 9,
+       "after_load": true
+      }
+     }
+    },
+    {
+     "step": 11,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 12,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 13,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 14,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    }
+   ],
+   "expected": {
+    "fires": true,
+    "findings": [
+     {
+      "component": "scheduler",
+      "finding": "position",
+      "last_epoch": 2,
+      "saved_last_epoch": 4,
+      "resumes_at": 4
+     }
+    ],
+    "checkpoint_tensors": {
+     "resumes": 1,
+     "entries": [
+      {
+       "step": 10,
+       "rank": 0,
+       "attempt": 1000,
+       "state": "compared",
+       "entry": "model",
+       "by": "name",
+       "model": 7,
+       "trainable": 7,
+       "checkpoint": 7,
+       "matched": 7
+      }
+     ]
+    }
+   },
+   "today": {
+    "fires": true,
+    "findings": [
+     {
+      "component": "scheduler",
+      "finding": "position",
+      "last_epoch": 2,
+      "saved_last_epoch": 4.0,
+      "resumes_at": 4
+     }
+    ]
+   }
+  },
+  "a_save_after_the_load_on_the_record_before": {
+   "group": "records",
+   "status": "new",
+   "says": "The same with no flush: the save of the restored state rides step 9's record, marked `after_load`, and the load is placed by the save after step 3 as before.",
+   "records": [
+    {
+     "step": 0,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 1,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 2,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 3,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 4
+        }
+       },
+       "after_step": 3
+      }
+     }
+    },
+    {
+     "step": 4,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 5,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 6,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 7,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 8,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 9,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "after_step": 9,
+       "after_load": true
+      }
+     }
+    },
+    {
+     "step": 10,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "load": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "tensors": {
+        "state": "compared",
+        "entry": "model",
+        "by": "name",
+        "model": 7,
+        "trainable": 7,
+        "checkpoint": 7,
+        "matched": 7
+       }
+      }
+     }
+    },
+    {
+     "step": 11,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 12,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 13,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 14,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    }
+   ],
+   "expected": {
+    "fires": true,
+    "findings": [
+     {
+      "component": "scheduler",
+      "finding": "position",
+      "last_epoch": 2,
+      "saved_last_epoch": 4,
+      "resumes_at": 4
+     }
+    ],
+    "checkpoint_tensors": {
+     "resumes": 1,
+     "entries": [
+      {
+       "step": 10,
+       "rank": 0,
+       "attempt": 1000,
+       "state": "compared",
+       "entry": "model",
+       "by": "name",
+       "model": 7,
+       "trainable": 7,
+       "checkpoint": 7,
+       "matched": 7
+      }
+     ]
+    }
+   },
+   "today": {
+    "fires": true,
+    "findings": [
+     {
+      "component": "scheduler",
+      "finding": "position",
+      "last_epoch": 2,
+      "saved_last_epoch": 4.0,
+      "resumes_at": 4
+     }
+    ]
+   }
+  },
+  "a_save_after_the_load_marked_with_another_value": {
+   "group": "records",
+   "status": "new",
+   "says": "A mark that is not exactly true, as records no session wrote may hold, is read as absent: two recorded saves give the facts the load repeats, so the scheduler and the learning rate are not compared and are listed under `not_checked`.",
+   "records": [
+    {
+     "step": 0,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 1,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 2,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 3,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 4
+        }
+       },
+       "after_step": 3
+      }
+     }
+    },
+    {
+     "step": 4,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 5,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 6,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 7,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 8,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 9,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 10,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0,
+     "checkpoint": {
+      "load": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "tensors": {
+        "state": "compared",
+        "entry": "model",
+        "by": "name",
+        "model": 7,
+        "trainable": 7,
+        "checkpoint": 7,
+        "matched": 7
+       }
+      },
+      "save": {
+       "components": {
+        "model": {
+         "tensors": 7,
+         "keys_hash": "c0ffee",
+         "keys": [
+          "model"
+         ]
+        },
+        "optimizer": {
+         "entries": 7,
+         "param_groups": 1,
+         "step": 10,
+         "keys": [
+          "optimizer"
+         ]
+        },
+        "rng": {
+         "keys": [
+          "rng"
+         ]
+        },
+        "data": {
+         "keys": [
+          "sampler"
+         ]
+        },
+        "scheduler": {
+         "last_epoch": 2
+        }
+       },
+       "after_step": 9,
+       "after_load": "yes"
+      }
+     }
+    },
+    {
+     "step": 11,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 12,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 13,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    },
+    {
+     "step": 14,
+     "rank": 0,
+     "attempt": 1000,
+     "lr": [
+      0.001
+     ],
+     "grad_norm": 1.0
+    }
+   ],
+   "expected": {
+    "fires": false,
+    "checkpoint_tensors": {
+     "resumes": 1,
+     "entries": [
+      {
+       "step": 10,
+       "rank": 0,
+       "attempt": 1000,
+       "state": "compared",
+       "entry": "model",
+       "by": "name",
+       "model": 7,
+       "trainable": 7,
+       "checkpoint": 7,
+       "matched": 7
+      }
+     ]
+    },
+    "not_checked": [
+     "resume_state",
+     "resume_lr"
+    ]
+   },
+   "today": {
+    "fires": false
+   }
+  },
   "a_resume_with_every_tensor_verified": {
    "group": "records",
    "status": "new",

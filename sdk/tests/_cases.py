@@ -123,6 +123,19 @@ def cases() -> dict[str, list[dict]]:
     rollback[1]["data"] = rollback[0]["data"]
     rollback[3]["data"] = rollback[2]["data"]
     out["rollbacks to saves on the load record"] = rollback
+    after_load = [row(s, 1, tag(s), lr=[1e-3]) for s in range(8)]
+
+    def note(counter, after=None, **more):
+        return {"components": {"data": {}}, "counters": {"step": counter},
+                **({} if after is None else {"after_step": after}), **more}
+
+    after_load[1]["checkpoint"] = {"save": note(2, 1)}
+    after_load[3]["checkpoint"] = {"save": note(2, 3, after_load=True)}
+    after_load[4]["checkpoint"] = {"load": note(2), "save": note(5, 4)}
+    after_load[6]["checkpoint"] = {"load": note(5), "save": note(5, 5, after_load=True)}
+    after_load[4]["data"] = after_load[3]["data"]
+    after_load[6]["data"] = after_load[5]["data"]
+    out["rollbacks beside saves made after the load"] = after_load
     out["a load inside an attempt without a tensor"] = load_inside_an_attempt("b")
     out["a load inside an attempt with a scheduler and without a tensor"] = load_inside_an_attempt("b", scheduler=True)
     out["no run id and no attempt"] = [{"step": s, "ts": float(s), "grad_norm": wobble(s)} for s in range(30)]
