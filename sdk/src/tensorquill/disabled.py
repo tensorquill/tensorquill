@@ -89,6 +89,9 @@ class DisabledSession:
             **named: Any) -> None:
         return None
 
+    def is_follower(self, optimizer: Any) -> bool:
+        return False
+
     def data(
         self,
         indices: Any = None,
@@ -141,6 +144,9 @@ class DisabledSession:
 
     def checkpoint_files(self, folder: str | Path, *, event: str = "save", after_step: int | None = None,
                          record_folder: bool = False, resume_config: Any = None, resume_allowed: Any = ()) -> None:
+        return None
+
+    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
         return None
 
     def record_replica_spread(self, group_or_spread: Any = None) -> None:
