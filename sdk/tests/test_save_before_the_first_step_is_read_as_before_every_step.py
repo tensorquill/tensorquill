@@ -10,7 +10,8 @@ in one that starts at step 5 and in a second attempt, with the loader put back r
 rule; a resume at the next attempt's start that has only such a save to go by; a kept checkpoint moved on since it;
 the order of a record's saves; a save with no `after_step` at all, which is read as before; and the two cases where
 such a save stands at the step an earlier attempt's save stands at (a rollback to it, which is now placed, and a
-third attempt that starts there, which is judged from it as the newest save at that step).
+third attempt that starts there, which is judged from it as the newest save at that step); and a rollback that two
+recorded saves repeat, the early one carried on the load's record, which is not compared.
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -186,6 +187,37 @@ def test_a_load_on_the_next_step_can_use_the_save_even_if_the_previous_record_wa
     assert _resume_findings(ev.build_evidence(sink.records), 1) == (
         [("resume_data_mismatch", {"step": 1, "from": "save"})], [])
     assert _hold_the_prefix_rule("save after a flush", sink.records) > 0
+
+
+def test_a_rollback_two_recorded_saves_repeat_is_not_compared():
+    """A save before the first step, a flush, a step, a load of that save with the loader put back to it and at once a
+    save of the restored state, two steps and a save. The second save takes step 0's record and the early one rides
+    the load's, and both hold the facts the load repeats, so which was loaded is not known: the load is not compared
+    and says why. Until the readers kept a save on the load's own record for it, the load was placed after step 0 by
+    the second save alone, and the repeated batch raised a false `resume_data_mismatch`."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None)
+    early = _state(model, optimizer, 0)
+    session.checkpoint(early)
+    session.flush()
+    _batch(session, model, optimizer, 0)
+    model.load_state_dict(early["model"])
+    optimizer.load_state_dict(copy.deepcopy(early["optimizer"]))
+    session.checkpoint(early, event="load", model_state=early["model"])
+    session.checkpoint(_state(model, optimizer, 0))
+    _batch(session, model, optimizer, 0)
+    _batch(session, model, optimizer, 1)
+    session.checkpoint(_state(model, optimizer, 2))
+    session.close()
+    assert _carried(sink.records, 0) == [(0, "save", 0), (1, "save", None), (2, "save", 2)]
+    assert "load" in sink.records[1]["checkpoint"]
+    incidents, unread = _resume_findings(ev.build_evidence(sink.records), 1)
+    assert incidents == [] and [entry["check"] for entry in unread] == ["resume_data"]
+    assert "2 recorded saves give the facts it repeats" in unread[0]["reason"]
+    assert _hold_the_prefix_rule("two saves the load repeats", sink.records) > 0
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
