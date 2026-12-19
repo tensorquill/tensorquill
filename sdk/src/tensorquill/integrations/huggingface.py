@@ -13,6 +13,7 @@ import inspect
 import math
 import os
 import sys
+import weakref
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -607,6 +608,8 @@ class _TrainerBatchWatch:
         self._batch_index = 0
         self._pending: dict[int, dict[str, Any]] = {}
         self._pending_order: collections.deque[int] = collections.deque()
+        self._pass_of: Callable[[], Any] | None = None
+        self._pass_sampler_epoch: Any = None
 
         self._sampler_target: Any = None
         self._tap: Any = None
@@ -624,6 +627,10 @@ class _TrainerBatchWatch:
             orig_gbs = self._bound_gbs
 
             def wrapped_get_batch_samples(epoch_iterator: Any, num_batches: Any, *a: Any, **kw: Any) -> Any:
+                try:
+                    self._on_fetch(epoch_iterator)
+                except Exception:  # noqa: BLE001
+                    pass
                 result = orig_gbs(epoch_iterator, num_batches, *a, **kw)
                 try:
                     if isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], list):
@@ -667,6 +674,20 @@ class _TrainerBatchWatch:
         if self._tap is not None:
             self._tap.skip_batches(resume_skip if resume_skip > 0 else (loader_skip if sampler_skip == 0 else 0))
 
+    def _on_fetch(self, epoch_iterator: Any) -> None:
+        """Before a fetch from a pass not seen yet, take the sampler's epoch: the one the pass is drawn with. Read at
+        the fetch it would be the next pass's at a pass's last fetch, since Accelerate's `SeedableRandomSampler` (1.16)
+        sets its epoch one on as its pass ends and `DataLoaderShard` reads a batch ahead; the Trainer (5.23) sets the
+        loader's epoch before it makes the pass's iterator, so nothing is drawn yet here. A pass is told by its
+        iterator, held weakly."""
+        if self._pass_of is not None and self._pass_of() is epoch_iterator:
+            return
+        try:
+            self._pass_of = weakref.ref(epoch_iterator)
+        except TypeError:
+            self._pass_of = lambda: epoch_iterator
+        self._pass_sampler_epoch = getattr(self._sampler, "epoch", None) if self._sampler is not None else None
+
     def _pop_indices(self, batch: Any) -> Any:
         if self._ids is not None:
             return self._ids(batch)
@@ -698,7 +719,10 @@ class _TrainerBatchWatch:
                 "indices": indices,
                 "batch_index": bidx,
                 "epoch": self._epoch,
-                "sampler_epoch": getattr(self._sampler, "epoch", None) if self._sampler is not None else None,
+                "sampler_epoch": (
+                    self._pass_sampler_epoch if self._pass_of is not None
+                    else getattr(self._sampler, "epoch", None) if self._sampler is not None else None
+                ),
                 "stats": stats,
                 "reply": reply,
             }
@@ -761,6 +785,7 @@ class _TrainerBatchWatch:
         if self._tap is not None:
             self._tap.close()
             self._sampler_target = None
+        self._pass_of = None
         self._pending.clear()
         self._pending_order.clear()
 

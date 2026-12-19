@@ -252,7 +252,8 @@ class _Model(torch.nn.Module):
 
 
 class _Passes:
-    """A training loop's own sampler: a fixed order for each epoch, said to shuffle, with an epoch of its own."""
+    """A training loop's own sampler: a fixed order for each epoch, said to shuffle, with an epoch of its own that it
+    moves on by one when a pass ends, as Accelerate's SeedableRandomSampler does."""
 
     shuffle = True
 
@@ -263,7 +264,8 @@ class _Passes:
         self.epoch = epoch
 
     def __iter__(self):
-        return iter(self.orders[self.epoch])
+        yield from self.orders[self.epoch]
+        self.epoch += 1
 
     def __len__(self):
         return len(self.orders[0])
@@ -272,11 +274,9 @@ class _Passes:
 def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trainer_records(tmp_path):
     """The Trainer draws two shuffled passes of 8 samples in batches of 2 and accumulates 2 batches a step. A plain loop
     whose own sampler draws the same order, tapped with `tap_sampler` and read with `sampler_info`, records the same
-    `data` for every step: the same keys, and the same indices, hashes, references, batch indices, epoch, shuffle, rank
-    and dataset. The sampler epoch is each loop's own sampler's: Accelerate's sampler adds one to its epoch when its
-    pass ends, and the Trainer's loader reads one batch ahead, so with the Accelerate of Dec 19, 2026 the Trainer
-    recorded 1 on the last step of epoch 0 (as it did at cb90e4a5); only that it records one is held here. The plain
-    loop records the epoch it set."""
+    `data` for every step, sampler epoch included: the epoch the sampler drew the pass with, read by the plain loop
+    before the pass begins. At cb90e4a5 the Trainer recorded [0, 1, 1, 2]: Accelerate's sampler moves its epoch on when
+    its pass ends, and the Trainer's loader reads a batch ahead, so the last fetch of a pass read the next epoch."""
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     from tensorquill.data import dataset_info
@@ -307,8 +307,9 @@ def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trai
     try:
         for epoch in range(2):
             own.set_epoch(epoch)
+            drawn_with = own.epoch
             for index, batch in enumerate(loader):
-                session.data(tap.pop_indices(), epoch=epoch, sampler_epoch=own.epoch,
+                session.data(tap.pop_indices(), epoch=epoch, sampler_epoch=drawn_with,
                              shuffle=shuffle, data_rank=rank, batch_ref=True, batch_index=index,
                              dataset=dataset_info(dataset))
                 model(**batch)["loss"].backward()
@@ -319,9 +320,83 @@ def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trai
         tap.close()
         session.close()
     from_plain = [record["data"] for record in plain.records]
-    assert all(isinstance(data.pop("sampler_epoch"), int) for data in from_trainer)
-    assert [data.pop("sampler_epoch") for data in from_plain] == [0, 0, 1, 1]
+    assert [data["sampler_epoch"] for data in from_trainer] == [0, 0, 1, 1]
     assert from_plain == from_trainer
+
+
+def _trainer_sampler_epochs(tmp_path, samples, *, sampler=None, resume_after=None, **arguments):
+    """The `sampler_epoch` of each step a Trainer records (None where the key is absent), with batches of 2; with
+    `resume_after`, a first Trainer saves after that many steps and the recorded one resumes from it."""
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    class Trainer(transformers.Trainer):
+        def _get_train_sampler(self, *args, **kwargs):
+            return sampler if sampler is not None else super()._get_train_sampler(*args, **kwargs)
+
+    ids = arguments.pop("ids", None)
+    common = dict(per_device_train_batch_size=2, report_to="none", disable_tqdm=True, use_cpu=True, seed=42,
+                  learning_rate=0.01)
+    resume = None
+    if resume_after is not None:
+        first = {key: value for key, value in arguments.items() if key not in ("max_steps", "num_train_epochs")}
+        first.update(common, max_steps=resume_after, save_strategy="steps", save_steps=resume_after)
+        Trainer(model=_Model(), args=transformers.TrainingArguments(output_dir=str(tmp_path), **first),
+                train_dataset=_Sized(samples)).train()
+        resume = str(tmp_path / f"checkpoint-{resume_after}")
+    sink = tensorquill.MemorySink()
+    trainer = Trainer(model=_Model(), args=transformers.TrainingArguments(
+        output_dir=str(tmp_path), save_strategy="no", **common, **arguments), train_dataset=_Sized(samples),
+        callbacks=[TensorQuillCallback(sink=sink, batch_refs=True, ids=ids, run_id="epochs")])
+    trainer.train(resume_from_checkpoint=resume)
+    return [record["data"].get("sampler_epoch") for record in sink.records]
+
+
+class _Sized(_Indexed):
+    def __init__(self, samples):
+        self.samples = samples
+
+    def __len__(self):
+        return self.samples
+
+
+class _OwnEpochs(torch.utils.data.Sampler):
+    """A sampler with an epoch scheme of its own: set_epoch(e) makes its epoch 10 * e + 7, and it moves its epoch on
+    by one when a pass ends."""
+
+    def __init__(self, samples):
+        self.samples, self.epoch = samples, 7
+
+    def set_epoch(self, epoch):
+        self.epoch = 10 * epoch + 7
+
+    def __iter__(self):
+        yield from reversed(range(self.samples))
+        self.epoch += 1
+
+    def __len__(self):
+        return self.samples
+
+
+@pytest.mark.parametrize(("samples", "options", "want"), [
+    (9, dict(num_train_epochs=2, gradient_accumulation_steps=2), [0, 0, 0, 1, 1, 1]),
+    (8, dict(num_train_epochs=2, gradient_accumulation_steps=4), [0, 1]),
+    (8, dict(num_train_epochs=2, gradient_accumulation_steps=2,
+             ids=lambda batch: [int(v) for v in batch["x"][:, 0]]), [0, 0, 1, 1]),
+    (10, dict(max_steps=6, gradient_accumulation_steps=2, resume_after=2), [0, 1, 1, 1]),
+    (8, dict(num_train_epochs=2, train_sampling_strategy="sequential"), [None] * 8),
+    (6, dict(num_train_epochs=2, gradient_accumulation_steps=3, sampler="own"), [7, 17]),
+], ids=["short-last-batch", "whole-pass-in-one-fetch", "ids", "resumed-mid-epoch", "unknown", "own-sampler"])
+def test_the_trainer_records_the_epoch_its_sampler_drew_each_pass_with(tmp_path, samples, options, want):
+    """Each step's sampler epoch is the sampler's own epoch when its pass began, read before the pass's first fetch:
+    not the next pass's, which Accelerate's sampler (and the own sampler here) moves to as its pass ends, while the
+    loader's read-ahead has already ended the pass at the last fetch. Before the fix (c181cb2c, which recorded as
+    cb90e4a5) these read [0, 1, 1, 1, 2, 2], [1, 2], [0, 1, 1, 2], [1, 1, 1, 2], all None, and [8, 18]."""
+    options = dict(options)
+    if options.get("sampler") == "own":
+        options["sampler"] = _OwnEpochs(samples)
+    assert _trainer_sampler_epochs(tmp_path, samples, **options) == want
 
 
 def test_sampler_info_keeps_what_it_cannot_tell_unknown():
