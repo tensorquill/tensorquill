@@ -518,7 +518,8 @@ def _clip_grad_norm_wrapper(parameters: Any, *args: Any, **kwargs: Any) -> Any:
 
 class _ClipCall:
     """What `record_grad_norm` writes as `Session._clip_calls` under `torch.compile`: a new object at each
-    call, unequal to any count, so a wrapper that compares the count before and after sees the call."""
+    call, unequal to any count, so a wrapper that compares the count before and after sees the call. A clip recorded
+    outside a compiled region writes a count above every one the session held before, never one a marker read."""
 
     __slots__ = ()
 
@@ -780,6 +781,7 @@ class Session:
         self._clip_unread_said = False
         self._foreign_steps = 0
         self._clip_calls: int | _ClipCall = 0
+        self._clip_calls_most = 0
         self._clip_step_calls = 0
         self._clip_whole: bool | None = None
         self._ring_clip_seen: list[bool] = []
@@ -2242,8 +2244,8 @@ class Session:
             self._clip_whole = False
         else:
             self._clip_whole = bool(whole) and self._clip_whole is not False
-            calls = self._clip_calls
-            self._clip_calls = calls + 1 if type(calls) is int else 1
+            self._clip_calls_most += 1
+            self._clip_calls = self._clip_calls_most
             self._clip_step_calls += 1
 
     def log(self, values: Mapping[str, Any] | None = None, *, step: Any = None, whole: bool = False,
@@ -3136,7 +3138,8 @@ class Session:
         """Saves given with the step they followed (`after_step=`, or handed from another thread): each on that step's
         row while it is in memory, else on the oldest row of a later step that carries no save; one with no such row
         waits for the next step's row. A save takes its own step's row from a save of an earlier step placed there,
-        which is placed again."""
+        which is placed again. A save taken before the first step (`after_step` None) followed no step: it is earlier
+        than every step, so any row free of a save takes it."""
         rows = list(zip(range(len(self._ring_checkpoint)), self._steps))
         waiting, moved = [], []
         for manifest in self._deferred_saves:
@@ -3156,7 +3159,7 @@ class Session:
             step = manifest["after_step"]
             for at, at_step in rows:
                 row = self._ring_checkpoint[at] or {}
-                if at_step > step and "save" not in row:
+                if (step is None or at_step > step) and "save" not in row:
                     row["save"] = manifest
                     self._ring_checkpoint[at] = row
                     break
