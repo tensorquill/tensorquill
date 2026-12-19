@@ -3235,7 +3235,7 @@ class Session:
                 if isinstance(riding, dict) and riding.get("after_step") != last:
                     self._deferred_saves.append(riding)
                     self._place_deferred()
-                elif isinstance(riding, dict):
+                elif isinstance(riding, dict) and riding != manifest:
                     when = "before the first step" if last is None else f"after step {last}"
                     _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
                           stacklevel=4)
@@ -3244,7 +3244,7 @@ class Session:
                 self._pending_worker_save = False
                 self._add_save(self._pending_checkpoint, manifest)
                 return
-            if "save" in self._pending_checkpoint:
+            if "save" in self._pending_checkpoint and self._pending_checkpoint["save"] != manifest:
                 when = "before the first step" if last is None else f"after step {last}"
                 _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
                       stacklevel=4)

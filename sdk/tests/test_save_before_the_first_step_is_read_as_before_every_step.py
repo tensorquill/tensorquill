@@ -12,7 +12,7 @@ the order of a record's saves; a save with no `after_step` at all, which is read
 such a save stands at the step an earlier attempt's save stands at (a rollback to it, which is now placed, and a
 third attempt that starts there, which is judged from it as the newest save at that step); and a rollback that two
 recorded saves repeat, the early one carried on the load's record, which is not compared; and two saves with no step
-between, of which the records keep the newer, with one warning.
+between, of which the records keep the newer, with one warning where the two differ.
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -226,8 +226,8 @@ def test_a_rollback_two_recorded_saves_repeat_is_not_compared():
                                          ("after a step still in memory", "after step 0"),
                                          ("after a step already flushed", "after step 0")])
 def test_a_second_save_at_the_same_place_keeps_the_newest_and_says_so_once(where, when):
-    """Two saves with no step between keep the newer in the records, and one warning says so, whether the step
-    before them is still in memory, has been flushed, or has not been taken."""
+    """Two different saves with no step between keep the newer in the records, and one warning says so, whether the
+    step before them is still in memory, has been flushed, or has not been taken."""
     torch.manual_seed(0)
     model = nn.Linear(4, 2)
     optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
@@ -247,6 +247,35 @@ def test_a_second_save_at_the_same_place_keeps_the_newest_and_says_so_once(where
         f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records"]
     assert [w.filename for w in caught if "replaced" in str(w.message)] == [__file__]
     assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
+
+
+@pytest.mark.parametrize("flush", [False, True])
+def test_the_same_save_twice_with_no_step_between_says_nothing(flush):
+    """A framework that writes one state to two files (Lightning's top-k checkpoint and `last.ckpt`) builds the dict
+    twice over the same live tensors and records the same save twice: the records lose nothing and no warning is
+    given. (Two deep copies are not the same save: their optimizer state's tensors differ, which `state_id` records
+    and a load is matched by.)"""
+
+    def live():
+        return {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "dataloader": {"position": 100},
+                "rng": torch.get_rng_state(), "step": 100}
+
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _batch(session, model, optimizer, 0)
+        if flush:
+            session.flush()
+        session.checkpoint(live())
+        session.checkpoint(live())
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [str(w.message) for w in caught if "replaced" in str(w.message)] == []
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 100}]
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
