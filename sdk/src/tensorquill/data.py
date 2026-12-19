@@ -1063,6 +1063,17 @@ def _plain_copy(obj: Any, base: type) -> Any:
     return clone
 
 
+def _reduce_as(obj: Any, base: type, protocol: Any) -> Any:
+    """`obj.__reduce_ex__(protocol)` as an instance of its own class `base`: what pickles and copies an instance whose
+    class was swapped for a subclass of `base`. Protocol 2 and up name `base` through `copyreg._reconstructor`, since
+    the pickler refuses a `__newobj__` whose class is not the object's own."""
+    reduced = _plain_copy(obj, base).__reduce_ex__(protocol)
+    if isinstance(reduced, tuple) and len(reduced) >= 2 and reduced[0] is copyreg.__newobj__ \
+            and len(reduced[1]) == 1:
+        reduced = (copyreg._reconstructor, (reduced[1][0], object, None), *reduced[2:])  # type: ignore[attr-defined]
+    return reduced
+
+
 class _SamplerTap:
     """What `tap_sampler` returns: the index batches one sampler has yielded in its current pass, handed out in order.
 
@@ -1107,8 +1118,8 @@ class _SamplerTap:
 def tap_sampler(sampler: Any) -> _SamplerTap | None:
     """Observe the index batches a sampler or batch sampler yields, in the order it yields them, for a training loop
     that draws its own batches and passes each one's indices to `session.data`. The sampler's class is swapped for a
-    subclass of its own until `tap.close()`; it yields, raises and copies as before, but cannot be pickled while tapped
-    (PicklingError, as with the Hugging Face integration's tap before it moved here). Returns None, leaving the sampler
+    subclass of its own until `tap.close()`; it yields and raises as before, and pickles and copies as its own class,
+    untapped, with its state. Returns None, leaving the sampler
     alone, when its class cannot be subclassed or changed. Each tap has its own queue, also for two samplers of one
     class.
     """
@@ -1134,7 +1145,7 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
             yield item
 
     def __reduce_ex__(self_sampler: Any, protocol: Any) -> Any:
-        return _plain_copy(self_sampler, base).__reduce_ex__(protocol)
+        return _reduce_as(self_sampler, base, protocol)
 
     try:
         tapped = type(base.__name__, (base,), {
@@ -1161,11 +1172,7 @@ def _recording_class(base: type) -> type:
         return _recorded(iter(inner), _claim.fifo)
 
     def __reduce_ex__(self: Any, protocol: Any) -> Any:
-        reduced = _plain_copy(self, base).__reduce_ex__(protocol)
-        if isinstance(reduced, tuple) and len(reduced) >= 2 and reduced[0] is copyreg.__newobj__ \
-                and len(reduced[1]) == 1:
-            reduced = (copyreg._reconstructor, (reduced[1][0], object, None), *reduced[2:])  # type: ignore[attr-defined]
-        return reduced
+        return _reduce_as(self, base, protocol)
 
     cls = type(base.__name__, (base,), {
         "__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__,

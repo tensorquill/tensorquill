@@ -181,10 +181,11 @@ def test_a_later_skip_replaces_one_not_applied_and_zero_cancels_it():
     tap.close()
 
 
-def test_a_tapped_sampler_copies_as_its_own_class_and_close_gives_its_class_back():
-    """Pickling a tapped sampler is not held here: it failed before the tap moved (PicklingError at cb90e4a5, read by
-    proof13/base_tap_copy_check.py) and still does; copying works and is held."""
+def test_a_tapped_sampler_pickles_and_copies_as_its_own_class_and_close_gives_its_class_back():
+    """A tapped sampler pickles (every protocol) and copies as its own, untapped class with its state, and the tapped
+    one goes on recording. Pickling raised PicklingError at cb90e4a5 (proof13/base_tap_copy_check.py)."""
     import copy
+    import pickle
 
     sampler = DistributedSampler(list(range(8)), num_replicas=2, rank=1, shuffle=True, seed=3)
     sampler.set_epoch(2)
@@ -192,8 +193,17 @@ def test_a_tapped_sampler_copies_as_its_own_class_and_close_gives_its_class_back
     tap = tensorquill.tap_sampler(sampler)
     assert type(sampler) is not DistributedSampler and isinstance(sampler, DistributedSampler)
     assert type(sampler).__name__ == "DistributedSampler" and type(sampler).__qualname__ == "DistributedSampler"
-    for clone in (copy.copy(sampler), copy.deepcopy(sampler)):
+    clones = [pickle.loads(pickle.dumps(sampler, protocol)) for protocol in range(pickle.HIGHEST_PROTOCOL + 1)]
+    for clone in (*clones, copy.copy(sampler), copy.deepcopy(sampler)):
         assert type(clone) is DistributedSampler and clone.epoch == 2 and list(clone) == want
+        assert vars(clone) == vars(sampler)
+    assert tap.pop_indices() is None
+    batches = BatchSampler(_Own([4, 0, 3]), batch_size=2, drop_last=False)
+    batch_tap = tensorquill.tap_sampler(batches)
+    clone = pickle.loads(pickle.dumps(batches))
+    assert type(clone) is BatchSampler and list(clone) == [[4, 0], [3]] and batch_tap.pop_indices() is None
+    assert list(batches) == [[4, 0], [3]] and batch_tap.pop_indices() == [4, 0]
+    batch_tap.close()
     assert list(sampler) == want and sampler.epoch == 2
     assert tap.pop_indices() == want[0]
     tap.close()
