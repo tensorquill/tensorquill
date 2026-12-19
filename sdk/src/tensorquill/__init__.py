@@ -56,7 +56,7 @@ from .tracker import RunInfo, resolve_run
 
 if _TYPE_CHECKING:
     from .capture import Router, Session, init
-    from .data import batch_hash, checkpoint_manifest, load_manifest
+    from .data import batch_hash, checkpoint_manifest, load_manifest, sampler_info, tap_sampler
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
     from .preflight import scan
     from .tracker import brief_error, warn_safely
@@ -103,8 +103,10 @@ __all__ = [
     "replica_spread",
     "resolve_run",
     "routing_colors",
+    "sampler_info",
     "scan",
     "spread_from_fingerprints",
+    "tap_sampler",
     "training_config",
     "warn_safely",
 ]
@@ -119,6 +121,8 @@ _LAZY = {
     "batch_hash": ".data",
     "checkpoint_manifest": ".data",
     "load_manifest": ".data",
+    "sampler_info": ".data",
+    "tap_sampler": ".data",
     "parameter_fingerprints": ".distributed",
     "replica_spread": ".distributed",
     "spread_from_fingerprints": ".distributed",

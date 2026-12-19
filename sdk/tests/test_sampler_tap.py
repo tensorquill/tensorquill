@@ -1,0 +1,226 @@
+"""`tensorquill.sampler_info` and `tensorquill.tap_sampler`: how a training loop that draws its own batches has the order
+its samples are drawn in recorded, through the public names the Hugging Face integration uses (build ticket 13 of the
+framework-neutral work, Dec 19, 2026).
+
+A tap observes a sampler or batch sampler in the order it yields and never changes what it yields: `pop_indices()` hands
+the observed index batches out one at a time, to be passed to `session.data`; `skip_batches(count)` leaves a skipped
+prefix out of what is observed; `close()` gives the sampler its own class back.
+"""
+
+from __future__ import annotations
+
+import pytest
+import torch
+from torch.utils.data import BatchSampler, DataLoader, DistributedSampler, RandomSampler, SequentialSampler
+
+import tensorquill
+
+
+class _Own:
+    """A sampler of a training loop's own, which says whether it shuffles and its rank."""
+
+    def __init__(self, order, shuffle=None, rank=None):
+        self.order = list(order)
+        if shuffle is not None:
+            self.shuffle = shuffle
+        if rank is not None:
+            self.rank = rank
+
+    def __iter__(self):
+        return iter(self.order)
+
+    def __len__(self):
+        return len(self.order)
+
+
+def test_sampler_info_reads_the_sampler_that_draws_its_shuffle_and_rank():
+    data = list(range(8))
+    distributed = DistributedSampler(data, num_replicas=2, rank=1, shuffle=False)
+    assert tensorquill.sampler_info(DataLoader(data, sampler=distributed, batch_size=2)) == (distributed, False, 1)
+    random = RandomSampler(data)
+    assert tensorquill.sampler_info(DataLoader(data, sampler=random, batch_size=2)) == (random, True, None)
+    sequential = DataLoader(data, batch_size=2)
+    assert tensorquill.sampler_info(sequential) == (sequential.sampler, False, None)
+    own = _Own(range(8), shuffle=True, rank=3)
+    batches = BatchSampler(own, batch_size=2, drop_last=False)
+    assert tensorquill.sampler_info(DataLoader(data, batch_sampler=batches)) == (own, True, 3)
+
+
+def test_a_tap_hands_out_the_batches_drawn_in_yield_order_and_then_none():
+    batches = BatchSampler(_Own([5, 2, 7, 1, 0]), batch_size=2, drop_last=False)
+    tap = tensorquill.tap_sampler(batches)
+    assert tap is not None
+    assert tap.pop_indices() is None
+    drawn = iter(batches)
+    assert [next(drawn), next(drawn)] == [[5, 2], [7, 1]]
+    assert tap.pop_indices() == [5, 2]
+    assert next(drawn) == [0]
+    assert [tap.pop_indices(), tap.pop_indices(), tap.pop_indices()] == [[7, 1], [0], None]
+    tap.close()
+
+
+class _Counted(_Own):
+    """Counts the items its iterator has produced, so a tap that drew one more than was asked is seen."""
+
+    produced = 0
+
+    def __iter__(self):
+        for item in self.order:
+            _Counted.produced += 1
+            yield item
+
+
+def test_a_tap_draws_nothing_ahead_and_hands_out_prefetched_batches_across_steps_and_passes():
+    _Counted.produced = 0
+    sampler = _Counted([[0, 1], [2, 3], [4, 5], [6, 7]])
+    tap = tensorquill.tap_sampler(sampler)
+    drawn = iter(sampler)
+    assert _Counted.produced == 0
+    first_step = [next(drawn), next(drawn)]
+    second_step = [next(drawn), next(drawn)]
+    assert _Counted.produced == 4 and first_step + second_step == [[0, 1], [2, 3], [4, 5], [6, 7]]
+    assert [tap.pop_indices() for _ in range(2)] == [[0, 1], [2, 3]]
+    assert [tap.pop_indices() for _ in range(2)] == [[4, 5], [6, 7]]
+    left = iter(sampler)
+    assert next(left) == [0, 1]
+    other = iter(sampler)
+    assert next(other) == [0, 1]
+    assert [tap.pop_indices(), tap.pop_indices()] == [[0, 1], None]
+    tap.close()
+
+
+def test_a_sampler_that_refuses_a_class_change_is_left_alone_and_yields():
+    class Refusing(_Own):
+        def __setattr__(self, name, value):
+            if name == "__class__":
+                raise TypeError("this sampler keeps its class")
+            super().__setattr__(name, value)
+
+    sampler = Refusing([3, 1, 2])
+    assert tensorquill.tap_sampler(sampler) is None
+    assert type(sampler) is Refusing and list(sampler) == [3, 1, 2]
+    assert tensorquill.tap_sampler([[0, 1], [2]]) is None
+
+
+def test_a_sampler_error_reaches_the_loop_as_it_was_raised_and_what_came_before_is_kept():
+    failure = ValueError("the shard is gone")
+
+    class Failing(_Own):
+        def __iter__(self):
+            yield [0, 1]
+            raise failure
+
+    sampler = Failing([])
+    tap = tensorquill.tap_sampler(sampler)
+    drawn = iter(sampler)
+    assert next(drawn) == [0, 1]
+    with pytest.raises(ValueError) as raised:
+        next(drawn)
+    assert raised.value is failure
+    assert [tap.pop_indices(), tap.pop_indices()] == [[0, 1], None]
+    tap.close()
+
+
+def test_a_pass_that_overflows_its_queue_hands_out_none_until_the_next_pass(monkeypatch):
+    from tensorquill import data
+
+    monkeypatch.setattr(data, "_FIFO_LIMIT", 3)
+    sampler = _Own([[0], [1], [2], [3], [4]])
+    tap = tensorquill.tap_sampler(sampler)
+    assert list(sampler) == [[0], [1], [2], [3], [4]]
+    assert tap.pop_indices() is None
+    drawn = iter(sampler)
+    assert next(drawn) == [0]
+    assert [tap.pop_indices(), tap.pop_indices()] == [[0], None]
+    tap.close()
+
+
+def test_a_skip_set_before_the_pass_leaves_the_prefix_out_once_and_the_sampler_yields_all():
+    sampler = _Own([[0], [1], [2], [3], [4]])
+    tap = tensorquill.tap_sampler(sampler)
+    tap.skip_batches(2)
+    assert list(sampler) == [[0], [1], [2], [3], [4]]
+    assert [tap.pop_indices() for _ in range(4)] == [[2], [3], [4], None]
+    drawn = iter(sampler)
+    assert next(drawn) == [0]
+    assert tap.pop_indices() == [0]
+    tap.close()
+
+
+def test_a_skip_set_after_prefetch_began_drops_the_queued_prefix_once():
+    sampler = _Own([[0], [1], [2], [3], [4]])
+    tap = tensorquill.tap_sampler(sampler)
+    drawn = iter(sampler)
+    assert next(drawn) == [0]
+    tap.skip_batches(2)
+    assert tap.pop_indices() is None
+    assert [next(drawn), next(drawn)] == [[1], [2]]
+    assert [tap.pop_indices(), tap.pop_indices()] == [[2], None]
+    assert list(drawn) == [[3], [4]]
+    assert [tap.pop_indices(), tap.pop_indices(), tap.pop_indices()] == [[3], [4], None]
+    again = iter(sampler)
+    assert next(again) == [0]
+    assert tap.pop_indices() == [0]
+    tap.close()
+
+
+def test_a_later_skip_replaces_one_not_applied_and_zero_cancels_it():
+    sampler = _Own([[0], [1], [2]])
+    tap = tensorquill.tap_sampler(sampler)
+    tap.skip_batches(2)
+    tap.skip_batches(1)
+    assert list(sampler) == [[0], [1], [2]]
+    assert [tap.pop_indices(), tap.pop_indices()] == [[1], [2]]
+    tap.skip_batches(2)
+    tap.skip_batches(0)
+    assert list(sampler) == [[0], [1], [2]]
+    assert tap.pop_indices() == [0]
+    tap.close()
+
+
+def test_a_tapped_sampler_copies_as_its_own_class_and_close_gives_its_class_back():
+    """Pickling a tapped sampler is not held here: it failed before the tap moved (PicklingError at cb90e4a5, read by
+    proof13/base_tap_copy_check.py) and still does; copying works and is held."""
+    import copy
+
+    sampler = DistributedSampler(list(range(8)), num_replicas=2, rank=1, shuffle=True, seed=3)
+    sampler.set_epoch(2)
+    want = list(sampler)
+    tap = tensorquill.tap_sampler(sampler)
+    assert type(sampler) is not DistributedSampler and isinstance(sampler, DistributedSampler)
+    assert type(sampler).__name__ == "DistributedSampler" and type(sampler).__qualname__ == "DistributedSampler"
+    for clone in (copy.copy(sampler), copy.deepcopy(sampler)):
+        assert type(clone) is DistributedSampler and clone.epoch == 2 and list(clone) == want
+    assert list(sampler) == want and sampler.epoch == 2
+    assert tap.pop_indices() == want[0]
+    tap.close()
+    assert type(sampler) is DistributedSampler
+    tap.close()
+    assert type(sampler) is DistributedSampler and list(sampler) == want
+
+
+def test_two_samplers_of_one_class_keep_their_own_queues_and_skips_and_one_closes_alone():
+    first = BatchSampler(_Own(range(6)), batch_size=2, drop_last=False)
+    second = BatchSampler(_Own(range(10, 16)), batch_size=3, drop_last=False)
+    tap_first, tap_second = tensorquill.tap_sampler(first), tensorquill.tap_sampler(second)
+    tap_second.skip_batches(1)
+    a, b = iter(first), iter(second)
+    assert [next(a), next(b), next(a), next(b)] == [[0, 1], [10, 11, 12], [2, 3], [13, 14, 15]]
+    assert [tap_first.pop_indices(), tap_second.pop_indices(), tap_first.pop_indices()] == [[0, 1], [13, 14, 15], [2, 3]]
+    tap_first.close()
+    tap_first.close()
+    assert type(first) is BatchSampler and type(second) is not BatchSampler
+    assert next(a) == [4, 5]
+    assert tap_first.pop_indices() == [4, 5]
+    again = iter(second)
+    assert next(again) == [10, 11, 12]
+    assert [tap_second.pop_indices(), tap_second.pop_indices()] == [[10, 11, 12], None]
+    assert list(iter(first)) == [[0, 1], [2, 3], [4, 5]] and tap_first.pop_indices() is None
+    tap_second.close()
+    assert type(second) is BatchSampler
+
+
+def test_sampler_info_keeps_what_it_cannot_tell_unknown():
+    own = _Own(range(4))
+    assert tensorquill.sampler_info(DataLoader(list(range(4)), sampler=own)) == (own, None, None)
+    assert tensorquill.sampler_info(object()) == (None, None, None)

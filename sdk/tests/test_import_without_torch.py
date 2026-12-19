@@ -26,7 +26,7 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 BLOCK = 'import sys\nsys.modules["torch"] = None\n'
 TORCH_NAMES = {"Router", "Session", "init", "batch_hash", "checkpoint_manifest", "load_manifest",
                "parameter_fingerprints",
-               "replica_spread", "spread_from_fingerprints", "scan"}
+               "replica_spread", "spread_from_fingerprints", "scan", "sampler_info", "tap_sampler"}
 FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "capture_routers", "capture_stats",
                   "capture_step", "capture_transfer", "data", "datawait", "distributed", "environment", "probe",
                   "router_registry", "system"]

@@ -998,8 +998,9 @@ def data_fields(
 
 
 
-def _sampler_info(loader: Any) -> tuple[Any, Any, Any]:
-    """The sampler holding the epoch, whether it shuffles (None: unknown), and its rank."""
+def sampler_info(loader: Any) -> tuple[Any, Any, Any]:
+    """(sampler, shuffle, data rank) of a loader: the sampler that draws its samples and holds the epoch (under any
+    batch samplers), whether it shuffles and its rank, each None where it cannot be told."""
     from torch.utils.data import DistributedSampler, RandomSampler, SequentialSampler
 
     sampler = getattr(loader, "sampler", None)
@@ -1019,6 +1020,8 @@ def _sampler_info(loader: Any) -> tuple[Any, Any, Any]:
         return sampler, False, None
     return sampler, getattr(sampler, "shuffle", None), getattr(sampler, "rank", None)
 
+
+_sampler_info = sampler_info
 
 _FIFO_LIMIT = 4096
 
@@ -1058,6 +1061,87 @@ def _plain_copy(obj: Any, base: type) -> Any:
         if hasattr(obj, name):
             object.__setattr__(clone, name, getattr(obj, name))
     return clone
+
+
+class _SamplerTap:
+    """What `tap_sampler` returns: the index batches one sampler has yielded in its current pass, handed out in order.
+
+    Each pass the sampler starts (at its iterator's first item) begins a new queue, so nothing of a pass before is
+    handed out. A pass that yields more than 4096 batches before they are taken loses its queue: `pop_indices` gives
+    None for the rest of that pass, and never a guess. The tap has one consumer: the loop that passes the indices on.
+    """
+
+    def __init__(self, target: Any, base: type) -> None:
+        self._target: Any = target
+        self._base: type | None = base
+        self._fifo: _Fifo | None = None
+        self._skip = 0
+
+    def skip_batches(self, count: int) -> None:
+        """Leave the first `count` batches out of what is observed, as a loader that skips them on a resume does; what
+        the sampler yields is not changed. Taken by the next pass the sampler starts; where a pass has already begun,
+        the first `count` batches it queued are dropped instead. Replaces a count not yet applied; 0 cancels it."""
+        self._skip = max(int(count), 0)
+
+    def pop_indices(self) -> Any:
+        """The next index batch the sampler yielded and that was not handed out yet, or None when there is none or the
+        pass's queue was lost."""
+        fifo = self._fifo
+        if fifo is None or fifo.lost:
+            return None
+        while self._skip > 0 and fifo.items:
+            fifo.items.popleft()
+            self._skip -= 1
+        return fifo.items.popleft() if fifo.items else None
+
+    def close(self) -> None:
+        """Give the sampler its own class back. Safe to call again."""
+        if self._target is not None and self._base is not None:
+            try:
+                self._target.__class__ = self._base
+            except (TypeError, AttributeError):
+                pass
+            self._target = self._base = None
+
+
+def tap_sampler(sampler: Any) -> _SamplerTap | None:
+    """Observe the index batches a sampler or batch sampler yields, in the order it yields them, for a training loop
+    that draws its own batches and passes each one's indices to `session.data`. The sampler's class is swapped for a
+    subclass of its own until `tap.close()`; it yields, raises, pickles and copies as before. Returns None, leaving the
+    sampler alone, when its class cannot be changed. Each tap has its own queue, also for two samplers of one class.
+    """
+    base = type(sampler)
+    tap = _SamplerTap(sampler, base)
+
+    def __iter__(self_sampler: Any) -> Iterator[Any]:
+        fifo = _Fifo()
+        tap._fifo = fifo
+        skip_left = tap._skip
+        tap._skip = 0
+        for item in base.__iter__(self_sampler):
+            if skip_left > 0:
+                skip_left -= 1
+                yield item
+                continue
+            if not fifo.lost:
+                if len(fifo.items) >= _FIFO_LIMIT:
+                    fifo.lost = True
+                    fifo.items.clear()
+                else:
+                    fifo.items.append(item)
+            yield item
+
+    def __reduce_ex__(self_sampler: Any, protocol: Any) -> Any:
+        return _plain_copy(self_sampler, base).__reduce_ex__(protocol)
+
+    tapped = type(base.__name__, (base,), {
+        "__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__,
+    })
+    try:
+        sampler.__class__ = tapped
+    except (TypeError, AttributeError):
+        return None
+    return tap
 
 
 def _recording_class(base: type) -> type:

@@ -24,12 +24,10 @@ from .. import router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ..capture import Session, init
 from ..data import (
-    _FIFO_LIMIT,
-    _Fifo,
-    _plain_copy,
-    _sampler_info,
     batch_token_stats,
     dataset_info,
+    sampler_info,
+    tap_sampler,
 )
 from ..disabled import DisabledSession
 from ..resume_config import build_config
@@ -600,24 +598,24 @@ class _TrainerBatchWatch:
         self._dataset = dataset_info(ds, revision=dataset_revision, name=dataset_name)
         base_loader = getattr(train_dataloader, "base_dataloader", None) or train_dataloader
         self._sampler, self._shuffle, self._data_rank = (
-            _sampler_info(base_loader) if base_loader is not None else (None, None, None)
+            sampler_info(base_loader) if base_loader is not None else (None, None, None)
         )
         self._start_epoch = start_epoch if isinstance(start_epoch, int) and not isinstance(start_epoch, bool) and start_epoch >= 0 else 0
         self._first_epoch = True
         self._resume_skip = _pos_int(skip_batches)
         self._epoch = -1
         self._batch_index = 0
-        self._fifo: _Fifo | None = None
-        self._skip_pending = 0
         self._pending: dict[int, dict[str, Any]] = {}
         self._pending_order: collections.deque[int] = collections.deque()
 
         self._sampler_target: Any = None
-        self._sampler_orig_cls: type | None = None
+        self._tap: Any = None
         if ids is None and train_dataloader is not None:
             target = _unwrap_batch_sampler(train_dataloader)
             if target is not None:
-                self._install_sampler_tap(target)
+                self._tap = tap_sampler(target)
+                if self._tap is not None:
+                    self._sampler_target = target
 
         self._had_gbs = "get_batch_samples" in trainer.__dict__
         self._orig_gbs = trainer.__dict__.get("get_batch_samples")
@@ -651,43 +649,6 @@ class _TrainerBatchWatch:
 
             trainer.training_step = wrapped_training_step
 
-    def _install_sampler_tap(self, target: Any) -> None:
-        base = type(target)
-        watch = self
-
-        def __iter__(self_sampler: Any) -> Any:
-            fifo = _Fifo()
-            watch._fifo = fifo
-            skip_left = watch._skip_pending
-            watch._skip_pending = 0
-            for item in base.__iter__(self_sampler):
-                if skip_left > 0:
-                    skip_left -= 1
-                    yield item
-                    continue
-                if not fifo.lost:
-                    if len(fifo.items) >= _FIFO_LIMIT:
-                        fifo.lost = True
-                        fifo.items.clear()
-                    else:
-                        fifo.items.append(item)
-                yield item
-
-        def __reduce_ex__(self_sampler: Any, protocol: Any) -> Any:
-            return _plain_copy(self_sampler, base).__reduce_ex__(protocol)
-
-        tap_cls = type(
-            base.__name__,
-            (base,),
-            {"__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__},
-        )
-        try:
-            target.__class__ = tap_cls
-        except (TypeError, AttributeError):
-            return
-        self._sampler_target = target
-        self._sampler_orig_cls = base
-
     def on_epoch_begin(self) -> None:
         if self._first_epoch:
             self._first_epoch = False
@@ -703,18 +664,13 @@ class _TrainerBatchWatch:
         sampler_skip = _pos_int(getattr(self._sampler_target, "skip_batches", 0))
         effective_skip = resume_skip if resume_skip > 0 else max(loader_skip, sampler_skip)
         self._batch_index = effective_skip
-        self._skip_pending = resume_skip if resume_skip > 0 else (loader_skip if sampler_skip == 0 else 0)
+        if self._tap is not None:
+            self._tap.skip_batches(resume_skip if resume_skip > 0 else (loader_skip if sampler_skip == 0 else 0))
 
     def _pop_indices(self, batch: Any) -> Any:
         if self._ids is not None:
             return self._ids(batch)
-        fifo = self._fifo
-        if fifo is None or fifo.lost:
-            return None
-        while self._skip_pending > 0 and fifo.items:
-            fifo.items.popleft()
-            self._skip_pending -= 1
-        return fifo.items.popleft() if fifo.items else None
+        return self._tap.pop_indices() if self._tap is not None else None
 
     def _on_batch_samples(self, batch_samples: list[Any]) -> None:
         if self._epoch < 0:
@@ -802,12 +758,9 @@ class _TrainerBatchWatch:
                 else:
                     trainer.__dict__.pop("training_step", None)
             self._trainer = None
-        if self._sampler_target is not None and self._sampler_orig_cls is not None:
-            try:
-                self._sampler_target.__class__ = self._sampler_orig_cls
-            except (TypeError, AttributeError):
-                pass
-            self._sampler_target = self._sampler_orig_cls = None
+        if self._tap is not None:
+            self._tap.close()
+            self._sampler_target = None
         self._pending.clear()
         self._pending_order.clear()
 

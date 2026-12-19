@@ -74,12 +74,8 @@ ALLOWED: dict[str, dict[str, int]] = {
         "_next_step": 2,
     },
     "integrations/huggingface.py": {
-        "_FIFO_LIMIT": 1,
-        "_Fifo": 1,
         "_newest_scalars": 1,
         "_phase": 3,
-        "_plain_copy": 1,
-        "_sampler_info": 1,
         "_suggested_step": 1,
     },
     "integrations/lightning.py": {
