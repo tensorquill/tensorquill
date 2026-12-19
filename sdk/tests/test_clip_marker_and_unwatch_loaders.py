@@ -6,6 +6,7 @@ with `watch_accelerator` import Accelerate inside the test and skip without it.
 
 from __future__ import annotations
 
+import copy
 import inspect
 import threading
 import time
@@ -887,6 +888,208 @@ def test_a_cached_loader_next_still_fetches_after_the_timer_is_removed(stop):
         session.close()
     assert fetch().item() == 12
     assert next(batches).item() == 13
+    session.close()
+
+
+def _fetched(*fetches):
+    """An iterator whose items are what each of `fetches` returns when called, for `_train`."""
+    for fetch in fetches:
+        yield fetch()
+
+
+@pytest.mark.parametrize("gap", ["unwatch", "close"])
+def test_a_loader_next_bound_before_the_timer_went_out_and_in_again_counts_once(clock, gap):
+    """A caller that kept an iterator's bound `__next__` across `unwatch_loaders()` and `watch_loaders()`, or across
+    `close()` and a new session's watch, fetches through the timer it was bound to, which is no longer the one
+    installed: the session now watching on that thread counts the fetch once, as it counts one through the iterator."""
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    assert session.watch_loaders()
+    batches = iter(DataLoader(_Costly(clock, 2.0), batch_size=1))
+    fetch = batches.__next__
+    if gap == "unwatch":
+        session.unwatch_loaders()
+        assert session.watch_loaders()
+    else:
+        session.close()
+        session = _open(model, grads=False, weights=False)
+        assert session.watch_loaders()
+    assert fetch.__func__ is not _BaseDataLoaderIter.__dict__["__next__"]
+    _train(session, model, opt, clock, _fetched(fetch, batches.__next__))
+    session.close()
+    assert [r["data_wait"] for r in _steps(session._sink.records)] == [2.0, 2.0]
+
+
+def test_a_loader_next_bound_before_the_timer_went_out_counts_nothing_on_another_thread(clock):
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    assert session.watch_loaders()
+    batches = iter(DataLoader(_Costly(clock, 2.0), batch_size=1))
+    fetch = batches.__next__
+    session.unwatch_loaders()
+    assert session.watch_loaders()
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        _train(session, model, opt, clock, _fetched(lambda: worker.submit(fetch).result(timeout=10), fetch))
+    session.close()
+    assert [r["data_wait"] for r in _steps(session._sink.records)] == [0.0, 2.0]
+
+
+class _Failing(_Costly):
+    """Its first item takes `cost` and raises; the others are `_Costly`'s."""
+
+    def __getitem__(self, i: int) -> torch.Tensor:
+        if i == 0:
+            self.clock.now += self.cost
+            raise RuntimeError("unreadable sample")
+        return super().__getitem__(i)
+
+
+@pytest.mark.parametrize("bound", ["before the timer went out", "to the timer installed"])
+def test_a_fetch_that_raises_puts_the_mark_down_and_its_time_counts_as_before(clock, bound):
+    """A fetch that raises, through a bound `__next__` of either timer: the session's fetching mark is down after it,
+    its time is in the wait as the timer counted a fetch that raised before, and the next fetch counts; an exhausted
+    loader's `StopIteration` leaves the mark down too."""
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    assert session.watch_loaders()
+    batches = iter(DataLoader(_Failing(clock, 2.0, n=2), batch_size=1))
+    if bound == "before the timer went out":
+        fetch = batches.__next__
+        session.unwatch_loaders()
+        assert session.watch_loaders()
+    else:
+        fetch = batches.__next__
+    with pytest.raises(RuntimeError, match="unreadable sample"):
+        fetch()
+    assert session._fetching is False
+    _train(session, model, opt, clock, _fetched(fetch, lambda: next(iter(DataLoader(_Costly(clock, 2.0, n=1))))))
+    with pytest.raises(StopIteration):
+        fetch()
+    assert session._fetching is False
+    session.close()
+    assert [r["data_wait"] for r in _steps(session._sink.records)] == [4.0, 2.0]
+
+
+@pytest.mark.parametrize("chain", ["over the timer", "under a new timer"])
+def test_a_fetch_through_a_chain_another_library_wrapped_counts_once(clock, chain):
+    """A library's wrapper over the timer, which `unwatch_loaders()` cannot take out, so the timer stays installed
+    under it and counts again once watched; or a wrapper a library put in after the timer went out, over the timer it
+    had kept, under which the next `watch_loaders()` installs a new timer. Either way a fetch counts once."""
+    original = _BaseDataLoaderIter.__dict__["__next__"]
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    assert session.watch_loaders()
+    kept = _BaseDataLoaderIter.__dict__["__next__"]
+    seen = []
+
+    def theirs(self):
+        seen.append(1)
+        return kept(self)
+
+    try:
+        if chain == "over the timer":
+            _BaseDataLoaderIter.__next__ = theirs
+            session.unwatch_loaders()
+        else:
+            session.unwatch_loaders()
+            assert _BaseDataLoaderIter.__dict__["__next__"] is original
+            _BaseDataLoaderIter.__next__ = theirs
+        assert session.watch_loaders()
+        _train(session, model, opt, clock, iter(DataLoader(_Costly(clock, 2.0), batch_size=1)))
+        session.close()
+    finally:
+        _BaseDataLoaderIter.__next__ = original
+    assert len(seen) == 2
+    assert [r["data_wait"] for r in _steps(session._sink.records)] == [2.0, 2.0]
+
+
+@pytest.mark.parametrize("stop", ["unwatch_loaders", "close"])
+def test_one_of_two_sessions_stopping_during_a_fetch_leaves_the_others_wait_counted_once(clock, stop):
+    """Two sessions on one thread watch; from another thread one stops watching (or closes) while the fetch is under
+    way. The other counts the fetch once; the one that stopped counts nothing of it."""
+    original = _BaseDataLoaderIter.__dict__["__next__"]
+    models = [_model(), _model()]
+    opts = [torch.optim.SGD(m.parameters(), lr=0.01) for m in models]
+    stopping, staying = [_open(m, grads=False, weights=False, run_id=name) for m, name in zip(models, "ab")]
+    assert stopping.watch_loaders() and staying.watch_loaders()
+
+    class DuringFetch(_Costly):
+        def __getitem__(self, i):
+            worker.submit(getattr(stopping, stop)).result(timeout=10)
+            return super().__getitem__(i)
+
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        batch = next(iter(DataLoader(DuringFetch(clock, 4.0), batch_size=1)))
+    assert batch.shape == (1, 4) and not stopping._fetching and not staying._fetching
+    for model, opt in zip(models, opts):
+        _backward(model)
+        opt.step()
+    stopping.close()
+    staying.close()
+    assert _BaseDataLoaderIter.__dict__["__next__"] is original
+    assert [r["data_wait"] for r in _steps(staying._sink.records)] == [4.0]
+    assert ["data_wait" in r for r in _steps(stopping._sink.records)] == ([False] if stop == "unwatch_loaders" else [])
+
+
+class _CountedClock(Clock):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls = 0
+
+    def __call__(self) -> float:
+        self.calls += 1
+        return self.now
+
+
+@pytest.mark.parametrize("fetch", ["a loader's on another thread", "time_data's once its timing stopped"])
+def test_a_fetch_no_timer_counts_reads_no_clock(monkeypatch, fetch):
+    """A fetch no session counts is passed through untimed: the clock is not read for it."""
+    counted = _CountedClock()
+    monkeypatch.setattr(time, "perf_counter", counted)
+    session = _open(_model(), grads=False, weights=False)
+    assert session.watch_loaders()
+    if fetch == "a loader's on another thread":
+        loader = DataLoader(_Costly(counted, 2.0), batch_size=1)
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            before = counted.calls
+            assert worker.submit(lambda: next(iter(loader))).result(timeout=10).shape == (1, 4)
+    else:
+        batches = iter(session.time_data([1, 2]))
+        session.unwatch_loaders()
+        before = counted.calls
+        assert next(batches) == 1
+    assert counted.calls == before
+    session.close()
+
+
+def test_a_fetch_under_no_grad_with_the_model_training_still_counts(clock):
+    """Only the model in eval mode with gradients off reads as an evaluation that is not marked: a loop that fetches
+    its batch inside `torch.no_grad()` with the model training is waiting on its data."""
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    assert session.watch_loaders()
+    batches = iter(DataLoader(_Costly(clock, 2.0), batch_size=1))
+
+    def without_grad():
+        with torch.no_grad():
+            return next(batches)
+
+    _train(session, model, opt, clock, _fetched(without_grad, without_grad))
+    session.close()
+    assert [r["data_wait"] for r in _steps(session._sink.records)] == [2.0, 2.0]
+
+
+def test_a_time_data_iterator_is_its_own_iterator_and_the_wrapper_copies():
+    session = _open(_model(), grads=False, weights=False)
+    batches = iter(session.time_data([1, 2, 3]))
+    assert iter(batches) is batches and list(batches) == [1, 2, 3]
+    copied = copy.copy(session.time_data([4, 5]))
+    assert len(copied) == 2 and list(copied) == [4, 5]
     session.close()
 
 

@@ -57,10 +57,10 @@ _timed_next: Any = None
 
 
 def _timer(original: Any) -> Any:
-    """A bound method cached by a caller must still reach its original after unwatch or a new installation."""
+    """The timer over `original`, made anew each time it is installed. A bound `__next__` a caller kept still reaches
+    `original` once this timer is taken out, and a fetch through it counts for the sessions watching then, once: a
+    timer inside another's fetch counts nothing again (`_counts`)."""
     def timed(iterator: Any) -> Any:
-        if timed is not _timed_next:
-            return original(iterator)
         return _fetch(iterator, original)
 
     return timed
@@ -95,8 +95,6 @@ def _counts(session: "Session", thread: int) -> bool:
 
 
 def _counting() -> list[tuple["Session", int]]:
-    if not _watching:
-        return []
     thread = threading.get_ident()
     return [(s, s._loader_watch) for s in _watching if _counts(s, thread)]
 
@@ -125,7 +123,7 @@ def unwatch(session: "Session") -> None:
     if session in _watching:
         _watching.remove(session)
         session._loader_watch += 1
-    if not _watching and _original_next is not None:
+    if not _watching:
         if _BaseDataLoaderIter.__dict__.get("__next__") is _timed_next:
             _BaseDataLoaderIter.__next__ = _original_next  # type: ignore[method-assign]
             _original_next = _timed_next = None
@@ -169,6 +167,6 @@ class _TimedIterator:
         try:
             return next(self._iterator)
         finally:
-            if session._data_timing and session._data_timer_generation == generation:
+            if session._data_timer_generation == generation:
                 session._pending_data_wait += time.perf_counter() - start
             session._fetching = False

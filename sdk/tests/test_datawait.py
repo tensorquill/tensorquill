@@ -9,8 +9,12 @@ sleep, and adds to the time outside the wait."""
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 import torch
@@ -358,6 +362,27 @@ def test_lightning_times_the_fetch_not_the_transfer(tmp_path, monkeypatch):
     # phase; Lightning fetches one training batch ahead, so a fifth fetch lands in the last step
     # on macOS, and after it (not recorded) on Linux CI: four or five fetches, never a move.
     _assert_fetch_timed(sink.records, 5, fewest=4)
+
+
+def test_unwatching_a_session_that_does_not_watch_changes_nothing_also_before_any_watch():
+    """In a fresh process, before any session has watched: `datawait.unwatch` of a session that does not watch, twice,
+    raises nothing and leaves `__next__` as it was."""
+    script = (
+        "import torch, tensorquill\n"
+        "from tensorquill import datawait\n"
+        "from torch.utils.data.dataloader import _BaseDataLoaderIter\n"
+        "before = vars(_BaseDataLoaderIter)['__next__']\n"
+        "session = tensorquill.init(torch.nn.Linear(2, 2), sink=tensorquill.MemorySink())\n"
+        "datawait.unwatch(session)\n"
+        "datawait.unwatch(session)\n"
+        "assert vars(_BaseDataLoaderIter)['__next__'] is before and not datawait._watching\n"
+        "session.close()\n"
+        "print('left alone')\n"
+    )
+    src = Path(__file__).resolve().parents[1] / "src"
+    done = subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, timeout=300,
+                          env={**os.environ, "PYTHONPATH": str(src)})
+    assert done.returncode == 0 and done.stdout.strip() == "left alone", done.stdout + done.stderr
 
 
 def test_another_wrapper_on_top_is_never_broken():

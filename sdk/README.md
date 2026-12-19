@@ -360,7 +360,7 @@ At each weight check the check reads `frozen_samples` (64 by default) fixed posi
 
 ## GPU memory, NVML and data wait
 
-`tensorquill.init(model, system=True)` records, at each flush, the CUDA allocator's counters and, with the `nvml` extra, NVML's readings. `data_wait=True` records `data_wait` and `step_time` per step: the host time spent fetching batches. `session.watch_loaders()` turns it on later, and answers True when that call started it; `session.unwatch_loaders()` turns it off again, unless the session timed its data through `time_data` before that `watch_loaders()`, whose timing stays on. A fetch interrupted by stopping and restarting timing is left out of `data_wait`. A cached DataLoader `__next__` still works after you stop watching. An evaluation under `session.phase("eval")` is left out of both timings.
+`tensorquill.init(model, system=True)` records, at each flush, the CUDA allocator's counters and, with the `nvml` extra, NVML's readings. `data_wait=True` records `data_wait` and `step_time` per step: the host time spent fetching batches. `session.watch_loaders()` turns it on later, and answers True when that call started it; `session.unwatch_loaders()` turns it off again, unless the session timed its data through `time_data` before that `watch_loaders()`, whose timing stays on. A fetch interrupted by stopping and restarting timing is left out of `data_wait`. A cached DataLoader `__next__` still works after you stop watching, and its fetches count once when a session watches again. An evaluation under `session.phase("eval")` is left out of both timings.
 
 - `memory_growth`: allocated memory rose at six readings in a row, by at least 5% and 64 MiB.
 - `memory_pressure`: reserved memory at 95% or more of the device total.
