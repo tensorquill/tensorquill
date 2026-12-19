@@ -175,6 +175,26 @@ def test_a_marker_made_after_a_compiled_clip_still_records():
     assert record["clip_grad_norm"] == pytest.approx(norms[0], rel=1e-6)
 
 
+def test_a_marker_sees_a_compiled_clip_then_a_plain_one_after_a_plain_clip_before_it():
+    """One plain clip already this session, then a marker around a function that clips once inside a compiled region
+    and once outside: the plain clip after the compiled one must not set the count back to what the marker read."""
+    model = _model()
+    session = _open(model)
+    compiled = torch.compile(lambda params: torch.nn.utils.clip_grad_norm_(params, 0.05), backend="eager")
+    norms = []
+
+    def clip(params):
+        norms.append(torch.nn.utils.clip_grad_norm_(params, 0.05).item())
+        marker = session.before_clip(params)
+        norms.append(compiled(params).item())
+        norm = torch.nn.utils.clip_grad_norm_(params, 0.05)
+        norms.append(norm.item())
+        marker.record(norm)
+
+    [record] = _one_step(session, model, torch.optim.SGD(model.parameters(), lr=0.01), clip)
+    assert record["clip_grad_norm"] == pytest.approx(sum(n * n for n in norms) ** 0.5, rel=1e-6)
+
+
 @pytest.mark.parametrize("calls", ["twice", "none_then_norm", "none", "never"])
 def test_record_records_once_and_none_or_never_records_nothing(calls):
     model = _model()

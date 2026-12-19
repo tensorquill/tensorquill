@@ -518,7 +518,8 @@ def _clip_grad_norm_wrapper(parameters: Any, *args: Any, **kwargs: Any) -> Any:
 
 class _ClipCall:
     """What `record_grad_norm` writes as `Session._clip_calls` under `torch.compile`: a new object at each
-    call, unequal to any count, so a wrapper that compares the count before and after sees the call."""
+    call, unequal to any count, so a wrapper that compares the count before and after sees the call. A clip recorded
+    outside a compiled region writes a count above every one the session held before, never one a marker read."""
 
     __slots__ = ()
 
@@ -780,6 +781,7 @@ class Session:
         self._clip_unread_said = False
         self._foreign_steps = 0
         self._clip_calls: int | _ClipCall = 0
+        self._clip_calls_most = 0
         self._clip_step_calls = 0
         self._clip_whole: bool | None = None
         self._ring_clip_seen: list[bool] = []
@@ -2242,8 +2244,8 @@ class Session:
             self._clip_whole = False
         else:
             self._clip_whole = bool(whole) and self._clip_whole is not False
-            calls = self._clip_calls
-            self._clip_calls = calls + 1 if type(calls) is int else 1
+            self._clip_calls_most += 1
+            self._clip_calls = self._clip_calls_most
             self._clip_step_calls += 1
 
     def log(self, values: Mapping[str, Any] | None = None, *, step: Any = None, whole: bool = False,
