@@ -172,6 +172,22 @@ def test_log_after_step_during_handoff_writes_one_scalar_row(every):
         (0, 0, {"after": 2})]
 
 
+def test_log_after_step_from_a_handler_after_the_flush_copied_the_row():
+    session, model, opt = _open()
+    with session:
+        _step(model, opt)
+        tracer, fired = _at_line(capture.Session._flush_ring, "block = self._assemble_block(data, values, on_writer=False)",
+                                 lambda: session.log_after_step({"late": 2}))
+        sys.settrace(tracer)
+        try:
+            session.flush()
+        finally:
+            sys.settrace(None)
+    assert fired[0]
+    assert [(r["step"], r.get("seq")) for r in session._sink.records if r.get("scalars", {}).get("late") == 2] == [
+        (0, 0)]
+
+
 def test_log_after_step_keeps_the_write_and_warns_once_on_a_lock_timeout(monkeypatch):
     session, model, opt = _open()
     _step(model, opt)

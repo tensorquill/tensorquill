@@ -338,6 +338,26 @@ def test_log_after_step_rechecks_the_row_after_device_addition(during):
     assert rows == ([(0, {"loss": 2.0, "extra": 1})] if during in ("flush", "step") else [])
 
 
+def test_log_after_step_never_overwrites_a_newer_value_with_a_stale_sum():
+    model = _model()
+    session, sink, _ = _open(model, auto_step=False)
+    replacements = []
+
+    class ReplaceDuringEveryAdd(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if func.__name__ in ("add", "__add__", "__radd__"):
+                replacements.append(len(replacements) + 10)
+                session.log_after_step({"loss": torch.tensor(float(replacements[-1]))})
+            return func(*args, **(kwargs or {}))
+
+    with session:
+        session.log(loss=torch.tensor(3.0))
+        session.step()
+        with ReplaceDuringEveryAdd(), pytest.warns(RuntimeWarning, match="log_after_step"):
+            session.log_after_step({"loss": torch.tensor(2.0)}, add=True)
+    assert _by_step(sink.records)[0]["loss"] == replacements[-1]
+
+
 def test_log_after_step_refuses_a_bad_report_as_a_unit_even_under_warnings_as_errors():
     model = _model()
     session, sink, opt = _open(model)

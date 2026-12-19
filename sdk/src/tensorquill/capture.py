@@ -2387,15 +2387,17 @@ class Session:
                     count, number, size = self._completed_scalar_target()
                     if before is None:
                         committed, step = count, number
-                    if not size or committed != count:
+                    # A handler on the thread doing a handoff cannot wait for its own copy.
+                    if not size or committed != count or self._freezers:
                         self._append_scalar_record(step, converted)
                         return
                     row = self._ring_scalars[size - 1]
-                    if (not add or attempt == 100 or
-                            (before is not None and all(row.get(k) is before.get(k) for k in converted))):
+                    if not add or (before is not None and all(row.get(k) is before.get(k) for k in converted)):
                         self._ring_scalars[size - 1] = {**row, **update}
                         self._mark_held("scalars")
                         return
+                    if attempt == 100:
+                        break
                     before = row
                 finally:
                     if locked:
