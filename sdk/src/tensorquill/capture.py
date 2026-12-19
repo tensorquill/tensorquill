@@ -523,6 +523,26 @@ class _ClipCall:
     __slots__ = ()
 
 
+class _ClipMarker:
+    """What `Session.before_clip` returns: `record(norm)` records the norm once, through `record_grad_norm`, when
+    the checks made at `before_clip` passed and no clip was recorded for the session since the marker was made."""
+
+    __slots__ = ("_session", "_calls")
+
+    def __init__(self, session: "Session | None", calls: "int | _ClipCall" = 0) -> None:
+        self._session = session
+        self._calls = calls
+
+    def record(self, norm: Any) -> None:
+        """Record `norm`, the total L2 norm before clipping that the caller's clipping function returned. Only the
+        first call does anything: a second, or a first given None, records nothing. Nothing is read from the tensor
+        here; `record_grad_norm`'s rules decide whether it is recorded, and on a session closed or stopped since
+        `before_clip` it records nothing."""
+        session, self._session = self._session, None
+        if session is not None and norm is not None and session._clip_calls == self._calls:
+            session.record_grad_norm(norm)
+
+
 def _clip_is_l2(args: tuple[Any, ...], kwargs: dict[str, Any]) -> bool:
     """Whether a `clip_grad_norm_(parameters, max_norm, norm_type=2.0, ...)` call computes an
     L2 norm, the only kind recorded. Torch's and Accelerate's both take `norm_type` after
@@ -955,6 +975,7 @@ class Session:
                 self._pinned_mode = self.pinned_flush = True
         self._system = SystemReadings(self.device) if system else None
         self._data_timing = False
+        self._timed_before_loaders = False
         self._data_thread = threading.get_ident()
         self._fetching = False
         self._pending_data_wait = 0.0
@@ -2130,6 +2151,29 @@ class Session:
         held = self._updates_handed == "held" or self._update_recorded or self._updates_tracker.holds_any(optimizer)
         self._updates_handed = "held" if held else "unheld"
         self._step_account.take_reader_skipped(optimizer)
+
+    def before_clip(self, parameters: Any, *, norm_type: Any = 2.0) -> _ClipMarker:
+        """Call before a clipping function of your own runs, and give the norm it returns to the marker's
+        `record(norm)`: `marker = session.before_clip(params, norm_type=2.0)`, `norm = my_clip(params, 1.0)`,
+        `marker.record(norm)`. The norm is recorded as `clip_grad_norm`, as `record_grad_norm(norm)` does, when the
+        checks `torch.nn.utils.clip_grad_norm_` is watched under pass: `parameters` (a list, or one tensor) holds one
+        of the session's trainable parameters, or one frozen at `init` and trainable now; `norm_type` reads as 2 (an
+        L1 or max norm is not added to a step's L2 total); and clipping is watched (not `init(..., clip_norm=False)`).
+        When the function clipped through `torch.nn.utils.clip_grad_norm_`, whose own call was recorded, `record`
+        records nothing, so the norm is on the step once; so too inside a compiled region. Nothing is read from a
+        tensor: the checks compare object ids on the host.
+
+        `parameters` must be readable twice: a generator such as `model.parameters()` raises `TypeError`, since
+        reading it here would leave the clipping function part of it; pass `list(model.parameters())`. On a closed
+        session, or one whose capture stopped, nothing is checked and the marker records nothing."""
+        if self._closed_call("before_clip()"):
+            return _ClipMarker(None)
+        if not isinstance(parameters, torch.Tensor) and iter(parameters) is parameters:
+            raise TypeError("before_clip() reads the parameters, which would use up an iterator before the clipping "
+                            "function reads it; pass a list, such as list(model.parameters())")
+        if self._clip_watched and _clip_is_l2((), {"norm_type": norm_type}) and _clips_session(self, parameters):
+            return _ClipMarker(self, self._clip_calls)
+        return _ClipMarker(None)
 
     @torch.no_grad()
     def record_grad_norm(self, norm: torch.Tensor | float, *, whole: bool = False) -> None:
@@ -4770,14 +4814,35 @@ class Session:
             return
         self._ticks += 1
 
-    def watch_loaders(self) -> None:
+    def watch_loaders(self) -> bool:
         """Record the host time this thread spends in `next()` on any PyTorch `DataLoader`
-        during training, as `data_wait` on each step, until the session closes. See
-        `tensorquill.datawait`. `init(..., data_wait=True)` calls it."""
+        during training, as `data_wait` on each step, until the session closes or `unwatch_loaders()`. See
+        `tensorquill.datawait`. `init(..., data_wait=True)` calls it. Returns True when this call started the
+        timing, and False when the session already timed its loaders, is closed or its capture stopped, so a
+        caller undoes with `unwatch_loaders()` only what it started."""
         if self._closed_call("watch_loaders()"):
-            return
+            return False
+        started = self not in datawait._watching
+        if started:
+            self._timed_before_loaders = self._data_timing
         self._start_data_timing()
         datawait.watch(self)
+        return started
+
+    def unwatch_loaders(self) -> None:
+        """Undo `watch_loaders()`: the `DataLoader` timer stops counting for this session, and unless the session
+        recorded `data_wait` before the `watch_loaders()` that started the timer (through `time_data`), its steps
+        carry no `data_wait` again, the step under way too. A `time_data` iterator made after that
+        `watch_loaders()` then stops counting as well; call `time_data` again to time it. `watch_loaders()` turns
+        the timer on again; when the timing was off in between, the first step after it has only the fetches made
+        since and no `step_time`.
+        Nothing on a session whose loaders are not timed, or a closed one (closing took the timer off)."""
+        if self._closed or self not in datawait._watching:
+            return
+        datawait.unwatch(self)
+        if not self._timed_before_loaders:
+            self._data_timing = False
+            self._pending_data_wait = 0.0
 
     def time_data(self, iterable: Any) -> "datawait.TimedData":
         """`for batch in session.time_data(loader):` records the host time spent fetching each
