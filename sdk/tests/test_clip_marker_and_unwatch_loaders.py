@@ -6,6 +6,7 @@ with `watch_accelerator` import Accelerate inside the test and skip without it.
 
 from __future__ import annotations
 
+import inspect
 import threading
 import time
 import warnings
@@ -319,12 +320,13 @@ def test_an_iterator_that_can_be_read_once_is_not_read_and_the_marker_records_no
     params = make(model)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
-        marker = session.before_clip(params)
+        marker = session.before_clip(params); line = inspect.currentframe().f_lineno
         assert len(list(params)) == 4  # not used up
         marker.record(torch.tensor(1.0))
         session.before_clip(make(model)).record(torch.tensor(1.0))
-    said = [str(w.message) for w in caught if "before_clip()" in str(w.message)]
-    assert len(said) == 1 and "pass a list" in said[0]
+    [said] = [w for w in caught if "before_clip()" in str(w.message)]
+    assert "pass a list" in str(said.message) and "used up" in str(said.message)
+    assert (said.filename, said.lineno) == (__file__, line)
     torch.nn.utils.clip_grad_norm_(model.parameters(), 0.05)
     opt.step()
     session.close()
@@ -332,14 +334,30 @@ def test_an_iterator_that_can_be_read_once_is_not_read_and_the_marker_records_no
     assert record["clip_grad_norm"] < 1.0 and "clip_calls" not in record
 
 
-@pytest.mark.parametrize("given", [None, 3.0, lambda model: model.parameters()])
+class _IterRaises:
+    def __iter__(self):
+        raise RuntimeError("planted")
+
+
+@pytest.mark.parametrize("given", [None, 3.0, _IterRaises(), lambda model: model.parameters()])
 def test_before_clip_never_raises_for_what_it_cannot_read_also_with_warnings_as_errors(given):
+    """What cannot be read is said once a session, by its type, and only an iterator is called one that would be
+    used up; with warnings made errors nothing raises and nothing is recorded."""
     model = _model()
+    make = (lambda: given(model)) if callable(given) else (lambda: given)
+    session = _open(model)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        session.before_clip(make()).record(torch.tensor(1.0))
+        session.before_clip(make()).record(torch.tensor(1.0))
+    [said] = [str(w.message) for w in caught if "before_clip()" in str(w.message)]
+    assert type(make()).__name__ in said and ("used up" in said) == callable(given)
+    assert session._clip_calls == 0
+    session.close()
     session = _open(model)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        marker = session.before_clip(given(model) if callable(given) else given)
-        marker.record(torch.tensor(1.0))
+        session.before_clip(make()).record(torch.tensor(1.0))
     assert session._clip_calls == 0
     session.close()
 

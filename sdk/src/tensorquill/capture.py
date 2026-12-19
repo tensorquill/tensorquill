@@ -2184,27 +2184,26 @@ class Session:
 
         `parameters` must be readable twice: pass `list(model.parameters())`. A generator such as
         `model.parameters()` is not read, since reading it here would leave the clipping function part of it, and
-        neither is something that holds no parameters at all: the marker then records nothing, and the session says
-        why once, in a warning that never raises. A clip the function makes through
+        neither is something that cannot be read as a list (None, a number): the marker then records nothing, and
+        the session says why once, in a warning that never raises and names the line that called `before_clip`. A clip the function makes through
         `torch.nn.utils.clip_grad_norm_` is still recorded by torch's own watch. On a closed session, or one whose
         capture stopped, nothing is checked and the marker records nothing."""
         if self._closed_call("before_clip()"):
             return _ClipMarker(None)
         if not isinstance(parameters, torch.Tensor):
             try:
-                read_once = iter(parameters) is parameters
-            except TypeError:
-                read_once = True
-            if read_once:
+                unread = ("an iterator, which would be used up before the clipping function reads it"
+                          if iter(parameters) is parameters else None)
+            except Exception:  # noqa: BLE001  never raises into training
+                unread = "which cannot be read as a list of parameters"
+            if unread is not None:
                 if not self._clip_unreadable_said:
                     self._clip_unreadable_said = True
                     _warn(
-                        f"TensorQuill's before_clip() was given a {type(parameters).__name__}, not a list of parameters "
-                        "or one tensor: an iterator would be used up before the clipping function reads it, so it "
-                        "was not read and this marker records no clip_grad_norm (pass a list, such as "
-                        "list(model.parameters())). A clip made through torch.nn.utils.clip_grad_norm_ is still "
-                        "recorded. Said once per session.",
-                        stacklevel=3,
+                        f"TensorQuill's before_clip() was given a {type(parameters).__name__}, {unread}, so it was "
+                        "not read and this marker records no clip_grad_norm (pass a list, such as "
+                        "list(model.parameters()), or one tensor). A clip made through "
+                        "torch.nn.utils.clip_grad_norm_ is still recorded. Said once per session."
                     )
                 return _ClipMarker(None)
         if self._clip_watched and _clip_is_l2((), {"norm_type": norm_type}) and _clips_session(self, parameters):

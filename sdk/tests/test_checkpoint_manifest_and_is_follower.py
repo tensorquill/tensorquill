@@ -440,6 +440,23 @@ def test_every_order_of_saves_and_steps_puts_each_kept_save_on_one_record_once(w
             ev.build_evidence(sink.records)
 
 
+def test_a_save_before_the_first_step_displaced_later_goes_on_the_oldest_record_free_of_a_save(tmp_path):
+    """The early save rides the first step's record; a save that names that step later (`after_step=0`, as one that
+    completed in the background does) takes the record, and the early save goes on the oldest later record that
+    carries no save, not the newest and not under `more_saves`."""
+    model, optimizer, session, sink = _session()
+    session.checkpoint({"model": model.state_dict(), "step": 100}, event="save")
+    for _ in range(3):
+        _step(model, optimizer)
+    torch.save(optimizer.state_dict(), tmp_path / "optimizer.pt")
+    session.checkpoint_files(tmp_path, after_step=0)
+    session.close()
+    held = {r["step"]: r.get("checkpoint") for r in sink.records if "step" in r and r.get("seq") is None}
+    assert held[0]["save"]["after_step"] == 0 and "more_saves" not in held[0]
+    assert held[1]["save"]["after_step"] is None and held[1]["save"]["counters"]["step"] == 100
+    assert held[2] is None
+
+
 def _resumed_records(early, left_out):
     """Two attempts with Adam: the first saves before its first step when `early`, steps once and saves, which takes
     the early save's place on the step's record; the second loads that last save, with `left_out` left out of what it
