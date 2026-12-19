@@ -624,7 +624,7 @@ def test_a_late_value_logged_on_another_thread_during_a_flush_is_kept_or_said(mo
 
 
 def test_adding_to_the_newest_step_reads_no_tensor_under_the_lock(wandb_):
-    """`_add_to_newest` (the loss of an optimizer that steps after the lead) adds a tensor to the newest step's value: a
+    """`log_after_step` (the loss of an optimizer that steps after the lead) adds a tensor to the newest step's value: a
     device operation, which must not run under the scalars lock. On b1baf424 it ran under it."""
     session, model, opt = _open()
     _step(model, opt)
@@ -638,7 +638,7 @@ def test_adding_to_the_newest_step_reads_no_tensor_under_the_lock(wandb_):
             return super().__torch_function__(func, types, args, kwargs or {})
 
     session._ring_scalars[-1] = {**session._ring_scalars[-1], "loss": torch.tensor(1.0, dtype=torch.float64).as_subclass(Probe)}
-    session._add_to_newest("loss", torch.tensor(2.0))
+    session.log_after_step({"loss": torch.tensor(2.0)}, add=True)
     assert seen and not any(seen), seen
     assert float(session._ring_scalars[-1]["loss"]) == 3.0
     session.close()

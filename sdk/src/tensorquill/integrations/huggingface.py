@@ -226,10 +226,7 @@ class TensorQuillCallback(TrainerCallback):
             if values:
                 if self.session.current_phase != "eval":
                     self.session.set_phase("eval")
-                if self.session._newest_scalars() is None:
-                    self.session.log(values, step=self.session._suggested_step())
-                else:
-                    self.session.log(values)
+                self.session.log_after_step(values)
         except Exception:  # noqa: BLE001  nothing here may stop the Trainer
             pass
         if _more_datasets_follow(self._trainer, metrics):

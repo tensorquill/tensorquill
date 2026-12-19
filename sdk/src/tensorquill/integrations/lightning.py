@@ -108,7 +108,7 @@ class TensorQuillCallback(L.Callback):
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         if self.session is not None and self._loss is not None:
             if self.session.is_follower(optimizer):
-                self.session._add_to_newest(self.loss_name, self._loss)
+                self.session.log_after_step({self.loss_name: self._loss}, add=True)
             else:
                 self.session.log({self.loss_name: self._loss})
             self._loss = None

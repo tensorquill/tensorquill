@@ -119,19 +119,19 @@ def test_a_handler_that_logs_under_eval_inside_its_own_threads_hand_over_goes_on
 
 
 def test_adding_to_the_newest_step_waits_for_the_lock():
-    """_add_to_newest (an optimizer that steps after the lead adds its loss to the newest step) replaces the newest
+    """log_after_step (an optimizer that steps after the lead adds its loss to the newest step) replaces the newest
     row under the scalars lock, as a log under "eval" on another thread does: while another thread holds the lock it
     waits. Without the lock it went on at once."""
     session, model, opt = _open()
     _step(model, opt)
     holder, let_go = _held_by_another_thread(session)
-    adder, errors, done = _run(lambda: session._add_to_newest("loss", torch.tensor(2.0)), "adder")
+    adder, errors, done = _run(lambda: session.log_after_step({"loss": torch.tensor(2.0)}, add=True), "adder")
     waited = not done.wait(0.3)
     let_go.set()
     assert done.wait(WAIT) and not errors, errors
     holder.join(WAIT)
     session.close()
-    assert waited, "_add_to_newest replaced the newest row while another thread held the lock"
+    assert waited, "log_after_step replaced the newest row while another thread held the lock"
 
 
 def test_taking_a_step_back_waits_for_the_lock():

@@ -42,9 +42,9 @@ def test_the_warning_the_page_describes_is_the_capture_s():
         assert words in capture, words
 
 
-def test_the_hugging_face_callback_logs_with_the_suggested_step():
+def test_the_hugging_face_callback_reports_evaluations_after_the_step():
     hf = (SDK / "src" / "tensorquill" / "integrations" / "huggingface.py").read_text(encoding="utf-8")
-    assert "step=" in hf and "_suggested_step" in hf
+    assert "self.session.log_after_step(values)" in hf
 
 
 def test_the_server_s_scalar_only_rows_as_the_server_stores_them():

@@ -66,19 +66,7 @@ SOURCE = Path(__file__).resolve().parents[1] / "src" / "tensorquill"
 INTEGRATIONS = (
     "integrations/accelerator.py", "integrations/huggingface.py", "integrations/lightning.py", "integrations/olmo_core.py")
 
-ALLOWED: dict[str, dict[str, int]] = {
-    "integrations/accelerator.py": {
-        "_add_to_newest": 1,
-        "_newest_scalars": 1,
-    },
-    "integrations/huggingface.py": {
-        "_newest_scalars": 1,
-        "_suggested_step": 1,
-    },
-    "integrations/lightning.py": {
-        "_add_to_newest": 1,
-    },
-}
+ALLOWED: dict[str, dict[str, int]] = {}
 
 _SELF = frozenset({"self", "cls"})
 _ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
@@ -535,7 +523,7 @@ def test_a_listed_integration_that_imports_its_framework_only_inside_a_function_
         "INTEGRATIONS is out of date, remove it there",
         _unlisted_use(path, name, 5),
         *(f"ALLOWED lists {listed} for {path}, which no longer uses it: remove the entry"
-          for listed in sorted(ALLOWED[path])),
+          for listed in sorted(ALLOWED.get(path, {}))),
     ]
 
 
@@ -783,7 +771,7 @@ def test_the_same_imports_pointed_at_the_core_or_naming_a_private_name_still_cou
 def test_a_helper_that_hands_a_core_private_on_counts_in_both_modules():
     sources, line = _appended("integrations/accelerator.py", "from .common import _say")
     sources["integrations/common.py"] = "from ..tracker import _say\n"
-    assert "_say" not in ALLOWED["integrations/accelerator.py"]
+    assert "_say" not in ALLOWED.get("integrations/accelerator.py", {})
     assert problems(sources, INTEGRATIONS, ALLOWED) == [
         _unlisted_use("integrations/accelerator.py", "_say", line), _unlisted_use("integrations/common.py", "_say", 1)]
     allowed = _allowed_with("integrations/common.py", "_say", 1)

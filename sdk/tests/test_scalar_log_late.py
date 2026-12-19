@@ -21,9 +21,11 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import textwrap
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -258,11 +260,156 @@ def test_step_as_a_keyword_writes_a_scalar_only_record_and_a_step_key_is_a_scala
         (500, 0, {"eval_loss": 1.8}), (3, 1, {"a": 1.0})]
 
 
+@pytest.mark.parametrize("every", [1, 4])
+def test_log_after_step_keeps_the_follower_loss_on_the_completed_step(every):
+    model = _model()
+    session, sink, opt = _open(model, every=every, start_step=17)
+    with session:
+        _step(session, model, opt, 3.0)
+        session.log({"next": 9})
+        session.log_after_step({"train/loss": torch.tensor(2.0)}, add=True)
+        session.log_after_step({"eval/loss": 6})
+        session.log_after_step({"eval/loss": 4})
+        assert session.current_phase == "train"
+        _step(session, model, opt, 7.0)
+    assert _by_step(sink.records) == {
+        17: {"train/loss": 5.0, "eval/loss": 4},
+        18: {"train/loss": 7.0, "next": 9},
+    }
+    assert len(sink.records) == 2
+
+
+def test_log_after_step_uses_the_resumed_start_then_the_last_explicit_step_after_flush():
+    model = _model()
+    session, sink, _ = _open(model, auto_step=False, start_step=40)
+    with session:
+        session.log_after_step({})
+        session.log_after_step({"baseline": 3})
+        assert session.next_step == 40
+        session.log(loss=2)
+        session.step(step=72)
+        session.flush()
+        session.log_after_step({"loss": torch.tensor(4.0), "extra": 5}, add=True)
+        session.log({"other": 6}, step=12)
+        assert session.next_step == 73
+    assert _by_step(sink.records) == {72: {"loss": 2}}
+    assert [(r["step"], r["seq"], r["scalars"]) for r in sink.records if r.get("record") == "scalars"] == [
+        (40, 0, {"baseline": 3}), (72, 1, {"loss": 4.0, "extra": 5}), (12, 2, {"other": 6})]
+
+
+@pytest.mark.parametrize("during", ["flush", "close", "step", "replace"])
+def test_log_after_step_rechecks_the_row_after_device_addition(during):
+    model = _model()
+    session, sink, _ = _open(model, auto_step=False)
+    started = []
+
+    def interrupt():
+        if during == "replace":
+            with session.phase("eval"):
+                session.log(loss=10)
+        else:
+            getattr(session, during)()
+
+    class DuringAdd(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if func.__name__ in ("add", "__add__", "__radd__") and not started:
+                started.append(pool.submit(interrupt))
+                started[0].result(timeout=5)
+            return func(*args, **(kwargs or {}))
+
+    with session, ThreadPoolExecutor(1) as pool:
+        session.log(loss=torch.tensor(3.0))
+        session.step()
+        with DuringAdd():
+            session.log_after_step({"loss": torch.tensor(2.0), "extra": 1}, add=True)
+        assert started
+        started[0].result()
+    expected = {0: {"loss": 3.0}}
+    if during == "step":
+        expected[1] = {}
+    if during == "replace":
+        expected[0] = {"loss": 12.0, "extra": 1}
+    assert _by_step(sink.records) == expected
+    rows = [(r["step"], r["scalars"]) for r in sink.records if r.get("seq") is not None]
+    assert rows == ([(0, {"loss": 2.0, "extra": 1})] if during in ("flush", "step") else [])
+
+
+def test_log_after_step_refuses_a_bad_report_as_a_unit_even_under_warnings_as_errors():
+    model = _model()
+    session, sink, opt = _open(model)
+    with session, warnings.catch_warnings():
+        warnings.simplefilter("error")
+        _step(session, model, opt, 1.0)
+        session.log_after_step({"first": 2, "bad": torch.ones(2)})
+        session.log_after_step({"first": 2, "bad": torch.empty((), device="meta")})
+        session.log_after_step({"first": 2, "train/loss": 10**400}, add=True)
+        session.log_after_step({"first": 2}, add="yes")
+        session.log_after_step({"ok": 3})
+    assert _by_step(sink.records) == {0: {"train/loss": 1.0, "ok": 3}}
+
+
+def test_log_after_step_does_not_read_a_tensor_or_wait_for_the_writer():
+    writing, release = threading.Event(), threading.Event()
+    reads = []
+
+    class SlowSink(MemorySink):
+        def write(self, records):
+            writing.set()
+            release.wait(10)
+            super().write(records)
+
+    class WatchReads(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if func.__name__ in ("cpu", "item", "tolist", "__float__", "__bool__", "numpy", "synchronize"):
+                reads.append(func.__name__)
+            return func(*args, **(kwargs or {}))
+
+    model = _model()
+    session, sink, opt = _open(model, sink=SlowSink())
+    with session, ThreadPoolExecutor(1) as pool:
+        _step(session, model, opt, 1)
+        session.flush()
+        try:
+            assert writing.wait(5)
+            _step(session, model, opt, 2)
+
+            def report():
+                with WatchReads():
+                    session.log_after_step({"train/loss": torch.tensor(3.0)}, add=True)
+
+            pool.submit(report).result(timeout=5)
+        finally:
+            release.set()
+    assert not reads
+    assert _by_step(sink.records)[1]["train/loss"] == 5.0
+
+
+def test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step():
+    accelerate = pytest.importorskip("accelerate")
+    from tensorquill.integrations.accelerator import watch_accelerator
+
+    accelerator = accelerate.Accelerator(cpu=True, gradient_accumulation_steps=1)
+    model = _model()
+    session, sink, _ = _open(model, auto_step=False)
+
+    def end_and_flush(grad):
+        session.step()
+        session.flush()
+
+    with session:
+        watch_accelerator(session)
+        loss = model(torch.ones(2, 4)).sum()
+        loss.register_hook(end_and_flush)
+        accelerator.backward(loss)
+    assert _by_step(sink.records) == {0: {}}
+    assert [(r["step"], r["seq"], r["scalars"]) for r in sink.records if r.get("seq") is not None] == [
+        (0, 0, {"train/loss": loss.item()})]
+
+
 def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
     """Searched when `step=` was refused (wave AK): no example, test or page passed it to `session.log`.
-    Since wave AL two places in the package name the call: the Hugging Face callback's own, with no
-    step in memory, and the left-out warning's text, which shows it. Since the OLMo-core callback (Dec 2026) a third
-    does: OLMo-core hands its callbacks' `log_metrics(step, metrics)` the step each metric belongs to, often an
+    The left-out warning shows the call. Hugging Face now uses log_after_step. OLMo-core
+    hands its callbacks' `log_metrics(step, metrics)` the step each metric belongs to, often an
     update behind (collected every `metrics_collect_interval` updates, on its bookkeeping thread), so the callback
     logs them on that step, in one call and, when `log` refuses one value, a call a value, and its docstring shows the
     call. No example passes it. The pages (`README.md` and the guides) are not searched now: since wave AL they are
@@ -277,12 +424,10 @@ def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
             if call.search(line):
                 found.append((path.relative_to(SDK).as_posix(), line.strip()))
     package = "src/tensorquill/"
-    assert sorted(name for name, _ in found) == [f"{package}capture.py", f"{package}integrations/huggingface.py",
+    assert sorted(name for name, _ in found) == [f"{package}capture.py",
                                                  *[f"{package}integrations/olmo_core.py"] * 3]
     assert all("value}}, step={self._suggested_step()}" in line for name, line in found
                if name == f"{package}capture.py")
-    assert all(line == "self.session.log(values, step=self.session._suggested_step())"
-               for name, line in found if name == f"{package}integrations/huggingface.py")
     assert sorted(line for name, line in found if name == f"{package}integrations/olmo_core.py") == [
         "self.session.log(values, step=step, whole=whole)", "self.session.log({name: value}, step=step, whole=whole)",
         "when it runs one) are logged with `session.log(values, step=step)`: scalar rows on the step OLMo-core names,"]
@@ -382,7 +527,7 @@ def test_a_stopped_session_writes_nothing_more_and_raises_nothing():
 
 
 def test_a_followers_loss_a_save_and_an_evaluation_share_the_held_step(tmp_path):
-    """A follower optimizer's loss (`_add_to_newest`, the Lightning callback's path) and a save after
+    """A follower optimizer's loss (`log_after_step`, the Lightning callback's path) and a save after
     the step (`_record_manifest`) still land on the step kept back, beside the evaluation."""
     torch.manual_seed(0)
     model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 1))
@@ -399,7 +544,7 @@ def test_a_followers_loss_a_save_and_an_evaluation_share_the_held_step(tmp_path)
         second.backward()
         follower.step()
         assert session.is_follower(follower)
-        session._add_to_newest("train/loss", second.detach())
+        session.log_after_step({"train/loss": second.detach()}, add=True)
         lead.zero_grad()
         follower.zero_grad()
         expected[i] = first.item() + second.item()
@@ -407,7 +552,7 @@ def test_a_followers_loss_a_save_and_an_evaluation_share_the_held_step(tmp_path)
     session.checkpoint({"state_dict": model.state_dict()}, event="save")
     with session.phase("eval"):
         session.log({"eval/loss": 0.75})
-        session._add_to_newest("eval/extra", torch.tensor(1.0))  # adds under eval too
+        session.log_after_step({"eval/extra": torch.tensor(1.0)}, add=True)  # adds under eval too
     session.close()
     records = {r["step"]: r for r in sink.records}
     assert records[0]["scalars"]["train/loss"] == pytest.approx(expected[0], rel=1e-5)

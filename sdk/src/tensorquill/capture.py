@@ -1394,25 +1394,6 @@ class Session:
         except Exception:  # noqa: BLE001  never raises into training
             return False
 
-    def _add_to_newest(self, name: str, value: Any) -> None:
-        """Add `value` to the scalar `name` of the newest step in the ring (or set it there): the
-        loss back-propagated for an optimizer that steps after the lead ended the step."""
-        new = self._scalar_values({name: value})[name]
-        for attempt in range(100):
-            before = self._ring_scalars[-1].get(name)
-            total = new if before is None else before + new
-            locked = None
-            try:
-                locked = self._take_for_newest()
-                row = self._ring_scalars[-1]
-                if row.get(name) is before or attempt == 99:
-                    self._ring_scalars[-1] = {**row, name: total}
-                    self._mark_held("scalars")
-                    return
-            finally:
-                if locked:
-                    self._give()
-
     @torch.no_grad()
     def record_grads(self) -> None:
         """Record per-parameter gradient norms now.
@@ -2378,6 +2359,56 @@ class Session:
             return
         self._write_scalars(converted, values.take if type(values) is _MirrorCall else None)
 
+    def log_after_step(self, values: Mapping[str, Any], *, add: bool = False) -> None:
+        """Report scalars for the step just completed, in any phase, without a device read.
+
+        Replace matching names, or add to them with `add=True`, while the newest step is
+        buffered. After a flush, record the supplied values alone at that step as one
+        scalar-only record. Before the first step use `start_step`. Invalid reports are
+        left out together. Call outside compiled code, before ending another step.
+        """
+        if self._closed_call("log_after_step()"):
+            return
+        try:
+            if type(add) is not bool or any(not isinstance(name, str) for name in values):
+                raise TypeError
+            converted = self._scalar_values(values)
+            if not converted:
+                return
+            before = None
+            update = converted
+            for _ in range(100):
+                locked = None
+                try:
+                    locked = self._take_for_newest()
+                    if self._closed_call("log_after_step()"):
+                        return
+                    if not locked:
+                        break
+                    if self._late_traced:
+                        self._drain_traced_held()
+                    row = self._newest_scalars()
+                    if before is None:
+                        committed = self._steps_committed
+                        step = self._suggested_step()
+                    if row is None or committed != self._steps_committed:
+                        self._append_scalar_record(step, converted)
+                        return
+                    if not add or row is before:
+                        self._ring_scalars[-1] = {**row, **update}
+                        self._mark_held("scalars")
+                        return
+                    before = row
+                finally:
+                    if locked:
+                        self._give()
+                # Device arithmetic stays outside the lock. Retry if another log replaced the row.
+                update = {name: before[name] + value if name in before else value
+                          for name, value in converted.items()}
+        except Exception:  # noqa: BLE001  a failed report must not stop training
+            pass
+        _warn("TensorQuill could not record the values passed to log_after_step().", stacklevel=2)
+
     @torch.compiler.disable
     def _log_at(self, step: Any, values: Mapping[str, Any], whole: bool = False) -> None:
         """`log(values, step=step, whole=whole)`: one scalar-only record, its `seq` and `ts` taken at the call, after
@@ -2394,22 +2425,26 @@ class Session:
         locked = None
         try:
             locked = self._take()
-            seq, self._scalar_seq = self._scalar_seq, self._scalar_seq + 1
-            self._scalar_records.append({
-                "schema_version": SCALARS_SCHEMA_VERSION,
-                "record": "scalars",
-                "run_id": self.run.run_id,
-                "rank": self.run.rank,
-                "attempt": self.attempt,
-                "step": step,
-                "seq": seq,
-                "ts": time.time(),
-                "scalars": converted,
-                **({"whole": True} if whole else {}),
-            })
+            self._append_scalar_record(step, converted, whole)
         finally:
             if locked:
                 self._give()
+
+    def _append_scalar_record(self, step: int, converted: dict[str, Any], whole: bool = False) -> None:
+        """Append one checked scalar-only record under the scalars lock."""
+        seq, self._scalar_seq = self._scalar_seq, self._scalar_seq + 1
+        self._scalar_records.append({
+            "schema_version": SCALARS_SCHEMA_VERSION,
+            "record": "scalars",
+            "run_id": self.run.run_id,
+            "rank": self.run.rank,
+            "attempt": self.attempt,
+            "step": step,
+            "seq": seq,
+            "ts": time.time(),
+            "scalars": converted,
+            **({"whole": True} if whole else {}),
+        })
 
     @staticmethod
     def _scalar_values(items: Mapping[Any, Any]) -> dict[str, Any]:

@@ -55,8 +55,8 @@ class Watch:
         self._loss, self._loss_step = (loss, step) if first else (self._loss + loss, step)
         if self.session.next_step == step:
             self.session.log({self.loss_name: self._loss})
-        elif self.session._newest_scalars() is not None:
-            self.session._add_to_newest(self.loss_name, loss)
+        else:
+            self.session.log_after_step({self.loss_name: loss}, add=True)
 
 
 def watch_accelerator(

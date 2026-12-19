@@ -103,6 +103,9 @@ class DisabledSession:
             **named: Any) -> None:
         return None
 
+    def log_after_step(self, values: Mapping[str, Any], *, add: bool = False) -> None:
+        return None
+
     def is_follower(self, optimizer: Any) -> bool:
         return False
 

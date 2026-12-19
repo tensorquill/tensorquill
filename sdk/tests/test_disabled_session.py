@@ -48,6 +48,15 @@ def test_the_disabled_session_has_every_public_method_of_the_session_with_the_sa
             assert _parameters(getattr(Session, name)) == _parameters(getattr(DisabledSession, name)), name
 
 
+def test_disabled_log_after_step_does_not_inspect_values():
+    class Unreadable(dict):
+        def items(self):
+            pytest.fail("disabled capture inspected a report")
+
+    with tensorquill.init(nn.Linear(4, 2), enabled=False) as session:
+        session.log_after_step(Unreadable(loss=3), add=True)
+
+
 def test_the_disabled_session_has_every_public_attribute_a_real_session_holds(tmp_path, quiet_env):
     quiet_env.chdir(tmp_path)
     model = nn.Linear(4, 2)
