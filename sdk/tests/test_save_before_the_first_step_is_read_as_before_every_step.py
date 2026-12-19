@@ -10,7 +10,9 @@ in one that starts at step 5 and in a second attempt, with the loader put back r
 rule; a resume at the next attempt's start that has only such a save to go by; a kept checkpoint moved on since it;
 the order of a record's saves; a save with no `after_step` at all, which is read as before; and the two cases where
 such a save stands at the step an earlier attempt's save stands at (a rollback to it, which is now placed, and a
-third attempt that starts there, which is judged from it as the newest save at that step).
+third attempt that starts there, which is judged from it as the newest save at that step); and a rollback that two
+recorded saves repeat, the early one carried on the load's record, which is not compared; and two saves with no step
+between, of which the records keep the newer, with one warning where the two differ.
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -18,6 +20,9 @@ Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 from __future__ import annotations
 
 import copy
+import threading
+import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -43,7 +48,7 @@ def _batch(session, model, optimizer, number):
     optimizer.zero_grad()
 
 
-def _rollback(shape, start, late):
+def _rollback(shape, start, late, *, worker=False):
     """A session saves before its first step, takes three steps, loads that save again and takes two more, its
     loader put back to the batch the save stood at, or one batch `late`. `shape` says where the early save rides:
     the first step's record, the next one's (a save after the first step took the first), or under `more_saves`
@@ -71,7 +76,12 @@ def _rollback(shape, start, late):
     session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None,
                                **({"start_step": first} if first else {}))
     early = state(first)
-    session.checkpoint(early, event="save")
+    if worker:
+        thread = threading.Thread(target=session.checkpoint, args=(early,))
+        thread.start()
+        thread.join()
+    else:
+        session.checkpoint(early, event="save")
     _batch(session, model, optimizer, first)
     if shape != "first_record":
         session.checkpoint(state(first + 1), event="save")
@@ -109,16 +119,17 @@ def _resume_findings(evidence, step):
 
 
 @pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("worker", [False, True])
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_first_step(shape, start):
-    records, first, loaded = _rollback(shape, start, late=0)
+def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_first_step(shape, start, worker):
+    records, first, loaded = _rollback(shape, start, late=0, worker=worker)
+    assert _resume_findings(ev.build_evidence(records), loaded) == ([], [])
     assert _carried(records, first) == {
         "first_record": [(first, "save", None)],
         "later_record": [(first, "save", first), (first + 1, "save", None)],
         "more_saves": [(first, "save", first), (first, "more_saves", None)],
     }[shape]
-    assert _resume_findings(ev.build_evidence(records), loaded) == ([], [])
-    records, first, loaded = _rollback(shape, start, late=1)
+    records, first, loaded = _rollback(shape, start, late=1, worker=worker)
     assert _resume_findings(ev.build_evidence(records), loaded) == (
         [("resume_data_mismatch", {"step": first, "from": "save"})], [])
 
@@ -127,6 +138,180 @@ def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_fi
 def test_the_rollback_judged_in_pieces_is_build_evidence(late):
     records, _, _ = _rollback("later_record", "second_attempt", late)
     assert _hold_the_prefix_rule("early save", records) > 0
+
+
+@pytest.mark.parametrize("steps, late", [(1, 0), (2, 1)])
+@pytest.mark.parametrize("more", [False, True])
+@pytest.mark.parametrize("continue_training", [False, True])
+def test_a_rollback_can_be_placed_by_a_displaced_early_save_on_the_loads_own_record(
+        steps, late, more, continue_training):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None, start_step=5)
+    early = _state(model, optimizer, 5)
+    session.checkpoint(early)
+    for number in range(5, 5 + steps):
+        _batch(session, model, optimizer, number)
+        session.checkpoint(_state(model, optimizer, number + 1))
+    model.load_state_dict(early["model"])
+    optimizer.load_state_dict(copy.deepcopy(early["optimizer"]))
+    session.checkpoint(early, event="load", model_state=early["model"])
+    _batch(session, model, optimizer, 5 + late)
+    if more:
+        session.checkpoint(_state(model, optimizer, 6 + late))
+    if continue_training:
+        _batch(session, model, optimizer, 6 + late)
+    session.close()
+    loaded = 5 + steps
+    assert (loaded, "more_saves" if more else "save", None) in _carried(sink.records, 5)
+    assert "load" in sink.records[steps]["checkpoint"]
+    expected = [("resume_data_mismatch", {"step": 5, "from": "save"})] if late else []
+    assert _resume_findings(ev.build_evidence(sink.records), loaded) == (expected, [])
+    assert _hold_the_prefix_rule("displaced save and load", sink.records) > 0
+
+
+@pytest.mark.parametrize("flush", [False, True])
+def test_a_load_on_the_next_step_can_use_the_save_even_if_the_previous_record_was_flushed(flush):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None)
+    _batch(session, model, optimizer, 0)
+    if flush:
+        session.flush()
+    saved = _state(model, optimizer, 1)
+    session.checkpoint(saved)
+    session.checkpoint(saved, event="load", model_state=saved["model"])
+    _batch(session, model, optimizer, 0)
+    session.close()
+    assert _carried(sink.records, 0) == [(1 if flush else 0, "save", 0)]
+    assert _resume_findings(ev.build_evidence(sink.records), 1) == (
+        [("resume_data_mismatch", {"step": 1, "from": "save"})], [])
+    assert _hold_the_prefix_rule("save after a flush", sink.records) > 0
+
+
+def test_a_rollback_two_recorded_saves_repeat_is_not_compared():
+    """A save before the first step, a flush, a step, a load of that save with the loader put back to it and at once a
+    save of the restored state, two steps and a save. The second save takes step 0's record and the early one rides
+    the load's, and both hold the facts the load repeats, so which was loaded is not known: the load is not compared
+    and says why. Until the readers kept a save on the load's own record for it, the load was placed after step 0 by
+    the second save alone, and the repeated batch raised a false `resume_data_mismatch`."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None)
+    early = _state(model, optimizer, 0)
+    session.checkpoint(early)
+    session.flush()
+    _batch(session, model, optimizer, 0)
+    model.load_state_dict(early["model"])
+    optimizer.load_state_dict(copy.deepcopy(early["optimizer"]))
+    session.checkpoint(early, event="load", model_state=early["model"])
+    session.checkpoint(_state(model, optimizer, 0))
+    _batch(session, model, optimizer, 0)
+    _batch(session, model, optimizer, 1)
+    session.checkpoint(_state(model, optimizer, 2))
+    session.close()
+    assert _carried(sink.records, 0) == [(0, "save", 0), (1, "save", None), (2, "save", 2)]
+    assert "load" in sink.records[1]["checkpoint"]
+    incidents, unread = _resume_findings(ev.build_evidence(sink.records), 1)
+    assert incidents == [] and [entry["check"] for entry in unread] == ["resume_data"]
+    assert "2 recorded saves give the facts it repeats" in unread[0]["reason"]
+    assert _hold_the_prefix_rule("two saves the load repeats", sink.records) > 0
+
+
+@pytest.mark.parametrize("where, when", [("before the first step", "before the first step"),
+                                         ("after a step still in memory", "after step 0"),
+                                         ("after a step already flushed", "after step 0")])
+def test_a_second_save_at_the_same_place_keeps_the_newest_and_says_so_once(where, when):
+    """Two different saves with no step between keep the newer in the records, and one warning says so, whether the
+    step before them is still in memory, has been flushed, or has not been taken."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if where != "before the first step":
+            _batch(session, model, optimizer, 0)
+        if where == "after a step already flushed":
+            session.flush()
+        session.checkpoint(_state(model, optimizer, 100))
+        session.checkpoint(_state(model, optimizer, 101))
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [str(w.message) for w in caught if "replaced" in str(w.message)] == [
+        f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records"]
+    assert [w.filename for w in caught if "replaced" in str(w.message)] == [__file__]
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
+
+
+class _EqualityRaises:
+    def __eq__(self, other):
+        raise RuntimeError("compared")
+
+    __hash__ = None
+
+
+@pytest.mark.parametrize("held", ["a tensor", "a value whose comparison raises"])
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("where", ["before the first step", "after a step still in memory", "after a step already flushed"])
+def test_two_notes_that_cannot_be_compared_raise_nothing_also_with_warnings_as_errors(where, strict, held):
+    """`checkpoint_manifest` records the dict it is given, and two of them with no step between are compared for the
+    warning of a replaced save. A note that holds a tensor of several elements, or any value whose `==` raises, counts
+    as differing from the one before: the newer is kept, the warning is given, and nothing is raised into training."""
+    def note(tag):
+        value = torch.ones(3) if held == "a tensor" else _EqualityRaises()
+        return {"mine": value, "components": {"model": {"tensors": 2}}, "counters": {"step": tag}}
+
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error" if strict else "always")
+        if where != "before the first step":
+            _batch(session, model, optimizer, 0)
+        if where == "after a step already flushed":
+            session.flush()
+        session.checkpoint_manifest(note(100))
+        session.checkpoint_manifest(note(101))
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
+    assert len([w for w in caught if "replaced" in str(w.message)]) == (0 if strict else 1)
+
+
+@pytest.mark.parametrize("flush", [False, True])
+def test_the_same_save_twice_with_no_step_between_says_nothing(flush):
+    """A framework that writes one state to two files (Lightning's top-k checkpoint and `last.ckpt`) builds the dict
+    twice over the same live tensors and records the same save twice: the records lose nothing and no warning is
+    given. (Two deep copies are not the same save: their optimizer state's tensors differ, which `state_id` records
+    and a load is matched by.)"""
+
+    def live():
+        return {"model": model.state_dict(), "optimizer": optimizer.state_dict(), "dataloader": {"position": 100},
+                "rng": torch.get_rng_state(), "step": 100}
+
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _batch(session, model, optimizer, 0)
+        if flush:
+            session.flush()
+        session.checkpoint(live())
+        session.checkpoint(live())
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [str(w.message) for w in caught if "replaced" in str(w.message)] == []
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 100}]
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
@@ -221,6 +406,77 @@ def _first_attempt_saved_after_step_4():
     return model, optimizer, saved, sink.records
 
 
+@pytest.mark.parametrize("steps", [1, 2])
+@pytest.mark.parametrize("missing", [False, True])
+def test_loading_weights_after_a_short_resume_checks_only_the_loaded_tensors(steps, missing):
+    model, optimizer, saved, records = _first_attempt_saved_after_step_4()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
+    for number in range(5, 5 + steps):
+        _batch(session, model, optimizer, number)
+    weights = dict(saved["model"])
+    if missing:
+        del weights["bias"]
+    model.load_state_dict(weights, strict=False)
+    session.checkpoint({"model": weights}, event="load", model_state=weights)
+    session.close()
+    records += sink.records
+    evidence = ev.build_evidence(records)
+    changes = [change for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
+               for change in incident["changes"]]
+    assert [finding["finding"] for change in changes for finding in change["findings"]] == (
+        ["missing_tensors"] if missing else [])
+    if missing:
+        assert changes[0]["after_step"] is True and changes[0]["step"] == 4 + steps
+    assert _hold_the_prefix_rule("load after the last step", records) > 0
+
+
+@pytest.mark.parametrize("first", [True, False])
+@pytest.mark.parametrize("folder", [True, False])
+def test_a_worker_save_keeps_the_step_at_call_even_if_a_step_ends_during_the_read(first, folder, tmp_path):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None, start_step=5)
+    if not first:
+        _batch(session, model, optimizer, 5)
+    at = 5 if first else 6
+    entered, release = threading.Event(), threading.Event()
+
+    class SlowState(dict):
+        def items(self):
+            entered.set()
+            assert release.wait(10)
+            return super().items()
+
+    class SlowFolder:
+        def __fspath__(self):
+            entered.set()
+            assert release.wait(10)
+            return str(tmp_path)
+
+    saved = _state(model, optimizer, at)
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        future = (worker.submit(session.checkpoint_files, SlowFolder()) if folder else
+                  worker.submit(session.checkpoint, SlowState(saved)))
+        try:
+            assert entered.wait(10)
+            _batch(session, model, optimizer, at)
+        finally:
+            release.set()
+        future.result(timeout=10)
+    _batch(session, model, optimizer, at + 1)
+    if not folder:
+        model.load_state_dict(saved["model"])
+        optimizer.load_state_dict(copy.deepcopy(saved["optimizer"]))
+        session.checkpoint(saved, event="load", model_state=saved["model"])
+        _batch(session, model, optimizer, at)
+    session.close()
+    assert _carried(sink.records, 5) == [(5, "save", None if first else 5)]
+    if not folder:
+        assert _resume_findings(ev.build_evidence(sink.records), at + 2) == ([], [])
+
+
 @pytest.mark.parametrize("late", [0, 1])
 def test_a_rollback_to_a_save_that_stands_where_the_save_resumed_from_stands_is_placed(late):
     """The second attempt loads the save after step 4 and saves again before its first step: both stand at step 5
@@ -244,7 +500,9 @@ def test_a_rollback_to_a_save_that_stands_where_the_save_resumed_from_stands_is_
 
 
 @pytest.mark.parametrize("whole", [True, False])
-def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first_step(whole):
+@pytest.mark.parametrize("threads", ["main", "main-worker", "worker-main", "worker-worker"])
+@pytest.mark.parametrize("flush", [False, True])
+def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first_step(whole, threads, flush):
     """The first attempt saves a whole checkpoint after step 4; the second starts at 5 and saves before its first
     step; the third starts at 5 and records no load. The newest save that stands at step 5 is the second attempt's,
     as the newest of two saves after one step is: where it holds the model alone the resume is `resume_incomplete`
@@ -254,14 +512,28 @@ def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first
         sink = MemorySink()
         session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
         if attempt == 2:
-            session.checkpoint(_state(model, optimizer, 5, whole), event="save")
+            with ThreadPoolExecutor(max_workers=1) as worker:
+                for index, thread in enumerate(threads.split("-")):
+                    state = _state(model, optimizer, 5, whole if index or threads == "main" else not whole)
+                    if thread == "worker":
+                        worker.submit(session.checkpoint, state).result(timeout=10)
+                    else:
+                        session.checkpoint(state)
         for number in (5, 6):
             _batch(session, model, optimizer, number)
+            if flush and number == 5:
+                session.flush()
         session.close()
+        if attempt == 2 and "-" in threads:
+            assert [("optimizer" in save["components"]) for row in sink.records
+                    for save in record_saves(row)] == [not whole, whole]
         records += sink.records
-    third = records[-1]["attempt"]
+    second, third = records[-3]["attempt"], records[-1]["attempt"]
+    evidence = ev.build_evidence(records)
+    assert not [change for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
+                for change in incident["changes"] if change["attempt"] == second]
     found = [(change["source"], change["saved_after_step"], sorted(f["component"] for f in change["findings"]))
-             for incident in ev.build_evidence(records)["incidents"] if incident["kind"] == "resume_incomplete"
+             for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
              for change in incident["changes"] if change["attempt"] == third]
     assert found == ([] if whole else [("save", 4, ["data", "optimizer", "rng"])])
 

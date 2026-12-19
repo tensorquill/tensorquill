@@ -406,6 +406,22 @@ cases = {
         None, True),
 
     # ---- records: what both readers say ----------------------------------------------------
+    "weights_loaded_after_a_one_step_resume": records(
+        "The first attempt saved a complete checkpoint. After its only step the second attempt loads weights"
+        " alone. The load's tensors are compared, and the opening resume is judged from the earlier save.",
+        resumed({"components": {"model": COMPONENTS["model"]}, "tensors": COMPLETE, "after_step": 10},
+                save={"components": COMPONENTS})[:11],
+        False, block=[entry(COMPLETE)]),
+    "load_and_save_together_after_a_flush": records(
+        "A save after step 9 had to wait for step 10's record. The rollback on that row repeats its optimizer"
+        " step and has the wrong scheduler position.",
+        [{"step": s, "rank": 0, "attempt": FIRST, "lr": [1e-3], "grad_norm": 1.0} for s in range(10)]
+        + [{"step": 10, "rank": 0, "attempt": FIRST, "lr": [1e-3], "grad_norm": 1.0,
+            "checkpoint": {"save": {"components": {**COMPONENTS, "scheduler": {"last_epoch": 5}}, "after_step": 9},
+                           "load": {"components": {**COMPONENTS, "scheduler": {"last_epoch": 2}},
+                                    "tensors": COMPLETE}}}],
+        True, [{"component": "scheduler", "finding": "position", "last_epoch": 2, "saved_last_epoch": 5,
+                "resumes_at": 10}], block=[entry(COMPLETE, FIRST)]),
     "a_resume_with_every_tensor_verified": records(
         "The load compared the checkpoint with the model and every tensor is there. Nothing is raised, and"
         " the evidence says the comparison was made.",

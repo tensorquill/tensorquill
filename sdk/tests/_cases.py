@@ -116,6 +116,13 @@ def cases() -> dict[str, list[dict]]:
     unloadable[3]["checkpoint"] = {"save": {"components": _data_cases.FULL, "after_step": 30}}
     out["a resume from a checkpoint it cannot have loaded"] = unloadable + [row(s, 2, tag(s)) for s in range(5, 12)]
     out["a complete load inside an attempt"] = load_inside_an_attempt()
+    rollback = [row(s, 1, tag(s), lr=[1e-3]) for s in range(4)]
+    for step, after in ((1, 0), (3, None)):
+        save = {"components": {"data": {}}, "counters": {"step": 0 if after is None else after + 1}}
+        rollback[step]["checkpoint"] = {"load": save, "save": {**save, "after_step": after}}
+    rollback[1]["data"] = rollback[0]["data"]
+    rollback[3]["data"] = rollback[2]["data"]
+    out["rollbacks to saves on the load record"] = rollback
     out["a load inside an attempt without a tensor"] = load_inside_an_attempt("b")
     out["a load inside an attempt with a scheduler and without a tensor"] = load_inside_an_attempt("b", scheduler=True)
     out["no run id and no attempt"] = [{"step": s, "ts": float(s), "grad_norm": wobble(s)} for s in range(30)]
