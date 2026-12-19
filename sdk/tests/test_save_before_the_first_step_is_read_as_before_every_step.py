@@ -11,7 +11,8 @@ rule; a resume at the next attempt's start that has only such a save to go by; a
 the order of a record's saves; a save with no `after_step` at all, which is read as before; and the two cases where
 such a save stands at the step an earlier attempt's save stands at (a rollback to it, which is now placed, and a
 third attempt that starts there, which is judged from it as the newest save at that step); and a rollback that two
-recorded saves repeat, the early one carried on the load's record, which is not compared.
+recorded saves repeat, the early one carried on the load's record, which is not compared; and two saves with no step
+between, of which the records keep the newer, with one warning.
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -20,6 +21,7 @@ from __future__ import annotations
 
 import copy
 import threading
+import warnings
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -218,6 +220,33 @@ def test_a_rollback_two_recorded_saves_repeat_is_not_compared():
     assert incidents == [] and [entry["check"] for entry in unread] == ["resume_data"]
     assert "2 recorded saves give the facts it repeats" in unread[0]["reason"]
     assert _hold_the_prefix_rule("two saves the load repeats", sink.records) > 0
+
+
+@pytest.mark.parametrize("where, when", [("before the first step", "before the first step"),
+                                         ("after a step still in memory", "after step 0"),
+                                         ("after a step already flushed", "after step 0")])
+def test_a_second_save_at_the_same_place_keeps_the_newest_and_says_so_once(where, when):
+    """Two saves with no step between keep the newer in the records, and one warning says so, whether the step
+    before them is still in memory, has been flushed, or has not been taken."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if where != "before the first step":
+            _batch(session, model, optimizer, 0)
+        if where == "after a step already flushed":
+            session.flush()
+        session.checkpoint(_state(model, optimizer, 100))
+        session.checkpoint(_state(model, optimizer, 101))
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [str(w.message) for w in caught if "replaced" in str(w.message)] == [
+        f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records"]
+    assert [w.filename for w in caught if "replaced" in str(w.message)] == [__file__]
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
