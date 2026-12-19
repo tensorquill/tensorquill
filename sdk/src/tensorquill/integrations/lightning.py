@@ -136,7 +136,12 @@ class TensorQuillCallback(L.Callback):
     def on_load_checkpoint(self, trainer: L.Trainer, pl_module: L.LightningModule, checkpoint: dict[str, Any]) -> None:
         from ..data import load_manifest
 
-        self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"))
+        try:
+            self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"))
+        except Exception as error:  # noqa: BLE001  nothing here may stop the fit
+            self._loaded = None
+            _say(f"TensorQuillCallback could not take the note of the checkpoint loaded ({_brief(error)}), so the load "
+                 "is not recorded; the resumed run is still numbered from the checkpoint's global_step")
         step = checkpoint.get("global_step")
         self._loaded_step = step if isinstance(step, int) and not isinstance(step, bool) else 0
 

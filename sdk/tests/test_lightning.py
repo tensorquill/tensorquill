@@ -323,6 +323,64 @@ def test_a_resumed_fit_records_the_note_taken_at_the_load_as_it_was_taken(tmp_pa
     assert load == load_manifest(checkpoint, AdamModule(), model_state=checkpoint["state_dict"])
 
 
+@pytest.mark.parametrize("late", [False, True])
+@pytest.mark.parametrize("errors", [False, True])
+def test_a_checkpoint_whose_note_cannot_be_taken_records_no_load_and_the_fit_goes_on(
+        tmp_path, monkeypatch, caplog, late, errors):
+    """A checkpoint holding a mapping whose `items()` raises: `load_manifest` raises while it takes the note, so the
+    callback records no load and says so once, and the resumed fit is still numbered from the checkpoint's
+    `global_step`, in both restore orders, also with TensorQuill's warnings made errors."""
+    import logging
+    import warnings
+    from collections.abc import Mapping
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("TENSORQUILL_DIR", "RANK", "WORLD_SIZE", "LOCAL_RANK"):
+        monkeypatch.delenv(name, raising=False)
+
+    class ItemsRefused(Mapping):
+        def __getitem__(self, key):
+            raise KeyError(key)
+
+        def __iter__(self):
+            return iter(())
+
+        def __len__(self):
+            return 0
+
+        def items(self):
+            raise RuntimeError("items refused")
+
+    class Refusing(Module):
+        def on_load_checkpoint(self, checkpoint):
+            checkpoint["odd"] = ItemsRefused()
+
+    def fit(max_steps, module, ckpt_path=None):
+        trainer = L.Trainer(
+            default_root_dir=tmp_path, max_steps=max_steps, logger=False, enable_checkpointing=False,
+            enable_progress_bar=False, enable_model_summary=False, accelerator="cpu", devices=1,
+            strategy=LateRestore("cpu") if late else "auto",
+            callbacks=[TensorQuillCallback(run_id="pl-refused", quiet=True)],
+        )
+        trainer.fit(module, ckpt_path=ckpt_path)
+        return trainer
+
+    fit(4, Module()).save_checkpoint(tmp_path / "four.ckpt")
+    with warnings.catch_warnings(record=True) as caught, caplog.at_level(logging.WARNING, logger="tensorquill"):
+        warnings.simplefilter("always")
+        if errors:
+            warnings.filterwarnings("error", message="TensorQuill")
+        resumed = fit(6, Refusing(), tmp_path / "four.ckpt")
+    assert resumed.global_step == 6
+    rows = tensorquill.load_records(tmp_path / "tensorquill-out" / "pl-refused.rank0.jsonl", all_attempts=True)
+    assert [r["step"] for r in rows] == [0, 1, 2, 3, 4, 5]
+    assert not any("load" in r.get("checkpoint", {}) for r in rows)
+    said = [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+    said += [r.getMessage() for r in caplog.records if "TensorQuill" in r.getMessage()]
+    assert len(said) == 1, said
+    assert "items refused" in said[0] and "not recorded" in said[0]
+
+
 def test_with_two_optimizers_each_batchs_losses_are_on_its_one_step(tmp_path, monkeypatch):
     """Manual optimization with two optimizers: the first ends the step, and the loss back-propagated for the
     second (`Session.is_follower`) is added to that step's."""
