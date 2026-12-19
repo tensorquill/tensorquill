@@ -444,6 +444,7 @@ class _StepAccount:
         self.end_lock = threading.Condition(threading.RLock())
         self.end_owner: int | None = None
         self.end_frame: Any = None
+        self.closing_wrapper: Any = None
         self.close_asked: tuple[BaseException | None, float | None] | None = None
         self.flush_asked = False
         self.ring_timeout: TimeoutError | None = None
@@ -725,7 +726,11 @@ class _StepAccount:
             if self.leading and not self.commit_on_update:
                 self.end_unrecorded(ticks)
         finally:
-            self.give_ring()
+            try:
+                self.give_ring(optimizer_step=True)
+            except BaseException:
+                self.give_ring(optimizer_step=True)
+                raise
 
     def keep_late(self, optimizer: Any, closure: bool) -> dict[str, Any]:
         """Snapshot the device rows and host state a follower may modify on the already-ended step."""
@@ -994,7 +999,11 @@ class _StepAccount:
                 if ends and self.commit_on_update:
                     self.end_unrecorded(ticks)
         finally:
-            self.give_ring()
+            try:
+                self.give_ring()
+            except BaseException:
+                self.give_ring()
+                raise
 
     def record_scaler(self, scaler: Any, *, manual: bool = False) -> bool:
         """Read device verdicts once per optimizer, at the first boundary following `scaler.step()`."""
@@ -1584,7 +1593,11 @@ class _StepAccount:
         try:
             yield self.take_ring()
         finally:
-            self.give_ring()
+            try:
+                self.give_ring()
+            except BaseException:
+                self.give_ring()
+                raise
 
     def ask_holder(self, ask: str | None, exception: BaseException | None, seconds: float | None) -> None:
         if ask is None:
@@ -1601,9 +1614,10 @@ class _StepAccount:
         self.close_asked = (exception, seconds)
         s._closed, s._close_owed = True, True
 
-    def give_ring(self) -> None:
+    def give_ring(self, *, flushing: bool = False, optimizer_step: bool = False) -> None:
         """Give the ring back (`take_ring`), then make the close or flush another thread left to this one: a close
-        when one was asked (its flush covers a flush asked too), else a flush. Also when an exception is passing
+        when one was asked (its flush covers a flush asked too), else a flush unless this was itself a flush.
+        A caller retries an interrupted release before propagating the exception. Also when an exception is passing
         through, after the step end's own handler has taken a cut step back. Nothing unless the calling frame took
         it."""
         s = self.session
@@ -1629,8 +1643,10 @@ class _StepAccount:
                 finally:
                     lock.release()
         if close is not None:
-            s.close(_exception=close[0], _seconds=close[1])
-        elif flush:
+            if optimizer_step:
+                self.closing_wrapper = _caller_frame(2).f_code
+            s._close_after_step(*close)
+        elif flush and not flushing:
             s.flush()
 
     def close_asked_here(self) -> bool:
