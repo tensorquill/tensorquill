@@ -12,11 +12,12 @@ beside the unmarked one of the same step it would have replaced, with no warning
 takes the mark off the saves still in memory, and one after a flush that wrote the marked save, which keeps it; a step
 taken back, which loses the load and takes the mark off too; a load left out at close and a load after the last step
 beside a marked save; a save from another thread whose call starts before the load, whose reads the step's end comes
-between, and one made at each point of the step's end; `checkpoint_files(after_step=n)`; a note that brings its own
+between, and one made at each point of the step's end; a save from another thread placed at a step end, `flush()` or
+`close()`, and one still waiting to be handed over when a second load comes; `checkpoint_files(after_step=n)`; a note that brings its own
 key; a closed session and one whose capture stopped; and the reader on records made by hand: a mark that is not
 exactly true, one under `more_saves`, step numbers that skip, a later load that repeats the marked save, a kept
 checkpoint not said moved on since a save made after its load, and the reason a load is not placed, which counts only
-the saves it can repeat.
+the saves it can repeat; and the judge's report of such a rollback read back as the server stores it.
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -39,6 +40,7 @@ from tensorquill import evidence as ev
 from tensorquill.data_checks import UNPLACED, record_saves
 from tensorquill.sink import MemorySink
 
+from test_judge_report import _j5, _read_back
 from test_rank_judge import _hold_the_prefix_rule
 from test_save_before_the_first_step_is_read_as_before_every_step import _batch, _resume_findings
 
@@ -530,3 +532,70 @@ def test_the_reason_a_load_is_not_placed_counts_only_the_saves_it_can_repeat():
     incidents, unread = _resume_findings(ev.build_evidence(rows), 4)
     assert incidents == [] and [entry["reason"].split(": ", 1)[1] for entry in unread] == [
         "2 recorded saves give the facts it repeats, so which one was loaded is not known"]
+
+
+@pytest.mark.parametrize("then", ["a step", "flush()", "close()"])
+def test_a_save_from_another_thread_after_the_load_keeps_the_mark_however_it_is_placed(then):
+    """A save from another thread made while a load waits is handed to the training thread, which places it at its
+    next step end, `flush()` or `close()`: it keeps the mark in each, on the record of the step the load followed (at
+    close the load goes there too, as one after the last step)."""
+    model, optimizer = _model()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="handed", sink=sink, heartbeat_seconds=None)
+    for number in range(4):
+        _batch(session, model, optimizer, number)
+    _restore(session, model, optimizer, _state(model, optimizer, 2))
+    _on_worker(session.checkpoint, _state(model, optimizer, 2))
+    if then == "a step":
+        _batch(session, model, optimizer, 2)
+    elif then == "flush()":
+        session.flush()
+        _batch(session, model, optimizer, 2)
+    session.close()
+    assert _marks(sink.records) == [(3, 3, True)]
+    [(step, load)] = [(record["step"], record["checkpoint"]["load"]) for record in sink.records
+                      if "load" in (record.get("checkpoint") or {})]
+    assert (step, "after_step" in load) == ((3, True) if then == "close()" else (4, False))
+
+
+def test_a_second_load_takes_the_mark_off_a_save_from_another_thread_still_handed_over():
+    """A load, a save from another thread not yet placed by the training thread, and a second load: the save was made
+    before the second load, and loses the mark although it was still waiting to be handed over."""
+    model, optimizer = _model()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="handed-twice", sink=sink, heartbeat_seconds=None)
+    for number in range(4):
+        _batch(session, model, optimizer, number)
+    loaded = _state(model, optimizer, 2)
+    _restore(session, model, optimizer, loaded)
+    _on_worker(session.checkpoint, _state(model, optimizer, 2))
+    assert len(session._handed_checkpoints) == 1
+    _restore(session, model, optimizer, loaded)
+    _batch(session, model, optimizer, 2)
+    session.close()
+    assert _marks(sink.records) == [(3, 3, None)]
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_the_judges_report_reads_back_what_build_evidence_says_of_a_load_beside_a_marked_save(tmp_path, late):
+    """The judge's report of a rollback whose record carries a marked save, read back as the server stores it, gives
+    what `build_evidence` gives: the load placed by the save before it, and a loader a batch late raised from there."""
+    model, optimizer = _model()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="read-back", sink=sink, heartbeat_seconds=None)
+    for number in (0, 1):
+        _batch(session, model, optimizer, number)
+    loaded = _state(model, optimizer, 2)
+    session.checkpoint(loaded)
+    for number in (2, 3):
+        _batch(session, model, optimizer, number)
+    _restore(session, model, optimizer, loaded)
+    session.flush()
+    session.checkpoint(_state(model, optimizer, 2))
+    for number in (2, 3):
+        _batch(session, model, optimizer, number + late)
+    session.close()
+    got, want, _ = _read_back(tmp_path / "one", sink.records)
+    assert _resume_findings(want, 4) == ([("resume_data_mismatch", {"step": 2, "from": "save"})] if late else [], [])
+    assert _resume_findings(got, 4) == _resume_findings(want, 4)
+    assert _j5(tmp_path / "two", sink.records) == []
