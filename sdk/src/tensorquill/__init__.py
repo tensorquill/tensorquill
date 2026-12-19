@@ -8,9 +8,10 @@
 
 The readers (`build_evidence` and the other detectors, `compare_runs`, `list_runs`, the sinks) are imported
 with the package and need no PyTorch. The names that capture inside a training job (`init`, `Session`, `Router`,
-`batch_hash`, `checkpoint_manifest`, `load_manifest`, `parameter_fingerprints`, `replica_spread`, `spread_from_fingerprints`, and
-the pre-flight report `scan`, which lives in `preflight.py`) are
-imported on first use (PEP 562), which imports torch then; so are the submodules that importing them used to bind
+`batch_hash`, `checkpoint_manifest`, `load_manifest`, `parameter_fingerprints`, `replica_spread`, `spread_from_fingerprints`,
+`sampler_info`, `tap_sampler`, and the pre-flight report `scan`, which lives in `preflight.py`) are
+imported on first use (PEP 562), which imports torch then; `warn_safely` and `brief_error` are bound the same way from
+`tracker.py` and need no torch; so are the submodules that importing them used to bind
 (`tensorquill.capture` and the others in `_SUBMODULES`); a type checker or an editor sees them through the
 imports under `TYPE_CHECKING`, which never run. Without torch, asking for one of those names raises one
 ImportError that names `pip install 'tensorquill[torch]'`. Measured on Dec 10, 2026 on an Apple M1 Pro (Python 3.12,
@@ -152,7 +153,7 @@ def _import(module: str, name: str):
 
 
 def __getattr__(name: str):
-    """The torch-backed names of `__all__` and the submodules in `_SUBMODULES`, imported on first use and kept."""
+    """The names of `_LAZY` and the submodules in `_SUBMODULES`, imported on first use and kept."""
     if name in _LAZY:
         value = getattr(_import(_LAZY[name], name), name)
     elif name in _SUBMODULES:

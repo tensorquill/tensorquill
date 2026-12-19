@@ -1107,8 +1107,10 @@ class _SamplerTap:
 def tap_sampler(sampler: Any) -> _SamplerTap | None:
     """Observe the index batches a sampler or batch sampler yields, in the order it yields them, for a training loop
     that draws its own batches and passes each one's indices to `session.data`. The sampler's class is swapped for a
-    subclass of its own until `tap.close()`; it yields, raises, pickles and copies as before. Returns None, leaving the
-    sampler alone, when its class cannot be changed. Each tap has its own queue, also for two samplers of one class.
+    subclass of its own until `tap.close()`; it yields, raises and copies as before, but cannot be pickled while tapped
+    (PicklingError, as with the Hugging Face integration's tap before it moved here). Returns None, leaving the sampler
+    alone, when its class cannot be subclassed or changed. Each tap has its own queue, also for two samplers of one
+    class.
     """
     base = type(sampler)
     tap = _SamplerTap(sampler, base)
@@ -1134,10 +1136,10 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
     def __reduce_ex__(self_sampler: Any, protocol: Any) -> Any:
         return _plain_copy(self_sampler, base).__reduce_ex__(protocol)
 
-    tapped = type(base.__name__, (base,), {
-        "__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__,
-    })
     try:
+        tapped = type(base.__name__, (base,), {
+            "__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__,
+        })
         sampler.__class__ = tapped
     except (TypeError, AttributeError):
         return None
