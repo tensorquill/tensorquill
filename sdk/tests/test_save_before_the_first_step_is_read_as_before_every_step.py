@@ -657,3 +657,23 @@ def test_a_save_named_with_no_step_reads_the_same_back_from_the_judges_report(tm
     assert [i for i in got["incidents"] if i["kind"] == "resume_incomplete"] == [incident]
     [sent] = [i for i in report["incidents"] if i["kind"] == "resume_incomplete"]
     assert sent["sentence"] == ev.incident_line(incident)
+
+
+@pytest.mark.parametrize("strict", [False, True])
+def test_saves_left_out_at_close_before_the_first_step_and_after_a_named_step_are_said_once(tmp_path, strict):
+    """A save named with the step it followed (`checkpoint_files(folder, after_step=3)`) and a save before the first
+    step, then `close()` with no step taken: no record carries either, and one warning names both, before the first
+    step and after step 3; with warnings as errors nothing is raised."""
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="left", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error" if strict else "always")
+        session.checkpoint_files(tmp_path, after_step=3)
+        session.checkpoint(_state(model, optimizer, 0))
+        session.close()
+    assert not [save for row in sink.records for save in record_saves(row)]
+    assert [str(w.message) for w in caught if "left out" in str(w.message)] == ([] if strict else [
+        "TensorQuill: checkpoint saves recorded before the first step and after steps 3 were left out of the records:"
+        " no step in memory to carry them"])
