@@ -25,8 +25,8 @@ from .capture_options import _counted_step, _explicit_step
 
 
 FOREIGN_STEPS_WARNING = 10
-#: The longest a step's end waits for a close on another thread to finish with the ring, and the longest either
-#: waits for the other's few lines under the lock of `_StepAccount.step_end` (`close_elsewhere`).
+#: The longest a step's end waits for a close() or flush() on another thread to be done with the ring, and the longest
+#: any thread waits for the few lines another runs under the ring's lock (`_StepAccount.take_ring`).
 STEP_END_WAIT_SECONDS = 10.0
 _CALLER_SKIPPED = "caller_skipped"
 _OPTIMIZER_SKIPPED = "optimizer_skipped"
@@ -440,11 +440,13 @@ class _StepAccount:
 
         self.commit_cut: tuple[int, int, int, bool, int] | None = None
         self.commit_abandoned: tuple[int, int] | None = None
-        # A step's end and a close() on another thread take turns with the ring (`step_end`, `close_elsewhere`).
+        # A step's end, close() and flush() on different threads take turns with the ring (`take_ring`).
         self.end_lock = threading.Condition(threading.RLock())
         self.end_owner: int | None = None
-        self.closing_by: int | None = None
+        self.end_frame: Any = None
         self.close_asked: tuple[BaseException | None, float | None] | None = None
+        self.flush_asked = False
+        self.ring_timeout: TimeoutError | None = None
         self.late_kept: tuple[int, dict[str, Any] | None] | None = None
         self.late_spares: dict[str, torch.Tensor] = {}
 
@@ -517,7 +519,7 @@ class _StepAccount:
                     self.since_lead.add(optimizer)
                 except TypeError:
                     pass
-            if s._stopped or s._closed:
+            if s._stopped or s._closed or self.ring_timeout is not None:
                 return
             if self.leading and s._frozen and (s.updates or s._grads_wanted()):
                 s._take_unfrozen()
@@ -633,71 +635,84 @@ class _StepAccount:
         try:
             s = self.session
             ticks = s._step_ends
-            with self.step_end():
-                if (s._closed and not s._probe_ranks) or _initialising_state(_caller_frame(1)) or not s._owns(optimizer):
-                    return
-                if self.step_depth > 1:
-                    self.step_depth -= 1
-                    return
+            if (s._closed and not s._probe_ranks) or _initialising_state(_caller_frame(1)) or not s._owns(optimizer):
+                return
+            if self.step_depth > 1:
+                self.step_depth -= 1
+                return
+            if not self.take_ring():
                 self.step_depth, self.outer_frame = 0, None
-                parked = self.parked_for(optimizer)
                 self.stepped = True
-                if (
-                    not self.leading and self.ends_step is None
-                    and callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
-                ):
-                    lead = self.lead() if self.lead is not None else None
-                    if lead is not None and self.backward_since_lead() and self.shares_with_lead(optimizer, lead):
-                        self.lead, self.leading, self.followers = weakref.ref(optimizer), True, False
-                        self.since_lead.clear()
-                if self.leading:
-                    self.mark_lead_grad(optimizer)
-                if s._stopped or s._closed:
-                    if self.leading and not self.commit_on_update:
-                        self.end_unrecorded(ticks, None)
-                    return
-                follows = not self.leading and not self.commit_on_update and bool(s._steps) and self.ends_step is None
-                if follows:
-                    closure = callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
-                    self.late_kept = (threading.get_ident(), self.keep_late(optimizer, closure))
-                if not self.leading and callable(kwargs.get("closure", args[1] if len(args) > 1 else None)):
-                    s._read_own_grads(optimizer, parked)
-                if s.updates:
-                    stepped_with = callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
-                    if follows and not s._update_recorded:
-                        self.read_late_updates(optimizer, closure=stepped_with)
-                        self.take_late_reader_skipped(optimizer)
-                    else:
-                        if s._updates_tracker.read_step(optimizer, s._update, s._next_step, closure=stepped_with):
-                            s._update_recorded = True
-                        self.take_reader_skipped(optimizer)
-                if follows:
-                    self.follow()
-                    s._observe_again(optimizer)
-                if s._each_snapshot is not None and isinstance(s._each_snapshot.get(id(optimizer)), int):
-                    taken = _optimizer_snapshot(optimizer, s._each_snapshot[id(optimizer)])
-                    s._each_snapshot[id(optimizer)] = None
-                    if "load" in s._pending_checkpoint or not s._steps or not s._ring_checkpoint:
-                        s._pending_checkpoint.setdefault("optimizers", []).append(taken)
-                    else:
-                        row = s._ring_checkpoint[-1] or {}
-                        s._ring_checkpoint[-1] = {**row, "optimizers": [*row.get("optimizers", ()), taken]}
-                self.late_kept = None
-                if not self.leading:
-                    return
-                if self.grads_after_step and not s._grads_recorded and s._grads_wanted():
-                    s._read_lead_grads(optimizer, parked)
-                if s._snapshot_due and s._snapshot_before is not None:
-                    s._snapshot_due = False
-                    s._pending_checkpoint["optimizer"] = {
-                        "entries_before": s._snapshot_before,
-                        "entries_after": optimizer_entries(optimizer),
-                        "step_after": optimizer_step_value(optimizer),
-                    }
-                self.pending_lr = _learning_rates(optimizer)
-                if not self.commit_on_update:
-                    self.commit(None)
+                if self.leading and not self.commit_on_update:
+                    self.end_unrecorded(ticks)
+                return
+            if s._closed and not s._probe_ranks:
+                return
+            self.step_depth, self.outer_frame = 0, None
+            parked = self.parked_for(optimizer)
+            self.stepped = True
+            if (
+                not self.leading and self.ends_step is None
+                and callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
+            ):
+                lead = self.lead() if self.lead is not None else None
+                if lead is not None and self.backward_since_lead() and self.shares_with_lead(optimizer, lead):
+                    self.lead, self.leading, self.followers = weakref.ref(optimizer), True, False
+                    self.since_lead.clear()
+            if self.leading:
+                self.mark_lead_grad(optimizer)
+            if s._stopped or s._closed:
+                if self.leading and not self.commit_on_update:
+                    self.end_unrecorded(ticks, None)
+                return
+            follows = not self.leading and not self.commit_on_update and bool(s._steps) and self.ends_step is None
+            if follows:
+                closure = callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
+                self.late_kept = (threading.get_ident(), self.keep_late(optimizer, closure))
+            if not self.leading and callable(kwargs.get("closure", args[1] if len(args) > 1 else None)):
+                s._read_own_grads(optimizer, parked)
+            if s.updates:
+                stepped_with = callable(kwargs.get("closure", args[1] if len(args) > 1 else None))
+                if follows and not s._update_recorded:
+                    self.read_late_updates(optimizer, closure=stepped_with)
+                    self.take_late_reader_skipped(optimizer)
+                else:
+                    if s._updates_tracker.read_step(optimizer, s._update, s._next_step, closure=stepped_with):
+                        s._update_recorded = True
+                    self.take_reader_skipped(optimizer)
+            if follows:
+                self.follow()
+                s._observe_again(optimizer)
+            if s._each_snapshot is not None and isinstance(s._each_snapshot.get(id(optimizer)), int):
+                taken = _optimizer_snapshot(optimizer, s._each_snapshot[id(optimizer)])
+                s._each_snapshot[id(optimizer)] = None
+                if "load" in s._pending_checkpoint or not s._steps or not s._ring_checkpoint:
+                    s._pending_checkpoint.setdefault("optimizers", []).append(taken)
+                else:
+                    row = s._ring_checkpoint[-1] or {}
+                    s._ring_checkpoint[-1] = {**row, "optimizers": [*row.get("optimizers", ()), taken]}
+            self.late_kept = None
+            if not self.leading:
+                return
+            if self.grads_after_step and not s._grads_recorded and s._grads_wanted():
+                s._read_lead_grads(optimizer, parked)
+            if s._snapshot_due and s._snapshot_before is not None:
+                s._snapshot_due = False
+                s._pending_checkpoint["optimizer"] = {
+                    "entries_before": s._snapshot_before,
+                    "entries_after": optimizer_entries(optimizer),
+                    "step_after": optimizer_step_value(optimizer),
+                }
+            self.pending_lr = _learning_rates(optimizer)
+            if not self.commit_on_update:
+                self.commit(None)
         except BaseException as error:
+            if not self.take_ring():
+                if self.leading and not self.commit_on_update:
+                    self.end_unrecorded(self.session._step_ends)
+                if not isinstance(error, Exception) or self._from_signal_handler(error):
+                    raise
+                return
             late, self.late_kept = self.late_kept, None
             if late is not None and late[1] is not None:
                 self.put_late_back(late[1])
@@ -709,6 +724,8 @@ class _StepAccount:
             s._stop(error, f"its hook after an optimizer's step raised {_short(error)}")
             if self.leading and not self.commit_on_update:
                 self.end_unrecorded(ticks)
+        finally:
+            self.give_ring()
 
     def keep_late(self, optimizer: Any, closure: bool) -> dict[str, Any]:
         """Snapshot the device rows and host state a follower may modify on the already-ended step."""
@@ -937,7 +954,7 @@ class _StepAccount:
         s = self.session
         if s._closed and not s._probe_ranks:
             return False
-        if not s._stopped and not s._closed:
+        if not s._stopped and not s._closed and self.ring_timeout is None:
             try:
                 ends = self.record_scaler(scaler) or self.stepped
                 if ends and self.commit_on_update and (s._grads_wanted() or s._grads_partial):
@@ -952,7 +969,11 @@ class _StepAccount:
         )
 
     def scaler_after_update(self, ends: bool) -> None:
-        with self.step_end():
+        try:
+            if not self.take_ring():
+                if ends and self.commit_on_update:
+                    self.end_unrecorded(self.session._step_ends)
+                return
             s = self.session
             ticks = s._step_ends
             self.consumed_verdicts.clear()
@@ -972,6 +993,8 @@ class _StepAccount:
                 s._stop(error, f"its hook after the scaler's update raised {_short(error)}")
                 if ends and self.commit_on_update:
                     self.end_unrecorded(ticks)
+        finally:
+            self.give_ring()
 
     def record_scaler(self, scaler: Any, *, manual: bool = False) -> bool:
         """Read device verdicts once per optimizer, at the first boundary following `scaler.step()`."""
@@ -1060,7 +1083,11 @@ class _StepAccount:
     ) -> None:
         """End one optimizer step manually (`auto_step=False`). The gradients are not read when `record_step` has just
         ended an open `not_a_step()` marker (`grads_cut`): they are what ran inside it."""
-        with self.step_end():
+        with self.ring_held() as held:
+            if not held:
+                if not self.session.auto_step:
+                    self.end_unrecorded(self.session._step_ends)
+                return
             s = self.session
             cut, self.grads_cut = self.grads_cut, False
             if s._closed_call("step()"):
@@ -1221,7 +1248,7 @@ class _StepAccount:
         s = self.session
         if s._step_ends == ticks:
             self.count_end()
-        if step is not _UNSET:
+        if step is not _UNSET and (self.ring_timeout is None or s._stopped):
             s._count_stopped(step)
         s._probe_unrecorded()
 
@@ -1513,98 +1540,101 @@ class _StepAccount:
                 stacklevel=3 + frames,
             )
 
-    @contextlib.contextmanager
-    def step_end(self) -> Iterator[None]:
-        """Hold the session's step end for this thread: a hook or call that can commit a step, hand the ring to the
-        writer or take a step back runs inside it (`after_optimizer_step`, `scaler_after_update`, `manual_step`).
+    def take_ring(self, ask: str | None = None, exception: BaseException | None = None,
+                  seconds: float | None = None) -> bool:
+        """Take the session's ring (its rows, the step being committed, the hand-over to the writer) for this thread,
+        or leave this call to the thread that holds it. False: do not touch the ring. The calling frame holds it, set
+        in the same line as the owner, when this call took it; that frame's `give_ring` (in its `finally`, so a cut
+        anywhere in it is taken back first) gives it back, any other frame's does nothing.
 
-        A `close()` made on another thread meanwhile does not touch the ring (`close_elsewhere`): it marks the
-        session closed and its close owed, and returns at once, so a training thread that joins the closing
-        thread is never left waiting. The step whose end is under way is taken back if it has not yet passed its
-        commit point (`commit`), and this thread runs the close when it leaves its outermost step end, also when an
-        exception is passing through. A close already under way on another thread when the step end begins is
-        waited for, at most `STEP_END_WAIT_SECONDS`, until it is done with the ring; the step end then finds the
-        session closed. A nested step end on the same thread (a signal handler's step, `step()` inside
-        `record_step()`) and one in a process forked from the session's maker hold nothing: the same-thread cases
-        go through `entered_inside_step_end` as before. Host work alone: a lock no thread keeps across a call."""
-        outer = self.enter_step_end()
-        try:
-            yield
-        finally:
-            if outer:
-                self.leave_step_end()
-
-    def enter_step_end(self) -> bool:
-        me = threading.get_ident()
+        A step's end (`ask` None: `after_optimizer_step`, `scaler_after_update`, `manual_step`) waits for a close()
+        or flush() under way on another thread, at most `STEP_END_WAIT_SECONDS`. Past that it gets False and
+        the holder stops capture after queuing the completed records. A `close()` or `flush()` (`ask` "close" or
+        "flush") that finds another thread holding the ring leaves its request for that thread to make when it
+        gives the ring back and returns at once, so a thread that the holder joins is never left waiting. A close
+        left so marks the session closed with its close owed, as an undone close is (`closed` reads True, every
+        public call does nothing, the exit close still runs it), unless a close is already under way or done. A
+        call on the thread that holds the ring (a signal handler's, or the one `give_ring` makes) goes on without
+        taking it, through `entered_inside_step_end` as before; in a process forked from the session's maker
+        nothing is held. Host work alone; every wait is bounded."""
         s = self.session
-        if self.end_owner is not None or s is None or os.getpid() != s._pid:
-            return False
-        lock = self.end_lock
-        if not lock.acquire(timeout=STEP_END_WAIT_SECONDS):
-            return False
-        try:
-            if self.closing_by not in (None, me) and not lock.wait_for(
-                    lambda: self.closing_by in (None, me), STEP_END_WAIT_SECONDS):
-                self.closing_by = None
-            if self.end_owner is not None:
-                return False
-            self.end_owner = me
+        if s is None or os.getpid() != s._pid:
             return True
-        finally:
-            lock.release()
-
-    def leave_step_end(self) -> None:
-        lock = self.end_lock
-        held = lock.acquire(timeout=STEP_END_WAIT_SECONDS)
-        try:
-            self.end_owner = None
-            asked, self.close_asked = self.close_asked, None
-        finally:
-            if held:
-                lock.release()
-        s = self.session
-        if asked is not None and s is not None:
-            s.close(_exception=asked[0], _seconds=asked[1])
-
-    def close_elsewhere(self, exception: BaseException | None, seconds: float | None) -> bool:
-        """At the start of `close()`: whether another thread is inside a step end (`step_end`), so the close is left
-        to it. Then the request is kept for that thread, which takes back a step not yet committed and closes, and
-        the session is marked closed with its close owed, as an undone close is: every public call does nothing
-        from here, `closed` reads True, and the exit close runs it should that thread never come back. Otherwise
-        this thread holds the ring until `closed_here`, and a step end that begins meanwhile waits for it."""
         me = threading.get_ident()
         lock = self.end_lock
         if not lock.acquire(timeout=STEP_END_WAIT_SECONDS):
+            self.ask_holder(ask, exception, seconds)
             return False
         try:
-            owner = self.end_owner
-            if owner is not None and owner != me:
-                s = self.session
-                self.close_asked = (exception, seconds)
-                s._closed, s._close_owed = True, True
+            if self.end_owner not in (None, me) and ask is None and self.ring_timeout is None:
+                lock.wait_for(lambda: self.end_owner is None, STEP_END_WAIT_SECONDS)
+            if self.end_owner == me:
                 return True
-            if owner is None:
-                self.closing_by = me
+            if self.end_owner is None:
+                self.end_owner, self.end_frame = me, sys._getframe(1)
+                return True
+            self.ask_holder(ask, exception, seconds)
             return False
         finally:
             lock.release()
 
-    def closed_here(self) -> None:
-        """`close()` on this thread is done with the ring: a step end waiting for it goes on."""
-        if self.closing_by != threading.get_ident():
+    @contextlib.contextmanager
+    def ring_held(self) -> Iterator[bool]:
+        """`take_ring` for a whole step end, given back as it is left (after the step end's own handler)."""
+        try:
+            yield self.take_ring()
+        finally:
+            self.give_ring()
+
+    def ask_holder(self, ask: str | None, exception: BaseException | None, seconds: float | None) -> None:
+        if ask is None:
+            if self.ring_timeout is None:
+                self.ring_timeout = TimeoutError(
+                    f"a close() or flush() on another thread held the ring for more than {STEP_END_WAIT_SECONDS:g} s")
+            return
+        if ask == "flush":
+            self.flush_asked = True
+            return
+        s = self.session
+        if s._closed and not s._close_owed:
+            return
+        self.close_asked = (exception, seconds)
+        s._closed, s._close_owed = True, True
+
+    def give_ring(self) -> None:
+        """Give the ring back (`take_ring`), then make the close or flush another thread left to this one: a close
+        when one was asked (its flush covers a flush asked too), else a flush. Also when an exception is passing
+        through, after the step end's own handler has taken a cut step back. Nothing unless the calling frame took
+        it."""
+        s = self.session
+        if s is None or os.getpid() != s._pid or self.end_frame is not sys._getframe(1):
             return
         lock = self.end_lock
-        if not lock.acquire(timeout=STEP_END_WAIT_SECONDS):
-            self.closing_by = None
-            return
+        got = lock.acquire(timeout=STEP_END_WAIT_SECONDS)
         try:
-            self.closing_by = None
-            lock.notify_all()
+            if self.ring_timeout is not None and not s._stopped:
+                # Only the holder can stop capture: _stop clears the ring and ends the writer.
+                if got:
+                    lock.release()
+                try:
+                    s._stop(self.ring_timeout, reason="flush_error")
+                finally:
+                    got = lock.acquire(timeout=STEP_END_WAIT_SECONDS)
         finally:
-            lock.release()
+            self.end_owner, self.end_frame, close, self.close_asked, flush, self.flush_asked = (
+                None, None, self.close_asked, None, self.flush_asked, False)
+            if got:
+                try:
+                    lock.notify_all()
+                finally:
+                    lock.release()
+        if close is not None:
+            s.close(_exception=close[0], _seconds=close[1])
+        elif flush:
+            s.flush()
 
     def close_asked_here(self) -> bool:
-        """Whether a close on another thread waits for this thread's step end (`close_elsewhere`)."""
+        """Whether a close on another thread waits for this thread's step end (`take_ring`)."""
         return self.close_asked is not None and self.end_owner == threading.get_ident()
 
     def entered_inside_step_end(self, what: str) -> tuple[bool, tuple[int, int] | None]:
