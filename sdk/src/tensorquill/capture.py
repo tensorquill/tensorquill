@@ -5406,7 +5406,7 @@ class Session:
                 self._stop(error, reason="sink_error")
         held, self._close_said = self._close_said, None
         if held and not self._stopped:
-            _warn(held[0], stacklevel=2)
+            _warn(held[0], stacklevel=3)
         self._replica_group = None
         if self._launch_parked and self._launch_read is not None:
             self._launch_parked = False
