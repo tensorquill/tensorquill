@@ -339,6 +339,7 @@ def test_a_stopped_session_records_nothing_through_the_marker():
     after = session.before_clip(list(model.parameters()))
     before.record(torch.tensor(1.0))
     after.record(torch.tensor(1.0))
+    session.before_clip(p for p in model.parameters()).record(torch.tensor(1.0))  # nothing is read: no TypeError
     assert session._clip_calls == 0
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
@@ -615,6 +616,49 @@ def test_unwatch_loaders_then_watch_loaders_leave_the_stretch_out(clock):
     assert [r.get("step_time") for r in steps] == [None, 1.25, None, 1.25]
 
 
+def test_a_stretch_between_unwatch_and_watch_is_in_step_time_when_time_data_timed_before(clock):
+    """Timing begun by `time_data` before `watch_loaders()` stays on through `unwatch_loaders()`, so the stretch is
+    in the next step's `step_time`, while its fetches are not in `data_wait`: the timer is off for them."""
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    session.time_data(())
+    assert session.watch_loaders() is True
+    batches = iter(DataLoader(_Costly(clock, 0.25), batch_size=1))
+    _train(session, model, opt, clock, batches)
+    with _Unwatched(session):
+        _evaluate(model, clock, DataLoader(_Costly(clock, 100.0, n=2), batch_size=1))
+    _train(session, model, opt, clock, batches)
+    session.close()
+    steps = _steps(session._sink.records)
+    assert [r["data_wait"] for r in steps] == [0.25] * 4
+    assert [r.get("step_time") for r in steps] == [None, 1.25, 301.25, 1.25]
+
+
+def test_a_clip_reported_from_another_thread_goes_on_the_step_under_way():
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model)
+    opt.zero_grad()
+    _backward(model)
+    params = list(model.parameters())
+    raised = []
+
+    def clip():
+        try:
+            session.before_clip(params).record(_own_clip(params, 0.05))
+        except BaseException as error:  # noqa: BLE001
+            raised.append(error)
+
+    thread = threading.Thread(target=clip)
+    thread.start()
+    thread.join(10)
+    opt.step()
+    session.close()
+    [record] = _steps(session._sink.records)
+    assert not raised and record["clip_grad_norm"] > 0
+
+
 def test_steps_while_unwatched_carry_no_data_wait_and_the_timer_is_taken_out(clock):
     original = _BaseDataLoaderIter.__dict__["__next__"]
     model = _model()
@@ -697,8 +741,11 @@ def test_watch_loaders_then_time_data_then_unwatch_loaders_stops_data_wait(clock
 
 
 def test_a_fetch_on_another_thread_inside_the_timer_while_unwatching_is_not_counted():
+    """The session timed its data before `watch_loaders()`, so `unwatch_loaders()` leaves the wait counted so far
+    as it is, and a wait still at zero says the other thread's fetch added nothing."""
     model = _model()
     session = _open(model, grads=False, weights=False)
+    session.time_data(())
     session.watch_loaders()
     entered, release = threading.Event(), threading.Event()
 

@@ -345,6 +345,7 @@ def test_a_note_on_a_closed_or_stopped_session_or_with_capture_off_does_nothing(
         warnings.simplefilter("ignore")
         session.stop(RuntimeError("the caller's own code"))
     session.checkpoint_manifest({"components": {}})
+    assert session.checkpoint_manifest("not even a dict", event="restore") is None
     session.close()
     assert not any("save" in r.get("checkpoint", {}) for r in sink.records)
     off = tensorquill.init(nn.Linear(4, 2), enabled=False)

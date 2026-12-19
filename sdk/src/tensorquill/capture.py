@@ -1335,9 +1335,10 @@ class Session:
         steps end TensorQuill's; the others are followers. False for the lead, with manual steps
         (`auto_step=False`), with a scaler or `ends_step=` (they end the step), before the first step, after
         `flush()` emptied the steps in memory, after the lead was freed, on a closed session or one whose capture
-        stopped, for an optimizer that holds none of the model's parameters, and for anything with no `param_groups`; one
-        that cannot be hashed or weakly referenced answers as one that can, over the same parameters. It never raises. Ask it on the training thread just before `optimizer.step()`: the answer is of that
-        moment, and the next step can change which optimizer leads."""
+        stopped, for an optimizer that holds none of the model's parameters, and for anything with no
+        `param_groups`; one that cannot be hashed or weakly referenced answers as one that can, over the same
+        parameters. It never raises. Ask it on the training thread just before `optimizer.step()`: the answer is
+        of that moment, and the next step can change which optimizer leads."""
         if self._closed_call("is_follower()"):
             return False
         try:
@@ -3066,8 +3067,10 @@ class Session:
         for a checkpoint read before the session existed, whose dict is no longer at hand once it does (a
         framework restores before capture starts, say).
 
-        The session keeps a shallow copy, so changing the dict afterwards, or recording it twice, changes no record
-        already placed, and the dict given is not written to. A load goes on the first step after the call, as with
+        The session copies the dict's top level and writes nothing to the dict given, so a key added to it or
+        replaced in it afterwards reaches no record, and one note can be recorded twice. The values inside are not
+        copied: leave them as they are once the note is recorded, since a change inside one made before the record
+        is written is written with it. A load goes on the first step after the call, as with
         `checkpoint(state, event="load")`; record it from the training thread. A save from another thread is
         handed to the training thread, which records it at its next step end, `flush()` or `close()`, as one from
         `checkpoint_files` is. The note is recorded as given: unlike `checkpoint`, nothing is read from the live
@@ -4873,7 +4876,9 @@ class Session:
         carry no `data_wait` again, the step under way too. A `time_data` iterator made after that
         `watch_loaders()` then stops counting as well; call `time_data` again to time it. `watch_loaders()` turns
         the timer on again; when the timing was off in between, the first step after it has only the fetches made
-        since and no `step_time`.
+        since and no `step_time`. When the session did record `data_wait` before, the timing stays on, so a
+        stretch between `unwatch_loaders()` and `watch_loaders()` is in the next step's `step_time`; mark such
+        a stretch with `phase("eval")` instead.
         Nothing on a session whose loaders are not timed, or a closed one (closing took the timer off)."""
         if self._closed or self not in datawait._watching:
             return
