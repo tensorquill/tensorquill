@@ -14,8 +14,7 @@ from typing import Any
 import torch
 from accelerate import Accelerator
 
-from .. import datawait
-from ..capture import Session, _clip_is_l2, _clips_session
+from ..capture import Session
 from ..disabled import DisabledSession
 
 _active: list["Watch"] = []
@@ -33,14 +32,13 @@ class Watch:
         self._loss: Any = None
         self._loss_step = -1
         self._timed_loaders = False
-        self._timing_before = False
 
     def close(self) -> None:
         if self in _active:
             _active.remove(self)
         if self._timed_loaders:
             self._timed_loaders = False
-            _stop_loader_timing(self.session, keep_timing=self._timing_before)
+            self.session.unwatch_loaders()
         _restore_if_unused()
 
     def _add_loss(self, loss: Any, accumulation_steps: int, step: int) -> None:
@@ -105,10 +103,8 @@ def watch_accelerator(
         _patch("save_state", _save_state)
         _patch("load_state", _load_state)
     _active.append(watch)
-    if data_wait and not session._closed and session not in datawait._watching:
-        watch._timing_before = session._data_timing
-        session.watch_loaders()
-        watch._timed_loaders = True
+    if data_wait:
+        watch._timed_loaders = session.watch_loaders()
     close = session.close
 
     def close_and_unwatch(*args: Any, **kwargs: Any) -> None:
@@ -154,13 +150,12 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
         _restore_if_unused()
         return norm
     parameters = list(parameters)
-    sessions = [w.session for w in _live() if w.session._clip_watched and _clips_session(w.session, parameters)]
-    before = [s._clip_calls for s in sessions]
+    norm_type = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
+    sessions = dict.fromkeys(w.session for w in _live())
+    markers = [session.before_clip(parameters, norm_type=norm_type) for session in sessions]
     norm = original(self, parameters, *args, **kwargs)
-    if norm is not None and _clip_is_l2(args, kwargs):
-        for session, calls in zip(sessions, before):
-            if session._clip_calls == calls:
-                session.record_grad_norm(norm)
+    for marker in markers:
+        marker.record(norm)
     _restore_if_unused()
     return norm
 
@@ -176,20 +171,6 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         watch._add_loss(loss, self.gradient_accumulation_steps, step)
     _restore_if_unused()
     return result
-
-
-def _stop_loader_timing(session: Session, *, keep_timing: bool) -> None:
-    """Undo the `session.watch_loaders()` a watch made: the `DataLoader` timer stops counting for
-    the session, and unless it recorded `data_wait` before the watch (`keep_timing`, from
-    `time_data`), its steps are recorded with no `data_wait` again, the step under way too. A
-    closed session has already stopped it."""
-    if session._closed:
-        return
-    datawait.unwatch(session)
-    if not keep_timing:
-        session._data_timing = False
-        session._pending_data_wait = 0.0
-
 
 
 def _note_folder(folder: Any, event: str) -> None:

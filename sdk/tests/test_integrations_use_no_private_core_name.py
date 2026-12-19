@@ -69,16 +69,9 @@ INTEGRATIONS = (
 ALLOWED: dict[str, dict[str, int]] = {
     "integrations/accelerator.py": {
         "_add_to_newest": 1,
-        "_clip_calls": 2,
-        "_clip_is_l2": 1,
-        "_clip_watched": 1,
-        "_clips_session": 1,
-        "_closed": 4,
-        "_data_timing": 2,
+        "_closed": 2,
         "_newest_scalars": 1,
         "_next_step": 2,
-        "_pending_data_wait": 1,
-        "_watching": 1,
     },
     "integrations/huggingface.py": {
         "_FIFO_LIMIT": 1,

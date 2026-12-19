@@ -48,6 +48,13 @@ class _NoMarker:
         return None
 
 
+class _NoClipMarker:
+    """What `DisabledSession.before_clip()` returns: `record(norm)` does nothing."""
+
+    def record(self, norm: Any) -> None:
+        return None
+
+
 class DisabledSession:
     """A session that records nothing. Made by `tensorquill.init` when capture is off; see the module."""
 
@@ -81,6 +88,10 @@ class DisabledSession:
 
     def record_updates(self, optimizer: Any) -> None:
         return None
+
+    def before_clip(self, parameters: Any, *, norm_type: Any = 2.0) -> _NoClipMarker:
+        """A marker whose `record(norm)` does nothing."""
+        return _NoClipMarker()
 
     def record_grad_norm(self, norm: Any, *, whole: bool = False) -> None:
         return None
@@ -189,7 +200,10 @@ class DisabledSession:
     def tick(self) -> None:
         return None
 
-    def watch_loaders(self) -> None:
+    def watch_loaders(self) -> bool:
+        return False
+
+    def unwatch_loaders(self) -> None:
         return None
 
     def time_data(self, iterable: Any) -> Any:
