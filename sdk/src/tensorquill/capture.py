@@ -5091,7 +5091,8 @@ class Session:
         """The number the next step ended without `step=` takes: `init`'s `start_step` at first, one more than
         the last step ended after that (one ended with `step=N` makes it N + 1), and the same number again after a
         step end cut short and taken back. It follows the session's count also where no record is written (a
-        stopped or closed session still counting its steps), and is not the count of steps recorded. A read
+        stopped session, or a closed one that goes on counting for the probe on every rank; any other closed
+        session counts no more), and is not the count of steps recorded. A read
         alone, as `current_phase` is: it never moves or reserves a step, and a read from another thread may see
         the number just before or just after a step that ends at the same time."""
         return self._next_step

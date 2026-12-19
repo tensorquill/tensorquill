@@ -149,6 +149,8 @@ def test_next_step_is_the_number_the_next_implicit_step_takes():
             assert session.next_step == 203
             session.close()
             assert session.next_step == 203
+            session.step()
+            assert session.next_step == 203
     finally:
         session.close()
     assert [r["step"] for r in sink.records if "seq" not in r] == [100, 200, 201, 202]
@@ -220,3 +222,37 @@ def test_the_reads_from_another_thread_see_each_change_once_it_is_made(enabled):
     if enabled:
         numbers = [n for _, _, n in seen]
         assert numbers == sorted(numbers)
+
+
+_PLAIN = (type(None), bool, int, float, str)
+
+
+def _state(session, model):
+    """The session's attributes, plain values by value and every other object by identity, and the model's
+    hooks."""
+    held = {name: value if isinstance(value, _PLAIN) else id(value) for name, value in vars(session).items()}
+    hooks = [(name, dict(m._forward_hooks), dict(m._forward_pre_hooks), dict(m._backward_hooks))
+             for name, m in model.named_modules()]
+    return held, hooks
+
+
+def test_the_reads_leave_the_session_its_timing_and_the_hooks_as_they_were():
+    model = nn.Linear(2, 2)
+    session = tensorquill.init(model, sink=tensorquill.MemorySink(), auto_step=False, data_wait=True)
+    try:
+        with nothing_said():
+            session.step()
+            for _ in range(2):
+                before = _state(session, model)
+                for _ in range(100):
+                    _reads(session)
+                assert _state(session, model) == before
+                session.set_phase("eval")
+            session.set_phase()
+            with session.phase("eval"):
+                before = _state(session, model)
+                for _ in range(100):
+                    _reads(session)
+                assert _state(session, model) == before
+    finally:
+        session.close()

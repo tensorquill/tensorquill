@@ -7,6 +7,8 @@ started and nothing is sent. So a training script, a CI job or a quick run can c
 `log`, `watch_loader`, `phase` and `close` without an `if` around them. What a method of `Session`
 returns that a caller uses, it returns in a form that works the same: `watch_loader` and `time_data`
 give back what they were given, `phase` is a context manager, `with session:` gives the session.
+Of the three reads, `current_phase` is always `"train"` and `next_step` None, and `closed` turns True at
+`close()` or the end of `with session:`, which is all those two calls do.
 
 Its attributes say that nothing is recorded: `attempt`, `launch`, `manifest` and `writer_error` are None,
 the name lists are empty, `grad_every` and `weight_every` are 0 and `weights` is False. `run` has no run
