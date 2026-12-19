@@ -5071,6 +5071,31 @@ class Session:
             if not self._closed:
                 self.set_phase(previous)
 
+    @property
+    def current_phase(self) -> str:
+        """The phase the session is in: what `set_phase` or the innermost `phase(...)` still open set, `"train"`
+        at first, and `"not_a_step"` while a `not_a_step()` marker opened in `"train"` is open. A read alone:
+        from any thread, on a closed session too, it changes nothing, never raises and says nothing. A read
+        from another thread may see the phase just before or just after a change made at the same time."""
+        return self._phase
+
+    @property
+    def closed(self) -> bool:
+        """Whether `close()` (or the end of `with session:`, or the interpreter's exit) has closed the session.
+        A session whose capture stopped (`stop(error)`, or a sink that failed) stays open until it is closed. A
+        read alone, as `current_phase` is."""
+        return self._closed
+
+    @property
+    def next_step(self) -> int:
+        """The number the next step ended without `step=` takes: `init`'s `start_step` at first, one more than
+        the last step ended after that (one ended with `step=N` makes it N + 1), and the same number again after a
+        step end cut short and taken back. It follows the session's count also where no record is written (a
+        stopped or closed session still counting its steps), and is not the count of steps recorded. A read
+        alone, as `current_phase` is: it never moves or reserves a step, and a read from another thread may see
+        the number just before or just after a step that ends at the same time."""
+        return self._next_step
+
     def not_a_step(self) -> NotAStep:
         """Mark what runs from this call until the marker's `end()` as no step: a forward and backward that trains
         nothing, such as the warm-up batch a trainer runs before its first step to compile the model (OLMo-core's
