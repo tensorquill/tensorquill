@@ -13,7 +13,7 @@ import torch
 from .. import router_registry as _router_registry
 from ..capture import Session, init
 from ..disabled import DisabledSession
-from ..tracker import _brief, _say
+from ..tracker import brief_error, warn_safely
 
 
 class TensorQuillCallback(L.Callback):
@@ -140,7 +140,7 @@ class TensorQuillCallback(L.Callback):
             self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"))
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
             self._loaded = None
-            _say(f"TensorQuillCallback could not take the note of the checkpoint loaded ({_brief(error)}), so the load "
+            warn_safely(f"TensorQuillCallback could not take the note of the checkpoint loaded ({brief_error(error)}), so the load "
                  "is not recorded; the resumed run is still numbered from the checkpoint's global_step")
         step = checkpoint.get("global_step")
         self._loaded_step = step if isinstance(step, int) and not isinstance(step, bool) else 0
@@ -230,8 +230,8 @@ def _logger_run_id(trainer: L.Trainer) -> str | None:
     try:
         loggers = list(trainer.loggers)
     except Exception as error:  # noqa: BLE001  nothing here may stop the fit
-        _say(
-            f"TensorQuillCallback could not list the trainer's loggers ({_brief(error)}), {_PASSED_OVER}",
+        warn_safely(
+            f"TensorQuillCallback could not list the trainer's loggers ({brief_error(error)}), {_PASSED_OVER}",
             stacklevel=3,
         )
         return None
@@ -243,9 +243,9 @@ def _logger_run_id(trainer: L.Trainer) -> str | None:
             if type(logger).__name__ == "WandbLogger" and logger.version:
                 return str(logger.version)
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
-            _say(
+            warn_safely(
                 f"TensorQuillCallback could not read the run ID of the trainer's logger {type(logger).__name__} "
-                f"({_brief(error)}), {_PASSED_OVER}",
+                f"({brief_error(error)}), {_PASSED_OVER}",
                 stacklevel=3,
             )
     return None

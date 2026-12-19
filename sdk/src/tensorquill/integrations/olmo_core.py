@@ -31,7 +31,7 @@ except ImportError:  # an OLMo-core without it: a save's step is the newest step
 
 from ..capture import init
 from ..readers.olmo_core import SkipStepAdamWReader
-from ..tracker import _brief, _say
+from ..tracker import brief_error, warn_safely
 
 READ_AGAINST = "2.6.0"
 LEFT_OUT = ("throughput/device/TPS", "throughput/device/TPS (actual avg)", "throughput/device/MFU",
@@ -209,19 +209,19 @@ class TensorQuillCallback(Callback):
         missing = [name for name in _METHODS if not callable(getattr(Callback, name, None))]
         if missing:
             self._off = True
-            _say(f"TensorQuill's OLMo-core callback was read against OLMo-core {READ_AGAINST}, and the Callback class "
+            warn_safely(f"TensorQuill's OLMo-core callback was read against OLMo-core {READ_AGAINST}, and the Callback class "
                  f"(running {_version()}) has no {', '.join(missing)}, so capture is off for this run; training "
                  "goes on unchanged.", stacklevel=4)
             return
         ours = [cb for cb in self.trainer.callbacks.values() if isinstance(cb, TensorQuillCallback)]
         if ours[0] is not self:
             self._off = True
-            _say("TensorQuill: this trainer has more than one TensorQuill callback; the first in its order "
+            warn_safely("TensorQuill: this trainer has more than one TensorQuill callback; the first in its order "
                  "records and this one records nothing.", stacklevel=4)
             return
         self._copies = sum(cb is self for cb in ours)
         if self._copies > 1:
-            _say("TensorQuill: the same TensorQuill callback was added to this trainer under more than one name; "
+            warn_safely("TensorQuill: the same TensorQuill callback was added to this trainer under more than one name; "
                  "it records once.", stacklevel=4)
         kwargs = {**self.init_kwargs, "auto_step": False, "mirror_scalars": False}
         kwargs.setdefault("system", True)
@@ -361,7 +361,7 @@ class TensorQuillCallback(Callback):
                     trainer.record_metric = own
                 self._dry_run_metrics = _DryRunMetrics(trainer.global_step, frozenset(names))
                 if unread[0] and self.metrics is not False:
-                    _say(f"TensorQuill's OLMo-core callback could not read the name of {unread[0]} metric(s) recorded "
+                    warn_safely(f"TensorQuill's OLMo-core callback could not read the name of {unread[0]} metric(s) recorded "
                          "in OLMo-core's dry-run batch (given neither first nor as name= to the trainer's "
                          "record_metric), so they are not left out of the forwarded values of step "
                          f"{trainer.global_step}; forwarding goes on.", stacklevel=4)
@@ -418,7 +418,7 @@ class TensorQuillCallback(Callback):
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core, on any thread
             if not self._said_checkpoint:
                 self._said_checkpoint = True
-                _say(f"TensorQuill's OLMo-core callback could not record a checkpoint {event} ({_brief(error)}); "
+                warn_safely(f"TensorQuill's OLMo-core callback could not record a checkpoint {event} ({brief_error(error)}); "
                      "capture goes on.", stacklevel=3)
 
     def _read_updates(self, optimizer: Any, args: Any, kwargs: Any) -> None:
@@ -496,7 +496,7 @@ class TensorQuillCallback(Callback):
         """Turn forwarding off for the rest of the run, said once; capture goes on."""
         if self.metrics is not False:
             self.metrics = False
-            _say(f"TensorQuill's OLMo-core callback could not {what} ({_brief(error)}), so it forwards none from here "
+            warn_safely(f"TensorQuill's OLMo-core callback could not {what} ({brief_error(error)}), so it forwards none from here "
                  "on; capture goes on.", stacklevel=4)
 
     def _log(self, step: int, values: dict[str, Any], whole: bool) -> None:
@@ -513,7 +513,7 @@ class TensorQuillCallback(Callback):
             except (TypeError, ValueError) as error:
                 if name not in self._refused:
                     self._refused.add(name)
-                    _say(f"TensorQuill: OLMo-core's metric {name[:200]!r} is not forwarded: {_brief(error)}.",
+                    warn_safely(f"TensorQuill: OLMo-core's metric {name[:200]!r} is not forwarded: {brief_error(error)}.",
                          stacklevel=4)
 
     def _forwards(self, name: str) -> bool:
@@ -544,7 +544,7 @@ class TensorQuillCallback(Callback):
         except Exception as error:  # noqa: BLE001  nothing here may stop the trainer
             if self.session is None:
                 self._off = True
-                _say(f"TensorQuill's OLMo-core callback could not start capture in {where} ({_brief(error)}; read "
+                warn_safely(f"TensorQuill's OLMo-core callback could not start capture in {where} ({brief_error(error)}; read "
                      f"against OLMo-core {READ_AGAINST}, running {_version()}), so capture is off for this run; "
                      "training goes on unchanged.", stacklevel=4)
                 return

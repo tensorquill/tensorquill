@@ -72,21 +72,11 @@ ALLOWED: dict[str, dict[str, int]] = {
         "_newest_scalars": 1,
     },
     "integrations/huggingface.py": {
-        "_FIFO_LIMIT": 1,
-        "_Fifo": 1,
         "_newest_scalars": 1,
-        "_plain_copy": 1,
-        "_sampler_info": 1,
         "_suggested_step": 1,
     },
     "integrations/lightning.py": {
         "_add_to_newest": 1,
-        "_brief": 1,
-        "_say": 1,
-    },
-    "integrations/olmo_core.py": {
-        "_brief": 1,
-        "_say": 1,
     },
 }
 

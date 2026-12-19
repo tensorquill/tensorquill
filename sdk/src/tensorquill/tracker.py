@@ -518,14 +518,18 @@ def call_bounded(fn: Any, timeout: float) -> Any:
     return value
 
 
-def _brief(error: BaseException) -> str:
+def brief_error(error: BaseException) -> str:
+    """The error's type and message, cut to 200 characters; the type alone when the message cannot be formatted."""
     try:
         return f"{type(error).__name__}: {error}"[:200]
     except Exception:  # noqa: BLE001  an error whose str() raises
         return type(error).__name__
 
 
-def _say(message: str, stacklevel: int = 2) -> None:
+_brief = brief_error
+
+
+def warn_safely(message: str, stacklevel: int = 2) -> None:
     """`warnings.warn(message, RuntimeWarning)`, which never raises: under `python -W error` (or a
     filter that makes a RuntimeWarning an error) the message is logged on the `tensorquill`
     logger instead (stderr, through logging's last-resort handler, when no handler is set), so
@@ -540,6 +544,9 @@ def _say(message: str, stacklevel: int = 2) -> None:
             logging.getLogger("tensorquill").warning("%s", message)
         except Exception:  # noqa: BLE001
             pass
+
+
+_say = warn_safely
 
 
 def _resolve_here(rank: int, run_id: str | None = None, *, stacklevel: int = 5) -> tuple[str, str]:
