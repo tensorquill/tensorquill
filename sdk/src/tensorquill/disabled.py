@@ -7,6 +7,8 @@ started and nothing is sent. So a training script, a CI job or a quick run can c
 `log`, `watch_loader`, `phase` and `close` without an `if` around them. What a method of `Session`
 returns that a caller uses, it returns in a form that works the same: `watch_loader` and `time_data`
 give back what they were given, `phase` is a context manager, `with session:` gives the session.
+Of the three reads, `current_phase` is always `"train"` and `next_step` None, and `closed` turns True at
+`close()` or the end of `with session:`, which is all those two calls do.
 
 Its attributes say that nothing is recorded: `attempt`, `launch`, `manifest` and `writer_error` are None,
 the name lists are empty, `grad_every` and `weight_every` are 0 and `weights` is False. `run` has no run
@@ -79,6 +81,7 @@ class DisabledSession:
         self.updates = updates
         self.writer_error: BaseException | None = None
         self.manifest: dict[str, Any] | None = None
+        self._closed = False
 
     def __repr__(self) -> str:
         return f"DisabledSession(rank={self.run.rank})"
@@ -214,6 +217,21 @@ class DisabledSession:
     def phase(self, name: str) -> Iterator[None]:
         yield
 
+    @property
+    def current_phase(self) -> str:
+        """Always `"train"`: the phase calls do nothing here."""
+        return "train"
+
+    @property
+    def closed(self) -> bool:
+        """False until `close()` (or the end of `with session:`), then True."""
+        return self._closed
+
+    @property
+    def next_step(self) -> int | None:
+        """Always None: no step is counted or recorded here."""
+        return None
+
     def not_a_step(self) -> "_NoMarker":
         """A marker that marks nothing: `with` it, or call its `end()`."""
         return _NoMarker()
@@ -222,10 +240,10 @@ class DisabledSession:
         return None
 
     def close(self, *, _exception: BaseException | None = None, _seconds: float | None = None) -> None:
-        return None
+        self._closed = True
 
     def __enter__(self) -> "DisabledSession":
         return self
 
     def __exit__(self, *exc: Any) -> None:
-        return None
+        self._closed = True

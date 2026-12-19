@@ -4051,19 +4051,26 @@ class Session:
         """Move the ring to the CPU and queue it for the sink, with the scalar-only records logged
         since the last block (`log(..., step=N)`). With no step in the ring they are queued alone,
         so an explicit `flush()` hands every pending record to the writer, as `close()` does. The
-        writer thread writes them as it writes step records: `flush()` does not wait for the file."""
+        writer thread writes them as it writes step records: `flush()` does not wait for the file.
+        Called on another thread while the training thread ends a step, it returns at once and the training thread
+        makes it when that step's end is over (`take_ring`); the session stays open."""
         if self._closed_call("flush()"):
             return
-        skip, abandon = self._step_account.entered_inside_step_end("flush()")
-        if skip:
-            return
-        self._take_traced_late()
-        self._place_handed()
-        self._ride_newest()
-        self._flush(hold_newest=False)
-        self._put_scalar_records()
-        if abandon is not None:
-            self._step_account.commit_abandoned = abandon
+        try:
+            if not self._step_account.take_ring("flush"):
+                return
+            skip, abandon = self._step_account.entered_inside_step_end("flush()")
+            if skip:
+                return
+            self._take_traced_late()
+            self._place_handed()
+            self._ride_newest()
+            self._flush(hold_newest=False)
+            self._put_scalar_records()
+            if abandon is not None:
+                self._step_account.commit_abandoned = abandon
+        finally:
+            self._step_account.give_ring()
 
     def _put_scalar_records(self) -> None:
         """Queue the scalar-only records no block of steps took, in a block with no steps (`_decode`).
@@ -5071,6 +5078,32 @@ class Session:
             if not self._closed:
                 self.set_phase(previous)
 
+    @property
+    def current_phase(self) -> str:
+        """The phase the session is in: what `set_phase` or the innermost `phase(...)` still open set, `"train"`
+        at first, and `"not_a_step"` while a `not_a_step()` marker opened in `"train"` is open. A read alone:
+        from any thread, on a closed session too, it changes nothing, never raises and says nothing. A read
+        from another thread may see the phase just before or just after a change made at the same time."""
+        return self._phase
+
+    @property
+    def closed(self) -> bool:
+        """Whether `close()` (or the end of `with session:`, or the interpreter's exit) has closed the session.
+        A session whose capture stopped (`stop(error)`, or a sink that failed) stays open until it is closed. A
+        read alone, as `current_phase` is."""
+        return self._closed
+
+    @property
+    def next_step(self) -> int:
+        """The number the next step ended without `step=` takes: `init`'s `start_step` at first, one more than
+        the last step ended after that (one ended with `step=N` makes it N + 1), and the same number again after a
+        step end cut short and taken back. It follows the session's count also where no record is written (a
+        stopped session, or a closed one that goes on counting for the probe on every rank; any other closed
+        session counts no more), and is not the count of steps recorded. A read
+        alone, as `current_phase` is: it never moves or reserves a step, and a read from another thread may see
+        the number just before or just after a step that ends at the same time."""
+        return self._next_step
+
     def not_a_step(self) -> NotAStep:
         """Mark what runs from this call until the marker's `end()` as no step: a forward and backward that trains
         nothing, such as the warm-up batch a trainer runs before its first step to compile the model (OLMo-core's
@@ -5122,7 +5155,7 @@ class Session:
         caller's thread is an exception under `python -W error`. `what` names the call for a
         reader of this code; nothing is said. A session whose capture stopped (`_stop`) is the same
         state for these calls: its one warning was given when it stopped."""
-        return self._closed or self._stopped
+        return self._closed or self._stopped or self._step_account.ring_timeout is not None
 
     def _unwatch_mirror(self) -> None:
         """Stop mirroring tracker scalars into this session (`mirror.py`), taking the wrappers out
@@ -5223,9 +5256,11 @@ class Session:
         once: a fork is no rank of the job."""
         if self._closed and not self._close_owed:
             return
-        if self._not_a_step is not None:
-            self._not_a_step.end()
         try:
+            if not self._step_account.take_ring("close", _exception, _seconds):
+                return
+            if self._not_a_step is not None:
+                self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._step_account.clear_on_close()
             _open_sessions.discard(self)
@@ -5275,6 +5310,8 @@ class Session:
             self._closed, self._close_owed, self._close_by = True, True, None
             _open_sessions.add(self)
             raise
+        finally:
+            self._step_account.give_ring()
         if not self._stopped:
             done = self._queue.offer(None, room)
             self._queue_ended = True

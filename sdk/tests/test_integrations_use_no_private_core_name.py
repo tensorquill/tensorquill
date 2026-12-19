@@ -69,18 +69,14 @@ INTEGRATIONS = (
 ALLOWED: dict[str, dict[str, int]] = {
     "integrations/accelerator.py": {
         "_add_to_newest": 1,
-        "_closed": 2,
         "_newest_scalars": 1,
-        "_next_step": 2,
     },
     "integrations/huggingface.py": {
         "_newest_scalars": 1,
-        "_phase": 3,
         "_suggested_step": 1,
     },
     "integrations/lightning.py": {
         "_add_to_newest": 1,
-        "_phase": 1,
     },
 }
 

@@ -32,8 +32,10 @@ method still installed (told by its traceback passing through the handler); othe
 inside capture's own guarded calls: the probe, a gradient read, a hand-over's checks of layers and new parameters,
 the pinned copy's start) it is taken as that call's failure.
 
-Not covered here, and still open: `close()` made on another thread while the training thread is in `_commit` or
-a flush reads the ring as it is being changed, with the same loss (`test_a_close_from_another_thread_...`). A signal
+A `close()` made on another thread while the training thread is in its end of a step (`_commit`, a hand-over or
+a flush in it, a step taken back) is left to the training thread, which takes back a step not yet committed and
+closes when its step end is over; a step end that begins while another thread's close is under way waits for that
+close to be done with the ring (`test_a_close_from_another_thread_...` and the tests after it). A signal
 that lands elsewhere in the iteration (forward, backward, pre-step and clipping hooks, `log`, `data`) and that the
 job catches leaves that iteration's values to the next step's record, as before.
 """
@@ -50,6 +52,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -60,6 +63,8 @@ from torch import nn
 import tensorquill
 from tensorquill import capture, capture_step
 from tensorquill.sink import JsonlSink, end_marker_path, read_end_marker
+
+from _said import nothing_said
 
 SRC = str(Path(tensorquill.__file__).resolve().parents[1])
 
@@ -396,8 +401,6 @@ def test_a_job_whose_sigterm_handler_raises_inside_a_step_end_writes_every_earli
 
 
 @pytest.mark.filterwarnings("ignore:TensorQuill stopped capturing")
-@pytest.mark.xfail(strict=True, reason="open: close() on another thread reads the ring while the training "
-                                       "thread is changing it, and nothing orders the two")
 def test_a_close_from_another_thread_in_the_middle_of_a_step_end_loses_no_earlier_step(tmp_path):
     """The same loss by another way in: `close()` made on another thread (README: a close on purpose while
     `train()` runs, "from another callback, or from another thread") while the training thread's `_commit` is
@@ -424,6 +427,414 @@ def test_a_close_from_another_thread_in_the_middle_of_a_step_end_loses_no_earlie
     assert fired[0]
     assert session.writer_error is None, repr(session.writer_error)
     assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10))
+
+
+def _commit_line(text: str, after: str | None = None) -> tuple[object, int]:
+    """`_StepAccount.commit`'s code object and its first line that holds `text` (after the first that holds `after`)."""
+    code, lines = _code_lines("commit")
+    source = inspect.getsource(capture_step).splitlines()
+    start = next(n for n in lines if after in source[n - 1]) if after else 0
+    return code, next(n for n in lines if n > start and text in source[n - 1])
+
+
+def _closed_elsewhere_run(tmp_path: Path, text: str, *, after: str | None = None, manual: bool = False,
+                          then_cut: bool = False, every: int = 50, calls: tuple[str, ...] = ("close",)) -> dict:
+    """Ten steps, then an eleventh whose end runs, at the first line of `commit` that holds `text`, each of `calls`
+    (`close()` or `flush()`) on a thread of its own that this thread joins (and with `then_cut`, raises `Cut` there
+    after them), then two more steps and two more closes."""
+    code, line = _commit_line(text, after)
+    path = tmp_path / "elsewhere.jsonl"
+    torch.manual_seed(0)
+    model = nn.Linear(4, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=0.001)
+    session = tensorquill.init(model, run_id="elsewhere", every=every, sink=JsonlSink(path), heartbeat_seconds=None,
+                               capture="full", auto_step=not manual)
+    fired, seen = [False], {}
+
+    def step(it):
+        _step(model, opt, session, it)
+        if manual:
+            session.step()
+
+    def close():
+        session.close()
+        seen["closed"], seen["file closed"] = session.closed, end_marker_path(path).exists()
+
+    def flush():
+        session.flush()
+        seen["flush left open"], seen["rows left"] = not session.closed, len(session._steps)
+
+    def close_elsewhere():
+        for call in calls:
+            worker = threading.Thread(target=close if call == "close" else flush)
+            worker.start()
+            worker.join(timeout=30)
+            seen["closer alive" if call == "close" else "flusher alive"] = worker.is_alive()
+        if then_cut:
+            raise Cut("after the close elsewhere")
+
+    for it in range(10):
+        step(it)
+    try:
+        with _cut_at(code, line, fired, action=close_elsewhere):
+            step(10)
+    except Cut:
+        seen["cut came out"] = True
+    marker_after_the_step = end_marker_path(path).exists()
+    seen["rows after the step"] = len(session._steps)
+    with nothing_said():
+        step(11)
+        step(12)
+        session.close()
+        session.close()
+    return {"fired": fired[0], "seen": seen, "session": session, "path": path,
+            "steps": [r["step"] for r in _records(path) if r.get("seq") is None],
+            "marker after the step": marker_after_the_step}
+
+
+def _judge_closed_elsewhere(run: dict, steps: list[int]) -> None:
+    """The closer returned at once with the session closed and the file not yet closed; the training thread
+    closed it when its step end was over; nothing after that is recorded; every record written once."""
+    assert run["fired"]
+    assert {k: v for k, v in run["seen"].items() if k not in ("cut came out", "rows after the step")} == {
+        "closed": True, "file closed": False, "closer alive": False}
+    assert run["marker after the step"]
+    assert run["session"].writer_error is None, repr(run["session"].writer_error)
+    assert run["session"].closed
+    assert read_end_marker(run["path"])["state"] == "closed"
+    assert run["steps"] == steps
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["automatic", "manual"])
+@pytest.mark.parametrize("text", ["._ring_lr.append", "._commit_scalars()"])
+def test_a_close_from_another_thread_before_the_commit_point_takes_the_step_back_and_closes_after_the_step(
+        tmp_path, text, manual):
+    with pytest.warns(RuntimeWarning, match="TensorQuill took step 10 back: close\\(\\) was called on another thread"):
+        run = _closed_elsewhere_run(tmp_path, text, manual=manual)
+    _judge_closed_elsewhere(run, list(range(10)))
+
+
+def test_a_close_from_another_thread_during_the_hand_over_at_a_steps_start_takes_that_step_back(tmp_path):
+    """With `every=5` the step before kept back the newest step when the ring filled, and step 10's end begins by
+    handing it to the writer (`_release_held`): a close made there, before the step's number is set aside, takes
+    step 10 back, and every earlier step is written once."""
+    with pytest.warns(RuntimeWarning, match="TensorQuill took step 10 back"):
+        run = _closed_elsewhere_run(tmp_path, "s._hand_over(s._release_held)", every=5)
+    _judge_closed_elsewhere(run, list(range(10)))
+
+
+def test_a_close_from_another_thread_during_the_flush_at_a_steps_end_keeps_the_step(tmp_path):
+    """With `every=11` step 10 fills the ring, and its end hands the block to the writer after its commit point
+    (`_flush(hold_newest=True)`): the step stands, and the close made there writes it with the others."""
+    run = _closed_elsewhere_run(tmp_path, "s._flush(hold_newest=True)", after="self.commit_cut, self.consumed_now = None",
+                                every=11)
+    _judge_closed_elsewhere(run, list(range(11)))
+
+
+def test_a_close_from_another_thread_after_the_commit_point_keeps_the_step_and_closes_after_it(tmp_path):
+    run = _closed_elsewhere_run(tmp_path, "if probe_due:", after="self.commit_cut, self.consumed_now = None")
+    _judge_closed_elsewhere(run, list(range(11)))
+
+
+def test_a_cut_after_a_close_from_another_thread_takes_the_step_back_and_still_closes(tmp_path):
+    """A signal's exception in the same step end after the close was left to it: the step is taken back by the
+    exception, as any cut step is, the exception comes out, and the close asked for is still made on the way out."""
+    run = _closed_elsewhere_run(tmp_path, "._ring_ts.append", then_cut=True)
+    assert run["seen"]["cut came out"]
+    _judge_closed_elsewhere(run, list(range(10)))
+
+
+def _judge_flushed_elsewhere(run: dict, steps: list[int]) -> None:
+    """The flusher returned at once with the session open and the ring not yet handed over (its rows still there);
+    the training thread flushed when its step end was over (no row left after the step); training went on and
+    every completed step is written once."""
+    assert run["fired"]
+    assert run["seen"]["flush left open"] and run["seen"]["rows left"] > 0 and not run["seen"]["flusher alive"]
+    assert run["seen"]["rows after the step"] == 0
+    assert not run["marker after the step"]
+    assert run["session"].writer_error is None, repr(run["session"].writer_error)
+    assert read_end_marker(run["path"])["state"] == "closed"
+    assert run["steps"] == steps
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["automatic", "manual"])
+@pytest.mark.parametrize("text", ["._ring_lr.append", "._commit_scalars()"])
+def test_a_flush_from_another_thread_in_the_middle_of_a_step_end_lets_the_step_finish_and_flushes_after_it(
+        tmp_path, text, manual):
+    """The flush the training thread waits for (it joins the flushing thread) is made while its commit is half done:
+    the flush is left to the training thread, the step is committed, the ring is handed over when the step's end is
+    over, the session stays open and training goes on."""
+    with nothing_said():
+        run = _closed_elsewhere_run(tmp_path, text, manual=manual, calls=("flush",))
+    _judge_flushed_elsewhere(run, list(range(13)))
+
+
+def test_a_cut_as_close_takes_the_ring_lets_another_thread_finish_the_close(tmp_path):
+    path, _, _, session = _plain_run(tmp_path, "retry-close")
+    code, lines = _code_lines("close")
+    source = inspect.getsource(capture).splitlines()
+    line = next(n for n in lines if "if self._not_a_step is not None:" in source[n - 1])
+    with _cut_at(code, line, [False]), pytest.raises(Cut):
+        session.close()
+    closer = threading.Thread(target=session.close)
+    closer.start()
+    closer.join(5)
+    assert not closer.is_alive()
+    assert read_end_marker(path)["state"] == "closed"
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10))
+
+
+def test_a_step_end_that_begins_during_a_close_on_another_thread_waits_for_it_and_records_nothing(tmp_path):
+    """The other way round: the close is under way on another thread, paused just after it took the ring and before
+    it marks the session closed, when the training thread ends a step. The step end waits until the close is done
+    with the ring (a short while here: the closer is let go 0.3 s later) and then finds the session closed."""
+    path = tmp_path / "waits.jsonl"
+    torch.manual_seed(0)
+    model = nn.Linear(4, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=0.001)
+    session = tensorquill.init(model, run_id="waits", every=50, sink=JsonlSink(path), heartbeat_seconds=None,
+                               capture="full")
+    for it in range(10):
+        _step(model, opt, session, it)
+    code, lines = _code_lines("close")
+    source = inspect.getsource(capture).splitlines()
+    line = next(n for n in lines if "if self._not_a_step is not None:" in source[n - 1])
+    paused, go, fired = threading.Event(), threading.Event(), [False]
+
+    def pause():
+        paused.set()
+        go.wait(30)
+
+    def close():
+        with _cut_at(code, line, fired, action=pause):
+            session.close()
+
+    closer = threading.Thread(target=close)
+    closer.start()
+    assert paused.wait(30)
+    threading.Timer(0.3, go.set).start()
+    began = time.monotonic()
+    _step(model, opt, session, 10)
+    waited = time.monotonic() - began
+    closer.join(30)
+    assert not closer.is_alive() and fired[0]
+    assert 0.2 < waited < capture_step.STEP_END_WAIT_SECONDS
+    assert session.writer_error is None, repr(session.writer_error)
+    assert read_end_marker(path)["state"] == "closed"
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10))
+
+
+_FLUSH_HOLDS = 'skip, abandon = self._step_account.entered_inside_step_end("flush()")'
+
+
+def _paused_flush(session) -> tuple[threading.Thread, threading.Event, threading.Event, list[bool]]:
+    """A `flush()` on a thread of its own, paused once it holds the ring until `go` is set."""
+    code, lines = _code_lines("flush")
+    source = inspect.getsource(capture).splitlines()
+    line = next(n for n in lines if _FLUSH_HOLDS in source[n - 1])
+    paused, go, fired = threading.Event(), threading.Event(), [False]
+
+    def pause():
+        paused.set()
+        go.wait(30)
+
+    def flush():
+        with _cut_at(code, line, fired, action=pause):
+            session.flush()
+
+    flusher = threading.Thread(target=flush)
+    flusher.start()
+    assert paused.wait(30)
+    return flusher, paused, go, fired
+
+
+def _plain_run(tmp_path: Path, name: str):
+    path = tmp_path / f"{name}.jsonl"
+    torch.manual_seed(0)
+    model = nn.Linear(4, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=0.001)
+    session = tensorquill.init(model, run_id=name, every=50, sink=JsonlSink(path), heartbeat_seconds=None,
+                               capture="full")
+    for it in range(10):
+        _step(model, opt, session, it)
+    return path, model, opt, session
+
+
+def test_a_step_end_that_begins_during_a_flush_on_another_thread_waits_for_it_and_records_the_step(tmp_path):
+    """The flush holds the ring on another thread when the training thread ends step 10: the step end waits until
+    the flush is done with it (the flusher is let go 0.3 s later), then records the step; the session stays open."""
+    path, model, opt, session = _plain_run(tmp_path, "flush-first")
+    flusher, _, go, fired = _paused_flush(session)
+    threading.Timer(0.3, go.set).start()
+    began = time.monotonic()
+    with nothing_said():
+        _step(model, opt, session, 10)
+    waited = time.monotonic() - began
+    flusher.join(30)
+    assert not flusher.is_alive() and fired[0]
+    assert 0.2 < waited < capture_step.STEP_END_WAIT_SECONDS
+    assert not session.closed and session._steps == [10]
+    with nothing_said():
+        _step(model, opt, session, 11)
+        session.close()
+    assert session.writer_error is None, repr(session.writer_error)
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(12))
+
+
+@pytest.mark.parametrize("calls", [("flush", "close"), ("close", "flush")], ids=["flush-then-close", "close-then-flush"])
+def test_a_close_and_a_flush_from_other_threads_in_one_step_end_are_made_as_the_close(tmp_path, calls):
+    with pytest.warns(RuntimeWarning, match="TensorQuill took step 10 back"):
+        run = _closed_elsewhere_run(tmp_path, "._ring_lr.append", calls=calls)
+    assert run["fired"] and not run["seen"]["closer alive"] and not run["seen"]["flusher alive"]
+    assert run["seen"]["closed"] and not run["seen"]["file closed"] and run["seen"]["rows left"] > 0
+    assert run["seen"]["flush left open"] is (calls[0] == "flush")
+    assert run["marker after the step"]
+    assert run["session"].writer_error is None, repr(run["session"].writer_error)
+    assert run["steps"] == list(range(10))
+
+
+def test_two_flushes_from_other_threads_in_one_step_end_flush_once_after_it(tmp_path):
+    with nothing_said():
+        run = _closed_elsewhere_run(tmp_path, "._ring_lr.append", calls=("flush", "flush"))
+    _judge_flushed_elsewhere(run, list(range(13)))
+
+
+def test_a_cut_after_a_flush_from_another_thread_takes_the_step_back_and_still_flushes(tmp_path):
+    """A signal's exception in the same step end after the flush was left to it: the step is taken back, the
+    exception comes out, the flush is made on the way out, and training goes on (the next step takes number 10)."""
+    run = _closed_elsewhere_run(tmp_path, "._ring_ts.append", then_cut=True, calls=("flush",))
+    assert run["seen"]["cut came out"]
+    _judge_flushed_elsewhere(run, list(range(12)))
+
+
+@pytest.mark.parametrize("call", ["close", "flush"])
+def test_a_call_from_another_thread_inside_the_step_ends_exception_handler_waits_for_the_take_back(tmp_path, call):
+    """A cut in the commit, and in the optimizer hook's handler, as it takes the step back, a `close()` or
+    `flush()` on a thread the training thread joins: the ring is still held there, so the call is left to the
+    training thread and made after the take-back; no half-made step reaches the writer."""
+    path, model, opt, session = _plain_run(tmp_path, f"handler-{call}")
+    code, line = _commit_line("._ring_ts.append")
+    account, cut, fired = session._step_account, [False], []
+    take_back = account.take_back_step
+
+    def in_the_handler(*args):
+        if cut[0] and not fired:
+            fired.append("handler")
+            worker = threading.Thread(target=getattr(session, call))
+            worker.start()
+            worker.join(30)
+            fired.append(f"worker alive {worker.is_alive()}")
+        return take_back(*args)
+
+    account.take_back_step = in_the_handler
+    with _cut_at(code, line, cut), pytest.raises(Cut):
+        _step(model, opt, session, 10)
+    del account.take_back_step
+    fired.insert(0, "cut" if cut[0] else "no cut")
+    assert fired == ["cut", "handler", "worker alive False"]
+    with nothing_said():
+        _step(model, opt, session, 11)
+        session.close()
+    assert session.writer_error is None, repr(session.writer_error)
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10 if call == "close" else 11))
+
+
+def test_a_cut_before_the_step_end_has_the_ring_waits_for_a_flush_on_another_thread_before_taking_the_step_back(
+        tmp_path):
+    """A signal's cut as the optimizer hook asks for the ring a flush on another thread holds: its handler takes the
+    ring (waiting until the flusher is let go, 0.3 s later) before it takes the step back, the exception comes out,
+    and training goes on with the session open."""
+    path, model, opt, session = _plain_run(tmp_path, "cut-waits")
+    hook, lines = _code_lines("after_optimizer_step", capture_step._StepAccount)
+    source = inspect.getsource(capture_step).splitlines()
+    line = next(n for n in lines if "if not self.take_ring():" in source[n - 1])
+    flusher, _, go, flushed = _paused_flush(session)
+    threading.Timer(0.3, go.set).start()
+    cut = [False]
+    began = time.monotonic()
+    with _cut_at(hook, line, cut), pytest.raises(Cut):
+        _step(model, opt, session, 10)
+    waited = time.monotonic() - began
+    flusher.join(30)
+    assert cut[0] and flushed[0] and not flusher.is_alive()
+    assert 0.2 < waited < capture_step.STEP_END_WAIT_SECONDS
+    assert not session.closed and session._steps == []
+    with nothing_said():
+        _step(model, opt, session, 11)
+        session.close()
+    assert session.writer_error is None, repr(session.writer_error)
+    records = [r for r in _records(path) if r.get("seq") is None]
+    assert [r["step"] for r in records] == list(range(11))
+    assert records[10]["scalars"] == {"it": 11}
+
+
+def test_a_flush_past_the_bound_keeps_completed_steps_and_stops_without_reusing_values(tmp_path, monkeypatch):
+    """The caller gives up without touching the ring. The flusher finishes handing it over before capture stops."""
+    monkeypatch.setattr(capture_step, "STEP_END_WAIT_SECONDS", 0.1)
+    path, model, opt, session = _plain_run(tmp_path, "refused")
+    flusher, _, go, fired = _paused_flush(session)
+    second = threading.Thread(target=session.flush)
+    second.start()
+    second.join(2)
+    with pytest.warns(RuntimeWarning, match="held the ring") as said:
+        try:
+            assert not second.is_alive()
+            session.log(only_on_ten=42)
+            _step(model, opt, session, 10)
+            assert session._steps == list(range(10))
+        finally:
+            go.set()
+            flusher.join(30)
+        assert not flusher.is_alive() and fired[0]
+        _step(model, opt, session, 11)
+        session.close()
+    records = [r for r in _records(path) if r.get("seq") is None]
+    assert [r["scalars"] for r in records] == [{"it": i} for i in range(10)]
+    assert [r["step"] for r in records] == list(range(10))
+    assert len(said) == 1
+    assert isinstance(session.writer_error, TimeoutError)
+    assert not end_marker_path(path).exists()
+    notice = read_end_marker(path)
+    assert (notice["state"], notice["reason"], notice["step"]) == ("capture_stopped", "flush_error", 9)
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["automatic", "manual"])
+def test_a_stalled_flush_does_not_skip_or_add_a_sharded_probe_pass(tmp_path, monkeypatch, manual):
+    monkeypatch.setattr(capture_step, "STEP_END_WAIT_SECONDS", 0.1)
+    path = tmp_path / "probe.jsonl"
+    model = nn.Linear(4, 1)
+    opt = torch.optim.SGD(model.parameters(), lr=0.001)
+    other = torch.optim.SGD(nn.Linear(4, 1).parameters(), lr=0.001)
+    passes = []
+
+    def probe(m):
+        passes.append(1)
+        return m(torch.ones(1, 4))
+
+    session = tensorquill.init(model, sink=JsonlSink(path), every=50, auto_step=not manual, heartbeat_seconds=None,
+                               probe=probe, probe_every=2)
+    session._probe_ranks = True
+
+    def step(i):
+        _step(model, opt, session, i)
+        if manual:
+            session.record_step(step=i)
+
+    step(0)
+    flusher, _, go, _ = _paused_flush(session)
+    with pytest.warns(RuntimeWarning, match="held the ring"):
+        try:
+            step(1)
+            other.step()
+            step(2)
+        finally:
+            go.set()
+            flusher.join(5)
+    step(3)
+    session.close()
+    capture._retire_counting_sessions(model)
+    assert len(passes) == 2 and session._step_ends == 4
+    assert read_end_marker(path)["step"] == 0
 
 
 # ---- every field of every record against a clean run ------------------------------------------------------------
