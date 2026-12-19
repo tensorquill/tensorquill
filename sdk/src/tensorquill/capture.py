@@ -5249,6 +5249,8 @@ class Session:
         once: a fork is no rank of the job."""
         if self._closed and not self._close_owed:
             return
+        if os.getpid() == self._pid and self._step_account.close_elsewhere(_exception, _seconds):
+            return
         if self._not_a_step is not None:
             self._not_a_step.end()
         try:
@@ -5297,9 +5299,11 @@ class Session:
             if abandon is not None:
                 self._step_account.commit_abandoned = abandon
             room = max(deadline - time.monotonic(), 0.0)
+            self._step_account.closed_here()
         except BaseException:
             self._closed, self._close_owed, self._close_by = True, True, None
             _open_sessions.add(self)
+            self._step_account.closed_here()
             raise
         if not self._stopped:
             done = self._queue.offer(None, room)
