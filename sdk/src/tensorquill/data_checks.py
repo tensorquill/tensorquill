@@ -1054,8 +1054,8 @@ def record_saves(record: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def _before_first_step(save: Mapping[str, Any]) -> bool:
     """Whether a save was taken before its session's first step: its `after_step` is there and null. Such a save
     followed no step of its attempt, whichever record carries it (the first step's, a later one's when a save after
-    the first step took that record, or the newest under `more_saves`). A save with no `after_step` at all is from a
-    build that wrote none, and followed the step of the record that carries it."""
+    the first step took that record, or the newest under `more_saves`). A save with no `after_step` at all, as in
+    records no session wrote, followed the step of the record that carries it."""
     return "after_step" in save and save["after_step"] is None
 
 

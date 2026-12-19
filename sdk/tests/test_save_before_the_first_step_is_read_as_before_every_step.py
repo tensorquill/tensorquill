@@ -8,7 +8,9 @@ where the save stood raised a false `resume_data_mismatch`, and one put back a b
 Held here, in a plain loop: the rollback in the three places the save can ride, in a run's first attempt from step 0,
 in one that starts at step 5 and in a second attempt, with the loader put back right and a batch late; the prefix
 rule; a resume at the next attempt's start that has only such a save to go by; a kept checkpoint moved on since it;
-the order of a record's saves; and a save with no `after_step` at all, which is read as before.
+the order of a record's saves; a save with no `after_step` at all, which is read as before; and the two cases where
+such a save stands at the step an earlier attempt's save stands at (a rollback to it, which is now placed, and a
+third attempt that starts there, which is judged from it as the newest save at that step).
 
 Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 """
@@ -27,6 +29,7 @@ from tensorquill.data_checks import record_saves
 from tensorquill.sink import MemorySink
 
 from test_checkpoint_load_position import COMPONENTS, FIRST, compared, load, rows
+from test_judge_report import _read_back
 from test_rank_judge import _hold_the_prefix_rule
 
 SHAPES = ("first_record", "later_record", "more_saves")
@@ -127,7 +130,7 @@ def test_the_rollback_judged_in_pieces_is_build_evidence(late):
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
-    """A build that wrote no `after_step` put a save on the record of the step it followed; that reading stays."""
+    """A save with no `after_step`, as in records no session wrote, followed its record's step; that reading stays."""
     records, first, loaded = _rollback("first_record", "from_0", late=0)
     [carrier] = [r for r in records if "save" in (r.get("checkpoint") or {})]
     del carrier["checkpoint"]["save"]["after_step"]
@@ -194,3 +197,79 @@ def test_a_kept_checkpoint_saved_before_the_first_step_and_moved_on_since_names_
     [moved] = [f for f in incident["changes"][0]["findings"] if f["finding"] == "changed_since_saved"]
     assert moved["saved_after_step"] == named
     assert said in ev.incident_summary(evidence)
+
+
+def _state(model, optimizer, position, whole=True):
+    state = {"model": copy.deepcopy(model.state_dict()), "step": position}
+    if whole:
+        state.update({"optimizer": copy.deepcopy(optimizer.state_dict()), "dataloader": {"position": position},
+                      "rng": torch.get_rng_state()})
+    return state
+
+
+def _first_attempt_saved_after_step_4():
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None)
+    for number in range(5):
+        _batch(session, model, optimizer, number)
+    saved = _state(model, optimizer, 5)
+    session.checkpoint(saved, event="save")
+    session.close()
+    return model, optimizer, saved, sink.records
+
+
+@pytest.mark.parametrize("late", [0, 1])
+def test_a_rollback_to_a_save_that_stands_where_the_save_resumed_from_stands_is_placed(late):
+    """The second attempt loads the save after step 4 and saves again before its first step: both stand at step 5
+    with the same facts, and a load of either resumes there (it read "2 recorded saves", not compared)."""
+    model, optimizer, saved, records = _first_attempt_saved_after_step_4()
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
+    session.checkpoint(saved, event="load", model_state=saved["model"])
+    early = _state(model, optimizer, 5)
+    session.checkpoint(early, event="save")
+    for number in (5, 6, 7):
+        _batch(session, model, optimizer, number)
+    model.load_state_dict(early["model"])
+    optimizer.load_state_dict(copy.deepcopy(early["optimizer"]))
+    session.checkpoint(early, event="load", model_state=early["model"])
+    _batch(session, model, optimizer, 5 + late)
+    _batch(session, model, optimizer, 6 + late)
+    session.close()
+    found = _resume_findings(ev.build_evidence(records + sink.records), 8)
+    assert found == ([("resume_data_mismatch", {"step": 5, "from": "save"})] if late else [], [])
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first_step(whole):
+    """The first attempt saves a whole checkpoint after step 4; the second starts at 5 and saves before its first
+    step; the third starts at 5 and records no load. The newest save that stands at step 5 is the second attempt's,
+    as the newest of two saves after one step is: where it holds the model alone the resume is `resume_incomplete`
+    (before, that save was read as following step 5 and the resume was judged from the first attempt's)."""
+    model, optimizer, _, records = _first_attempt_saved_after_step_4()
+    for attempt in (2, 3):
+        sink = MemorySink()
+        session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None, start_step=5)
+        if attempt == 2:
+            session.checkpoint(_state(model, optimizer, 5, whole), event="save")
+        for number in (5, 6):
+            _batch(session, model, optimizer, number)
+        session.close()
+        records += sink.records
+    third = records[-1]["attempt"]
+    found = [(change["source"], change["saved_after_step"], sorted(f["component"] for f in change["findings"]))
+             for incident in ev.build_evidence(records)["incidents"] if incident["kind"] == "resume_incomplete"
+             for change in incident["changes"] if change["attempt"] == third]
+    assert found == ([] if whole else [("save", 4, ["data", "optimizer", "rng"])])
+
+
+def test_a_save_named_with_no_step_reads_the_same_back_from_the_judges_report(tmp_path):
+    got, want, report = _read_back(tmp_path, _two_attempts(0))
+    [incident] = [i for i in want["incidents"] if i["kind"] == "resume_incomplete"]
+    assert incident["changes"][0]["saved_after_step"] is None
+    assert [i for i in got["incidents"] if i["kind"] == "resume_incomplete"] == [incident]
+    [sent] = [i for i in report["incidents"] if i["kind"] == "resume_incomplete"]
+    assert sent["sentence"] == ev.incident_line(incident)
