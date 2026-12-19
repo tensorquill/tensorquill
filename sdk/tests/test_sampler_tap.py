@@ -220,6 +220,96 @@ def test_two_samplers_of_one_class_keep_their_own_queues_and_skips_and_one_close
     assert type(second) is BatchSampler
 
 
+class _Indexed(torch.utils.data.Dataset):
+    def __len__(self):
+        return 8
+
+    def __getitem__(self, index):
+        return {"x": torch.tensor([float(index), 0.0, 0.0, 0.0]), "labels": torch.tensor(0.0)}
+
+
+class _Model(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        torch.manual_seed(0)
+        self.net = torch.nn.Linear(4, 1)
+
+    def forward(self, x, labels=None):
+        return {"loss": (self.net(x).squeeze(-1) - labels).pow(2).mean()}
+
+
+class _Passes:
+    """A training loop's own sampler: a fixed order for each epoch, said to shuffle, with an epoch of its own."""
+
+    shuffle = True
+
+    def __init__(self, orders):
+        self.orders, self.epoch = orders, 0
+
+    def set_epoch(self, epoch):
+        self.epoch = epoch
+
+    def __iter__(self):
+        return iter(self.orders[self.epoch])
+
+    def __len__(self):
+        return len(self.orders[0])
+
+
+def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trainer_records(tmp_path):
+    """The Trainer draws two shuffled passes of 8 samples in batches of 2 and accumulates 2 batches a step. A plain loop
+    whose own sampler draws the same order, tapped with `tap_sampler` and read with `sampler_info`, records the same
+    `data` for every step: the same keys, and the same indices, hashes, references, batch indices, epoch, shuffle, rank
+    and dataset. The sampler epoch is each loop's own sampler's: Accelerate's sampler adds one to its epoch when its
+    pass ends, and the Trainer's loader reads one batch ahead, so the Trainer records 1 on the last step of epoch 0
+    (as it did at cb90e4a5); the plain loop records the epoch it set."""
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    from tensorquill.data import dataset_info
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    dataset = _Indexed()
+    sink = tensorquill.MemorySink()
+    args = transformers.TrainingArguments(
+        output_dir=str(tmp_path), num_train_epochs=2, per_device_train_batch_size=2, gradient_accumulation_steps=2,
+        report_to="none", save_strategy="no", disable_tqdm=True, use_cpu=True, seed=42, learning_rate=0.01)
+    trainer = transformers.Trainer(model=_Model(), args=args, train_dataset=dataset,
+                                   callbacks=[TensorQuillCallback(sink=sink, batch_refs=True, run_id="trainer")])
+    trainer.train()
+    from_trainer = [record["data"] for record in sink.records]
+    drawn = [mb["ref"]["indices"] for data in from_trainer for mb in data["microbatches"]]
+    assert len(from_trainer) == 4 and len(drawn) == 8 and sorted(sum(drawn[:4], [])) == list(range(8))
+
+    model = _Model()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=0.01)
+    sampler = _Passes([sum(drawn[:4], []), sum(drawn[4:], [])])
+    loader = DataLoader(dataset, sampler=sampler, batch_size=2)
+    plain = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=plain, run_id="plain", heartbeat_seconds=None, stack_seconds=None)
+    tap = tensorquill.tap_sampler(loader.batch_sampler)
+    assert tap is not None
+    own, shuffle, rank = tensorquill.sampler_info(loader)
+    assert own is sampler
+    try:
+        for epoch in range(2):
+            own.set_epoch(epoch)
+            for index, batch in enumerate(loader):
+                session.data(tap.pop_indices(), epoch=epoch, sampler_epoch=own.epoch,
+                             shuffle=shuffle, data_rank=rank, batch_ref=True, batch_index=index,
+                             dataset=dataset_info(dataset))
+                model(**batch)["loss"].backward()
+                if index % 2 == 1:
+                    optimizer.step()
+                    optimizer.zero_grad()
+    finally:
+        tap.close()
+        session.close()
+    from_plain = [record["data"] for record in plain.records]
+    assert [data.pop("sampler_epoch") for data in from_trainer] == [0, 1, 1, 2]
+    assert [data.pop("sampler_epoch") for data in from_plain] == [0, 0, 1, 1]
+    assert from_plain == from_trainer
+
+
 def test_sampler_info_keeps_what_it_cannot_tell_unknown():
     own = _Own(range(4))
     assert tensorquill.sampler_info(DataLoader(list(range(4)), sampler=own)) == (own, None, None)
