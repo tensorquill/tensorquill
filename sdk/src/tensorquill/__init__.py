@@ -8,9 +8,10 @@
 
 The readers (`build_evidence` and the other detectors, `compare_runs`, `list_runs`, the sinks) are imported
 with the package and need no PyTorch. The names that capture inside a training job (`init`, `Session`, `Router`,
-`batch_hash`, `checkpoint_manifest`, `load_manifest`, `parameter_fingerprints`, `replica_spread`, `spread_from_fingerprints`, and
-the pre-flight report `scan`, which lives in `preflight.py`) are
-imported on first use (PEP 562), which imports torch then; so are the submodules that importing them used to bind
+`batch_hash`, `checkpoint_manifest`, `load_manifest`, `parameter_fingerprints`, `replica_spread`, `spread_from_fingerprints`,
+`sampler_info`, `tap_sampler`, and the pre-flight report `scan`, which lives in `preflight.py`) are
+imported on first use (PEP 562), which imports torch then; `warn_safely` and `brief_error` are bound the same way from
+`tracker.py` and need no torch; so are the submodules that importing them used to bind
 (`tensorquill.capture` and the others in `_SUBMODULES`); a type checker or an editor sees them through the
 imports under `TYPE_CHECKING`, which never run. Without torch, asking for one of those names raises one
 ImportError that names `pip install 'tensorquill[torch]'`. Measured on Dec 10, 2026 on an Apple M1 Pro (Python 3.12,
@@ -56,9 +57,10 @@ from .tracker import RunInfo, resolve_run
 
 if _TYPE_CHECKING:
     from .capture import Router, Session, init
-    from .data import batch_hash, checkpoint_manifest, load_manifest
+    from .data import batch_hash, checkpoint_manifest, load_manifest, sampler_info, tap_sampler
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
     from .preflight import scan
+    from .tracker import brief_error, warn_safely
 
 __all__ = [
     "DEAD_COLOR",
@@ -73,6 +75,7 @@ __all__ = [
     "Session",
     "Sink",
     "batch_hash",
+    "brief_error",
     "build_evidence",
     "checkpoint_manifest",
     "compare_runs",
@@ -101,9 +104,12 @@ __all__ = [
     "replica_spread",
     "resolve_run",
     "routing_colors",
+    "sampler_info",
     "scan",
     "spread_from_fingerprints",
+    "tap_sampler",
     "training_config",
+    "warn_safely",
 ]
 __version__ = "0.1.0"
 
@@ -116,10 +122,14 @@ _LAZY = {
     "batch_hash": ".data",
     "checkpoint_manifest": ".data",
     "load_manifest": ".data",
+    "sampler_info": ".data",
+    "tap_sampler": ".data",
     "parameter_fingerprints": ".distributed",
     "replica_spread": ".distributed",
     "spread_from_fingerprints": ".distributed",
     "scan": ".preflight",
+    "brief_error": ".tracker",
+    "warn_safely": ".tracker",
 }
 
 _SUBMODULES = frozenset({
@@ -143,7 +153,7 @@ def _import(module: str, name: str):
 
 
 def __getattr__(name: str):
-    """The torch-backed names of `__all__` and the submodules in `_SUBMODULES`, imported on first use and kept."""
+    """The names of `_LAZY` and the submodules in `_SUBMODULES`, imported on first use and kept."""
     if name in _LAZY:
         value = getattr(_import(_LAZY[name], name), name)
     elif name in _SUBMODULES:
