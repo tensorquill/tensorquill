@@ -106,7 +106,9 @@ def _accelerate_run(steps: int) -> list[dict]:
 def test_a_loop_clipping_through_its_own_function_records_what_watch_accelerator_records():
     plain, accelerated = _plain_run(3), _accelerate_run(3)
     assert len(plain) == len(accelerated) == 3
+    volatile = {"attempt", "run_id", "ts"}
     for mine, theirs in zip(plain, accelerated):
+        assert set(mine) - volatile == set(theirs) - volatile
         assert mine["clip_grad_norm"] == pytest.approx(theirs["clip_grad_norm"], rel=1e-6)
         assert mine["clip_calls"] == theirs["clip_calls"] == 2
         assert mine["grad_norm"] == pytest.approx(theirs["grad_norm"], rel=1e-5)
@@ -137,12 +139,24 @@ def test_a_clip_recorded_inside_a_compiled_region_is_not_recorded_again():
     def clip(params):
         marker = session.before_clip(params)
         norm = compiled(params)
-        assert type(session._clip_calls) is capture._ClipCall
         norms.append(norm.item())
         marker.record(norm)
 
     [record] = _one_step(session, model, torch.optim.SGD(model.parameters(), lr=0.01), clip)
     assert record["clip_grad_norm"] == pytest.approx(norms[0], rel=1e-6)
+
+
+def test_a_clip_call_written_since_the_marker_reads_as_already_recorded():
+    model = _model()
+    session = _open(model)
+
+    def clip(params):
+        marker = session.before_clip(params)
+        session._clip_calls = capture._ClipCall()  # what a clip recorded inside a compiled region writes
+        marker.record(_own_clip(params, 0.05))
+
+    [record] = _one_step(session, model, torch.optim.SGD(model.parameters(), lr=0.01), clip)
+    assert record.get("clip_grad_norm") is None
 
 
 def test_a_marker_made_after_a_compiled_clip_still_records():
@@ -367,6 +381,36 @@ def test_a_norm_record_grad_norm_does_not_read_is_not_recorded(norm, said):
     assert record.get("clip_grad_norm") is None
 
 
+@pytest.fixture
+def one_rank():
+    import torch.distributed as dist
+
+    if not dist.is_available() or dist.is_initialized():
+        pytest.skip("needs torch.distributed and no process group yet")
+    dist.init_process_group("gloo", rank=0, world_size=1, store=dist.HashStore())
+    try:
+        yield
+    finally:
+        if dist.is_initialized():
+            dist.destroy_process_group()
+
+
+def test_a_norm_that_is_a_dtensor_with_a_partial_placement_is_not_recorded(one_rank):
+    from torch.distributed.device_mesh import init_device_mesh
+    from torch.distributed.tensor import DTensor, Partial
+
+    norm = DTensor.from_local(torch.tensor(3.0), init_device_mesh("cpu", (1,)), [Partial()])
+    model = _model()
+    session = _open(model)
+
+    def clip(params):
+        session.before_clip(params).record(norm)
+
+    with pytest.warns(RuntimeWarning, match="Partial placement"):
+        [record] = _one_step(session, model, torch.optim.SGD(model.parameters(), lr=0.01), clip)
+    assert record.get("clip_grad_norm") is None
+
+
 def test_two_sessions_on_their_own_models_one_clip_records_for_the_owner_only():
     first, second = _model(), nn.Linear(4, 1)
     one, two = _open(first), _open(second)
@@ -389,7 +433,8 @@ def test_two_sessions_on_their_own_models_one_clip_records_for_the_owner_only():
     assert other.get("clip_grad_norm") is None
 
 
-def test_two_sessions_on_one_model_each_record_the_norm_once():
+@pytest.mark.parametrize("through", ["torch", "own"])
+def test_two_sessions_on_one_model_each_record_the_norm_once(through):
     model = _model()
     one, two = _open(model), _open(model)
     opt = torch.optim.SGD(model.parameters(), lr=0.01)
@@ -397,7 +442,7 @@ def test_two_sessions_on_one_model_each_record_the_norm_once():
     _backward(model)
     params = list(model.parameters())
     markers = [s.before_clip(params) for s in (one, two)]
-    norm = torch.nn.utils.clip_grad_norm_(params, 0.05)
+    norm = torch.nn.utils.clip_grad_norm_(params, 0.05) if through == "torch" else _own_clip(params, 0.05)
     for marker in markers:
         marker.record(norm)
     opt.step()
@@ -600,12 +645,15 @@ def test_watch_loaders_answers_whether_this_call_started_the_timing():
 
 
 def test_a_stopped_session_answers_false_and_is_out_of_the_timer():
+    original = _BaseDataLoaderIter.__dict__["__next__"]
     session = _open(_model())
     session.watch_loaders()
     _stop(session)
     assert session.watch_loaders() is False
+    datawait.watch(session)  # still in the timer, as if the stop had not taken it out
     session.unwatch_loaders()
     assert session not in datawait._watching
+    assert _BaseDataLoaderIter.__dict__["__next__"] is original
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         session.close()
@@ -673,6 +721,32 @@ def test_a_fetch_on_another_thread_inside_the_timer_while_unwatching_is_not_coun
     assert len(got) == 1 and got[0].shape == (1, 4)
     assert session._pending_data_wait == 0.0
     session.close()
+
+
+def test_another_wrapper_over_the_timer_keeps_working_after_unwatch_loaders(clock):
+    """A library that wraps `__next__` over the timer keeps its wrapper; the timer stays under it, passing through."""
+    original = _BaseDataLoaderIter.__dict__["__next__"]
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = _open(model, grads=False, weights=False)
+    session.watch_loaders()
+    below = _BaseDataLoaderIter.__dict__["__next__"]
+    seen = []
+
+    def theirs(self):
+        seen.append(1)
+        return below(self)
+
+    _BaseDataLoaderIter.__next__ = theirs
+    try:
+        session.unwatch_loaders()
+        assert _BaseDataLoaderIter.__dict__["__next__"] is theirs
+        _train(session, model, opt, clock, iter(DataLoader(_Costly(clock, 0.25), batch_size=1)))
+        assert len(seen) == 2
+        session.close()
+        assert all("data_wait" not in r for r in _steps(session._sink.records))
+    finally:
+        _BaseDataLoaderIter.__next__ = original
 
 
 def _accelerate_watch():
