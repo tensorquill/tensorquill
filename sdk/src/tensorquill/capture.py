@@ -243,6 +243,16 @@ def _probe_target(model: nn.Module) -> nn.Module:
     return model
 
 
+def _differ(one: Any, other: Any) -> bool:
+    """Whether two checkpoint notes differ, for the warning of a replaced save. A note the caller gave may hold a
+    value whose comparison raises (a tensor of several elements): such a pair counts as differing, and nothing is
+    raised into training."""
+    try:
+        return bool(one != other)
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _warn(message: str, stacklevel: int = 2) -> None:
     """`warnings.warn(message, RuntimeWarning)` for code the training thread reaches, which must
     never raise into training. Under `python -W error` (or any filter that makes a
@@ -3235,7 +3245,7 @@ class Session:
                 if isinstance(riding, dict) and riding.get("after_step") != last:
                     self._deferred_saves.append(riding)
                     self._place_deferred()
-                elif isinstance(riding, dict) and riding != manifest:
+                elif isinstance(riding, dict) and _differ(riding, manifest):
                     when = "before the first step" if last is None else f"after step {last}"
                     _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
                           stacklevel=4)
@@ -3244,7 +3254,7 @@ class Session:
                 self._pending_worker_save = False
                 self._add_save(self._pending_checkpoint, manifest)
                 return
-            if "save" in self._pending_checkpoint and self._pending_checkpoint["save"] != manifest:
+            if "save" in self._pending_checkpoint and _differ(self._pending_checkpoint["save"], manifest):
                 when = "before the first step" if last is None else f"after step {last}"
                 _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
                       stacklevel=4)

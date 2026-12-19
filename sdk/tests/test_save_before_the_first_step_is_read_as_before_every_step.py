@@ -249,6 +249,42 @@ def test_a_second_save_at_the_same_place_keeps_the_newest_and_says_so_once(where
     assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
 
 
+class _EqualityRaises:
+    def __eq__(self, other):
+        raise RuntimeError("compared")
+
+    __hash__ = None
+
+
+@pytest.mark.parametrize("held", ["a tensor", "a value whose comparison raises"])
+@pytest.mark.parametrize("strict", [False, True])
+@pytest.mark.parametrize("where", ["before the first step", "after a step still in memory", "after a step already flushed"])
+def test_two_notes_that_cannot_be_compared_raise_nothing_also_with_warnings_as_errors(where, strict, held):
+    """`checkpoint_manifest` records the dict it is given, and two of them with no step between are compared for the
+    warning of a replaced save. A note that holds a tensor of several elements, or any value whose `==` raises, counts
+    as differing from the one before: the newer is kept, the warning is given, and nothing is raised into training."""
+    def note(tag):
+        value = torch.ones(3) if held == "a tensor" else _EqualityRaises()
+        return {"mine": value, "components": {"model": {"tensors": 2}}, "counters": {"step": tag}}
+
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="twice", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("error" if strict else "always")
+        if where != "before the first step":
+            _batch(session, model, optimizer, 0)
+        if where == "after a step already flushed":
+            session.flush()
+        session.checkpoint_manifest(note(100))
+        session.checkpoint_manifest(note(101))
+        _batch(session, model, optimizer, 1)
+        session.close()
+    assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
+    assert len([w for w in caught if "replaced" in str(w.message)]) == (0 if strict else 1)
+
+
 @pytest.mark.parametrize("flush", [False, True])
 def test_the_same_save_twice_with_no_step_between_says_nothing(flush):
     """A framework that writes one state to two files (Lightning's top-k checkpoint and `last.ckpt`) builds the dict
