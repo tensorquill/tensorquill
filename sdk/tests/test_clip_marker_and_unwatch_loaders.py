@@ -1045,7 +1045,8 @@ class _CountedClock(Clock):
         return self.now
 
 
-@pytest.mark.parametrize("fetch", ["a loader's on another thread", "time_data's once its timing stopped"])
+@pytest.mark.parametrize("fetch", ["a loader's on another thread", "time_data's once its timing stopped",
+                                   "time_data's once the session closed"])
 def test_a_fetch_no_timer_counts_reads_no_clock(monkeypatch, fetch):
     """A fetch no session counts is passed through untimed: the clock is not read for it."""
     counted = _CountedClock()
@@ -1059,7 +1060,7 @@ def test_a_fetch_no_timer_counts_reads_no_clock(monkeypatch, fetch):
             assert worker.submit(lambda: next(iter(loader))).result(timeout=10).shape == (1, 4)
     else:
         batches = iter(session.time_data([1, 2]))
-        session.unwatch_loaders()
+        session.unwatch_loaders() if fetch == "time_data's once its timing stopped" else session.close()
         before = counted.calls
         assert next(batches) == 1
     assert counted.calls == before

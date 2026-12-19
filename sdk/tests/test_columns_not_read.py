@@ -571,10 +571,12 @@ def test_the_judge_and_every_reader_take_a_stored_row_whose_checkpoint_text_is_n
         client.kill()
 
 
-def test_the_judge_and_every_reader_say_a_rollback_whose_load_row_is_not_json_was_not_checked(tmp_path):
-    """The rollback of `_rolled_back_in_place` given to a real server with its load's checkpoint_json text that does
-    not parse: the judge's report, one read of the store, the all-ranks view, `runs`, `compare` against the same
-    records read whole, the compact file and the MCP server each read `resume_data_mismatch` as not checked."""
+@pytest.mark.parametrize("where", list(ROLLBACK_ROWS))
+def test_the_judge_and_every_reader_say_a_rollback_whose_checkpoint_column_is_not_json_was_not_checked(tmp_path, where):
+    """The rollback of `_rolled_back_in_place` given to a real server with checkpoint_json text that does not parse on
+    the load's row, the save's row or every row: the judge's report, one read of the store, the all-ranks view, `runs`,
+    `compare` against the same records read whole, the compact file and the MCP server each read
+    `resume_data_mismatch` as not checked."""
     pa = pytest.importorskip("pyarrow")
     fl = pytest.importorskip("pyarrow.flight")
     from _judge_harness import HAS_BINARY, JudgedServer, bearer, judged
@@ -585,7 +587,8 @@ def test_the_judge_and_every_reader_say_a_rollback_whose_load_row_is_not_json_wa
     run_id = f"{RUN}-rollback"
     records = [{**r, "run_id": run_id} for r in _rolled_back_in_place()]
     rows = [flight.record_to_row(r) for r in records]
-    rows[1]["checkpoint_json"] = "{bad json"
+    for at in ROLLBACK_ROWS[where]:
+        rows[at]["checkpoint_json"] = "{bad json"
     store = tmp_path / "store"
     server = JudgedServer(store, 0, "--flush-steps", "10", "--flush-seconds", "0.2", "--watchdog-seconds", "0.3")
     try:
@@ -614,7 +617,7 @@ def test_the_judge_and_every_reader_say_a_rollback_whose_load_row_is_not_json_wa
     assert report["incidents"] == []
     [entry] = [i for i in report["not_checked"] if i["check"] == "columns_not_read"]
     assert (entry["column"], entry["records"], entry["first_step"], entry["kinds"]) == (
-        "checkpoint_json", 1, 1, KINDS["checkpoint_json"])
+        "checkpoint_json", len(ROLLBACK_ROWS[where]), min(ROLLBACK_ROWS[where]), KINDS["checkpoint_json"])
     assert report["kind_checks"]["resume_data_mismatch"]["value"] == "unavailable"
     env = {**os.environ, "PYTHONPATH": str(SDK / "src")}
 
