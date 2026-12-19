@@ -243,12 +243,35 @@ def _probe_target(model: nn.Module) -> nn.Module:
     return model
 
 
+_PLAIN = (str, int, float, bool, type(None))
+
+
+def _same(one: Any, other: Any) -> bool:
+    """`_differ`'s comparison: the same object, or plain values alike (dicts, lists and tuples of the same type, and
+    strings, numbers, booleans and None, a NaN equal to a NaN). Any other value is never compared by value."""
+    if one is other:
+        return True
+    kind = type(one)
+    if kind is not type(other):
+        return False
+    if kind is float:
+        return one == other or (one != one and other != other)
+    if kind in _PLAIN:
+        return one == other
+    if kind is dict:
+        return one.keys() == other.keys() and all(_same(value, other[key]) for key, value in one.items())
+    if kind is list or kind is tuple:
+        return len(one) == len(other) and all(_same(a, b) for a, b in zip(one, other))
+    return False
+
+
 def _differ(one: Any, other: Any) -> bool:
-    """Whether two checkpoint notes differ, for the warning of a replaced save. A note the caller gave may hold a
-    value whose comparison raises (a tensor of several elements): such a pair counts as differing, and nothing is
-    raised into training."""
+    """Whether two checkpoint notes differ, for the warning of a replaced save. Only their plain values are compared
+    (`_same`): a value of any other type, a tensor among them, counts as the same only where both notes hold that
+    very object, so a tensor's values are never read and no device is synchronised. Nothing is raised into training:
+    a note that cannot be walked (one that holds itself) counts as differing."""
     try:
-        return bool(one != other)
+        return not _same(one, other)
     except Exception:  # noqa: BLE001
         return True
 

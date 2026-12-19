@@ -259,15 +259,20 @@ class _EqualityRaises:
     __hash__ = None
 
 
-@pytest.mark.parametrize("held", ["a tensor", "a value whose comparison raises"])
+@pytest.mark.parametrize("held", ["a tensor", "a value whose comparison raises", "a list that holds itself"])
 @pytest.mark.parametrize("strict", [False, True])
 @pytest.mark.parametrize("where", ["before the first step", "after a step still in memory", "after a step already flushed"])
 def test_two_notes_that_cannot_be_compared_raise_nothing_also_with_warnings_as_errors(where, strict, held):
     """`checkpoint_manifest` records the dict it is given, and two of them with no step between are compared for the
-    warning of a replaced save. A note that holds a tensor of several elements, or any value whose `==` raises, counts
-    as differing from the one before: the newer is kept, the warning is given, and nothing is raised into training."""
+    warning of a replaced save. A note that holds a tensor of several elements, or any value whose `==` raises, as two
+    other objects, counts as differing from the one before without being compared, and so does one that holds itself:
+    the newer is kept, the warning is given, and nothing is raised into training."""
     def note(tag):
-        value = torch.ones(3) if held == "a tensor" else _EqualityRaises()
+        if held == "a list that holds itself":
+            value = []
+            value.append(value)
+        else:
+            value = torch.ones(3) if held == "a tensor" else _EqualityRaises()
         return {"mine": value, "components": {"model": {"tensors": 2}}, "counters": {"step": tag}}
 
     model = nn.Linear(4, 2)
@@ -286,6 +291,72 @@ def test_two_notes_that_cannot_be_compared_raise_nothing_also_with_warnings_as_e
         session.close()
     assert [save["counters"] for row in sink.records for save in record_saves(row)] == [{"step": 101}]
     assert len([w for w in caught if "replaced" in str(w.message)]) == (0 if strict else 1)
+
+
+class _Recorded(torch.Tensor):
+    calls: list[str] = []
+
+    def __eq__(self, other):
+        _Recorded.calls.append("__eq__")
+        return super().__eq__(other)
+
+    def __ne__(self, other):
+        _Recorded.calls.append("__ne__")
+        return super().__ne__(other)
+
+    __hash__ = torch.Tensor.__hash__
+
+
+class _RecordedObject:
+    def __init__(self):
+        self.calls = []
+
+    def __eq__(self, other):
+        self.calls.append("__eq__")
+        return True
+
+    def __ne__(self, other):
+        self.calls.append("__ne__")
+        return False
+
+    __hash__ = object.__hash__
+
+
+@pytest.mark.parametrize("value", ["nan", "the same tensor", "two tensors", "the same object", "two objects"])
+@pytest.mark.parametrize("where", ["before the first step", "after a step still in memory", "after a step already flushed"])
+def test_two_notes_are_compared_by_their_plain_values_alone(where, value):
+    """The warning of a replaced save compares the two notes' plain values: two notes alike but for a NaN in each are
+    the same save, and say nothing. A tensor, or any other object, is the same only where both notes hold that very
+    object, and its values are never read: on a GPU that comparison would wait for the device."""
+    _Recorded.calls = []
+    shared = {"the same tensor": torch.ones(3).as_subclass(_Recorded), "the same object": _RecordedObject()}.get(value)
+    made = []
+
+    def held():
+        if value == "nan":
+            return float("nan")
+        if shared is not None:
+            return shared
+        made.append(torch.ones(3).as_subclass(_Recorded) if value == "two tensors" else _RecordedObject())
+        return made[-1]
+
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="plain", sink=sink, heartbeat_seconds=None)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        if where != "before the first step":
+            _batch(session, model, optimizer, 0)
+        if where == "after a step already flushed":
+            session.flush()
+        for _ in range(2):
+            session.checkpoint_manifest({"mine": [held(), {"loss": float("nan")}], "counters": {"step": 100}})
+        session.close()
+    said = [w for w in caught if "replaced" in str(w.message)]
+    assert len(said) == (1 if value.startswith("two") else 0)
+    objects = [shared] if isinstance(shared, _RecordedObject) else [o for o in made if isinstance(o, _RecordedObject)]
+    assert _Recorded.calls == [] and [o.calls for o in objects] == [[] for _ in objects]
 
 
 @pytest.mark.parametrize("flush", [False, True])
