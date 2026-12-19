@@ -1306,8 +1306,23 @@ class Session:
     def _update_why_written(self, value: set[str]) -> None:
         self._updates_tracker._why_written = value
 
-    def _follows(self, optimizer: Any) -> bool:
-        return self._step_account.follows(optimizer)
+    def is_follower(self, optimizer: Any) -> bool:
+        """Whether `optimizer` steps after another optimizer already ended this session's step, so that what it
+        reports (the loss back-propagated for it, say) belongs to the step just recorded.
+
+        With several optimizers on one model under automatic steps, the first one that ever steps leads and its
+        steps end TensorQuill's; the others are followers. False for the lead, with manual steps
+        (`auto_step=False`), with a scaler or `ends_step=` (they end the step), before the first step, after
+        `flush()` emptied the steps in memory, after the lead was freed, on a closed session or one whose capture
+        stopped, for an optimizer that holds none of the model's parameters, and for anything with no `param_groups`; one
+        that cannot be hashed or weakly referenced answers as one that can, over the same parameters. It never raises. Ask it on the training thread just before `optimizer.step()`: the answer is of that
+        moment, and the next step can change which optimizer leads."""
+        if self._closed_call("is_follower()"):
+            return False
+        try:
+            return self._step_account.follows(optimizer)
+        except Exception:  # noqa: BLE001  never raises into training
+            return False
 
     def _add_to_newest(self, name: str, value: Any) -> None:
         """Add `value` to the scalar `name` of the newest step in the ring (or set it there): the
@@ -3000,6 +3015,29 @@ class Session:
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, folder, resume_allowed)
         self._record_manifest(manifest, event, after_step)
+
+    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
+        """Record a checkpoint note taken earlier with `tensorquill.data.load_manifest` (a load) or
+        `tensorquill.data.checkpoint_manifest` (a save), as `checkpoint` and `checkpoint_files` record theirs:
+        for a checkpoint read before the session existed, whose dict is no longer at hand once it does (a
+        framework restores before capture starts, say).
+
+        The session keeps a shallow copy, so changing the dict afterwards, or recording it twice, changes no record
+        already placed, and the dict given is not written to. A load goes on the first step after the call, as with
+        `checkpoint(state, event="load")`; record it from the training thread. A save from another thread is
+        handed to the training thread, which records it at its next step end, `flush()` or `close()`, as one from
+        `checkpoint_files` is. The note is recorded as given: unlike `checkpoint`, nothing is read from the live
+        model or optimizers, so the record has no `state_id` or `shares_live`. A value the writer cannot encode is
+        not checked here; capture then stops with one warning, as for any record it cannot write.
+
+        Raises `TypeError` for anything that is not a dict and `ValueError` for an `event` other than
+        `"save"` or `"load"`; on a closed session, or one whose capture stopped, it does nothing."""
+        if self._closed_call("checkpoint_manifest()"):
+            return
+        if not isinstance(manifest, dict):
+            raise TypeError("checkpoint_manifest() takes the dict tensorquill.data.load_manifest or "
+                            f"checkpoint_manifest returns, not {type(manifest).__name__}")
+        self._record_manifest(dict(manifest), event)
 
     def _resume_config(self, manifest: dict[str, Any], event: str, given: Any, target: Any, allowed: Any) -> None:
         """`manifest["resume_config"]` for `checkpoint` and `checkpoint_files` (`resume_config.save_entry`,

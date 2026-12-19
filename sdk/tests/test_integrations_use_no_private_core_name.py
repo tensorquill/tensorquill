@@ -92,9 +92,7 @@ ALLOWED: dict[str, dict[str, int]] = {
     "integrations/lightning.py": {
         "_add_to_newest": 1,
         "_brief": 1,
-        "_follows": 1,
         "_phase": 1,
-        "_record_manifest": 1,
         "_say": 1,
     },
     "integrations/olmo_core.py": {

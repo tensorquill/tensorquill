@@ -287,3 +287,71 @@ def test_the_old_name_update_adapters_fails_the_fit_as_an_invented_option_does(t
         said[name] = (type(raised.value), str(raised.value).partition(f"'{name}'")[0])
     assert said["update_adapters"] == said["made_up_option"]
     assert not (tmp_path / "tensorquill-out").exists()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_resumed_fit_records_the_note_taken_at_the_load_as_it_was_taken(tmp_path, monkeypatch, late):
+    """The load is recorded through `Session.checkpoint_manifest` once the session exists: the note
+    `load_manifest` took from Lightning's checkpoint and the `LightningModule`, with nothing read from the live
+    optimizer (no `state_id`), in both restore orders."""
+    from tensorquill.data import load_manifest
+
+    monkeypatch.chdir(tmp_path)
+    for name in ("TENSORQUILL_DIR", "RANK", "WORLD_SIZE", "LOCAL_RANK"):
+        monkeypatch.delenv(name, raising=False)
+
+    class AdamModule(Module):
+        def configure_optimizers(self):
+            return torch.optim.Adam(self.parameters(), lr=0.01)
+
+    def fit(max_steps, ckpt_path=None):
+        trainer = L.Trainer(
+            default_root_dir=tmp_path, max_steps=max_steps, logger=False, enable_checkpointing=False,
+            enable_progress_bar=False, enable_model_summary=False, accelerator="cpu", devices=1,
+            strategy=LateRestore("cpu") if late else "auto",
+            callbacks=[TensorQuillCallback(run_id="pl-note", quiet=True)],
+        )
+        trainer.fit(AdamModule(), ckpt_path=ckpt_path)
+        return trainer
+
+    fit(4).save_checkpoint(tmp_path / "four.ckpt")
+    fit(6, tmp_path / "four.ckpt")
+    rows = tensorquill.load_records(tmp_path / "tensorquill-out" / "pl-note.rank0.jsonl", all_attempts=True)
+    [load] = [r["checkpoint"]["load"] for r in rows if "load" in r.get("checkpoint", {})]
+    checkpoint = torch.load(tmp_path / "four.ckpt", weights_only=False)
+    assert "state_id" not in load
+    assert load == load_manifest(checkpoint, AdamModule(), model_state=checkpoint["state_dict"])
+
+
+def test_with_two_optimizers_each_batchs_losses_are_on_its_one_step(tmp_path, monkeypatch):
+    """Manual optimization with two optimizers: the first ends the step, and the loss back-propagated for the
+    second (`Session.is_follower`) is added to that step's."""
+    monkeypatch.chdir(tmp_path)
+
+    class TwoOptimizers(Module):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+            self.pairs = []
+
+        def training_step(self, batch, batch_idx):
+            first, second = self.optimizers()
+            losses = []
+            for optimizer, loss in ((first, self.net(batch).pow(2).mean), (second, self.net(batch).abs().mean)):
+                value = loss()
+                optimizer.zero_grad()
+                self.manual_backward(value)
+                optimizer.step()
+                losses.append(value.item())
+            self.pairs.append(losses)
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD(self.net[0].parameters(), lr=0.01),
+                    torch.optim.Adam(self.net[2].parameters(), lr=0.01)]
+
+    sink = tensorquill.MemorySink()
+    module = TwoOptimizers()
+    _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False).fit(module)
+    assert [r["step"] for r in sink.records] == [0, 1] and len(module.pairs) == 2
+    assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx([a + b for a, b in module.pairs], rel=1e-5)
+

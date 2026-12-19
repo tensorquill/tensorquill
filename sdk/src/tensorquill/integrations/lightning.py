@@ -97,7 +97,7 @@ class TensorQuillCallback(L.Callback):
             return
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
-            self.session._record_manifest(loaded, "load")
+            self.session.checkpoint_manifest(loaded, event="load")
 
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
@@ -107,7 +107,7 @@ class TensorQuillCallback(L.Callback):
 
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         if self.session is not None and self._loss is not None:
-            if self.session._follows(optimizer):
+            if self.session.is_follower(optimizer):
                 self.session._add_to_newest(self.loss_name, self._loss)
             else:
                 self.session.log({self.loss_name: self._loss})

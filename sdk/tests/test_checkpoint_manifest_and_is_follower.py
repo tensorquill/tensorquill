@@ -1,0 +1,372 @@
+"""`Session.checkpoint_manifest` and `Session.is_follower`, the two public calls a framework integration (the Lightning
+callback) makes for a checkpoint read before the session existed and for the optimizer that steps after another one
+already ended the step. Each is held here in a plain loop with no framework.
+
+- A load note taken with `tensorquill.data.load_manifest` before `init` and recorded with `checkpoint_manifest` is the
+  load `checkpoint(state, event="load")` records after `init`, apart from `state_id`, which only `checkpoint` reads
+  from the live optimizer; the evidence gives the same resume verdicts for a complete checkpoint and for one with its
+  optimizer left out.
+- `is_follower` is what the step account answers for an optimizer under automatic steps, False wherever no step was
+  ended by another optimizer, and never raises.
+
+Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
+"""
+
+from __future__ import annotations
+
+import copy
+import gc
+import threading
+import warnings
+
+import pytest
+import torch
+from torch import nn
+
+import tensorquill
+from tensorquill import evidence as ev
+from tensorquill.data import checkpoint_manifest, load_manifest
+from tensorquill.disabled import DisabledSession
+from tensorquill.sink import MemorySink
+
+_VARYING = frozenset({"attempt", "ts", "closed_at", "step_time", "data_wait"})
+
+
+def _without(value, names):
+    """`value` with every key in `names` left out, at any depth."""
+    if isinstance(value, dict):
+        return {k: _without(v, names) for k, v in value.items() if k not in names}
+    if isinstance(value, list):
+        return [_without(v, names) for v in value]
+    return value
+
+
+def _attempt(state, way, steps, start):
+    """One attempt of a plain loop with Adam; `way` says how the load of `state` is recorded: "note" takes
+    `load_manifest` before `init` and records it with `checkpoint_manifest`, "call" calls `checkpoint` after
+    `init`. Returns the records and what the loop would save at its end."""
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    note = None
+    state = copy.deepcopy(state)
+    if state is not None:
+        model.load_state_dict(state["model"])
+        if "optimizer" in state:
+            optimizer.load_state_dict(state["optimizer"])
+        torch.set_rng_state(state["rng"])
+        if way == "note":
+            note = load_manifest(state, model, model_state=state["model"])
+    sink = MemorySink()
+    session = tensorquill.init(model, run_id="note", sink=sink, heartbeat_seconds=None, start_step=start)
+    if note is not None:
+        session.checkpoint_manifest(note, event="load")
+    elif state is not None:
+        session.checkpoint(state, event="load", model_state=state["model"])
+    for _ in range(steps):
+        model(torch.randn(3, 4)).pow(2).mean().backward()
+        optimizer.step()
+        optimizer.zero_grad()
+    saved = {"model": copy.deepcopy(model.state_dict()), "optimizer": copy.deepcopy(optimizer.state_dict()),
+             "rng": torch.get_rng_state(), "dataloader": {"position": start + steps}, "step": start + steps}
+    session.close()
+    return sink.records, saved
+
+
+@pytest.mark.parametrize("left_out", [(), ("optimizer",)])
+def test_a_note_taken_before_init_records_the_load_checkpoint_records_but_its_state_id(left_out):
+    first, saved = _attempt(None, None, 4, 0)
+    state = {k: v for k, v in saved.items() if k not in left_out}
+    by_note, _ = _attempt(state, "note", 4, 4)
+    by_call, _ = _attempt(state, "call", 4, 4)
+    assert [r["step"] for r in by_note] == [4, 5, 6, 7]
+    assert ("state_id" in by_call[0]["checkpoint"]["load"]) is not bool(left_out)
+    assert "state_id" not in by_note[0]["checkpoint"]["load"]
+    assert _without(by_note, _VARYING | {"state_id"}) == _without(by_call, _VARYING | {"state_id"})
+    judged = {way: _without(ev.build_evidence(first + second), _VARYING)
+              for way, second in (("note", by_note), ("call", by_call))}
+    assert judged["note"] == judged["call"]
+    found = [i for i in judged["note"]["incidents"] if i["kind"] == "resume_incomplete"]
+    if left_out:
+        [incident] = found
+        assert {"component": "optimizer", "finding": "missing"} in incident["changes"][0]["findings"]
+    else:
+        assert found == []
+
+
+def _two(**options):
+    torch.manual_seed(0)
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 1))
+    lead = torch.optim.SGD(model[0].parameters(), lr=0.01)
+    other = torch.optim.Adam(model[1].parameters(), lr=0.01)
+    if callable(options.get("ends_step")):
+        options["ends_step"] = options["ends_step"](lead, other)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None, **options)
+    return model, lead, other, session, sink
+
+
+def _iteration(model, lead, other, session, scaler=None, by_hand=False):
+    """One batch: both optimizers step, the lead first; gives what `is_follower` said just before each step."""
+    loss = model(torch.randn(3, 4)).pow(2).mean()
+    said = []
+    if scaler is not None:
+        scaler.scale(loss).backward()
+        said.append(session.is_follower(lead))
+        scaler.step(lead)
+        said.append(session.is_follower(other))
+        scaler.step(other)
+        scaler.update()
+    else:
+        loss.backward()
+        said.append(session.is_follower(lead))
+        lead.step()
+        said.append(session.is_follower(other))
+        other.step()
+        if by_hand:
+            session.step()
+    lead.zero_grad()
+    other.zero_grad()
+    return said
+
+
+def test_with_two_optimizers_the_one_that_steps_second_is_the_follower_from_the_first_steps_end():
+    model, lead, other, session, sink = _two()
+    assert (session.is_follower(lead), session.is_follower(other)) == (False, False)
+    said = [_iteration(model, lead, other, session) for _ in range(3)]
+    assert said == [[False, True]] * 3
+    session.close()
+    assert [r["step"] for r in sink.records] == [0, 1, 2]
+
+
+@pytest.mark.parametrize("options", [
+    {"auto_step": False},
+    {"scaler": "scaler"},
+    {"ends_step": lambda lead, other: other},
+], ids=["manual_steps", "scaler", "ends_step"])
+def test_is_follower_is_false_when_the_steps_are_not_ended_by_the_lead(options):
+    scaler = torch.amp.GradScaler("cpu") if "scaler" in options else None
+    if scaler is not None:
+        options = {"scaler": scaler}
+    model, lead, other, session, sink = _two(**options)
+    said = [_iteration(model, lead, other, session, scaler, by_hand="auto_step" in options) for _ in range(3)]
+    session.close()
+    assert said == [[False, False]] * 3
+    assert [r["step"] for r in sink.records] == [0, 1, 2]
+
+
+def test_is_follower_is_false_after_a_flush_after_the_lead_is_freed_and_on_a_closed_session():
+    model, lead, other, session, _ = _two()
+    _iteration(model, lead, other, session)
+    session.flush()
+    assert session.is_follower(other) is False
+    _iteration(model, lead, other, session)
+    assert session.is_follower(other) is True
+    del lead
+    gc.collect()
+    assert session.is_follower(other) is False
+    session.close()
+    assert session.is_follower(other) is False
+
+
+def test_is_follower_on_a_session_whose_capture_stopped_and_on_a_disabled_session():
+    model, lead, other, session, _ = _two()
+    _iteration(model, lead, other, session)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        session.stop(RuntimeError("the caller's own code"))
+    assert session.is_follower(other) is False
+    session.close()
+    off = tensorquill.init(nn.Linear(4, 1), enabled=False)
+    assert isinstance(off, DisabledSession) and off.is_follower(other) is False
+
+
+class _Unhashable(torch.optim.SGD):
+    __hash__ = None
+
+
+class _Slots:
+    """Holds parameter groups and can be neither hashed by value nor weakly referenced."""
+
+    __slots__ = ("param_groups",)
+    __hash__ = None
+
+
+def test_is_follower_never_raises_and_answers_as_the_step_account_does():
+    """Something with no `param_groups` is no follower. One that cannot be hashed or weakly referenced answers as an
+    optimizer that can, over the same parameters: a follower when it holds the model's."""
+    model, lead, other, session, _ = _two()
+    _iteration(model, lead, other, session)
+    for given in (object(), {}, None, "optimizer", 3):
+        assert session.is_follower(given) is False
+    unhashable = _Unhashable(model[1].parameters(), lr=0.01)
+    slots = _Slots()
+    slots.param_groups = [{"params": list(model[1].parameters())}]
+    elsewhere = _Slots()
+    elsewhere.param_groups = [{"params": [nn.Parameter(torch.zeros(2))]}]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert session.is_follower(unhashable) is session.is_follower(other) is True
+        assert session.is_follower(slots) is True
+        assert session.is_follower(elsewhere) is False
+        assert session.is_follower(torch.optim.SGD([nn.Parameter(torch.zeros(2))], lr=0.1)) is False
+    session.close()
+
+
+def test_is_follower_from_another_thread_never_raises():
+    model, lead, other, session, _ = _two()
+    said, raised, done = [], [], threading.Event()
+
+    def ask():
+        while not done.is_set():
+            try:
+                said.append(session.is_follower(other))
+            except BaseException as error:  # noqa: BLE001
+                raised.append(error)
+
+    thread = threading.Thread(target=ask)
+    thread.start()
+    try:
+        for _ in range(20):
+            _iteration(model, lead, other, session)
+    finally:
+        done.set()
+        thread.join()
+    session.close()
+    assert raised == [] and said and set(said) <= {False, True}
+
+
+def _session():
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None)
+    return model, optimizer, session, sink
+
+
+def _step(model, optimizer):
+    model(torch.randn(3, 4)).pow(2).mean().backward()
+    optimizer.step()
+    optimizer.zero_grad()
+
+
+def test_a_save_note_is_placed_as_checkpoint_places_a_save():
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    note = checkpoint_manifest({"model": model.state_dict(), "optimizer": optimizer.state_dict()})
+    session.checkpoint_manifest(note)
+    _step(model, optimizer)
+    session.checkpoint({"model": model.state_dict(), "optimizer": optimizer.state_dict()}, event="save")
+    _step(model, optimizer)
+    session.close()
+    saves = {r["step"]: r["checkpoint"]["save"] for r in sink.records if "save" in r.get("checkpoint", {})}
+    assert sorted(saves) == [0, 1]
+    assert saves[0] == {**note, "after_step": 0}
+    assert _without(saves[0], {"after_step", "state_id", "counters"}) == _without(
+        saves[1], {"after_step", "state_id", "counters"})
+
+
+def test_the_session_keeps_its_own_copy_and_never_writes_to_the_dict_given():
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    note = checkpoint_manifest({"model": model.state_dict()})
+    given = copy.deepcopy(note)
+    session.checkpoint_manifest(note)
+    assert note == given and "after_step" not in note
+    note["components"] = {"changed": True}
+    note["added"] = 1
+    _step(model, optimizer)
+    session.checkpoint_manifest(note)
+    _step(model, optimizer)
+    session.close()
+    saves = [r["checkpoint"]["save"] for r in sink.records if "save" in r.get("checkpoint", {})]
+    assert saves == [{**given, "after_step": 0}, {**note, "after_step": 1}]
+
+
+def test_a_load_note_goes_on_the_first_step_after_the_call():
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    note = load_manifest({"model": model.state_dict()}, model, model_state=model.state_dict())
+    session.checkpoint_manifest(note, event="load")
+    _step(model, optimizer)
+    session.close()
+    assert [("load" in r.get("checkpoint", {})) for r in sink.records] == [False, True]
+    assert sink.records[1]["checkpoint"]["load"] == note
+
+
+def test_a_save_note_from_another_thread_is_handed_to_the_training_thread():
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    note = checkpoint_manifest({"model": model.state_dict()})
+    thread = threading.Thread(target=session.checkpoint_manifest, args=(note,))
+    thread.start()
+    thread.join()
+    assert not any("save" in r.get("checkpoint", {}) for r in sink.records)
+    _step(model, optimizer)
+    _step(model, optimizer)
+    session.close()
+    saves = {r["step"]: r["checkpoint"]["save"] for r in sink.records if "save" in r.get("checkpoint", {})}
+    assert saves == {0: {**note, "after_step": 0}}
+
+
+@pytest.mark.parametrize("given", [[("model", {})], "note", None, 3])
+def test_a_note_that_is_no_dict_is_refused_with_a_type_error(given):
+    model, optimizer, session, _ = _session()
+    with pytest.raises(TypeError, match="checkpoint_manifest\\(\\) takes the dict"):
+        session.checkpoint_manifest(given)
+    session.close()
+
+
+def test_an_event_other_than_save_or_load_is_refused_as_checkpoint_refuses_it():
+    model, optimizer, session, _ = _session()
+    note = checkpoint_manifest({"model": model.state_dict()})
+    with pytest.raises(ValueError) as by_note:
+        session.checkpoint_manifest(note, event="restore")
+    with pytest.raises(ValueError) as by_call:
+        session.checkpoint({"model": model.state_dict()}, event="restore")
+    assert str(by_note.value) == str(by_call.value) == 'event must be "save" or "load"'
+    session.close()
+
+
+def test_a_note_on_a_closed_or_stopped_session_or_with_capture_off_does_nothing():
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    session.close()
+    written = list(sink.records)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert session.checkpoint_manifest({"components": {}}, event="load") is None
+        assert session.checkpoint_manifest("not even a dict", event="restore") is None
+    assert sink.records == written
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        session.stop(RuntimeError("the caller's own code"))
+    session.checkpoint_manifest({"components": {}})
+    session.close()
+    assert not any("save" in r.get("checkpoint", {}) for r in sink.records)
+    off = tensorquill.init(nn.Linear(4, 2), enabled=False)
+    assert off.checkpoint_manifest({"components": {}}, event="load") is None
+
+
+def test_a_note_the_writer_cannot_encode_stops_capture_with_one_warning_and_never_raises(tmp_path):
+    torch.manual_seed(0)
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.1)
+    path = tmp_path / "odd.rank0.jsonl"
+    session = tensorquill.init(model, sink=tensorquill.JsonlSink(path), heartbeat_seconds=None, quiet=True)
+    note = checkpoint_manifest({"model": model.state_dict()})
+    note["odd"] = object()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _step(model, optimizer)
+        session.checkpoint_manifest(note)
+        for _ in range(3):
+            _step(model, optimizer)
+        session.close()
+    said = [str(w.message) for w in caught]
+    assert len(said) == 1 and "stopped capturing" in said[0], said
+    assert path.with_name("odd.rank0.stop.json").exists()
+    assert not path.with_name("odd.rank0.end.json").exists()
