@@ -21,8 +21,8 @@ import json
 import os
 import subprocess
 import sys
-import threading
 import textwrap
+import threading
 import time
 import warnings
 from concurrent.futures import ThreadPoolExecutor
@@ -297,7 +297,7 @@ def test_log_after_step_uses_the_resumed_start_then_the_last_explicit_step_after
         (40, 0, {"baseline": 3}), (72, 1, {"loss": 4.0, "extra": 5}), (12, 2, {"other": 6})]
 
 
-@pytest.mark.parametrize("during", ["flush", "close", "step", "replace"])
+@pytest.mark.parametrize("during", ["flush", "close", "step", "replace", "add"])
 def test_log_after_step_rechecks_the_row_after_device_addition(during):
     model = _model()
     session, sink, _ = _open(model, auto_step=False)
@@ -307,6 +307,8 @@ def test_log_after_step_rechecks_the_row_after_device_addition(during):
         if during == "replace":
             with session.phase("eval"):
                 session.log(loss=10)
+        elif during == "add":
+            session.log_after_step({"loss": 4, "other": 7}, add=True)
         else:
             getattr(session, during)()
 
@@ -329,6 +331,8 @@ def test_log_after_step_rechecks_the_row_after_device_addition(during):
         expected[1] = {}
     if during == "replace":
         expected[0] = {"loss": 12.0, "extra": 1}
+    if during == "add":
+        expected[0] = {"loss": 9.0, "other": 7, "extra": 1}
     assert _by_step(sink.records) == expected
     rows = [(r["step"], r["scalars"]) for r in sink.records if r.get("seq") is not None]
     assert rows == ([(0, {"loss": 2.0, "extra": 1})] if during in ("flush", "step") else [])
@@ -346,6 +350,32 @@ def test_log_after_step_refuses_a_bad_report_as_a_unit_even_under_warnings_as_er
         session.log_after_step({"first": 2}, add="yes")
         session.log_after_step({"ok": 3})
     assert _by_step(sink.records) == {0: {"train/loss": 1.0, "ok": 3}}
+
+
+def test_log_after_step_rejects_an_unwritable_sum_before_it_reaches_the_writer():
+    model = _model()
+    session, sink, _ = _open(model, auto_step=False)
+    with session:
+        session.log(n=9 * 10**4299)
+        session.step()
+        with pytest.warns(RuntimeWarning, match="log_after_step"):
+            session.log_after_step({"n": 10**4299}, add=True)
+    assert _by_step(sink.records)[0]["n"] == 9 * 10**4299
+
+
+def test_log_after_step_keeps_the_warning_for_an_earlier_compiled_baseline():
+    model = _model()
+    session, sink, _ = _open(model)
+
+    @torch.compile(backend="eager", fullgraph=True)
+    def evaluate(x):
+        session.log({"earlier": x + 1})
+
+    with session, session.phase("eval"):
+        evaluate(torch.tensor(2.0))
+        with pytest.warns(RuntimeWarning, match="left out the scalar 'earlier'"):
+            session.log_after_step({"baseline": 3})
+    assert [r["scalars"] for r in sink.records] == [{"baseline": 3}]
 
 
 def test_log_after_step_does_not_read_a_tensor_or_wait_for_the_writer():

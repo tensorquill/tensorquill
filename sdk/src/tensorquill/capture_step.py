@@ -438,7 +438,7 @@ class _StepAccount:
         self.pending_lr: list[float] | None = None
         self.pending_amp: dict[str, Any] = {}
 
-        self.commit_cut: tuple[int, int, int, bool, int] | None = None
+        self.commit_cut: tuple[int, int, int, bool, int, int] | None = None
         self.commit_abandoned: tuple[int, int] | None = None
         # A step's end, close() and flush() on different threads take turns with the ring (`take_ring`).
         self.end_lock = threading.Condition(threading.RLock())
@@ -1309,7 +1309,7 @@ class _StepAccount:
                 return
         s._say_router_problems(stacklevel=4 + self.wrapped)
         me = threading.get_ident()
-        self.commit_cut = (len(s._steps), current, s._steps_committed, s._probe_off_written, me)
+        self.commit_cut = (len(s._steps), current, s._steps_committed, s._probe_off_written, me, s._suggested_step())
         row = len(s._steps)
         cut = self.commit_cut
         if cut is not None and cut[0] != row:

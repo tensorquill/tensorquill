@@ -118,6 +118,76 @@ def test_a_handler_that_logs_under_eval_inside_its_own_threads_hand_over_goes_on
     assert _by_step(session)[1]["from_handler"] == 1.0
 
 
+@pytest.mark.parametrize("line, action", [("s._commit_scalars()", "flush"), ("s._load_waiting = None", "close")])
+@pytest.mark.parametrize("first", [True, False])
+def test_log_after_step_during_a_reversible_commit_targets_the_previous_step(line, action, first):
+    from tensorquill.capture_step import _StepAccount
+
+    session, model, _ = _open(auto_step=False, start_step=40)
+    if not first:
+        session.step(step=55)
+    reports = []
+
+    def report():
+        session.log_after_step({"late": 3})
+        getattr(session, action)()
+
+    def interrupt():
+        reports.append(_run(report, "report"))
+        reports[0][0].join(WAIT)
+
+    tracer, fired = _at_line(_StepAccount.commit, line, interrupt)
+    with session, warnings.catch_warnings():
+        warnings.filterwarnings("ignore", message="TensorQuill took step 72 back")
+        sys.settrace(tracer)
+        try:
+            session.step(step=72)
+        finally:
+            sys.settrace(None)
+    assert fired[0] and reports[0][2].is_set() and not reports[0][1]
+    assert [(r["step"], r.get("seq")) for r in session._sink.records if r.get("scalars", {}).get("late") == 3] == [
+        (40, 0) if first else (55, None)]
+
+
+@pytest.mark.parametrize("every", [1, 4])
+def test_log_after_step_during_handoff_writes_one_scalar_row(every):
+    session, model, opt = _open(every=every)
+    reports = []
+
+    def during_handoff():
+        reports.append(_run(lambda: session.log_after_step({"after": 2}), "report"))
+        assert not reports[0][2].wait(0.1)
+
+    with session:
+        _step(model, opt)
+        tracer, fired = _at_line(capture.Session._hand_over, "hand(*args, **kwargs)", during_handoff)
+        sys.settrace(tracer)
+        try:
+            session.flush()
+        finally:
+            sys.settrace(None)
+        assert fired[0] and reports[0][2].wait(WAIT) and not reports[0][1]
+    assert _by_step(session) == {0: {}}
+    assert [(r["step"], r["seq"], r["scalars"]) for r in session._sink.records if r.get("seq") is not None] == [
+        (0, 0, {"after": 2})]
+
+
+def test_log_after_step_keeps_the_write_and_warns_once_on_a_lock_timeout(monkeypatch):
+    session, model, opt = _open()
+    _step(model, opt)
+    monkeypatch.setattr(capture, "SCALARS_LOCK_SECONDS", 0.01)
+    holder, let_go = _held_by_another_thread(session)
+    try:
+        with pytest.warns(RuntimeWarning, match="written without it") as caught:
+            session.log_after_step({"loss": 2.0}, add=True)
+    finally:
+        let_go.set()
+        holder.join(WAIT)
+        session.close()
+    assert len(caught) == 1
+    assert _by_step(session)[0]["loss"] == 2.0
+
+
 def test_adding_to_the_newest_step_waits_for_the_lock():
     """log_after_step (an optimizer that steps after the lead adds its loss to the newest step) replaces the newest
     row under the scalars lock, as a log under "eval" on another thread does: while another thread holds the lock it

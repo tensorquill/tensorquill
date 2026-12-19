@@ -2377,37 +2377,50 @@ class Session:
                 return
             before = None
             update = converted
-            for _ in range(100):
+            for attempt in range(101):
+                self._take_traced_late()
                 locked = None
                 try:
                     locked = self._take_for_newest()
                     if self._closed_call("log_after_step()"):
                         return
-                    if not locked:
-                        break
-                    if self._late_traced:
-                        self._drain_traced_held()
-                    row = self._newest_scalars()
+                    count, number, size = self._completed_scalar_target()
                     if before is None:
-                        committed = self._steps_committed
-                        step = self._suggested_step()
-                    if row is None or committed != self._steps_committed:
+                        committed, step = count, number
+                    if not size or committed != count:
                         self._append_scalar_record(step, converted)
                         return
-                    if not add or row is before:
-                        self._ring_scalars[-1] = {**row, **update}
+                    row = self._ring_scalars[size - 1]
+                    if (not add or attempt == 100 or
+                            (before is not None and all(row.get(k) is before.get(k) for k in converted))):
+                        self._ring_scalars[size - 1] = {**row, **update}
                         self._mark_held("scalars")
                         return
                     before = row
                 finally:
                     if locked:
                         self._give()
-                # Device arithmetic stays outside the lock. Retry if another log replaced the row.
+                # Device arithmetic stays outside the lock. Retry if another log changed a summand.
                 update = {name: before[name] + value if name in before else value
                           for name, value in converted.items()}
+                if any(type(total) is int and abs(total) >= _TOO_MANY_DIGITS for total in update.values()):
+                    break
         except Exception:  # noqa: BLE001  a failed report must not stop training
             pass
         _warn("TensorQuill could not record the values passed to log_after_step().", stacklevel=2)
+
+    def _completed_scalar_target(self) -> tuple[int, int, int]:
+        """Committed count, scalar step number and buffered row count under the scalars lock.
+
+        Until a step end clears commit_cut, a deferred close can still take its row back.
+        Use the counts and number from before that step, even if it has advanced _next_step.
+        """
+        number = self._suggested_step()
+        cut = self._step_account.commit_cut
+        if cut is not None:
+            rows, _, committed, _, _, previous = cut
+            return committed, previous, rows
+        return self._steps_committed, number, len(self._ring_scalars)
 
     @torch.compiler.disable
     def _log_at(self, step: Any, values: Mapping[str, Any], whole: bool = False) -> None:
@@ -3929,7 +3942,7 @@ class Session:
             locked = self._take()
             cut, self._step_account.commit_cut = self._step_account.commit_cut, None
             if cut is not None:
-                row, current, steps_committed, probe_off_written, _ = cut
+                row, current, steps_committed, probe_off_written, _, _ = cut
                 for name in _RING_LISTS:
                     del getattr(self, name)[row:]
                 self._next_step, self._steps_committed, self._probe_off_written = (
