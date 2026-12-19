@@ -59,6 +59,7 @@ if _TYPE_CHECKING:
     from .data import batch_hash, checkpoint_manifest, load_manifest
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
     from .preflight import scan
+    from .tracker import brief_error, warn_safely
 
 __all__ = [
     "DEAD_COLOR",
@@ -73,6 +74,7 @@ __all__ = [
     "Session",
     "Sink",
     "batch_hash",
+    "brief_error",
     "build_evidence",
     "checkpoint_manifest",
     "compare_runs",
@@ -104,6 +106,7 @@ __all__ = [
     "scan",
     "spread_from_fingerprints",
     "training_config",
+    "warn_safely",
 ]
 __version__ = "0.1.0"
 
@@ -120,6 +123,8 @@ _LAZY = {
     "replica_spread": ".distributed",
     "spread_from_fingerprints": ".distributed",
     "scan": ".preflight",
+    "brief_error": ".tracker",
+    "warn_safely": ".tracker",
 }
 
 _SUBMODULES = frozenset({
