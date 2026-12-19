@@ -115,7 +115,7 @@ class TensorQuillCallback(L.Callback):
 
     def on_validation_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None and not isinstance(self.session, DisabledSession):
-            self._outer_phase = self.session._phase
+            self._outer_phase = self.session.current_phase
             self.session.set_phase("eval")
 
     def on_validation_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, *args: Any, **kwargs: Any) -> None:

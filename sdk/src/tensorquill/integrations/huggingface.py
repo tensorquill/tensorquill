@@ -215,17 +215,17 @@ class TensorQuillCallback(TrainerCallback):
 
     def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         if (self.session is not None and not isinstance(self.session, DisabledSession)
-                and self.session._phase in ("eval", _BASELINE)):
+                and self.session.current_phase in ("eval", _BASELINE)):
             self.session.set_phase("train")
 
     def on_evaluate(self, args: Any, state: Any, control: Any, metrics: Any = None, **_: Any) -> None:
         if self.session is None or isinstance(self.session, DisabledSession):
             return
-        paused = self.session._phase
+        paused = self.session.current_phase
         try:
             values = _evaluation_scalars(metrics)
             if values:
-                if self.session._phase != "eval":
+                if self.session.current_phase != "eval":
                     self.session.set_phase("eval")
                 if self.session._newest_scalars() is None:
                     self.session.log(values, step=self.session._suggested_step())

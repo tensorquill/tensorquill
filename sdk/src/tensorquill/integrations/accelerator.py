@@ -46,14 +46,14 @@ class Watch:
         when that backward began."""
         if self.loss_name is None or not isinstance(loss, torch.Tensor) or loss.numel() != 1:
             return
-        if self.session._closed:
+        if self.session.closed:
             return
         loss = loss.detach().reshape(())
         if accumulation_steps != 1:
             loss = loss / accumulation_steps
         first = self._loss is None or step != self._loss_step
         self._loss, self._loss_step = (loss, step) if first else (self._loss + loss, step)
-        if self.session._next_step == step:
+        if self.session.next_step == step:
             self.session.log({self.loss_name: self._loss})
         elif self.session._newest_scalars() is not None:
             self.session._add_to_newest(self.loss_name, loss)
@@ -118,7 +118,7 @@ def watch_accelerator(
 
 
 def _live() -> list[Watch]:
-    _active[:] = [w for w in _active if not w.session._closed]
+    _active[:] = [w for w in _active if not w.session.closed]
     return _active
 
 
@@ -161,7 +161,7 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
 
 
 def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
-    watched = [(watch, watch.session._next_step) for watch in _live()]
+    watched = [(watch, watch.session.next_step) for watch in _live()]
     try:
         result = original(self, loss, **kwargs)
     except BaseException:
