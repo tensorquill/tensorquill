@@ -60,15 +60,16 @@ def _timed_next(self: Any) -> Any:
     sessions = _counting()
     if not sessions:
         return original(self)
-    for session in sessions:
+    for session, _ in sessions:
         session._fetching = True
     start = time.perf_counter()
     try:
         return original(self)
     finally:
         elapsed = time.perf_counter() - start
-        for session in sessions:
-            session._pending_data_wait += elapsed
+        for session, watch in sessions:
+            if session._loader_watch == watch:
+                session._pending_data_wait += elapsed
             session._fetching = False
 
 
@@ -83,11 +84,11 @@ def _counts(session: "Session", thread: int) -> bool:
     )
 
 
-def _counting() -> list["Session"]:
+def _counting() -> list[tuple["Session", int]]:
     if not _watching:
         return []
     thread = threading.get_ident()
-    return [s for s in _watching if _counts(s, thread)]
+    return [(s, s._loader_watch) for s in _watching if _counts(s, thread)]
 
 
 def watch(session: "Session") -> None:
@@ -112,6 +113,7 @@ def unwatch(session: "Session") -> None:
     global _original_next
     if session in _watching:
         _watching.remove(session)
+        session._loader_watch += 1
     if not _watching and _original_next is not None:
         if _BaseDataLoaderIter.__dict__.get("__next__") is _timed_next:
             _BaseDataLoaderIter.__next__ = _original_next  # type: ignore[method-assign]

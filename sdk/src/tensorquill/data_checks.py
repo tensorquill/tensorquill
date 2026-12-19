@@ -1155,8 +1155,11 @@ class ResumeState:
         self.placed: dict[str, Any] | None = None
 
     def row(self, attempt: Any, step: int, record: Mapping[str, Any]) -> None:
+        """Judge a resume against earlier attempts only. Inside an attempt, a displaced save from before
+        its first step necessarily predates the load, even when both ride this row."""
         self.placed = None
         load = _load(record)
+        saves = record_saves(record)
         if self.attempt is _NO_ATTEMPT:
             self.attempt, self.run_start, self.attempt_start = attempt, step, step
             if load is not None:
@@ -1166,6 +1169,13 @@ class ResumeState:
             self.loads = []
             self._resumed(attempt, step, record)
         elif load is not None:
+            early = 0
+            for save in saves:
+                if not _before_first_step(save):
+                    break
+                self._keep_save(save, step)
+                early += 1
+            saves = saves[early:]
             self._loaded_inside(attempt, step, record, load)
         if load is not None:
             self.loads = [*self.loads, (step, _slim(load))][-SAVES_KEPT:]
@@ -1182,11 +1192,14 @@ class ResumeState:
         lr = record.get("lr")
         if isinstance(lr, list) and lr and all(_number(v) is not None for v in lr):
             self.lrs[step] = tuple(float(v) for v in lr)
-        for save in record_saves(record):
-            after = _int(save.get("after_step"))
-            if after is None:
-                after = self.attempt_start - 1 if _before_first_step(save) else step
-            self.saves = [*self.saves, (after, _slim(save))][-SAVES_KEPT:]
+        for save in saves:
+            self._keep_save(save, step)
+
+    def _keep_save(self, save: Mapping[str, Any], step: int) -> None:
+        after = _int(save.get("after_step"))
+        if after is None:
+            after = self.attempt_start - 1 if _before_first_step(save) else step
+        self.saves = [*self.saves, (after, _slim(save))][-SAVES_KEPT:]
 
     def _change(self, attempt: Any, step: int, findings: list[dict[str, Any]], **more: Any) -> None:
         if findings:

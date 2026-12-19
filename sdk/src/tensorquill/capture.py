@@ -925,7 +925,7 @@ class Session:
         self._ring_data: list[Any] = []
         self._pending_checkpoint: dict[str, Any] = {}
         self._ring_checkpoint: list[dict[str, Any] | None] = []
-        self._handed_checkpoints: collections.deque[tuple[dict[str, Any], str, int | None]] = collections.deque()
+        self._handed_checkpoints: collections.deque[dict[str, Any]] = collections.deque()
         self._deferred_saves: list[dict[str, Any]] = []
         self._snapshot_due = start_step > 0
         self._snapshot_before: int | None = None
@@ -981,6 +981,7 @@ class Session:
         self._timed_before_loaders = False
         self._data_thread = threading.get_ident()
         self._fetching = False
+        self._loader_watch = 0
         self._pending_data_wait = 0.0
         self._last_step_clock: float | None = None
         self._paused_seconds = 0.0
@@ -2683,11 +2684,18 @@ class Session:
         """At `close()`: saves still waiting for a row go on the newest step in memory (`_ride_newest`); with none in
         memory, no record is left to carry them, and they are left out and said once in a warning, as a load after the
         last step is that finds no row (`_attach_pending_load`)."""
+        pending = self._pending_checkpoint.pop("save", None)
+        if pending is not None:
+            self._deferred_saves.append(pending)
         self._ride_newest()
         if self._deferred_saves:
-            steps = ", ".join(str(manifest["after_step"]) for manifest in self._deferred_saves)
+            steps = [save["after_step"] for save in self._deferred_saves]
             self._deferred_saves = []
-            _warn(f"TensorQuill: checkpoint saves recorded after the last step (after steps {steps}) were left out of "
+            numbered = ", ".join(str(step) for step in steps if step is not None)
+            when = f"after the last step (after steps {numbered})" if numbered else "before the first step"
+            if numbered and None in steps:
+                when = f"before the first step and after steps {numbered}"
+            _warn(f"TensorQuill: checkpoint saves recorded {when} were left out of "
                   "the records: no step in memory to carry them", stacklevel=3)
 
     def _attach_pending_load(self) -> None:
@@ -3131,7 +3139,8 @@ class Session:
         if event == "save" and threading.get_ident() != self._data_thread:
             if after_step is None and self._steps_committed:
                 after_step = self._next_step - 1
-            self._handed_checkpoints.append((manifest, event, after_step))
+            manifest["after_step"] = after_step
+            self._handed_checkpoints.append(manifest)
             return
         self._place_handed(later=True)
         self._place_manifest(manifest, event, after_step)
@@ -3139,15 +3148,15 @@ class Session:
             self._place_deferred()
 
     def _place_handed(self, later: bool = False) -> None:
-        """The checkpoint notes another thread handed over (`_record_manifest`), placed on this thread, oldest first;
-        with `later`, the saves among them only made to wait, for the caller to place with its own."""
+        """A handed save already names the step it followed, even when that is None. With `later`, let the
+        caller place these saves together with its own."""
         handed = self._handed_checkpoints
         while handed:
             try:
-                manifest, event, after_step = handed.popleft()
+                manifest = handed.popleft()
             except IndexError:
                 break
-            self._place_manifest(manifest, event, after_step, later=True)
+            self._deferred_saves.append(manifest)
         if self._deferred_saves and not later:
             self._place_deferred()
 
@@ -3184,14 +3193,12 @@ class Session:
                 left.append(manifest)
         self._deferred_saves = left
 
-    def _place_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None, later: bool = False) -> None:
+    def _place_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None) -> None:
         last = self._next_step - 1 if self._steps_committed else None
         if event == "save":
             manifest["after_step"] = last if after_step is None else after_step
             if after_step is not None:
                 self._deferred_saves.append(manifest)
-                if not later:
-                    self._place_deferred()
                 return
             if self._steps:
                 row = self._ring_checkpoint[-1] or {}
@@ -3202,6 +3209,10 @@ class Session:
                     self._deferred_saves.append(riding)
                     self._place_deferred()
                 return
+            if "save" in self._pending_checkpoint:
+                when = "before the first step" if last is None else f"after step {last}"
+                _warn(f"TensorQuill: a newer checkpoint save {when} replaced the earlier one in the records",
+                      stacklevel=3)
         else:
             self._snapshot_due = True
             self._each_snapshot = {} if isinstance(manifest.get("optimizers"), list) else None
@@ -4899,6 +4910,7 @@ class Session:
         since and no `step_time`. When the session did record `data_wait` before, the timing stays on, so a
         stretch between `unwatch_loaders()` and `watch_loaders()` is in the next step's `step_time`; mark such
         a stretch with `phase("eval")` instead.
+        A loader fetch still under way is discarded even if watching restarts before it finishes.
         Nothing on a session whose loaders are not timed, or a closed one (closing took the timer off)."""
         if self._closed or self not in datawait._watching:
             return

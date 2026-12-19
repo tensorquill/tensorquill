@@ -415,6 +415,62 @@ def test_a_save_before_the_first_step_then_a_later_save_raises_nothing_and_both_
 
 
 @pytest.mark.parametrize("way", ["checkpoint", "note"])
+@pytest.mark.parametrize("flushed", [False, True])
+def test_close_warns_once_when_a_pending_save_has_no_step_to_carry_it(way, flushed):
+    model, optimizer, session, sink = _session()
+    if flushed:
+        _step(model, optimizer)
+        session.flush()
+    _record_save(session, way, {"model": model.state_dict(), "step": 100})
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        session.close()
+        session.close()
+    assert not _saves_on(sink.records)
+    [message] = [str(w.message) for w in caught if "checkpoint save" in str(w.message)]
+    assert "no step in memory" in message
+    assert ("after steps 0" if flushed else "before the first step") in message
+
+
+@pytest.mark.parametrize("way", ["checkpoint", "note"])
+@pytest.mark.parametrize("flushed", [False, True])
+def test_a_pending_save_and_a_handed_save_are_both_kept_or_left_out_with_one_warning(way, flushed):
+    model, optimizer, session, sink = _session()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        _record_save(session, way, {"model": model.state_dict(), "step": 100})
+        worker = threading.Thread(target=_record_save, args=(session, way, {"model": model.state_dict(), "step": 101}))
+        worker.start()
+        worker.join()
+        if flushed:
+            session.flush()
+        else:
+            _step(model, optimizer)
+        session.close()
+    said = [str(w.message) for w in caught if "checkpoint save" in str(w.message)]
+    if flushed:
+        assert not _saves_on(sink.records)
+        assert len(said) == 1 and "before the first step" in said[0] and "None" not in said[0]
+    else:
+        assert sorted(_saves_on(sink.records)) == [(100, None, 0), (101, None, 0)]
+        assert not said
+
+
+@pytest.mark.parametrize("way", ["checkpoint", "note"])
+def test_a_second_save_before_the_first_step_warns_and_keeps_the_newer_one(way):
+    model, optimizer, session, sink = _session()
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        for tag in (100, 101):
+            _record_save(session, way, {"model": model.state_dict(), "step": tag})
+        _step(model, optimizer)
+        session.close()
+    assert _saves_on(sink.records) == [(101, None, 0)]
+    [message] = [str(w.message) for w in caught if "checkpoint save" in str(w.message)]
+    assert "replaced" in message and "before the first step" in message
+
+
+@pytest.mark.parametrize("way", ["checkpoint", "note"])
 def test_every_order_of_saves_and_steps_puts_each_kept_save_on_one_record_once(way):
     """Every order of saves and steps up to five calls long, then `close()`, with warnings as errors: nothing raises,
     and every save that no later save after the same step replaced is on exactly one record, once, with the step it

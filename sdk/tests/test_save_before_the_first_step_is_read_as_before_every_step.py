@@ -18,6 +18,7 @@ Run on macOS with Python 3.12 and PyTorch 2.15.0, CPU only, Dec 19, 2026.
 from __future__ import annotations
 
 import copy
+import threading
 
 import pytest
 import torch
@@ -43,7 +44,7 @@ def _batch(session, model, optimizer, number):
     optimizer.zero_grad()
 
 
-def _rollback(shape, start, late):
+def _rollback(shape, start, late, *, worker=False):
     """A session saves before its first step, takes three steps, loads that save again and takes two more, its
     loader put back to the batch the save stood at, or one batch `late`. `shape` says where the early save rides:
     the first step's record, the next one's (a save after the first step took the first), or under `more_saves`
@@ -71,7 +72,12 @@ def _rollback(shape, start, late):
     session = tensorquill.init(model, run_id="early", sink=sink, heartbeat_seconds=None,
                                **({"start_step": first} if first else {}))
     early = state(first)
-    session.checkpoint(early, event="save")
+    if worker:
+        thread = threading.Thread(target=session.checkpoint, args=(early,))
+        thread.start()
+        thread.join()
+    else:
+        session.checkpoint(early, event="save")
     _batch(session, model, optimizer, first)
     if shape != "first_record":
         session.checkpoint(state(first + 1), event="save")
@@ -109,16 +115,17 @@ def _resume_findings(evidence, step):
 
 
 @pytest.mark.parametrize("start", STARTS)
+@pytest.mark.parametrize("worker", [False, True])
 @pytest.mark.parametrize("shape", SHAPES)
-def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_first_step(shape, start):
-    records, first, loaded = _rollback(shape, start, late=0)
+def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_first_step(shape, start, worker):
+    records, first, loaded = _rollback(shape, start, late=0, worker=worker)
+    assert _resume_findings(ev.build_evidence(records), loaded) == ([], [])
     assert _carried(records, first) == {
         "first_record": [(first, "save", None)],
         "later_record": [(first, "save", first), (first + 1, "save", None)],
         "more_saves": [(first, "save", first), (first, "more_saves", None)],
     }[shape]
-    assert _resume_findings(ev.build_evidence(records), loaded) == ([], [])
-    records, first, loaded = _rollback(shape, start, late=1)
+    records, first, loaded = _rollback(shape, start, late=1, worker=worker)
     assert _resume_findings(ev.build_evidence(records), loaded) == (
         [("resume_data_mismatch", {"step": first, "from": "save"})], [])
 
@@ -127,6 +134,33 @@ def test_a_rollback_to_a_save_before_the_first_step_is_placed_at_the_attempts_fi
 def test_the_rollback_judged_in_pieces_is_build_evidence(late):
     records, _, _ = _rollback("later_record", "second_attempt", late)
     assert _hold_the_prefix_rule("early save", records) > 0
+
+
+@pytest.mark.parametrize("steps, late", [(1, 0), (2, 1)])
+@pytest.mark.parametrize("more", [False, True])
+def test_a_rollback_can_be_placed_by_a_displaced_early_save_on_the_loads_own_record(steps, late, more):
+    model = nn.Linear(4, 2)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.01)
+    sink = MemorySink()
+    session = tensorquill.init(model, sink=sink, heartbeat_seconds=None, start_step=5)
+    early = _state(model, optimizer, 5)
+    session.checkpoint(early)
+    for number in range(5, 5 + steps):
+        _batch(session, model, optimizer, number)
+        session.checkpoint(_state(model, optimizer, number + 1))
+    model.load_state_dict(early["model"])
+    optimizer.load_state_dict(copy.deepcopy(early["optimizer"]))
+    session.checkpoint(early, event="load", model_state=early["model"])
+    _batch(session, model, optimizer, 5 + late)
+    if more:
+        session.checkpoint(_state(model, optimizer, 6 + late))
+    session.close()
+    loaded = 5 + steps
+    assert (loaded, "more_saves" if more else "save", None) in _carried(sink.records, 5)
+    assert "load" in sink.records[-1]["checkpoint"]
+    expected = [("resume_data_mismatch", {"step": 5, "from": "save"})] if late else []
+    assert _resume_findings(ev.build_evidence(sink.records), loaded) == (expected, [])
+    assert _hold_the_prefix_rule("displaced save and load", sink.records) > 0
 
 
 def test_a_save_with_no_after_step_at_all_is_read_as_following_its_records_step():
@@ -259,9 +293,12 @@ def test_a_third_attempt_is_judged_from_the_newest_save_that_stands_at_its_first
             _batch(session, model, optimizer, number)
         session.close()
         records += sink.records
-    third = records[-1]["attempt"]
+    second, third = records[-3]["attempt"], records[-1]["attempt"]
+    evidence = ev.build_evidence(records)
+    assert not [change for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
+                for change in incident["changes"] if change["attempt"] == second]
     found = [(change["source"], change["saved_after_step"], sorted(f["component"] for f in change["findings"]))
-             for incident in ev.build_evidence(records)["incidents"] if incident["kind"] == "resume_incomplete"
+             for incident in evidence["incidents"] if incident["kind"] == "resume_incomplete"
              for change in incident["changes"] if change["attempt"] == third]
     assert found == ([] if whole else [("save", 4, ["data", "optimizer", "rng"])])
 

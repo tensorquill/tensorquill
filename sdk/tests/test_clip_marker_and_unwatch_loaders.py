@@ -10,6 +10,7 @@ import inspect
 import threading
 import time
 import warnings
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -410,20 +411,37 @@ def test_a_stopped_session_records_nothing_through_the_marker():
         session.close()
 
 
-def test_a_clipping_function_that_raises_records_nothing():
+def test_a_clipping_function_that_raises_records_nothing(monkeypatch):
+    """The integration owns the marker and calls the clip. The same wrapper must capture a later success."""
+    accelerate = pytest.importorskip("accelerate")
+    from tensorquill.integrations.accelerator import watch_accelerator
+
+    def clip(self, parameters, max_norm):
+        if max_norm < 0:
+            raise RuntimeError("negative maximum")
+        return _own_clip(parameters, max_norm)
+
+    monkeypatch.setattr(accelerate.Accelerator, "clip_grad_norm_", clip)
+    accelerator = accelerate.Accelerator(cpu=True)
     model = _model()
-    session = _open(model)
-
-    def failing(params):
-        raise RuntimeError("mine")
-
-    def clip(params):
-        marker = session.before_clip(params)
-        with pytest.raises(RuntimeError, match="mine"):
-            marker.record(failing(params))
-
-    [record] = _one_step(session, model, torch.optim.SGD(model.parameters(), lr=0.01), clip)
-    assert record.get("clip_grad_norm") is None
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, every=1)
+    watch_accelerator(session, loss_name=None, data_wait=False)
+    try:
+        _backward(model)
+        with pytest.raises(RuntimeError, match="negative maximum"):
+            accelerator.clip_grad_norm_(model.parameters(), -1.0)
+        opt.step()
+        opt.zero_grad()
+        _backward(model)
+        norm = accelerator.clip_grad_norm_(model.parameters(), 0.05)
+        opt.step()
+    finally:
+        session.close()
+    failed, succeeded = _steps(sink.records)
+    assert failed.get("clip_grad_norm") is None and "clip_calls" not in failed
+    assert succeeded["clip_grad_norm"] == pytest.approx(norm.item(), rel=1e-6)
 
 
 @pytest.mark.parametrize(("norm", "said"), [
@@ -804,34 +822,33 @@ def test_watch_loaders_then_time_data_then_unwatch_loaders_stops_data_wait(clock
     assert ["data_wait" in r for r in _steps(session._sink.records)] == [True, True, False, False]
 
 
-def test_a_fetch_on_another_thread_inside_the_timer_while_unwatching_is_not_counted():
-    """The session timed its data before `watch_loaders()`, so `unwatch_loaders()` leaves the wait counted so far
-    as it is, and a wait still at zero says the other thread's fetch added nothing."""
+@pytest.mark.parametrize("action, expected", [("keep", 4.25), ("stop", 0.25), ("restart", 0.25)])
+def test_unwatching_from_another_thread_during_a_timed_fetch_preserves_only_completed_waits(clock, action, expected):
+    """Fetch on the session's own thread so it really enters the timer. The first fetch finished before
+    unwatching, and the second finishes after it, even if watching has already started again."""
     model = _model()
-    session = _open(model, grads=False, weights=False)
+    opt = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, grads=False, weights=False)
     session.time_data(())
-    session.watch_loaders()
-    entered, release = threading.Event(), threading.Event()
+    assert session.watch_loaders()
+    next(iter(DataLoader(_Costly(clock, 0.25), batch_size=1)))
 
-    class Blocking(Dataset):
-        def __len__(self):
-            return 1
-
+    class DuringFetch(_Costly):
         def __getitem__(self, i):
-            entered.set()
-            release.wait(10)
-            return torch.ones(4)
+            if action != "keep":
+                worker.submit(session.unwatch_loaders).result(timeout=10)
+            if action == "restart":
+                assert session.watch_loaders()
+            return super().__getitem__(i)
 
-    got = []
-    thread = threading.Thread(target=lambda: got.append(next(iter(DataLoader(Blocking(), batch_size=1)))))
-    thread.start()
-    assert entered.wait(10)
-    session.unwatch_loaders()
-    release.set()
-    thread.join(10)
-    assert len(got) == 1 and got[0].shape == (1, 4)
-    assert session._pending_data_wait == 0.0
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        next(iter(DataLoader(DuringFetch(clock, 4.0), batch_size=1)))
+    _backward(model)
+    opt.step()
     session.close()
+    [record] = _steps(sink.records)
+    assert record["data_wait"] == expected
 
 
 def test_another_wrapper_over_the_timer_keeps_working_after_unwatch_loaders(clock):
