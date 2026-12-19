@@ -105,6 +105,16 @@ def test_a_sampler_that_refuses_a_class_change_is_left_alone_and_yields():
     assert list(drawn) == [[0, 1], [2]]
 
 
+def test_a_sampler_that_forbids_subclasses_is_left_untapped():
+    class Final(_Own):
+        def __init_subclass__(cls):
+            raise RuntimeError("cannot be subclassed")
+
+    sampler = Final([2, 1])
+    assert tensorquill.tap_sampler(sampler) is None
+    assert type(sampler) is Final and list(sampler) == [2, 1]
+
+
 def test_a_sampler_error_reaches_the_loop_as_it_was_raised_and_what_came_before_is_kept():
     failure = ValueError("the shard is gone")
 
@@ -181,6 +191,51 @@ def test_a_later_skip_replaces_one_not_applied_and_zero_cancels_it():
     tap.close()
 
 
+class _Positional(torch.utils.data.Sampler):
+    def __new__(cls, n):
+        obj = super().__new__(cls)
+        obj.n = n
+        return obj
+
+    def __init__(self, n):
+        self.offset = 0
+
+    def __getnewargs__(self):
+        return (self.n,)
+
+    def __iter__(self):
+        return iter(range(self.offset, self.offset + self.n))
+
+
+class _Keyword(_Positional):
+    def __new__(cls, *, n):
+        return super().__new__(cls, n)
+
+    def __getnewargs_ex__(self):
+        return (), {"n": self.n}
+
+
+@pytest.mark.parametrize("cls", [_Positional, _Keyword])
+def test_a_tap_preserves_sampler_constructor_arguments_during_a_pass(cls):
+    import copy
+    import pickle
+
+    sampler = cls(n=3)
+    sampler.offset = 7
+    tap = tensorquill.tap_sampler(sampler)
+    it = iter(sampler)
+    assert next(it) == 7
+    for protocol in range(2, pickle.HIGHEST_PROTOCOL + 1):
+        clone = pickle.loads(pickle.dumps(sampler, protocol))
+        assert type(clone) is cls and list(clone) == [7, 8, 9]
+    for clone in (copy.copy(sampler), copy.deepcopy(sampler)):
+        assert type(clone) is cls and vars(clone) == vars(sampler)
+    assert list(it) == [8, 9]
+    assert [tap.pop_indices() for _ in range(4)] == [7, 8, 9, None]
+    tap.close()
+    assert type(sampler) is cls
+
+
 def test_a_tapped_sampler_pickles_and_copies_as_its_own_class_and_close_gives_its_class_back():
     """A tapped sampler pickles (every protocol) and copies as its own, untapped class with its state, and the tapped
     one goes on recording. Pickling raised PicklingError at cb90e4a5 (proof13/base_tap_copy_check.py)."""
@@ -219,12 +274,12 @@ def test_two_samplers_of_one_class_keep_their_own_queues_and_skips_and_one_close
     tap_second.skip_batches(1)
     a, b = iter(first), iter(second)
     assert [next(a), next(b), next(a), next(b)] == [[0, 1], [10, 11, 12], [2, 3], [13, 14, 15]]
-    assert [tap_first.pop_indices(), tap_second.pop_indices(), tap_first.pop_indices()] == [[0, 1], [13, 14, 15], [2, 3]]
+    assert [tap_first.pop_indices(), tap_second.pop_indices()] == [[0, 1], [13, 14, 15]]
     tap_first.close()
     tap_first.close()
     assert type(first) is BatchSampler and type(second) is not BatchSampler
     assert next(a) == [4, 5]
-    assert tap_first.pop_indices() == [4, 5]
+    assert [tap_first.pop_indices(), tap_first.pop_indices()] == [[2, 3], None]
     again = iter(second)
     assert next(again) == [10, 11, 12]
     assert [tap_second.pop_indices(), tap_second.pop_indices()] == [[10, 11, 12], None]
@@ -322,6 +377,42 @@ def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trai
     from_plain = [record["data"] for record in plain.records]
     assert [data["sampler_epoch"] for data in from_trainer] == [0, 0, 1, 1]
     assert from_plain == from_trainer
+
+
+def test_a_reused_iterator_and_an_unreadable_epoch_do_not_reuse_the_previous_sampler_epoch():
+    pytest.importorskip("transformers")
+    from types import SimpleNamespace
+    from tensorquill.integrations.huggingface import _TrainerBatchWatch
+
+    class Sampler:
+        current = 1
+
+        @property
+        def epoch(self):
+            if self.current is None:
+                raise RuntimeError("epoch unavailable")
+            return self.current
+
+    sampler, epochs = Sampler(), []
+
+    def fetch(iterator, count):
+        sampler.current = 99
+        return [next(iterator)], None
+
+    trainer = SimpleNamespace(get_batch_samples=fetch, training_step=lambda *args: None)
+    session = SimpleNamespace(data=lambda indices, **kw: epochs.append(kw["sampler_epoch"]))
+    watch = _TrainerBatchWatch(session, trainer, train_dataloader=SimpleNamespace(sampler=sampler), model=None,
+                               batch_stats=False, batch_refs=False, shift_labels=False, ignore_index=-100,
+                               pad_token_id=0, dataset_revision=None, dataset_name=None, ids=lambda batch: [batch])
+    same = iter([1, 2])
+    for epoch, iterator in [(1, same), (2, same), (None, iter([3]))]:
+        sampler.current = epoch
+        if epoch == 2:
+            watch.on_epoch_begin()
+        batches, _ = trainer.get_batch_samples(iterator, 1)
+        trainer.training_step(None, batches[0])
+    watch.close()
+    assert epochs == [1, 2, None]
 
 
 def _trainer_sampler_epochs(tmp_path, samples, *, sampler=None, resume_after=None, **arguments):

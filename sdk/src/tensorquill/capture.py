@@ -1035,6 +1035,8 @@ class Session:
         self._hand_over_saved: tuple[int, list[Any], list[Any]] | None = None
         self._queue_ended = False
         self._close_owed = False
+        self._closer: threading.Thread | None = None
+        self._close_blocks: list[Any] | None = None
         self._launched: Any = None
         self._update_moved = False
         self._update_spare: torch.Tensor | None = None
@@ -4070,7 +4072,11 @@ class Session:
             if abandon is not None:
                 self._step_account.commit_abandoned = abandon
         finally:
-            self._step_account.give_ring()
+            try:
+                self._step_account.give_ring(flushing=True)
+            except BaseException:
+                self._step_account.give_ring(flushing=True)
+                raise
 
     def _put_scalar_records(self) -> None:
         """Queue the scalar-only records no block of steps took, in a block with no steps (`_decode`).
@@ -4803,6 +4809,9 @@ class Session:
         """`_put`'s hand-over, for a block or a pinned path's item (`_Pending`): never waits while training."""
         if self._queue_ended:
             return
+        if self._close_blocks is not None:
+            self._close_blocks.append(item)
+            return
         self._handing = item
         done = self._queue.offer(item, 0.0 if self._close_by is None else max(self._close_by - time.monotonic(), 0.0))
         if done == "put":
@@ -4924,13 +4933,7 @@ class Session:
                 undo()
             except Exception:  # noqa: BLE001
                 pass
-        for handle in self._optimizer_handles if not self._probe_ranks else ():
-            try:
-                hooks = handle.hooks_dict_ref()
-                if hooks is not None and handle.id in hooks:
-                    hooks[handle.id] = _noop_hook
-            except Exception:  # noqa: BLE001
-                pass
+        self._silence_optimizer_hooks()
         try:
             if not self._probe_ranks:
                 self._step_account.unwatch_scaler()
@@ -5210,6 +5213,38 @@ class Session:
         except Exception:  # noqa: BLE001  the session then keeps the model until a new session on it
             pass
 
+    def _silence_optimizer_hooks(self) -> None:
+        """Replace hooks in place. Removing a key while PyTorch iterates the hooks breaks optimizer.step()."""
+        for handle in self._optimizer_handles if not self._probe_ranks else ():
+            try:
+                hooks = handle.hooks_dict_ref()
+                if hooks is not None and handle.id in hooks:
+                    hooks[handle.id] = _noop_hook
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _close_after_step(self, exception: BaseException | None, seconds: float | None) -> None:
+        """Finish a joined caller's close without making the optimizer wait for the writer."""
+        self._silence_optimizer_hooks()
+        self._close_blocks = []
+        self.close(_exception=exception, _seconds=seconds)
+
+    def _optimizer_still_stepping(self) -> bool:
+        """A later optimizer hook may repeat the close before PyTorch finishes iterating its hooks."""
+        wrapper = self._step_account.closing_wrapper
+        if wrapper is None:
+            return False
+        try:
+            frames = sys._current_frames()
+        except Exception:  # Leave the hooks silent if an audit hook refuses the check.
+            return True
+        for frame in frames.values():
+            while frame is not None:
+                if frame.f_code is wrapper:
+                    return True
+                frame = frame.f_back
+        return False
+
     def close(self, *, _exception: BaseException | None = None, _seconds: float | None = None) -> None:
         """Flush what is left and stop the writer. Forward hooks stay on the model, because
         removing a hook from a compiled module triggers a recompile. Once the records file is
@@ -5254,6 +5289,18 @@ class Session:
         starts to be made, also when making it raises; so does the model's collection, since from its close the
         session holds the model weakly and keeps none of its parameters. A forked child's close takes them off at
         once: a fork is no rank of the job."""
+        closer = self._closer
+        if closer is not None and closer is not threading.current_thread() and os.getpid() == self._pid:
+            if closer.ident is None or threading.current_thread() is self._worker or self._optimizer_still_stepping():
+                return
+            closer.join(CLOSE_SECONDS if _seconds is None else _seconds)
+            if closer.is_alive():
+                return
+            self._closer = None
+            if not self._probe_ranks:
+                for handle in self._optimizer_handles:
+                    handle.remove()
+            _open_sessions.discard(self)
         if self._closed and not self._close_owed:
             return
         try:
@@ -5263,17 +5310,19 @@ class Session:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._step_account.clear_on_close()
-            _open_sessions.discard(self)
+            if self._close_blocks is None:
+                _open_sessions.discard(self)
             try:
                 forked = os.getpid() != self._pid
             except Exception:  # noqa: BLE001
                 forked = False
             counting = self._probe_ranks and not forked
+            remove_hooks = not counting and (self._close_blocks is None or forked)
             if counting:
                 self._count_on_after_close()
             for undo in (
                 lambda: datawait.unwatch(self),
-                lambda: [handle.remove() for handle in self._optimizer_handles] if not counting else None,
+                lambda: [handle.remove() for handle in self._optimizer_handles] if remove_hooks else None,
                 lambda: _unwatch_clipping(self),
                 self._step_account.unwatch_scaler if not counting else (lambda: None),
                 self._unwatch_mirror,
@@ -5305,15 +5354,31 @@ class Session:
                 self._put_scalar_records()
             if abandon is not None:
                 self._step_account.commit_abandoned = abandon
-            room = max(deadline - time.monotonic(), 0.0)
+            self._step_account.give_ring()
+            if self._close_blocks is not None:
+                self._closer = threading.Thread(target=self._finish_close, name="tensorquill-close", daemon=True,
+                                                args=(deadline, budget, _exception))
+                try:
+                    self._closer.start()
+                except RuntimeError:
+                    self._closer = None
+                    self._close_owed = True
+                return
         except BaseException:
             self._closed, self._close_owed, self._close_by = True, True, None
             _open_sessions.add(self)
-            raise
-        finally:
             self._step_account.give_ring()
+            raise
+        self._finish_close(deadline, budget, _exception)
+
+    def _finish_close(self, deadline: float, budget: float, _exception: BaseException | None) -> None:
+        """Only writer work moves off the training thread, after it has started any device copies."""
+        blocks, self._close_blocks = self._close_blocks, None
+        for block in blocks or ():
+            if not self._stopped:
+                self._enqueue(block)
         if not self._stopped:
-            done = self._queue.offer(None, room)
+            done = self._queue.offer(None, max(deadline - time.monotonic(), 0.0))
             self._queue_ended = True
             if done == "locked":
                 self._queue_lost()
@@ -6095,7 +6160,8 @@ def _close_open_sessions() -> None:
     try:
         me = os.getpid()
         with _exit_lock:
-            sessions = [s for s in list(_open_sessions) if (not s._closed or s._close_owed) and s._pid == me]
+            sessions = [s for s in list(_open_sessions)
+                        if (not s._closed or s._close_owed or s._closer is not None) and s._pid == me]
         exception = _uncaught_exception()
         ends = time.monotonic() + EXIT_CLOSE_SECONDS
     except Exception:  # noqa: BLE001  nothing here may change how the interpreter exits

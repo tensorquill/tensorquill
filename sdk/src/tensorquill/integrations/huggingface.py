@@ -657,6 +657,7 @@ class _TrainerBatchWatch:
             trainer.training_step = wrapped_training_step
 
     def on_epoch_begin(self) -> None:
+        self._pass_of = self._pass_sampler_epoch = None
         if self._first_epoch:
             self._first_epoch = False
             self._epoch = self._start_epoch
@@ -680,8 +681,11 @@ class _TrainerBatchWatch:
         sets its epoch one on as its pass ends and `DataLoaderShard` reads a batch ahead; the Trainer (5.23) sets the
         loader's epoch before it makes the pass's iterator, so nothing is drawn yet here. A pass is told by its
         iterator, held weakly."""
+        if self._epoch < 0:
+            self.on_epoch_begin()
         if self._pass_of is not None and self._pass_of() is epoch_iterator:
             return
+        self._pass_sampler_epoch = None
         try:
             self._pass_of = weakref.ref(epoch_iterator)
         except TypeError:

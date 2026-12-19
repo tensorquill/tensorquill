@@ -418,13 +418,15 @@ def test_a_close_from_another_thread_in_the_middle_of_a_step_end_loses_no_earlie
     def close_elsewhere():
         closer = threading.Thread(target=session.close)
         closer.start()
-        closer.join()
+        closer.join(5)
+        assert not closer.is_alive()
 
     for it in range(10):
         _step(model, opt, session, it)
     with _cut_at(code, line, fired, action=close_elsewhere):
         _step(model, opt, session, 10)
-    assert fired[0]
+    assert fired[0] and session.closed
+    session.close()
     assert session.writer_error is None, repr(session.writer_error)
     assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10))
 
@@ -480,6 +482,8 @@ def _closed_elsewhere_run(tmp_path: Path, text: str, *, after: str | None = None
             step(10)
     except Cut:
         seen["cut came out"] = True
+    if session.closed:
+        session.close()
     marker_after_the_step = end_marker_path(path).exists()
     seen["rows after the step"] = len(session._steps)
     with nothing_said():
@@ -567,6 +571,91 @@ def test_a_flush_from_another_thread_in_the_middle_of_a_step_end_lets_the_step_f
     with nothing_said():
         run = _closed_elsewhere_run(tmp_path, text, manual=manual, calls=("flush",))
     _judge_flushed_elsewhere(run, list(range(13)))
+
+
+@pytest.mark.parametrize("joined", [False, True], ids=["ordinary-close", "joined-close"])
+def test_a_signal_at_ring_release_does_not_strand_a_close(tmp_path, joined):
+    path, model, opt, session = _plain_run(tmp_path, "release")
+    release, lines = _code_lines("give_ring")
+    interrupted = [False]
+
+    def close_elsewhere():
+        worker = threading.Thread(target=session.close)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+
+    def interrupt():
+        if joined:
+            close_elsewhere()
+        signal.raise_signal(signal.SIGINT)
+
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with _cut_at(release, lines[0], interrupted, action=interrupt), pytest.raises(KeyboardInterrupt):
+            if joined:
+                _step(model, opt, session, 10)
+            else:
+                session.close()
+    finally:
+        signal.signal(signal.SIGINT, before)
+    close_elsewhere()
+    assert interrupted[0] and not session._worker.is_alive()
+    assert read_end_marker(path)["state"] == "closed"
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(11 if joined else 10))
+
+
+@pytest.mark.parametrize("later_hook", [False, True], ids=["blocked-writer", "another-global-hook"])
+def test_a_joined_close_leaves_the_optimizer_hooks_and_the_writer_free_to_finish(tmp_path, later_hook):
+    path, model, opt, session = _plain_run(tmp_path, "close-hook")
+    writing, finished = threading.Event(), threading.Event()
+    write = session._sink.write
+    waits, seen = [], []
+    producer, flushes = threading.get_ident(), []
+    flush = session._flush
+
+    def record_flush(**kwargs):
+        flushes.append(threading.get_ident())
+        flush(**kwargs)
+
+    session._flush = record_flush
+
+    def blocked(records):
+        writing.set()
+        waits.append(finished.wait(2))
+        write(records)
+
+    def request():
+        closer = threading.Thread(target=session.close)
+        closer.start()
+        closer.join(5)
+        assert not closer.is_alive() and session.closed
+
+    session._sink.write = blocked
+    handle = None
+    if later_hook:
+        from torch.optim.optimizer import register_optimizer_step_post_hook
+        def later(*args):
+            seen.append("end")
+            session.close()
+
+        handle = register_optimizer_step_post_hook(later)
+    try:
+        code, line = _commit_line("._commit_scalars()")
+        with _cut_at(code, line, [False], action=request):
+            _step(model, opt, session, 10)
+        assert writing.wait(5)
+        _step(model, opt, session, 11)
+    finally:
+        finished.set()
+        session.close()
+        if handle is not None:
+            handle.remove()
+    assert waits and all(waits)
+    assert flushes == [producer]
+    assert seen == (["end", "end"] if later_hook else [])
+    assert read_end_marker(path)["state"] == "closed"
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(10))
 
 
 def test_a_cut_as_close_takes_the_ring_lets_another_thread_finish_the_close(tmp_path):
@@ -697,6 +786,32 @@ def test_two_flushes_from_other_threads_in_one_step_end_flush_once_after_it(tmp_
     with nothing_said():
         run = _closed_elsewhere_run(tmp_path, "._ring_lr.append", calls=("flush", "flush"))
     _judge_flushed_elsewhere(run, list(range(13)))
+
+
+def test_joined_flushes_during_a_flush_are_covered_by_that_flush(tmp_path):
+    path, model, opt, session = _plain_run(tmp_path, "coalesced")
+    flush, calls = session._flush, []
+
+    def request():
+        worker = threading.Thread(target=session.flush)
+        worker.start()
+        worker.join(5)
+        assert not worker.is_alive()
+
+    def while_flushing(**kwargs):
+        calls.append(1)
+        if len(calls) < 8:
+            request()
+        flush(**kwargs)
+
+    session._flush = while_flushing
+    code, line = _commit_line("._ring_lr.append")
+    with _cut_at(code, line, [False], action=request):
+        _step(model, opt, session, 10)
+    del session._flush
+    session.close()
+    assert calls == [1]
+    assert [r["step"] for r in _records(path) if r.get("seq") is None] == list(range(11))
 
 
 def test_a_cut_after_a_flush_from_another_thread_takes_the_step_back_and_still_flushes(tmp_path):

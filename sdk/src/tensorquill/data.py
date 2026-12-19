@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import collections
 import copyreg
+import functools
 import hashlib
 import itertools
 import weakref
@@ -1064,13 +1065,12 @@ def _plain_copy(obj: Any, base: type) -> Any:
 
 
 def _reduce_as(obj: Any, base: type, protocol: Any) -> Any:
-    """`obj.__reduce_ex__(protocol)` as an instance of its own class `base`: what pickles and copies an instance whose
-    class was swapped for a subclass of `base`. Protocol 2 and up name `base` through `copyreg._reconstructor`, since
-    the pickler refuses a `__newobj__` whose class is not the object's own."""
+    """Reduce a tapped sampler as its original class. Wrap the standard constructors so pickle does not
+    compare their class argument to the temporary subclass. Keep the sampler's arguments and state."""
     reduced = _plain_copy(obj, base).__reduce_ex__(protocol)
-    if isinstance(reduced, tuple) and len(reduced) >= 2 and reduced[0] is copyreg.__newobj__ \
-            and len(reduced[1]) == 1:
-        reduced = (copyreg._reconstructor, (reduced[1][0], object, None), *reduced[2:])  # type: ignore[attr-defined]
+    if isinstance(reduced, tuple) and len(reduced) >= 2 and (
+            reduced[0] is copyreg.__newobj__ or reduced[0] is copyreg.__newobj_ex__):
+        return (functools.partial(reduced[0]), *reduced[1:])
     return reduced
 
 
@@ -1106,7 +1106,7 @@ class _SamplerTap:
         return fifo.items.popleft() if fifo.items else None
 
     def close(self) -> None:
-        """Give the sampler its own class back. Safe to call again."""
+        """Stop observing new yields and restore the sampler. Already queued indices can still be read."""
         if self._target is not None and self._base is not None:
             try:
                 self._target.__class__ = self._base
@@ -1127,6 +1127,9 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
     tap = _SamplerTap(sampler, base)
 
     def __iter__(self_sampler: Any) -> Iterator[Any]:
+        if tap._target is None:
+            yield from base.__iter__(self_sampler)
+            return
         fifo = _Fifo()
         tap._fifo = fifo
         skip_left = tap._skip
@@ -1136,7 +1139,7 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
                 skip_left -= 1
                 yield item
                 continue
-            if not fifo.lost:
+            if tap._target is not None and not fifo.lost:
                 if len(fifo.items) >= _FIFO_LIMIT:
                     fifo.lost = True
                     fifo.items.clear()
@@ -1152,7 +1155,7 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
             "__slots__": (), "__iter__": __iter__, "__reduce_ex__": __reduce_ex__, "__qualname__": base.__qualname__,
         })
         sampler.__class__ = tapped
-    except (TypeError, AttributeError):
+    except Exception:  # A sampler can reject subclassing or assignment with its own exception.
         return None
     return tap
 
