@@ -857,6 +857,7 @@ def clear_end_marker(records_file: str | Path) -> None:
 
 def write_end_marker(
     records_file: str | Path, *, run_id: Any, rank: Any, attempt: Any, exception: BaseException | None = None,
+    _stacklevel: int = 3,
 ) -> bool:
     """Write the marker by a temporary file and a rename, after the file is closed. Never raises:
     a run that finished is not failed for want of its marker, which then reads as not closed.
@@ -887,7 +888,7 @@ def write_end_marker(
     except Exception as error:  # noqa: BLE001  nothing here may fail a finished run
         _remove_scratch(scratch)
         _say(f"tensorquill could not write the end marker {path} ({error}); the run reads as not closed.",
-             stacklevel=3)
+             stacklevel=_stacklevel)
         return False
 
 

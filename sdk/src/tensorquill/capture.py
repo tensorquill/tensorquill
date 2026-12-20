@@ -5482,7 +5482,7 @@ class Session:
             return
         try:
             write_end_marker(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
-                             exception=_exception)
+                             exception=_exception, _stacklevel=4 if blocks is None else 3)
         except Exception:  # noqa: BLE001
             pass
 
