@@ -689,3 +689,22 @@ def test_observation_failures_leave_training_running(tmp_path, monkeypatch):
     assert trainer.global_step == 4 and callback.session is None and not sink.records
     for actual, expected in zip(module.parameters(), control.parameters()):
         assert torch.equal(actual, expected)
+
+
+def test_compiled_lightning_reuse_keeps_original_hooks(tmp_path):
+    from test_per_block_compile import _hooks
+
+    class Compiled(Module):
+        def training_step(self, batch, batch_idx):
+            return self.net(batch).square().mean()
+
+    sink = tensorquill.MemorySink()
+    model = Compiled()
+    compiled = torch.compile(model, backend="eager")
+    _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False).fit(compiled)
+    initial = _hooks(model)
+    again = _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False)
+    with pytest.warns(RuntimeWarning, match="compiled model"):
+        again.fit(model)
+    assert again.global_step == 4 and _hooks(model) == initial
+    assert [r["step"] for r in sink.records] == list(range(4))

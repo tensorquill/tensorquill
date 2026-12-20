@@ -5,6 +5,7 @@ Lightning is imported only by this module, so the core SDK keeps no dependency o
 
 from __future__ import annotations
 
+import weakref
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +20,7 @@ from ..tracker import brief_error, warn_safely
 
 
 _NON_SCALAR = object()
+_compiled_models: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 
 
 class _Metrics(L.loggers.Logger):
@@ -165,6 +167,12 @@ class TensorQuillCallback(L.Callback):
                 target = matched
                 kwargs["routers"] = "auto"
         self._loss = None
+        # Lightning's from_compiled returns the original module and marks its compiled methods.
+        if _compiled_models.get(id(pl_module)) is pl_module:
+            warn_safely("TensorQuill will not add hooks to a reused compiled model. Use a fresh model for capture.")
+            kwargs["enabled"] = False
+        elif getattr(pl_module, "_compiler_ctx", None) is not None:
+            _compiled_models[id(pl_module)] = pl_module
         self.session = init(target, **kwargs)
         if isinstance(self.session, DisabledSession):
             self._loaded, self._loaded_step = None, 0
