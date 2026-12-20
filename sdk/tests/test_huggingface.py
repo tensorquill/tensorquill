@@ -328,3 +328,39 @@ def test_trainer_watches_a_stream_without_length(tmp_path, option):
 
     value = ReplyEndings(3, sequence_end=True, require=True) if option == "reply_endings" else True
     _train_stream(tmp_path, Stream(), **{option: value})
+
+
+def test_trainer_prepared_scaler_outcome(tmp_path):
+    class Overflow(Model):
+        def forward(self, x, labels=None):
+            result = super().forward(x, labels)
+            if len(self.losses) == 1:
+                result["loss"] = result["loss"] * float("inf")
+            return result
+
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, Overflow(), TensorQuillCallback(sink=sink), gradient_accumulation_steps=2)
+    trainer.accelerator.scaler = torch.amp.GradScaler("cpu", init_scale=16.)
+    trainer.train()
+    assert trainer.state.global_step == 4
+    assert [r["step_skipped"] for r in sink.records] == [True, False, False, False]
+    assert [r["grad_scale"] for r in sink.records] == [16., 8., 8., 8.]
+
+
+@pytest.mark.parametrize("notes", [False, True])
+def test_trainer_counts_trained_inputs(tmp_path, notes):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, batch_refs=notes, loss_name=None)
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), num_train_epochs=1, use_cpu=True,
+                                           per_device_train_batch_size=2, gradient_accumulation_steps=2,
+                                           save_strategy="no", report_to="none", disable_tqdm=True)
+    trainer = transformers.Trainer(model=Model(), args=args, train_dataset=_data(10), callbacks=[callback])
+    before = trainer.training_step
+    trainer.train()
+    assert trainer.training_step == before and len(trainer.model.losses) == 5
+    assert [r.get("microbatches") for r in sink.records] == [2, 2, 1]
+    assert all("microbatches_noted" not in r for r in sink.records)
+    if notes:
+        assert [r["data"]["batches"] for r in sink.records] == [2, 2, 1]
+    else:
+        assert all("data" not in r for r in sink.records)

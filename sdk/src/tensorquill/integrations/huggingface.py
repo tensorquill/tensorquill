@@ -135,6 +135,9 @@ class TensorQuillCallback(TrainerCallback):
         self._training: tuple[int, Any] | None = None
         self._trainer: Any = None
         self._pid: int | None = None
+        self._restore_step: Callable[[], None] | None = None
+        self._count_step: int | None = None
+        self._count = 0
         self._first_step: int | None = None
         self._baseline_keys: set[str] = set()
 
@@ -183,6 +186,11 @@ class TensorQuillCallback(TrainerCallback):
                 skip_batches=skip_batches,
                 reply_endings=self.reply_endings,
             )
+        if self._trainer is not None:
+            try:
+                self._watch_training_steps(self._trainer, self.session)
+            except Exception:
+                warn_safely("TensorQuill could not observe Trainer training_step.")
         self._pid = os.getpid()
         atexit.register(self._at_exit)
         if state.global_step > 0:
@@ -194,6 +202,45 @@ class TensorQuillCallback(TrainerCallback):
                     self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
         if getattr(args, "eval_on_start", False) is True:
             self.session.set_phase(_BASELINE)
+
+    def _watch_training_steps(self, trainer: Any, session: Session) -> None:
+        from transformers import Trainer
+
+        original = trainer.training_step
+        had_override = "training_step" in vars(trainer)
+        standard = getattr(original, "__func__", None) is Trainer.training_step
+
+        def training_step(*args: Any, **kwargs: Any) -> Any:
+            if self.session is not session:
+                return original(*args, **kwargs)
+            step = session.next_step
+            if self._batch_watch is not None:
+                try:
+                    self._batch_watch._on_training_step(args[1] if len(args) > 1 else kwargs["inputs"])
+                except Exception:
+                    pass
+            result = original(*args, **kwargs)
+            if standard and self.session is session and session.next_step == step:
+                if self._count_step != step:
+                    self._count_step, self._count = step, 0
+                self._count += 1
+            return result
+
+        def restore() -> None:
+            if vars(trainer).get("training_step") is training_step:
+                if had_override:
+                    trainer.training_step = original
+                else:
+                    del trainer.training_step
+
+        trainer.training_step = training_step
+        self._restore_step = restore
+
+    def on_pre_optimizer_step(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        session = self.session
+        if session is not None and self._count_step == session.next_step:
+            session.record_microbatches(self._count)
+            self._count_step = None
 
     def _expect_pause(self, control: Any) -> None:
         if self.session is None:
@@ -280,6 +327,13 @@ class TensorQuillCallback(TrainerCallback):
         raised = self.session is not None and self._training is not None and not on_purpose
         exception = self._stopped_by() if raised else None
         self._training = self._trainer = None
+        self._count_step = None
+        if self._restore_step is not None:
+            restore, self._restore_step = self._restore_step, None
+            try:
+                restore()
+            except Exception:
+                pass
         self._first_step = None
         self._baseline_keys.clear()
         if self._pid is not None:
@@ -570,7 +624,7 @@ class _TrainerBatchWatch:
 
     Hooks `trainer.get_batch_samples` (pairing prefetched/accumulated microbatches with their
     sampler indices in exact yield order, accounting for `DataLoaderShard.skip_batches`) and
-    `trainer.training_step` (noting each microbatch into `session.data(...)` at the exact
+    receives inputs from the callback at `trainer.training_step` (noting each microbatch into `session.data(...)` at the exact
     optimizer step that executes it). Everything is restored on `close()`, and errors never
     propagate into training.
     """
@@ -663,21 +717,6 @@ class _TrainerBatchWatch:
                 return result
 
             trainer.get_batch_samples = wrapped_get_batch_samples
-
-        self._had_ts = "training_step" in trainer.__dict__
-        self._orig_ts = trainer.__dict__.get("training_step")
-        self._bound_ts = getattr(trainer, "training_step", None)
-        if callable(self._bound_ts):
-            orig_ts = self._bound_ts
-
-            def wrapped_training_step(m: Any, inputs: Any, *a: Any, **kw: Any) -> Any:
-                try:
-                    self._on_training_step(inputs)
-                except Exception:  # noqa: BLE001
-                    pass
-                return orig_ts(m, inputs, *a, **kw)
-
-            trainer.training_step = wrapped_training_step
 
     def on_epoch_begin(self) -> None:
         self._pass_of = self._pass_sampler_epoch = None
@@ -803,11 +842,6 @@ class _TrainerBatchWatch:
                     trainer.get_batch_samples = self._orig_gbs
                 else:
                     trainer.__dict__.pop("get_batch_samples", None)
-            if callable(self._bound_ts):
-                if self._had_ts:
-                    trainer.training_step = self._orig_ts
-                else:
-                    trainer.__dict__.pop("training_step", None)
             self._trainer = None
         if self._tap is not None:
             self._tap.close()

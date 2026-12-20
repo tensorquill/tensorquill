@@ -84,6 +84,7 @@ def test_hugging_face_trainer_records_match_the_plain_loop(tmp_path):
     if find_spec("transformers") is None or find_spec("accelerate") is None:
         pytest.skip("Trainer needs Transformers and Accelerate")
     rows = compare_training(tmp_path, "trainer")
+    assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
     assert [row["data"]["sampler_epoch"] for row in rows] == [0, 0, 0]
     for row in rows:
         assert row["data"]["input_tokens"] == row["data"]["loss_tokens"] == 16

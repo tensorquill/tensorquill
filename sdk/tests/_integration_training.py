@@ -71,7 +71,7 @@ def plain_loop(path, name, extra=None):
             loss.backward()
             total += loss.detach()
             if index % 2 == 1:
-                if name == "lightning":
+                if name in ("lightning", "trainer"):
                     session.record_microbatches(2)
                 session.log({"train/loss": total})
                 nn.utils.clip_grad_norm_(model.parameters(), 0.05)
