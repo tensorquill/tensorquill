@@ -458,7 +458,9 @@ def test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_
 
 def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
     """Searched when `step=` was refused (wave AK): no example, test or page passed it to `session.log`.
-    The left-out warning shows the call. Hugging Face now uses log_after_step. OLMo-core
+    The left-out warning shows the call. Trainer uses explicit coordinates for opt-in logs,
+    evaluations and a first evaluation colliding with a baseline. Lightning uses the completed
+    step for logger values. Accelerate uses the loop's step and can retry individual keys. OLMo-core
     hands its callbacks' `log_metrics(step, metrics)` the step each metric belongs to, often an
     update behind (collected every `metrics_collect_interval` updates, on its bookkeeping thread), so the callback
     logs them on that step, in one call and, when `log` refuses one value, a call a value, and its docstring shows the
@@ -474,8 +476,18 @@ def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
             if call.search(line):
                 found.append((path.relative_to(SDK).as_posix(), line.strip()))
     package = "src/tensorquill/"
-    assert sorted(name for name, _ in found) == [f"{package}capture.py",
-                                                 *[f"{package}integrations/olmo_core.py"] * 3]
+    assert sorted(name for name, _ in found) == [
+        f"{package}capture.py",
+        *[f"{package}integrations/accelerator.py"] * 2,
+        *[f"{package}integrations/huggingface.py"] * 4,
+        f"{package}integrations/lightning.py",
+        *[f"{package}integrations/olmo_core.py"] * 3]
+    assert sorted(line for name, line in found if name == f"{package}integrations/accelerator.py") == [
+        "watch.session.log(metrics, step=step)", "watch.session.log({name: value}, step=step)"]
+    assert sorted(line for name, line in found if name == f"{package}integrations/huggingface.py") == [
+        *["self.session.log(values, step=first)"] * 2, *["self.session.log(values, step=step)"] * 2]
+    assert [line for name, line in found if name == f"{package}integrations/lightning.py"] == [
+        "self.session.log(values, step=self.completed)"]
     assert all("value}}, step={self._suggested_step()}" in line for name, line in found
                if name == f"{package}capture.py")
     assert sorted(line for name, line in found if name == f"{package}integrations/olmo_core.py") == [
