@@ -494,6 +494,16 @@ def test_loader_state_refusals_keep_other_components():
     with pytest.raises(ValueError, match="checkpoint_readers"):
         tq.checkpoint_manifest({}, checkpoint_readers=[Invalid])
 
+    class MissingValue:
+        name = "wrong"
+
+        @staticmethod
+        def data_state():
+            return True
+
+    with pytest.raises(ValueError, match="checkpoint_readers"):
+        tq.init(torch.nn.Linear(1, 1), checkpoint_readers=[MissingValue], sink=tq.MemorySink())
+
     class Miss:
         name = "miss"
 
@@ -542,6 +552,18 @@ def test_loader_state_refusals_keep_other_components():
             evidence = tq.build_evidence(_resuming(note))
             assert not _findings(evidence, 10)
             assert any(why in item["reason"] for item in evidence["not_checked"])
+
+    Answer.name = "catalog" + "z" * 5000
+    reply = "bad key"
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink, checkpoint_readers=[Answer]) as session:
+        assert session.manifest["readers"]["checkpoint"] == [Answer.name]
+        with pytest.warns(RuntimeWarning, match="catalog.*bad key") as notices:
+            session.checkpoint(state)
+            session.step()
+    assert len(str(notices[0].message)) < 400
+    why = sink.records[0]["checkpoint"]["save"]["contents"]["why"]
+    assert len(why) < 350 and "data_state" in why and why.endswith("bad key")
 
 
 def _read_state(choices):

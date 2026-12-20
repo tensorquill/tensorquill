@@ -420,6 +420,10 @@ assert sys.modules["torch"] is None
     tree = ast.parse((package / "data.py").read_text())
     marks = {"_fingerprint", "builder_name", "config_name", "_num_yielded", "_sampler_iter_yielded"}
     assert not [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and node.value in marks]
+    # The child-name heuristic must not fetch a vocabulary of library counters.
+    assert not any(isinstance(node, ast.Compare) and isinstance(node.left, ast.Name)
+                   and node.left.id == "child_key" and isinstance(node.ops[0], ast.In)
+                   for node in ast.walk(tree))
     helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "dataset_info")
     assert not [node for node in ast.walk(helper) if isinstance(node, ast.Constant)
                 and node.value in {"dataset_name", "info"}]

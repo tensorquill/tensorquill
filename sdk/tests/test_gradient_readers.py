@@ -584,7 +584,12 @@ def test_only_the_selected_shipped_reader_gets_buffer_advice():
                         model.weight.add_(1.)
                     session.step()
     notices = [str(w.message) for w in seen if "main_grad" in str(w.message)]
-    assert len(notices) == 1 and notices[0].startswith("TensorQuill read the gradient norms of 1 parameter ")
+    assert notices == [
+        "TensorQuill read the gradient norms of 1 parameter from main_grad, where .grad was None "
+        "(Megatron-LM's data-parallel wrapper keeps gradients there). main_grad holds a step's whole gradient "
+        "only after the gradient sync and before its buffer is zeroed: call session.step() after optimizer.step() "
+        "and before the next zero_grad_buffer(). Said once; the record does not say which norms came from main_grad."
+    ]
     for sink in sinks:
         assert len(sink.records) == 3
         assert all(record["grad_norms"] == {"weight": 0.} for record in sink.records)

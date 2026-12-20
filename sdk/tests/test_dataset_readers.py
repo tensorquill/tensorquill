@@ -111,7 +111,12 @@ def test_dataset_reader_options_are_checked_before_capture(tmp_path, monkeypatch
         def read(self, dataset, *, fields):
             return None
 
-    for invalid in ("archive", {Archive}, [Archive()], [Archive, Archive], [Instance], [BadName],
+    class WrongSignature(Archive):
+        @classmethod
+        def read(cls, dataset):
+            return None
+
+    for invalid in ("archive", {Archive}, [Archive()], [Archive, Archive], [Instance], [BadName], [WrongSignature],
                     [BadRead], [object], [type("Bad", (Archive,), {"read": staticmethod(42)})],
                     *([type("Bad", (Archive,), {"name": name})] for name in (True, " ", "a\nb"))):
         with pytest.raises(ValueError, match="dataset_readers"):
@@ -286,7 +291,7 @@ def test_dataset_choices_are_local_and_survive_spawn():
 def test_identity_on_records_and_old_incidents_is_unchanged():
     import json
 
-    from tensorquill.evidence import RankJudge
+    from tensorquill.evidence import RankJudge, incident_line
     from test_batch_loss_mask import _make_step_record
 
     expected = [{"revision": value, "name": "book", "config": "first", "split": "train"}
@@ -315,6 +320,12 @@ def test_identity_on_records_and_old_incidents_is_unchanged():
     hit, = report["incidents"]
     assert hit["kind"] == "loss_mask_empty" and hit["class"] == "invariant"
     assert hit["dataset"] == expected[0] and not hit["entire_update_empty"]
+    assert hit["dataset_revision"] == "one"
+    assert incident_line(hit) == (
+        "Empty loss mask at step 0 on microbatch 0 (causal_lm_shifted), dataset one: real input tokens had "
+        "0 effective supervised targets (step still had 1 supervised tokens from other microbatches)"
+        "; 2 steps affected through step 1"
+    )
     assert hit["microbatches"][0]["ref"] == data["microbatches"][0]["ref"]
     for count in (1, 2):
         old = _make_step_record(batches=count, batches_counted=count, zero_loss_batches=1,

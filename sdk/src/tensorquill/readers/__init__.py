@@ -97,6 +97,12 @@ def _dataset_defaults():
     return (HuggingFaceDatasetReader,)
 
 
+def _reads_plain_fields(reader):
+    from .huggingface import HuggingFaceDatasetReader
+
+    return reader is HuggingFaceDatasetReader
+
+
 def _attention_defaults():
     from .huggingface import HuggingFaceAttentionReader
 
@@ -114,11 +120,11 @@ def _checkpoint_defaults():
             PeftCheckpointReader, TorchDataCheckpointReader)
 
 
-def _checkpoint_counter_fields():
+def _is_checkpoint_counter(key):
     """Counter fields inside a component never name a separate component."""
     from .torchdata import TorchDataCheckpointReader
 
-    return TorchDataCheckpointReader._iterator_fields
+    return type(key) is str and key in TorchDataCheckpointReader._iterator_fields
 
 
 def _valid_layout(facts):

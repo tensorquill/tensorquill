@@ -53,7 +53,7 @@ import itertools
 import weakref
 import json
 
-from inspect import getattr_static
+from inspect import getattr_static, isbuiltin, isfunction, signature
 import numbers
 import os
 import re
@@ -69,8 +69,8 @@ from typing import Any
 import torch
 
 from .jsontext import loads as _json_loads
-from .readers import _checkpoint_counter_fields, _checkpoint_defaults, _reader_error, _reason_text, _valid_layout
-from .readers import _dataset_defaults, _dataset_name, _dataset_text, _revision
+from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
+from .readers import _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
 from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
@@ -152,26 +152,48 @@ MAX_MICROBATCHES_RECORDED = 16
 _DATASET_FIELDS = ("revision", "name", "config", "split")
 
 
+def _reader_name(reader, choices, option):
+    name = getattr_static(reader, "name", None)
+    if (not isinstance(reader, type) or type(name) is not str or not name.strip()
+            or not name.isprintable() or name in choices):
+        raise ValueError(f"{option} need classes with unique printable nonblank names")
+    return name
+
+
+def _accepts_subject(method, **keywords):
+    """Check the call shape without binding a descriptor on the reader."""
+    if type(method) not in (staticmethod, classmethod):
+        return False
+    fn = method.__func__
+    args = (None, None) if type(method) is classmethod else (None,)
+    if not (isfunction(fn) or isbuiltin(fn)):
+        fn = getattr_static(type(fn), "__call__", None)
+        if not isfunction(fn):
+            return False
+        args += (None,)
+    try:
+        signature(fn, follow_wrapped=False).bind(*args, **keywords)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
 class _DatasetReaders:
     """A session or standalone call owns the ordered snapshot and any refusal notices."""
 
     def __init__(self, readers):
-        defaults = _dataset_defaults()
         if readers is not None and not isinstance(readers, (list, tuple)):
             raise ValueError("dataset_readers must be a list or tuple of reader classes")
         choices = {}
-        for reader in defaults if readers is None else tuple(readers):
-            name = getattr_static(reader, "name", None)
-            if (not isinstance(reader, type) or type(name) is not str or not name.strip()
-                    or not name.isprintable() or name in choices):
-                raise ValueError("dataset_readers need classes with unique printable nonblank names")
+        for reader in _dataset_defaults() if readers is None else tuple(readers):
+            name = _reader_name(reader, choices, "dataset_readers")
             method = getattr_static(reader, "read", None)
-            if type(method) not in (staticmethod, classmethod) or not callable(method.__func__):
-                raise ValueError(f"dataset_readers: {name} needs a static or class method read")
+            if not _accepts_subject(method, fields=()):
+                raise ValueError(f"dataset_readers: {name} needs a static or class method read(dataset, *, fields)")
             choices[name] = reader
         self.choices = tuple(choices.items())
         self.selected = list(choices) if readers is not None else []
-        self.plain = not any(reader is defaults[0] for reader in choices.values())
+        self.use_plain_fallback = not any(_reads_plain_fields(reader) for reader in choices.values())
         self._warned: dict[str | None, object] = {}
 
     def refuse(self, name, reason):
@@ -202,7 +224,7 @@ class _DatasetReaders:
             except Exception as error:
                 self.refuse(name, _reader_error(error))
                 return False
-        if self.plain:
+        if self.use_plain_fallback:
             if "revision" not in known:
                 revision = _revision(dataset, "dataset_revision", "revision", "fingerprint", "version")
                 if revision:
@@ -1570,14 +1592,10 @@ class _CheckpointReaders:
             raise ValueError("checkpoint_readers must be a list or tuple of reader classes")
         choices = {}
         for reader in tuple(readers):
-            name = getattr_static(reader, "name", None)
-            if (not isinstance(reader, type) or type(name) is not str or not name.strip()
-                    or not name.isprintable() or name in choices):
-                raise ValueError("checkpoint_readers need classes with unique printable nonblank names")
+            name = _reader_name(reader, choices, "checkpoint_readers")
             state = getattr_static(reader, "data_state", None)
-            if state is not None and (not isinstance(state, (staticmethod, classmethod))
-                                      or not callable(state.__func__)):
-                raise ValueError(f"checkpoint_readers: {name} needs a static or class method for data_state")
+            if state is not None and not _accepts_subject(state):
+                raise ValueError(f"checkpoint_readers: {name} needs a static or class method data_state(value)")
             methods = [state, *(getattr_static(reader, key, None) for key in (
                 "file_component", "data_key", "layout", "saved_names"))]
             if not any(isinstance(fn, (staticmethod, classmethod)) for fn in methods) or any(
@@ -1592,7 +1610,8 @@ class _CheckpointReaders:
 
     def refuse(self, name, operation, reason):
         detail = _reason_text(reason)
-        message = f"checkpoint reader {name} ({operation}): {detail}"
+        label = name[:100] if operation == "data_state" else name
+        message = f"checkpoint reader {label} ({operation}): {detail}"
         token = object()
         if self._warned.setdefault(name, token) is token:
             warn_safely(f"TensorQuill could not read a checkpoint with {message}")
@@ -1769,8 +1788,7 @@ def _state_manifest(state, plan):
             return
         if depth == 0 and isinstance(value, Mapping) and value:
             for child_key, child in value.items():
-                visit(f"{key}.{child_key}", child, depth + 1,
-                      counter=type(child_key) is str and child_key in _checkpoint_counter_fields())
+                visit(f"{key}.{child_key}", child, depth + 1, counter=_is_checkpoint_counter(child_key))
             return
         other.append(key)
 
