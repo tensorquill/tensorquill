@@ -7,7 +7,7 @@ so `tensorquill.capture.<name>` still resolves.
   watched blocks (`_select_layers`, from `capture_stats.py`), the optimizers given
   (`_check_given_optimizers`) and the replica probe's parameters (`_select_replica_params`).
 - Rules a session applies to its optimizers and modules, as functions `preflight.py` calls too: `_ownership`
-  (`optimizer_ownership`), `_holds_shard_view` and `_ddp_config_verdict` (Megatron-LM's distributed optimizer).
+  (`optimizer_ownership`), `_holds_shard_view` and the gradient readers.
 - The settings it checks against: `CAPTURE_MODES` and `WEIGHT_EVERY`.
 - One argument each: a step given to `session.log` or `session.step` (`_explicit_step`, `_counted_step`),
   `heartbeat_seconds` (`_beat_interval`), `compress` (`_compress_form`) and `min_free_bytes`
@@ -41,6 +41,7 @@ from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
 from .capture_routers import Router, _AutoIndices, _AutoLogits, _check_router, _entropy_refusal
 from .capture_updates import check_readers
+from .capture_gradients import plan_gradients
 
 
 WEIGHT_EVERY = 50
@@ -213,6 +214,7 @@ class _Plan:
     update_table: Any = None
     probe_ranks: bool = False
     attention_readers: tuple[Any, ...] = ()
+    gradient_readers: tuple[Any, ...] = ()
 
 
 def _auto_routers(found: Any) -> dict[str, Router]:
@@ -268,6 +270,7 @@ def _plan_session(
     updates: bool = False,
     update_readers: Any = None,
     attention_readers: Any = None,
+    gradient_readers: Any = None,
 ) -> _Plan:
     """Every check `init` and `Session` make of the model and the options, and what they work
     out from them, with nothing changed: no hook, thread, file or global. `init` runs it before
@@ -373,6 +376,7 @@ def _plan_session(
         entropy_routers=tuple(name for name in planned_routers if token_entropy and name not in entropy_refused),
         entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks,
         attention_readers=tuple(readers),
+        gradient_readers=plan_gradients(model, gradient_readers),
     )
 
 
@@ -442,22 +446,6 @@ def _holds_shard_view(optimizer: Any, params: Sequence[torch.Tensor], model_para
                     and t.untyped_storage().data_ptr() in storages):
                 return True
     return False
-
-
-def _ddp_config_verdict(modules: Sequence[Any]) -> bool | None:
-    """What the `ddp_config` of `modules` (Megatron-LM's DistributedDataParallel) says: True when one has
-    `use_distributed_optimizer` True, False when every one present says otherwise, None when none has one
-    (`Session._ddp_verdict`, which passes the modules it keeps weak references to, and `preflight.scan`). Host reads.
-    Raises what reading an attribute raises; its callers catch it."""
-    seen = False
-    for module in modules:
-        config = getattr(module, "ddp_config", None) if module is not None else None
-        if config is None:
-            continue
-        seen = True
-        if getattr(config, "use_distributed_optimizer", False) is True:
-            return True
-    return False if seen else None
 
 
 def _select_replica_params(

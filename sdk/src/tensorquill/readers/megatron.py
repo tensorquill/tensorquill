@@ -1,0 +1,117 @@
+"""Megatron-LM gradient storage and sharding observations. No Megatron installation needed."""
+
+from __future__ import annotations
+
+import weakref
+from typing import Any, Sequence
+
+import torch
+
+from ..distributed import unwrap_local
+
+
+_MIXED = (
+    "its gradient is in main_grad, and Megatron-LM's distributed optimizer is in use, whose gradient sync reduces "
+    "only this rank's shard of the buffer: main_grad mixes reduced gradients and this rank's own, so its norm is "
+    "not the gradient's"
+)
+
+
+def _ddp_config_verdict(modules: Sequence[Any]) -> bool | None:
+    """What the `ddp_config` of `modules` (Megatron-LM's DistributedDataParallel) says: True when one has
+    `use_distributed_optimizer` True, False when every one present says otherwise, None when none has one
+    in capture and preflight. Host reads.
+    Raises what reading an attribute raises; its callers catch it."""
+    seen = False
+    for module in modules:
+        config = getattr(module, "ddp_config", None) if module is not None else None
+        if config is None:
+            continue
+        seen = True
+        if getattr(config, "use_distributed_optimizer", False) is True:
+            return True
+    return False if seen else None
+
+
+_SHARD_NOTE = "and gradients kept in main_grad are not read where only this rank's shard is reduced"
+_NO_SHARD_MARK = "no Megatron-LM ddp_config or main_param_sharded mark was found;"
+
+
+def _shard_observation(modules, trainable, holds_shard):
+    verdict = _ddp_config_verdict(list(modules))
+    if verdict is True:
+        return "Megatron-LM's distributed optimizer, a ddp_config with use_distributed_optimizer"
+    if verdict is None:
+        if any(getattr(p, "main_param_sharded", False) is True for _, p in trainable):
+            return "Megatron-LM's distributed optimizer, parameters marked main_param_sharded"
+        if holds_shard():
+            return "an optimizer given holds shards of the parameters, as Megatron-LM's distributed optimizer does"
+    return None
+
+
+class MegatronGradientReader:
+    """Read the whole reduced buffer between sync and zero_grad_buffer().
+
+    At Megatron-LM 4b11b8168 the DDP configuration determines whether gradient sync
+    reduces only a shard. LayerWiseDistributedOptimizer can mark even all-reduced
+    weights, so marks and optimizer views decide only without a visible wrapper.
+    """
+
+    name = "megatron"
+    _zero = (
+        "weight changed, but its main_grad was all zero at every read at steps {start} to {step}, "
+        "as when it is read after the buffer is zeroed (call session.step() after optimizer.step() "
+        "and before the next zero_grad_buffer())"
+    )
+
+    def __init__(self, model: Any):
+        self._wrappers = [weakref.ref(m) for m in model.modules() if getattr(m, "ddp_config", None) is not None]
+        self._marked = False
+
+    def _matches(self, model):
+        return bool(self._wrappers) or any(
+            isinstance(vars(p).get("main_grad"), torch.Tensor) or vars(p).get("main_param_sharded") is True
+            for p in model.parameters()
+        )
+
+    def begin_read(self, parameters, *, shard_view):
+        self._params = parameters
+        self._verdict = _ddp_config_verdict([ref() for ref in self._wrappers])
+        self._distributed = self._verdict
+        if self._verdict is None and (self._marked or shard_view):
+            self._distributed = True
+
+    def read(self, parameter):
+        main = getattr(parameter, "main_grad", None)
+        if not isinstance(main, torch.Tensor):
+            return None
+        if self._verdict is not False and getattr(parameter, "main_param_sharded", False) is True:
+            return ("its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in "
+                    "this rank's shard")
+        if type(main) is not torch.Tensor:
+            main = unwrap_local(main)
+            if type(main) is not torch.Tensor:
+                return f"its main_grad is a {type(main).__name__}, not a plain tensor"
+        local = unwrap_local(parameter)
+        if main.layout != torch.strided:
+            return f"its main_grad is a {str(main.layout).removeprefix('torch.')} tensor, not a dense one"
+        if not main.is_floating_point():
+            return f"its main_grad is {str(main.dtype).removeprefix('torch.')}, not floating point"
+        if main.device != local.device:
+            return f"its main_grad is on {main.device}, the weight on {local.device}"
+        if main.shape != local.shape:
+            return f"its main_grad has shape {list(main.shape)}, the weight {list(local.shape)}"
+        if self._distributed is None:
+            self._marked = any(getattr(p, "main_param_sharded", False) is True for p in self._params)
+            self._distributed = self._marked
+        return _MIXED if self._distributed else main
+
+    @staticmethod
+    def _notice(from_main):
+        return (
+            f"TensorQuill read the gradient norms of {from_main} parameter{'s' if from_main != 1 else ''} "
+            "from main_grad, where .grad was None (Megatron-LM's data-parallel wrapper keeps gradients "
+            "there). main_grad holds a step's whole gradient only after the gradient sync and before its "
+            "buffer is zeroed: call session.step() after optimizer.step() and before the next "
+            "zero_grad_buffer(). Said once; the record does not say which norms came from main_grad."
+        )

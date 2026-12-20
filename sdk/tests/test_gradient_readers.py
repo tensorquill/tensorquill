@@ -1,0 +1,361 @@
+"""Gradient readers in plain training loops and in run manifests."""
+
+import json
+import warnings
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
+import pytest
+import torch
+from torch import nn
+
+import tensorquill as tq
+
+
+class Moved:
+    name = "moved"
+
+    def __init__(self, model):
+        pass
+
+    def read(self, parameter):
+        return getattr(parameter, "moved_grad", None)
+
+
+def _run(model, **options):
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, weights=1, auto_step=False, **options) as session:
+        session.record_grads()
+        session.step()
+    return sink.records[0]
+
+
+def test_a_plain_loop_reads_its_own_gradient():
+    def train(readers):
+        model = nn.Linear(2, 1, bias=False)
+        from test_gradient_cleared_before_read import MovedGradSGD
+        opt = MovedGradSGD(model.parameters())
+        sink = tq.MemorySink()
+        with tq.init(model, sink=sink, every=2, weights=1, gradient_readers=readers):
+            for _ in range(3):
+                model(torch.tensor([[3., 4.]])).sum().backward()
+                model.weight.moved_grad = model.weight.grad
+                model.weight.grad = None
+                opt.step()
+        return sink.records
+
+    records = train([Moved])
+    assert [r["grad_norms"] for r in records] == [{"weight": 5.0}] * 3
+    assert all("grads_not_read" not in r for r in records)
+    unseen = train(None)
+    assert all(not r["grad_norms"] for r in unseen)
+    assert "no gradient" in next(r["grads_not_read"]["weight"] for r in unseen if "grads_not_read" in r)
+    assert tq.build_evidence(unseen)["kind_checks"]["grad_spike"]["value"] == "unavailable"
+
+
+def test_gradient_reader_selection_is_ordered_and_explicit():
+    from tensorquill.readers.megatron import MegatronGradientReader
+
+    model = nn.Linear(2, 1)
+    model.weight.main_grad = torch.tensor([[6., 8.]])
+    model.bias.grad = torch.tensor([7.])
+    model.bias.main_grad = torch.tensor([100.])
+    model.weight.moved_grad = torch.tensor([[3., 4.]])
+    assert _run(model)["grad_norms"] == {"weight": 10., "bias": 7.}
+    assert _run(model, gradient_readers=())["grad_norms"] == {"bias": 7.}
+    both = [Moved, MegatronGradientReader]
+    assert _run(model, gradient_readers=both)["grad_norms"]["weight"] == 5.
+    assert _run(model, gradient_readers=both[::-1])["grad_norms"]["weight"] == 10.
+    del model.weight.moved_grad
+    assert _run(model, gradient_readers=[Moved])["grad_norms"] == {"bias": 7.}
+    assert _run(model, gradient_readers=both)["grad_norms"]["weight"] == 10.
+
+
+def test_gradient_reader_options_are_checked_before_capture(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = nn.Linear(2, 1)
+    for options in ([Moved, Moved], [Moved(model)], [object], "moved", [type("Empty", (), {"name": " "})]):
+        with pytest.raises(ValueError, match="gradient_readers"):
+            with tq.init(model, gradient_readers=options):
+                pass
+    assert not list(tmp_path.iterdir())
+    tq.init(model, enabled=False, gradient_readers=[object]).close()
+
+
+@pytest.mark.parametrize("fault", ["construct", "prepare", "read", "unprintable", "reason", "shape", "dtype",
+                                   "layout", "device", "result", "blank"])
+def test_gradient_reader_failures_are_named_and_training_continues(fault, caplog):
+    class BrokenError(Exception):
+        def __str__(self):
+            raise ValueError
+
+    class Broken:
+        name = "broken"
+
+        def __init__(self, model):
+            if fault == "construct":
+                raise RuntimeError("construct")
+
+        def begin_read(self, parameters, *, shard_view):
+            if fault == "prepare":
+                raise RuntimeError("prepare")
+
+        def read(self, parameter):
+            if fault == "read":
+                raise RuntimeError("read\nrefused")
+            if fault == "unprintable":
+                raise BrokenError
+            return {"reason": "missing buffer", "shape": torch.ones(3), "dtype": torch.ones(1, 2, dtype=torch.long),
+                    "layout": torch.ones(1, 2).to_sparse(), "device": torch.empty(1, 2, device="meta"),
+                    "result": 0, "blank": ""}[fault]
+
+    model = nn.Linear(2, 1)
+    model.weight.moved_grad = torch.ones_like(model.weight)
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tq.init(model, sink=sink, gradient_readers=[Broken, Moved], auto_step=False, every=1) as session:
+            for _ in range(2):
+                model.bias.grad = torch.tensor([6.])
+                session.step()
+    first, second = sink.records
+    assert first["grad_norms"] == second["grad_norms"] == {"bias": 6.}
+    why = first["grads_not_read"]["weight"]
+    assert "broken" in why and "\n" not in why and "grads_not_read" not in second
+    assert {"reason": "missing buffer", "unprintable": "BrokenError", "read": "read refused",
+            "prepare": "prepare", "construct": "construct"}.get(fault, "") in why
+    assert sum("broken" in line for line in caplog.messages) == 1
+
+
+def test_gradient_readers_are_local_to_each_session():
+    import gc
+    import weakref
+    from threading import Barrier
+
+    ready = Barrier(2)
+
+    refs = []
+
+    class Local(Moved):
+        def __init__(self, model):
+            self.value = model.value
+            refs.append(weakref.ref(self))
+
+        def read(self, parameter):
+            return torch.full_like(parameter, self.value)
+
+    def run(value):
+        model = nn.Linear(1, 1, bias=False)
+        model.value = value
+        choices = [Local]
+        sink = tq.MemorySink()
+        session = tq.init(model, sink=sink, gradient_readers=choices, auto_step=False)
+        choices.clear()
+        with session:
+            ready.wait(timeout=5)
+            session.step()
+        return session, sink.records[0]["grad_norms"]
+
+    with ThreadPoolExecutor(2) as pool:
+        results = list(pool.map(run, [2, 9]))
+    assert [r for _, r in results] == [{"weight": 2.}, {"weight": 9.}]
+    gc.collect()
+    assert len(refs) == 2 and all(ref() is None for ref in refs)
+
+
+def test_gradient_reader_names_travel_on_the_run_manifest(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    model = nn.Linear(1, 1, bias=False)
+    model.weight.main_grad = torch.ones_like(model.weight)
+    with tq.init(model, run_id="read", auto_step=False, quiet=True) as session:
+        session.step()
+    path = tmp_path / "tensorquill-out" / "read.run.json"
+    first = json.loads(path.read_text())
+    assert session.manifest["readers"] == first["readers"] == {"gradient": ["megatron"]}
+    assert "readers" not in json.loads((path.parent / "read.rank0.jsonl").read_text())
+    with tq.init(model, run_id="read", gradient_readers=[Moved], quiet=True) as again:
+        assert again.manifest["readers"] == {"gradient": ["moved"]}
+        assert again.manifest["created_at"] == first["created_at"]
+    with tq.init(model, sink=tq.MemorySink(), gradient_readers=[]) as off:
+        assert "readers" not in off.manifest
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with tq.init(model, run_id="read", sink=tq.MemorySink()) as worker:
+        assert worker.manifest is None
+
+
+def test_gradient_discovery_tracks_live_marks():
+    from types import SimpleNamespace
+
+    model = nn.Linear(2, 1)
+    model.weight.requires_grad_(False)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False) as session:
+        assert "readers" not in session.manifest
+        model.weight.requires_grad_(True)
+        model.weight.main_grad = torch.tensor([[3., 4.]])
+        session.step()
+    assert sink.records[0]["grad_norms"] == {"weight": 5.}
+    model.ddp_config = SimpleNamespace(use_distributed_optimizer=False)
+    model.weight.main_param_sharded = True
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False) as session:
+        session.step()
+        model.ddp_config.use_distributed_optimizer = True
+        session.step()
+    assert sink.records[0]["grad_norms"] == {"weight": 5.}
+    assert sink.records[1]["grad_norms"] == {}
+    assert "only in this rank's shard" in sink.records[0]["grads_not_read"]["weight"]
+
+
+def test_the_server_keeps_gradient_reader_names(tmp_path, monkeypatch, toy_moe):
+    from test_run_manifest import real_server, streamed
+
+    store = tmp_path / "store"
+    server = real_server(store)
+    try:
+        streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "readers", gradient_readers=[Moved])
+        stored = json.loads((store / "runs" / "readers" / "run.json").read_text())
+        assert stored["readers"] == {"gradient": ["moved"]}
+    finally:
+        assert server.terminate() == 0
+
+
+def test_gradient_framework_reads_stay_in_the_shipped_reader():
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    script = """import sys
+sys.modules["megatron"] = None
+import tensorquill.readers
+assert "torch" not in sys.modules
+from tensorquill.readers.megatron import MegatronGradientReader
+"""
+    subprocess.run([sys.executable, "-c", script], check=True)
+    package = Path(tq.__file__).parent
+    for file in package.glob("*.py"):
+        for mark in ("main_grad", "main_param_sharded", "ddp_config", "use_distributed_optimizer"):
+            assert mark not in file.read_text(), (file, mark)
+
+
+def test_gradient_reads_do_not_wait_or_extract_scalars(monkeypatch):
+    from threading import get_ident
+
+    writing, release = Event(), Event()
+
+    class Paused(tq.MemorySink):
+        def write(self, records):
+            writing.set()
+            assert release.wait(10)
+            super().write(records)
+
+    class Guarded(Moved):
+        def begin_read(self, parameters, *, shard_view):
+            assert isinstance(parameters, tuple) and len(parameters) == 2
+            assert not torch.is_grad_enabled()
+
+    model = nn.Linear(2, 1)
+    model.weight.moved_grad = torch.tensor([[3., 4.]])
+    sink = Paused()
+    with tq.init(model, sink=sink, every=1, weights=False, gradient_readers=[Guarded], auto_step=False) as session:
+        try:
+            session.step()
+            session.flush()
+            assert writing.wait(3)
+            thread = get_ident()
+            calls = []
+
+            def check(method):
+                def guarded(tensor, *args, **kwargs):
+                    if get_ident() == thread:
+                        calls.append(method.__name__)
+                    return method(tensor, *args, **kwargs)
+                return guarded
+
+            with monkeypatch.context() as patch:
+                for method in ("item", "cpu", "tolist", "__float__", "__bool__"):
+                    patch.setattr(torch.Tensor, method, check(getattr(torch.Tensor, method)))
+                session.record_grads()
+            assert not calls
+            session.step()
+        finally:
+            release.set()
+    assert [r["grad_norms"] for r in sink.records] == [{"weight": 5.}] * 2
+
+
+def test_a_reader_norm_failure_keeps_the_reader_name(monkeypatch):
+    model = nn.Linear(2, 1)
+    model.weight.moved_grad = torch.ones_like(model.weight)
+    model.bias.grad = torch.tensor([2.], dtype=model.bias.dtype)
+    norm = torch.linalg.vector_norm
+
+    def unsupported(tensor, *args, **kwargs):
+        if tensor is model.weight.moved_grad:
+            raise RuntimeError("unsupported norm")
+        return norm(tensor, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.linalg, "vector_norm", unsupported)
+        patch.setattr(torch, "_foreach_norm", lambda *a, **kw: (_ for _ in ()).throw(RuntimeError("unavailable")))
+        record = _run(model, gradient_readers=[Moved])
+    assert record["grad_norms"] == {"bias": 2.}
+    why = record["grads_not_read"]["weight"]
+    assert "moved" in why and "unsupported norm" in why
+
+
+def test_a_failed_mark_lookup_does_not_hide_other_gradients():
+    class Faulty(nn.Parameter):
+        @property
+        def main_grad(self):
+            raise RuntimeError("buffer inaccessible")
+
+    model = nn.Linear(2, 1)
+    model.weight = Faulty(model.weight.detach())
+    model.bias.main_grad = torch.tensor([9.])
+    record = _run(model)
+    assert record["grad_norms"] == {"bias": 9.}
+    why = record["grads_not_read"]["weight"]
+    assert "megatron" in why and "buffer inaccessible" in why
+
+
+def test_a_custom_zero_is_not_a_cleared_megatron_buffer():
+    model = nn.Linear(2, 1, bias=False)
+    model.weight.moved_grad = torch.zeros_like(model.weight)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, weights=1, gradient_readers=[Moved], auto_step=False) as session:
+        for _ in range(3):
+            with torch.no_grad():
+                model.weight.add_(1.)
+            session.step()
+    assert all(r["grad_norms"] == {"weight": 0.} and "grads_not_read" not in r for r in sink.records)
+
+
+def test_preflight_reports_the_distributed_optimizer_only_when_enabled():
+    from types import SimpleNamespace
+
+    from tensorquill.preflight import scan
+
+    model = nn.Linear(2, 1)
+    for enabled in (True, False):
+        model.ddp_config = SimpleNamespace(use_distributed_optimizer=enabled)
+        [finding] = [f for f in scan(model) if f["check"] == "sharding"]
+        assert finding["status"] == ("found" if enabled else "ok")
+        assert ("ddp_config with use_distributed_optimizer" in finding["why"]) is enabled
+
+
+def test_custom_zero_after_a_change_of_reader_has_no_stale_advice():
+    from tensorquill.readers.megatron import MegatronGradientReader
+
+    model = nn.Linear(2, 1, bias=False)
+    model.weight.main_grad = torch.ones_like(model.weight)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, weights=1, auto_step=False,
+                 gradient_readers=[Moved, MegatronGradientReader]) as session:
+        session.step()
+        model.weight.moved_grad = torch.zeros_like(model.weight)
+        for _ in range(3):
+            with torch.no_grad():
+                model.weight.add_(1.)
+            session.step()
+    assert all("grads_not_read" not in r for r in sink.records)

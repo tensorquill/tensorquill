@@ -97,6 +97,29 @@ What a record can hold:
 
 Non-finite values are written as the strings `"nan"`, `"inf"` and `"-inf"`, so the file stays standard JSON.
 
+### Gradients kept outside the parameter
+
+A present `.grad` always wins. When it is absent, TensorQuill checks Megatron-LM's `main_grad` by default and refuses partially reduced buffers. Read after synchronization and before clearing the buffer. To read your own storage, pass reader classes in priority order.
+
+```python
+from tensorquill.readers.megatron import MegatronGradientReader
+
+class Buffered:
+    name = "buffered"
+
+    def __init__(self, model):
+        pass
+
+    def read(self, parameter):
+        return getattr(parameter, "buffer_grad", None)
+
+session = tensorquill.init(model, gradient_readers=[Buffered, MegatronGradientReader])
+```
+
+Each session constructs its own readers. A list or tuple replaces the defaults. Use `[]` to disable fallback. Return `None` to try the next reader, a dense floating tensor with the weight's local shape and device to supply its gradient, or a reason string to refuse it. Errors and refusals stop the search for that parameter and appear in `grads_not_read`. Keep reader names unique. An optional `begin_read(parameters, *, shard_view)` receives the watched parameters and whether an optimizer sharing their storage has been seen, once per pass that reaches the reader. Use metadata only and never block or fetch device values.
+
+The primary rank-zero run manifest lists explicit gradient readers and defaults recognized at initialization under `readers.gradient`. Buffers added later can still be read. Their discovery leaves this initial list unchanged.
+
 ## MoE routers
 
 Name each router and its number of experts: `routers={"blocks.3.router": 128}`, or `Router(n_experts, top_k=...)` for a top-k router. Set `top_k` for top-k routers; the detectors need it. A router is read in one of three ways: by default the first integer tensor in its output is taken as the chosen expert indices, or else the top-`top_k` of the first floating-point tensor whose last dimension is `n_experts`; `Router(n_experts, top_k, indices=fn)` takes the indices from `fn(output)`; or name the module inside the router whose output is its logits.

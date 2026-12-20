@@ -118,13 +118,14 @@ from . import probe_ranks as _probe_ranks
 from . import resume_config as _resume_config
 from . import router_registry as _router_registry
 from . import capture_updates as _updates
+from .capture_gradients import zero_buffer_reason
 from .capture_updates import (
     UPDATES_HOOKS_OFF, UPDATES_NO_OPTIMIZER, _BY_READER, _NO_OPTIMIZER_WHY, _PROFILE_WRAPPER_CODE, _READER_OPTIMIZERS,
     _READER_ROWS, _READER_SKIPPED, _UPDATE_ROWS, _UPDATE_SKIPPED, _ReaderFlag, _bare_step, _keeps_moments, _not_adam,
     _own_step, _profile_wrapper_code,
 )
 from .identity import BOUNDS as _BOUNDS
-from .tracker import LaunchRead, RunInfo, _placement, _world_size, resolve_run, tracker_labels
+from .tracker import brief_error, LaunchRead, RunInfo, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
 from .disabled import DisabledSession
@@ -154,7 +155,7 @@ from .capture_files import (
 from .capture_options import (
     WEIGHT_EVERY, CAPTURE_MODES, _sharded, _explicit_step, _counted_step, _Plan, _plan_session,
     _check_given_optimizers, _select_replica_params, _beat_interval, _compress_form, _min_free_bytes,
-    _ownership, _holds_shard_view, _ddp_config_verdict,
+    _ownership, _holds_shard_view,
 )
 from .capture_step import (
     FOREIGN_STEPS_WARNING,
@@ -705,6 +706,7 @@ class Session:
         frozen_samples: int = FROZEN_SAMPLES,
         update_readers: Any = None,
         attention_readers: Any = None,
+        gradient_readers: Any = None,
         _plan: _Plan | None = None,
         _beat_seconds: float | None = None,
     ) -> None:
@@ -716,7 +718,7 @@ class Session:
             replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
             mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-            attention_readers=attention_readers,
+            attention_readers=attention_readers, gradient_readers=gradient_readers,
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
         self._given: list[Callable[[], Any]] = [_weak_or_strong(opt) for opt in (optimizers or ())]
@@ -745,7 +747,9 @@ class Session:
         self._replica_group = replica_group
 
         params = plan.params
+        self._gradient_readers = plan.gradient_readers
         self._params = [p for _, p in params]
+        self._reader_params = tuple(self._params)
         self._param_ids = {id(p) for p in self._params}
         self._param_index = {id(p): index for index, p in enumerate(self._params)}
         self.param_names = [name for name, _ in params]
@@ -769,7 +773,7 @@ class Session:
         by_name = layers is not None and not isinstance(layers, str) and not callable(layers)
         self._layers_named = list(self.layer_names) if by_name else []
         modules = dict(model.named_modules())
-        self._ddp_configs = [weakref.ref(m) for m in modules.values() if getattr(m, "ddp_config", None) is not None]
+        self._zero_buffers = set()
         self._routers = dict(plan.routers)
         self._router_problems: dict[str, list[tuple[str, str | None]]] = {name: [] for name in self._routers}
         self._router_traced: dict[str, _Traced] = {name: _Traced() for name in self._routers}
@@ -1257,8 +1261,7 @@ class Session:
         """What a weight check keeps for the writer (`_decode`): the ownership and dtypes the record says, the
         16-bit names, and, for `_moved_without_grad` (no record carries them), `holders`, how many optimizers
         that have stepped hold this model's parameters, `foreign`, whether any of those holds a tensor that is
-        not one of this model's parameters, `from_main`, the names whose gradient was ever read from
-        `main_grad`, and `read_at_step`: the names of the
+        not one of this model's parameters, the reader's zero-buffer explanations, and `read_at_step`: the names of the
         parameters only the optimizer whose step ends each step holds, when its step is PyTorch's own
         (`_torch_step`) and steps are counted from it (`auto_step`). Gradients are read at that optimizer's step, and a PyTorch optimizer leaves a
         parameter with no `.grad` as it was, so such a parameter that had no gradient there and changed was
@@ -1295,7 +1298,7 @@ class Session:
         return {"ownership": self._optimizer_ownership(), "held": self._optimizer_ownership(raw=True),
                 "dtypes": self._weight_dtypes, "sixteen": self._weight_16bit,
                 "holders": holders, "foreign": foreign, "read_at_step": read_at_step,
-                "from_main": frozenset(self.param_names[i] for i in self.__dict__.get("_main_read", ()))}
+                "from_main": frozenset(self._zero_buffers)}
 
     def _may_give_back(self, optimizer: Any) -> bool:
         """Whether something could set a gradient on `optimizer`'s parameters between this session's read
@@ -1416,13 +1419,8 @@ class Session:
         `grads_not_read` too. A sparse gradient is read from its stored values, as the weight check
         reads a sparse weight.
 
-        Where `.grad` is None and the parameter holds a tensor `main_grad` (Megatron-LM's data-parallel
-        wrapper adds each gradient into it after backward and sets `.grad` to None), the norm is read
-        from `main_grad` as a `.grad` is, when `_main_grad` accepts it; a `main_grad` it refuses is named
-        under `grads_not_read` with why. A `.grad` that is there is always the one read. How many
-        parameters were read from `main_grad` is said once a session, in a warning (no record key says
-        it). Only host work is added: an attribute read and a look at the tensor's type, layout, dtype,
-        device and shape, for a parameter with no `.grad`.
+        Where a gradient is absent, ask the selected gradient readers in order.
+        A refusal is recorded for this parameter and ends the search.
 
         The parameters read are those trainable at `init`, and, unless the session is in the
         router-only mode, one frozen at `init` from its first trainable step. In the router-only
@@ -1451,15 +1449,6 @@ class Session:
         as it was. What `record_grads` reads and how, also for one optimizer's parameters at its own step
         (`_read_own_grads`) and for what the step's end reads (`_read_lead_grads`, `_read_rest`).
 
-        Where Megatron-LM's distributed optimizer is in use (`_distributed_optimizer`), no `main_grad` is read: its
-        gradient sync is a reduce-scatter that leaves only this rank's shard of the buffer reduced and the rest this
-        rank's own gradient, so a weight's `main_grad` norm is neither its gradient's nor this rank's. A weight it
-        marks `main_param_sharded` (a 16-bit one) is named under `grads_not_read` as before (`_main_grad`); one with no
-        mark (a float32 weight) is named with `MIXED_MAIN_GRAD` (Dec 5, 2026: before, its norm was read and recorded
-        as a gradient norm). Megatron's own gradient norm under that optimizer is taken over each rank's reduced
-        shard and summed over the optimizer's ranks (`get_grad_stats_parallel_group`), a collective this capture
-        does not make. A `.grad` that is there is still read.
-
         `at`: `indices` as a device index tensor (`_held_index`), used when every one of them had a gradient of one
         device and dtype, so that no index is made at the step. One parameter of float32 or 16 bits on `into`'s
         device has its norm written straight into its row (review of 175e54e2: the general read cost an optimizer per
@@ -1469,31 +1458,24 @@ class Session:
             return
 
         groups: dict[tuple[torch.device, torch.dtype], list[tuple[int, torch.Tensor]]] = {}
-        from_main = 0
-        main_read: list[int] = []
-        distributed: bool | None = None
-        verdict: Any = _UNSET
+        prepared = {}
+        sources = {}
         for index in range(n_params) if indices is None else indices:
             param = self._params[index]
             grad = param.grad
             if grad is None:
-                try:
-                    if verdict is _UNSET:
-                        verdict = self._ddp_verdict()
-                    grad, why = _main_grad(param, marked_refused=verdict is not False)
-                    if grad is not None:
-                        if distributed is None:
-                            distributed = self._distributed_optimizer()
-                        if distributed:
-                            grad, why = None, MIXED_MAIN_GRAD
-                except Exception as error:  # noqa: BLE001
-                    grad, why = None, f"reading its main_grad raised {_short(error)}"
-                if why is not None:
-                    self._grad_not_read(index, why)
+                for reader in self._gradient_readers:
+                    grad = reader.read(param, self._reader_params, self._dist_opt_seen, prepared)
+                    if grad is None:
+                        continue
+                    if isinstance(grad, str):
+                        self._grad_not_read(index, grad)
+                        grad = None
+                    else:
+                        sources[index] = reader
+                    break
                 if grad is None:
                     continue
-                from_main += 1
-                main_read.append(index)
             try:
                 if type(grad) is not torch.Tensor:
                     grad = unwrap_local(grad)
@@ -1532,7 +1514,9 @@ class Session:
                     try:
                         read.append((index, torch.linalg.vector_norm(grad, 2, dtype=out).reshape(()).to(self._grad)))
                     except Exception as error:  # noqa: BLE001
-                        self._grad_not_read(index, f"reading it raised {_short(error)}")
+                        source = sources.pop(index, None)
+                        why = source.refuse(brief_error(error)) if source else f"reading it raised {_short(error)}"
+                        self._grad_not_read(index, why)
                 if not read:
                     continue
                 items, stacked = read, torch.stack([norm for _, norm in read])
@@ -1544,18 +1528,18 @@ class Session:
                 idx = at if every else self._index(tuple(index for index, _ in items))
                 _copy_rows(into[:, :2], idx, torch.stack((stacked, torch.ones_like(stacked)), dim=1),
                            self._rows_by_put)
-        if main_read:
-            self.__dict__.setdefault("_main_read", set()).update(main_read)
-        if from_main and not self.__dict__.get("_main_grad_said"):
-            self._main_grad_said = True
-            _warn(
-                f"TensorQuill read the gradient norms of {from_main} parameter{'s' if from_main != 1 else ''} "
-                "from main_grad, where .grad was None (Megatron-LM's data-parallel wrapper keeps gradients "
-                "there). main_grad holds a step's whole gradient only after the gradient sync and before its "
-                "buffer is zeroed: call session.step() after optimizer.step() and before the next "
-                "zero_grad_buffer(). Said once; the record does not say which norms came from main_grad.",
-                stacklevel=3,
-            )
+        if sources:
+            notices = {}
+            for index, reader in sources.items():
+                if reader.warn_on_zero:
+                    self._zero_buffers.add(self.param_names[index])
+                else:
+                    self._zero_buffers.discard(self.param_names[index])
+                if reader.notice:
+                    notices[reader] = notices.get(reader, 0) + 1
+            for reader, count in notices.items():
+                _warn(reader.notice(count), stacklevel=3)
+                reader.notice = None
 
     def _read_lead_grads(self, lead: Any, parked: tuple[tuple[int, ...], torch.Tensor] | None = None) -> None:
         """At the step of the optimizer that ends the step (or, under a scaler, the one that leads): the gradients
@@ -1636,7 +1620,7 @@ class Session:
         """The norm of one parameter's `.grad` written straight into ring row `row` at `position`, for an optimizer
         that holds one parameter (an optimizer per parameter): two device operations into views kept for the ring
         (`_one_views`), no scratch, no index. Only for a plain dense float32 or 16-bit `.grad` on the session's
-        device; False, with nothing written, for anything else (no `.grad`, `main_grad`, another layout, device or
+        device; False, with nothing written, for anything else (absent gradient, another layout, device or
         dtype), which the general read then takes. Measured on an Apple M1 Pro's CPU, Dec 5, 2026, 200 optimizers
         stepped in backward (16x16 weights, batch 8): see the commit."""
         grad = self._params[position].grad
@@ -1783,48 +1767,6 @@ class Session:
             return int(held["row"])
         return len(self._steps) - 1
 
-    def _distributed_optimizer(self) -> bool:
-        """Whether Megatron-LM's distributed optimizer is in use, judged when a `main_grad` is about to be read
-        (`_read_grads`): a module of the model given to `init` (Megatron's DistributedDataParallel, the model
-        itself as RUN_ON_YOUR_JOB.md passes it) has a `ddp_config` whose `use_distributed_optimizer` is True, or a
-        parameter of the session is marked `main_param_sharded`, which that optimizer sets on each 16-bit weight
-        when it is made (after `init`, so looked for here). Read from Megatron-LM's code at `4b11b8168`
-        (`distributed_data_parallel.py`, `distrib_optimizer.py` lines 620 and 965), not run; or an optimizer seen
-        stepping holds a view of part of a parameter's storage, as its float32 shards are (`_note_shards`, which
-        finds a model of float32 weights given to `init` without the wrapper). Once found, kept. Host attribute
-        reads only, one pass over the session's parameters at a read that meets a `main_grad`, until found."""
-        verdict = self._ddp_verdict()
-        if verdict is not None:
-            return verdict
-        if self._dist_opt_seen:
-            return True
-        found = False
-        try:
-            for ref in self._ddp_configs:
-                module = ref()
-                config = getattr(module, "ddp_config", None) if module is not None else None
-                if getattr(config, "use_distributed_optimizer", False) is True:
-                    found = True
-                    break
-            if not found:
-                found = any(getattr(p, "main_param_sharded", False) is True for p in self._params)
-        except Exception:  # noqa: BLE001
-            found = False
-        self._dist_opt_seen = found
-        return found
-
-    def _ddp_verdict(self) -> bool | None:
-        """What a visible `ddp_config` says (round 2 of the review of 175e54e2): True when a module of the model has
-        one whose `use_distributed_optimizer` is True, False when every one visible says otherwise, None when none is
-        visible. Where one is visible it alone decides: it is what makes Megatron-LM's gradient sync a reduce-scatter
-        rather than an all-reduce (`param_and_grad_buffer.py` line 772 at `4b11b8168`), and the `main_param_sharded`
-        mark is set by other optimizers too (`LayerWiseDistributedOptimizer` marks 16-bit weights while DDP all-reduces
-        every gradient), so a mark or a shard decides only where no ddp_config is visible. Host reads, a few modules."""
-        try:
-            return _ddp_config_verdict([ref() for ref in self._ddp_configs])
-        except Exception:  # noqa: BLE001
-            return None
-
     def _learn_owner(self, optimizer: Any, args: Any, kwargs: Any) -> None:
         """The global step pre-hook of a session with `auto_step=False`: what `optimizer` holds, kept for
         `optimizer_ownership` (`_owns`). Ends no step and reads nothing. Host work, never raises."""
@@ -1840,10 +1782,7 @@ class Session:
 
     def _note_shards(self, optimizer: Any) -> None:
         """For an optimizer that holds none of this model's parameters: whether it holds a view of part of a
-        parameter's own storage, as Megatron-LM's distributed optimizer holds its float32 shards
-        (`model_param.detach().view(-1)[start:end]`, `distrib_optimizer.py` line 629 at `4b11b8168`, read, not
-        run). Then that optimizer, or one that shards the same way, is in use, and no `main_grad` is read
-        (`_distributed_optimizer`). A mixed-precision optimizer's float32 copies share no storage and are no such
+        parameter's own storage. Mixed-precision copies share no storage and are no such
         view. Judged once for each optimizer and group sizes, on the host: one pass over its tensors and the
         session's parameters' storages. Never raises."""
         if self._dist_opt_seen:
@@ -1987,20 +1926,13 @@ class Session:
         A parameter held by an optimizer whose step is its own, or by another optimizer too, that gets no
         gradient and is changed by the job's own code is still named. A gradient that was there and is gone was cleared or moved before it was read: a loop that calls
         `session.step()` after `zero_grad()`, or a framework that adds `param.grad` into another tensor
-        and sets it to None after backward, where that tensor is not a `main_grad` `record_grads` reads
-        (`_main_grad`); a gradient read from `main_grad` counts as one read. A parameter that gets no gradient for a normal reason (unused in the
-        forward, frozen) is not named: a torch optimizer leaves its weight as it was. Judged only over
+        and sets it to None after backward, where no reader found it. A parameter that gets no gradient for
+        a normal reason (unused in the forward, frozen) is not named: a torch optimizer leaves its weight as it was. Judged only over
         an interval whose every step read gradients (not with `grads=N` above 1), from the second weight
         check on, and said once per parameter. A weight changed outside the optimizer with no gradient
         is named too. A 16-bit weight whose update rounds away does not change, and is not named.
 
-        A weight whose gradient was read from `main_grad` (`from_main`), whose every norm read between the two
-        checks was exactly 0 and which changed is named too, saying its `main_grad` was all zero when read:
-        under Megatron-LM that is a read after `zero_grad_buffer()` zeroed the buffer, where `session.step()`
-        is called after the zeroing instead of before it, and every norm reads 0 though training moves the
-        weights. A false alarm: a weight whose gradient is truly zero and that the optimizer still changes,
-        by weight decay or by Adam's momentum from earlier steps (an unused weight Megatron's optimizer
-        decays), is named the same way.
+        A reader can also identify an all-zero buffer whose weight changed between checks.
 
         Called by the writer thread alone (`_decode`), from the block's rows already on the host: no
         device work and nothing on the training thread. Never raises: on an error it says nothing.
@@ -2066,15 +1998,10 @@ class Session:
                         if row[3] == 0 and name not in state["had"] and name not in said
                         and name not in self._grad_why_written and name not in exempt
                     }
-                    zero_why = (
-                        f"weight changed, but its main_grad was all zero at every read at steps {since + 1} to {step}, "
-                        "as when it is read after the buffer is zeroed (call session.step() after optimizer.step() "
-                        "and before the next zero_grad_buffer())"
-                    )
-                    from_main = seen.get("from_main") or frozenset()
+                    buffers = seen.get("from_main", ())
                     moved.update({
-                        name: zero_why for name, row in zip(names, rows)
-                        if row[3] == 0 and name in from_main and name in state["had"]
+                        name: zero_buffer_reason(since + 1, step) for name, row in zip(names, rows)
+                        if row[3] == 0 and name in buffers and name in state["had"]
                         and name not in state["nonzero"] and name not in said and name not in self._grad_why_written
                     })
                     if moved:
@@ -4300,6 +4227,7 @@ class Session:
         k = len(new)
         self._params = self._params + [p for _, p in new]
         self.param_names = self.param_names + [name for name, _ in new]
+        self._reader_params = tuple(self._params)
         self._param_ids = {id(p) for p in self._params}
         self._param_index = {id(p): index for index, p in enumerate(self._params)}
         self._grad = torch.cat([self._grad, self._grad.new_zeros(k, self._grad.shape[1])])
@@ -5359,6 +5287,8 @@ class Session:
             if self._not_a_step is not None:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
+            self._gradient_readers = ()
+            self._reader_params = ()
             self._step_account.clear_on_close()
             if self._close_blocks is None:
                 _open_sessions.discard(self)
@@ -5985,15 +5915,6 @@ def _weak_or_strong(value: Any) -> Callable[[], Any]:
         return lambda: value
 
 
-#: Why a weight's `main_grad` is not read where Megatron-LM's distributed optimizer is in use and the weight carries
-#: no `main_param_sharded` mark (a float32 weight): `_read_grads`.
-MIXED_MAIN_GRAD = (
-    "its gradient is in main_grad, and Megatron-LM's distributed optimizer is in use, whose gradient sync reduces "
-    "only this rank's shard of the buffer: main_grad mixes reduced gradients and this rank's own, so its norm is "
-    "not the gradient's"
-)
-
-
 def _eager_only(hook: Callable[..., Any]) -> Callable[..., Any]:
     """`hook`, skipped while Dynamo traces: the global optimizer step pre-hook of an `auto_step=False` session returns
     at once inside a compiled function, which then compiles as with no session (review of 175e54e2: the disabled call
@@ -6012,50 +5933,8 @@ def _eager_only(hook: Callable[..., Any]) -> Callable[..., Any]:
     return eager
 
 
-_UNSET = object()
 
 _ONE_DTYPES = frozenset((torch.float32, torch.bfloat16, torch.float16))
-
-
-def _main_grad(param: torch.Tensor, marked_refused: bool = True) -> tuple[torch.Tensor | None, str | None]:
-    """The gradient kept in `param.main_grad`, for a parameter whose `.grad` is None, and why it is not
-    read: `(tensor, None)` to read, `(None, why)` for a `main_grad` that is a tensor but is refused, and
-    `(None, None)` when `main_grad` is missing or not a tensor (an unrelated attribute of that name is
-    passed over, as a parameter with no gradient is). From the tensor's type, layout, dtype, device and
-    shape alone: no values read, so no sync.
-
-    Megatron-LM's data-parallel wrapper (`megatron/core/distributed/distributed_data_parallel.py` at
-    `4b11b8168`, read, not run) adds each parameter's `.grad` into `main_grad`, a view of one flat
-    buffer, after backward and sets `.grad` to None; the sync (all-reduce) and the scaling to a mean over
-    the data-parallel ranks act on that buffer, which is zeroed at the start of the next iteration. A
-    `main_grad` may have another floating-point dtype than the weight (a float32 buffer for a bfloat16
-    weight) and is read in it. Read: a dense floating-point tensor (a DTensor's local tensor) on the
-    weight's device and of the weight's (local) shape. Refused: any other dtype, layout, tensor subclass,
-    device or shape, and any parameter marked `main_param_sharded`, which Megatron-LM's distributed
-    optimizers set on a 16-bit weight: there the sync is a reduce-scatter that leaves only this rank's
-    shard of `main_grad` reduced and the rest this rank's own, so its norm is neither."""
-    main = getattr(param, "main_grad", None)
-    if not isinstance(main, torch.Tensor):
-        return None, None
-    if marked_refused and getattr(param, "main_param_sharded", False):
-        return None, (
-            "its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in "
-            "this rank's shard"
-        )
-    if type(main) is not torch.Tensor:
-        main = unwrap_local(main)
-        if type(main) is not torch.Tensor:
-            return None, f"its main_grad is a {type(main).__name__}, not a plain tensor"
-    local = unwrap_local(param)
-    if main.layout != torch.strided:
-        return None, f"its main_grad is a {str(main.layout).removeprefix('torch.')} tensor, not a dense one"
-    if not main.is_floating_point():
-        return None, f"its main_grad is {str(main.dtype).removeprefix('torch.')}, not floating point"
-    if main.device != local.device:
-        return None, f"its main_grad is on {main.device}, the weight on {local.device}"
-    if main.shape != local.shape:
-        return None, f"its main_grad has shape {list(main.shape)}, the weight {list(local.shape)}"
-    return main, None
 
 
 def _grad_unread(grad: torch.Tensor) -> str | None:
@@ -6309,6 +6188,7 @@ def init(
     role: str | None = None,
     update_readers: Any = None,
     attention_readers: Any = None,
+    gradient_readers: Any = None,
 ) -> Session | DisabledSession:
     """Start capturing `model`. Call after `model.to(device)` and before the model's first compiled call.
 
@@ -6605,6 +6485,10 @@ def init(
             (`tensorquill.capture_updates`: what a reader gives, and the order an explicit
             reader, the optimizer's own `tensorquill_updates()` and Adam's reading are tried in).
             Needs `updates=True`; checked before anything is opened. Ignored when capture is off.
+        gradient_readers: ordered reader classes. None uses the shipped fallback and an empty list
+            disables it. Each class declares a unique name and takes the model at construction.
+            When .grad is absent, read(parameter) returns a local dense floating tensor, None to
+            pass or a reason string to refuse. See the SDK README for the optional begin_read hook.
         attention_readers: opt-in: a list of attention readers (`tensorquill.probe.AttentionReader`;
             `tensorquill.readers.olmo_core.OlmoCoreAttentionReader` for OLMo-core), each of which makes the modules it
             knows compute their attention through `scaled_dot_product_attention` for the probe's pass only and
@@ -6769,7 +6653,7 @@ def init(
         replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
         mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-        attention_readers=attention_readers,
+        attention_readers=attention_readers, gradient_readers=gradient_readers,
     )
     undo: list[Callable[[], Any]] = []
     try:
@@ -6800,6 +6684,9 @@ def init(
                 group=group or labels.get("group"), tags=tags, config=config, world_size=_world_size(),
                 pinned_flush=pinned_flush, role=role, hardware=_manifest.hardware_block(_model_device(model, plan)),
             )
+            gradients = [r.name for r in plan.gradient_readers if r.selected]
+            if gradients:
+                run_manifest["readers"] = {"gradient": gradients}
             if records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))

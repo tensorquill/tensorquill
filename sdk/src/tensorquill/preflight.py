@@ -14,7 +14,7 @@ promise bit-identical replicas) is an `observation`, with its context in `why`. 
 `not_checked` with the reason, never `ok`.
 
 Each check is the rule the capture applies, called here: `capture_options._ownership`,
-`_check_given_optimizers`' rule, `_sharded`, `_ddp_config_verdict`, `_holds_shard_view`, `capture_routers._check_router`
+`_check_given_optimizers`' rule, `_sharded`, `_shard_observation`, `_holds_shard_view`, `capture_routers._check_router`
 and `_entropy_refusal`, `router_registry.resolve`, `manifest.numerical_settings_block` and the replica judge's
 `bitwise_expected` (`evidence_replica._settings_said`). docs/adr/sdk-capture/pre-flight-role-hardware-mps-rows.md lists every
 check the SDK makes at `init` or at the first step and which of them are here. The module is `preflight`, not `scan`:
@@ -40,8 +40,9 @@ from torch import nn
 
 from . import manifest as _manifest
 from . import router_registry as _router_registry
+from .readers.megatron import _shard_observation, _SHARD_NOTE, _NO_SHARD_MARK
 from .capture_options import (
-    _auto_routers, _ddp_config_verdict, _holds_shard_view, _ownership, _sharded,
+    _auto_routers, _holds_shard_view, _ownership, _sharded,
 )
 from .capture_routers import Router, _auto_refusal, _check_router, _entropy_refusal
 from .capture_frozen import FROZEN_SAMPLES, FrozenWatch, check_options as _frozen_options, enabled as _frozen_enabled
@@ -165,40 +166,33 @@ def _ownership_checks(m: _Model, optimizers: Any) -> list[dict[str, Any]]:
 
 
 def _sharding(m: _Model, optimizers: Any) -> dict[str, Any]:
-    """How the model is sharded across ranks, as the capture reads it: FSDP1 or FSDP2 (`_sharded`), and Megatron-LM's
-    distributed optimizer (a `ddp_config` with `use_distributed_optimizer`, a parameter marked
-    `main_param_sharded`, or an optimizer given that holds a view of part of a parameter's storage)."""
+    """The same sharding observations as capture, without reading gradients."""
     seen: list[str] = []
     how = _sharded(m.module)
     if how is not None:
         seen.append(how)
-    verdict = _ddp_config_verdict(list(m.modules.values()))
-    if verdict is True:
-        seen.append("Megatron-LM's distributed optimizer, a ddp_config with use_distributed_optimizer")
-    elif verdict is None:
-        if any(getattr(p, "main_param_sharded", False) is True for _, p in m.trainable):
-            seen.append("Megatron-LM's distributed optimizer, parameters marked main_param_sharded")
-        else:
-            given = _optimizer_list(optimizers)
-            params = [p for _, p in m.trainable]
-            if not isinstance(given, str) and any(
-                _param_groups(o) is not None
-                and not any(id(p) in m.ids for g in o.param_groups for p in g["params"])
-                and _holds_shard_view(o, params, m.ids)
-                for o in given
-            ):
-                seen.append("an optimizer given holds shards of the parameters, as Megatron-LM's distributed "
-                            "optimizer does")
+
+    def holds_shard():
+        given = _optimizer_list(optimizers)
+        params = [p for _, p in m.trainable]
+        return not isinstance(given, str) and any(
+            _param_groups(o) is not None
+            and not any(id(p) in m.ids for g in o.param_groups for p in g["params"])
+            and _holds_shard_view(o, params, m.ids)
+            for o in given
+        )
+
+    note = _shard_observation(m.modules.values(), m.trainable, holds_shard)
+    if note:
+        seen.append(note)
     if seen:
         return _finding("sharding", OBSERVATION, FOUND,
                         f"the model is sharded across ranks ({'; '.join(seen)}): normal for a large model; the probe "
                         "is then off under FSDP1 (its forward would be a collective) and run by every rank at the same steps "
-                        "under FSDP2, "
-                        "and gradients kept in main_grad are not read where only this rank's shard is reduced", seen)
+                        f"under FSDP2, {_SHARD_NOTE}", seen)
     return _finding("sharding", OBSERVATION, OK,
-                    "no FSDP wrapper or fully_shard module, no sharded DTensor parameter, no Megatron-LM ddp_config or "
-                    "main_param_sharded mark was found; DeepSpeed ZeRO is not seen from the model (an optimizer that "
-                    "holds none of its parameters shows it)")
+                    f"no FSDP wrapper or fully_shard module, no sharded DTensor parameter, {_NO_SHARD_MARK} "
+                    "DeepSpeed ZeRO is not seen from the model (an optimizer that holds none of its parameters shows it)")
 
 
 def _meta(m: _Model, _: Any) -> dict[str, Any]:
