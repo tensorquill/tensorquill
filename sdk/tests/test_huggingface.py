@@ -381,3 +381,40 @@ def test_trainer_observed_checkpoint_destination(tmp_path):
     assert "save_to_json" not in vars(trainer.state)
     save = sink.records[-1]["checkpoint"]["save"]
     assert "optimizer" in save["components"] and "folder" not in save
+
+
+def test_trainer_checkpoint_folder_only_after_save(tmp_path, monkeypatch):
+    class Export(transformers.TrainerCallback):
+        def on_step_end(self, args, state, control, **kwargs):
+            state.save_to_json(str(tmp_path / "separate.json"))
+
+    def train(steps, sink, resume=False):
+        args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=steps, save_steps=2, use_cpu=True,
+                                               disable_tqdm=True, report_to="none", per_device_train_batch_size=4)
+        callback = TensorQuillCallback(sink=sink, record_folder=True)
+        trainer = transformers.Trainer(model=Model(), args=args, train_dataset=_data(), callbacks=[callback, Export()])
+        try:
+            trainer.train(resume_from_checkpoint=True if resume else None)
+        finally:
+            callback.close()
+            assert "save_to_json" not in vars(trainer.state)
+
+    first, second, failure = [tensorquill.MemorySink() for _ in range(3)]
+    train(2, first)
+    train(4, second, True)
+    folder = str(tmp_path / "checkpoint-2")
+    assert "checkpoint" not in first.records[0]
+    assert first.records[1]["checkpoint"]["save"]["folder"] == folder
+    assert second.records[0]["checkpoint"]["load"]["folder"] == folder
+    assert second.records[-1]["checkpoint"]["save"]["folder"] == str(tmp_path / "checkpoint-4")
+
+    def fail(*args, **kwargs):
+        raise OSError("rotation failed")
+
+    if hasattr(transformers.Trainer, "_rotate_checkpoints"):
+        monkeypatch.setattr(transformers.Trainer, "_rotate_checkpoints", fail)
+    else:
+        monkeypatch.setattr(transformers.trainer, "rotate_checkpoints", fail)
+    with pytest.raises(OSError, match="rotation failed"):
+        train(2, failure)
+    assert len(failure.records) == 2 and all("checkpoint" not in r for r in failure.records)

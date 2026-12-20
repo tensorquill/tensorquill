@@ -45,7 +45,7 @@ def plain_loop(path, name, extra=None):
     optim = optimizer(model)
     with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path)) as session:
         if record_batches:
-            dataset = examples()
+            dataset = examples()[:10] if extra else examples()
             sampler = RandomSampler(dataset, generator=torch.Generator().manual_seed(42))
             loader = DataLoader(dataset, sampler=sampler, batch_size=2)
             _, shuffle, rank = tensorquill.sampler_info(loader)
@@ -71,19 +71,22 @@ def plain_loop(path, name, extra=None):
             if record_batches:
                 session.data(tap.pop_indices(), epoch=0, sampler_epoch=0, shuffle=shuffle, data_rank=rank,
                              batch_index=index, batch_ref=True, batch=batch, shift_labels=False)
-            loss = model(**batch)["loss"] / 2
+            short = extra and record_batches and index == 4
+            loss = model(**batch)["loss"] / (1 if short else 2)
             loss.backward()
             total += loss.detach()
             if name == "accelerate":
                 session.record_microbatches(index % 2 + 1)
-            if index % 2 == 1:
+            if index % 2 == 1 or short:
                 if name in ("lightning", "trainer"):
-                    session.record_microbatches(2)
+                    session.record_microbatches(1 if short else 2)
                 session.log({"train/loss": total})
                 nn.utils.clip_grad_norm_(model.parameters(), 0.05)
                 optim.step()
                 optim.zero_grad()
                 total = 0
+                if extra and record_batches and index == 4:
+                    session.checkpoint_files(extra / "checkpoint-3", event="save", record_folder=True)
                 if extra and name == "accelerate":
                     session.log({"score": index}, step=index // 2)
                     if index == 1:
@@ -149,17 +152,20 @@ def accelerate(actual, extra=None):
                         accelerator.load_state(str(extra))
 
 
-def hugging_face(actual):
+def hugging_face(actual, extra=None):
     from transformers import Trainer, TrainingArguments
     from tensorquill.integrations.huggingface import TensorQuillCallback
 
     model = Model()
-    args = TrainingArguments(output_dir=str(actual.parent), num_train_epochs=1, per_device_train_batch_size=2,
+    args = TrainingArguments(output_dir=str(extra or actual.parent), num_train_epochs=1, per_device_train_batch_size=2,
                              gradient_accumulation_steps=2, lr_scheduler_type="constant", max_grad_norm=0.05,
-                             seed=42, data_seed=42, use_cpu=True, save_strategy="no", disable_tqdm=True,
+                             seed=42, data_seed=42, use_cpu=True, save_strategy="epoch" if extra else "no",
+                             disable_tqdm=True,
                              report_to="none")
-    callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False, **capture(actual))
-    trainer = Trainer(model=model, args=args, train_dataset=examples(), optimizers=(optimizer(model), None),
+    callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False,
+                                   record_folder=bool(extra), **capture(actual))
+    trainer = Trainer(model=model, args=args, train_dataset=examples()[:10] if extra else examples(),
+                      optimizers=(optimizer(model), None),
                       callbacks=[callback])
     try:
         trainer.train()

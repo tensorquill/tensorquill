@@ -114,6 +114,7 @@ class TensorQuillCallback(TrainerCallback):
         dataset_name: str | None = None,
         ids: Callable[[Any], Any] | None = None,
         resume_config: bool = False,
+        record_folder: bool = False,
         reply_endings: Any = None,
         **init_kwargs: Any,
     ) -> None:
@@ -129,6 +130,7 @@ class TensorQuillCallback(TrainerCallback):
         self.ids = ids
         self.init_kwargs = init_kwargs
         self.resume_config = resume_config is True
+        self.record_folder = record_folder is True
         self.session: Session | None = None
         self._watch: Watch | None = None
         self._batch_watch: _TrainerBatchWatch | None = None
@@ -205,7 +207,7 @@ class TensorQuillCallback(TrainerCallback):
         self._pid = os.getpid()
         atexit.register(self._at_exit)
         if state.global_step > 0 and isinstance(given, (str, os.PathLike)):
-            self.session.checkpoint_files(given, event="load", **_config_given(
+            self.session.checkpoint_files(given, event="load", record_folder=self.record_folder, **_config_given(
                 self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
         if getattr(args, "eval_on_start", False) is True:
             self.session.set_phase(_BASELINE)
@@ -343,7 +345,7 @@ class TensorQuillCallback(TrainerCallback):
                 frame, trainer, _given, _resume = _training_frame(self)
                 if (frame[0] == saved[0] and trainer is self._trainer and state is saved[1]
                         and state.global_step == saved[2]):
-                    self.session.checkpoint_files(saved[3], event="save", **_config_given(
+                    self.session.checkpoint_files(saved[3], event="save", record_folder=self.record_folder, **_config_given(
                         self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
             except Exception:
                 pass
@@ -353,7 +355,7 @@ class TensorQuillCallback(TrainerCallback):
         best = getattr(state, "best_model_checkpoint", None)
         if (self.session is not None and not isinstance(self.session, DisabledSession)
                 and getattr(args, "load_best_model_at_end", False) is True and isinstance(best, str)):
-            self.session.checkpoint_files(best, event="load")
+            self.session.checkpoint_files(best, event="load", record_folder=self.record_folder)
         self._close()
 
     def close(self) -> None:

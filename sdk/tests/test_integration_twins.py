@@ -96,6 +96,10 @@ def test_hugging_face_trainer_records_match_the_plain_loop(tmp_path):
         assert len(row["data"]["microbatches"]) == 2
     indices = [i for row in rows for mb in row["data"]["microbatches"] for i in mb["ref"]["indices"]]
     assert sorted(indices) == list(range(12))
+    extra = compare_training(tmp_path / "extended", "trainer", extra=True)
+    steps = [r for r in extra if "seq" not in r]
+    assert [r["microbatches"] for r in steps] == [2, 2, 1]
+    assert steps[-1]["checkpoint"]["save"]["folder"] == str(tmp_path / "extended" / "save" / "checkpoint-3")
 
 
 def test_transformers_flash_binding(monkeypatch):
