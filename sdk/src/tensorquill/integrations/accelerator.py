@@ -9,6 +9,7 @@ Accelerate is imported only by this module, so the core SDK keeps no dependency 
 from __future__ import annotations
 
 from functools import wraps
+from threading import RLock
 from typing import Any
 
 import torch
@@ -16,6 +17,9 @@ from accelerate import Accelerator
 
 from ..capture import Session
 from ..disabled import DisabledSession
+from ..tracker import warn_safely
+
+_registry_lock = RLock()
 
 _active: list["Watch"] = []
 _patches: dict[str, tuple[Any, Any]] = {}
@@ -29,13 +33,15 @@ class Watch:
         self.session = session
         self.loss_name = loss_name
         self.checkpoints = checkpoints
+        self._ambiguous = False
         self._loss: Any = None
         self._loss_step = -1
         self._timed_loaders = False
 
     def close(self) -> None:
-        if self in _active:
-            _active.remove(self)
+        with _registry_lock:
+            if self in _active:
+                _active.remove(self)
         if self._timed_loaders:
             self._timed_loaders = False
             self.session.unwatch_loaders()
@@ -97,12 +103,16 @@ def watch_accelerator(
     watch = Watch(session, loss_name, checkpoints)
     if isinstance(session, DisabledSession):
         return watch
-    if not _patches:
-        _patch("clip_grad_norm_", _clip_grad_norm)
-        _patch("backward", _backward)
-        _patch("save_state", _save_state)
-        _patch("load_state", _load_state)
-    _active.append(watch)
+    with _registry_lock:
+        for existing in _live():
+            if existing.session is session:
+                return existing
+        if not _patches:
+            _patch("clip_grad_norm_", _clip_grad_norm)
+            _patch("backward", _backward)
+            _patch("save_state", _save_state)
+            _patch("load_state", _load_state)
+        _active.append(watch)
     if data_wait:
         watch._timed_loaders = session.watch_loaders()
     close = session.close
@@ -118,8 +128,19 @@ def watch_accelerator(
 
 
 def _live() -> list[Watch]:
-    _active[:] = [w for w in _active if not w.session.closed]
-    return _active
+    with _registry_lock:
+        return [w for w in _active if not w.session.closed]
+
+
+def _owners(accelerator: Any) -> list[Watch]:
+    live = _live()
+    if len(live) <= 1:
+        return live
+    if not any(w._ambiguous for w in live):
+        for watch in live:
+            watch._ambiguous = True
+        warn_safely("TensorQuill omitted ambiguous Accelerate observations from overlapping watches.")
+    return []
 
 
 def _patch(name: str, hook: Any) -> None:
@@ -137,11 +158,12 @@ def _patch(name: str, hook: Any) -> None:
 
 
 def _restore_if_unused() -> None:
-    if not _live():
-        for name, (original, wrapped) in _patches.items():
-            if getattr(Accelerator, name) is wrapped:
-                setattr(Accelerator, name, original)
-        _patches.clear()
+    with _registry_lock:
+        if not _live():
+            for name, (original, wrapped) in _patches.items():
+                if getattr(Accelerator, name) is wrapped:
+                    setattr(Accelerator, name, original)
+            _patches.clear()
 
 
 def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwargs: Any) -> Any:
@@ -161,7 +183,7 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
 
 
 def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
-    watched = [(watch, watch.session.next_step) for watch in _live()
+    watched = [(watch, watch.session.next_step) for watch in _owners(self)
                if watch.session.current_phase != "not_a_step"]
     try:
         result = original(self, loss, **kwargs)
@@ -169,6 +191,8 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         _restore_if_unused()
         raise
     for watch, step in watched:
+        if watch not in _live():
+            continue
         try:
             unscaled = kwargs.get("scale_wrt_gas") is False and self.distributed_type == "DEEPSPEED"
             watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step)
@@ -178,9 +202,9 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
     return result
 
 
-def _note_folder(folder: Any, event: str) -> None:
-    for watch in _live():
-        if watch.checkpoints and folder is not None:
+def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
+    for watch in watched:
+        if watch in _live() and watch.checkpoints and folder is not None:
             try:
                 watch.session.checkpoint_files(folder, event=event)
             except Exception:  # noqa: BLE001 - a manifest never fails a save or a load
@@ -188,8 +212,9 @@ def _note_folder(folder: Any, event: str) -> None:
 
 
 def _save_state(original: Any, self: Any, output_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
+    watched = _owners(self)
     location = original(self, output_dir, *args, **kwargs)
-    _note_folder(location if location is not None else output_dir, "save")
+    _note_folder(watched, location if location is not None else output_dir, "save")
     _restore_if_unused()
     return location
 
@@ -200,6 +225,7 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
     no folder records the newest automatically named checkpoint Accelerate picked, and a folder given as `~/...`
     the expanded one it read (both read in Accelerate 1.0.0 and 1.16.0). An Accelerator that cannot take the hook,
     or a load that ends before it runs, records the folder passed, as before."""
+    watched = _owners(self)
     picked = [input_dir]
     try:
         handle = self.register_load_state_pre_hook(lambda models, folder: picked.__setitem__(0, folder))
@@ -210,6 +236,6 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
     finally:
         if handle is not None:
             handle.remove()
-    _note_folder(picked[0], "load")
+    _note_folder(watched, picked[0], "load")
     _restore_if_unused()
     return result

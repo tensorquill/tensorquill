@@ -267,3 +267,20 @@ def test_backward_with_scaling_explicitly_disabled(monkeypatch):
             accelerator.backward(loss, scale_wrt_gas=False)
         optimizer.step()
     assert sink.records[0]["scalars"]["train/loss"] == pytest.approx(sum(l.item() for l in losses))
+
+
+def test_overlapping_unbound_watches_do_not_assign_another_models_loss():
+    import warnings
+
+    accel, model, opt = _setup()
+    first, other = tensorquill.MemorySink(), tensorquill.MemorySink()
+    with tensorquill.init(model, sink=first) as one, tensorquill.init(nn.Linear(4, 2), sink=other, auto_step=False) as two:
+        watch_accelerator(one)
+        watch_accelerator(two)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            _loop(accel, model, opt, torch.randn(2, 3, 4))
+        two.step()
+    assert len(first.records) == 2 and len(other.records) == 1
+    assert all("train/loss" not in r.get("scalars", {}) for r in first.records + other.records)
+    assert sum("ambiguous" in str(w.message) for w in caught) == 1
