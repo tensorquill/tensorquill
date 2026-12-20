@@ -255,7 +255,10 @@ class TensorQuillCallback(TrainerCallback):
     def on_pre_optimizer_step(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         session = self.session
         if session is not None and self._count_step == session.next_step:
-            session.record_microbatches(self._count)
+            try:
+                session.record_microbatches(self._count)
+            except Exception as error:
+                session.stop(error)
             self._count_step = None
 
     def _expect_pause(self, control: Any) -> None:

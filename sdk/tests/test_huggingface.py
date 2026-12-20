@@ -418,3 +418,27 @@ def test_trainer_checkpoint_folder_only_after_save(tmp_path, monkeypatch):
     with pytest.raises(OSError, match="rotation failed"):
         train(2, failure)
     assert len(failure.records) == 2 and all("checkpoint" not in r for r in failure.records)
+
+
+def test_count_failure_leaves_the_trainer_update_intact(tmp_path, monkeypatch):
+    import warnings
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("observation failed")
+
+    control, model = Model(), Model()
+    model.load_state_dict(control.state_dict())
+    _trainer(tmp_path, control, transformers.TrainerCallback()).train()
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    trainer = _trainer(tmp_path, model, callback)
+    monkeypatch.setattr(tensorquill.Session, "record_microbatches", fail)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            trainer.train()
+    finally:
+        callback.close()
+    assert trainer.state.global_step == 4 and not sink.records
+    for actual, expected in zip(model.parameters(), control.parameters()):
+        assert torch.equal(actual, expected)
