@@ -667,3 +667,25 @@ def test_lightning_final_logger_rows(tmp_path, enabled):
                 (11, {"trainer/val_epoch": .5}), (11, {"trainer/score_epoch": 3.5})]
     assert [(r["step"], r["scalars"]) for r in rows] == (expected if enabled else [])
     assert all("whole" not in r for r in rows)
+
+
+def test_observation_failures_leave_training_running(tmp_path, monkeypatch):
+    import warnings
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("count observation")
+
+    control = Module()
+    module = Module()
+    module.load_state_dict(control.state_dict())
+    _trainer(tmp_path, L.Callback(), logger=False).fit(control)
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    trainer = _trainer(tmp_path, callback, logger=False)
+    monkeypatch.setattr(tensorquill.Session, "record_microbatches", fail)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        trainer.fit(module)
+    assert trainer.global_step == 4 and callback.session is None and not sink.records
+    for actual, expected in zip(module.parameters(), control.parameters()):
+        assert torch.equal(actual, expected)

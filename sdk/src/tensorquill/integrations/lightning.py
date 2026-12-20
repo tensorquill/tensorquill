@@ -231,22 +231,26 @@ class TensorQuillCallback(L.Callback):
             self._loss = loss if self._loss is None else self._loss + loss
 
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
-        if self.session is not None and self._count_batches:
-            self.session.record_microbatches(self._backwards or None)
-            self._backwards = 0
-        if self.session is not None and self._loss is not None:
-            if self._loss is _NON_SCALAR:
-                if not self._loss_warned:
-                    self._loss_warned = True
-                    warn_safely(
-                        f"TensorQuill omitted an optimizer's contribution to {self.loss_name} because a backward "
-                        "loss did not have exactly one element. Only optimizers with scalar losses contribute."
-                    )
-            elif self.session.is_follower(optimizer):
-                self.session.log_after_step({self.loss_name: self._loss}, add=True)
-            else:
-                self.session.log({self.loss_name: self._loss})
-            self._loss = None
+        try:
+            if self.session is not None and self._count_batches:
+                self.session.record_microbatches(self._backwards or None)
+                self._backwards = 0
+            if self.session is not None and self._loss is not None:
+                if self._loss is _NON_SCALAR:
+                    if not self._loss_warned:
+                        self._loss_warned = True
+                        warn_safely(
+                            f"TensorQuill omitted an optimizer's contribution to {self.loss_name} because a backward "
+                            "loss did not have exactly one element. Only optimizers with scalar losses contribute."
+                        )
+                elif self.session.is_follower(optimizer):
+                    self.session.log_after_step({self.loss_name: self._loss}, add=True)
+                else:
+                    self.session.log({self.loss_name: self._loss})
+                self._loss = None
+        except Exception as error:
+            if self.session is not None:
+                self.session.stop(error)
 
     def on_validation_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None and not isinstance(self.session, DisabledSession):
