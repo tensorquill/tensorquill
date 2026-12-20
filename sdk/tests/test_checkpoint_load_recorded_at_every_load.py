@@ -469,3 +469,18 @@ def test_the_checkpoint_helpers_are_read_from_captures_own_namespace(tmp_path, m
     assert checkpoint["save"]["shares_live"] == {"optimizer": 99} and checkpoint["save"]["state_id"] == "replaced"
     assert checkpoint["load"]["counters"] == {"global_step": 1234}
     assert checkpoint["load"]["tensors"] == {"state": "replaced"}
+
+
+def test_bytes_folder_step_read_cannot_raise_into_training(tmp_path):
+    import os
+    import warnings
+
+    (tmp_path / "trainer_state.json").write_text('{"global_step":7}')
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for path in (str(tmp_path), os.fsencode(tmp_path)):
+            sink, session = _session(nn.Linear(2, 2), auto_step=False)
+            with session:
+                session.checkpoint_files(path, event="load")
+                session.step()
+            assert sink.records[0]["checkpoint"]["load"]["counters"] == {"global_step": 7}

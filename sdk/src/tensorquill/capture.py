@@ -3104,7 +3104,7 @@ class Session:
             if removed:
                 manifest["folder_removed"] = removed
         if event == "load":
-            step = trainer_global_step(folder, names) if names is not None else None
+            step = trainer_global_step(text, names) if names is not None else None
             if step is not None:
                 manifest["counters"] = {"global_step": step}
             try:

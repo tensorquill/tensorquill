@@ -237,6 +237,7 @@
     "tests/test_capture_step_end_never_raises.py::test_a_failure_at_the_scalers_update_stops_capture_and_the_update_happens[_record_weights]",
     "tests/test_capture_step_end_never_raises.py::test_session_step_still_lets_a_keyboard_interrupt_out",
     "tests/test_capture_step_end_never_raises.py::test_session_step_still_raises_for_a_wrong_argument",
+    "tests/test_checkpoint_load_recorded_at_every_load.py::test_bytes_folder_step_read_cannot_raise_into_training",
     "tests/test_disabled_session.py::test_a_disabled_session_puts_no_hook_makes_no_file_and_starts_no_thread",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[0]",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[]",
