@@ -176,7 +176,10 @@ class TensorQuillCallback(TrainerCallback):
         self._close()
         self._owner_state = state
         kwargs = dict(self.init_kwargs)
-        scaler = getattr(optimizer, "scaler", None)
+        try:
+            scaler = getattr(optimizer, "scaler", None)
+        except Exception:
+            scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", state.global_step)

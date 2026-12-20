@@ -457,3 +457,22 @@ def test_compiled_trainer_reuse_keeps_original_hooks(tmp_path):
         trainer.train()
     assert trainer.state.global_step == 4 and _hooks(model) == initial
     assert [r["step"] for r in sink.records] == list(range(4))
+
+
+def test_unreadable_prepared_scaler_leaves_skip_unknown():
+    class Unreadable:
+        @property
+        def scaler(self):
+            raise RuntimeError("no scaler")
+
+    model = Model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=.01)
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    try:
+        callback.on_train_begin(None, transformers.TrainerState(), None, model=model, optimizer=Unreadable())
+        model(torch.ones(2, 4), torch.zeros(2))["loss"].backward()
+        optimizer.step()
+    finally:
+        callback.close()
+    assert len(sink.records) == 1 and "step_skipped" not in sink.records[0]
