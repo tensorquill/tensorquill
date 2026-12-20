@@ -1407,7 +1407,6 @@ class Session:
         except Exception:  # noqa: BLE001  never raises into training
             return False
 
-    @torch.no_grad()
     def record_microbatches(self, count: int | None) -> None:
         """State the running number of microbatches for the next automatic step, without adding data notes.
 
@@ -1417,6 +1416,7 @@ class Session:
         if self.auto_step and not self._closed_call("record_microbatches()") and self._not_a_step is None:
             self._step_account.microbatches = _check_microbatches(count)
 
+    @torch.no_grad()
     def record_grads(self) -> None:
         """Record per-parameter gradient norms now.
 

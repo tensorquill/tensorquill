@@ -390,3 +390,22 @@ def test_automatic_count_preserves_batch_evidence():
     assert "batch_hash" in sink.records[2]["data"]
     session.record_microbatches(False)
     tensorquill.init(model, enabled=False).record_microbatches(False)
+
+
+def test_record_grads_stays_outside_autograd():
+    modes = []
+
+    class Observe(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if any(isinstance(arg, torch.Tensor) for arg in args):
+                modes.append(torch.is_grad_enabled())
+            return func(*args, **(kwargs or {}))
+
+    model = torch.nn.Linear(2, 1)
+    with tensorquill.init(model, auto_step=False, sink=tensorquill.MemorySink()) as session:
+        model(torch.ones(2, 2)).sum().backward()
+        with torch.enable_grad(), Observe():
+            session.record_grads()
+            session.record_grads()
+        session.step()
+    assert modes and not any(modes)
