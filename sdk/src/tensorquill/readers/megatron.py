@@ -65,27 +65,44 @@ class MegatronGradientReader:
     )
 
     def __init__(self, model: Any):
-        self._wrappers = [weakref.ref(m) for m in model.modules() if getattr(m, "ddp_config", None) is not None]
+        self._modules = [weakref.ref(m) for m in model.modules()]
         self._marked = False
 
     def _matches(self, model):
-        return bool(self._wrappers) or any(
-            isinstance(vars(p).get("main_grad"), torch.Tensor) or vars(p).get("main_param_sharded") is True
-            for p in model.parameters()
-        )
+        for ref in self._modules:
+            try:
+                if getattr(ref(), "ddp_config", None) is not None:
+                    return True
+            except Exception:
+                continue
+        for parameter in model.parameters():
+            try:
+                if (isinstance(getattr(parameter, "main_grad", None), torch.Tensor)
+                        or getattr(parameter, "main_param_sharded", False) is True):
+                    return True
+            except Exception:
+                continue
+        return False
 
     def begin_read(self, parameters, *, shard_view):
         self._params = parameters
-        self._verdict = _ddp_config_verdict([ref() for ref in self._wrappers])
-        self._distributed = self._verdict
-        if self._verdict is None and (self._marked or shard_view):
-            self._distributed = True
+        self._checked = False
+        self._shard_view = shard_view
 
     def read(self, parameter):
         main = getattr(parameter, "main_grad", None)
         if not isinstance(main, torch.Tensor):
             return None
+        if not self._checked:
+            self._verdict = _ddp_config_verdict([ref() for ref in self._modules])
+            self._distributed = self._verdict
+            if self._verdict is None and (self._marked or self._shard_view):
+                self._distributed = True
+            self._checked = True
         if self._verdict is not False and getattr(parameter, "main_param_sharded", False) is True:
+            if self._verdict is None:
+                self._marked = True
+                self._distributed = True
             return ("its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in "
                     "this rank's shard")
         if type(main) is not torch.Tensor:

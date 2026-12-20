@@ -1,12 +1,14 @@
 """Session-local readers for parameters whose ordinary gradient is absent."""
 
+from inspect import getattr_static
 from typing import Any
 
 import torch
 
 from .distributed import unwrap_local
 from .readers.megatron import MegatronGradientReader
-from .tracker import brief_error, warn_safely
+from .readers import _reader_error
+from .tracker import warn_safely
 
 
 def zero_buffer_reason(start, step):
@@ -20,23 +22,24 @@ def plan_gradients(model: Any, gradient_readers: Any) -> tuple:
     if not isinstance(gradient_readers, (tuple, list)):
         raise ValueError("gradient_readers must be a list or tuple of reader classes")
     gradient_readers = tuple(gradient_readers)
-    names = set()
+    names = {}
     for reader in gradient_readers:
-        name = getattr(reader, "name", None)
+        name = getattr_static(reader, "name", None)
         if not isinstance(reader, type) or type(name) is not str or not name.strip() or not name.isprintable():
             raise ValueError("gradient_readers requires classes with a nonblank printable name")
         if name in names:
             raise ValueError(f"gradient_readers has a duplicate reader {name!r}")
-        if not callable(getattr(reader, "read", None)):
+        method = getattr_static(reader, "read", None)
+        if not callable(method) and not hasattr(type(method), "__get__"):
             raise ValueError(f"gradient_readers: {name} needs read(parameter)")
-        names.add(name)
+        names[name] = reader
     with torch.no_grad():
-        return tuple(_Reader(cls, model, default) for cls in gradient_readers)
+        return tuple(_Reader(name, cls, model, default) for name, cls in names.items())
 
 
 class _Reader:
-    def __init__(self, cls, model, default):
-        self.name = cls.name
+    def __init__(self, name, cls, model, default):
+        self.name = name
         self.shipped = cls is MegatronGradientReader
         self.notice = cls._notice if self.shipped else None
         self.warn_on_zero = self.shipped
@@ -48,7 +51,7 @@ class _Reader:
             if default:
                 self.selected = self.reader._matches(model)
         except Exception as error:
-            self.failure = self.refuse(brief_error(error))
+            self.failure = self.refuse(_reader_error(error))
 
     def refuse(self, reason):
         text = " ".join(reason.split()).replace("; ", ", ") or "no reason given"
@@ -68,7 +71,7 @@ class _Reader:
                     begin(parameters, shard_view=shard_view)
                 prepared[self] = None
             except Exception as error:
-                prepared[self] = self.refuse(brief_error(error))
+                prepared[self] = self.refuse(_reader_error(error))
         if prepared[self]:
             return prepared[self]
         try:
@@ -89,4 +92,4 @@ class _Reader:
                 return self.refuse("gradient device or shape differs from the weight")
             return value
         except Exception as error:
-            return self.refuse(brief_error(error))
+            return self.refuse(_reader_error(error))

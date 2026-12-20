@@ -70,7 +70,9 @@ def _qwen_layers(config: Any) -> list[int]:
     if dense is None:
         raise _Absent("the model's configuration has no mlp_only_layers")
     if not isinstance(dense, (list, tuple)) or not all(isinstance(i, int) and not isinstance(i, bool) for i in dense):
-        shown = repr(dense) if type(dense) in (int, float, bool, str) else type(dense).__name__
+        plain = (int, float, bool, str, type(None))
+        safe = type(dense) in plain or (type(dense) in (list, tuple) and all(type(i) in plain for i in dense))
+        shown = repr(dense) if safe else type(dense).__name__
         raise _Absent(f"the model's configuration has mlp_only_layers={shown}, not a list of layer numbers")
     experts = _int(config, "num_experts", 0)
     return [i for i in range(n) if i not in dense and experts > 0 and (i + 1) % step == 0]

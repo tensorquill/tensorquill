@@ -359,3 +359,82 @@ def test_custom_zero_after_a_change_of_reader_has_no_stale_advice():
                 model.weight.add_(1.)
             session.step()
     assert all("grads_not_read" not in r for r in sink.records)
+
+
+def test_gradient_errors_never_format_tensor_values(monkeypatch):
+    class Broken(Moved):
+        def read(self, parameter):
+            raise RuntimeError([parameter.detach()])
+
+    attempts = []
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "__repr__", lambda t: attempts.append(1) or "tensor")
+        record = _run(nn.Linear(2, 1), gradient_readers=[Broken])
+    assert not attempts
+    assert record["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError"
+
+
+def test_late_wrapper_flags_and_a_lone_shard_mark_protect_every_pass():
+    from types import SimpleNamespace
+
+    model = nn.Linear(2, 1, bias=False)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, auto_step=False) as session:
+        model.weight.main_grad = torch.tensor([[3., 4.]])
+        model.ddp_config = SimpleNamespace(use_distributed_optimizer=True)
+        session.step()
+        model.ddp_config.use_distributed_optimizer = False
+        session.step()
+    assert [row["grad_norms"] for row in sink.records] == [{}, {"weight": 5.}]
+    del model.ddp_config
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, auto_step=False) as session:
+        model.weight.main_param_sharded = True
+        session.step()
+        del model.weight.main_param_sharded
+        session.step()
+        model.ddp_config = SimpleNamespace(use_distributed_optimizer=False)
+        session.step()
+    assert [row["grad_norms"] for row in sink.records] == [{}, {}, {"weight": 5.}]
+
+
+def test_a_broken_read_descriptor_is_refused_by_name():
+    class Descriptor:
+        def __get__(self, obj, cls):
+            raise RuntimeError("cannot bind")
+
+    class Broken(Moved):
+        read = Descriptor()
+
+    row = _run(nn.Linear(2, 1), gradient_readers=[Broken])
+    assert row["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError: cannot bind"
+
+
+def test_discovery_reads_live_gradient_properties_independently():
+    class Stored(nn.Parameter):
+        @property
+        def main_grad(self):
+            if self.ndim == 2:
+                raise RuntimeError("no weight buffer")
+            return torch.ones_like(self)
+
+    model = nn.Linear(2, 1)
+    model.weight = Stored(model.weight.detach())
+    model.bias = Stored(model.bias.detach())
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False) as session:
+        session.step()
+        assert session.manifest["readers"]["gradient"] == ["megatron"]
+    assert sink.records[0]["grad_norms"] == {"bias": 1.}
+
+
+def test_gradient_warnings_are_once_per_reader_in_each_session():
+    class Missing(Moved):
+        def read(self, parameter):
+            return "not ready"
+
+    for _ in range(2):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            _run(nn.Linear(2, 1), gradient_readers=[Missing])
+        assert sum("gradient reader moved" in str(w.message) for w in said) == 1

@@ -10,7 +10,7 @@ from typing import Any
 import lightning.pytorch as L
 import torch
 
-from .. import router_registry as _router_registry
+from .. import environment, router_registry as _router_registry
 from ..capture import Session, init
 from ..disabled import DisabledSession
 from ..tracker import brief_error, warn_safely
@@ -81,15 +81,12 @@ class TensorQuillCallback(L.Callback):
         kwargs.setdefault("start_step", max(trainer.global_step, self._loaded_step))
         kwargs.setdefault("data_wait", True)
         target: Any = pl_module
-        if "routers" not in kwargs:
+        if (("routers" not in kwargs or kwargs.get("routers") == "auto")
+                and environment.capture_on(kwargs.get("enabled"))):
             matched = _find_registered_module(pl_module, kwargs.get("router_readers"))
             if matched is not None:
                 target = matched
                 kwargs["routers"] = "auto"
-        elif kwargs.get("routers") == "auto":
-            matched = _find_registered_module(pl_module, kwargs.get("router_readers"))
-            if matched is not None:
-                target = matched
         self._loss = None
         self.session = init(target, **kwargs)
         if isinstance(self.session, DisabledSession):

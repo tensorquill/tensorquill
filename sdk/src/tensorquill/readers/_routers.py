@@ -51,7 +51,7 @@ def _int(config: Any, key: str, least: int, subject: str = "the model's configur
         raise _Absent(f"{subject} has no {key}")
     if type(value) is not int or value < least:
         shown = repr(value) if type(value) in (bool, int, float, str) else type(value).__name__
-        raise _Absent(f"{subject} has {key}={shown}, not an integer of {least} or more")
+        raise _Absent(f"{subject} has {key}={shown[:100]}, not an integer of {least} or more")
     return value
 
 

@@ -125,7 +125,8 @@ from .capture_updates import (
     _own_step, _profile_wrapper_code,
 )
 from .identity import BOUNDS as _BOUNDS
-from .tracker import brief_error, LaunchRead, RunInfo, _placement, _world_size, resolve_run, tracker_labels
+from .readers import _reader_error
+from .tracker import LaunchRead, RunInfo, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
 from .disabled import DisabledSession
@@ -1145,7 +1146,7 @@ class Session:
                 _router_hook(
                     self._counts[name], spec, self._router_problems[name], self._evaluating,
                     self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
-                    self._router_traced[name], direct_logits=self._router_family is not None and spec.indices is None,
+                    self._router_traced[name], custom=self._router_family is not None,
                 )
             )
             for i, (name, spec) in enumerate(self._routers.items())
@@ -1517,7 +1518,7 @@ class Session:
                         read.append((index, torch.linalg.vector_norm(grad, 2, dtype=out).reshape(()).to(self._grad)))
                     except Exception as error:  # noqa: BLE001
                         source = sources.pop(index, None)
-                        why = source.refuse(brief_error(error)) if source else f"reading it raised {_short(error)}"
+                        why = source.refuse(_reader_error(error)) if source else f"reading it raised {_short(error)}"
                         self._grad_not_read(index, why)
                 if not read:
                     continue
@@ -5595,6 +5596,10 @@ class Session:
                         refuse(name, f"its output at step {steps[i]} held {what}, not logits, and token_entropy reads only a "
                                      f"router whose hooked module's output is its logits or that is given logits=: {_entropy_fix(spec)}")
                         break
+                elif self._router_family and logits_forwards != ids:
+                    refuse(name, f"its output at step {steps[i]} supplied usable logits for "
+                                 f"{int(logits_forwards)} of {ids} forwards: {_entropy_fix(spec)}")
+                    break
                 elif (ids or maps or scored) and not logits_forwards > 0:
                     refuse(name, f"its output at step {steps[i]} did not provide a usable logits tensor of width "
                                  f"{spec.n_experts}, so token_entropy cannot read it: {_entropy_fix(spec)}")

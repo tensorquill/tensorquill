@@ -21,7 +21,7 @@ from typing import Any
 from transformers import TrainerCallback
 from transformers.trainer_callback import CallbackHandler
 
-from .. import router_registry as _router_registry
+from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ..capture import Session, init
 from ..data import (
@@ -152,7 +152,7 @@ class TensorQuillCallback(TrainerCallback):
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", state.global_step)
         kwargs.setdefault("data_wait", True)
-        if ("routers" not in kwargs and model is not None
+        if ("routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled"))
                 and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
             kwargs["routers"] = "auto"
         self.session = init(model, **kwargs)

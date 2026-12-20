@@ -502,7 +502,7 @@ def _router_hook(
     held: _Held | None = None,
     entropy: torch.Tensor | None = None,
     traced: _Traced | None = None,
-    direct_logits: bool = False,
+    custom: bool = False,
 ) -> Callable[..., None]:
     """The forward hook that adds a router's chosen experts to `counts`. Nothing in it raises
     into training: what cannot be counted refuses the router for the session (`problems`,
@@ -552,6 +552,9 @@ def _router_hook(
                 refuse(lambda: wrong)
                 return
             tokens, chosen = _tokens(args), idx.numel()
+            if custom and tokens == 0 and type(chosen) is int and chosen:
+                refuse(lambda: "its indices= function returned expert ids for an empty input")
+                return
             if tokens and type(chosen) is int and (chosen < tokens or chosen % tokens):
                 refuse(lambda: (
                     f"its indices= function returned shape {tuple(idx.shape)}, which is not expert indices for "
@@ -586,7 +589,7 @@ def _router_hook(
                 ):
                     _token_entropy(extracted.detach(), entropy, sigmoid)
         else:
-            if direct_logits:
+            if custom:
                 if not isinstance(output, torch.Tensor) or not output.is_floating_point():
                     refuse(lambda: "its output is not a floating-point logits tensor")
                     return

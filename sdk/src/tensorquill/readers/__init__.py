@@ -4,3 +4,15 @@
 modules, since a reader's base class comes from a module that imports torch: `import tensorquill.readers` loads no
 library and no torch. A reader module imports no library either; it finds what it reads in `sys.modules`.
 """
+
+
+def _reader_error(error: Exception) -> str:
+    """Keep plain exception arguments. Formatting other objects can fetch tensor values."""
+    kind = type(error).__name__
+    try:
+        args = BaseException.args.__get__(error)
+        if args and all(type(arg) in (str, int, float, bool, type(None)) for arg in args):
+            return f"{kind}: {BaseException.__str__(error)}"[:200]
+    except Exception:
+        pass
+    return kind

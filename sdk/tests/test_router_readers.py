@@ -245,6 +245,14 @@ def test_direct_logits_gate_never_guesses_from_an_integer_or_tuple():
 def _callback_cases(callback, start):
     from test_onboarding_ergonomics import _make_registered_mixtral
 
+    for options in ({"enabled": False}, {}):
+        with pytest.MonkeyPatch.context() as patch:
+            if not options:
+                patch.setenv("TENSORQUILL_DISABLED", "1")
+            cb = callback(router_readers=[object()], run_id="disabled", **options)
+            start(cb, Sparse())
+            cb.session.close()
+
     for model, readers in [(Sparse(), [_entry()]), (_make_registered_mixtral(), [])]:
         sink = tq.MemorySink()
         cb = callback(sink=sink, router_readers=readers, every=1, auto_step=False, run_id="cb")
@@ -421,3 +429,98 @@ def test_a_registration_cannot_install_a_forward_callback_or_mutate_shipped_layo
     shipped = registry.ENTRIES[0].layouts[0]
     with pytest.raises(FrozenInstanceError):
         shipped.other = None
+
+
+def test_router_errors_never_format_tensor_values(monkeypatch):
+    def layers(source):
+        raise ValueError(source.gate.weight.detach())
+
+    attempts = []
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "__repr__", lambda t: attempts.append(1) or "tensor")
+        found = registry.resolve(Sparse(), router_readers=[_entry(layers=layers)])
+    assert not attempts
+    assert "ValueError" in found.refused[registry.qualified(Sparse)]
+
+
+def test_partial_router_logits_never_describe_a_whole_step():
+    model = Sparse()
+    sink = tq.MemorySink()
+    forward = model.gate.forward
+    with tq.init(model, sink=sink, routers="auto", router_readers=[_entry()], auto_step=False,
+                 token_entropy=True) as session:
+        model(_inputs())
+        model.gate.forward = lambda x: forward(x)[:3]
+        model(_inputs())
+        session.step()
+    [row] = sink.records
+    assert row["moe"]["gate"] == [4, 2, 2]
+    assert "gate" not in row.get("token_entropy", {})
+    assert "local" in row["token_entropy_refused"]["gate"]
+
+
+def test_registered_ids_for_an_empty_input_must_be_empty():
+    for stale in (False, True):
+        model = Sparse()
+        sink = tq.MemorySink()
+        if stale:
+            forward = model.gate.forward
+            model.gate.forward = lambda x: forward(_inputs())
+        with tq.init(model, sink=sink, routers="auto", router_readers=[_entry()], auto_step=False) as session:
+            model(_inputs()[:0])
+            session.step()
+        [row] = sink.records
+        if stale:
+            assert "moe" not in row and "(local)" in row["moe_refused"]["gate"]
+        else:
+            assert row["moe"]["gate"] == [0, 0, 0]
+
+
+def test_explicit_slots_override_shipped_layout_and_unused_paths_do_not_interfere():
+    layout = replace(registry.ENTRIES[0].layouts[0], path="gates.{i}", router=registry.qualified(Gate),
+                     indices=2, logits=3)
+    model = Sparse()
+    model.gates = nn.ModuleList([model.gate, Gate()])
+    del model.gate
+    model.forward = lambda x: [gate(x) for gate in model.gates]
+    entry = _entry(layouts=[layout, _entry().layouts[0]], layers=lambda source: [0, 1])
+    [row], _ = _capture(model, registry.register(entry))
+    assert row["moe"] == {"gates.0": [2, 1, 1], "gates.1": [2, 1, 1]}
+    assert row["token_entropy"]["gates.0"]["max_abs_logit"] == 5
+
+
+def test_router_weight_rows_require_host_integers(monkeypatch):
+    from types import SimpleNamespace
+
+    model = Sparse()
+    del model.gate.weight
+    model.gate.weight = SimpleNamespace(shape=(torch.tensor(3.5), 3))
+    calls = []
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "__int__", lambda x: calls.append(1) or 3)
+        found = registry.resolve(model, router_readers=[_entry()])
+    assert not calls
+    assert "gate" in found.refused and not found.routers
+
+
+def test_router_descriptions_name_the_source_and_keep_configuration_reasons():
+    from types import SimpleNamespace
+
+    model = Sparse()
+    model.options = model.experts
+    for source in ("options", None):
+        found = registry.resolve(model, router_readers=[_entry(source=source, layers=lambda s: [])])
+        text = found.refused[registry.qualified(Sparse)]
+        assert "configuration" not in text and (source or "the model") in text
+    qwen = next(e for e in registry.ENTRIES if e.family == "Qwen2-MoE")
+    model.config = SimpleNamespace(num_hidden_layers=1, decoder_sparse_step=1, mlp_only_layers=[False])
+    entry = replace(qwen, heads={registry.qualified(Sparse): ""})
+    found = registry.resolve(model, router_readers=[entry])
+    assert "mlp_only_layers=[False]" in found.refused[registry.qualified(Sparse)]
+
+
+def test_invalid_router_count_has_a_bounded_reason():
+    model = Sparse()
+    model.experts = "x" * 10000
+    reason = registry.resolve(model, router_readers=[_entry()]).refused["gate"]
+    assert "(local)" in reason and "experts" in reason and "not an integer" in reason and len(reason) < 400

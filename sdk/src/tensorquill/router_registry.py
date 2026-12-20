@@ -11,7 +11,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Mapping, Sequence
 
-from .tracker import brief_error
+from .readers import _reader_error
 from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped
 
 
@@ -117,7 +117,7 @@ def _path(value: Any) -> bool:
     return _name(value) and all(part and "{" not in part and "}" not in part for part in value.split("."))
 
 
-def _check_layout(layout: Layout) -> None:
+def _checked_layout(layout: Layout) -> Layout:
     if type(layout) is not Layout and not _shipped(layout):
         raise ValueError("expected a registry layout")
     if (not _name(layout.path) or not _path(layout.path.replace("{i}", "0"))
@@ -131,6 +131,10 @@ def _check_layout(layout: Layout) -> None:
             raise ValueError("only an indices layout takes nonnegative integer output positions")
     if layout.indices is not None and layout.indices == layout.logits:
         raise ValueError("indices and logits need distinct output positions")
+    if _shipped(layout) and (layout.indices is not None or layout.logits is not None):
+        return Layout(layout.path, layout.router, layout.form, layout.checked, layout.owner,
+                      layout.indices, layout.logits)
+    return layout
 
 
 def _snapshot(entries) -> tuple[Entry, ...]:
@@ -159,9 +163,7 @@ def _snapshot(entries) -> tuple[Entry, ...]:
         if entry.family in families:
             raise ValueError(f"duplicate router reader {entry.family}")
         families.add(entry.family)
-        layouts = tuple(entry.layouts)
-        for layout in layouts:
-            _check_layout(layout)
+        layouts = tuple(_checked_layout(layout) for layout in entry.layouts)
         result.append(replace(entry, heads=MappingProxyType(heads), layouts=layouts))
     return tuple(result)
 
@@ -202,7 +204,7 @@ def _rows(module: Any) -> int | None:
     weight = getattr(module, "weight", None)
     shape = getattr(weight, "shape", None)
     if shape is not None and len(shape) == 2:
-        return int(shape[0])
+        return shape[0] if type(shape[0]) is int else None
     if getattr(module, "_is_fsdp_managed_module", False) is True or getattr(weight, "_fsdp_flattened", False) is True:
         for attr in ("out_features", "num_experts"):
             val = getattr(module, attr, None)
@@ -212,15 +214,19 @@ def _rows(module: Any) -> int | None:
 
 
 def _reason(error: Exception) -> str:
-    text = str(error) if isinstance(error, _Absent) else brief_error(error)
+    text = str(error)[:200] if isinstance(error, _Absent) else _reader_error(error)
     return " ".join(text.split()).replace("; ", ", ").encode("utf-8", "replace").decode()
+
+
+def _source(entry: Entry) -> str:
+    return "its configuration" if entry.source == "config" else f"its {entry.source}" if entry.source else "the model"
 
 
 def _problem(name: str, module: Any, owner: Any, layout: Layout, entry: Entry, n_experts: int, top_k: int) -> str | None:
     """Why one router of the chosen layout does not fit the model in hand; None when it does."""
     source = entry.source or "model"
     if module is None:
-        return (f"there is no module {name}, where its configuration ({entry.layers_from}) puts a "
+        return (f"there is no module {name}, where {_source(entry)} ({entry.layers_from}) puts a "
                 f"{layout.router.rsplit('.', 1)[-1]}")
     mod_cls = qualified(_original_class(type(module)))
     if mod_cls != layout.router:
@@ -267,13 +273,11 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
         if (not isinstance(layers, list) or any(type(i) is not int or i < 0 for i in layers)
                 or len(set(layers)) != len(layers)):
             raise _Absent("expected a list of distinct nonnegative layer numbers")
-        if len(layers) > 1 and any("{i}" not in layout.path for layout in entry.layouts):
-            raise _Absent("several layers name the same router")
     except Exception as error:
         found.refused[cls] = f"{matched} but cannot name its routers: {_reason(error)} (read for {entry.layers_from})"
         return found
     if not layers:
-        found.refused[cls] = f"{matched} but its configuration puts a router in no layer ({entry.layers_from})"
+        found.refused[cls] = f"{matched} but {_source(entry)} puts a router in no layer ({entry.layers_from})"
         return found
     modules = dict(model.named_modules())
 
@@ -289,6 +293,9 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
             found.refused[name] = f"{matched} and found no router where the entry puts one: it looked for {looked}"
             if mod is None or name not in modules:
                 found.missing.add(name)
+        return found
+    if len(layers) > 1 and "{i}" not in layout.path:
+        found.refused[cls] = f"{matched} but several layers name the same router"
         return found
     found.layout = layout
     resolved_paths = [
@@ -327,7 +334,7 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
                 and qualified(_original_class(type(module))) == layout.router
             ):
                 found.refused[name] = (
-                    f"{matched} but {name} is in a layer its configuration gives no router ({entry.layers_from})"
+                    f"{matched} but {name} is in a layer {_source(entry)} gives no router ({entry.layers_from})"
                 )
     return found
 
