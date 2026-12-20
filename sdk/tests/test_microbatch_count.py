@@ -363,3 +363,30 @@ def test_the_count_adds_no_compiled_entry_and_no_recompile(how):
     assert counted["first"] == counted["end"] == plain["end"]
     assert counted["graph_breaks"] == {}
     assert [r["microbatches"] for r in counted["records"]] == [2, 2, 2]
+
+
+def test_automatic_count_preserves_batch_evidence():
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, every=2) as session:
+        session.record_microbatches(1)
+        session.record_microbatches(3)
+        with session.not_a_step():
+            session.record_microbatches(7)
+        optimizer.step()
+        optimizer.step()
+        session.data([8])
+        session.record_microbatches(2)
+        optimizer.step()
+        session.record_microbatches(0)
+        optimizer.step()
+        session.record_microbatches(4)
+        session.record_microbatches(None)
+        optimizer.step()
+    assert [row.get("microbatches") for row in sink.records] == [3, None, 2, 0, None]
+    assert "data" not in sink.records[0]
+    assert sink.records[2]["data"]["batches"] == sink.records[2]["microbatches_noted"] == 1
+    assert "batch_hash" in sink.records[2]["data"]
+    session.record_microbatches(False)
+    tensorquill.init(model, enabled=False).record_microbatches(False)

@@ -171,6 +171,9 @@ class DisabledSession:
         module)."""
         return None
 
+    def record_microbatches(self, count: int | None) -> None:
+        return None
+
     def step(self, step: int | None = None, lr: float | Sequence[float] | None = None,
              skipped: Any = None, microbatches: int | None = None, skip_flag_not_read: str | None = None) -> None:
         return None

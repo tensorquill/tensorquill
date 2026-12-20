@@ -158,6 +158,7 @@ from .capture_options import (
     _ownership, _holds_shard_view,
 )
 from .capture_step import (
+    _check_microbatches,
     FOREIGN_STEPS_WARNING,
     NotAStep,
     _CALLER_SKIPPED,
@@ -1405,6 +1406,15 @@ class Session:
             return False
 
     @torch.no_grad()
+    def record_microbatches(self, count: int | None) -> None:
+        """State the running number of microbatches for the next automatic step, without adding data notes.
+
+        Each call replaces the count. None restores counting from training notes. As with step(), zero
+        means a known empty update. For manual steps give the count to step() or record_step() instead.
+        """
+        if self.auto_step and not self._closed_call("record_microbatches()") and self._not_a_step is None:
+            self._step_account.microbatches = _check_microbatches(count)
+
     def record_grads(self) -> None:
         """Record per-parameter gradient norms now.
 

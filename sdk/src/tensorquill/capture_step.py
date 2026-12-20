@@ -435,6 +435,7 @@ class _StepAccount:
         self.consumed_now: set[int] = set()
         self.given_back: set[int] = set()
         self.skip_found: dict[int, tuple[list[torch.Tensor], torch.device, frozenset[int]]] = {}
+        self.microbatches: int | None = None
         self.pending_lr: list[float] | None = None
         self.pending_amp: dict[str, Any] = {}
 
@@ -1447,6 +1448,8 @@ class _StepAccount:
             }
         if flag_not_read is not None:
             self.pending_amp = {**self.pending_amp, _OPTIMIZER_SKIPPED: SKIP_NEITHER, _FLAG_NOT_READ: flag_not_read}
+        if s.auto_step:
+            microbatches, self.microbatches = self.microbatches, None
         counted = s._data_step.trained if s._data_step is not None else 0
         if microbatches is not None or counted:
             self.pending_amp = {**self.pending_amp, _MICROBATCHES: counted if microbatches is None else microbatches}
@@ -1506,6 +1509,7 @@ class _StepAccount:
         self.given_back |= given
         self.consumed_now = set()
         self.stepped = self.foreign_stepped = False
+        self.microbatches = None
         self.pending_lr, self.pending_amp = None, {}
 
     def take_back_step(self, frames: int = 0) -> None:
