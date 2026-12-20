@@ -618,6 +618,9 @@
     "tests/test_session_reads.py::test_the_reads_leave_the_session_its_timing_and_the_hooks_as_they_were"
   ],
   "extras": [
+    "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
+    "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_stats]",
+    "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[reply_endings]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.accelerator]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.huggingface]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
@@ -666,7 +669,8 @@
     "tests/test_reply_terminator_trl_collator.py::test_packed_examples_keep_their_sequences_apart",
     "tests/test_reply_terminator_trl_collator.py::test_pad_equal_to_the_end_of_turn_id_in_a_padding_free_batch",
     "tests/test_reply_terminator_trl_collator.py::test_completion_only_sequences_under_the_sequence_end_policy",
-    "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only"
+    "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only",
+    "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",

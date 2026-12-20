@@ -515,3 +515,14 @@ def test_the_fp16_zero2_allowance_is_one_resume_lr_gap_at_the_resume_step():
     assert fc.unexpected_gaps("deepspeed", "fp16", None, listed + data) == ["resume_data"]
     assert fc.unexpected_gaps("trainer", "fp32", "unavailable", data) == []
     assert fc.unexpected_gaps("trainer", "fp32", None, data) == ["resume_data"]
+
+
+def test_trainer_watches_a_hugging_face_stream(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from test_huggingface import _train_stream
+    from tensorquill.reply_endings import ReplyEndings
+
+    rows = [{"input_ids": [1, 2, 3], "labels": [1, 2, 3]}] * 8
+    stream = datasets.Dataset.from_list(rows).to_iterable_dataset().with_format("torch")
+    _train_stream(tmp_path, stream, batch_stats=True, batch_refs=True,
+                  reply_endings=ReplyEndings(3, sequence_end=True, require=True))

@@ -595,7 +595,9 @@ class _TrainerBatchWatch:
         if ds is None and train_dataloader is not None:
             ds = getattr(train_dataloader, "dataset", None)
         self._dataset = dataset_info(ds, revision=dataset_revision, name=dataset_name)
-        base_loader = getattr(train_dataloader, "base_dataloader", None) or train_dataloader
+        base_loader = getattr(train_dataloader, "base_dataloader", None)
+        if base_loader is None:
+            base_loader = train_dataloader
         self._sampler, self._shuffle, self._data_rank = (
             sampler_info(base_loader) if base_loader is not None else (None, None, None)
         )

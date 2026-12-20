@@ -291,3 +291,40 @@ def test_the_old_name_update_adapters_fails_the_train_as_an_invented_option_does
         said[name] = (type(raised.value), str(raised.value).partition(f"'{name}'")[0])
     assert said["update_adapters"] == said["made_up_option"]
     assert not (tmp_path / "tensorquill-out").exists()
+
+
+def _train_stream(tmp_path, stream, **options):
+    from test_batch_loss_mask import _tiny_causal_lm
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, **options)
+    args = transformers.TrainingArguments(
+        output_dir=str(tmp_path), max_steps=2, per_device_train_batch_size=2, report_to="none",
+        save_strategy="no", disable_tqdm=True, use_cpu=True,
+    )
+    trainer = transformers.Trainer(model=_tiny_causal_lm(), args=args, train_dataset=stream, callbacks=[callback])
+    trainer.train()
+    assert trainer.state.global_step == 2 and callback.session is None
+    assert [r["step"] for r in sink.records] == [0, 1]
+    for step, record in enumerate(sink.records):
+        data = record["data"]
+        assert "batch_hash" not in data
+        if "batch_refs" in options:
+            assert data["microbatches"][0]["ref"] == {"batch_index": step}
+        if "batch_stats" in options:
+            assert data["input_tokens"] == 6 and data["loss_tokens"] == 4
+        if "reply_endings" in options:
+            assert data["reply_endings"]["supervised"] == 2
+
+
+@pytest.mark.parametrize("option", ["batch_stats", "batch_refs", "reply_endings"])
+def test_trainer_watches_a_stream_without_length(tmp_path, option):
+    from tensorquill.reply_endings import ReplyEndings
+
+    class Stream(torch.utils.data.IterableDataset):
+        def __iter__(self):
+            for _ in range(8):
+                yield {"input_ids": [1, 2, 3], "labels": [1, 2, 3]}
+
+    value = ReplyEndings(3, sequence_end=True, require=True) if option == "reply_endings" else True
+    _train_stream(tmp_path, Stream(), **{option: value})
