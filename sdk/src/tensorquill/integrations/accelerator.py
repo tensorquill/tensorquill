@@ -240,7 +240,7 @@ def _log(original: Any, self: Any, values: Any, *args: Any, **kwargs: Any) -> An
     try:
         if self.is_main_process is not True or not isinstance(values, Mapping):
             return result
-        metrics = {}
+        metrics: dict[str, Any] = {}
         for key, value in values.items():
             if type(key) is not str or not key:
                 continue

@@ -246,8 +246,12 @@ class TensorQuillCallback(TrainerCallback):
         self._pid = os.getpid()
         atexit.register(self._at_exit)
         if state.global_step > 0 and isinstance(given, (str, os.PathLike)):
-            self.session.checkpoint_files(given, event="load", record_folder=self.record_folder, **_config_given(
-                self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
+            try:
+                folder = Path(given)
+                self.session.checkpoint_files(folder, event="load", record_folder=self.record_folder, **_config_given(
+                    self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
+            except Exception:
+                warn_safely("TensorQuill could not record the Trainer load. Training continues.")
         if getattr(args, "eval_on_start", False) is True:
             self.session.set_phase(_BASELINE)
 
