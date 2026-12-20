@@ -223,14 +223,23 @@ def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, datase
     """
     if session is not None and dataset_readers is not None:
         raise ValueError("pass either session or dataset_readers")
+    plan = getattr(session, "_dataset_readers", None)
+    if session is None and (dataset is not None or dataset_readers is not None):
+        plan = _DatasetReaders(dataset_readers)
     known = {}
     for key, value in (("revision", revision), ("name", name)):
-        text = _dataset_text(value)
+        try:
+            text = _dataset_text(value)
+        except Exception as error:
+            reason = _reader_error(error)
+            if plan is not None:
+                plan.refuse(None, reason)
+            else:
+                warn_safely(f"TensorQuill dataset access failed: {_reason_text(reason)}")
+            dataset = None
+            continue
         if text:
             known[key] = text
-    if dataset is None and dataset_readers is None:
-        return known or None
-    plan = _DatasetReaders(dataset_readers) if session is None else getattr(session, "_dataset_readers", None)
     seen: set[int] = set()
     for depth in range(8):
         if plan is None or dataset is None or id(dataset) in seen:

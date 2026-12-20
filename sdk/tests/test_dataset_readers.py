@@ -349,3 +349,20 @@ def test_plain_dataset_conventions_without_library_metadata():
         assert dataset_info(Refuses(), name="known", dataset_readers=[]) == {"name": "known"}
     with pytest.warns(RuntimeWarning, match="dataset access.*LookupError"):
         assert dataset_info(Wrapper(), revision="kept") == {"revision": "kept"}
+
+
+def test_unprintable_explicit_revision_does_not_escape_into_training():
+    class BadVersion:
+        def __str__(self):
+            raise ValueError("invalid version")
+
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink) as session:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            session.data([0], dataset_revision=BadVersion(), dataset_name="known")
+            session.step()
+    assert sink.records[0]["data"]["dataset"] == {"name": "known"}
+    assert "dataset_revision" not in sink.records[0]["data"]
+    with pytest.warns(RuntimeWarning, match="dataset access.*invalid version"):
+        assert dataset_info(None, revision=BadVersion(), name="known") == {"name": "known"}

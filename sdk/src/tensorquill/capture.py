@@ -2927,7 +2927,7 @@ class Session:
                 indices = list(indices)
             ref = batch_reference(indices, batch_index=batch_index, shard=shard, offset=offset)
         ds = dataset if isinstance(dataset, Mapping) else (
-            dataset_info(None, revision=dataset_revision, name=dataset_name)
+            dataset_info(None, revision=dataset_revision, name=dataset_name, session=self)
             if (dataset_revision is not None or dataset_name is not None)
             else None
         )
