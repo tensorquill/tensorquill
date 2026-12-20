@@ -2154,7 +2154,8 @@ def _saved_comparison(plan, model, names, found, compare, folder=None, read_json
         if getattr_static(reader, "saved_names", None) is None:
             continue
         try:
-            if getattr_static(reader, "_compare", None) is not None:
+            owner = next(cls for cls in reader.__mro__ if "saved_names" in vars(cls))
+            if "_compare" in vars(owner):
                 result = reader._compare(model, names, _named_back, compare, folder, read_json)
                 if result is not None:
                     return result

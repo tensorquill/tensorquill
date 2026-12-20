@@ -21,7 +21,7 @@ class PeftCheckpointReader:
         adapter = _peft_adapter(model)
         if adapter is None:
             return None
-        return {name: saved for name in names if (saved := _saved_name(name, adapter)) is not None} or None
+        return _saved_names(names, adapter)
 
     @staticmethod
     def _compare(model, names, rename, compare, folder, read_json):
@@ -97,6 +97,11 @@ def _saved_name(name: str, adapter: str) -> str | None:
     return None
 
 
+def _saved_names(names, adapter):
+    mapping = {name: saved for name in names if (saved := _saved_name(name, adapter)) is not None}
+    return mapping if mapping and len(set(mapping.values())) == len(mapping) else None
+
+
 def _peft_table(model: Any, names: dict[str, tuple[list[int], str, int | None]], adapter: str | None = None
                 ) -> tuple[str, dict[str, tuple[list[int], str, int | None]], dict[str, str]] | None:
     """For a `peft` model: an adapter's name (the active one unless `adapter` names another), its tensors by the names
@@ -106,16 +111,11 @@ def _peft_table(model: Any, names: dict[str, tuple[list[int], str, int | None]],
     adapter = adapter if adapter is not None else _peft_adapter(model)
     if adapter is None:
         return None
-    table: dict[str, tuple[list[int], str, int | None]] = {}
-    back: dict[str, str] = {}
-    for name, row in names.items():
-        saved = _saved_name(name, adapter)
-        if saved is None:
-            continue
-        if saved in table:
-            return None
-        table[saved], back[saved] = row, name
-    return (adapter, table, back) if table else None
+    mapping = _saved_names(names, adapter)
+    if not mapping:
+        return None
+    back = {saved: live for live, saved in mapping.items()}
+    return adapter, {saved: names[live] for saved, live in back.items()}, back
 
 
 def _whole(tensors: Mapping[str, Any]) -> bool:

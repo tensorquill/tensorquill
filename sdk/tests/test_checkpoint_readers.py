@@ -360,6 +360,12 @@ def test_checkpoint_saved_names_and_config_identity(tmp_path):
     got = tq.load_manifest(state, model, checkpoint_readers=[Renamed])
     assert got["tensors"]["state"] == "compared"
     assert got["tensors"]["missing"]["names"] == ["bias"]
+
+    class CustomAdapter(PeftCheckpointReader):
+        name = "translated"
+        saved_names = staticmethod(Renamed.saved_names)
+
+    assert tq.load_manifest(state, model, checkpoint_readers=[CustomAdapter]) == got
     with pytest.warns(RuntimeWarning, match="ambiguous"):
         note = tq.load_manifest(state, model, checkpoint_readers=[Ambiguous, Renamed])
     assert note["tensors"]["why"] == "checkpoint reader ambiguous (saved_names): invalid or colliding saved names"
