@@ -150,7 +150,7 @@ def _moved(session, names, steps, grad, grad_seen, weight_seen, state, written):
                         and name not in written and name not in exempt):
                     moved[name] = "weight changed, but no gradient was there when gradients were read " + stretch
             for name, row in zip(names, grad[i]):
-                if (row[3] == 0 and name in (seen.get("from_main") or ()) and name in state["had"]
+                if (row[3] == 0 and name in seen.get("zero_reasons", {}) and name in state["had"]
                         and name not in state["nonzero"] and name not in state["said"] and name not in written):
                     moved[name] = "weight changed, but its main_grad was all zero at every read " + stretch
             if moved:
@@ -333,8 +333,9 @@ def _hand_block(names, n_layers, steps, layer_seen, grad_cols, weight_seen, grad
 
 
 def _check(names: list[str]) -> dict:
+    reason = "weight changed, but its main_grad was all zero at every read at steps {start} to {step}"
     return {"ownership": {"state": "unknown", "reason": "given by the test"}, "dtypes": {"float64": len(names)},
-            "from_main": frozenset(names[6:7])}
+            "zero_reasons": {names[6]: reason}}
 
 
 def test_a_block_built_by_hand_equals_the_row_by_row_reading():
