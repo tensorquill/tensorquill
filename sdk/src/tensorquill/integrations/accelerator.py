@@ -41,7 +41,7 @@ class Watch:
         self._count_step = -1
         self._backward_total = 0
         self._ambiguous = False
-        self._metric_warning = False
+        self._unreadable_sources: set[str] = set()
         self._restore_close: Any = None
         self._loss: Any = None
         self._loss_step = -1
@@ -279,6 +279,13 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
     return result
 
 
+def _warn_observers(watched: list[Watch], source: str) -> None:
+    for watch in watched:
+        if source not in watch._unreadable_sources and watch in _live():
+            watch._unreadable_sources.add(source)
+            warn_safely(f"TensorQuill could not record an Accelerate {source} observation.")
+
+
 def _log(original: Any, self: Any, values: Any, *args: Any, **kwargs: Any) -> Any:
     step = args[0] if args else kwargs.get("step")
     watched = [w for w in _owners(self) if w._metrics]
@@ -308,11 +315,9 @@ def _log(original: Any, self: Any, values: Any, *args: Any, **kwargs: Any) -> An
                         try:
                             watch.session.log({name: value}, step=step)
                         except Exception:
-                            if not watch._metric_warning:
-                                watch._metric_warning = True
-                                warn_safely("TensorQuill could not record an Accelerate metric.")
+                            _warn_observers([watch], "metric")
     except Exception:
-        pass
+        _warn_observers(watched, "log")
     return result
 
 
@@ -322,17 +327,17 @@ def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
             try:
                 watch.session.checkpoint_files(folder, event=event, record_folder=watch._record_folder)
             except Exception:  # noqa: BLE001 - a manifest never fails a save or a load
-                pass
+                _warn_observers([watch], event)
 
 
 def _save_state(original: Any, self: Any, output_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
-    watched = _owners(self)
+    watched = [w for w in _owners(self) if w.checkpoints]
     location = original(self, output_dir, *args, **kwargs)
     try:
         if self.is_main_process is True and self.distributed_type not in ("DEEPSPEED", "FSDP", "MEGATRON_LM"):
             _note_folder(watched, location, "save")
     except Exception:
-        pass
+        _warn_observers(watched, "save")
     _restore_if_unused()
     return location
 
@@ -342,13 +347,14 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
     own load-state pre-hook is handed (`register_load_state_pre_hook`, removed again after the call), so a load with
     no folder records the newest automatically named checkpoint Accelerate picked, and a folder given as `~/...`
     the expanded one it read (both read in Accelerate 1.0.0 and 1.16.0). Without a resolution, omit the note."""
-    watched = _owners(self)
-    if not any(w.checkpoints for w in watched):
+    watched = [w for w in _owners(self) if w.checkpoints]
+    if not watched:
         return original(self, input_dir, *args, **kwargs)
     picked: list[Any] = [None]
     try:
         handle = self.register_load_state_pre_hook(lambda models, folder: picked.__setitem__(0, folder))
     except Exception:
+        _warn_observers(watched, "load hook")
         handle = None
     try:
         result = original(self, input_dir, *args, **kwargs)
@@ -357,7 +363,7 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
             try:
                 handle.remove()
             except Exception:
-                pass
+                _warn_observers(watched, "load hook cleanup")
     _note_folder(watched, picked[0], "load")
     _restore_if_unused()
     return result

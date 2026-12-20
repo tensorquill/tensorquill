@@ -380,8 +380,11 @@ def test_unconfirmed_accelerate_save_and_broken_load_cleanup(tmp_path, monkeypat
         watch_accelerator(session)
         _loop(accel, model, optimizer, torch.randn(1, 2, 4))
         assert accel.save_state(folder) is None
-        with pytest.raises(ValueError, match="does not exist"):
-            accel.load_state(str(tmp_path / "absent"))
+        with pytest.warns(RuntimeWarning, match="load hook cleanup") as seen:
+            for _ in range(2):
+                with pytest.raises(ValueError, match="does not exist"):
+                    accel.load_state(str(tmp_path / "absent"))
+        assert len(seen) == 1
     assert len(sink.records) == 1 and "checkpoint" not in sink.records[0]
 
 
@@ -611,3 +614,28 @@ def test_bound_watch_cannot_count_a_step_ended_inside_backward(monkeypatch):
             accelerator.backward(model(torch.ones(1, 4)).square().mean())
     assert [r["step"] for r in sink.records] == [0, 1]
     assert all("microbatches" not in r and "train/loss" in r["scalars"] for r in sink.records)
+
+
+def test_accelerate_observer_failure_warns_once_per_source(tmp_path, monkeypatch):
+    import warnings
+
+    class Broken(dict):
+        def items(self):
+            raise RuntimeError("bad metric mapping")
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("bad note")
+
+    accel, model, opt = _setup()
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+        watch_accelerator(session, accelerator=accel, metrics=True)
+        monkeypatch.setattr(session, "checkpoint_files", fail)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for n in (1, 2):
+                accel.log(Broken(), step=n)
+                assert accel.save_state(str(tmp_path / str(n))) is not None
+        for source in ("log", "save"):
+            assert sum(f"Accelerate {source}" in str(w.message) for w in caught) == 1
+        _loop(accel, model, opt, torch.ones(1, 2, 4))
+        assert session.next_step == 1
