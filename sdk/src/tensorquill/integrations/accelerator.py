@@ -169,7 +169,11 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         _restore_if_unused()
         raise
     for watch, step in watched:
-        watch._add_loss(loss, self.gradient_accumulation_steps, step)
+        try:
+            unscaled = kwargs.get("scale_wrt_gas") is False and self.distributed_type == "DEEPSPEED"
+            watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step)
+        except Exception:
+            pass
     _restore_if_unused()
     return result
 

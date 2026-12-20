@@ -248,3 +248,22 @@ def test_accelerate_explicit_dry_run():
         losses, _ = _loop(accelerator, model, optimizer, torch.randn(2, 8, 4))
     assert [r["step"] for r in sink.records] == [0, 1]
     assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx(losses)
+
+
+def test_backward_with_scaling_explicitly_disabled(monkeypatch):
+    # Stand in for the engine boundary. Trainer has already divided a loss on this path.
+    def backward(self, loss, *, scale_wrt_gas):
+        assert scale_wrt_gas is False
+        loss.backward()
+
+    accelerator, model, optimizer = _setup(accumulate=4)
+    monkeypatch.setattr(Accelerator, "backward", backward)
+    monkeypatch.setattr(Accelerator, "distributed_type", "DEEPSPEED")
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session)
+        losses = [model(torch.ones(2, 4)).square().mean() / 4 for _ in range(4)]
+        for loss in losses:
+            accelerator.backward(loss, scale_wrt_gas=False)
+        optimizer.step()
+    assert sink.records[0]["scalars"]["train/loss"] == pytest.approx(sum(l.item() for l in losses))
