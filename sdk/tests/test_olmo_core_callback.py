@@ -1109,3 +1109,18 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     for row in metrics:
         assert row["whole"] is True and row["scalars"][metric] > 0
     assert steps[-1]["checkpoint"]["save"]["after_step"] == 3
+
+
+def test_second_olmo_fit_reports_closed_capture(tmp_path, out, caplog):
+    trainer = _build(_configs(tmp_path, steps=4))
+    callback = TensorQuillCallback(run_id=RUN)
+    trainer.add_callback("tensorquill", callback)
+    trainer.fit()
+    first = _rows(out)
+    assert [r["step"] for r in _records(out)] == [1, 2, 3, 4]
+    trainer.max_duration = Duration.steps(7)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filterwarnings("error", message="TensorQuill")
+        trainer.fit()
+    assert trainer.global_step == 7 and first == _rows(out)
+    assert len([m for m in _said(caught, caplog.records) if "another fit" in m]) == 1

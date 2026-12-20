@@ -201,6 +201,10 @@ class TensorQuillCallback(Callback):
 
     def pre_train(self) -> None:
         if self._started or self._off:
+            if not self._off and self.session is not None and self.session.closed:
+                self._off = True
+                warn_safely("TensorQuill's OLMo-core callback has already closed. It cannot record another fit "
+                            "on this trainer. Training continues without capture.")
             return
         self._started = True
         self._guarded("pre_train", self._start)
