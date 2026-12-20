@@ -166,7 +166,10 @@ class TensorQuillCallback(TrainerCallback):
         train_dataloader: Any = None,
         **_: Any,
     ) -> None:
-        if self.session is not None and self._train_running():
+        frame, trainer, given, resume_state = _training_frame(self)
+        # A fresh train() replaces TrainerState and can reuse the exact frame id of an interrupted one.
+        if (self.session is not None and (self._owner_state is state or trainer is not self._trainer)
+                and self._train_running()):
             if self._owner_state is not state:
                 warn_safely("TensorQuill callback is already recording another Trainer. Use one callback per trainer.")
             return
@@ -183,7 +186,7 @@ class TensorQuillCallback(TrainerCallback):
         if ("routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled"))
                 and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
             kwargs["routers"] = "auto"
-        self._training, self._trainer, given, resume_state = _training_frame(self)
+        self._training, self._trainer = frame, trainer
         try:
             base = getattr(self._trainer, "model", model)
             if base is not None and _compiled_models.get(id(base)) is base:
