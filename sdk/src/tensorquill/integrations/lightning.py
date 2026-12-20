@@ -21,6 +21,7 @@ from ..tracker import brief_error, warn_safely
 
 
 _NON_SCALAR = object()
+_UNREADABLE = object()
 _compiled_models: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 
 
@@ -175,7 +176,10 @@ class TensorQuillCallback(L.Callback):
         kwargs = dict(self.init_kwargs)
         if kwargs.get("run_id") is None and trainer.is_global_zero:
             kwargs["run_id"] = _logger_run_id(trainer)
-        scaler = getattr(trainer.precision_plugin, "scaler", None)
+        try:
+            scaler = getattr(trainer.precision_plugin, "scaler", None)
+        except Exception:
+            scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", max(trainer.global_step, self._loaded_step))
@@ -258,13 +262,16 @@ class TensorQuillCallback(L.Callback):
     @_during_fit
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
-            if loss.numel() != 1:
-                self._loss = _NON_SCALAR
-                return
-            if self._loss is _NON_SCALAR:
-                return
-            loss = _unscaled(trainer, loss.detach()).reshape(())
-            self._loss = loss if self._loss is None else self._loss + loss
+            try:
+                if loss.numel() != 1:
+                    self._loss = _NON_SCALAR
+                    return
+                if self._loss is _NON_SCALAR or self._loss is _UNREADABLE:
+                    return
+                loss = _unscaled(trainer, loss.detach()).reshape(())
+                self._loss = loss if self._loss is None else self._loss + loss
+            except Exception:
+                self._loss = _UNREADABLE
 
     @_during_fit
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
@@ -272,7 +279,9 @@ class TensorQuillCallback(L.Callback):
             if self.session is not None and self._count_batches:
                 self.session.record_microbatches(self._backwards or None)
                 self._backwards = 0
-            if self.session is not None and self._loss is not None:
+            if self._loss is _UNREADABLE:
+                self._loss = None
+            if self.session is not None and self._loss is not None and self.loss_name is not None:
                 if self._loss is _NON_SCALAR:
                     if not self._loss_warned:
                         self._loss_warned = True
@@ -454,11 +463,8 @@ def _unscaled(trainer: L.Trainer, loss: Any) -> Any:
     scaler = getattr(trainer.precision_plugin, "scaler", None)
     if scaler is None or not isinstance(loss, torch.Tensor):
         return loss
-    try:
-        scale = scaler.scale(torch.ones((), dtype=torch.float32, device=loss.device))
-        return (loss / scale).reshape(loss.shape)
-    except Exception:  # noqa: BLE001  nothing here may stop the fit: the loss as given
-        return loss
+    scale = scaler.scale(torch.ones((), dtype=torch.float32, device=loss.device))
+    return (loss / scale).reshape(loss.shape)
 
 
 def _logger_run_id(trainer: L.Trainer) -> str | None:
