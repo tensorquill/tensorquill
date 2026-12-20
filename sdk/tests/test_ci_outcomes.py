@@ -479,6 +479,7 @@ def test_duplicate_json_keys_cannot_replace_a_failed_result_with_a_pass(gate):
     ("olmo-core", "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop"),
 ])
 def test_each_integration_twin_must_run_and_pass_in_its_framework_job(gate, group, case):
+    """Integration parity (Dec 2026). A skip fails coverage in the job assigned to each twin."""
     from test_ci_workflow import job
 
     reports, _, run = gate

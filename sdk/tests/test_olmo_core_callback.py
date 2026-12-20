@@ -52,7 +52,7 @@ from olmo_core.utils import seed_all  # noqa: E402
 import tensorquill  # noqa: E402
 from tensorquill.integrations.olmo_core import TensorQuillCallback  # noqa: E402
 
-from test_integration_twins import assert_same_records, capture, twin_paths  # noqa: E402, F401
+from test_integration_twins import assert_same_records  # noqa: E402
 
 RUN = "olmo-tiny"
 SEQ, VOCAB = 16, 32
@@ -916,21 +916,8 @@ def _without_wall_clock(records):
     return [{k: v for k, v in r.items() if k not in WALL_CLOCK} for r in records]
 
 
-@pytest.mark.parametrize("marked", [True, False], ids=["marked", "not-marked"])
-def test_the_dry_run_batch_is_left_out_of_the_first_record(tmp_path, out, monkeypatch, marked):
-    """Every record, the first included, equals that of a reference run in which the test replaces OLMo-core's dry run
-    with nothing and the marker with one that marks nothing (its mock batch is drawn from a generator of its own, so the
-    global stream is the same either way). The test runs the dry run with the embeddings scaled by 100 and puts them back exactly after it, so the dry run's
-    activations are larger than any step's and its largest magnitude would be kept as the first step's.
-    `not-marked`: with `Session.not_a_step` made to mark nothing, the first record differs, so the test can fail.
-    The checkpoint saves are left out of the comparison: the two runs save into folders of their own."""
-    if not marked:
-        from tensorquill.capture import Session
-        from tensorquill.capture_step import NotAStep
-
-        monkeypatch.setattr(Session, "not_a_step", lambda self: NotAStep())
-    trainer = _build(_configs(tmp_path / "run", steps=6))
-    trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
+def _fit_with_large_dry_run(trainer):
+    """Make a leaked dry run dominate the first update's largest activation."""
     dry_runs = []
     real = trainer.train_module.train_batch
     embeddings = trainer.train_module.model.embeddings.weight
@@ -951,6 +938,24 @@ def test_the_dry_run_batch_is_left_out_of_the_first_record(tmp_path, out, monkey
     trainer.train_module.train_batch = train_batch
     trainer.fit()
     assert dry_runs[0] is True and dry_runs.count(True) == 1
+
+
+@pytest.mark.parametrize("marked", [True, False], ids=["marked", "not-marked"])
+def test_the_dry_run_batch_is_left_out_of_the_first_record(tmp_path, out, monkeypatch, marked):
+    """Every record, the first included, equals that of a reference run in which the test replaces OLMo-core's dry run
+    with nothing and the marker with one that marks nothing (its mock batch is drawn from a generator of its own, so the
+    global stream is the same either way). The test runs the dry run with the embeddings scaled by 100 and puts them back exactly after it, so the dry run's
+    activations are larger than any step's and its largest magnitude would be kept as the first step's.
+    `not-marked`: with `Session.not_a_step` made to mark nothing, the first record differs, so the test can fail.
+    The checkpoint saves are left out of the comparison: the two runs save into folders of their own."""
+    if not marked:
+        from tensorquill.capture import Session
+        from tensorquill.capture_step import NotAStep
+
+        monkeypatch.setattr(Session, "not_a_step", lambda self: NotAStep())
+    trainer = _build(_configs(tmp_path / "run", steps=6))
+    trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
+    _fit_with_large_dry_run(trainer)
     reference_out = tmp_path / "reference-records"
     with pytest.MonkeyPatch.context() as patch:
         from tensorquill.capture import Session
@@ -1041,12 +1046,29 @@ def test_the_callback_refuses_the_old_name_update_adapters_when_made_as_an_inven
     assert said["update_adapters"] == said["made_up_option"]
 
 
-def test_olmo_core_records_match_the_plain_loop(tmp_path, twin_paths):
-    """Three updates, two microbatches each, a reduced scalar per update and one synchronous final save."""
+@pytest.fixture
+def olmo_twin_paths(tmp_path):
+    """Restore the random generators seeded by the CPU trainer."""
+    import random
+
+    python_state, numpy_state = random.getstate(), np.random.get_state()
+    with torch.random.fork_rng(devices=[]):
+        try:
+            yield tmp_path / "integration" / "twins.rank0.jsonl", tmp_path / "plain" / "twins.rank0.jsonl"
+        finally:
+            random.setstate(python_state)
+            np.random.set_state(numpy_state)
+
+
+def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
+    """Integration parity on CPU (Dec 2026). The plain loop starts directly at the first update, so the
+    trainer's large dry run must leave no trace. Compare the reduced scalar rows and final save too."""
     from copy import deepcopy
     from itertools import islice
 
-    actual, plain = twin_paths
+    from _integration_training import capture
+
+    actual, plain = olmo_twin_paths
     configs = _configs(tmp_path, steps=3)
     trainer = _build(configs)
     trainer.callbacks["checkpointer"].pre_train_checkpoint = False
@@ -1054,12 +1076,12 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, twin_paths):
     model = deepcopy(trainer.train_module.model)
     metric = "optim/total grad norm"
     trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **capture(actual)))
-    trainer.fit()
+    _fit_with_large_dry_run(trainer)
 
     loader = configs["data_loader"].build(configs["dataset"].build())
     loader.reshuffle(1)
     optim = torch.optim.AdamW(model.parameters(), lr=LR)
-    with tensorquill.init(model, auto_step=False, **capture(plain)) as session:
+    with tensorquill.init(model, auto_step=False, mirror_scalars=False, **capture(plain)) as session:
         for step, batch in enumerate(islice(loader, 3), 1):
             for tokens in batch["input_ids"].chunk(2):
                 labels = torch.nn.functional.pad(tokens[:, 1:], (0, 1), value=-100)

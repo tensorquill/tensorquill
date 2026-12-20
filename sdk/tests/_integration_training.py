@@ -1,0 +1,130 @@
+"""CPU training pairs for test_integration_twins. Run one pair per process."""
+
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+
+import torch
+from torch import nn
+from torch.utils.data import DataLoader, RandomSampler
+
+import tensorquill
+
+
+def capture(path):
+    return dict(run_id="twins", sink=tensorquill.JsonlSink(str(path)), capture="full", every=2,
+                system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True)
+
+
+def examples():
+    return [{"input_ids": torch.arange(i, i + 4), "labels": torch.ones(4)} for i in range(12)]
+
+
+def batches():
+    return DataLoader(examples(), batch_size=2)
+
+
+class Model(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = nn.Linear(4, 4)
+        nn.init.constant_(self.net.weight, 0.25)
+        nn.init.zeros_(self.net.bias)
+
+    def forward(self, input_ids, labels):
+        return {"loss": (self.net(input_ids.float()) - labels).square().mean()}
+
+
+def optimizer(model):
+    return torch.optim.SGD(model.parameters(), lr=0.01)
+
+
+def plain_loop(path, *, record_batches):
+    model = Model()
+    optim = optimizer(model)
+    with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path)) as session:
+        if record_batches:
+            dataset = examples()
+            sampler = RandomSampler(dataset, generator=torch.Generator().manual_seed(42))
+            loader = DataLoader(dataset, sampler=sampler, batch_size=2)
+            _, shuffle, rank = tensorquill.sampler_info(loader)
+            tap = tensorquill.tap_sampler(loader.batch_sampler)
+            assert tap is not None
+            stack.callback(tap.close)
+        else:
+            loader = batches()
+        total = 0
+        for index, batch in enumerate(loader):
+            if record_batches:
+                session.data(tap.pop_indices(), epoch=0, sampler_epoch=0, shuffle=shuffle, data_rank=rank,
+                             batch_index=index, batch_ref=True, batch=batch, shift_labels=False)
+            loss = model(**batch)["loss"] / 2
+            loss.backward()
+            total += loss.detach()
+            if index % 2 == 1:
+                session.log({"train/loss": total})
+                nn.utils.clip_grad_norm_(model.parameters(), 0.05)
+                optim.step()
+                optim.zero_grad()
+                total = 0
+
+
+def lightning(actual):
+    import lightning.pytorch as L
+    from tensorquill.integrations.lightning import TensorQuillCallback
+
+    class Module(Model, L.LightningModule):
+        def training_step(self, batch, batch_idx):
+            return self(**batch)
+
+        def configure_optimizers(self):
+            return optimizer(self)
+
+    model = Module()
+    callback = TensorQuillCallback(**capture(actual))
+    trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_epochs=1,
+                        callbacks=[callback], accumulate_grad_batches=2, gradient_clip_val=0.05,
+                        logger=False, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
+    trainer.fit(model, batches())
+
+
+def accelerate(actual):
+    from accelerate import Accelerator
+    from tensorquill.integrations.accelerator import watch_accelerator
+
+    accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
+    model = Model()
+    model, optim, loader = accelerator.prepare(model, optimizer(model), batches())
+    with tensorquill.init(model, **capture(actual)) as session:
+        watch_accelerator(session)
+        for batch in loader:
+            with accelerator.accumulate(model):
+                accelerator.backward(model(**batch)["loss"])
+                if accelerator.sync_gradients:
+                    accelerator.clip_grad_norm_(model.parameters(), 0.05)
+                optim.step()
+                optim.zero_grad()
+
+
+def hugging_face(actual):
+    from transformers import Trainer, TrainingArguments
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    model = Model()
+    args = TrainingArguments(output_dir=str(actual.parent), num_train_epochs=1, per_device_train_batch_size=2,
+                             gradient_accumulation_steps=2, lr_scheduler_type="constant", max_grad_norm=0.05,
+                             seed=42, data_seed=42, use_cpu=True, save_strategy="no", disable_tqdm=True,
+                             report_to="none")
+    callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False, **capture(actual))
+    trainer = Trainer(model=model, args=args, train_dataset=examples(), optimizers=(optimizer(model), None),
+                      callbacks=[callback])
+    try:
+        trainer.train()
+    finally:
+        callback.close()
+
+
+if __name__ == "__main__":
+    name, actual, plain = sys.argv[1:]
+    plain_loop(Path(plain), record_batches=name == "trainer")
+    {"lightning": lightning, "accelerate": accelerate, "trainer": hugging_face}[name](Path(actual))
