@@ -950,6 +950,7 @@ def _observed(state: ProbeState, reader: Any) -> Iterator[bool]:
     finally:
         state.observer = None
         with _sdpa_lock:
+            released = {}
             for slot in reversed(slots):
                 wrapper, original, count = _bindings[slot]
                 if count > 1:
@@ -957,8 +958,16 @@ def _observed(state: ProbeState, reader: Any) -> Iterator[bool]:
                 else:
                     del _bindings[slot]
                     owner, attr = slot
+                    released[id(wrapper)] = (wrapper, original)
                     if vars(owner).get(attr) is wrapper:
-                        setattr(owner, attr, original)
+                        vars(owner)[attr] = original
+            # A lazy import during the pass can retain a wrapper beyond the last owner.
+            if released and hasattr(reader, "_aliases"):
+                for owner, attr, _ in reader._aliases():
+                    current = vars(owner).get(attr)
+                    pair = released.get(id(current))
+                    if pair and current is pair[0]:
+                        vars(owner)[attr] = pair[1]
 
 
 def _uninstall_sdpa() -> None:

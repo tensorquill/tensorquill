@@ -23,6 +23,7 @@ class FlashAttentionReader:
     """Observe the arguments of late-bound dense FlashAttention calls during the probe."""
 
     name = "flash_attn"
+    _aliases = staticmethod(_flash_aliases)
 
     @staticmethod
     def _bindings(original):

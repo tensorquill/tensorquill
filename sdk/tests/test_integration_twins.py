@@ -114,6 +114,18 @@ def test_transformers_flash_binding(monkeypatch):
     assert "attention_not_read" not in probe and "attention_note" not in probe
     assert utils._flash_fn is _dense and model.config._attn_implementation == "flash_attention_2"
 
+    for attr in ("_loaded_implementation", "_flash_fn", "_flash_varlen_fn", "_flash_with_kvcache_fn",
+                 "_pad_fn", "_unpad_fn", "_process_flash_kwargs_fn", "_process_with_kvcache_kwargs_fn"):
+        monkeypatch.setattr(utils, attr, None)
+    monkeypatch.setattr(utils, "_lazy_imports", lambda *a, **kw: (mod.flash_attn_func, _dense, None, None, None))
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False, probe=torch.arange(12).view(2, 6),
+                 probe_every=1, attention_readers=[FlashAttentionReader()]) as session:
+        for _ in range(2):
+            session.step()
+            assert utils._flash_fn is _dense
+    assert [len(r["probe"]["attention"]) for r in sink.records] == [2, 2]
+
 
 def _restore_with_readers(callback, folder, package):
     from types import SimpleNamespace
