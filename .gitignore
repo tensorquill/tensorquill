@@ -23,6 +23,8 @@ tensorlens-out/
 /*.jsonl
 /*.evidence.json
 
+/CHANGELOG.md
+
 # Maintainers' working records, kept beside the repository and not in it
 /planning/
 /*_CONTRACT.md
