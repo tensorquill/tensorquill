@@ -541,3 +541,25 @@ def test_accelerate_interruption_discards_the_abandoned_group():
     record, = sink.records
     assert record["microbatches"] == 1
     assert record["scalars"]["train/loss"] == pytest.approx(losses[0])
+
+
+def test_failed_second_count_does_not_leave_a_partial_update(monkeypatch):
+    import warnings
+
+    accel, model, opt = _setup(accumulate=2)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session, warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        watch_accelerator(session, accelerator=accel, count_microbatches=True)
+        report = session.record_microbatches
+
+        def fail_second(count):
+            if count == 2:
+                raise RuntimeError("cannot record the count")
+            report(count)
+
+        monkeypatch.setattr(session, "record_microbatches", fail_second)
+        before = model[-1].bias.detach().clone()
+        _loop(accel, model, opt, torch.ones(2, 2, 4))
+        assert not torch.equal(model[-1].bias, before)
+    assert not sink.records
