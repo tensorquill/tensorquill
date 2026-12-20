@@ -79,6 +79,8 @@ def test_accelerate_records_match_the_plain_loop(tmp_path):
         pytest.skip("Accelerate is not installed")
     extra = compare_training(tmp_path / "extended", "accelerate", extra=True)
     assert [r["scalars"]["score"] for r in extra if "seq" in r] == [1, 3, 5]
+    assert [r["checkpoint"][key]["folder"] for r in extra if "checkpoint" in r
+            for key in r["checkpoint"] if key in ("save", "load")] == [str(tmp_path / "extended" / "save")] * 2
     rows = compare_training(tmp_path, "accelerate")
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
 

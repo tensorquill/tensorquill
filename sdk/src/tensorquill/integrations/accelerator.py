@@ -34,7 +34,7 @@ class Watch:
         self.session = session
         self.loss_name = loss_name
         self.checkpoints = checkpoints
-        self._metrics = False
+        self._metrics = self._record_folder = False
         self._accelerator: Any = None
         self._count_microbatches = False
         self._count_step = -1
@@ -74,6 +74,7 @@ class Watch:
 def watch_accelerator(
     session: Session, *, loss_name: str | None = "train/loss", checkpoints: bool = True, data_wait: bool = True,
     accelerator: Accelerator | None = None, count_microbatches: bool = False, metrics: bool = False,
+    record_folder: bool = False,
 ) -> Watch:
     """Record what goes through any `Accelerator` for `session`'s model, until the session
     or the returned `Watch` is closed.
@@ -117,7 +118,8 @@ def watch_accelerator(
     watch._accelerator = accelerator
     watch._count_microbatches = accelerator is not None and count_microbatches is True
     watch._metrics = accelerator is not None and metrics is True
-    if accelerator is None and (count_microbatches or metrics):
+    watch._record_folder = accelerator is not None and record_folder is True
+    if accelerator is None and (count_microbatches or metrics or record_folder):
         warn_safely("TensorQuill needs accelerator= for the requested observations.")
     with _registry_lock:
         for existing in _live():
@@ -260,7 +262,7 @@ def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
     for watch in watched:
         if watch in _live() and watch.checkpoints and folder is not None:
             try:
-                watch.session.checkpoint_files(folder, event=event)
+                watch.session.checkpoint_files(folder, event=event, record_folder=watch._record_folder)
             except Exception:  # noqa: BLE001 - a manifest never fails a save or a load
                 pass
 
@@ -268,7 +270,11 @@ def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
 def _save_state(original: Any, self: Any, output_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
     watched = _owners(self)
     location = original(self, output_dir, *args, **kwargs)
-    _note_folder(watched, location, "save")
+    try:
+        if self.is_main_process is True and self.distributed_type not in ("DEEPSPEED", "FSDP", "MEGATRON_LM"):
+            _note_folder(watched, location, "save")
+    except Exception:
+        pass
     _restore_if_unused()
     return location
 

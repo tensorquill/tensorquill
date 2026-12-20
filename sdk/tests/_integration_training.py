@@ -86,6 +86,9 @@ def plain_loop(path, name, extra=None):
                 total = 0
                 if extra and name == "accelerate":
                     session.log({"score": index}, step=index // 2)
+                    if index == 1:
+                        session.checkpoint_files(extra, event="save", record_folder=True)
+                        session.checkpoint_files(extra, event="load", record_folder=True)
                 if extra and name == "lightning" and index == 5:
                     state = torch.load(extra / "final.ckpt", weights_only=False, map_location="cpu")
                     session.checkpoint(state, folder=extra)
@@ -127,7 +130,8 @@ def accelerate(actual, extra=None):
     model = Model()
     model, optim, loader = accelerator.prepare(model, optimizer(model), batches())
     with tensorquill.init(model, **capture(actual)) as session:
-        watch_accelerator(session, accelerator=accelerator, count_microbatches=True, metrics=bool(extra))
+        watch_accelerator(session, accelerator=accelerator, count_microbatches=True,
+                          metrics=bool(extra), record_folder=bool(extra))
         with session.not_a_step():
             accelerator.backward(model(**next(iter(batches())))["loss"])
             optim.zero_grad()
@@ -140,6 +144,9 @@ def accelerate(actual, extra=None):
                 optim.zero_grad()
                 if extra and accelerator.sync_gradients:
                     accelerator.log({"score": index}, step=index // 2)
+                    if index == 1:
+                        accelerator.save_state(str(extra))
+                        accelerator.load_state(str(extra))
 
 
 def hugging_face(actual):

@@ -383,3 +383,30 @@ def test_unconfirmed_accelerate_save_and_broken_load_cleanup(tmp_path, monkeypat
         with pytest.raises(ValueError, match="does not exist"):
             accel.load_state(str(tmp_path / "absent"))
     assert len(sink.records) == 1 and "checkpoint" not in sink.records[0]
+
+
+@pytest.mark.parametrize("automatic", [False, True])
+def test_accelerate_resolved_checkpoint_events(tmp_path, automatic):
+    from accelerate.utils import ProjectConfiguration
+
+    accel = Accelerator(cpu=True, project_config=ProjectConfiguration(
+        project_dir=str(tmp_path), automatic_checkpoint_naming=automatic))
+    model = nn.Linear(4, 1)
+    model, opt = accel.prepare(model, torch.optim.SGD(model.parameters(), lr=.01))
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session, accelerator=accel, record_folder=True)
+        _loop(accel, model, opt, torch.randn(1, 2, 4))
+        folder = accel.save_state(str(tmp_path / "custom"))
+        accel.load_state(None if automatic else folder)
+        _loop(accel, model, opt, torch.randn(1, 2, 4))
+        def fail(*args):
+            raise OSError("failed save")
+        handle = accel.register_save_state_pre_hook(fail)
+        try:
+            with pytest.raises(OSError, match="failed save"):
+                accel.save_state(str(tmp_path / "broken"))
+        finally:
+            handle.remove()
+    assert [r["checkpoint"][event]["folder"] for r, event in zip(sink.records, ("save", "load"))] == [str(folder)] * 2
+    assert len(sink.records) == 2 and "save" not in sink.records[-1]["checkpoint"]
