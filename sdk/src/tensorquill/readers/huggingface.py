@@ -4,6 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
+from . import _RestoreFailed
 from ._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int
 
 
@@ -247,8 +248,13 @@ class HuggingFaceAttentionReader:
             raise ValueError("unsupported attention implementation setting")
         try:
             _set_attention(configs, during)
-        except BaseException:
-            _set_attention(configs, before)
+        except BaseException as failure:
+            try:
+                _set_attention(configs, before)
+            except RuntimeError as error:
+                if not isinstance(failure, Exception):
+                    raise failure
+                raise _RestoreFailed("could not restore the attention implementation") from error
             raise
         return lambda: _set_attention(configs, before)
 

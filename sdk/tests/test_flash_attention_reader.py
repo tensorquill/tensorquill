@@ -323,6 +323,31 @@ def test_shipped_attention_switch_compatibility():
     assert "huggingface" in result["attention_not_read"]["model"]
     assert model.config._attn_implementation == "flash_attention_2"
     assert "switched" not in result["attention_note"]
+
+    class Stuck:
+        sub_configs = {"child": None}
+        child = Reject()
+        value = "flash_attention_2"
+
+        @property
+        def _attn_implementation(self):
+            return self.value
+
+        @_attn_implementation.setter
+        def _attn_implementation(self, value):
+            if value != "sdpa":
+                raise ValueError("rollback failed")
+            self.value = value
+
+    model = Toy()
+    model.config = Stuck()
+    with pytest.warns(RuntimeWarning) as seen:
+        rows = _train(model, attention_readers=[reader])
+    assert any("could not put back" in str(w.message) for w in seen)
+    assert "huggingface" in _probes(rows)[0]["attention_restore_failed"]["model"]
+    assert any(item["check"] == "attention_not_read" and "model" in item["modules"]
+               for item in tq.build_evidence(rows)["not_checked"])
+
     model = Toy()
     sink = tq.MemorySink()
     with tq.init(model, probe=PROBE, probe_every=1, auto_step=False, sink=sink) as session:

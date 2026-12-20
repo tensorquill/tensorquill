@@ -30,7 +30,7 @@ from torch import nn
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
 from .sink import _finite
 from .tracker import warn_safely
-from .readers import _attention_defaults, _reader_error
+from .readers import _attention_defaults, _reader_error, _RestoreFailed
 
 HIST_BINS = 64
 MAP_SIZE = 64
@@ -1179,7 +1179,10 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     undo.callback(restore, name, choice, reader.switch(module, unread))
                     switched = True
                 except Exception as error:  # noqa: BLE001  that module is named as not read
-                    state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
+                    if isinstance(error, _RestoreFailed):
+                        state.attention_restore_failed[name] = choice.refuse(None, str(error))
+                    else:
+                        state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
             if switched:
                 switch_note_only |= getattr_static(reader, "_switch_note_only", False) is True
                 try:

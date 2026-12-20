@@ -18,6 +18,10 @@ def _reader_error(error: Exception) -> str:
     return kind
 
 
+class _RestoreFailed(RuntimeError):
+    """The switch failed and its immediate rollback failed too."""
+
+
 def _attention_defaults():
     from .huggingface import HuggingFaceAttentionReader
 
