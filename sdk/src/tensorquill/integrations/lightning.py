@@ -8,6 +8,7 @@ from __future__ import annotations
 from typing import Any
 
 import lightning.pytorch as L
+from lightning.pytorch.plugins.io import TorchCheckpointIO
 import torch
 
 from .. import environment, router_registry as _router_registry
@@ -66,6 +67,7 @@ class TensorQuillCallback(L.Callback):
         self._backwards = 0
         self._in_batch = False
         self._sanity: Any = None
+        self._saving: tuple[Any, Any] | None = None
         self._loaded: dict[str, Any] | None = None
         self._loaded_step = 0
 
@@ -134,6 +136,7 @@ class TensorQuillCallback(L.Callback):
                                 "each optimizer call. Pass start_step to continue the lead optimizer's numbering.")
             except Exception:
                 pass
+        self._watch_saves(trainer)
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
             self.session.checkpoint_manifest(loaded, event="load")
@@ -190,12 +193,29 @@ class TensorQuillCallback(L.Callback):
         if self.session is not None:
             self.session.set_phase(getattr(self, "_outer_phase", "train"))
 
-    def on_save_checkpoint(self, trainer: L.Trainer, pl_module: L.LightningModule, checkpoint: dict[str, Any]) -> None:
-        """What the checkpoint holds (`session.checkpoint`): Lightning's `state_dict`,
-        `optimizer_states`, `lr_schedulers`, the precision plugin's scaler state and `loops`
-        (where the data stands)."""
-        if self.session is not None:
-            self.session.checkpoint(checkpoint, event="save")
+    def _watch_saves(self, trainer: L.Trainer) -> None:
+        """Only the synchronous writer has both the final mapping and a confirmed save."""
+        try:
+            strategy = trainer.strategy
+            if type(strategy).save_checkpoint is not L.strategies.Strategy.save_checkpoint:
+                return
+            if not trainer.is_global_zero or "save_checkpoint" in vars(strategy):
+                return
+            original = strategy.save_checkpoint
+            session = self.session
+
+            def save(checkpoint: Any, filepath: Any, *args: Any, **kwargs: Any) -> None:
+                original(checkpoint, filepath, *args, **kwargs)
+                try:
+                    if session is self.session and session is not None and type(strategy.checkpoint_io) is TorchCheckpointIO:
+                        session.checkpoint(checkpoint, event="save")
+                except Exception:
+                    warn_safely("TensorQuill could not record the Lightning save. Training continues.")
+
+            strategy.save_checkpoint = save  # type: ignore[method-assign]
+            self._saving = strategy, save
+        except Exception:
+            warn_safely("TensorQuill could not observe Lightning checkpoint saves. Training continues.")
 
     def on_load_checkpoint(self, trainer: L.Trainer, pl_module: L.LightningModule, checkpoint: dict[str, Any]) -> None:
         from ..data import load_manifest
@@ -228,6 +248,10 @@ class TensorQuillCallback(L.Callback):
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
         self._end_sanity()
+        if self._saving is not None:
+            (strategy, save), self._saving = self._saving, None
+            if vars(strategy).get("save_checkpoint") is save:
+                del strategy.save_checkpoint
         self._loss = None
         self._backwards = 0
         self._in_batch = self._count_batches = False

@@ -596,3 +596,23 @@ def test_lightning_sanity_window(tmp_path, late):
     assert phases == [(True, "eval"), (False, "eval"), (False, "eval")]
     assert [r["step"] for r in sink.records] == [0, 1, 2, 3]
     assert all("data" not in r and r["microbatches"] == 1 for r in sink.records)
+
+
+def test_failed_lightning_save_is_not_a_checkpoint(tmp_path, monkeypatch):
+    from lightning.pytorch.plugins.io import TorchCheckpointIO
+
+    def fail(*args, **kwargs):
+        raise OSError("write refused")
+
+    class Save(Module):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 0:
+                with pytest.raises(OSError, match="write refused"):
+                    self.trainer.save_checkpoint(tmp_path / "failed.ckpt")
+
+    monkeypatch.setattr(TorchCheckpointIO, "save_checkpoint", fail)
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False)
+    trainer.fit(Save())
+    assert trainer.global_step == len(sink.records) == 4
+    assert not any("save" in r.get("checkpoint", {}) for r in sink.records)
