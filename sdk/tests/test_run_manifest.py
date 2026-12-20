@@ -595,3 +595,66 @@ def test_checkpoint_statements_reach_the_store_and_judge(tmp_path):
         assert _rank_differences(served, "reader", 0, path) == []
     finally:
         assert served.stop() == 0, served.said()
+
+
+def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
+    from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
+    from test_dataset_readers import Archive, Samples
+    from test_judge_worker import _last
+    from tensorquill.data import dataset_info
+    from tensorquill.readers.huggingface import HuggingFaceDatasetReader
+    from tensorquill.readers.torchdata import TorchDataCheckpointReader
+
+    if not (HAS_BINARY and HAS_PYARROW):
+        pytest.skip("needs the server binary and pyarrow")
+    model = torch.nn.Linear(1, 1)
+    records = tmp_path / "records"
+    path = records / "plans.rank0.jsonl"
+    live = tmp_path / "live"
+    choices = [Archive, HuggingFaceDatasetReader]
+    expected = {"checkpoint": ["torchdata"], "dataset": ["archive", "huggingface"]}
+    server = real_server(live)
+    try:
+        with tensorquill.init(model, run_id="plans", auto_step=False, quiet=True, config={"n": 3},
+                              checkpoint_readers=[TorchDataCheckpointReader], dataset_readers=choices,
+                              sink=tensorquill.JsonlSink(path), endpoint=server.endpoint) as session:
+            session.data([1], dataset=dataset_info(Samples(), session=session))
+            session.step()
+            assert session.manifest["readers"] == expected
+        reports_current(live, ["plans"])
+    finally:
+        assert server.terminate() == 0
+    rows = tensorquill.load_records(path, all_attempts=True)
+    assert len(rows) == 1 and "readers" not in rows[0]
+    assert rows[0]["data"]["dataset"]["revision"] == "local"
+    sidecar = records / "plans.run.json"
+    doc = json.loads(sidecar.read_text())
+    assert doc["readers"] == expected and doc["config"] == {"n": 3}
+    assert json.loads((live / "runs/plans/run.json").read_text()) == doc
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "plans", {0: _last(rows)}), "dataset record judged")
+        code, detail = served.get("/v1/runs/plans")
+        assert code == 200 and detail["manifest"] == doc
+    finally:
+        assert served.stop() == 0, served.said()
+    assert mf.manifest_to_send(doc) == (doc, None)
+    large = dict(doc, config={"large": "x" * 60000})
+    sent, warning = mf.manifest_to_send(large)
+    assert sent == dict(doc, config={}, config_left_out=True) and "no config" in warning
+    assert len(large["config"]["large"]) == 60000
+    assert mf.manifest_to_send(dict(doc, readers={"dataset": ["x" * 60000]}))[0] is None
+    with tensorquill.init(model, run_id="plans", sink=tensorquill.JsonlSink(path), quiet=True,
+                          auto_step=False, start_step=1) as session:
+        assert dataset_info(Samples(), session=session)["revision"] == "hf"
+        session.step()
+    restarted = json.loads(sidecar.read_text())
+    assert "readers" not in restarted and restarted["created_at"] == doc["created_at"]
+    second = tensorquill.MemorySink()
+    second.other_writer = path
+    with tensorquill.init(model, sink=second, dataset_readers=choices) as secondary:
+        assert secondary.manifest is None
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with tensorquill.init(model, sink=tensorquill.MemorySink(), dataset_readers=choices) as worker:
+        assert worker.manifest is None

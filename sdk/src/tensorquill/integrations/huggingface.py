@@ -32,6 +32,7 @@ from ..data import (
 )
 from ..disabled import DisabledSession
 from ..resume_config import build_config
+from ..tracker import warn_safely
 from ..reply_endings import reply_endings_for
 
 
@@ -591,10 +592,14 @@ class _TrainerBatchWatch:
         self._ignore_index = ignore_index
         self._pad_token_id = _trainer_pad_token_id(trainer, model, pad_token_id)
         self._ids = ids
-        ds = getattr(trainer, "train_dataset", None)
-        if ds is None and train_dataloader is not None:
-            ds = getattr(train_dataloader, "dataset", None)
-        self._dataset = dataset_info(ds, revision=dataset_revision, name=dataset_name)
+        try:
+            ds = getattr(trainer, "train_dataset", None)
+            if ds is None and train_dataloader is not None:
+                ds = getattr(train_dataloader, "dataset", None)
+        except Exception as error:
+            ds = None
+            warn_safely(f"TensorQuill dataset access failed: {type(error).__name__[:100]}")
+        self._dataset = dataset_info(ds, revision=dataset_revision, name=dataset_name, session=session)
         base_loader = getattr(train_dataloader, "base_dataloader", None)
         if base_loader is None:
             base_loader = train_dataloader

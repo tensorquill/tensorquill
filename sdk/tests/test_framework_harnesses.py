@@ -526,3 +526,55 @@ def test_trainer_watches_a_hugging_face_stream(tmp_path):
     stream = datasets.Dataset.from_list(rows).to_iterable_dataset().with_format("torch")
     _train_stream(tmp_path, stream, batch_stats=True, batch_refs=True,
                   reply_endings=ReplyEndings(3, sequence_end=True, require=True))
+
+
+def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
+    import copy
+    import pickle
+    import warnings
+
+    datasets = pytest.importorskip("datasets")
+    transformers = pytest.importorskip("transformers")
+    import tensorquill as tq
+    from tensorquill.data import dataset_info
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+    from test_batch_loss_mask import _tiny_causal_lm
+    from test_dataset_readers import Archive
+
+    rows = [{"input_ids": [1, 2, 3], "labels": [1, 2, 3]}] * 4
+    info = datasets.DatasetInfo(dataset_name="alpha", builder_name="beta", config_name="c", version="2.1.0")
+    data = datasets.Dataset.from_list(rows, info=info, split="train")
+    expected = {"name": "alpha", "config": "c", "split": "train", "revision": data._fingerprint}
+    assert dataset_info(torch.utils.data.Subset(data, [0])) == expected
+    stream = data.to_iterable_dataset().with_format("torch")
+    assert dataset_info(stream) is None
+    callback = TensorQuillCallback(dataset_readers=[Archive], batch_refs=True)
+    assert copy.deepcopy(pickle.loads(pickle.dumps(callback))).init_kwargs["dataset_readers"] == [Archive]
+
+    class Broken:
+        name = "broken"
+
+        @staticmethod
+        def read(dataset, *, fields):
+            raise ValueError("no catalog")
+
+    for dataset, choices, want in ((data, [Archive], {"revision": "local"}), (data, [], None),
+                                   (data, None, expected), (stream, [Broken], None)):
+        sink = tq.MemorySink()
+        cb = TensorQuillCallback(sink=sink, batch_refs=True, dataset_readers=choices)
+        args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=1, per_device_train_batch_size=2,
+                                             report_to="none", save_strategy="no", disable_tqdm=True, use_cpu=True)
+        trainer = transformers.Trainer(model=_tiny_causal_lm(), args=args, train_dataset=dataset, callbacks=[cb])
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            trainer.train()
+            assert sink.records[0]["data"].get("dataset") == want
+            plain = tq.MemorySink()
+            with tq.init(torch.nn.Linear(1, 1), sink=plain, auto_step=False, dataset_readers=choices) as session:
+                loader = torch.utils.data.DataLoader(dataset, batch_size=2)
+                next(iter(session.watch_loader(loader, batch_refs=True)))
+                session.step()
+                if choices is None:
+                    assert "readers" not in session.manifest
+            assert plain.records[0]["data"].get("dataset") == want
+            assert sum("dataset reader broken" in str(w.message) for w in seen) == (2 if choices == [Broken] else 0)
