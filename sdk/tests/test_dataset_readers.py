@@ -389,7 +389,8 @@ def test_dataset_metadata_never_formats_samples_or_device_containers(monkeypatch
         with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink) as session:
             next(iter(session.watch_loader(loader, batch_refs=True)))
             session.step()
-        for value in ([samples], (samples,), {"dataset": samples}, samples.split):
+        for value in ([samples], (samples,), {"dataset": samples}, samples.split,
+                      SimpleNamespace(samples=samples), SimpleNamespace(wrapped=[samples])):
             ds = SimpleNamespace(info=SimpleNamespace(version=value, config_name="known"), split=value)
             assert dataset_info(ds, name=value) == {"config": "known"}
     assert not attempts

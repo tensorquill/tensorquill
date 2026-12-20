@@ -88,6 +88,14 @@ def _dataset_text(value):
         return None
     if callable(value) or (not isinstance(value, (str, bytes)) and isinstance(value, Iterable)):
         return None
+    scalars = (str, int, float, bool, bytes, type(None))
+    if type(value) not in scalars:
+        # Version and split objects have flat host fields. Formatting a record with
+        # nested values could invoke a tensor's repr, even for a CPU-only loader.
+        fields = getattr(value, "__dict__", None)
+        if (type(fields) is not dict or len(fields) > 128
+                or any(type(k) is not str or type(v) not in scalars for k, v in fields.items())):
+            return None
     return str(value).strip()[:128] or None
 
 

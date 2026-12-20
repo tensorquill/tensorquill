@@ -545,6 +545,10 @@ def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
     info = datasets.DatasetInfo(dataset_name="alpha", builder_name="beta", config_name="c", version="2.1.0")
     data = datasets.Dataset.from_list(rows, info=info, split="train")
     expected = {"name": "alpha", "config": "c", "split": "train", "revision": data._fingerprint}
+    from types import SimpleNamespace
+
+    host = SimpleNamespace(info=datasets.DatasetInfo(version=datasets.Version("2.1.0")), split=datasets.Split.TRAIN)
+    assert dataset_info(host) == {"revision": "2.1.0", "split": "train"}
     assert dataset_info(torch.utils.data.Subset(data, [0])) == expected
     stream = data.to_iterable_dataset().with_format("torch")
     assert dataset_info(stream) is None
