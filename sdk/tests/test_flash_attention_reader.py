@@ -311,6 +311,26 @@ def test_attention_selection_survives_spawn():
     from tensorquill.readers.flash_attn import FlashAttentionReader
     from tensorquill.readers.huggingface import HuggingFaceAttentionReader
 
+    model = Toy()
+    model.lookup = torch.arange(3)
+
+    class WithLookup(_Local):
+        def __init__(self):
+            super().__init__()
+            self.targets = [model, {"lookup": model.lookup}]
+
+        def modules(self, target):
+            assert self.targets[0] is target and self.targets[1]["lookup"] is target.lookup
+            return super().modules(target)
+
+    chosen = WithLookup()
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False, probe=PROBE, probe_every=1,
+                 attention_readers=[chosen]) as session:
+        session.step()
+    assert not chosen.used
+    assert "attention_reader_failed" not in sink.records[0]["probe"]
+
     local = _Local()
     readers = [local, HuggingFaceAttentionReader(), FlashAttentionReader()]
     for _ in range(2):

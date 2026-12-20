@@ -16,11 +16,13 @@ import contextlib
 import copy
 from dataclasses import dataclass
 import functools
+import gc
 from inspect import getattr_static
 import math
 import random
 import sys
 import threading
+from types import BuiltinFunctionType, FunctionType, ModuleType
 from typing import Any, Callable, Iterator, Mapping
 
 import torch
@@ -1068,6 +1070,22 @@ class _AttentionChoice:
         return named if getattr_static(self.reader, "name", None) is not None else why
 
 
+def _copy_attention_reader(reader):
+    """Copy the reader's state, keeping live tensor and module targets by identity, including in slots."""
+    memo, seen = {}, set()
+    pending = [reader]
+    while pending:
+        obj = pending.pop()
+        if id(obj) in seen:
+            continue
+        seen.add(id(obj))
+        if isinstance(obj, (nn.Module, torch.Tensor)):
+            memo[id(obj)] = obj
+        elif not isinstance(obj, (type, FunctionType, BuiltinFunctionType, ModuleType)):
+            pending.extend(gc.get_referents(obj))
+    return copy.deepcopy(reader, memo)
+
+
 def check_attention_readers(readers: Any, probe: Any, model: nn.Module) -> list[_AttentionChoice]:
     """Freeze names and selection before opening any output. A late match can still switch."""
     implicit = readers is None
@@ -1091,12 +1109,7 @@ def check_attention_readers(readers: Any, probe: Any, model: nn.Module) -> list[
             selected = False
         try:
             if not implicit:
-                memo = {id(module): module for module in model.modules()}
-                for module in model.modules():
-                    for value in (*module._parameters.values(), *module._buffers.values()):
-                        if value is not None:
-                            memo[id(value)] = value
-                reader = copy.deepcopy(reader, memo)
+                reader = _copy_attention_reader(reader)
             choices.append(_AttentionChoice(name, reader, selected))
         except Exception as error:
             choices.append(_AttentionChoice(name, None, True, f"copying it raised {_reader_error(error)}"))
