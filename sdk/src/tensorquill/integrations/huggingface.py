@@ -115,6 +115,7 @@ class TensorQuillCallback(TrainerCallback):
         ids: Callable[[Any], Any] | None = None,
         resume_config: bool = False,
         record_folder: bool = False,
+        metrics: bool = False,
         reply_endings: Any = None,
         **init_kwargs: Any,
     ) -> None:
@@ -131,6 +132,9 @@ class TensorQuillCallback(TrainerCallback):
         self.init_kwargs = init_kwargs
         self.resume_config = resume_config is True
         self.record_folder = record_folder is True
+        self.metrics = metrics is True
+        self._initial_global: int | None = None
+        self._completed: int | None = None
         self.session: Session | None = None
         self._watch: Watch | None = None
         self._batch_watch: _TrainerBatchWatch | None = None
@@ -162,6 +166,8 @@ class TensorQuillCallback(TrainerCallback):
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", state.global_step)
         kwargs.setdefault("data_wait", True)
+        if self.metrics:
+            kwargs.setdefault("mirror_scalars", False)
         if ("routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled"))
                 and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
             kwargs["routers"] = "auto"
@@ -169,6 +175,7 @@ class TensorQuillCallback(TrainerCallback):
         if isinstance(self.session, DisabledSession):
             return
         self._first_step = self.session.next_step
+        self._initial_global = state.global_step
         self._training, self._trainer, given, resume_state = _training_frame(self)
         try:
             accelerator = getattr(self._trainer, "accelerator", None)
@@ -264,7 +271,32 @@ class TensorQuillCallback(TrainerCallback):
             self._batch_watch.on_epoch_begin()
 
     def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        self._completed = None
+        if self.metrics and self.session is not None and self._first_step is not None:
+            try:
+                g, start = state.global_step, self._initial_global
+                if type(g) is int and type(start) is int and g > start:
+                    if self._first_step + (g - start) == self.session.next_step:
+                        self._completed = g
+            except Exception:
+                pass
         self._expect_pause(control)
+
+    def on_log(self, args: Any, state: Any, control: Any, logs: Any = None, **_: Any) -> None:
+        if self.session is None or self._completed is None or not isinstance(logs, Mapping):
+            return
+        try:
+            if (state.global_step != self._completed or "train_loss" in logs
+                    or any(type(k) is str and k.startswith(("eval_", "test_")) for k in logs)):
+                return
+            values = {"trainer/" + key: value for key, value in logs.items()
+                      if type(key) is str and key and key not in ("epoch", "num_input_tokens_seen", "total_flos")
+                      and not key.endswith(_BOOKKEEPING) and (type(value) is float
+                                                             or type(value) is int and -(2**63) <= value < 2**63)}
+            if values:
+                self.session.log(values, step=self.session.next_step - 1)
+        except Exception:
+            pass
 
     def on_epoch_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         self._expect_pause(control)
@@ -274,9 +306,9 @@ class TensorQuillCallback(TrainerCallback):
             self.session.tick()
 
     def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
-        self._saved = None
+        self._saved = self._completed = None
         if (self.session is not None and not isinstance(self.session, DisabledSession)
-                and self.session.current_phase in ("eval", _BASELINE)):
+                and self.session.current_phase in ("eval", "checkpoint", _BASELINE)):
             self.session.set_phase("train")
 
     def on_evaluate(self, args: Any, state: Any, control: Any, metrics: Any = None, **_: Any) -> None:
@@ -292,7 +324,12 @@ class TensorQuillCallback(TrainerCallback):
                 if paused == _BASELINE and self.session.next_step == first:
                     self._baseline_keys.update(values)
                 # A scalar-only baseline outranks a buffered value on the same step. Keep both in sequence.
-                if first is not None and self.session.next_step == first + 1 and self._baseline_keys.intersection(values):
+                if self.metrics:
+                    if paused == _BASELINE and first is not None and self.session.next_step == first:
+                        self.session.log(values, step=first)
+                    elif self._completed is not None and state.global_step == self._completed:
+                        self.session.log(values, step=self.session.next_step - 1)
+                elif first is not None and self.session.next_step == first + 1 and self._baseline_keys.intersection(values):
                     self.session.log(values, step=first)
                 else:
                     self.session.log_after_step(values)
@@ -390,6 +427,7 @@ class TensorQuillCallback(TrainerCallback):
                 restore()
             except Exception:
                 pass
+        self._initial_global = self._completed = None
         self._first_step = None
         self._baseline_keys.clear()
         if self._pid is not None:

@@ -296,3 +296,48 @@ def test_first_evaluation_supersedes_baseline_in_series(tmp_path, resume):
         assert merged_scalar_points(training, rows)[name][start] == pytest.approx(values[1])
         assert [r["scalars"][name] for r in rows if name in r["scalars"]] == pytest.approx(values[:2])
     assert [r["step"] for r in rows] == [start] * 4
+
+
+def test_trainer_baseline_is_evaluation(tmp_path):
+    _transformers()
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    sink = tensorquill.MemorySink()
+    capture = TensorQuillCallback(sink=sink)
+    phases = []
+
+    class Observe(_transformers().TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            phases.append(capture.session.current_phase)
+
+    trainer = _trainer(tmp_path, Model(), [capture, Observe()], eval_on_start=True, warmup_steps=2)
+    trainer.train()
+    assert phases == ["train"] * 4
+    assert [r["step"] for r in sink.records if "seq" not in r] == list(range(4))
+    baseline, = (r for r in sink.records if "seq" in r)
+    assert baseline["step"] == 0 and "eval/loss" in baseline["scalars"]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_trainer_log_and_evaluation_rows(tmp_path, resume):
+    _transformers()
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    if resume:
+        _trainer(tmp_path, Model(), [], max_steps=2, save_strategy="steps", save_steps=2).train()
+    sink = tensorquill.MemorySink()
+    capture = TensorQuillCallback(sink=sink, start_step=17, metrics=True)
+    trainer = _trainer(tmp_path, Model(), [capture], eval_on_start=True, max_steps=6 if resume else 4,
+                       save_strategy="steps", save_steps=2, gradient_accumulation_steps=2)
+    trainer.train(resume_from_checkpoint=True if resume else None)
+    training = [r for r in sink.records if "seq" not in r]
+    assert [r["step"] for r in training] == [17, 18, 19, 20]
+    assert all(set(r["scalars"]) == {"train/loss"} for r in training)
+    rows = sorted((r for r in sink.records if "seq" in r), key=lambda r: r["seq"])
+    assert [r["step"] for r in rows] == [17, 18, 18, 20, 20]
+    assert all("whole" not in r for r in rows)
+    history = trainer.state.log_history
+    assert [r["scalars"]["trainer/loss"] for r in rows[1::2]] == [x["loss"] for x in history if "loss" in x][-2:]
+    assert [r["scalars"]["eval/loss"] for r in rows[::2]] == [x["eval_loss"] for x in history if "eval_loss" in x][-3:]
+    for r in rows[1::2]:
+        assert set(r["scalars"]) == {"trainer/loss", "trainer/grad_norm", "trainer/learning_rate"}

@@ -66,6 +66,16 @@ def plain_loop(path, name, extra=None):
             with session.not_a_step():
                 (model(**next(iter(batches())))["loss"] / 2).backward()
                 optim.zero_grad()
+        def evaluate(phase, step):
+            with session.phase(phase), torch.no_grad():
+                model.eval()
+                value = model(**next(iter(batches())))["loss"].item()
+                session.tick()
+                session.log({"eval/loss": value}, step=step)
+                model.train()
+
+        if record_batches and extra:
+            evaluate("baseline", 0)
         total = 0
         for index, batch in enumerate(loader):
             if record_batches:
@@ -81,9 +91,14 @@ def plain_loop(path, name, extra=None):
                 if name in ("lightning", "trainer"):
                     session.record_microbatches(1 if short else 2)
                 session.log({"train/loss": total})
-                nn.utils.clip_grad_norm_(model.parameters(), 0.05)
+                norm = nn.utils.clip_grad_norm_(model.parameters(), 0.05)
                 optim.step()
                 optim.zero_grad()
+                if extra and record_batches:
+                    session.log({"trainer/loss": total.item(), "trainer/grad_norm": norm.item(),
+                                 "trainer/learning_rate": 0.01}, step=index // 2)
+                    if index == 4:
+                        evaluate("eval", 2)
                 total = 0
                 if extra and record_batches and index == 4:
                     session.checkpoint_files(extra / "checkpoint-3", event="save", record_folder=True)
@@ -160,12 +175,12 @@ def hugging_face(actual, extra=None):
     args = TrainingArguments(output_dir=str(extra or actual.parent), num_train_epochs=1, per_device_train_batch_size=2,
                              gradient_accumulation_steps=2, lr_scheduler_type="constant", max_grad_norm=0.05,
                              seed=42, data_seed=42, use_cpu=True, save_strategy="epoch" if extra else "no",
-                             disable_tqdm=True,
-                             report_to="none")
+                             disable_tqdm=True, logging_steps=1 if extra else 500, eval_on_start=bool(extra),
+                             eval_strategy="epoch" if extra else "no", report_to="none")
     callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False,
-                                   record_folder=bool(extra), **capture(actual))
+                                   metrics=bool(extra), record_folder=bool(extra), **capture(actual))
     trainer = Trainer(model=model, args=args, train_dataset=examples()[:10] if extra else examples(),
-                      optimizers=(optimizer(model), None),
+                      eval_dataset=examples()[:2] if extra else None, optimizers=(optimizer(model), None),
                       callbacks=[callback])
     try:
         trainer.train()
