@@ -191,6 +191,7 @@ class TensorQuillCallback(L.Callback):
         try:
             scaler = getattr(trainer.precision_plugin, "scaler", None)
         except Exception:
+            warn_safely("TensorQuill could not read the Lightning scaler.")
             scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)
@@ -210,8 +211,13 @@ class TensorQuillCallback(L.Callback):
         if _compiled_models.get(id(pl_module)) is pl_module:
             warn_safely("TensorQuill will not add hooks to a reused compiled model. Use a fresh model for capture.")
             kwargs["enabled"] = False
-        elif getattr(pl_module, "_compiler_ctx", None) is not None:
-            _compiled_models[id(pl_module)] = pl_module
+        else:
+            try:
+                if getattr(pl_module, "_compiler_ctx", None) is not None:
+                    _compiled_models[id(pl_module)] = pl_module
+            except Exception:
+                warn_safely("TensorQuill cannot check the Lightning compiler context. Training continues without capture.")
+                kwargs["enabled"] = False
         self.session = init(target, **kwargs)
         if isinstance(self.session, DisabledSession):
             self._loaded, self._loaded_step = None, 0

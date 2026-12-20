@@ -187,6 +187,7 @@ class TensorQuillCallback(TrainerCallback):
         try:
             scaler = getattr(optimizer, "scaler", None)
         except Exception:
+            warn_safely("TensorQuill could not read the prepared optimizer scaler.")
             scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)

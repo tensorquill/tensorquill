@@ -743,7 +743,8 @@ def test_unreadable_precision_plugin_cannot_interrupt_a_step():
     callback = TensorQuillCallback(sink=sink)
     optimizer = module.configure_optimizers()
     try:
-        callback.on_train_start(trainer, module)
+        with pytest.warns(RuntimeWarning, match="scaler"):
+            callback.on_train_start(trainer, module)
         loss = module.net(torch.ones(2, 4)).square().mean()
         callback.on_before_backward(trainer, module, loss)
         loss.backward()
@@ -860,3 +861,21 @@ def test_cleanup_cannot_mask_a_lightning_training_error(tmp_path):
     with pytest.raises(RuntimeError, match="original training error"):
         trainer.fit(Broken())
     assert strategy.save_checkpoint == original and callback.session is None
+
+
+def test_unreadable_compiler_context_does_not_add_hooks_or_raise():
+    class Unknown(Module):
+        def __getattribute__(self, name):
+            if name == "_compiler_ctx":
+                raise RuntimeError("compiler unavailable")
+            return super().__getattribute__(name)
+
+    from types import SimpleNamespace
+
+    model, sink = Unknown(), tensorquill.MemorySink()
+    trainer = SimpleNamespace(global_step=0, precision_plugin=None, is_global_zero=False)
+    callback = TensorQuillCallback(sink=sink)
+    with pytest.warns(RuntimeWarning, match="compil"):
+        callback.on_train_start(trainer, model)
+    assert not model.net._forward_hooks
+    callback.on_fit_end(trainer, model)

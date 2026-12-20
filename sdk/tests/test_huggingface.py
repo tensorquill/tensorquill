@@ -470,7 +470,8 @@ def test_unreadable_prepared_scaler_leaves_skip_unknown():
     sink = tensorquill.MemorySink()
     callback = TensorQuillCallback(sink=sink)
     try:
-        callback.on_train_begin(None, transformers.TrainerState(), None, model=model, optimizer=Unreadable())
+        with pytest.warns(RuntimeWarning, match="scaler"):
+            callback.on_train_begin(None, transformers.TrainerState(), None, model=model, optimizer=Unreadable())
         model(torch.ones(2, 4), torch.zeros(2))["loss"].backward()
         optimizer.step()
     finally:
