@@ -149,6 +149,51 @@ def lightning(actual, extra=None):
     trainer.fit(model, batches(), batches())
 
 
+def resumed_manual_fit(actual, plain, folder):
+    import lightning.pytorch as L
+    from lightning.pytorch.plugins.precision import MixedPrecision
+    from tensorquill.data import load_manifest
+    from tensorquill.integrations.lightning import TensorQuillCallback
+
+    class Manual(Model, L.LightningModule):
+        automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            opt = self.optimizers()
+            opt.zero_grad()
+            self.manual_backward(self(**batch)["loss"])
+            opt.step()
+
+        def configure_optimizers(self):
+            return optimizer(self)
+
+    path = folder / "final.ckpt"
+    callback = TensorQuillCallback(record_folder=True, **capture(actual))
+    precision = MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu", init_scale=16.))
+    trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_steps=1,
+                        callbacks=[callback], plugins=[precision], logger=False, enable_checkpointing=False,
+                        enable_progress_bar=False, enable_model_summary=False)
+    trainer.fit(Manual(), DataLoader(examples()[:2] * 6, batch_size=2), ckpt_path=path)
+
+    state = torch.load(path, weights_only=False, map_location="cpu")
+    model = Model()
+    model.load_state_dict(state["state_dict"])
+    opt = optimizer(model)
+    opt.load_state_dict(state["optimizer_states"][0])
+    note = load_manifest(state, model, model_state=state["state_dict"])
+    scaler = torch.amp.GradScaler("cpu", init_scale=16.)
+    with tensorquill.init(model, start_step=3, scaler=scaler, data_wait=True, **capture(plain)) as session:
+        session.checkpoint_manifest(note, event="load", folder=folder)
+        batch = next(iter(batches()))
+        opt.zero_grad()
+        with torch.autocast("cpu", dtype=torch.float16):
+            loss = model(**batch)["loss"]
+        scaler.scale(loss).backward()
+        session.log({"train/loss": loss.detach()})
+        scaler.step(opt)
+        scaler.update()
+
+
 def accelerate(actual, extra=None):
     from accelerate import Accelerator
     from tensorquill.integrations.accelerator import watch_accelerator
@@ -205,6 +250,8 @@ if __name__ == "__main__":
         folder = Path(more[0])
         run(Path(actual), folder)
         plain_loop(Path(plain), name, folder)
+        if name == "lightning":
+            resumed_manual_fit(Path(actual).with_name("again.jsonl"), Path(plain).with_name("again.jsonl"), folder)
     else:
         plain_loop(Path(plain), name)
         run(Path(actual))

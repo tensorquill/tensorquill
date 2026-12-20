@@ -71,6 +71,10 @@ def test_lightning_records_match_the_plain_loop(tmp_path):
     rows = compare_training(tmp_path, "lightning")
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
     extra = compare_training(tmp_path / "extended", "lightning", extra=True)
+    root = tmp_path / "extended"
+    resumed, = assert_same_records(root / "integration/again.jsonl", root / "plain/again.jsonl")
+    assert resumed["step"] == 3 and resumed["step_skipped"] is False and "microbatches" not in resumed
+    assert resumed["checkpoint"]["load"]["folder"] == str(root / "save")
     assert [r["checkpoint"]["save"]["folder"] for r in extra if "checkpoint" in r] == [str(tmp_path / "extended" / "save")]
     assert [r["scalars"] for r in extra if "seq" in r] == [
         {"trainer/score": 1.}, {"trainer/score": 3.}, {"trainer/score": 5.}, {"trainer/validation": 2.5}]

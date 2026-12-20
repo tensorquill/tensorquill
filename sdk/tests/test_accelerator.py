@@ -435,3 +435,47 @@ def test_integration_capture_keeps_compiled_hooks():
     assert _hooks(model) == initial and len(graphs) == 1
     assert len([r for r in sink.records if "seq" in r]) == 3
     assert [r["microbatches"] for r in sink.records if "seq" not in r] == [1] * 4
+
+
+def test_accelerate_metrics_do_not_read_or_wait():
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from test_scalar_log_step import _NoRead
+
+    started, release = Event(), Event()
+
+    class Busy(tensorquill.MemorySink):
+        def write(self, records):
+            started.set()
+            release.wait(10)
+            super().write(records)
+
+    accel, model, opt = _setup()
+    sink = Busy()
+    with tensorquill.init(model, sink=sink, mirror_scalars=False) as session, ThreadPoolExecutor(1) as pool:
+        watch_accelerator(session, accelerator=accel, metrics=True)
+        _loop(accel, model, opt, torch.ones(1, 2, 4))
+        session.flush()
+        try:
+            assert started.wait(5)
+            value = torch.tensor(4.)
+            with _NoRead():
+                pool.submit(accel.log, {"value": value}, step=7).result(timeout=3)
+            value.fill_(9.)
+        finally:
+            release.set()
+    assert [r["scalars"] for r in sink.records if "seq" in r] == [{"value": 4.}]
+
+
+def test_unbound_options_warn_safely_and_leave_facts_absent():
+    import warnings
+
+    accel, model, opt = _setup()
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session, warnings.catch_warnings():
+        warnings.simplefilter("error")
+        watch_accelerator(session, count_microbatches=True, metrics=True, record_folder=True)
+        accel.log({"score": 1.}, step=2)
+        _loop(accel, model, opt, torch.ones(1, 2, 4))
+    assert len(sink.records) == 1 and "microbatches" not in sink.records[0]
+    assert "step_skipped" not in sink.records[0]
