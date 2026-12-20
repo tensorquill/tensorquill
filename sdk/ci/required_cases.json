@@ -524,6 +524,7 @@
     "tests/test_router_readers.py::test_router_errors_never_format_tensor_values",
     "tests/test_router_readers.py::test_router_registry_is_library_neutral",
     "tests/test_router_readers.py::test_router_selections_do_not_leak_between_sessions",
+    "tests/test_router_readers.py::test_router_selections_survive_serialization",
     "tests/test_router_readers.py::test_router_weight_rows_require_host_integers",
     "tests/test_router_readers.py::test_unavailable_router_sources_are_refused_by_name[absent]",
     "tests/test_router_readers.py::test_unavailable_router_sources_are_refused_by_name[boolean]",
@@ -618,6 +619,7 @@
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.huggingface]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
     "tests/test_import_without_torch.py::test_the_mcp_server_answers_with_torch_blocked",
+    "tests/test_router_readers.py::test_lightning_can_spawn_with_registered_routers",
     "tests/test_router_readers.py::test_lightning_uses_the_selected_router_entries",
     "tests/test_router_readers.py::test_trainer_uses_the_selected_router_entries",
     "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step"

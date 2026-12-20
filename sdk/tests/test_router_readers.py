@@ -1,5 +1,7 @@
 """Custom automatic routers through the public registry and capture APIs."""
 
+import copy
+import pickle
 import warnings
 from dataclasses import replace
 
@@ -38,6 +40,31 @@ def _entry(**changes):
     entry = registry.Entry("local", {registry.qualified(Sparse): ""}, "experts", "k", lambda source: [0],
                            "one gate", [layout], source=None)
     return replace(entry, **changes)
+
+
+def _one_layer(source):
+    return [0]
+
+
+def test_router_selections_survive_serialization():
+    entry = _entry(layers=_one_layer)
+    for readers in (registry.ENTRIES, registry.register(entry), registry.register(entry, entries=())):
+        for restored in (pickle.loads(pickle.dumps(readers)), copy.deepcopy(readers)):
+            assert restored == readers
+            for reader in restored:
+                with pytest.raises(TypeError):
+                    reader.heads["other.Model"] = ""
+            assert registry.is_registered(Sparse(), router_readers=restored) == (readers is not registry.ENTRIES)
+
+
+def test_lightning_can_spawn_with_registered_routers():
+    pytest.importorskip("lightning.pytorch")
+    from tensorquill.integrations.lightning import TensorQuillCallback
+
+    readers = registry.register(_entry(layers=_one_layer))
+    callback = TensorQuillCallback(routers="auto", router_readers=readers)
+    for restored in (pickle.loads(pickle.dumps(callback)), copy.deepcopy(callback)):
+        assert restored.init_kwargs == {"routers": "auto", "router_readers": readers}
 
 
 def test_router_choices_are_exact_and_duplicates_are_atomic():

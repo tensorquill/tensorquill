@@ -1,6 +1,7 @@
 """Descriptions shared by the registry and the modules supplying its defaults."""
 
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
 INDICES = "indices"
@@ -39,6 +40,16 @@ class Entry:
     layouts: Sequence[Layout]
     scoring: str = "softmax"
     source: str | None = "config"
+
+    def __reduce__(self):
+        if isinstance(self.heads, MappingProxyType):
+            return _restore_entry, (dict(vars(self), heads=dict(self.heads)),)
+        return super().__reduce__()
+
+
+def _restore_entry(fields):
+    fields["heads"] = MappingProxyType(fields["heads"])
+    return Entry(**fields)
 
 
 class _Absent(Exception):
