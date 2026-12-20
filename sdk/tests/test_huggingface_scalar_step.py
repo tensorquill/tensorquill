@@ -341,3 +341,27 @@ def test_trainer_log_and_evaluation_rows(tmp_path, resume):
     assert [r["scalars"]["eval/loss"] for r in rows[::2]] == [x["eval_loss"] for x in history if "eval_loss" in x][-3:]
     for r in rows[1::2]:
         assert set(r["scalars"]) == {"trainer/loss", "trainer/grad_norm", "trainer/learning_rate"}
+
+
+def test_framework_observers_belong_to_one_session(tmp_path):
+    transformers = _transformers()
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    sink = tensorquill.MemorySink()
+    capture = TensorQuillCallback(sink=sink, metrics=True)
+    sessions = []
+
+    class Nested(transformers.TrainerCallback):
+        def on_step_begin(self, args, state, control, **kwargs):
+            if not sessions:
+                sessions.append(capture.session)
+                inner = _trainer(tmp_path / "nested", Model(), [capture], max_steps=2)
+                inner.train()
+                assert inner.state.global_step == 2 and capture.session is sessions[0]
+
+    trainer = _trainer(tmp_path, Model(), [capture, Nested(), capture], max_steps=4)
+    trainer.train()
+    assert capture.session is None and sessions[0].closed
+    assert [r["step"] for r in sink.records if "seq" not in r] == list(range(4))
+    assert [r["step"] for r in sink.records if "seq" in r] == [1, 1, 3, 3]
+    assert "training_step" not in vars(trainer)

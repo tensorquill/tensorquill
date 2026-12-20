@@ -133,6 +133,9 @@ class TensorQuillCallback(TrainerCallback):
         self.resume_config = resume_config is True
         self.record_folder = record_folder is True
         self.metrics = metrics is True
+        self._owner_state: Any = None
+        self._copies = 1
+        self._deliveries: dict[str, int] = {}
         self._initial_global: int | None = None
         self._completed: int | None = None
         self.session: Session | None = None
@@ -159,7 +162,12 @@ class TensorQuillCallback(TrainerCallback):
         train_dataloader: Any = None,
         **_: Any,
     ) -> None:
+        if self.session is not None and self._train_running():
+            if self._owner_state is not state:
+                warn_safely("TensorQuill callback is already recording another Trainer. Use one callback per trainer.")
+            return
         self._close()
+        self._owner_state = state
         kwargs = dict(self.init_kwargs)
         scaler = getattr(optimizer, "scaler", None)
         if scaler is not None:
@@ -183,6 +191,10 @@ class TensorQuillCallback(TrainerCallback):
             accelerator = None
         self._watch = watch_accelerator(self.session, accelerator=accelerator, loss_name=self.loss_name,
                                         checkpoints=False, data_wait=False)
+        try:
+            self._copies = max(1, sum(cb is self for cb in self._trainer.callback_handler.callbacks))
+        except Exception:
+            self._copies = 1
         if (self.batch_stats or self.batch_refs or self.reply_endings is not None) and self._trainer is not None:
             start_epoch, skip_batches = _resume_position(args, state, given, resume_state)
             self._batch_watch = _TrainerBatchWatch(
@@ -252,7 +264,20 @@ class TensorQuillCallback(TrainerCallback):
         trainer.training_step = training_step
         self._restore_step = restore
 
+    def _accept(self, state: Any, event: str) -> bool:
+        if self._owner_state is not None and state is not None and self._owner_state is not state:
+            return False
+        if self._copies == 1:
+            return True
+        # CallbackHandler iterates the same list for each dispatch. The values can be identical
+        # on two real calls, so count registrations instead of comparing the payloads.
+        position = self._deliveries.get(event, 0)
+        self._deliveries[event] = (position + 1) % self._copies
+        return position == 0
+
     def on_pre_optimizer_step(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "pre_optimizer_step"):
+            return
         session = self.session
         if session is not None and self._count_step == session.next_step:
             try:
@@ -270,10 +295,14 @@ class TensorQuillCallback(TrainerCallback):
             self.session.set_phase("checkpoint")
 
     def on_epoch_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "epoch_begin"):
+            return
         if self._batch_watch is not None:
             self._batch_watch.on_epoch_begin()
 
     def on_step_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "step_end"):
+            return
         self._completed = None
         if self.metrics and self.session is not None and self._first_step is not None:
             try:
@@ -286,6 +315,8 @@ class TensorQuillCallback(TrainerCallback):
         self._expect_pause(control)
 
     def on_log(self, args: Any, state: Any, control: Any, logs: Any = None, **_: Any) -> None:
+        if not self._accept(state, "log"):
+            return
         if self.session is None or self._completed is None or not isinstance(logs, Mapping):
             return
         try:
@@ -302,19 +333,27 @@ class TensorQuillCallback(TrainerCallback):
             pass
 
     def on_epoch_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "epoch_end"):
+            return
         self._expect_pause(control)
 
     def on_prediction_step(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "prediction_step"):
+            return
         if self.session is not None:
             self.session.tick()
 
     def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "step_begin"):
+            return
         self._saved = self._completed = None
         if (self.session is not None and not isinstance(self.session, DisabledSession)
                 and self.session.current_phase in ("eval", "checkpoint", _BASELINE)):
             self.session.set_phase("train")
 
     def on_evaluate(self, args: Any, state: Any, control: Any, metrics: Any = None, **_: Any) -> None:
+        if not self._accept(state, "evaluate"):
+            return
         if self.session is None or isinstance(self.session, DisabledSession):
             return
         paused = self.session.current_phase
@@ -376,6 +415,8 @@ class TensorQuillCallback(TrainerCallback):
         self._restore_save = restore
 
     def on_save(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "save"):
+            return
         if self.session is not None:
             self.session.set_phase("train")
             saved, self._saved = self._saved, None
@@ -391,6 +432,8 @@ class TensorQuillCallback(TrainerCallback):
                 pass
 
     def on_train_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        if not self._accept(state, "train_end"):
+            return
         self._training = None
         best = getattr(state, "best_model_checkpoint", None)
         if (self.session is not None and not isinstance(self.session, DisabledSession)
@@ -415,7 +458,9 @@ class TensorQuillCallback(TrainerCallback):
         closes the one before, and at exit no `train()` is left running."""
         raised = self.session is not None and self._training is not None and not on_purpose
         exception = self._stopped_by() if raised else None
-        self._training = self._trainer = None
+        self._training = self._trainer = self._owner_state = None
+        self._copies = 1
+        self._deliveries.clear()
         self._count_step = None
         self._saved = None
         if self._restore_save is not None:
