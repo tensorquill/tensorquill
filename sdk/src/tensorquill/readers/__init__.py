@@ -18,6 +18,30 @@ def _reader_error(error: Exception) -> str:
     return kind
 
 
+def _reason_text(why: str) -> str:
+    return " ".join(why.split())[:200].encode("utf-8", "replace").decode() or "no reason given"
+
+
+def _attention_error(error: Exception) -> str:
+    """Keep the established one-line formatting without formatting device values."""
+    kind = type(error).__name__
+    try:
+        args = BaseException.args.__get__(error)
+        formatter = BaseException.__str__
+        if isinstance(error, KeyError):
+            formatter = KeyError.__str__
+        elif isinstance(error, OSError):
+            args += tuple(attr.__get__(error) for attr in (
+                OSError.errno, OSError.strerror, OSError.filename, OSError.filename2))
+            formatter = OSError.__str__
+        if any(type(a) not in (str, int, float, bool, bytes, type(None)) for a in args):
+            return kind
+        text = " ".join(f"{kind}: {formatter(error)}".split())
+        return text if len(text) <= 200 else text[:199] + "…"
+    except Exception:
+        return kind
+
+
 class _RestoreFailed(RuntimeError):
     """The switch failed and its immediate rollback failed too."""
 

@@ -45,9 +45,6 @@ costs one C loop over the batch's types beside the one that packs it.
 from __future__ import annotations
 
 import collections
-from inspect import getattr_static
-from .readers import _checkpoint_defaults, _reader_error, _valid_layout
-from .tracker import warn_safely
 import copy
 import copyreg
 import functools
@@ -56,7 +53,7 @@ import itertools
 import weakref
 import json
 
-from .jsontext import loads as _json_loads
+from inspect import getattr_static
 import numbers
 import os
 import re
@@ -70,6 +67,10 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any
 
 import torch
+
+from .jsontext import loads as _json_loads
+from .readers import _checkpoint_defaults, _reader_error, _reason_text, _valid_layout
+from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
 _DATA_WORDS = ("dataloader", "data_loader", "sampler", "data_state", "data_position", "dataset")
@@ -1546,7 +1547,7 @@ class _CheckpointReaders:
         self._warned: dict[str, object] = {}
 
     def refuse(self, name, operation, reason):
-        detail = " ".join(reason.split())[:200].encode("utf-8", "replace").decode() or "no reason given"
+        detail = _reason_text(reason)
         message = f"checkpoint reader {name} ({operation}): {detail}"
         token = object()
         if self._warned.setdefault(name, token) is token:

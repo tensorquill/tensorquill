@@ -30,7 +30,7 @@ from torch import nn
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
 from .sink import _finite
 from .tracker import warn_safely
-from .readers import _attention_defaults, _reader_error, _RestoreFailed
+from .readers import _attention_defaults, _attention_error, _reader_error, _reason_text, _RestoreFailed
 
 HIST_BINS = 64
 MAP_SIZE = 64
@@ -1060,7 +1060,7 @@ class _AttentionChoice:
     def refuse(self, state: ProbeState | None, why: str) -> str:
         if getattr_static(self.reader, "_preserve_refusals", False) is True:
             return why
-        text = " ".join(why.split())[:200].encode("utf-8", "replace").decode()
+        text = _reason_text(why)
         named = f"attention reader {self.name}: {text}"
         if state is not None and self.name not in state.warned:
             state.warned.add(self.name)
@@ -1119,7 +1119,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
         try:
             put_back()
         except Exception as error:
-            state.attention_restore_failed[name] = choice.refuse(None, _reader_error(error))
+            state.attention_restore_failed[name] = choice.refuse(None, _attention_error(error))
 
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
@@ -1139,7 +1139,11 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     if observers.enter_context(_observed(state, reader)):
                         break
                     continue
-                found = [(inside.get(id(module), str(name)), module) for name, module in reader.modules(model)]
+                found = []
+                for name, module in reader.modules(model):
+                    if type(name) is not str:
+                        raise TypeError("expected a module name")
+                    found.append((inside.get(id(module), name), module))
                 # A shared target may already show another probe's temporary setting.
                 if not found and _switch_owners and callable(getattr_static(reader, "_targets", None)):
                     targets = reader._targets(model)
@@ -1148,7 +1152,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     if conflict:
                         state.attention_not_read["model"] = choice.refuse(state, "another probe owns this switch")
             except Exception as error:  # noqa: BLE001  the other readers are still asked
-                why = f"its modules() raised {_reader_error(error)}"
+                why = f"its modules() raised {_attention_error(error)}"
                 choice.refuse(state, why)
                 state.attention_reader_failed[choice.name] = why
                 continue
@@ -1157,9 +1161,12 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                 def unread(why: str, name: str = name, choice: _AttentionChoice = choice) -> None:
                     try:
                         try:
-                            said = str(why) if not isinstance(why, torch.Tensor) else "no readable reason"
+                            if isinstance(why, (torch.Tensor, dict, list, tuple, set, frozenset)):
+                                said = "no readable reason"
+                            else:
+                                said = str(why) or "no reason given"
                         except Exception as error:  # noqa: BLE001  the module is still named
-                            said = f"it was not read, and its reader's reason could not be read as text: {_short_error(error)}"
+                            said = f"it was not read, and its reader's reason could not be read as text: {_attention_error(error)}"
                         state.attention_not_read.setdefault(name, choice.refuse(state, said))
                     except Exception:  # noqa: BLE001  bookkeeping never reaches the forward
                         pass
@@ -1182,13 +1189,16 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     if isinstance(error, _RestoreFailed):
                         state.attention_restore_failed[name] = choice.refuse(None, str(error))
                     else:
-                        state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
+                        state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_attention_error(error)}")
             if switched:
                 switch_note_only |= getattr_static(reader, "_switch_note_only", False) is True
                 try:
-                    notes.append(str(getattr(reader, "note", AttentionReader.note)))
+                    note = getattr(reader, "note", AttentionReader.note)
+                    if type(note) is not str:
+                        raise TypeError("expected a text note")
+                    notes.append(note)
                 except Exception as error:  # noqa: BLE001  the probe's record is kept
-                    state.attention_note_failed[choice.name] = f"its note raised {_reader_error(error)}"
+                    state.attention_note_failed[choice.name] = f"its note raised {_attention_error(error)}"
                     notes.append(AttentionReader.note)
         yield switch_note_only, notes
         if state.observer is not None and not state.observed and len(notes) == prior_notes:

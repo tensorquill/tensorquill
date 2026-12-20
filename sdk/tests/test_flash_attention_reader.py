@@ -219,6 +219,33 @@ def test_attention_reader_failures_are_local():
             assert "busy" in probe["attention_not_read"]["root"]
 
 
+    class BadReason:
+        def __str__(self):
+            raise RuntimeError(torch.tensor(123.))
+
+    class Unsafe(BadSwitch):
+        name = "unsafe"
+        note = torch.tensor(456.)
+
+        def switch(self, module, unread):
+            unread(BadReason())
+            return lambda: None
+
+    class Legacy:
+        def modules(self, model):
+            return [("root", model)]
+
+        def switch(self, module, unread):
+            raise KeyError("missing")
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        unsafe = _probe(lambda: None, [Unsafe()])
+        legacy = _probe(lambda: None, [Legacy()])
+    assert "tensor(" not in str(unsafe)
+    assert "unsafe" in unsafe["attention_note_failed"]
+    assert legacy["attention_not_read"]["root"] == "switching it raised KeyError: 'missing'"
+
     class BadRestore(BadSwitch):
         name = "restore"
 
@@ -232,7 +259,6 @@ def test_attention_reader_failures_are_local():
         warnings.simplefilter("error")
         probe = _probe(lambda: None, [BadRestore()])
     assert probe["attention_restore_failed"]["root"] == "attention reader restore: RuntimeError: lost owner"
-
 
     class Interrupted(BadSwitch):
         name = "interrupt"
