@@ -87,8 +87,6 @@ def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific
 
 FLOOR = "cpu-3.11-2.6"
 LATEST = "cpu-3.14-2.15"
-FRAMEWORKS = "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
-OLMO = "CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11"
 HF = "tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record"
 
 
@@ -97,15 +95,21 @@ def gate(tmp_path):
     """A complete push, with one sentinel case per shard plus the reviewed requirements."""
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     matrix, jobs, reports = [], {}, {}
-    for group, python, torch, count, name in [
-        ("cpu", "3.11", "2.6", 3, "CPU, Python 3.11, PyTorch 2.6"),
-        ("cpu", "3.14", "2.15", 3, "CPU, Python 3.14, PyTorch 2.15"),
-        ("extras", "3.12", "2.15", 2, "CPU with Lightning, Hugging Face and Rerun"),
-        ("server", "3.12", "2.15", 4, "Ingest server and end-to-end streaming"),
-        ("frameworks", "3.12", "2.15", 1, FRAMEWORKS),
-        ("olmo-core", "3.12", "2.11", 1, OLMO),
+    from test_ci_workflow import job
+
+    for group, python, torch, count in [
+        ("cpu", "3.11", "2.6", 3),
+        ("cpu", "3.14", "2.15", 3),
+        ("extras", "3.12", "2.15", 2),
+        ("server", "3.12", "2.15", 4),
+        ("frameworks", "3.12", "2.15", 1),
+        ("olmo-core", "3.12", "2.11", 1),
     ]:
+        title = job(group).split("    name: ", 1)[1].splitlines()[0]
         for i in range(1, count + 1):
+            name = title
+            for key, value in dict(python=python, torch=torch, shard=i, shards=count).items():
+                name = name.replace("${{ matrix." + key + " }}", str(value))
             label = group
             if group == "cpu":
                 matrix.append(dict(python=python, torch=torch, shard=i, shards=count))
@@ -113,7 +117,7 @@ def gate(tmp_path):
             if count > 1:
                 label += f"-{i}"
             check = len(jobs) + 100
-            jobs[label] = dict(name=name if count == 1 else f"{name}, shard {i} of {count}",
+            jobs[label] = dict(name=name,
                                id=check, run_id=123, run_attempt=1, head_sha="abc", status="completed",
                                conclusion="success", html_url=f"{RUN_URL}/job/{check}")
             cases = [f"tests/test_extra.py::test_other[{i}]"] + inventory.get(group, [])[i-1::count]

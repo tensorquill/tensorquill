@@ -79,7 +79,7 @@ def validate(report, label, sharded):
             yield f"{collector['id']} {collector['outcome']}: {collector['reason']}"
 
 
-def check_cell(history, job, python, torch, count, name):
+def check_cell(history, reports, job, python, torch, count, name):
     cell = f"cpu-{python}-{torch}" if job == "cpu" else job
     required = set(REQUIRED.get(job, []))
     if job == "cpu" and (python, torch) not in PLAIN:
@@ -91,6 +91,7 @@ def check_cell(history, job, python, torch, count, name):
     seen = set()
     for shard in range(1, count + 1):
         label = cell if count == 1 else f"{cell}-{shard}"
+        path = reports.pop(label, None)
         title = name if count == 1 else f"{name}, shard {shard} of {count}"
         candidates = history[title]
         latest = max((row["run_attempt"] for row in candidates), default=0)
@@ -113,7 +114,10 @@ def check_cell(history, job, python, torch, count, name):
         if execution["status"] != "completed" or execution["conclusion"] != "success":
             yield f"{link}: {execution['status']} {execution['conclusion']}"
         try:
-            report = json.loads(Path(f"logs/pytest-log-{label}/outcomes.json").read_text())
+            if path is None:
+                yield f"{link}: missing or invalid report"
+                continue
+            report = json.loads(path.read_text(encoding="utf-8"))
             expected = dict(url=url, job=job, python=python, torch=torch, shard=shard, sha=os.environ["GITHUB_SHA"],
                             run=int(os.environ["GITHUB_RUN_ID"]), check=execution["id"], attempt=execution["run_attempt"])
             mismatch = [f"{key} {report.get(key)!r}, expected {value!r}" for key, value in expected.items()
@@ -154,19 +158,14 @@ def check():
     if not jobs or any(page["total_count"] != len(jobs) for page in pages) or len({job["id"] for job in jobs}) != len(jobs):
         yield "incomplete job history"
         return
-    for page in pages:
-        for job in page["jobs"]:
-            history[job["name"]].append(job)
-    expected = set()
+    for job in jobs:
+        history[job["name"]].append(job)
+    reports = {folder.name.removeprefix("pytest-log-"): folder / "outcomes.json"
+               for folder in Path("logs").glob("pytest-log-*")}
     for cell in cells():
-        job, python, torch, count, _ = cell
-        label = f"cpu-{python}-{torch}" if job == "cpu" else job
-        for i in range(1, count + 1):
-            expected.add(label if count == 1 else f"{label}-{i}")
-        yield from check_cell(history, *cell)
-    for folder in Path("logs").glob("pytest-log-*"):
-        if folder.name.removeprefix("pytest-log-") not in expected:
-            yield f"unexpected report: {folder}"
+        yield from check_cell(history, reports, *cell)
+    for path in reports.values():
+        yield f"unexpected report: {path}"
 
 
 if __name__ == "__main__":
