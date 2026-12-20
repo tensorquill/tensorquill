@@ -499,3 +499,44 @@ def test_nonfit_restore_cannot_resume_a_fit(tmp_path, stage):
     assert trainer.global_step == 4
     assert [r["step"] for r in sink.records] == [0, 1, 2, 3]
     assert all("load" not in r.get("checkpoint", {}) for r in sink.records)
+
+
+@pytest.mark.parametrize("scaled", [False, True])
+def test_lightning_multi_optimizer_resume_axis(tmp_path, scaled):
+    import warnings
+    from lightning.pytorch.plugins.precision import MixedPrecision
+
+    class Manual(Module):
+        automatic_optimization = False
+
+        def configure_optimizers(self):
+            return [torch.optim.SGD(m.parameters(), lr=0.01) for m in (self.net[0], self.net[2])]
+
+        def training_step(self, batch, batch_idx):
+            for opt in self.optimizers():
+                opt.zero_grad()
+                self.manual_backward(self.net(batch).square().mean())
+                opt.step()
+
+    def fit(limit, path=None, **kwargs):
+        sink = tensorquill.MemorySink()
+        plugins = [MixedPrecision("16-mixed", "cpu", scaler=torch.amp.GradScaler("cpu"))] if scaled else []
+        trainer = L.Trainer(default_root_dir=tmp_path, max_steps=limit, callbacks=[TensorQuillCallback(sink=sink, **kwargs)],
+                            logger=False, accelerator="cpu", devices=1, plugins=plugins, enable_checkpointing=False,
+                            enable_model_summary=False, enable_progress_bar=False)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            trainer.fit(Manual(), ckpt_path=path)
+        assert trainer.global_step == limit
+        assert all("microbatches" not in row for row in sink.records)
+        return trainer, [r["step"] for r in sink.records], [w for w in caught if "multiple optimizers" in str(w.message)]
+
+    first, steps, said = fit(8)
+    assert not said and steps == list(range(8 if scaled else 4))
+    path = tmp_path / "both.ckpt"
+    first.save_checkpoint(path)
+    _, resumed, said = fit(12, path)
+    assert resumed == list(range(8, 12 if scaled else 10))
+    assert len(said) == (0 if scaled else 1)
+    _, explicit, said = fit(12, path, start_step=len(steps))
+    assert not said and explicit == list(range(8, 12) if scaled else range(4, 6))

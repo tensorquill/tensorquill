@@ -31,7 +31,8 @@ class TensorQuillCallback(L.Callback):
     - **Steps** start at the restored global step unless you pass `start_step=`.
       Strategies that restore after setup (FSDP, DeepSpeed and model parallel) start
       capture at `on_train_start`, after checkpoint restoration and sanity validation.
-      They are counted from optimizer steps, as Lightning's `global_step` is.
+      Lightning counts optimizer calls. For multiple optimizers without a scaler, give
+      `start_step` explicitly to continue TensorQuill's lead optimizer numbering.
     - **Mixed precision.** With `precision="16-mixed"`, the plugin's `GradScaler` is passed
       as `scaler=`, so steps the scaler skips are counted and marked. Lightning gives
       `on_before_backward` the loss after the scaler multiplied it; the loss recorded is
@@ -45,8 +46,8 @@ class TensorQuillCallback(L.Callback):
       that raises after a backward and before its optimizer step leaves that loss out; the
       next fit through the same callback starts with none. With
       several optimizers (manual optimization; Lightning allows no other), TensorQuill
-      counts one step per batch, ended by the first optimizer, and the losses
-      back-propagated for the others in the same batch are added to that step's.
+      normally counts one step per lead optimizer update and adds follower losses to it.
+      With a scaler, each scaler update ends a separate step.
     - **Data wait.** The host time spent in `next()` on the training `DataLoader`, which
       Lightning calls before it moves the batch to the device, is recorded as `data_wait`
       (`tensorquill.datawait`). `data_wait=False` turns it off.
@@ -102,6 +103,13 @@ class TensorQuillCallback(L.Callback):
         if isinstance(self.session, DisabledSession):
             self._loaded, self._loaded_step = None, 0
             return
+        if self._loaded_step and "start_step" not in self.init_kwargs and kwargs.get("scaler") is None:
+            try:
+                if len(trainer.optimizers) > 1:
+                    warn_safely("TensorQuill: with multiple optimizers, Lightning's restored global_step counts "
+                                "each optimizer call. Pass start_step to continue the lead optimizer's numbering.")
+            except Exception:
+                pass
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
             self.session.checkpoint_manifest(loaded, event="load")
