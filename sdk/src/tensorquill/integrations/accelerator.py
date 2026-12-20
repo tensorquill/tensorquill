@@ -9,6 +9,7 @@ Accelerate is imported only by this module, so the core SDK keeps no dependency 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import contextmanager
 from functools import wraps
 from threading import RLock
 from typing import Any
@@ -136,6 +137,8 @@ def watch_accelerator(
             _patch("backward", _backward)
             _patch("save_state", _save_state)
             _patch("load_state", _load_state)
+        if watch._count_microbatches and "accumulate" not in _patches:
+            _patch("accumulate", _accumulate)
         if watch._metrics and "log" not in _patches:
             _patch("log", _log)
         owner = next((w for w in _active if w.session is session), None)
@@ -228,6 +231,21 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
         marker.record(norm)
     _restore_if_unused()
     return norm
+
+
+@contextmanager
+def _accumulate(original: Any, self: Any, *args: Any, **kwargs: Any) -> Any:
+    """An interrupted commit rolls the step number back. Discard this abandoned window too."""
+    watched = [(w, w._count_step, w._backward_total) for w in _owners(self) if w._count_microbatches]
+    try:
+        with original(self, *args, **kwargs) as value:
+            yield value
+    except BaseException:
+        for watch, step, count in watched:
+            if (watch._count_step, watch._backward_total) != (step, count):
+                watch._backward_total = 0
+                watch._loss = None
+        raise
 
 
 def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
