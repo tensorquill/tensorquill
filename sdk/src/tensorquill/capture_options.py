@@ -39,7 +39,7 @@ from . import router_registry as _router_registry
 from .identity import BOUNDS as _BOUNDS
 from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
-from .capture_routers import Router, _AutoIndices, _AutoLogits, _check_router, _entropy_refusal
+from .capture_routers import Router, _AutoIndices, _AutoLogits, _PositionLogits, _check_router, _entropy_refusal
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
 
@@ -218,22 +218,23 @@ class _Plan:
 
 
 def _auto_routers(found: Any) -> dict[str, Router]:
-    """The routers `routers="auto"` counts, as `Router`s, from what `router_registry.resolve` found: a router of the
-    `INDICES` form reads its chosen ids as the first integer tensor of its output (`_AutoIndices`) and its logits
-    where the registry's 5.x layouts put them (`_AutoLogits`); one of the `LOGITS` form is a gate whose output is its
-    logits, read with no function. `scoring` is the entry's. Also what the examples build their Granite routers from
-    (`examples/moe_dogfood.py`'s `granite_routers`, `examples/overhead_harness.py`'s `registry_routers`), so a
-    router's layout is told apart in one place.
+    """Translate the matched layout into the same Router specs a plain loop uses.
 
-    The routers of the `INDICES` form share one `_AutoIndices`, and those of one expert count one `_AutoLogits`:
+    All blocks share the indices reader and one logits reader per expert count.
     PyTorch 2.6 guards a compiled hook on which object these are, so one each per router gave every router of
     blocks compiled one by one a compiled entry of its own, up to PyTorch's limit of 8 (2.15 does not guard them;
     both measured on the CPU on Dec 16, 2026)."""
     family = found.entry.family if found.entry is not None else found.model_class
     scoring = found.entry.scoring if found.entry is not None else "softmax"
     by_ids = [n for n, _, form in found.routers.values() if form == _router_registry.INDICES]
-    indices = _AutoIndices(family) if by_ids else None
-    logits = {n: _AutoLogits(family, n) for n in set(by_ids)}
+    layout = getattr(found, "layout", None)
+    indices = _AutoIndices(family, layout.indices if layout else None) if by_ids else None
+    extractor = getattr(layout, "_logits", None) if layout else _AutoLogits
+    if extractor:
+        logits = {n: extractor(family, n) for n in set(by_ids)}
+    else:
+        selected = _PositionLogits(layout.logits) if layout.logits is not None else None
+        logits = dict.fromkeys(by_ids, selected)
     return {
         name: Router(
             n,
@@ -271,6 +272,7 @@ def _plan_session(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    router_readers: Any = None,
 ) -> _Plan:
     """Every check `init` and `Session` make of the model and the options, and what they work
     out from them, with nothing changed: no hook, thread, file or global. `init` runs it before
@@ -339,7 +341,8 @@ def _plan_session(
     modules = dict(model.named_modules())
     auto = None
     if isinstance(routers, str) and routers == "auto":
-        auto = _router_registry.resolve(model)
+        auto = (_router_registry.resolve(model) if router_readers is None else
+                _router_registry.resolve(model, router_readers=router_readers))
         routers = _auto_routers(auto)
     if auto is None:
         for name, spec in (routers or {}).items():

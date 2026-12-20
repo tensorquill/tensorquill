@@ -214,7 +214,7 @@ def _exact_weights(m: _Model, _: Any) -> dict[str, Any]:
                     "no trainable parameter is on Apple MPS, where weights are read in float32 only")
 
 
-def _router_checks(m: _Model, routers: Any) -> list[dict[str, Any]]:
+def _router_checks(m: _Model, routers: Any, router_readers: Any) -> list[dict[str, Any]]:
     """Router readability as `init` judges it before any hook (`routers="auto"` through the registry, a hand-given
     router's expert count and top_k, its module's name), and whether its token entropy would be read
     (`token_entropy=True`); what only a forward shows reads not_checked."""
@@ -227,7 +227,8 @@ def _router_checks(m: _Model, routers: Any) -> list[dict[str, Any]]:
         if routers != "auto":
             return [_finding("router_readable", OBSERVATION, FOUND,
                              f'routers must be "auto" or a mapping of module names to Routers, not {routers!r}')]
-        auto = _router_registry.resolve(m.module)
+        auto = (_router_registry.resolve(m.module) if router_readers is None else
+                _router_registry.resolve(m.module, router_readers=router_readers))
         refused = {name: _auto_refusal(name, why, auto) for name, why in auto.refused.items()}
         planned = _auto_routers(auto)
     elif isinstance(routers, Mapping):
@@ -390,7 +391,7 @@ _CHECKS: tuple[tuple[str, str, Callable[..., Any]], ...] = (
 
 def scan(
     model: nn.Module, optimizers: Any = None, *, routers: Any = None, frozen_check: Any = None, tokenizer: Any = None,
-    reply_endings: Any = None, update_readers: Any = None,
+    reply_endings: Any = None, update_readers: Any = None, router_readers: Any = None,
 ) -> list[dict[str, Any]]:
     """The pre-flight findings for `model` (and `optimizers`: one optimizer, or a list or tuple of them; and
     `routers`: `"auto"` or a mapping as `init` takes them), in a fixed order: `init_before_compile`,
@@ -418,7 +419,7 @@ def scan(
             except Exception as error:  # noqa: BLE001
                 findings.append(_finding(check, klass, NOT_CHECKED, _raised(error)))
         try:
-            findings.extend(_router_checks(m, routers))
+            findings.extend(_router_checks(m, routers, router_readers))
         except Exception as error:  # noqa: BLE001
             findings.append(_finding("router_readable", OBSERVATION, NOT_CHECKED, _raised(error)))
         if frozen_check is not None:

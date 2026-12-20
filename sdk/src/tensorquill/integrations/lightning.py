@@ -82,12 +82,12 @@ class TensorQuillCallback(L.Callback):
         kwargs.setdefault("data_wait", True)
         target: Any = pl_module
         if "routers" not in kwargs:
-            matched = _find_registered_module(pl_module)
+            matched = _find_registered_module(pl_module, kwargs.get("router_readers"))
             if matched is not None:
                 target = matched
                 kwargs["routers"] = "auto"
         elif kwargs.get("routers") == "auto":
-            matched = _find_registered_module(pl_module)
+            matched = _find_registered_module(pl_module, kwargs.get("router_readers"))
             if matched is not None:
                 target = matched
         self._loss = None
@@ -161,14 +161,14 @@ class TensorQuillCallback(L.Callback):
             session.close(_exception=exception)
 
 
-def _find_registered_module(root: Any) -> Any | None:
+def _find_registered_module(root: Any, router_readers: Any = None) -> Any | None:
     """Find the unique top-level module in `root` (or `root` itself) whose class is in
     TensorQuill's router registry. A `LightningModule` is always a user subclass storing the
     model as a child (usually `pl_module.model`), so walking `named_children()` finds that
     child without descending past a matched parent (e.g. `MixtralModel` inside
     `MixtralForCausalLM`), and returns None when zero or more than one distinct registered
     model is present."""
-    if _router_registry.is_registered(root):
+    if _router_registry.is_registered(root, router_readers=router_readers):
         return root
     found: list[Any] = []
     seen: set[int] = {id(root)}
@@ -181,7 +181,7 @@ def _find_registered_module(root: Any) -> Any | None:
             if child is None or id(child) in seen:
                 continue
             seen.add(id(child))
-            if _router_registry.is_registered(child):
+            if _router_registry.is_registered(child, router_readers=router_readers):
                 found.append(child)
                 continue
             walk(child)

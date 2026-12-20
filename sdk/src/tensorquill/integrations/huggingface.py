@@ -152,7 +152,8 @@ class TensorQuillCallback(TrainerCallback):
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", state.global_step)
         kwargs.setdefault("data_wait", True)
-        if "routers" not in kwargs and model is not None and _router_registry.is_registered(model):
+        if ("routers" not in kwargs and model is not None
+                and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
             kwargs["routers"] = "auto"
         self.session = init(model, **kwargs)
         if isinstance(self.session, DisabledSession):

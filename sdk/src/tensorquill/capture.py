@@ -141,7 +141,7 @@ from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _AutoLogits, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
     _probabilities_tolerance, _token_entropy, _count_width, _router_hook, _check_router, _entropy_fix,
-    _entropy_refusal, _router_stats, _entropy_entry,
+    _entropy_refusal, _custom_family, _router_stats, _entropy_entry,
 )
 from .capture_transfer import (
     _Block, _cpu_copy, PINNED_BUFFERS, _PINNED_ALIGN, _PINNED_MIN_BYTES,
@@ -707,6 +707,7 @@ class Session:
         update_readers: Any = None,
         attention_readers: Any = None,
         gradient_readers: Any = None,
+        router_readers: Any = None,
         _plan: _Plan | None = None,
         _beat_seconds: float | None = None,
     ) -> None:
@@ -718,7 +719,7 @@ class Session:
             replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
             mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-            attention_readers=attention_readers, gradient_readers=gradient_readers,
+            attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
         self._given: list[Callable[[], Any]] = [_weak_or_strong(opt) for opt in (optimizers or ())]
@@ -783,6 +784,7 @@ class Session:
         self._router_refusals_written: set[str] = set()
         self._auto_chosen: dict[str, str] = {}
         self._auto_refused: dict[str, str] = {}
+        self._router_family = _custom_family(plan.auto)
         if plan.auto is not None:
             self._say_auto(plan.auto)
         self._moe_source_written: set[str] = set()
@@ -1143,7 +1145,7 @@ class Session:
                 _router_hook(
                     self._counts[name], spec, self._router_problems[name], self._evaluating,
                     self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
-                    self._router_traced[name],
+                    self._router_traced[name], direct_logits=self._router_family is not None and spec.indices is None,
                 )
             )
             for i, (name, spec) in enumerate(self._routers.items())
@@ -5567,6 +5569,8 @@ class Session:
         rows = entropy.reshape(len(self._entropy_names), n, _ENTROPY_WIDTH).tolist() if entropy is not None else None
 
         def refuse(name: str, why: str) -> None:
+            if self._router_family:
+                why = f"router reader {self._router_family}: {why}"
             self._entropy_refused[name] = why
             self._said_later.append(f"TensorQuill is not reading the token entropy of the router {name!r}: {why}.")
 
@@ -6189,6 +6193,7 @@ def init(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    router_readers: Any = None,
 ) -> Session | DisabledSession:
     """Start capturing `model`. Call after `model.to(device)` and before the model's first compiled call.
 
@@ -6285,10 +6290,9 @@ def init(
             (an `nn.Linear` alone) is summarized under its class name (`"Linear"`). Or module
             names, or a `(name, module) -> bool` filter; `()` for none.
         routers: MoE router module names mapped to their expert count or a `Router`. Or `"auto"`
-            (opt-in; any other string raises `ValueError`): the routers of a Hugging Face model class in TensorQuill's router registry
-            (`router_registry`: Mixtral, OLMoE, Qwen2-MoE, Qwen3-MoE, DeepSeek-V3, Granite-MoE), matched
-            exactly by the class's module and name, with `n_experts` and `top_k` read from
-            `model.config`. Worked out here, before any hook, and logged once on the `tensorquill` logger
+            for a registered class matched exactly by its module and qualified name. Each entry
+            specifies where to read the counts and how to interpret the router's output.
+            Worked out here, before any hook, and logged once on the `tensorquill` logger
             at INFO. A class not in the registry finds no router: said once in a warning and under
             `moe_refused`, named by the class. A router the entry names that does not fit the model (a
             module missing, a configuration value absent, a class or a weight shape other than the
@@ -6297,6 +6301,8 @@ def init(
             the refusal and warns that a hand-written `routers=` map is required instead of turning
             on full gradient and activation capture unasked. Without `"auto"`, nothing reads the
             registry.
+        router_readers: a list or tuple of entries for automatic routers. None uses the shipped entries.
+            Pass the result of `router_registry.register` to add a family, or () to disable them all.
         grads: True to record gradient norms every step, False or 0 to disable automatic
             gradient norm capture, or a positive integer N to record every Nth captured step.
         weights: check each parameter's norm after the optimizer step every N steps
@@ -6653,7 +6659,7 @@ def init(
         replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
         mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-        attention_readers=attention_readers, gradient_readers=gradient_readers,
+        attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
     )
     undo: list[Callable[[], Any]] = []
     try:
@@ -6687,6 +6693,8 @@ def init(
             gradients = [r.name for r in plan.gradient_readers if r.selected]
             if gradients:
                 run_manifest["readers"] = {"gradient": gradients}
+            if plan.auto is not None and plan.auto.entry is not None:
+                run_manifest.setdefault("readers", {})["router"] = [plan.auto.entry.family]
             if records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))

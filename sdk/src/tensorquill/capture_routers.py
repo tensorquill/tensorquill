@@ -16,7 +16,7 @@ The two rules stated at the top of `capture.py` hold for the hook here. It is ma
 is the one made there, as before the move; nothing in the package keys on a hook's `__module__` or
 `__qualname__`.
 
-Imports torch, the standard library and `capture_stats.py` only. It must not import `capture.py`:
+It must not import `capture.py`:
 `capture.py` and `capture_options.py` import it.
 """
 
@@ -31,6 +31,8 @@ from typing import Any, Callable, Sequence
 import torch
 from torch import nn
 
+from .readers._routers import _shipped
+from .readers.huggingface import _AutoLogits
 from .capture_stats import (
     _first_tensor,
     _compiled_subclass,
@@ -204,9 +206,10 @@ def _refusal(name: str, spec: Router, why: str, fix: str | None = None, device: 
     Its reason then says how the registry reads the router (an `indices=` of TensorQuill's, `_AutoIndices`,
     not the user's), and the fix is the one way left: the router given by hand."""
     if auto is not None:
+        position = spec.indices.position if isinstance(spec.indices, _AutoIndices) else None
+        where = "as the first integer tensor of its output" if position is None else f"at output[{position}]"
         why = why.replace(
-            "its indices= function returned",
-            'routers="auto" reads the chosen experts as the first integer tensor of its output, and found', 1,
+            "its indices= function returned", f'routers="auto" reads the chosen experts {where}, and found', 1,
         )
         hand = (
             f"pass routers={{{name!r}: tensorquill.Router({spec.n_experts}, {spec.top_k}, indices=...)}} by hand "
@@ -260,21 +263,38 @@ def _refusal(name: str, spec: Router, why: str, fix: str | None = None, device: 
     return f"{why}. To count it, {fix}"
 
 
+def _position(output: Any, position: int) -> Any:
+    if isinstance(output, (tuple, list)) and position < len(output):
+        return output[position]
+    return None
+
+
+class _PositionLogits:
+    def __init__(self, position: int):
+        self.position = position
+
+    def __call__(self, output: Any) -> Any:
+        return _position(output, self.position)
+
+
 class _AutoIndices:
     """The `indices=` of a router `routers="auto"` chose in the registry's `INDICES` form
-    (`router_registry`): the first integer tensor at the top level of the router's output, which the
+    (`router_registry`): the configured slot, otherwise the first integer tensor at the top level, which the
     entry's source was read to hold the chosen expert ids. With none, it returns the first
     floating-point tensor, or else the output as it is, which `_router_hook` refuses by its type (and
     `_refusal` words for `routers="auto"`): never the top-k of logits, which for a router that leaves
-    the choice to its parent (DeepSeek-V3's on transformers 5.0 to 5.12) would count other experts
+    the choice to its parent would count other experts
     with no refusal. Reads types only and never raises, so it is the same under `torch.compile`."""
 
-    __slots__ = ("family",)
+    __slots__ = ("family", "position")
 
-    def __init__(self, family: str) -> None:
+    def __init__(self, family: str, position: int | None = None) -> None:
         self.family = family
+        self.position = position
 
     def __call__(self, output: Any) -> Any:
+        if self.position is not None:
+            return _position(output, self.position)
         found = _first_tensor(output, integer=True)
         if found is not None:
             return found
@@ -283,49 +303,6 @@ class _AutoIndices:
 
     def __repr__(self) -> str:
         return f'<routers="auto" indices of {self.family}>'
-
-
-class _AutoLogits:
-    """The `logits=` of a router `routers="auto"` chose in the registry's `INDICES` form:
-    reads the `router_logits` tensor already returned in the router's 3-tuple output on
-    transformers 5.x (`output[0]` on Mixtral, OLMoE, Qwen2-MoE, Qwen3-MoE, DeepSeek-V3 5.13+
-    and Granite 5.21+; `output[2]` on Granite 5.13–5.20 where `output[0]` holds integer ids).
-    Returns None when the output holds no such logits tensor (e.g. DeepSeek-V3 4.51–4.57's
-    2-tuple `(indices, weights)`), so `token_entropy` refuses that router cleanly while its
-    expert counts stay unaffected. Reads types and shapes only, so it traces identically under
-    `torch.compile`."""
-
-    __slots__ = ("family", "n_experts")
-
-    def __init__(self, family: str, n_experts: int) -> None:
-        self.family = family
-        self.n_experts = n_experts
-
-    def __call__(self, output: Any) -> torch.Tensor | None:
-        if not isinstance(output, (tuple, list)) or len(output) < 3:
-            return None
-        first = output[0]
-        if (
-            isinstance(first, torch.Tensor)
-            and first.is_floating_point()
-            and first.ndim >= 1
-            and first.shape[-1] == self.n_experts
-        ):
-            return first
-        third = output[2]
-        if (
-            isinstance(first, torch.Tensor)
-            and not first.is_floating_point()
-            and isinstance(third, torch.Tensor)
-            and third.is_floating_point()
-            and third.ndim >= 1
-            and third.shape[-1] == self.n_experts
-        ):
-            return third
-        return None
-
-    def __repr__(self) -> str:
-        return f'<routers="auto" logits of {self.family}>'
 
 
 def _auto_refusal(name: str, why: str, auto: Any) -> str:
@@ -525,6 +502,7 @@ def _router_hook(
     held: _Held | None = None,
     entropy: torch.Tensor | None = None,
     traced: _Traced | None = None,
+    direct_logits: bool = False,
 ) -> Callable[..., None]:
     """The forward hook that adds a router's chosen experts to `counts`. Nothing in it raises
     into training: what cannot be counted refuses the router for the session (`problems`,
@@ -603,9 +581,19 @@ def _router_hook(
                     and extracted.ndim >= 1
                     and extracted.shape[-1] == spec.n_experts
                     and _unusable(extracted, entropy.device, "its logits tensor") is None
+                    and (not isinstance(spec.logits, _PositionLogits) or tokens is None
+                         or extracted.numel() == tokens * spec.n_experts)
                 ):
                     _token_entropy(extracted.detach(), entropy, sigmoid)
         else:
+            if direct_logits:
+                if not isinstance(output, torch.Tensor) or not output.is_floating_point():
+                    refuse(lambda: "its output is not a floating-point logits tensor")
+                    return
+                tokens = _tokens(args)
+                if tokens is not None and output.numel() != tokens * spec.n_experts:
+                    refuse(lambda: "its logits do not match the token and expert counts")
+                    return
             idx = _first_tensor(output, integer=True)
             if idx is not None:
                 tokens, chosen = _tokens(args), idx.numel()
@@ -751,15 +739,24 @@ def _entropy_fix(spec: Router) -> str:
     )
 
 
+def _custom_family(auto: Any) -> str | None:
+    layout = getattr(auto, "layout", None)
+    if layout is not None and not _shipped(layout):
+        return auto.entry.family
+    return None
+
+
 def _entropy_refusal(name: str, spec: Router, auto: Any) -> str | None:
     """Why a router's token entropy is not read (`token_entropy=True`), from its `Router` alone, before any hook;
     None when it is read. A router is read when it has no `indices=` (hooked module's output is its logits) OR
     when it supplies `logits=` (including `routers="auto"`'s `_AutoLogits` for transformers 5.x routers that
     return `router_logits` alongside chosen ids). A router with fewer than two experts has no entropy to speak of."""
+    family = _custom_family(auto)
+    prefix = f"router reader {family}: " if family else ""
     if spec.n_experts < 2:
-        return f"it has {spec.n_experts} expert{'s' if spec.n_experts != 1 else ''}, and a token's entropy over fewer than two says nothing"
+        return prefix + f"it has {spec.n_experts} expert{'s' if spec.n_experts != 1 else ''}, and a token's entropy over fewer than two says nothing"
     if spec.indices is not None and spec.logits is None:
-        return (
+        return prefix + (
             "its chosen experts are read through its indices= function, not from its logits, and token_entropy "
             "reads only a router whose hooked module's output is its logits or that is given logits=: "
             f"{_entropy_fix(spec)}"

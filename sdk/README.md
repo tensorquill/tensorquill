@@ -130,6 +130,53 @@ Name each router and its number of experts: `routers={"blocks.3.router": 128}`, 
 - **A shared expert is not seen.** A shared expert takes every token without passing through the router, so the router hook has nothing to count for it.
 - **A router's token entropy.** `init(..., token_entropy=True)` records, for each router whose logits it can read, the mean entropy of its routing over the step's tokens, which `routing_entropy_collapse` is judged from. It is off unless asked for, and its thresholds are first values, not calibrated.
 
+### Adding automatic routers
+
+A plain loop can supply its own exact model and gate classes. Here the model holds the counts directly and the gate returns the chosen IDs and the logits.
+
+```python
+import torch
+from torch import nn
+import tensorquill
+from tensorquill import router_registry as registry
+
+class Gate(nn.Linear):
+    def forward(self, x):
+        logits = super().forward(x)
+        return logits.topk(2, dim=-1).indices, logits
+
+class Model(nn.Module):
+    experts = 4
+    k = 2
+
+    def __init__(self):
+        super().__init__()
+        self.gate = Gate(8, self.experts)
+
+    def forward(self, x):
+        return self.gate(x)
+
+entry = registry.Entry(
+    family="example", heads={registry.qualified(Model): ""},
+    source=None, n_experts="experts", top_k="k",
+    layers=lambda model: [0], layers_from="one gate",
+    layouts=[registry.Layout("gate", registry.qualified(Gate), registry.INDICES,
+                             checked="Gate.forward above", indices=0, logits=1)],
+)
+readers = registry.register(entry)
+model = Model()
+with tensorquill.init(model, routers="auto", router_readers=readers,
+                      token_entropy=True, auto_step=False) as session:
+    ids, logits = model(torch.randn(16, 8))
+    session.step()
+```
+
+`register(entry, entries=...)` returns a new tuple. By default it adds to the six shipped families in `registry.ENTRIES`. Pass the previous tuple to add another entry, or use `entries=()` to start from scratch. Each family and each qualified model class must be unique. To replace a family, filter it out of the base tuple before adding its replacement. Pass `router_readers=[]` to disable automatic readers. Manual router maps are independent. The same selection works with `scan`, `Session`, `registry.lookup(cls)`, `registry.is_registered(model)`, `registry.resolve(model)` and the Trainer and Lightning callbacks. The run manifest lists the matched family in `readers.router`, even when the router could not be read.
+
+- `heads` maps each exact class name to its decoder prefix (`""` at the root or e.g. `"model."`). `source` defaults to `"config"`. Use another attribute name to read that object or `None` to read the model. `n_experts` and `top_k` name positive integer attributes on that source. `layers(source)` returns a list of distinct nonnegative indices in order. Keep it read-only and free of device reads. `layers_from` describes its rule.
+- List `layouts` in preference order. `path` is relative to the decoder, with `{i}` for the layer index. `router` names the exact gate class (`registry.LINEAR` for `nn.Linear`). `checked` records where the interpretation was verified. For `form=registry.LOGITS`, the module returns the logits tensor directly and an optional `owner` names the exact parent that takes top-k.
+- For `form=registry.INDICES`, `indices` and `logits` select distinct zero-based tuple or list positions. Omit `indices` to take the first integer tensor. Omit `logits` if the output has none. The entry's `scoring` selects `"softmax"` (default) or `"sigmoid"` for entropy. A missing or unusable logits tensor leaves valid counts intact.
+
 ## Logged scalars
 
 `session.log({"train/loss": loss})` puts values on the step in progress. Call it before `optimizer.step()`, because with automatic step counting the step ends there. A one-element tensor is copied on its device and moved to the CPU with the rest of the step data, so logging a CUDA loss adds no GPU sync. Every incident in the evidence carries the logged values at its step, and the Rerun export plots them.
