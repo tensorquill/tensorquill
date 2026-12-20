@@ -260,6 +260,14 @@
     "tests/test_disabled_session.py::test_the_disabled_session_has_every_public_attribute_a_real_session_holds",
     "tests/test_disabled_session.py::test_the_disabled_session_has_every_public_method_of_the_session_with_the_same_arguments",
     "tests/test_disabled_session.py::test_the_disabled_session_rank_is_the_launchers",
+    "tests/test_flash_attention_reader.py::test_attention_reader_failures_are_local",
+    "tests/test_flash_attention_reader.py::test_attention_selection_and_manifest",
+    "tests/test_flash_attention_reader.py::test_attention_selection_survives_spawn",
+    "tests/test_flash_attention_reader.py::test_concurrent_flash_probes_restore_bindings",
+    "tests/test_flash_attention_reader.py::test_flash_call_matches_sdpa",
+    "tests/test_flash_attention_reader.py::test_flash_observation_does_not_read_device_values",
+    "tests/test_flash_attention_reader.py::test_flash_refusals_and_early_binding",
+    "tests/test_flash_attention_reader.py::test_shipped_attention_switch_compatibility",
     "tests/test_gradient_readers.py::test_a_broken_read_descriptor_is_refused_by_name",
     "tests/test_gradient_readers.py::test_a_custom_zero_is_not_a_cleared_megatron_buffer",
     "tests/test_gradient_readers.py::test_a_failed_main_grad_read_keeps_the_historical_reason",
@@ -312,6 +320,7 @@
     "tests/test_import_without_torch.py::test_a_submodule_the_eager_import_bound_is_still_an_attribute_after_a_bare_import[system]",
     "tests/test_import_without_torch.py::test_a_torch_that_fails_under_the_capture_modules_fails_at_first_use_not_at_the_import",
     "tests/test_import_without_torch.py::test_an_unknown_name_is_still_an_attribute_error",
+    "tests/test_import_without_torch.py::test_attention_reader_imports_and_boundaries",
     "tests/test_import_without_torch.py::test_every_public_name_and_the_old_submodules_resolve_with_torch",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[capture_updates]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[probe]",
@@ -498,8 +507,11 @@
     "tests/test_integrations_use_no_private_core_name.py::test_the_same_imports_pointed_at_the_core_or_naming_a_private_name_still_count[integrations/common.py-from ._common import _thing-_thing]",
     "tests/test_integrations_use_no_private_core_name.py::test_what_is_not_a_use_is_not_counted",
     "tests/test_metadata_failures_never_stop_training.py::test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close",
+    "tests/test_per_block_compile.py::test_flash_probe_preserves_compiled_blocks",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_routers.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_routers.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flash_attn.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flash_attn.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/huggingface.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/huggingface.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/megatron.py-sdist]",
@@ -672,7 +684,8 @@
     "tests/test_reply_terminator_trl_collator.py::test_pad_equal_to_the_end_of_turn_id_in_a_padding_free_batch",
     "tests/test_reply_terminator_trl_collator.py::test_completion_only_sequences_under_the_sequence_end_policy",
     "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only",
-    "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream"
+    "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream",
+    "tests/test_integration_twins.py::test_transformers_flash_binding"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
@@ -851,7 +864,8 @@
     "tests/test_olmo_core_attention_reader.py::test_a_window_olmo_core_does_not_build_is_not_switched[right-side-unbounded]",
     "tests/test_olmo_core_attention_reader.py::test_a_window_olmo_core_does_not_build_is_not_switched[left-side-unbounded]",
     "tests/test_olmo_core_attention_reader.py::test_a_model_with_pytorchs_own_backend_is_read_as_before",
-    "tests/test_olmo_core_attention_reader.py::test_another_threads_forward_during_the_probe_runs_on_the_module_s_own_backend"
+    "tests/test_olmo_core_attention_reader.py::test_another_threads_forward_during_the_probe_runs_on_the_module_s_own_backend",
+    "tests/test_olmo_core_attention_reader.py::test_olmo_flash_dispatch"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names"

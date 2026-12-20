@@ -13,6 +13,10 @@ states, in BF16 and in FP32. They are numbers only: nothing judges them.
 from __future__ import annotations
 
 import contextlib
+import copy
+from dataclasses import dataclass
+import functools
+from inspect import getattr_static
 import math
 import random
 import sys
@@ -25,11 +29,12 @@ from torch import nn
 
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
 from .sink import _finite
+from .tracker import warn_safely
+from .readers import _attention_defaults, _reader_error
 
 HIST_BINS = 64
 MAP_SIZE = 64
 CHUNK_ELEMENTS = 1 << 26
-FLASH_IMPLEMENTATIONS = ("flash_attention_2", "flash_attention_3")
 
 
 class ProbeState:
@@ -48,7 +53,7 @@ class ProbeState:
         self.block: str | None = None
         self.histograms: dict[str, dict[str, Any]] = {}
         self.histograms_unread: dict[str, str] = {}
-        self.attention: dict[str, dict[str, Any]] = {}
+        self.attention: dict[str, Any] = {}
         self.bins = HIST_BINS
         self.map_size = MAP_SIZE
         self.head_name: str | None = None
@@ -66,7 +71,11 @@ class ProbeState:
         self.compare_buffers_unread: str | None = None
         self.reshard_failed: dict[str, str] = {}
         self.left_gathered: list[torch.Tensor] = []
-        self.readers: list[Any] = []
+        self.readers: list[_AttentionChoice] | None = None
+        self.observer: Any = None
+        self.observing = False
+        self.observed = False
+        self.warned: set[str] = set()
         self.blocks: list[tuple[str, nn.Module]] = []
         self.attention_not_read: dict[str, str] = {}
         self.attention_restore_failed: dict[str, str] = {}
@@ -714,7 +723,7 @@ def _attention_stats(
     precision on the CPU, CUDA or MPS (PyTorch's `autocast_mode.cpp`).
     """
     with _autocast_off(query.device):
-        return _attention_stats_fp32(query, key, attn_mask, is_causal, scale, map_size)
+        return _materialize(_attention_stats_fp32(query, key, attn_mask, is_causal, scale, map_size))
 
 
 def _attention_stats_fp32(
@@ -794,16 +803,41 @@ def _attention_stats_fp32(
     none_counted = informative == 0
     nan = torch.full_like(entropy, math.nan)
     return {
-        "max_logit": max_logit.tolist(),
-        "entropy": torch.where(none_counted, nan, entropy / counted).tolist(),
-        "entropy_share": torch.where(none_counted, nan, share / counted).tolist(),
-        "masked_rows": int(masked_rows),
-        "invalid_rows": int(invalid_rows),
+        "max_logit": max_logit,
+        "entropy": torch.where(none_counted, nan, entropy / counted),
+        "entropy_share": torch.where(none_counted, nan, share / counted),
+        "masked_rows": masked_rows,
+        "invalid_rows": invalid_rows,
         "rows": batch * heads * rows,
         "query_len": rows,
         "key_len": keys,
-        "map": attn_map.tolist(),
+        "map": attn_map,
     }
+
+
+def _materialize(stats: dict[str, Any]) -> dict[str, Any]:
+    return {k: v.tolist() if isinstance(v, torch.Tensor) else v for k, v in stats.items()}
+
+
+@dataclass
+class _PendingAttention:
+    reader: str
+    ready: Any
+    stats: dict[str, Any]
+
+
+def _finish_attention(probe: dict[str, Any]) -> None:
+    """Read only reduced values on the writer, after the originating stream has finished them."""
+    attention = probe.get("attention", {})
+    for label, value in list(attention.items()):
+        if isinstance(value, _PendingAttention):
+            try:
+                if value.ready is not None:
+                    value.ready.synchronize()
+                attention[label] = _materialize(value.stats)
+            except Exception as error:
+                del attention[label]
+                probe.setdefault("attention_not_read", {})[label] = f"{value.reader}: {_reader_error(error)}"
 
 
 _sdpa_lock = threading.Lock()
@@ -822,7 +856,8 @@ def _make_probe_sdpa(original: Any) -> Any:
         if not probes or installed is None or installed[0] is not probe_sdpa:
             return original(*args, **kwargs)
         out = original(*args, **kwargs)
-        _note_attention(probes[-1], args, kwargs)
+        if not probes[-1].observing:
+            _note_attention(probes[-1], args, kwargs)
         return out
 
     return probe_sdpa
@@ -833,22 +868,97 @@ def _sdpa_arguments(query: Any, key: Any, value: Any, attn_mask: Any = None, dro
     return query, key, attn_mask, is_causal, scale
 
 
-def _note_attention(state: ProbeState, args: tuple, kwargs: dict) -> None:
+def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[str, Any] | None = None) -> None:
     """Record one call's statistics. The call itself has already returned; statistics that
     cannot be read from inputs SDPA accepts (5-D query and key, no keys) are that entry's
     `error`, and the rest of the probe goes on."""
     try:
         name = state.block or "attention"
         label, n = name, 1
-        while label in state.attention:
+        while label in state.attention or label in state.attention_not_read:
             label, n = f"{name}#{n}", n + 1
     except Exception:  # noqa: BLE001  # bookkeeping never reaches the forward
         return
     try:
-        query, key, attn_mask, is_causal, scale = _sdpa_arguments(*args, **kwargs)
-        state.attention[label] = _attention_stats(query, key, attn_mask, is_causal, scale, state.map_size)
+        if call is None:
+            query, key, attn_mask, is_causal, scale = _sdpa_arguments(*args, **kwargs)
+            state.attention[label] = _attention_stats(query, key, attn_mask, is_causal, scale, state.map_size)
+        else:
+            query, key, attn_mask, is_causal, scale = state.observer._arguments(*call, args, kwargs)
+            with _autocast_off(query.device):
+                stats = _attention_stats_fp32(query, key, attn_mask, is_causal, scale, state.map_size)
+                ready = torch.cuda.current_stream(query.device).record_event() if query.is_cuda else None
+            state.attention[label] = _PendingAttention(f"{state.observer.name} {call[0]}", ready, stats)
     except Exception as error:  # noqa: BLE001
-        state.attention[label] = {"error": f"{type(error).__name__}: {error}"}
+        if call is None:
+            state.attention[label] = {"error": f"{type(error).__name__}: {error}"}
+        else:
+            state.attention_not_read[label] = f"{state.observer.name} {call[0]}: {_reader_error(error)}"
+
+
+_switch_owners: set[int] = set()
+_bindings: dict[tuple[Any, str], tuple[Any, Any, int]] = {}
+
+
+def _observe_call(original: Any, name: str, slot: tuple[Any, str]) -> Any:
+    @functools.wraps(original)
+    def observe(*args: Any, **kwargs: Any) -> Any:
+        if torch.compiler.is_compiling():
+            return original(*args, **kwargs)
+        probes = _sdpa_probes.get(threading.get_ident())
+        state = probes[-1] if probes else None
+        binding = _bindings.get(slot)
+        if (state is None or state.observer is None or state.observing or not state.active
+                or binding is None or binding[0] is not observe):
+            return original(*args, **kwargs)
+        state.observing = True
+        try:
+            result = original(*args, **kwargs)
+            state.observed = True
+            _note_attention(state, args, kwargs, (name, original))
+            return result
+        finally:
+            state.observing = False
+
+    return observe
+
+
+@contextlib.contextmanager
+def _observed(state: ProbeState, reader: Any) -> Iterator[bool]:
+    slots: list[tuple[Any, str]] = []
+    try:
+        with _sdpa_lock:
+            def prior(owner, attr):
+                bound = _bindings.get((owner, attr))
+                current = vars(owner)[attr]
+                return bound[1] if bound and bound[0] is current else current
+
+            for owner, attr, name in reader._bindings(prior):
+                slot = owner, attr
+                current = vars(owner)[attr]
+                wrapper, original, count = _bindings.get(slot, (None, current, 0))
+                if count and wrapper is not current:
+                    continue
+                if not count:
+                    wrapper = _observe_call(original, name, slot)
+                    setattr(owner, attr, wrapper)
+                _bindings[slot] = wrapper, original, count + 1
+                slots.append(slot)
+        state.observed = False
+        state.observer = reader
+        yield bool(slots)
+    finally:
+        state.observer = None
+        with _sdpa_lock:
+            for slot in reversed(slots):
+                wrapper, original, count = _bindings[slot]
+                if count > 1:
+                    _bindings[slot] = wrapper, original, count - 1
+                else:
+                    del _bindings[slot]
+                    owner, attr = slot
+                    if vars(owner).get(attr) is wrapper:
+                        setattr(owner, attr, original)
 
 
 def _uninstall_sdpa() -> None:
@@ -899,85 +1009,9 @@ def _open_probe(state: ProbeState) -> Iterator[None]:
                 stack.close()
 
 
-def _configs(config: Any) -> list[tuple[Any, Any]]:
-    """The model's config and its nested sub-configs (a Llava config's `text_config` and
-    `vision_config`), each with its attention setting, a config before its own sub-configs."""
-    found: list[tuple[Any, Any]] = []
-    seen: set[int] = set()
-
-    def visit(c: Any) -> None:
-        if c is None or id(c) in seen:
-            return
-        seen.add(id(c))
-        found.append((c, getattr(c, "_attn_implementation", None)))
-        subs = getattr(c, "sub_configs", None)
-        for key in subs if isinstance(subs, Mapping) else ():
-            visit(getattr(c, key, None))
-
-    visit(config)
-    return found
-
-
-def _set_attention(configs: list[tuple[Any, Any]], values: list[Any]) -> None:
-    """Give each config its value, through its own setter, in order. Transformers' setter
-    writes a config's value into every sub-config below it too, so a config is set before its
-    sub-configs (the order `_configs` lists them in) and each is written only when it differs."""
-    for (config, _), value in zip(configs, values):
-        try:
-            if getattr(config, "_attn_implementation", None) != value:
-                config._attn_implementation = value
-        except Exception:  # noqa: BLE001  # the others are still set
-            pass
-
-
-def _attention_config(config: Any) -> bool:
-    """Whether `config` is a model's, with an attention setting: a LightningModule's own
-    `config` of hyperparameters (a dict, a namespace) is not, so the model inside is asked."""
-    if config is None:
-        return False
-    try:
-        return hasattr(config, "_attn_implementation")
-    except Exception:  # noqa: BLE001
-        return False
-
-
-@contextlib.contextmanager
-def _sdpa_instead_of_flash(model: nn.Module) -> Iterator[bool]:
-    """Hugging Face models loaded with FlashAttention never call SDPA; switch them to
-    SDPA for the probe. Each config set to FlashAttention, the model's own or a sub-config's,
-    is switched and the others are left; afterwards every one has its own setting back.
-    A model with no attention `config` of its own (a LightningModule or a DDP around a Hugging
-    Face model) has those of the outermost modules inside it that have one (`_inner_models`).
-    Yields whether a switch happened."""
-    try:
-        own = getattr(model, "config", None)
-        if _attention_config(own):
-            configs = _configs(own)
-        else:
-            configs = []
-            ids: set[int] = set()
-            for _, inner in _inner_models(model, lambda m: _attention_config(getattr(m, "config", None))):
-                for entry in _configs(getattr(inner, "config", None)):
-                    if id(entry[0]) not in ids:
-                        ids.add(id(entry[0]))
-                        configs.append(entry)
-    except Exception:  # noqa: BLE001
-        configs = []
-    before = [impl for _, impl in configs]
-    during = ["sdpa" if impl in FLASH_IMPLEMENTATIONS else impl for impl in before]
-    if during == before:
-        yield False
-        return
-    try:
-        _set_attention(configs, during)
-        yield True
-    finally:
-        _set_attention(configs, before)
-
-
 class AttentionReader:
     """The base of an attention reader, for a model whose attention calls a kernel other than PyTorch's
-    `scaled_dot_product_attention` (FlashAttention 3 through OLMo-core, a kernel of one's own), which the probe
+    `scaled_dot_product_attention` (such as a kernel of one's own), which the probe
     cannot read. Given as `init(..., attention_readers=[reader])`, it makes the model compute its attention through
     PyTorch's call for the probe's pass only, and puts the model back after it.
 
@@ -995,8 +1029,7 @@ class AttentionReader:
     switched it to. A switched module that meets a call it cannot compute as the model's own kernel would computes it
     with that kernel and calls `unread(why)`, which names the module under `attention_not_read`; it never records a
     different attention. The probe record's `attention_note` says `note` when a module was switched. A forward
-    another thread makes while the probe runs is the switched module's to route; `OlmoCoreAttentionReader` gives it
-    the model's own kernel."""
+    another thread makes while the probe runs is the switched module's to route."""
 
     note = "attention switched to scaled_dot_product_attention for the probe"
 
@@ -1008,66 +1041,142 @@ class AttentionReader:
         raise NotImplementedError
 
 
-def check_attention_readers(readers: Any, probe: Any) -> list[Any]:
-    """`init`'s `attention_readers=` checked before anything is opened: None, or a list or tuple of readers, each an
-    `AttentionReader` or an object with callable `modules` and `switch`; given, `probe=` must be too."""
-    if readers is None:
-        return []
+@dataclass(frozen=True)
+class _AttentionChoice:
+    name: str
+    reader: Any
+    selected: bool
+    failure: str | None = None
+
+    def refuse(self, state: ProbeState, why: str) -> str:
+        if getattr_static(self.reader, "_preserve_refusals", False) is True:
+            return why
+        text = " ".join(why.split())[:200].encode("utf-8", "replace").decode()
+        named = f"attention reader {self.name}: {text}"
+        if self.name not in state.warned:
+            state.warned.add(self.name)
+            warn_safely(f"TensorQuill could not read attention with {named}")
+        return named if getattr_static(self.reader, "name", None) is not None else why
+
+
+def check_attention_readers(readers: Any, probe: Any, model: nn.Module) -> list[_AttentionChoice]:
+    """Freeze names and selection before opening any output. A late match can still switch."""
+    implicit = readers is None
+    if implicit:
+        readers = _attention_defaults() if probe is not None else []
     if not isinstance(readers, (list, tuple)):
         raise ValueError(f"attention_readers must be a list or tuple of attention readers, not a {type(readers).__name__}")
+    choices: list[_AttentionChoice] = []
     for reader in readers:
-        if not (callable(getattr(reader, "modules", None)) and callable(getattr(reader, "switch", None))):
+        methods = [getattr_static(reader, attr, None) for attr in ("modules", "switch")]
+        if not (getattr_static(reader, "_bindings", None) or
+                all(callable(m) or hasattr(type(m), "__get__") for m in methods)):
             raise ValueError(f"attention_readers: a {type(reader).__name__} is not an attention reader: it needs "
                              "callable modules() and switch()")
+        name = getattr_static(reader, "name", type(reader).__name__)
+        if type(name) is not str or not name.strip() or not name.isprintable() or any(c.name == name for c in choices):
+            raise ValueError("attention_readers need unique nonblank printable names")
+        try:
+            selected = not implicit or bool(reader.modules(model))
+        except Exception:
+            selected = False
+        try:
+            if not implicit:
+                memo = {id(module): module for module in model.modules()}
+                for module in model.modules():
+                    for value in (*module._parameters.values(), *module._buffers.values()):
+                        if value is not None:
+                            memo[id(value)] = value
+                reader = copy.deepcopy(reader, memo)
+            choices.append(_AttentionChoice(name, reader, selected))
+        except Exception as error:
+            choices.append(_AttentionChoice(name, None, True, f"copying it raised {_reader_error(error)}"))
     if readers and probe is None:
         raise ValueError("attention_readers= switches attention for the probe, which probe= turns on: pass probe=")
-    return list(readers)
+    return choices
 
 
 @contextlib.contextmanager
-def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[list[str]]:
+def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[bool, list[str]]]:
     """Each reader's modules switched for the pass (`AttentionReader`), and put back after it, the last switched first;
     yields the notes of the readers that switched a module. Never raises: what raised is on `state`."""
+    claimed: set[int] = set()
+    owned: set[int] = set()
+    observers = contextlib.ExitStack()
     notes: list[str] = []
     undo: list[tuple[str, Callable[[], None]]] = []
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
-        for reader in state.readers:
+        switch_note_only = False
+        if state.readers is None:
+            state.readers = check_attention_readers(None, True, model)
+        for choice in state.readers:
+            if choice.failure:
+                choice.refuse(state, choice.failure)
+                state.attention_reader_failed[choice.name] = choice.failure
+                continue
+            reader = choice.reader
             try:
+                if callable(getattr(reader, "_bindings", None)):
+                    if observers.enter_context(_observed(state, reader)):
+                        break
+                    continue
                 found = [(inside.get(id(module), str(name)), module) for name, module in reader.modules(model)]
             except Exception as error:  # noqa: BLE001  the other readers are still asked
-                state.attention_reader_failed[type(reader).__name__] = f"its modules() raised {_short_error(error)}"
+                why = f"its modules() raised {_reader_error(error)}"
+                choice.refuse(state, why)
+                state.attention_reader_failed[choice.name] = why
                 continue
             switched = False
             for name, module in found:
-                def unread(why: str, name: str = name) -> None:
+                def unread(why: str, name: str = name, choice: _AttentionChoice = choice) -> None:
                     try:
                         try:
-                            said = str(why)
+                            said = str(why) if not isinstance(why, torch.Tensor) else "no readable reason"
                         except Exception as error:  # noqa: BLE001  the module is still named
                             said = f"it was not read, and its reader's reason could not be read as text: {_short_error(error)}"
-                        state.attention_not_read.setdefault(name, said)
+                        state.attention_not_read.setdefault(name, choice.refuse(state, said))
                     except Exception:  # noqa: BLE001  bookkeeping never reaches the forward
                         pass
 
+                if id(module) in claimed:
+                    continue
+                claimed.add(id(module))
                 try:
+                    targets = {id(module)}
+                    if callable(getattr_static(reader, "_targets", None)):
+                        targets.update(reader._targets(module))
+                    with _sdpa_lock:
+                        if not targets.isdisjoint(_switch_owners):
+                            raise RuntimeError("another probe owns this switch")
+                        _switch_owners.update(targets)
+                        owned.update(targets)
                     undo.append((name, reader.switch(module, unread)))
                     switched = True
                 except Exception as error:  # noqa: BLE001  that module is named as not read
-                    state.attention_not_read[name] = f"switching it raised {_short_error(error)}"
+                    state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
             if switched:
+                switch_note_only |= getattr_static(reader, "_switch_note_only", False) is True
                 try:
                     notes.append(str(getattr(reader, "note", AttentionReader.note)))
                 except Exception as error:  # noqa: BLE001  the probe's record is kept
-                    state.attention_note_failed[type(reader).__name__] = f"its note raised {_short_error(error)}"
+                    state.attention_note_failed[choice.name] = f"its note raised {_reader_error(error)}"
                     notes.append(AttentionReader.note)
-        yield notes
+        yield switch_note_only, notes
+        if state.observer is not None and not state.observed and not notes:
+            name = state.observer.name
+            reason = f"{name}: no call seen through a supported function"
+            notes.append(reason)
+            state.attention_not_read[name] = reason
     finally:
+        observers.close()
         for name, restore in reversed(undo):
             try:
                 restore()
             except Exception as error:  # noqa: BLE001  the others are still put back
-                state.attention_restore_failed[name] = _short_error(error)
+                state.attention_restore_failed[name] = _reader_error(error)
+        with _sdpa_lock:
+            _switch_owners.difference_update(owned)
 
 
 @contextlib.contextmanager
@@ -1326,9 +1435,7 @@ def run_probe(
     result: dict[str, Any] = {"histograms": state.histograms, "attention": state.attention}
     if state.reshard_failed:
         result["reshard_failed"] = dict(state.reshard_failed)
-    if switched:
-        notes = ["FlashAttention switched to SDPA for the probe", *notes]
-    elif notes and not state.attention:
+    if notes and not switched and not state.attention:
         notes.append("no scaled_dot_product_attention call seen")
     if notes:
         result["attention_note"] = "; ".join(notes)
@@ -1360,7 +1467,7 @@ def _run_held(model: nn.Module, fn: Callable[[nn.Module], Any], state: ProbeStat
               unheld: str | None) -> tuple[bool, list[str]]:
     """`run_probe`'s pass once the units are gathered: `fn(model)` in eval mode, without gradients, with the random
     streams forked, the attention readers' modules switched (`_readers_switched`) and probing on; whether
-    FlashAttention was switched to SDPA, and the notes of the readers that switched a module. `unheld`, why the units
+    a switch note stands alone, and the readers' notes. `unheld`, why the units
     could not be gathered and held, raises before `fn` is called."""
     training = {module: module.training for module in model.modules()}
     held = {t.device for t in (*model.parameters(), *model.buffers())} | set(devices)
@@ -1384,11 +1491,10 @@ def _run_held(model: nn.Module, fn: Callable[[nn.Module], Any], state: ProbeStat
             if state.compare:
                 state.compare_seeded = _seed_generators(cuda, numpy)
             stack.enter_context(torch.no_grad())
-            switched = stack.enter_context(_sdpa_instead_of_flash(model))
             stack.enter_context(_open_probe(state))
             if unheld is not None:
                 raise RuntimeError(f"the probe was not run on this rank: {unheld}")
-            notes = stack.enter_context(_readers_switched(model, state))
+            switched, notes = stack.enter_context(_readers_switched(model, state))
             state.active = True
             try:
                 fn(model)

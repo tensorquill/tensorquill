@@ -433,7 +433,12 @@ def test_a_backend_the_reader_does_not_switch_is_named_and_the_attention_kinds_s
     model = _model()
     own = model.blocks["1"].attention.backend
     own.dropout_p = 0.1
-    records = _train(model, attention_readers=[OlmoCoreAttentionReader()])
+    import warnings
+
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        records = _train(model, attention_readers=[OlmoCoreAttentionReader()])
+    assert not [w for w in said if "attention reader" in str(w.message)]
     for got in _probes(records):
         assert set(got["attention"]) == {"blocks.0", "blocks.2"}
         assert got["attention_not_read"] == {"blocks.1": (
@@ -515,3 +520,23 @@ def test_another_threads_forward_during_the_probe_runs_on_the_module_s_own_backe
     assert len(others) == len(probes)
     for backend in backends:
         assert sum(t in others for t in backend.threads) == len(probes)
+
+
+def test_olmo_flash_dispatch(monkeypatch):
+    """Run OLMo-core's real backend and Python dispatcher with a CPU stand-in at the package boundary."""
+    from olmo_core.nn.attention import flash_attn_api
+    from tensorquill.readers.flash_attn import FlashAttentionReader
+    from test_flash_attention_reader import _dense, _package
+
+    model = _model(window=None)
+    mod = _package(monkeypatch)
+    mod.flash_attn_func = _dense
+    monkeypatch.setattr(flash_attn_api, "flash_attn_2", mod)
+    monkeypatch.setattr(OwnBackend, "forward", FlashAttention2Backend.forward)
+    records = _train(model, attention_readers=[FlashAttentionReader(), OlmoCoreAttentionReader()])
+    probes = _probes(records)
+    assert len(probes) == STEPS // PROBE_EVERY
+    for probe in probes:
+        assert set(probe["attention"]) == set(BLOCKS)
+        assert "attention_note" not in probe and "attention_not_read" not in probe
+    assert mod.flash_attn_func is _dense

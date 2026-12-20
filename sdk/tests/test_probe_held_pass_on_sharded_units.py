@@ -180,7 +180,7 @@ def test_the_gathers_come_before_anything_else_the_pass_sets_up_that_can_raise(o
     def raising(*args, **kwargs):
         raise RuntimeError(f"planted: the {fails} fail")
 
-    target = {"streams": (torch.random, "fork_rng"), "attention": (probe_module, "_sdpa_instead_of_flash"),
+    target = {"streams": (torch.random, "fork_rng"), "attention": (probe_module, "_readers_switched"),
               "opening": (probe_module, "_open_probe")}[fails]
     monkeypatch.setattr(*target, raising)
     with pytest.raises(RuntimeError, match="planted"):

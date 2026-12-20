@@ -16,3 +16,9 @@ def _reader_error(error: Exception) -> str:
     except Exception:
         pass
     return kind
+
+
+def _attention_defaults():
+    from .huggingface import HuggingFaceAttentionReader
+
+    return (HuggingFaceAttentionReader(),)

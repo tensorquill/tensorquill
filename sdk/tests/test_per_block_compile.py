@@ -1114,3 +1114,28 @@ def test_the_probe_hooks_close_over_one_shared_state_and_hold_their_block_s_name
             assert [hook.__defaults__ for hook in hooks] == [(f"blocks.{i}",) for i in range(3)]
     finally:
         session.close()
+
+
+def test_flash_probe_preserves_compiled_blocks(monkeypatch):
+    from tensorquill.readers.flash_attn import FlashAttentionReader
+    from test_flash_attention_reader import _dense, _package
+
+    mod = _package(monkeypatch)
+    mod.flash_attn_func = _dense
+
+    class FlashBlock(Block):
+        def forward(self, x):
+            q, k, v = (t.view(1, x.shape[0], 2, WIDTH // 2) for t in (self.a(x), self.b(x), x))
+            return x + mod.flash_attn_func(q, k, v, causal=True).reshape(x.shape)
+
+    plain = _probe_run(6, "blocks", probe=False, block_type=FlashBlock)
+    run = _probe_run(6, "blocks", probe=True, block_type=FlashBlock, attention_readers=[FlashAttentionReader()])
+    assert run["forward"] == run["forward_after_first_step"] == plain["forward"]
+    assert run["hook"] == plain["hook"] and run["graphs"] == plain["graphs"]
+    assert run["during_probes"] == [(0, 0), (0, 0)]
+    assert run["probe_hooks"] == {"pre": 0, "post": 0}
+    assert run["limit_hits"] == [] and run["graph_breaks"] == {}
+    assert all(hooks == run["hooks"]["init"] for hooks in run["hooks"].values())
+    assert _statistics(run["records"]) == _statistics(plain["records"])
+    assert [len(r["probe"]["attention"]) for r in run["records"] if "probe" in r] == [6, 6]
+    assert mod.flash_attn_func is _dense

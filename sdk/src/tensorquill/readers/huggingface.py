@@ -1,5 +1,6 @@
 """Shipped router entries. The checked field of each layout records its source and CPU runs."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
@@ -152,3 +153,114 @@ _ENTRIES: tuple[Entry, ...] = (
                       owner=_at("granitemoe", "GraniteMoeTopKGating")),
            ]),
 )
+
+
+_FLASH_IMPLEMENTATIONS = ("flash_attention_2", "flash_attention_3")
+
+
+def _configs(config: Any) -> list[tuple[Any, Any]]:
+    """The model's config and its nested sub-configs (a Llava config's `text_config` and
+    `vision_config`), each with its attention setting, a config before its own sub-configs."""
+    found: list[tuple[Any, Any]] = []
+    seen: set[int] = set()
+
+    def visit(c: Any) -> None:
+        if c is None or id(c) in seen:
+            return
+        seen.add(id(c))
+        found.append((c, getattr(c, "_attn_implementation", None)))
+        subs = getattr(c, "sub_configs", None)
+        for key in subs if isinstance(subs, Mapping) else ():
+            visit(getattr(c, key, None))
+
+    visit(config)
+    return found
+
+
+def _set_attention(configs: list[tuple[Any, Any]], values: list[Any]) -> None:
+    """Give each config its value, through its own setter, in order. Transformers' setter
+    writes a config's value into every sub-config below it too, so a config is set before its
+    sub-configs (the order `_configs` lists them in) and each is written only when it differs."""
+    failed = False
+    for (config, _), value in zip(configs, values):
+        try:
+            current = getattr(config, "_attn_implementation", None)
+            if type(current) is not str and current is not None:
+                failed = True
+            elif current != value:
+                config._attn_implementation = value
+                actual = getattr(config, "_attn_implementation", None)
+                if type(actual) is not type(value) or actual != value:
+                    failed = True
+        except Exception:  # noqa: BLE001  # still restore the other configs
+            failed = True
+    if failed:
+        raise RuntimeError("could not set the attention implementation")
+
+
+def _attention_config(config: Any) -> bool:
+    """Whether `config` is a model's, with an attention setting: a LightningModule's own
+    `config` of hyperparameters (a dict, a namespace) is not, so the model inside is asked."""
+    if config is None:
+        return False
+    try:
+        return hasattr(config, "_attn_implementation")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _model_configs(model: Any) -> list[tuple[Any, Any]]:
+    roots: list[str] = []
+    configs: dict[int, tuple[Any, Any]] = {}
+    for name, module in model.named_modules():
+        if any(name.startswith(f"{outer}.") for outer in roots):
+            continue
+        config = getattr(module, "config", None)
+        if _attention_config(config):
+            for entry in _configs(config):
+                configs.setdefault(id(entry[0]), entry)
+            if not name:
+                break
+            roots.append(name)
+    return list(configs.values())
+
+
+class HuggingFaceAttentionReader:
+    """Temporarily select SDPA for the outermost models and restore each nested setting."""
+
+    name = "huggingface"
+    note = "FlashAttention switched to SDPA for the probe"
+    _switch_note_only = True
+
+    def modules(self, model: Any) -> list[tuple[str, Any]]:
+        return [("model", model)] if any(type(v) is str and v in _FLASH_IMPLEMENTATIONS
+                                        for _, v in _model_configs(model)) else []
+
+    def _targets(self, module: Any) -> list[int]:
+        return [id(c) for c, _ in _model_configs(module)]
+
+    def switch(self, module: Any, unread: Callable[[str], None]) -> Callable[[], None]:
+        configs = _model_configs(module)
+        before = [impl for _, impl in configs]
+        during = ["sdpa" if type(v) is str and v in _FLASH_IMPLEMENTATIONS else v for v in before]
+        if any(type(v) is not str and v is not None for v in before):
+            raise ValueError("unsupported attention implementation setting")
+        try:
+            _set_attention(configs, during)
+        except BaseException:
+            _set_attention(configs, before)
+            raise
+        return lambda: _set_attention(configs, before)
+
+
+def _flash_aliases():
+    """The direct imports in Transformers 4 and the cached functions in 5."""
+    import sys
+
+    module = sys.modules.get("transformers.modeling_flash_attention_utils")
+    if module is not None:
+        for key, name in (("_flash_fn", "flash_attn_func"), ("_flash_varlen_fn", "flash_attn_varlen_func"),
+                          ("_flash_with_kvcache_fn", "flash_attn_with_kvcache")):
+            for attr in (key, name):
+                if callable(vars(module).get(attr)):
+                    yield module, attr, name

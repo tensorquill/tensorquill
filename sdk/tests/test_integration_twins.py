@@ -85,3 +85,31 @@ def test_hugging_face_trainer_records_match_the_plain_loop(tmp_path):
         assert len(row["data"]["microbatches"]) == 2
     indices = [i for row in rows for mb in row["data"]["microbatches"] for i in mb["ref"]["indices"]]
     assert sorted(indices) == list(range(12))
+
+
+def test_transformers_flash_binding(monkeypatch):
+    """The actual Llama forward reads a cached function. Stand in for the CUDA package only."""
+    pytest.importorskip("transformers")
+    import torch
+    from transformers import LlamaConfig, LlamaModel, modeling_flash_attention_utils as utils
+
+    import tensorquill as tq
+    from tensorquill.readers.flash_attn import FlashAttentionReader
+    from test_flash_attention_reader import _dense, _package
+
+    model = LlamaModel(LlamaConfig(vocab_size=32, hidden_size=16, intermediate_size=32, num_hidden_layers=2,
+                                   num_attention_heads=4, num_key_value_heads=2, use_cache=False))
+    model.config._attn_implementation = "flash_attention_2"
+    mod = _package(monkeypatch)
+    mod.flash_attn_func = _dense
+    monkeypatch.setattr(utils, "_loaded_implementation", "flash_attention_2")
+    monkeypatch.setattr(utils, "_flash_fn", _dense)
+    monkeypatch.setattr(utils, "_process_flash_kwargs_fn", utils._lazy_define_process_function(_dense))
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, auto_step=False, probe=torch.arange(12).view(2, 6),
+                 probe_every=1, attention_readers=[FlashAttentionReader()]) as session:
+        session.step()
+    probe = sink.records[0]["probe"]
+    assert "error" not in probe and len(probe["attention"]) == 2, probe
+    assert "attention_not_read" not in probe and "attention_note" not in probe
+    assert utils._flash_fn is _dense and model.config._attn_implementation == "flash_attention_2"

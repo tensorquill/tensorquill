@@ -83,6 +83,7 @@ from .distributed import (
 )
 from .flight_errors import _without_traceback
 from .probe import (
+    _finish_attention,
     ProbeState,
     find_head,
     input_signature,
@@ -5291,6 +5292,7 @@ class Session:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._gradient_readers = ()
+            self._probe_state.readers = []
             self._reader_params = ()
             self._step_account.clear_on_close()
             if self._close_blocks is None:
@@ -5813,6 +5815,7 @@ class Session:
                 if waits[i][1] is not None:
                     record["step_time"] = waits[i][1]
             if probes is not None and probes[i] is not None:
+                _finish_attention(probes[i])
                 record["probe"] = ({k: v for k, v in probes[i].items() if k != "replica_probe"}
                                    if "replica_probe" in probes[i] else probes[i])
             if data_rows is not None and data_rows[i] is not None:
@@ -6500,10 +6503,9 @@ def init(
             disables it. Each class declares a unique name and takes the model at construction.
             When .grad is absent, read(parameter) returns a local dense floating tensor, None to
             pass or a reason string to refuse. See the SDK README for the optional begin_read hook.
-        attention_readers: opt-in: a list of attention readers (`tensorquill.probe.AttentionReader`;
-            `tensorquill.readers.olmo_core.OlmoCoreAttentionReader` for OLMo-core), each of which makes the modules it
-            knows compute their attention through `scaled_dot_product_attention` for the probe's pass only and
-            puts them back after it, so the probe reads attention a kernel of another kind computes. A module
+        attention_readers: ordered reader instances for the probe. None selects the shipped default.
+            A list or tuple replaces it. Empty leaves only native scaled_dot_product_attention. A reader
+            observes calls or switches modules for this pass and puts them back afterwards. A module
             a reader could not switch, or a call it could not compute as the model's own kernel, is named under
             the probe record's `attention_not_read`, and the evidence lists it under `not_checked`: the attention
             kinds stay checked, naming it, and read unavailable when no module was read or a reader could not list
@@ -6700,6 +6702,9 @@ def init(
                 run_manifest["readers"] = {"gradient": gradients}
             if plan.auto is not None and plan.auto.entry is not None:
                 run_manifest.setdefault("readers", {})["router"] = [plan.auto.entry.family]
+            attention = [r.name for r in plan.attention_readers if r.selected]
+            if attention:
+                run_manifest.setdefault("readers", {})["attention"] = attention
             if records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))

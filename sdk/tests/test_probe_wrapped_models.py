@@ -5,6 +5,8 @@ commit (66b52d7).
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import torch
 
 
@@ -86,11 +88,25 @@ def test_sdk16_two_wrapped_models_with_different_heads_read_none():
     assert (name, found_by) == (None, None) and "model" in reason and "teacher" in reason
 
 
-def test_sdk16_flash_attention_of_a_wrapped_model_is_switched_for_the_probe_and_back():
-    from tensorquill import probe as P
+@contextmanager
+def _switched(model):
+    from contextlib import ExitStack
 
+    import pytest
+
+    from tensorquill.readers.huggingface import HuggingFaceAttentionReader
+
+    reader = HuggingFaceAttentionReader()
+    found = reader.modules(model)
+    with ExitStack() as stack:
+        for _, module in found:
+            stack.callback(reader.switch(module, lambda why: pytest.fail(why)))
+        yield bool(found)
+
+
+def test_sdk16_flash_attention_of_a_wrapped_model_is_switched_for_the_probe_and_back():
     wrapper = _Wrapper(_HFInner(), _HFInner("eager"))
-    with P._sdpa_instead_of_flash(wrapper) as switched:
+    with _switched(wrapper) as switched:
         during = (wrapper.model.config._attn_implementation, wrapper.teacher.config._attn_implementation)
     assert switched and during == ("sdpa", "eager")
     assert wrapper.model.config._attn_implementation == "flash_attention_2"
@@ -98,11 +114,9 @@ def test_sdk16_flash_attention_of_a_wrapped_model_is_switched_for_the_probe_and_
 
 
 def test_sdk16_a_wrapper_with_a_config_of_its_own_still_switches_the_model_inside():
-    from tensorquill import probe as P
-
     wrapper = _Wrapper(_HFInner())
     wrapper.config = {"lr": 1e-3}  # a LightningModule's hyperparameters
-    with P._sdpa_instead_of_flash(wrapper) as switched:
+    with _switched(wrapper) as switched:
         assert switched and wrapper.model.config._attn_implementation == "sdpa"
     assert wrapper.model.config._attn_implementation == "flash_attention_2" and wrapper.config == {"lr": 1e-3}
 
@@ -138,11 +152,9 @@ def test_sdk16_a_wrapped_model_s_record_carries_its_head_numbers():
 def test_sdk16_a_config_inside_a_layer_is_not_taken_for_the_model_s():
     from types import SimpleNamespace
 
-    from tensorquill import probe as P
-
     inner = _HFInner()
     inner.body.config = SimpleNamespace(_attn_implementation="flash_attention_3")  # an attention layer's own
     wrapper = _Wrapper(inner)
-    with P._sdpa_instead_of_flash(wrapper):
+    with _switched(wrapper):
         assert inner.body.config._attn_implementation == "flash_attention_3"
         assert inner.config._attn_implementation == "sdpa"

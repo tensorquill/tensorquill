@@ -136,6 +136,8 @@ class OlmoCoreAttentionReader(AttentionReader):
     packed QKV is tested on the backend itself, since OLMo-core builds its fused attention module only with flash_2.
     What FlashAttention 2, 3 and 4 and Transformer Engine compute is read from OLMo-core's calls to them, not run."""
 
+    name = "olmo_core"
+    _preserve_refusals = True
     note = "OLMo-core attention backend switched to PyTorch's scaled_dot_product_attention for the probe"
 
     def modules(self, model: torch.nn.Module) -> list[tuple[str, torch.nn.Module]]:

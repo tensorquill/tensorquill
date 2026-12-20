@@ -334,7 +334,7 @@ def _plan_session(
             raise ValueError("ends_step cannot be combined with scaler=: scaler.update() ends each step there")
     _check_given_optimizers(optimizers, model, auto_step)
     update_table = check_readers(update_readers, bool(updates))
-    readers = check_attention_readers(attention_readers, probe)
+    readers = check_attention_readers(attention_readers, probe, model)
     params = [(name, p) for name, p in model.named_parameters() if p.requires_grad]
     replicas = _select_replica_params(params, replica_params)
     selected = _select_layers(model, layers, root=True)

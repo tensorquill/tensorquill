@@ -356,3 +356,17 @@ print(json.dumps(loaded))
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
     assert "tensorquill" in loaded, loaded
     assert not set(loaded) & set(OPTIONAL), loaded
+
+
+def test_attention_reader_imports_and_boundaries(tmp_path):
+    done = _run(tmp_path, BLOCK + """
+sys.modules['transformers'] = sys.modules['flash_attn'] = None
+from tensorquill.readers.huggingface import HuggingFaceAttentionReader
+from tensorquill.readers.flash_attn import FlashAttentionReader
+assert 'torch' not in {k for k, v in sys.modules.items() if v is not None}
+""")
+    assert done.returncode == 0, done.stderr
+    core = (SRC / "tensorquill" / "probe.py").read_text()
+    for mark in ("_attn_implementation", "flash_attn", "_flash_fn", "flash_attention_", "FlashAttention",
+                 "HuggingFaceAttentionReader", "olmo_core"):
+        assert mark not in core
