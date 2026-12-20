@@ -442,3 +442,18 @@ def test_count_failure_leaves_the_trainer_update_intact(tmp_path, monkeypatch):
     assert trainer.state.global_step == 4 and not sink.records
     for actual, expected in zip(model.parameters(), control.parameters()):
         assert torch.equal(actual, expected)
+
+
+def test_compiled_trainer_reuse_keeps_original_hooks(tmp_path):
+    from test_per_block_compile import _hooks
+
+    sink = tensorquill.MemorySink()
+    capture = TensorQuillCallback(sink=sink)
+    model = Model()
+    trainer = _trainer(tmp_path, model, capture, torch_compile=True, torch_compile_backend="aot_eager")
+    trainer.train()
+    initial = _hooks(model)
+    with pytest.warns(RuntimeWarning, match="compiled model"):
+        trainer.train()
+    assert trainer.state.global_step == 4 and _hooks(model) == initial
+    assert [r["step"] for r in sink.records] == list(range(4))

@@ -36,6 +36,10 @@ from ..tracker import warn_safely
 from ..reply_endings import reply_endings_for
 
 
+# Trainer can prepare a fresh wrapper around the same already-traced model on a second train().
+_compiled_models: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
+
+
 class TensorQuillCallback(TrainerCallback):
     """Start TensorQuill when training starts and stop it when training ends.
 
@@ -179,12 +183,22 @@ class TensorQuillCallback(TrainerCallback):
         if ("routers" not in kwargs and model is not None and environment.capture_on(kwargs.get("enabled"))
                 and _router_registry.is_registered(model, router_readers=kwargs.get("router_readers"))):
             kwargs["routers"] = "auto"
+        self._training, self._trainer, given, resume_state = _training_frame(self)
+        try:
+            base = getattr(self._trainer, "model", model)
+            if base is not None and _compiled_models.get(id(base)) is base:
+                warn_safely("TensorQuill will not add hooks to a reused compiled model. Use a fresh model for capture.")
+                self._close()
+                return
+            if getattr(args, "torch_compile", False) is True:
+                _compiled_models[id(base)] = base
+        except Exception:
+            pass
         self.session = init(model, **kwargs)
         if isinstance(self.session, DisabledSession):
             return
         self._first_step = self.session.next_step
         self._initial_global = state.global_step
-        self._training, self._trainer, given, resume_state = _training_frame(self)
         try:
             accelerator = getattr(self._trainer, "accelerator", None)
         except Exception:
