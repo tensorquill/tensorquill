@@ -39,7 +39,8 @@ def optimizer(model):
     return torch.optim.SGD(model.parameters(), lr=0.01)
 
 
-def plain_loop(path, *, record_batches):
+def plain_loop(path, name):
+    record_batches = name == "trainer"
     model = Model()
     optim = optimizer(model)
     with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path)) as session:
@@ -53,6 +54,14 @@ def plain_loop(path, *, record_batches):
             stack.callback(tap.close)
         else:
             loader = batches()
+        if name == "lightning":
+            with session.not_a_step(), session.phase("eval"), torch.no_grad():
+                model.eval()
+                for batch in list(batches())[:2]:
+                    session.data([999])
+                    model(**batch)
+                    session.tick()
+                model.train()
         total = 0
         for index, batch in enumerate(loader):
             if record_batches:
@@ -62,6 +71,8 @@ def plain_loop(path, *, record_batches):
             loss.backward()
             total += loss.detach()
             if index % 2 == 1:
+                if name == "lightning":
+                    session.record_microbatches(2)
                 session.log({"train/loss": total})
                 nn.utils.clip_grad_norm_(model.parameters(), 0.05)
                 optim.step()
@@ -77,6 +88,11 @@ def lightning(actual):
         def training_step(self, batch, batch_idx):
             return self(**batch)
 
+        def validation_step(self, batch, batch_idx):
+            if self.trainer.sanity_checking:
+                callback.session.data([999])
+            return self(**batch)
+
         def configure_optimizers(self):
             return optimizer(self)
 
@@ -85,7 +101,7 @@ def lightning(actual):
     trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_epochs=1,
                         callbacks=[callback], accumulate_grad_batches=2, gradient_clip_val=0.05,
                         logger=False, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
-    trainer.fit(model, batches())
+    trainer.fit(model, batches(), batches())
 
 
 def accelerate(actual):
@@ -126,5 +142,5 @@ def hugging_face(actual):
 
 if __name__ == "__main__":
     name, actual, plain = sys.argv[1:]
-    plain_loop(Path(plain), record_batches=name == "trainer")
+    plain_loop(Path(plain), name)
     {"lightning": lightning, "accelerate": accelerate, "trainer": hugging_face}[name](Path(actual))

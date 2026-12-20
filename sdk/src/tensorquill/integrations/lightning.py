@@ -30,7 +30,7 @@ class TensorQuillCallback(L.Callback):
       given to the callback wins over the logger's; with several ranks, rank 0's wins.
     - **Steps** start at the restored global step unless you pass `start_step=`.
       Strategies that restore after setup (FSDP, DeepSpeed and model parallel) start
-      capture at `on_train_start`, after checkpoint restoration and sanity validation.
+      capture after restoration, at sanity check start or, without that pass, at train start.
       Lightning counts optimizer calls. For multiple optimizers without a scaler, give
       `start_step` explicitly to continue TensorQuill's lead optimizer numbering.
     - **Mixed precision.** With `precision="16-mixed"`, the plugin's `GradScaler` is passed
@@ -62,6 +62,10 @@ class TensorQuillCallback(L.Callback):
         self.session: Session | None = None
         self._loss: Any = None
         self._loss_warned = False
+        self._count_batches = False
+        self._backwards = 0
+        self._in_batch = False
+        self._sanity: Any = None
         self._loaded: dict[str, Any] | None = None
         self._loaded_step = 0
 
@@ -72,13 +76,27 @@ class TensorQuillCallback(L.Callback):
     def on_fit_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         """Starts capture here unless the strategy restores the checkpoint after setup (FSDP, DeepSpeed, model
         parallel: `restore_checkpoint_after_setup`). Those have yet to call `on_load_checkpoint`, so starting now
-        would number a resume from zero and miss the load even with an explicit `start_step`; `on_train_start`
-        starts them."""
+        would number a resume from zero and miss the load. Start them before sanity validation or training."""
         strategy = getattr(trainer, "strategy", None)
         if not getattr(strategy, "restore_checkpoint_after_setup", False):
             self._start(trainer, pl_module)
 
+    def on_sanity_check_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        if self.session is None:
+            self._start(trainer, pl_module)
+        if self.session is not None and self._sanity is None:
+            self._sanity = self.session.not_a_step()
+
+    def on_sanity_check_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        self._end_sanity()
+
+    def _end_sanity(self) -> None:
+        if self._sanity is not None:
+            marker, self._sanity = self._sanity, None
+            marker.end()
+
     def on_train_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        self._end_sanity()
         if self.session is None:
             self._start(trainer, pl_module)
 
@@ -103,6 +121,12 @@ class TensorQuillCallback(L.Callback):
         if isinstance(self.session, DisabledSession):
             self._loaded, self._loaded_step = None, 0
             return
+        try:
+            self._count_batches = (pl_module.automatic_optimization is True and len(trainer.optimizers) == 1
+                                   and trainer.strategy.handles_gradient_accumulation is False
+                                   and not isinstance(trainer.optimizers[0], torch.optim.LBFGS))
+        except Exception:
+            self._count_batches = False
         if self._loaded_step and "start_step" not in self.init_kwargs and kwargs.get("scaler") is None:
             try:
                 if len(trainer.optimizers) > 1:
@@ -113,6 +137,17 @@ class TensorQuillCallback(L.Callback):
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
             self.session.checkpoint_manifest(loaded, event="load")
+
+    def on_train_batch_start(self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int) -> None:
+        self._in_batch = True
+
+    def on_before_zero_grad(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
+        self._backwards = 0
+
+    def on_after_backward(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        if self._count_batches and self._in_batch:
+            self._backwards += 1
+            self._in_batch = False
 
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
@@ -125,6 +160,9 @@ class TensorQuillCallback(L.Callback):
             self._loss = loss if self._loss is None else self._loss + loss
 
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
+        if self.session is not None and self._count_batches:
+            self.session.record_microbatches(self._backwards or None)
+            self._backwards = 0
         if self.session is not None and self._loss is not None:
             if self._loss is _NON_SCALAR:
                 if not self._loss_warned:
@@ -189,7 +227,10 @@ class TensorQuillCallback(L.Callback):
     def _close(self, exception: BaseException | None = None) -> None:
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
+        self._end_sanity()
         self._loss = None
+        self._backwards = 0
+        self._in_batch = self._count_batches = False
         self._loss_warned = False
         self._loaded, self._loaded_step = None, 0
         if self.session is not None:

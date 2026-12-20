@@ -540,3 +540,59 @@ def test_lightning_multi_optimizer_resume_axis(tmp_path, scaled):
     assert len(said) == (0 if scaled else 1)
     _, explicit, said = fit(12, path, start_step=len(steps))
     assert not said and explicit == list(range(8, 12) if scaled else range(4, 6))
+
+
+def test_lightning_scaler_attempts(tmp_path):
+    from lightning.pytorch.plugins.precision import MixedPrecision
+
+    class Overflow(Module):
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)
+            return loss * float("inf") if batch_idx == 0 else loss
+
+    sink = tensorquill.MemorySink()
+    scaler = torch.amp.GradScaler("cpu", init_scale=128.)
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False, accumulate_grad_batches=2,
+                       plugins=[MixedPrecision("16-mixed", "cpu", scaler=scaler)])
+    trainer.fit(Overflow())
+    assert [r["step_skipped"] for r in sink.records] == [True, False, False, False]
+    assert sink.records[0]["step_skipped_by"] == "scaler"
+    assert [r.get("microbatches") for r in sink.records] == [2] * 4
+    assert [r["grad_scale"] for r in sink.records] == [128., 64., 64., 64.]
+
+
+def test_lightning_observed_microbatches(tmp_path):
+    sink = tensorquill.MemorySink()
+    trainer = L.Trainer(default_root_dir=tmp_path, max_epochs=1, limit_train_batches=5, accumulate_grad_batches=2,
+                        callbacks=[TensorQuillCallback(sink=sink, loss_name=None)], logger=False,
+                        accelerator="cpu", devices=1, enable_checkpointing=False, enable_progress_bar=False,
+                        enable_model_summary=False)
+    trainer.fit(Module())
+    assert trainer.global_step == 3
+    assert [r.get("microbatches") for r in sink.records] == [2, 2, 1]
+    assert all("data" not in r and "step_skipped" not in r for r in sink.records)
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_lightning_sanity_window(tmp_path, late):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    phases = []
+
+    class Validation(Module):
+        def val_dataloader(self):
+            return self.train_dataloader()
+
+        def validation_step(self, batch, batch_idx):
+            session = callback.session
+            phases.append((self.trainer.sanity_checking, session.current_phase if session else None))
+            if self.trainer.sanity_checking and session is not None:
+                session.data([999], epoch=100)
+            return self.net(batch)
+
+    trainer = _trainer(tmp_path, callback, logger=False, val_check_interval=2, limit_val_batches=1,
+                       num_sanity_val_steps=1, strategy=LateRestore("cpu") if late else "auto")
+    trainer.fit(Validation())
+    assert phases == [(True, "eval"), (False, "eval"), (False, "eval")]
+    assert [r["step"] for r in sink.records] == [0, 1, 2, 3]
+    assert all("data" not in r and r["microbatches"] == 1 for r in sink.records)

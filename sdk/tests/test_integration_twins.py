@@ -66,7 +66,8 @@ def compare_training(tmp_path, integration):
 def test_lightning_records_match_the_plain_loop(tmp_path):
     if find_spec("lightning") is None:
         pytest.skip("Lightning is not installed")
-    compare_training(tmp_path, "lightning")
+    rows = compare_training(tmp_path, "lightning")
+    assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
 
 
 def test_accelerate_records_match_the_plain_loop(tmp_path):
