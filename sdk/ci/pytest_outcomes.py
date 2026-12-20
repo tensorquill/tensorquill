@@ -30,6 +30,8 @@ def pytest_runtest_logreport(report):
     elif not report.passed:
         row["reason"] = reason(report)
     results[report.nodeid].append(row)
+    if report.when == "setup" and not report.passed:
+        results[report.nodeid].append({"phase": "call", "outcome": "unexecuted", "duration": 0})
 
 
 def pytest_sessionfinish(session, exitstatus):
@@ -38,7 +40,9 @@ def pytest_sessionfinish(session, exitstatus):
     for case, duration in seconds.items():
         files[case.split("::", 1)[0]] += duration
     env = os.environ
+    run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     data = {
+        "url": f"{run_url}/job/{env['CHECK_RUN_ID']}",
         "sha": env["GITHUB_SHA"], "run": int(env["GITHUB_RUN_ID"]), "attempt": int(env["GITHUB_RUN_ATTEMPT"]),
         "job": env["GITHUB_JOB"], "shard": int(env.get("CI_SHARD", 1)), "check": int(env["CHECK_RUN_ID"]),
         "python": f"{sys.version_info.major}.{sys.version_info.minor}", "torch": ".".join(version("torch").split(".")[:2]),

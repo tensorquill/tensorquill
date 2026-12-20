@@ -41,24 +41,38 @@ def validate(report, label, sharded):
         if int((folder / "check.txt").read_text()) != report["check"]:
             yield "collection from another check run"
         lines = (folder / "shard.txt").read_text(encoding="utf-8").splitlines()
-        skips = sum(int(m[1]) for line in lines if (m := re.match(r"SKIPPED \[(\d+)\]", line)))
-        if skips != len(report["collectors"]):
-            yield f"expected {skips} collection skips, found {len(report['collectors'])}"
+        skips = Counter()
+        for line in lines:
+            match = re.match(r"SKIPPED \[(\d+)\] (.+?):\d+: (.*)", line)
+            if match:
+                skips[match[2], match[3]] += int(match[1])
+        actual = Counter((row["id"], row["reason"].removeprefix("Skipped: ")) for row in report["collectors"])
+        if skips != actual:
+            yield f"collection skips differ: missing {dict(skips - actual)}, extra {dict(actual - skips)}"
         listed = Counter(line for line in lines if line.startswith("tests/") and "::" in line)
         for case in sorted(listed.keys() | set(ids)):
             if listed[case] != 1 or case not in report["results"]:
                 yield f"{case} differs from the shard list"
-    if report["exit"] != 0:
-        yield f"pytest exit {report['exit']}"
     if set(ids) != report["results"].keys() or set(ids) != report["seconds"].keys():
         yield "incomplete results or timings"
     files = Counter()
     for case in ids:
-        durations = [row["duration"] for row in report["results"][case]]
-        if not durations or any(d < 0 or not math.isfinite(d) for d in durations) or sum(durations) != report["seconds"][case]:
+        rows = report["results"][case]
+        if [row.get("phase") for row in rows] != ["setup", "call", "teardown"]:
+            yield f"{case} missing or duplicate phase"
+        for row in rows:
+            outcome = row.get("outcome")
+            if outcome in ("skipped", "failed", "xfailed", "xpassed"):
+                if not isinstance(row.get("reason"), str):
+                    yield f"{case} missing {outcome} reason"
+            elif outcome != "passed" and not (outcome == "unexecuted" and row["phase"] == "call"
+                                              and rows[0]["outcome"] != "passed"):
+                yield f"{case} invalid outcome {outcome!r}"
+        durations = [row["duration"] for row in rows]
+        if not durations or any(d < 0 or not math.isfinite(d) for d in durations) or not math.isclose(sum(durations), report["seconds"][case]):
             yield f"{case} invalid timing"
-        files[case.split("::", 1)[0]] += sum(durations)
-    if dict(files) != report["files"]:
+        files[case.split("::", 1)[0]] += report["seconds"][case]
+    if files.keys() != report["files"].keys() or any(not math.isclose(t, report["files"][p]) for p, t in files.items()):
         yield "incomplete file timings"
     for collector in report["collectors"]:
         if collector["outcome"] != "skipped" or collector["id"] in files:
@@ -70,7 +84,11 @@ def check_cell(history, job, python, torch, count, name):
     required = set(REQUIRED.get(job, []))
     if job == "cpu" and (python, torch) not in PLAIN:
         required.clear()
+    env = os.environ
+    run_url = f"{env['GITHUB_SERVER_URL']}/{env['GITHUB_REPOSITORY']}/actions/runs/{env['GITHUB_RUN_ID']}"
     links, skipped, collected = [], {}, set()
+    received = 0
+    seen = set()
     for shard in range(1, count + 1):
         label = cell if count == 1 else f"{cell}-{shard}"
         title = name if count == 1 else f"{name}, shard {shard} of {count}"
@@ -78,13 +96,16 @@ def check_cell(history, job, python, torch, count, name):
         latest = max((row["run_attempt"] for row in candidates), default=0)
         matches = [row for row in candidates if row["run_attempt"] == latest]
         if len(matches) != 1 or not 1 <= latest <= int(os.environ["GITHUB_RUN_ATTEMPT"]):
-            run_url = f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}/actions/runs/{os.environ['GITHUB_RUN_ID']}"
             links.append(f"{label} {run_url}")
             yield f"{links[-1]}: missing or ambiguous job history for {title}"
             continue
         execution = matches[0]
-        link = f"{label} {execution['html_url']}"
+        url = f"{run_url}/job/{execution['id']}"
+        link = f"{label} {url}"
         links.append(link)
+        if execution["html_url"] != url:
+            yield f"{link}: mismatched job URL {execution['html_url']}"
+            continue
         if (execution["run_id"] != int(os.environ["GITHUB_RUN_ID"])
                 or execution["head_sha"] not in {os.environ["GITHUB_SHA"], os.environ.get("PR_HEAD", os.environ["GITHUB_SHA"])}):
             yield f"{link}: job from a different run or commit"
@@ -93,7 +114,7 @@ def check_cell(history, job, python, torch, count, name):
             yield f"{link}: {execution['status']} {execution['conclusion']}"
         try:
             report = json.loads(Path(f"logs/pytest-log-{label}/outcomes.json").read_text())
-            expected = dict(job=job, python=python, torch=torch, shard=shard, sha=os.environ["GITHUB_SHA"],
+            expected = dict(url=url, job=job, python=python, torch=torch, shard=shard, sha=os.environ["GITHUB_SHA"],
                             run=int(os.environ["GITHUB_RUN_ID"]), check=execution["id"], attempt=execution["run_attempt"])
             mismatch = [f"{key} {report.get(key)!r}, expected {value!r}" for key, value in expected.items()
                         if report.get(key) != value]
@@ -103,9 +124,13 @@ def check_cell(history, job, python, torch, count, name):
             for collector in report["collectors"]:
                 skipped[collector["id"]] = f"{link} {collector['outcome']}: {collector['reason']}"
             own = set(report["collected"])
+            received += 1
+            seen.update(own)
             for case in sorted(required & own):
                 for issue in problems(report, case):
                     yield f"{link}: {case} {issue}"
+            if report["exit"] != 0:
+                yield f"{link}: pytest exit {report['exit']}"
             faults = list(validate(report, label, count > 1))
             if faults:
                 for fault in faults:
@@ -118,7 +143,8 @@ def check_cell(history, job, python, torch, count, name):
             yield f"{link}: missing or invalid report ({error})"
     for case in sorted(required - collected):
         context = skipped.get(case.split("::", 1)[0], ", ".join(links))
-        yield f"{cell}: {case} not collected, {context}"
+        status = "not collected" if received == count and case not in seen else "no valid report"
+        yield f"{cell}: {case} {status}, {context}"
 
 
 def check():
@@ -146,5 +172,6 @@ def check():
 if __name__ == "__main__":
     errors = list(check())
     for error in errors:
-        print(f"::error::{error}")
+        message = error.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+        print(f"::error::{message}")
     raise SystemExit(1 if errors else 0)

@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 
 SDK = Path(__file__).resolve().parents[1]
+RUN_URL = "https://example.org/owner/repo/actions/runs/123"
 CASE = "test_sample.py::TestGroup::test_value[a::b]"
 SOURCE = """import pytest
 
@@ -23,6 +24,7 @@ def record(folder, source=SOURCE, status=0):
     (folder / "test_sample.py").write_text(source, encoding="utf-8")
     env = dict(os.environ, PYTHONPATH=str(SDK), PYTEST_ADDOPTS="", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
                GITHUB_SHA="abc", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="2", GITHUB_JOB="cpu",
+               GITHUB_SERVER_URL="https://example.org", GITHUB_REPOSITORY="owner/repo",
                CHECK_RUN_ID="800", CI_SHARD="1")
     done = subprocess.run([sys.executable, "-m", "pytest", "-p", "ci.pytest_outcomes", "--outcomes=report.json"],
                           cwd=folder, env=env, capture_output=True, text=True)
@@ -35,6 +37,7 @@ def test_report_identifies_the_actual_session_and_every_phase_of_a_parameter(tmp
     assert report["collected"] == [CASE]
     assert report["sha"] == "abc" and report["run"] == 123 and report["attempt"] == 2
     assert report["check"] == 800 and report["job"] == "cpu" and report["shard"] == 1
+    assert report["url"] == RUN_URL + "/job/800"
     assert report["python"] == f"{sys.version_info.major}.{sys.version_info.minor}"
     assert report["torch"] and report["exit"] == 0
     phases = report["results"][CASE]
@@ -63,7 +66,7 @@ def test_good(): pass
 def test_strict(): pass
 """, status=1)
     outcomes = {row["outcome"]: row["reason"] for rows in report["results"].values()
-                for row in rows if row["outcome"] != "passed"}
+                for row in rows if row["outcome"] not in ("passed", "unexecuted")}
     assert "no device" in outcomes["skipped"]
     assert outcomes["xfailed"] == "known"
     assert outcomes["xpassed"] == "fixed"
@@ -112,7 +115,7 @@ def gate(tmp_path):
             check = len(jobs) + 100
             jobs[label] = dict(name=name if count == 1 else f"{name}, shard {i} of {count}",
                                id=check, run_id=123, run_attempt=1, head_sha="abc", status="completed",
-                               conclusion="success", html_url=f"https://example.org/job/{check}")
+                               conclusion="success", html_url=f"{RUN_URL}/job/{check}")
             cases = [f"tests/test_extra.py::test_other[{i}]"] + inventory.get(group, [])[i-1::count]
             if count > 1:
                 ids = tmp_path / "ids" / f"ids-{label}"
@@ -121,7 +124,7 @@ def gate(tmp_path):
                 (ids / "check.txt").write_text(str(check))
             results = {case: [dict(phase=phase, outcome="passed", duration=1.0)
                               for phase in ("setup", "call", "teardown")] for case in cases}
-            reports[label] = dict(run=123, sha="abc", check=check, attempt=1, job=group, python=python, torch=torch,
+            reports[label] = dict(url=jobs[label]["html_url"], run=123, sha="abc", check=check, attempt=1, job=group, python=python, torch=torch,
                                   shard=i, exit=0, collected=cases, collectors=[], results=results,
                                   seconds=dict.fromkeys(cases, 3), files=Counter(case.split("::")[0] for case in cases for _ in range(3)))
 
@@ -218,7 +221,11 @@ def test_incomplete_reports_and_wrong_shard_membership_fail_with_context(gate, t
     else:
         del report["files"]
     output = run()
-    assert label in output and jobs[label]["html_url"] in output and case in output
+    assert label in output and jobs[label]["html_url"] in output
+    if fault == "bad exit":
+        assert "pytest exit 2" in output and "not collected" not in output
+    else:
+        assert case in output
 
 
 @pytest.mark.parametrize("field,value", [
@@ -239,13 +246,13 @@ def test_only_the_retried_job_needs_new_evidence_regardless_of_completion_order(
     reports, jobs, run = gate
     label = FLOOR + "-2"
     previous = jobs[label]
-    retry = dict(previous, id=650, run_attempt=2, html_url="https://example.org/job/650",
+    retry = dict(previous, id=650, run_attempt=2, html_url=RUN_URL + "/job/650",
                  conclusion=conclusion, status="completed" if conclusion else "in_progress")
     history = [retry, *reversed(jobs.values())]
     output = run(history)
     assert retry["html_url"] in output and label in output
     previous["conclusion"] = "failure"
-    reports[label].update(check=650, attempt=2)
+    reports[label].update(check=650, attempt=2, url=retry["html_url"])
     (tmp_path / "ids" / f"ids-{label}" / "check.txt").write_text("650")
     if conclusion == "success":
         run(history, success=True)
@@ -324,3 +331,128 @@ def test_missing_collector_is_detected_even_if_the_list_of_test_ids_matches(gate
     for outcome in ("skipped", "xfailed", "xpassed"):
         report["results"][other][1].update(outcome=outcome, reason="other device")
         run(success=True)
+
+
+def test_setup_skip_marks_the_call_as_unexecuted(tmp_path):
+    report = record(tmp_path, "import pytest\n@pytest.mark.skip(reason='missing binary')\ndef test_example(): pass")
+    rows = report["results"]["test_sample.py::test_example"]
+    assert [(r["phase"], r["outcome"]) for r in rows] == [
+        ("setup", "skipped"), ("call", "unexecuted"), ("teardown", "passed")]
+    assert rows[1]["duration"] == 0 and "missing binary" in rows[0]["reason"]
+
+
+def test_failed_job_reports_the_failed_case_without_accusing_passing_cases(gate):
+    reports, jobs, run = gate
+    label = FLOOR + "-2"
+    report = reports[label]
+    failed, passed = report["collected"][1:3]
+    jobs[label]["conclusion"] = "failure"
+    report["exit"] = 1
+    report["results"][failed][1].update(outcome="failed", reason="broken contract")
+    output = run()
+    assert failed in output and "broken contract" in output and jobs[label]["html_url"] in output
+    assert passed not in output and "not collected" not in output
+
+
+def test_job_link_must_belong_to_this_run_and_check(gate):
+    reports, jobs, run = gate
+    jobs["frameworks"]["html_url"] = "https://example.org/owner/repo/actions/runs/812/job/911"
+    output = run()
+    assert HF in output and reports["frameworks"]["url"] in output
+
+
+@pytest.mark.parametrize("field,replacement", [("id", "tests/test_other.py"), ("reason", "wrong reason")])
+def test_same_count_cannot_conceal_a_substituted_collection_skip(gate, tmp_path, field, replacement):
+    reports, _, run = gate
+    label = "server-1"
+    with (tmp_path / "ids" / "ids-server-1" / "shard.txt").open("a") as out:
+        out.write("SKIPPED [1] tests/test_missing.py:2: needs accelerator\n")
+    skip = dict(id="tests/test_missing.py", outcome="skipped", reason="Skipped: needs accelerator")
+    reports[label]["collectors"].append(skip)
+    run(success=True)
+    skip[field] = replacement
+    assert "collection skip" in run()
+
+
+@pytest.mark.parametrize("field", ["phase", "outcome", "reason"])
+def test_observational_cases_can_skip_but_need_a_complete_record(gate, field):
+    reports, _, run = gate
+    report = reports["server-1"]
+    case = report["collected"][0]
+    row = report["results"][case][1]
+    row.update(outcome="skipped", reason="platform-specific")
+    run(success=True)
+    del row[field]
+    assert case in run()
+
+
+@pytest.mark.parametrize("phase", ["setup", "call", "teardown"])
+def test_real_fixture_and_call_failures_reach_the_checker(gate, tmp_path, phase):
+    reports, jobs, run = gate
+    source = f"""import pytest
+@pytest.fixture
+def resource():
+    assert '{phase}' != 'setup', 'resource unavailable'
+    yield
+    assert '{phase}' != 'teardown', 'bad cleanup'
+def test_case(resource):
+    assert '{phase}' != 'call', 'bad result'
+"""
+    session = record(tmp_path, source, status=1)
+    report = reports["frameworks"]
+    report["results"][HF] = session["results"]["test_sample.py::test_case"]
+    report["seconds"][HF] = report["files"][HF.split("::")[0]] = session["seconds"]["test_sample.py::test_case"]
+    report["exit"] = 1
+    jobs["frameworks"]["conclusion"] = "failure"
+    output = run()
+    assert HF in output and f"{phase} failed" in output
+    assert "not collected" not in output
+
+
+@pytest.mark.parametrize("missing,phase", [("pyarrow", "setup"), ("binary", "setup"),
+                                           ("transformers", "call"), ("accelerate", "call")])
+def test_real_trainer_baseline_skip_fails_the_gate(gate, tmp_path, missing, phase):
+    reports, jobs, run = gate
+    target = reports["frameworks"]
+    path = tmp_path / "outcomes.json"
+    env = dict(os.environ, PYTHONPATH=str(SDK / "src"), PYTEST_ADDOPTS="", PYTEST_DISABLE_PLUGIN_AUTOLOAD="1",
+               GITHUB_SHA="abc", GITHUB_RUN_ID="123", GITHUB_RUN_ATTEMPT="1", GITHUB_JOB="frameworks",
+               GITHUB_SERVER_URL="https://example.org", GITHUB_REPOSITORY="owner/repo",
+               CHECK_RUN_ID=str(jobs["frameworks"]["id"]), CI_SHARD="1",
+               TENSORQUILL_SERVER_BIN=str(tmp_path / "absent" if missing == "binary" else path))
+    path.touch()
+    script = """
+import pytest, sys, types
+if sys.argv[1] == "accelerate":
+    sys.modules["transformers"] = types.ModuleType("transformers")
+if sys.argv[1] != "binary":
+    sys.modules[sys.argv[1]] = None
+raise SystemExit(pytest.main(["-p", "ci.pytest_outcomes", "--outcomes", sys.argv[2], sys.argv[3]]))
+"""
+    done = subprocess.run([sys.executable, "-c", script, missing, str(path), HF], cwd=SDK, env=env,
+                          capture_output=True, text=True)
+    assert done.returncode == 0, done.stdout + done.stderr
+    session = json.loads(path.read_text())
+    target["results"][HF] = session["results"][HF]
+    target["seconds"][HF] = target["files"][HF.split("::")[0]] = session["seconds"][HF]
+    output = run()
+    assert HF in output and f"{phase} skipped" in output and missing in output
+
+
+def test_timing_comparison_accepts_the_rounding_of_another_python_version(gate):
+    reports, _, run = gate
+    target = reports["frameworks"]
+    for row, value in zip(target["results"][HF], [0.1, 0.2, 0.3]):
+        row["duration"] = value
+    target["seconds"][HF] = target["files"][HF.split("::")[0]] = 0.1 + 0.2 + 0.3
+    run(success=True)
+    target["seconds"][HF] = target["files"][HF.split("::")[0]] = 0.6
+    run(success=True)
+
+
+def test_missing_report_is_distinct_from_a_deleted_test(gate):
+    reports, jobs, run = gate
+    del reports["frameworks"]
+    output = run()
+    assert HF in output and jobs["frameworks"]["html_url"] in output
+    assert "missing or invalid report" in output and "not collected" not in output
