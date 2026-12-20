@@ -67,7 +67,6 @@ With a coding agent, through the read-only MCP server over standard input and ou
 - [sdk/README.md](sdk/README.md): the reference: what is captured, the incident kinds and their thresholds, streaming, serving and the readers.
 - [sdk/VERIFICATION.md](sdk/VERIFICATION.md): what has been run, and on what hardware.
 - [server/README.md](server/README.md): the server, its store, rank states, the folder route and the read API.
-- [CHANGELOG.md](CHANGELOG.md): what 0.1.0 holds.
 
 ## License
 
