@@ -856,20 +856,26 @@ class _TrainerBatchWatch:
         self._bound_gbs = getattr(trainer, "get_batch_samples", None)
         if callable(self._bound_gbs):
             orig_gbs = self._bound_gbs
+            observer = weakref.ref(self)
 
             def wrapped_get_batch_samples(epoch_iterator: Any, num_batches: Any, *a: Any, **kw: Any) -> Any:
+                watch = observer()
+                if watch is None or watch._trainer is None:
+                    return orig_gbs(epoch_iterator, num_batches, *a, **kw)
                 try:
-                    self._on_fetch(epoch_iterator)
+                    watch._on_fetch(epoch_iterator)
                 except Exception:  # noqa: BLE001
                     pass
                 result = orig_gbs(epoch_iterator, num_batches, *a, **kw)
                 try:
                     if isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], list):
-                        self._on_batch_samples(result[0])
+                        if watch._trainer is not None:
+                            watch._on_batch_samples(result[0])
                 except Exception:  # noqa: BLE001
                     pass
                 return result
 
+            self._wrapped_fetch = wrapped_get_batch_samples
             trainer.get_batch_samples = wrapped_get_batch_samples
 
     def on_epoch_begin(self) -> None:
@@ -991,7 +997,7 @@ class _TrainerBatchWatch:
     def close(self) -> None:
         trainer = self._trainer
         if trainer is not None:
-            if callable(self._bound_gbs):
+            if callable(self._bound_gbs) and vars(trainer).get("get_batch_samples") is self._wrapped_fetch:
                 if self._had_gbs:
                     trainer.get_batch_samples = self._orig_gbs
                 else:

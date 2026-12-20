@@ -476,3 +476,23 @@ def test_unreadable_prepared_scaler_leaves_skip_unknown():
     finally:
         callback.close()
     assert len(sink.records) == 1 and "step_skipped" not in sink.records[0]
+
+
+def test_trainer_preserves_a_replacement_batch_fetcher(tmp_path):
+    callback = TensorQuillCallback(sink=tensorquill.MemorySink(), batch_refs=True)
+    trainer = _trainer(tmp_path, Model(), callback)
+    captured = []
+
+    def replacement(*args, **kwargs):
+        return captured[0](*args, **kwargs)
+
+    class Replace(transformers.TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            captured.append(trainer.get_batch_samples)
+            trainer.get_batch_samples = replacement
+
+    trainer.add_callback(Replace())
+    trainer.train()
+    assert trainer.get_batch_samples is replacement and trainer.state.global_step == 4
+    trainer.train()
+    assert trainer.get_batch_samples is replacement
