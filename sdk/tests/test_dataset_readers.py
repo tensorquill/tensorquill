@@ -125,6 +125,20 @@ def test_dataset_reader_options_are_checked_before_capture(tmp_path, monkeypatch
             dataset_info(None, dataset_readers=invalid)
     assert not list(tmp_path.iterdir())
     assert not model._forward_hooks and not model._forward_pre_hooks
+
+    from inspect import Signature
+
+    class TrapSignature(Signature):
+        def bind(self, *args, **kwargs):
+            pytest.fail("validation called a user signature")
+
+    class Reader(Archive):
+        @staticmethod
+        def read(dataset, *, fields, optional=None):
+            return None
+
+    Reader.read.__signature__ = TrapSignature()
+    assert dataset_info(object(), dataset_readers=[Reader]) is None
     with tq.init(model, sink=tq.MemorySink()) as session:
         with pytest.raises(ValueError, match="session"):
             dataset_info(None, dataset_readers=[], session=session)

@@ -171,6 +171,14 @@ def _accepts_subject(method, **keywords):
         if not isfunction(fn):
             return False
         args += (None,)
+    if isfunction(fn):
+        # Inspect only the call shape. A user signature or deferred annotations
+        # on the original function can run code during introspection.
+        from types import FunctionType
+
+        shape = FunctionType(fn.__code__, {}, argdefs=fn.__defaults__, closure=fn.__closure__)
+        shape.__kwdefaults__ = fn.__kwdefaults__
+        fn = shape
     try:
         signature(fn, follow_wrapped=False).bind(*args, **keywords)
     except (TypeError, ValueError):
