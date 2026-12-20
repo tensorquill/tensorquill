@@ -616,3 +616,26 @@ def test_failed_lightning_save_is_not_a_checkpoint(tmp_path, monkeypatch):
     trainer.fit(Save())
     assert trainer.global_step == len(sink.records) == 4
     assert not any("save" in r.get("checkpoint", {}) for r in sink.records)
+
+
+def test_lightning_successful_checkpoint_parent(tmp_path):
+    class Save(Module):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 0:
+                self.trainer.save_checkpoint(tmp_path / "one" / "earlier.ckpt")
+                self.trainer.save_checkpoint(tmp_path / "two" / "weights.ckpt", weights_only=True)
+
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, record_folder=True), logger=False)
+    save = trainer.strategy.save_checkpoint
+    trainer.fit(Save())
+    assert trainer.strategy.save_checkpoint == save
+    from tensorquill.data_checks import record_saves
+
+    saves = [s for r in sink.records for s in record_saves(r)]
+    assert [(s["after_step"], s["folder"]) for s in saves] == [(0, str(tmp_path / "one")), (0, str(tmp_path / "two"))]
+    assert "optimizer" in saves[0]["components"] and "optimizer" not in saves[1]["components"]
+    again = tensorquill.MemorySink()
+    resumed = _trainer(tmp_path, TensorQuillCallback(sink=again, record_folder=True), logger=False)
+    resumed.fit(Module(), ckpt_path=tmp_path / "one" / "earlier.ckpt")
+    assert again.records[0]["checkpoint"]["load"]["folder"] == str(tmp_path / "one")

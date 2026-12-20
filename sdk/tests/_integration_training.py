@@ -39,7 +39,7 @@ def optimizer(model):
     return torch.optim.SGD(model.parameters(), lr=0.01)
 
 
-def plain_loop(path, name):
+def plain_loop(path, name, extra=None):
     record_batches = name == "trainer"
     model = Model()
     optim = optimizer(model)
@@ -78,15 +78,22 @@ def plain_loop(path, name):
                 optim.step()
                 optim.zero_grad()
                 total = 0
+                if extra and name == "lightning" and index == 5:
+                    state = torch.load(extra / "final.ckpt", weights_only=False, map_location="cpu")
+                    session.checkpoint(state, folder=extra)
 
 
-def lightning(actual):
+def lightning(actual, extra=None):
     import lightning.pytorch as L
     from tensorquill.integrations.lightning import TensorQuillCallback
 
     class Module(Model, L.LightningModule):
         def training_step(self, batch, batch_idx):
             return self(**batch)
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if extra and batch_idx == 5:
+                self.trainer.save_checkpoint(extra / "final.ckpt")
 
         def validation_step(self, batch, batch_idx):
             if self.trainer.sanity_checking:
@@ -97,7 +104,7 @@ def lightning(actual):
             return optimizer(self)
 
     model = Module()
-    callback = TensorQuillCallback(**capture(actual))
+    callback = TensorQuillCallback(record_folder=bool(extra), **capture(actual))
     trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_epochs=1,
                         callbacks=[callback], accumulate_grad_batches=2, gradient_clip_val=0.05,
                         logger=False, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
@@ -141,6 +148,13 @@ def hugging_face(actual):
 
 
 if __name__ == "__main__":
-    name, actual, plain = sys.argv[1:]
-    plain_loop(Path(plain), name)
-    {"lightning": lightning, "accelerate": accelerate, "trainer": hugging_face}[name](Path(actual))
+    name, actual, plain, *more = sys.argv[1:]
+    run = {"lightning": lightning, "accelerate": accelerate, "trainer": hugging_face}[name]
+    if more:
+        # Both sessions receive the same framework checkpoint, never each other's capture records.
+        folder = Path(more[0])
+        run(Path(actual), folder)
+        plain_loop(Path(plain), name, folder)
+    else:
+        plain_loop(Path(plain), name)
+        run(Path(actual))

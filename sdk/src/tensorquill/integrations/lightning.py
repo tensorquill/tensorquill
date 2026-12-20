@@ -5,6 +5,7 @@ Lightning is imported only by this module, so the core SDK keeps no dependency o
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 import lightning.pytorch as L
@@ -57,7 +58,9 @@ class TensorQuillCallback(L.Callback):
     or `probe=`.
     """
 
-    def __init__(self, *, loss_name: str | None = "train/loss", **init_kwargs: Any) -> None:
+    def __init__(self, *, loss_name: str | None = "train/loss", record_folder: bool = False,
+                 **init_kwargs: Any) -> None:
+        self.record_folder = record_folder
         self.loss_name = loss_name
         self.init_kwargs = init_kwargs
         self.session: Session | None = None
@@ -139,7 +142,14 @@ class TensorQuillCallback(L.Callback):
         self._watch_saves(trainer)
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
-            self.session.checkpoint_manifest(loaded, event="load")
+            folder = None
+            if self.record_folder:
+                try:
+                    if type(trainer.strategy.checkpoint_io) is TorchCheckpointIO:
+                        folder = _parent(trainer.ckpt_path)
+                except Exception:
+                    pass
+            self.session.checkpoint_manifest(loaded, event="load", folder=folder)
 
     def on_train_batch_start(self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int) -> None:
         self._in_batch = True
@@ -208,7 +218,7 @@ class TensorQuillCallback(L.Callback):
                 original(checkpoint, filepath, *args, **kwargs)
                 try:
                     if session is self.session and session is not None and type(strategy.checkpoint_io) is TorchCheckpointIO:
-                        session.checkpoint(checkpoint, event="save")
+                        session.checkpoint(checkpoint, event="save", folder=_parent(filepath) if self.record_folder else None)
                 except Exception:
                     warn_safely("TensorQuill could not record the Lightning save. Training continues.")
 
@@ -260,6 +270,13 @@ class TensorQuillCallback(L.Callback):
         if self.session is not None:
             session, self.session = self.session, None
             session.close(_exception=exception)
+
+
+def _parent(path: Any) -> Path | None:
+    """Only the standard local single-file format has a known parent directory."""
+    if isinstance(path, (str, Path)) and path and "://" not in str(path):
+        return Path(path).parent
+    return None
 
 
 def _find_registered_module(root: Any, router_readers: Any = None) -> Any | None:

@@ -51,16 +51,18 @@ def assert_same_training(actual, plain):
     return rows
 
 
-def compare_training(tmp_path, integration):
+def compare_training(tmp_path, integration, *, extra=False):
     """A fresh process keeps trainer seeds and Accelerate's precision settings local to the pair."""
     actual = tmp_path / "integration" / "twins.rank0.jsonl"
     plain = tmp_path / "plain" / "twins.rank0.jsonl"
     worker = Path(__file__).with_name("_integration_training.py").resolve()
     env = os.environ.copy()
     env["PYTHONPATH"] = os.pathsep.join([str(worker.parents[1] / "src"), env.get("PYTHONPATH", "")])
-    subprocess.run([sys.executable, worker, integration, actual, plain], cwd=tmp_path, env=env,
+    tmp_path.mkdir(exist_ok=True)
+    args = [tmp_path / "save"] if extra else []
+    subprocess.run([sys.executable, worker, integration, actual, plain, *args], cwd=tmp_path, env=env,
                    check=True, timeout=120)
-    return assert_same_training(actual, plain)
+    return assert_same_records(actual, plain) if extra else assert_same_training(actual, plain)
 
 
 def test_lightning_records_match_the_plain_loop(tmp_path):
@@ -68,6 +70,8 @@ def test_lightning_records_match_the_plain_loop(tmp_path):
         pytest.skip("Lightning is not installed")
     rows = compare_training(tmp_path, "lightning")
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
+    extra = compare_training(tmp_path / "extended", "lightning", extra=True)
+    assert extra[-1]["checkpoint"]["save"]["folder"] == str(tmp_path / "extended" / "save")
 
 
 def test_accelerate_records_match_the_plain_loop(tmp_path):
