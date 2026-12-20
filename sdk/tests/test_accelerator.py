@@ -519,13 +519,21 @@ def test_closed_watch_releases_its_accelerator():
 
 
 def test_accelerate_interruption_discards_the_abandoned_group():
+    _interrupt_then_train(True)
+
+
+def test_accelerate_interruption_discards_loss_without_counting():
+    _interrupt_then_train(False)
+
+
+def _interrupt_then_train(count):
     import sys
     from test_session_reads import _Cut, _cut_the_step_end_after_its_number_is_taken
 
     accel, model, opt = _setup()
     sink = tensorquill.MemorySink()
     with tensorquill.init(model, sink=sink) as session:
-        watch_accelerator(session, accelerator=accel, count_microbatches=True)
+        watch_accelerator(session, accelerator=accel, count_microbatches=count)
         trace, fired = _cut_the_step_end_after_its_number_is_taken()
         with pytest.raises(_Cut):
             with accel.accumulate(model):
@@ -539,7 +547,10 @@ def test_accelerate_interruption_discards_the_abandoned_group():
         opt.zero_grad()
         losses, _ = _loop(accel, model, opt, torch.ones(1, 2, 4))
     record, = sink.records
-    assert record["microbatches"] == 1
+    if count:
+        assert record["microbatches"] == 1
+    else:
+        assert "microbatches" not in record
     assert record["scalars"]["train/loss"] == pytest.approx(losses[0])
 
 

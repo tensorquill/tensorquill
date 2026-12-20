@@ -120,7 +120,7 @@ def watch_accelerator(
       the watch turns it off again, unless the session was already watching its loaders.
 
     It wraps `Accelerator.clip_grad_norm_`, `backward`, `save_state` and `load_state` for the
-    process, plus `accumulate` for opted-in counts and `log` for opted-in metrics. It restores
+    process, plus `accumulate` for loss or counts and `log` for opted-in metrics. It restores
     the methods when the last watch closes. A caller that kept one of those
     bound methods still reaches Accelerate's own method after the last watch closes. Call it before or after `accelerator.prepare`.
     Given a `DisabledSession` (capture off), it wraps nothing and returns a `Watch` whose `close()` does nothing.
@@ -143,7 +143,7 @@ def watch_accelerator(
             _patch("backward", _backward)
             _patch("save_state", _save_state)
             _patch("load_state", _load_state)
-        if watch._count_microbatches and "accumulate" not in _patches:
+        if (watch._count_microbatches or loss_name is not None) and "accumulate" not in _patches:
             _patch("accumulate", _accumulate)
         if watch._metrics and "log" not in _patches:
             _patch("log", _log)
@@ -242,13 +242,13 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
 @contextmanager
 def _accumulate(original: Any, self: Any, *args: Any, **kwargs: Any) -> Any:
     """An interrupted commit rolls the step number back. Discard this abandoned window too."""
-    watched = [(w, w._count_step, w._backward_total) for w in _owners(self) if w._count_microbatches]
+    watched = [(w, w._count_step, w._backward_total, w._loss) for w in _owners(self)]
     try:
         with original(self, *args, **kwargs) as value:
             yield value
     except BaseException:
-        for watch, step, count in watched:
-            if (watch._count_step, watch._backward_total) != (step, count):
+        for watch, step, count, loss in watched:
+            if watch._loss is not loss or (watch._count_step, watch._backward_total) != (step, count):
                 watch._backward_total = 0
                 watch._loss = None
         raise
