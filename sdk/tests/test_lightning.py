@@ -770,3 +770,18 @@ def test_duplicate_lightning_registration_is_one_observer(tmp_path):
     assert [r.get("microbatches") for r in sink.records] == [2] * 4
     assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx(
         [sum(model.losses[i:i + 2]) / 2 for i in range(0, 8, 2)])
+
+
+def test_only_an_explicit_true_discloses_a_checkpoint_parent(tmp_path):
+    class Save(Module):
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if not batch_idx:
+                self.trainer.save_checkpoint(tmp_path / "private.ckpt")
+
+    sink = tensorquill.MemorySink()
+    _trainer(tmp_path, TensorQuillCallback(sink=sink, record_folder="false"), logger=False).fit(Save())
+    assert "folder" not in sink.records[0]["checkpoint"]["save"]
+    again = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=again, record_folder=torch.ones(2))
+    _trainer(tmp_path, callback, logger=False).fit(Module(), ckpt_path=tmp_path / "private.ckpt")
+    assert "folder" not in again.records[0]["checkpoint"]["load"]

@@ -113,7 +113,7 @@ class TensorQuillCallback(L.Callback):
         self.metrics = metrics is True
         self._metrics: _Metrics | None = None
         self._loggers: Any = None
-        self.record_folder = record_folder
+        self.record_folder = record_folder is True
         self.loss_name = loss_name
         self.init_kwargs = init_kwargs
         self.session: Session | None = None
