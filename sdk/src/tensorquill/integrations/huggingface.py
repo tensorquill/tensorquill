@@ -135,6 +135,8 @@ class TensorQuillCallback(TrainerCallback):
         self._training: tuple[int, Any] | None = None
         self._trainer: Any = None
         self._pid: int | None = None
+        self._restore_save: Callable[[], None] | None = None
+        self._saved: tuple[int, Any, int, Path] | None = None
         self._restore_step: Callable[[], None] | None = None
         self._count_step: int | None = None
         self._count = 0
@@ -196,15 +198,15 @@ class TensorQuillCallback(TrainerCallback):
                 self._watch_training_steps(self._trainer, self.session)
             except Exception:
                 warn_safely("TensorQuill could not observe Trainer training_step.")
+            try:
+                self._watch_saves(self._trainer, state, self.session)
+            except Exception:
+                pass
         self._pid = os.getpid()
         atexit.register(self._at_exit)
-        if state.global_step > 0:
-            if given is None:
-                given = getattr(args, "resume_from_checkpoint", None)
-            folder = _checkpoint_folder(args, state, given)
-            if folder is not None:
-                self.session.checkpoint_files(folder, event="load", **_config_given(
-                    self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
+        if state.global_step > 0 and isinstance(given, (str, os.PathLike)):
+            self.session.checkpoint_files(given, event="load", **_config_given(
+                self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
         if getattr(args, "eval_on_start", False) is True:
             self.session.set_phase(_BASELINE)
 
@@ -270,6 +272,7 @@ class TensorQuillCallback(TrainerCallback):
             self.session.tick()
 
     def on_step_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
+        self._saved = None
         if (self.session is not None and not isinstance(self.session, DisabledSession)
                 and self.session.current_phase in ("eval", _BASELINE)):
             self.session.set_phase("train")
@@ -298,13 +301,52 @@ class TensorQuillCallback(TrainerCallback):
             return
         self.session.set_phase("checkpoint" if getattr(control, "should_save", False) else "train")
 
+    def _watch_saves(self, trainer: Any, state: Any, session: Session) -> None:
+        # The state writer knows the trial directory. Only the matching on_save proves the
+        # rest of the checkpoint succeeded. Never keep the writer's frame or its tensors.
+        if "save_to_json" in vars(state):
+            return
+        original = state.save_to_json
+
+        def save(*args: Any, **kwargs: Any) -> Any:
+            result = original(*args, **kwargs)
+            if self.session is session:
+                writer = caller = None
+                try:
+                    writer = sys._getframe(1)
+                    caller = writer.f_back
+                    if (writer.f_code.co_name == "_save_checkpoint" and writer.f_locals.get("self") is trainer
+                            and caller is not None and caller.f_code.co_name == "_maybe_log_save_evaluate"
+                            and caller.f_locals.get("self") is trainer):
+                        path = args[0] if args else kwargs["json_path"]
+                        self._saved = id(caller), state, state.global_step, Path(path).parent
+                except Exception:
+                    self._saved = None
+                finally:
+                    del writer, caller
+            return result
+
+        def restore() -> None:
+            if vars(state).get("save_to_json") is save:
+                del state.save_to_json
+
+        state.save_to_json = save
+        self._restore_save = restore
+
     def on_save(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         if self.session is not None:
             self.session.set_phase("train")
-            folder = _checkpoint_folder(args, state)
-            if folder is not None:
-                self.session.checkpoint_files(folder, event="save", **_config_given(
-                    self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
+            saved, self._saved = self._saved, None
+            if saved is None:
+                return
+            try:
+                frame, trainer, _given, _resume = _training_frame(self)
+                if (frame[0] == saved[0] and trainer is self._trainer and state is saved[1]
+                        and state.global_step == saved[2]):
+                    self.session.checkpoint_files(saved[3], event="save", **_config_given(
+                        self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
+            except Exception:
+                pass
 
     def on_train_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         self._training = None
@@ -333,6 +375,13 @@ class TensorQuillCallback(TrainerCallback):
         exception = self._stopped_by() if raised else None
         self._training = self._trainer = None
         self._count_step = None
+        self._saved = None
+        if self._restore_save is not None:
+            restore, self._restore_save = self._restore_save, None
+            try:
+                restore()
+            except Exception:
+                pass
         if self._restore_step is not None:
             restore, self._restore_step = self._restore_step, None
             try:
@@ -548,18 +597,6 @@ def _more_datasets_follow(trainer: Any, metrics: Any) -> bool:
         return False
     except Exception:  # noqa: BLE001  nothing here may stop the Trainer
         return False
-
-
-def _checkpoint_folder(args: Any, state: Any, given: Any = None) -> Path | None:
-    """The folder the `Trainer` saved to or resumed from: `given`, else `<output_dir>/checkpoint-<global_step>`."""
-    if isinstance(given, (str, os.PathLike)) and Path(given).is_dir():
-        return Path(given)
-    output = getattr(args, "output_dir", None)
-    step = getattr(state, "global_step", None)
-    if output is None or step is None:
-        return None
-    folder = Path(output) / f"checkpoint-{step}"
-    return folder if folder.is_dir() else None
 
 
 def _trainer_shift_labels(trainer: Any, model: Any, explicit: bool | None) -> bool:

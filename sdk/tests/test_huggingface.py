@@ -364,3 +364,20 @@ def test_trainer_counts_trained_inputs(tmp_path, notes):
         assert [r["data"]["batches"] for r in sink.records] == [2, 2, 1]
     else:
         assert all("data" not in r for r in sink.records)
+
+
+def test_trainer_observed_checkpoint_destination(tmp_path):
+    class Redirected(transformers.Trainer):
+        def _get_output_dir(self, trial):
+            return str(tmp_path / "trial")
+
+    decoy = tmp_path / "checkpoint-2"
+    decoy.mkdir()
+    sink = tensorquill.MemorySink()
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=2, per_device_train_batch_size=4,
+                                           save_steps=2, use_cpu=True, report_to="none", disable_tqdm=True)
+    trainer = Redirected(model=Model(), args=args, train_dataset=_data(), callbacks=[TensorQuillCallback(sink=sink)])
+    trainer.train()
+    assert "save_to_json" not in vars(trainer.state)
+    save = sink.records[-1]["checkpoint"]["save"]
+    assert "optimizer" in save["components"] and "folder" not in save
