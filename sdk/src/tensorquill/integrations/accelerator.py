@@ -40,6 +40,7 @@ class Watch:
         self._count_step = -1
         self._backward_total = 0
         self._ambiguous = False
+        self._restore_close: Any = None
         self._loss: Any = None
         self._loss_step = -1
         self._timed_loaders = False
@@ -48,6 +49,11 @@ class Watch:
         with _registry_lock:
             if self in _active:
                 _active.remove(self)
+            self._accelerator = None
+            self._loss = None
+            if self._restore_close is not None and not any(w.session is self.session for w in _active):
+                self._restore_close()
+            self._restore_close = None
         if self._timed_loaders:
             self._timed_loaders = False
             self.session.unwatch_loaders()
@@ -132,19 +138,39 @@ def watch_accelerator(
             _patch("load_state", _load_state)
         if watch._metrics and "log" not in _patches:
             _patch("log", _log)
+        owner = next((w for w in _active if w.session is session), None)
+        if owner is None:
+            _watch_close(session, watch)
+        else:
+            watch._restore_close = owner._restore_close
         _active.append(watch)
     if data_wait:
         watch._timed_loaders = session.watch_loaders()
+    return watch
+
+
+def _watch_close(session: Session, watch: Watch) -> None:
     close = session.close
+    had_close = "close" in vars(session)
 
     def close_and_unwatch(*args: Any, **kwargs: Any) -> None:
         try:
             close(*args, **kwargs)
         finally:
-            watch.close()
+            with _registry_lock:
+                watches = [w for w in _active if w.session is session]
+            for current in watches:
+                current.close()
 
+    def restore() -> None:
+        if vars(session).get("close") is close_and_unwatch:
+            if had_close:
+                session.close = close  # type: ignore[method-assign]
+            else:
+                vars(session).pop("close", None)
+
+    watch._restore_close = restore
     session.close = close_and_unwatch  # type: ignore[method-assign]
-    return watch
 
 
 def _live() -> list[Watch]:

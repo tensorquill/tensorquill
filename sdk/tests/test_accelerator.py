@@ -499,3 +499,20 @@ def test_shared_accelerator_cannot_identify_which_model_reported(tmp_path):
     for record in a.records + b.records:
         assert not {"checkpoint", "microbatches", "scalars"} & set(record)
         assert record["clip_grad_norm"] > 0
+
+
+def test_closed_watch_releases_its_accelerator():
+    import gc
+    import weakref
+
+    accel, model, optimizer = _setup()
+    weak = weakref.ref(accel)
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+        original = session.close
+        watch = watch_accelerator(session, accelerator=accel, metrics=True)
+        _loop(accel, model, optimizer, torch.ones(1, 2, 4))
+    assert session.close == original
+    del accel, model, optimizer
+    gc.collect()
+    assert weak() is None
+    watch.close()
