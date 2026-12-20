@@ -582,3 +582,21 @@ def test_accelerate_keeps_valid_metrics_beside_unsupported_tensors(monkeypatch):
             patch.setattr(torch.Tensor, "to", refuse_one_dtype)
             accel.log({"valid": 1., "unreadable": torch.ones(1, dtype=torch.int16), "bad": torch.ones(3)}, step=2)
     assert [r["scalars"] for r in sink.records if "seq" in r] == [{"valid": 1.}]
+
+
+def test_bound_watch_cannot_count_a_step_ended_inside_backward(monkeypatch):
+    accelerator, model, optimizer = _setup()
+
+    def internal(self, loss, **kwargs):
+        loss.backward()
+        optimizer.step()
+        optimizer.zero_grad()
+
+    monkeypatch.setattr(Accelerator, "backward", internal)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session, accelerator=accelerator, count_microbatches=True)
+        for _ in range(2):
+            accelerator.backward(model(torch.ones(1, 4)).square().mean())
+    assert [r["step"] for r in sink.records] == [0, 1]
+    assert all("microbatches" not in r and "train/loss" in r["scalars"] for r in sink.records)

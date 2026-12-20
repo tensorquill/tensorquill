@@ -879,3 +879,25 @@ def test_unreadable_compiler_context_does_not_add_hooks_or_raise():
         callback.on_train_start(trainer, model)
     assert not model.net._forward_hooks
     callback.on_fit_end(trainer, model)
+
+
+def test_lightning_omits_unconfirmed_async_saves_and_missing_backwards(tmp_path):
+    from lightning.pytorch.plugins.io import AsyncCheckpointIO
+
+    class Partial(Module):
+        def training_step(self, batch, batch_idx):
+            if batch_idx == 0:
+                return None
+            return super().training_step(batch, batch_idx)
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            if batch_idx == 1:
+                self.trainer.save_checkpoint(tmp_path / "queued.ckpt")
+
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, record_folder=True), logger=False,
+                       accumulate_grad_batches=2, plugins=[AsyncCheckpointIO()])
+    trainer.fit(Partial())
+    assert (tmp_path / "queued.ckpt").is_file()
+    assert [r.get("microbatches") for r in sink.records] == [1, 2, 2, 2]
+    assert all("checkpoint" not in r for r in sink.records)

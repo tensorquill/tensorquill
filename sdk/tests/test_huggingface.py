@@ -516,3 +516,30 @@ def test_remote_resume_location_reaches_folder_redaction_unchanged():
     note = sink.records[0]["checkpoint"]["load"]
     assert note["folder"] == "s3://bucket/run"
     assert note["contents"] == {"state": "unavailable", "why": "remote"}
+
+
+def test_best_strategy_reports_only_confirmed_saves_and_missing_load_contents(tmp_path):
+    from pathlib import Path
+    from transformers import trainer_utils
+
+    class RemoveBest(transformers.TrainerCallback):
+        def on_save(self, args, state, control, **kwargs):
+            if state.global_step == state.max_steps:
+                Path(state.best_model_checkpoint).rename(tmp_path / "unavailable")
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, record_folder=True)
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=2, per_device_train_batch_size=4,
+                                           save_strategy="best" if hasattr(trainer_utils, "SaveStrategy") else "steps",
+                                           save_steps=1, eval_strategy="steps", eval_steps=1,
+                                           metric_for_best_model="score", greater_is_better=True,
+                                           load_best_model_at_end=True, use_cpu=True, disable_tqdm=True, report_to="none")
+    values = iter([1., 2.])
+    trainer = transformers.Trainer(model=Model(), args=args, train_dataset=_data(), eval_dataset=_data(8),
+                                   callbacks=[callback, RemoveBest()], compute_metrics=lambda _: {"score": next(values)})
+    trainer.train()
+    assert [r["checkpoint"]["save"]["folder"] for r in sink.records] == [
+        str(tmp_path / f"checkpoint-{n}") for n in (1, 2)]
+    load = sink.records[-1]["checkpoint"]["load"]
+    assert load["folder"] == trainer.state.best_model_checkpoint
+    assert load["contents"] == {"state": "unavailable", "why": "missing"}

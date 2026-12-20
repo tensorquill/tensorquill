@@ -85,7 +85,7 @@ def plain_loop(path, name, extra=None):
             loss = model(**batch)["loss"] / (1 if short else 2)
             loss.backward()
             total += loss.detach()
-            if name == "accelerate":
+            if extra and name == "accelerate":
                 session.record_microbatches(index % 2 + 1)
             if index % 2 == 1 or short:
                 if name in ("lightning", "trainer"):
@@ -202,8 +202,10 @@ def accelerate(actual, extra=None):
     model = Model()
     model, optim, loader = accelerator.prepare(model, optimizer(model), batches())
     with tensorquill.init(model, **capture(actual)) as session:
-        watch_accelerator(session, accelerator=accelerator, count_microbatches=True,
-                          metrics=bool(extra), record_folder=bool(extra))
+        if extra:
+            watch_accelerator(session, accelerator=accelerator, count_microbatches=True, metrics=True, record_folder=True)
+        else:
+            watch_accelerator(session)
         with session.not_a_step():
             accelerator.backward(model(**next(iter(batches())))["loss"])
             optim.zero_grad()
