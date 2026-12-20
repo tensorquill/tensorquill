@@ -247,7 +247,7 @@ class TensorQuillCallback(TrainerCallback):
         atexit.register(self._at_exit)
         if state.global_step > 0 and isinstance(given, (str, os.PathLike)):
             try:
-                folder = Path(given)
+                folder = os.fsdecode(given)
                 self.session.checkpoint_files(folder, event="load", record_folder=self.record_folder, **_config_given(
                     self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
             except Exception:
@@ -424,7 +424,9 @@ class TensorQuillCallback(TrainerCallback):
                             and caller is not None and caller.f_code.co_name == "_maybe_log_save_evaluate"
                             and caller.f_locals.get("self") is trainer):
                         path = args[0] if args else kwargs["json_path"]
-                        self._saved = id(caller), state, state.global_step, Path(path).parent
+                        text = os.fsdecode(path)
+                        if "://" not in "".join(text.split()):
+                            self._saved = id(caller), state, state.global_step, Path(text).parent
                 except Exception:
                     self._saved = None
                 finally:

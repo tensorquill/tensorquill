@@ -496,3 +496,22 @@ def test_trainer_preserves_a_replacement_batch_fetcher(tmp_path):
     assert trainer.get_batch_samples is replacement and trainer.state.global_step == 4
     trainer.train()
     assert trainer.get_batch_samples is replacement
+
+
+def test_remote_resume_location_reaches_folder_redaction_unchanged():
+    # Simulate a trainer whose resolved argument is a URL. No remote I/O.
+    def begin(resume_from_checkpoint):
+        callback.on_train_begin(None, transformers.TrainerState(global_step=1), None, model=model)
+
+    model = Model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=.01)
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, record_folder=True)
+    try:
+        begin("s3://name:password@bucket/run?key=hidden#section")
+        optimizer.step()
+    finally:
+        callback.close()
+    note = sink.records[0]["checkpoint"]["load"]
+    assert note["folder"] == "s3://bucket/run"
+    assert note["contents"] == {"state": "unavailable", "why": "remote"}
