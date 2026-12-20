@@ -363,3 +363,23 @@ def test_accelerate_explicit_log_rows(monkeypatch):
     assert [(r["step"], r["seq"]) for r in rows] == [(0, 0), (9, 1), (9, 2)]
     assert all(r["scalars"] == {"rate": 3., "one": 2.} and "whole" not in r for r in rows)
     assert [r["step"] for r in sink.records if "seq" not in r] == [0]
+
+
+def test_unconfirmed_accelerate_save_and_broken_load_cleanup(tmp_path, monkeypatch):
+    accel, model, optimizer = _setup()
+    sink = tensorquill.MemorySink()
+    folder = accel.save_state(str(tmp_path / "old"))
+
+    class Broken:
+        def remove(self):
+            raise RuntimeError("cleanup")
+
+    monkeypatch.setattr(Accelerator, "save_state", lambda *a, **kw: None)
+    monkeypatch.setattr(Accelerator, "register_load_state_pre_hook", lambda *a: Broken())
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session)
+        _loop(accel, model, optimizer, torch.randn(1, 2, 4))
+        assert accel.save_state(folder) is None
+        with pytest.raises(ValueError, match="does not exist"):
+            accel.load_state(str(tmp_path / "absent"))
+    assert len(sink.records) == 1 and "checkpoint" not in sink.records[0]

@@ -268,7 +268,7 @@ def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
 def _save_state(original: Any, self: Any, output_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
     watched = _owners(self)
     location = original(self, output_dir, *args, **kwargs)
-    _note_folder(watched, location if location is not None else output_dir, "save")
+    _note_folder(watched, location, "save")
     _restore_if_unused()
     return location
 
@@ -277,10 +277,11 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
     """Accelerate's `load_state`, then the folder it loaded recorded as a load. The folder is the one Accelerate's
     own load-state pre-hook is handed (`register_load_state_pre_hook`, removed again after the call), so a load with
     no folder records the newest automatically named checkpoint Accelerate picked, and a folder given as `~/...`
-    the expanded one it read (both read in Accelerate 1.0.0 and 1.16.0). An Accelerator that cannot take the hook,
-    or a load that ends before it runs, records the folder passed, as before."""
+    the expanded one it read (both read in Accelerate 1.0.0 and 1.16.0). Without a resolution, omit the note."""
     watched = _owners(self)
-    picked = [input_dir]
+    if not any(w.checkpoints for w in watched):
+        return original(self, input_dir, *args, **kwargs)
+    picked: list[Any] = [None]
     try:
         handle = self.register_load_state_pre_hook(lambda models, folder: picked.__setitem__(0, folder))
     except Exception:
@@ -289,7 +290,10 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
         result = original(self, input_dir, *args, **kwargs)
     finally:
         if handle is not None:
-            handle.remove()
+            try:
+                handle.remove()
+            except Exception:
+                pass
     _note_folder(watched, picked[0], "load")
     _restore_if_unused()
     return result
