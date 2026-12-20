@@ -578,3 +578,20 @@ def test_mapping_checkpoint_folder_keeps_identity():
     assert first["save"]["folder"] == "saves" and "folder" not in second["save"]
     assert first["save"]["state_id"] == second["save"]["state_id"]
     assert first["save"]["shares_live"] == second["save"]["shares_live"]
+
+
+def test_two_reported_checkpoint_folders_keep_both_destinations():
+    from tensorquill.data_checks import record_saves
+
+    sink = MemorySink()
+    model = nn.Linear(1, 1)
+    with tensorquill.init(model, sink=sink, auto_step=False) as session:
+        for folder in ["before", "early"]:
+            session.checkpoint({"model": model.state_dict()}, folder=folder)
+        session.step()
+        for folder in ["first", "second"]:
+            session.checkpoint({"model": model.state_dict()}, folder=folder)
+        session.step()
+    saved = [s for r in sink.records for s in record_saves(r)]
+    assert sorted(s["folder"] for s in saved) == ["before", "early", "first", "second"]
+    assert [s["after_step"] for s in saved if s["folder"] in ("first", "second")] == [0, 0]

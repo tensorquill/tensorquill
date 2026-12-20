@@ -279,8 +279,10 @@ def _differ(one: Any, other: Any) -> bool:
 
 
 def _after_load_beside(kept: Any, newer: Mapping[str, Any]) -> bool:
-    """Whether a newer save after the same step goes beside a kept one rather than in its place: the newer was made
+    """Preserve both reported folders at one step. Also keep both saves when the newer one was made
     after a load still waiting for its record (`after_load`) and the kept one before it, which that load may repeat."""
+    if isinstance(kept, dict) and "folder" in kept and "folder" in newer:
+        return True
     return newer.get("after_load") is True and isinstance(kept, dict) and kept.get("after_load") is not True
 
 
