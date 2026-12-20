@@ -620,3 +620,25 @@ def test_gradient_dispatch_does_not_choose_a_library_in_core():
         assert "readers.megatron" not in text and "MegatronGradientReader" not in text
         assert not any(isinstance(node, ast.Constant) and node.value == "megatron"
                        for node in ast.walk(ast.parse(text)))
+
+
+def test_native_gradients_clear_previous_buffer_advice():
+    model = nn.Linear(2, 1, bias=False)
+    model.weight.main_grad = torch.ones_like(model.weight)
+    sink = tq.MemorySink()
+    with tq.init(model, sink=sink, every=1, weights=1, auto_step=False) as session:
+        with pytest.warns(RuntimeWarning, match="from main_grad"):
+            session.step()
+        model.weight.grad = torch.zeros_like(model.weight)
+        with torch.no_grad():
+            model.weight.add_(1.)
+        session.step()
+        model.weight.grad = None
+        model.weight.main_grad.zero_()
+        with torch.no_grad():
+            model.weight.add_(1.)
+        session.step()
+    first, native, again = sink.records
+    assert first["grad_norms"]["weight"] > 0
+    assert native["grad_norms"] == {"weight": 0.} and "grads_not_read" not in native
+    assert "main_grad was all zero" in again["grads_not_read"]["weight"]

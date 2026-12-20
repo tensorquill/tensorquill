@@ -1483,6 +1483,8 @@ class Session:
                     break
                 if grad is None:
                     continue
+            elif self._zero_buffers:
+                self._zero_buffers.pop(self.param_names[index], None)
             try:
                 if type(grad) is not torch.Tensor:
                     grad = unwrap_local(grad)
