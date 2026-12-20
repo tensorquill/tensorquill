@@ -6,6 +6,7 @@ Lightning is imported only by this module, so the core SDK keeps no dependency o
 from __future__ import annotations
 
 import weakref
+from functools import wraps
 from pathlib import Path
 from typing import Any
 
@@ -51,6 +52,16 @@ class _Metrics(L.loggers.Logger):
             pass
 
 
+def _during_fit(hook: Any) -> Any:
+    """A nested trainer with the same callback cannot close or contribute to the active fit."""
+    @wraps(hook)
+    def owned(self: TensorQuillCallback, trainer: L.Trainer, *args: Any, **kwargs: Any) -> None:
+        if self._fit_trainer is None or self._fit_trainer is trainer:
+            hook(self, trainer, *args, **kwargs)
+
+    return owned
+
+
 class TensorQuillCallback(L.Callback):
     """Start TensorQuill when fitting starts and stop it when fitting ends.
 
@@ -90,6 +101,7 @@ class TensorQuillCallback(L.Callback):
 
     def __init__(self, *, loss_name: str | None = "train/loss", record_folder: bool = False,
                  metrics: bool = False, **init_kwargs: Any) -> None:
+        self._fit_trainer: L.Trainer | None = None
         self.metrics = metrics is True
         self._metrics: _Metrics | None = None
         self._loggers: Any = None
@@ -108,23 +120,33 @@ class TensorQuillCallback(L.Callback):
         self._loaded_step = 0
 
     def setup(self, trainer: L.Trainer, pl_module: L.LightningModule, stage: str) -> None:
+        if self._fit_trainer is not None and self._fit_trainer is not trainer:
+            warn_safely("TensorQuill callback is already recording another fit. Use one callback per trainer.")
+            return
+        if stage == "fit":
+            self._fit_trainer = trainer
         # Setup precedes both restoration orders, including a fit after a tuner's temporary restore.
         self._loaded, self._loaded_step = None, 0
 
+    @_during_fit
     def on_fit_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         """Starts capture here unless the strategy restores the checkpoint after setup (FSDP, DeepSpeed, model
         parallel: `restore_checkpoint_after_setup`). Those have yet to call `on_load_checkpoint`, so starting now
         would number a resume from zero and miss the load. Start them before sanity validation or training."""
+        if self.session is not None:
+            return
         strategy = getattr(trainer, "strategy", None)
         if not getattr(strategy, "restore_checkpoint_after_setup", False):
             self._start(trainer, pl_module)
 
+    @_during_fit
     def on_sanity_check_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is None:
             self._start(trainer, pl_module)
         if self.session is not None and self._sanity is None:
             self._sanity = self.session.not_a_step()
 
+    @_during_fit
     def on_sanity_check_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         self._end_sanity()
 
@@ -133,6 +155,7 @@ class TensorQuillCallback(L.Callback):
             marker, self._sanity = self._sanity, None
             marker.end()
 
+    @_during_fit
     def on_train_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         self._end_sanity()
         if self.session is None:
@@ -202,12 +225,14 @@ class TensorQuillCallback(L.Callback):
                     pass
             self.session.checkpoint_manifest(loaded, event="load", folder=folder)
 
+    @_during_fit
     def on_train_batch_start(self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int) -> None:
         self._in_batch = True
         if self._metrics is not None:
             self._metrics.start = self._metrics.session.next_step
             self._metrics.publish = False
 
+    @_during_fit
     def on_train_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, outputs: Any,
                            batch: Any, batch_idx: int) -> None:
         self._in_batch = False
@@ -220,14 +245,17 @@ class TensorQuillCallback(L.Callback):
                 logger.completed = None
             logger.start = None
 
+    @_during_fit
     def on_before_zero_grad(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         self._backwards = 0
 
+    @_during_fit
     def on_after_backward(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self._count_batches and self._in_batch:
             self._backwards += 1
             self._in_batch = False
 
+    @_during_fit
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
             if loss.numel() != 1:
@@ -238,6 +266,7 @@ class TensorQuillCallback(L.Callback):
             loss = _unscaled(trainer, loss.detach()).reshape(())
             self._loss = loss if self._loss is None else self._loss + loss
 
+    @_during_fit
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         try:
             if self.session is not None and self._count_batches:
@@ -260,6 +289,7 @@ class TensorQuillCallback(L.Callback):
             if self.session is not None:
                 self.session.stop(error)
 
+    @_during_fit
     def on_validation_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None and not isinstance(self.session, DisabledSession):
             if self._metrics is not None:
@@ -267,14 +297,17 @@ class TensorQuillCallback(L.Callback):
             self._outer_phase = self.session.current_phase
             self.session.set_phase("eval")
 
+    @_during_fit
     def on_validation_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, *args: Any, **kwargs: Any) -> None:
         if self.session is not None:
             self.session.tick()
 
+    @_during_fit
     def on_validation_epoch_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self._metrics is not None:
             self._metrics.publish = self._sanity is None
 
+    @_during_fit
     def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None:
             self.session.set_phase(getattr(self, "_outer_phase", "train"))
@@ -303,6 +336,7 @@ class TensorQuillCallback(L.Callback):
         except Exception:
             warn_safely("TensorQuill could not observe Lightning checkpoint saves. Training continues.")
 
+    @_during_fit
     def on_load_checkpoint(self, trainer: L.Trainer, pl_module: L.LightningModule, checkpoint: dict[str, Any]) -> None:
         from ..data import load_manifest
 
@@ -324,9 +358,11 @@ class TensorQuillCallback(L.Callback):
             step = None
         self._loaded_step = step if type(step) is int and 0 <= step < 2**63 else 0
 
+    @_during_fit
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         self._close()
 
+    @_during_fit
     def on_exception(self, trainer: L.Trainer, pl_module: L.LightningModule, exception: BaseException) -> None:
         self._close(exception)
 
@@ -334,6 +370,7 @@ class TensorQuillCallback(L.Callback):
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
         self._end_sanity()
+        self._fit_trainer = None
         if self._metrics is not None:
             logger, self._metrics = self._metrics, None
             logger.publish = False

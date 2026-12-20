@@ -708,3 +708,22 @@ def test_compiled_lightning_reuse_keeps_original_hooks(tmp_path):
         again.fit(model)
     assert again.global_step == 4 and _hooks(model) == initial
     assert [r["step"] for r in sink.records] == list(range(4))
+
+
+def test_overlapping_lightning_fit_leaves_outer_session_open(tmp_path):
+    sink = tensorquill.MemorySink()
+    capture = TensorQuillCallback(sink=sink)
+    inner = _trainer(tmp_path / "inner", capture, logger=False)
+
+    class Outer(Module):
+        def training_step(self, batch, batch_idx):
+            if batch_idx == 0:
+                session = capture.session
+                inner.fit(Module())
+                assert capture.session is session and not session.closed
+            return super().training_step(batch, batch_idx)
+
+    outer = _trainer(tmp_path / "outer", capture, logger=False)
+    outer.fit(Outer())
+    assert inner.global_step == outer.global_step == 4 and capture.session is None
+    assert [r["step"] for r in sink.records] == list(range(4))
