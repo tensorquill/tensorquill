@@ -97,6 +97,9 @@ class TensorQuillCallback(L.Callback):
       several optimizers (manual optimization; Lightning allows no other), TensorQuill
       normally counts one step per lead optimizer update and adds follower losses to it.
       With a scaler, each scaler update ends a separate step.
+    - **Logs and saves.** With `metrics=True`, receive finalized logs from a trainer with
+      logging enabled. With `record_folder=True`, include the parent of a known checkpoint
+      file on synchronous saves and fit restores.
     - **Data wait.** The host time spent in `next()` on the training `DataLoader`, which
       Lightning calls before it moves the batch to the device, is recorded as `data_wait`
       (`tensorquill.datawait`). `data_wait=False` turns it off.
@@ -135,7 +138,7 @@ class TensorQuillCallback(L.Callback):
             self._fit_trainer = trainer
             self._deliveries.clear()
             try:
-                self._copies = max(1, sum(cb is self for cb in trainer.callbacks))
+                self._copies = max(1, sum(cb is self for cb in getattr(trainer, "callbacks", ())))
             except Exception:
                 self._copies = 1
         # Setup precedes both restoration orders, including a fit after a tuner's temporary restore.

@@ -91,6 +91,10 @@ def watch_accelerator(
     backward must represent one microbatch, with the optimizer called outside backward and no
     discarded gradients. Otherwise leave counting off and supply the loop's own observations.
 
+    With `metrics=True`, successful main-process logs need a step supplied by the caller.
+    With `record_folder=True`, resolved checkpoint locations go on the records. Both require
+    an explicit Accelerator. An ambiguous source leaves those facts out.
+
     - **Clipping.** The norm `accelerator.clip_grad_norm_` returns, before clipping, is
       recorded as `clip_grad_norm` when the parameters passed include any of the session's
       trainable ones (a LoRA model's first parameter is frozen) and the norm is L2
@@ -103,7 +107,7 @@ def watch_accelerator(
       once its `backward` returns: one whose `backward` raises is not added to the step.
       Every loss passed to `backward` counts, so with two models trained through
       Accelerate in one process, turn it off and call `session.log` yourself.
-    - **Checkpoints.** After `accelerator.save_state()` and `accelerator.load_state()`, what
+    - **Checkpoints.** After a confirmed ordinary main-process save or resolved load, what
       the folder holds (for a load with no folder, the newest automatically named checkpoint Accelerate loaded) is recorded from its file names (`session.checkpoint_files`), so a resume
       that left a component out is reported (`resume_incomplete`); at a load the model's tensors
       are also compared, from the folder's `.safetensors` headers alone (no tensor is read, and
@@ -115,8 +119,9 @@ def watch_accelerator(
       Accelerate moves the batch to the device. `data_wait=False` turns it off. Closing
       the watch turns it off again, unless the session was already watching its loaders.
 
-    It wraps `Accelerator.clip_grad_norm_`, `backward`, `save_state` and `load_state` for the whole
-    process while something is watched, and restores them afterwards. A caller that kept one of those
+    It wraps `Accelerator.clip_grad_norm_`, `backward`, `save_state` and `load_state` for the
+    process, plus `accumulate` for opted-in counts and `log` for opted-in metrics. It restores
+    the methods when the last watch closes. A caller that kept one of those
     bound methods still reaches Accelerate's own method after the last watch closes. Call it before or after `accelerator.prepare`.
     Given a `DisabledSession` (capture off), it wraps nothing and returns a `Watch` whose `close()` does nothing.
     """

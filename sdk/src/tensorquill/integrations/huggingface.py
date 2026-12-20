@@ -79,9 +79,13 @@ class TensorQuillCallback(TrainerCallback):
       evaluation datasets (`eval_dataset={"a": ..., "b": ...}`) that holds for all of them: the
       pause ends at the last one's `on_evaluate`. `eval_on_start`'s evaluation, before any step,
       is the pause `"baseline"`: its loader time is not step 0's either.
-    - **Resumes.** The checkpoint folder a resumed `train()` loaded is recorded (`checkpoint_files`,
-      with the model's tensors compared): the one given to `train(resume_from_checkpoint=...)`,
-      else `TrainingArguments.resume_from_checkpoint`, else `<output_dir>/checkpoint-<global_step>`.
+    - **Logs.** With `metrics=True`, publish the Trainer's interval logs and evaluations
+      as scalar rows on their confirmed session steps. The default keeps evaluations on the
+      preceding step where possible. An evaluation at the same step as the initial baseline
+      gets a later row if the two share metric names.
+    - **Checkpoints.** Record the resolved resume argument when available. A save needs
+      both an observed state write and its matching save notification. No path is guessed.
+      Use `record_folder=True` to include the folder on the record.
       With `resume_config=True` (off by default) each save writes the effective configuration
       (`trainer_config`) to a sidecar in its folder and a resume compares the folder's with the one
       in force after the Trainer loaded the optimizer and scheduler (`resume_config_mismatch`).
