@@ -569,12 +569,18 @@ def test_unreadable_trainer_notifications_warn_once_and_cleanup():
     try:
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
+            class BrokenMetrics(dict):
+                def items(self):
+                    raise RuntimeError("reading the evaluation failed")
+
             for n in (1, 2):
                 optimizer.step()
                 state.global_step = n
+                callback.on_evaluate(None, state, None, metrics=BrokenMetrics())
                 callback.on_step_end(None, state, state)
             callback.on_train_end(SimpleNamespace(load_best_model_at_end=True), state, state)
         assert sum("Trainer control" in str(w.message) for w in caught) == 1
+        assert sum("Trainer evaluation" in str(w.message) for w in caught) == 1
         assert callback.session is None and len(sink.records) == 2
     finally:
         callback.close()

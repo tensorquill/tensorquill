@@ -441,7 +441,7 @@ class TensorQuillCallback(TrainerCallback):
                 else:
                     self.session.log_after_step(values)
         except Exception:  # noqa: BLE001  nothing here may stop the Trainer
-            pass
+            self._warn_unreadable("evaluation")
         if _more_datasets_follow(self._trainer, metrics):
             self.session.set_phase(paused if paused != "train" else "eval")
             return
