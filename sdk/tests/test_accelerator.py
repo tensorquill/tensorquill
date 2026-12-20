@@ -284,3 +284,42 @@ def test_overlapping_unbound_watches_do_not_assign_another_models_loss():
     assert len(first.records) == 2 and len(other.records) == 1
     assert all("train/loss" not in r.get("scalars", {}) for r in first.records + other.records)
     assert sum("ambiguous" in str(w.message) for w in caught) == 1
+
+
+def test_accelerate_scaled_boundaries():
+    accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
+    accelerator.scaler = torch.amp.GradScaler("cpu", init_scale=16.)
+    model = nn.Linear(1, 1)
+    model, opt = accelerator.prepare(model, torch.optim.SGD(model.parameters(), lr=0.1))
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, scaler=accelerator.scaler) as session:
+        watch_accelerator(session, loss_name=None)
+        for i in range(4):
+            with accelerator.accumulate(model):
+                before = model.weight.detach().clone()
+                accelerator.backward(model(torch.ones(1, 1)).sum() * (float("inf") if i == 0 else 1.))
+                opt.step()
+                opt.zero_grad()
+                assert session.next_step == (i + 1) // 2
+                assert torch.equal(before, model.weight) == (i != 3)
+    assert [r["step_skipped"] for r in sink.records] == [True, False]
+
+
+def test_accelerate_bound_backward_count():
+    accel, model, optimizer = _setup(accumulate=2)
+    other, second, opt = _setup(accumulate=2)
+    sink, peer = tensorquill.MemorySink(), tensorquill.MemorySink()
+    loader = accel.prepare(torch.utils.data.DataLoader(torch.randn(5, 4), batch_size=1))
+    with tensorquill.init(model, sink=sink) as session, tensorquill.init(second, sink=peer) as two:
+        watch_accelerator(session, accelerator=accel, count_microbatches=True, loss_name=None)
+        watch_accelerator(two, accelerator=other)
+        with session.not_a_step():
+            accel.backward(model(torch.ones(1, 4)).sum())
+            optimizer.zero_grad()
+        with pytest.raises(RuntimeError):
+            accel.backward(torch.tensor(12.))
+        _loop(other, second, opt, torch.ones(2, 2, 4))
+        _loop(accel, model, optimizer, loader)
+    assert [r.get("microbatches") for r in sink.records] == [2, 2, 1]
+    assert all("train/loss" not in r.get("scalars", {}) for r in sink.records)
+    assert len(peer.records) == 1 and "microbatches" not in peer.records[0]

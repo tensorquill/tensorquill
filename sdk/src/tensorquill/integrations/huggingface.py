@@ -165,8 +165,13 @@ class TensorQuillCallback(TrainerCallback):
         if isinstance(self.session, DisabledSession):
             return
         self._first_step = self.session.next_step
-        self._watch = watch_accelerator(self.session, loss_name=self.loss_name, checkpoints=False, data_wait=False)
         self._training, self._trainer, given, resume_state = _training_frame(self)
+        try:
+            accelerator = getattr(self._trainer, "accelerator", None)
+        except Exception:
+            accelerator = None
+        self._watch = watch_accelerator(self.session, accelerator=accelerator, loss_name=self.loss_name,
+                                        checkpoints=False, data_wait=False)
         if (self.batch_stats or self.batch_refs or self.reply_endings is not None) and self._trainer is not None:
             start_epoch, skip_batches = _resume_position(args, state, given, resume_state)
             self._batch_watch = _TrainerBatchWatch(

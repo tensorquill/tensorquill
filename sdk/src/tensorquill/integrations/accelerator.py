@@ -33,6 +33,10 @@ class Watch:
         self.session = session
         self.loss_name = loss_name
         self.checkpoints = checkpoints
+        self._accelerator: Any = None
+        self._count_microbatches = False
+        self._count_step = -1
+        self._count = 0
         self._ambiguous = False
         self._loss: Any = None
         self._loss_step = -1
@@ -66,10 +70,15 @@ class Watch:
 
 
 def watch_accelerator(
-    session: Session, *, loss_name: str | None = "train/loss", checkpoints: bool = True, data_wait: bool = True
+    session: Session, *, loss_name: str | None = "train/loss", checkpoints: bool = True, data_wait: bool = True,
+    accelerator: Accelerator | None = None, count_microbatches: bool = False,
 ) -> Watch:
     """Record what goes through any `Accelerator` for `session`'s model, until the session
     or the returned `Watch` is closed.
+
+    Bind `accelerator=` when several loops run. With `count_microbatches=True`, each successful
+    backward must represent one microbatch, with the optimizer called outside backward and no
+    discarded gradients. Otherwise leave counting off and supply the loop's own observations.
 
     - **Clipping.** The norm `accelerator.clip_grad_norm_` returns, before clipping, is
       recorded as `clip_grad_norm` when the parameters passed include any of the session's
@@ -103,9 +112,13 @@ def watch_accelerator(
     watch = Watch(session, loss_name, checkpoints)
     if isinstance(session, DisabledSession):
         return watch
+    watch._accelerator = accelerator
+    watch._count_microbatches = accelerator is not None and count_microbatches is True
+    if accelerator is None and count_microbatches:
+        warn_safely("TensorQuill needs accelerator= to count microbatches.")
     with _registry_lock:
         for existing in _live():
-            if existing.session is session:
+            if existing.session is session and existing._accelerator is accelerator:
                 return existing
         if not _patches:
             _patch("clip_grad_norm_", _clip_grad_norm)
@@ -134,10 +147,14 @@ def _live() -> list[Watch]:
 
 def _owners(accelerator: Any) -> list[Watch]:
     live = _live()
-    if len(live) <= 1:
-        return live
-    if not any(w._ambiguous for w in live):
-        for watch in live:
+    bound = [w for w in live if w._accelerator is accelerator]
+    if bound:
+        return bound
+    unbound = [w for w in live if w._accelerator is None]
+    if len(unbound) <= 1:
+        return unbound
+    if not any(w._ambiguous for w in unbound):
+        for watch in unbound:
             watch._ambiguous = True
         warn_safely("TensorQuill omitted ambiguous Accelerate observations from overlapping watches.")
     return []
@@ -173,7 +190,7 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
         return norm
     parameters = list(parameters)
     norm_type = args[1] if len(args) > 1 else kwargs.get("norm_type", 2.0)
-    sessions = dict.fromkeys(w.session for w in _live())
+    sessions = dict.fromkeys(w.session for w in _live() if w._accelerator is None or w._accelerator is self)
     markers = [session.before_clip(parameters, norm_type=norm_type) for session in sessions]
     norm = original(self, parameters, *args, **kwargs)
     for marker in markers:
@@ -194,6 +211,11 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         if watch not in _live():
             continue
         try:
+            if (watch._count_microbatches and step == watch.session.next_step
+                    and self.distributed_type not in ("DEEPSPEED", "MEGATRON_LM")):
+                watch._count = watch._count + 1 if step == watch._count_step else 1
+                watch._count_step = step
+                watch.session.record_microbatches(watch._count)
             unscaled = kwargs.get("scale_wrt_gas") is False and self.distributed_type == "DEEPSPEED"
             watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step)
         except Exception:
