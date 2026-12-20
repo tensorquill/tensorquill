@@ -42,7 +42,7 @@ from .capture_stats import LayerFilter, _DTensor, _select_layers
 from .capture_routers import Router, _AutoIndices, _PositionLogits, _check_router, _entropy_refusal
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
-from .data import _CheckpointReaders
+from .data import _CheckpointReaders, _DatasetReaders
 
 
 WEIGHT_EVERY = 50
@@ -216,6 +216,7 @@ class _Plan:
     probe_ranks: bool = False
     attention_readers: tuple[Any, ...] = ()
     gradient_readers: tuple[Any, ...] = ()
+    dataset_readers: Any = None
     checkpoint_readers: Any = None
 
 
@@ -274,6 +275,7 @@ def _plan_session(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
 ) -> _Plan:
@@ -383,6 +385,7 @@ def _plan_session(
         entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks,
         attention_readers=tuple(readers),
         gradient_readers=plan_gradients(model, gradient_readers),
+        dataset_readers=_DatasetReaders(dataset_readers),
         checkpoint_readers=_CheckpointReaders(checkpoint_readers, model),
     )
 

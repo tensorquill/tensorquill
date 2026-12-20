@@ -708,6 +708,7 @@ class Session:
         update_readers: Any = None,
         attention_readers: Any = None,
         gradient_readers: Any = None,
+        dataset_readers: Any = None,
         checkpoint_readers: Any = None,
         router_readers: Any = None,
         _plan: _Plan | None = None,
@@ -721,7 +722,7 @@ class Session:
             replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
             mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-            checkpoint_readers=checkpoint_readers,
+            dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
             attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
@@ -752,6 +753,7 @@ class Session:
 
         params = plan.params
         self._gradient_readers = plan.gradient_readers
+        self._dataset_readers = plan.dataset_readers
         self._checkpoint_readers = plan.checkpoint_readers
         self._params = [p for _, p in params]
         self._reader_params = tuple(self._params)
@@ -5294,6 +5296,7 @@ class Session:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._gradient_readers = ()
+            self._dataset_readers = None
             self._checkpoint_readers = None
             self._probe_state.readers = []
             self._reader_params = ()
@@ -6204,6 +6207,7 @@ def init(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
 ) -> Session | DisabledSession:
@@ -6507,7 +6511,9 @@ def init(
             disables it. Each class declares a unique name and takes the model at construction.
             When .grad is absent, read(parameter) returns a local dense floating tensor, None to
             pass or a reason string to refuse. See the SDK README for the optional begin_read hook.
-        checkpoint_readers: ordered classes for checkpoint files, data keys, layout statements
+        dataset_readers: ordered dataset reader classes for watched loaders. None selects the
+            shipped reader. An empty list keeps only explicit metadata and plain dataset fields.
+        checkpoint_readers: ordered classes for checkpoint files, data keys and state, layout statements
             and saved names. None selects the shipped readers. A list or tuple replaces them,
             including an empty list to disable recognition. Pass the same selection to
             load_manifest or checkpoint_manifest when taking a note before init.
@@ -6674,7 +6680,7 @@ def init(
         replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
         mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
-        checkpoint_readers=checkpoint_readers,
+        dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
         attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
     )
     undo: list[Callable[[], Any]] = []
@@ -6712,6 +6718,8 @@ def init(
             if plan.auto is not None and plan.auto.entry is not None:
                 run_manifest.setdefault("readers", {})["router"] = [plan.auto.entry.family]
             attention = [r.name for r in plan.attention_readers if r.selected]
+            if plan.dataset_readers.selected:
+                run_manifest.setdefault("readers", {})["dataset"] = plan.dataset_readers.selected
             if plan.checkpoint_readers.selected:
                 run_manifest.setdefault("readers", {})["checkpoint"] = plan.checkpoint_readers.selected
             if attention:

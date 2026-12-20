@@ -46,6 +46,37 @@ class _RestoreFailed(RuntimeError):
     """The switch failed and its immediate rollback failed too."""
 
 
+def _dataset_text(value):
+    """Format host metadata, including library version and split objects."""
+    import sys
+
+    torch = sys.modules.get("torch")
+    if value is None or (torch is not None and isinstance(value, torch.Tensor)):
+        return None
+    return str(value).strip()[:128] or None
+
+
+def _revision(dataset, *attributes):
+    for attr in attributes:
+        value = getattr(dataset, attr, None)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            text = _dataset_text(value)
+            if text:
+                return text
+    return None
+
+
+def _dataset_name(dataset, attr="name"):
+    value = getattr(dataset, attr, None)
+    return _dataset_text(value) if isinstance(value, str) else None
+
+
+def _dataset_defaults():
+    from .huggingface import HuggingFaceDatasetReader
+
+    return (HuggingFaceDatasetReader,)
+
+
 def _attention_defaults():
     from .huggingface import HuggingFaceAttentionReader
 

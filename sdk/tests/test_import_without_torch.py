@@ -398,3 +398,35 @@ assert 'torch' not in {k for k, v in sys.modules.items() if v is not None}
         for mark in ("trainer_state.json", "pytorch-lightning_version", "adapter_config.json",
                      "peft_config", "active_adapter", "random_states_", '"loops"'):
             assert mark not in core
+
+
+def test_dataset_and_loader_marks_belong_to_their_readers(tmp_path):
+    code = BLOCK + """
+for module in ("datasets", "torchdata", "transformers", "accelerate", "peft", "lightning"):
+    sys.modules[module] = None
+from types import SimpleNamespace
+import tensorquill.readers
+from tensorquill.readers.huggingface import HuggingFaceDatasetReader
+from tensorquill.readers.torchdata import TorchDataCheckpointReader
+from tensorquill import build_evidence
+assert HuggingFaceDatasetReader.read(SimpleNamespace(_fingerprint="x"), fields=("revision",)) == {"revision": "x"}
+assert TorchDataCheckpointReader.data_state({"_num_yielded": 1}) is True
+assert "incidents" in build_evidence([{"rank":0,"attempt":1,"step":1,"checkpoint":{"load":{"components":{}}}}])
+assert sys.modules["torch"] is None
+"""
+    done = _run(tmp_path, code)
+    assert done.returncode == 0, done.stderr
+    package = SRC / "tensorquill"
+    tree = ast.parse((package / "data.py").read_text())
+    marks = {"_fingerprint", "builder_name", "config_name", "_num_yielded", "_sampler_iter_yielded"}
+    assert not [node.value for node in ast.walk(tree) if isinstance(node, ast.Constant) and node.value in marks]
+    helper = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "dataset_info")
+    assert not [node for node in ast.walk(helper) if isinstance(node, ast.Constant)
+                and node.value in {"dataset_name", "info"}]
+    from types import SimpleNamespace
+    from tensorquill.data import dataset_info
+
+    decoy = SimpleNamespace(info=SimpleNamespace(builder_name="a", config_name="b"), dataset_name="c",
+                            _fingerprint="d", split="e")
+    assert dataset_info(decoy, dataset_readers=[]) is None
+    assert dataset_info(decoy) == {"name": "a", "config": "b", "revision": "d", "split": "e"}

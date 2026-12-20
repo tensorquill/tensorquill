@@ -70,6 +70,7 @@ import torch
 
 from .jsontext import loads as _json_loads
 from .readers import _checkpoint_counter_fields, _checkpoint_defaults, _reader_error, _reason_text, _valid_layout
+from .readers import _dataset_defaults, _dataset_name, _dataset_text, _revision
 from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
@@ -148,78 +149,102 @@ MAX_REF_ID_CHARS = 128
 MAX_MICROBATCHES_RECORDED = 16
 
 
-def _short_text(value: Any, limit: int = MAX_REF_ID_CHARS) -> str | None:
-    if value is None:
-        return None
-    text = str(value).strip()
-    if not text:
-        return None
-    return text[:limit]
+_DATASET_FIELDS = ("revision", "name", "config", "split")
 
 
-def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None) -> dict[str, str] | None:
-    """Extract a compact, JSON-safe dataset identity (revision/fingerprint, name, config, split)
-    by duck-typing common dataset objects (Hugging Face `datasets.Dataset`/`IterableDataset`,
-    PyTorch `Subset`, or custom `.dataset_revision`/`.revision`/`.fingerprint`) without importing
-    `datasets`. Explicit `revision` and `name` override auto-detected values."""
-    rev = _short_text(revision)
-    ds_name = _short_text(name)
-    config: str | None = None
-    split: str | None = None
-    cur = dataset
+class _DatasetReaders:
+    """A session or standalone call owns the ordered snapshot and any refusal notices."""
+
+    def __init__(self, readers):
+        defaults = _dataset_defaults()
+        if readers is not None and not isinstance(readers, (list, tuple)):
+            raise ValueError("dataset_readers must be a list or tuple of reader classes")
+        choices = {}
+        for reader in defaults if readers is None else tuple(readers):
+            name = getattr_static(reader, "name", None)
+            if (not isinstance(reader, type) or type(name) is not str or not name.strip()
+                    or not name.isprintable() or name in choices):
+                raise ValueError("dataset_readers need classes with unique printable nonblank names")
+            method = getattr_static(reader, "read", None)
+            if type(method) not in (staticmethod, classmethod) or not callable(method.__func__):
+                raise ValueError(f"dataset_readers: {name} needs a static or class method read")
+            choices[name] = reader
+        self.choices = tuple(choices.items())
+        self.selected = list(choices) if readers is not None else []
+        self.plain = not any(reader is defaults[0] for reader in choices.values())
+        self._warned: dict[str | None, object] = {}
+
+    def refuse(self, name, reason):
+        token = object()
+        if self._warned.setdefault(name, token) is token:
+            subject = "dataset access" if name is None else f"dataset reader {name[:100]}"
+            warn_safely(f"TensorQuill could not read dataset metadata ({subject}): {_reason_text(reason)}")
+
+    def read(self, dataset, known):
+        for name, reader in self.choices:
+            fields = tuple(key for key in _DATASET_FIELDS if key not in known)
+            if not fields:
+                break
+            try:
+                answer = reader.read(dataset, fields=fields)
+                if answer is None:
+                    continue
+                if type(answer) is str:
+                    self.refuse(name, answer)
+                    return False
+                if type(answer) is not dict or not answer or not all(
+                    type(key) is str and key in fields and type(value) is str and value.strip()
+                    for key, value in answer.items()
+                ):
+                    self.refuse(name, "expected requested fields with nonblank text")
+                    return False
+                known.update({key: _dataset_text(value) for key, value in answer.items()})
+            except Exception as error:
+                self.refuse(name, _reader_error(error))
+                return False
+        if self.plain:
+            if "revision" not in known:
+                revision = _revision(dataset, "dataset_revision", "revision", "fingerprint", "version")
+                if revision:
+                    known["revision"] = revision
+            if "name" not in known:
+                name = _dataset_name(dataset)
+                if name:
+                    known["name"] = name
+        return True
+
+
+def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, dataset_readers: Any = None,
+                 session: Any = None) -> dict[str, str] | None:
+    """Return compact dataset provenance. Explicit revision and name win over discovered values.
+
+    Pass a session to share its reader selection, or supply an ordered list of reader classes.
+    None selects the shipped reader. Empty keeps only plain fields on the dataset and its wrappers.
+    """
+    if session is not None and dataset_readers is not None:
+        raise ValueError("pass either session or dataset_readers")
+    known = {}
+    for key, value in (("revision", revision), ("name", name)):
+        text = _dataset_text(value)
+        if text:
+            known[key] = text
+    if dataset is None and dataset_readers is None:
+        return known or None
+    plan = _DatasetReaders(dataset_readers) if session is None else getattr(session, "_dataset_readers", None)
     seen: set[int] = set()
-    for _ in range(8):
-        if cur is None or id(cur) in seen:
+    for depth in range(8):
+        if plan is None or dataset is None or id(dataset) in seen:
             break
-        seen.add(id(cur))
-        info = getattr(cur, "info", None)
-        if rev is None:
-            for attr in ("dataset_revision", "_fingerprint", "revision", "fingerprint"):
-                val = getattr(cur, attr, None)
-                if isinstance(val, (str, int)) and not isinstance(val, bool):
-                    rev = _short_text(val)
-                    if rev is not None:
-                        break
-            if rev is None and info is not None:
-                ver = getattr(info, "version", None)
-                if ver is not None:
-                    rev = _short_text(ver)
-            if rev is None:
-                ver = getattr(cur, "version", None)
-                if isinstance(ver, (str, int)) and not isinstance(ver, bool):
-                    rev = _short_text(ver)
-        if ds_name is None:
-            if info is not None:
-                ds_name = _short_text(getattr(info, "dataset_name", None)) or _short_text(getattr(info, "builder_name", None))
-            if ds_name is None:
-                for attr in ("dataset_name", "name"):
-                    val = getattr(cur, attr, None)
-                    if isinstance(val, str):
-                        ds_name = _short_text(val)
-                        if ds_name is not None:
-                            break
-        if config is None and info is not None:
-            config = _short_text(getattr(info, "config_name", None))
-        if split is None:
-            raw_split = getattr(cur, "split", None)
-            if raw_split is not None:
-                split = _short_text(raw_split)
-        nxt = getattr(cur, "dataset", None)
-        if nxt is None:
-            nxt = getattr(cur, "data_source", None)
-        if nxt is cur:
+        seen.add(id(dataset))
+        try:
+            if not plan.read(dataset, known) or len(known) == len(_DATASET_FIELDS) or depth == 7:
+                break
+            child = getattr(dataset, "dataset", None)
+            dataset = getattr(dataset, "data_source", None) if child is None else child
+        except Exception as error:
+            plan.refuse(None, _reader_error(error))
             break
-        cur = nxt
-    out: dict[str, str] = {}
-    if rev is not None:
-        out["revision"] = rev
-    if ds_name is not None:
-        out["name"] = ds_name
-    if config is not None:
-        out["config"] = config
-    if split is not None:
-        out["split"] = split
-    return out or None
+    return {key: known[key] for key in _DATASET_FIELDS if key in known} or None
 
 
 def batch_reference(
@@ -1275,11 +1300,15 @@ class WatchedLoader:
         self._shift_labels = bool(shift_labels)
         self._ignore_index = int(ignore_index)
         self._pad_token_id = pad_token_id
-        self._dataset = (
-            dataset_info(getattr(loader, "dataset", None), revision=dataset_revision, name=dataset_name)
-            if (batch_stats or batch_refs or dataset_revision is not None or dataset_name is not None)
-            else None
-        )
+        self._dataset = None
+        if batch_stats or batch_refs or dataset_revision is not None or dataset_name is not None:
+            try:
+                dataset = getattr(loader, "dataset", None)
+            except Exception as error:
+                dataset = None
+                if session._dataset_readers is not None:
+                    session._dataset_readers.refuse(None, _reader_error(error))
+            self._dataset = dataset_info(dataset, revision=dataset_revision, name=dataset_name, session=session)
         self._sampler, self._shuffle, self._data_rank = _sampler_info(loader)
         self._target: Any = None
         if ids is None and getattr(loader, "in_order", True) is not False:
