@@ -215,6 +215,31 @@ def test_attention_reader_failures_are_local():
     assert probe["attention_restore_failed"]["root"] == "attention reader restore: RuntimeError: lost owner"
 
 
+    class Interrupted(BadSwitch):
+        name = "interrupt"
+
+        def modules(self, model):
+            return [("first", model), ("second", model.blocks[0])]
+
+        def switch(self, module, unread):
+            def restore():
+                restored.append(module)
+                if len(restored) == 1:
+                    raise KeyboardInterrupt
+
+            return restore
+
+    restored = []
+    model = Toy()
+    with tq.init(model, sink=tq.MemorySink(), auto_step=False, probe=PROBE, probe_every=1,
+                 attention_readers=[Interrupted()]) as session:
+        with pytest.raises(KeyboardInterrupt):
+            session.step()
+        assert restored == [model.blocks[0], model]
+        session.step()
+        assert restored == [model.blocks[0], model] * 2
+
+
 class _Local:
     name = "local"
 

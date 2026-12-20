@@ -1113,7 +1113,14 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
     owned: set[int] = set()
     observers = contextlib.ExitStack()
     notes: list[str] = []
-    undo: list[tuple[str, _AttentionChoice, Callable[[], None]]] = []
+    undo = contextlib.ExitStack()
+
+    def restore(name, choice, put_back):
+        try:
+            put_back()
+        except Exception as error:
+            state.attention_restore_failed[name] = choice.refuse(None, _reader_error(error))
+
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
         switch_note_only = False
@@ -1160,7 +1167,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                             raise RuntimeError("another probe owns this switch")
                         _switch_owners.update(targets)
                         owned.update(targets)
-                    undo.append((name, choice, reader.switch(module, unread)))
+                    undo.callback(restore, name, choice, reader.switch(module, unread))
                     switched = True
                 except Exception as error:  # noqa: BLE001  that module is named as not read
                     state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
@@ -1178,14 +1185,12 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
             notes.append(reason)
             state.attention_not_read[name] = reason
     finally:
-        observers.close()
-        for name, choice, restore in reversed(undo):
-            try:
-                restore()
-            except Exception as error:  # noqa: BLE001  the others are still put back
-                state.attention_restore_failed[name] = choice.refuse(None, _reader_error(error))
-        with _sdpa_lock:
-            _switch_owners.difference_update(owned)
+        try:
+            with undo:
+                observers.close()
+        finally:
+            with _sdpa_lock:
+                _switch_owners.difference_update(owned)
 
 
 @contextlib.contextmanager
