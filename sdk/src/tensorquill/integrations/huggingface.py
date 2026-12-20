@@ -163,6 +163,7 @@ class TensorQuillCallback(TrainerCallback):
         self._count = 0
         self._first_step: int | None = None
         self._baseline_keys: set[str] = set()
+        self._unreadable: set[str] = set()
 
     def on_train_begin(
         self,
@@ -255,7 +256,7 @@ class TensorQuillCallback(TrainerCallback):
             try:
                 self._watch_saves(self._trainer, state, self.session)
             except Exception:
-                pass
+                self._warn_unreadable("checkpoint writer")
         self._pid = os.getpid()
         atexit.register(self._at_exit)
         if initial is not None and initial > 0 and isinstance(given, (str, os.PathLike)):
@@ -265,7 +266,7 @@ class TensorQuillCallback(TrainerCallback):
                     self.resume_config, args, state, optimizer, _.get("lr_scheduler"), model))
             except Exception:
                 warn_safely("TensorQuill could not record the Trainer load. Training continues.")
-        if getattr(args, "eval_on_start", False) is True:
+        if self._requested(args, "eval_on_start"):
             self.session.set_phase(_BASELINE)
 
     def _watch_training_steps(self, trainer: Any, session: Session) -> None:
@@ -323,12 +324,24 @@ class TensorQuillCallback(TrainerCallback):
                 session.stop(error)
             self._count_step = None
 
+    def _warn_unreadable(self, source: str) -> None:
+        if source not in self._unreadable:
+            self._unreadable.add(source)
+            warn_safely(f"TensorQuill could not read Trainer {source}. Training continues.")
+
+    def _requested(self, control: Any, name: str) -> bool:
+        try:
+            return getattr(control, name, False) is True
+        except Exception:
+            self._warn_unreadable("control")
+            return False
+
     def _expect_pause(self, control: Any) -> None:
         if self.session is None:
             return
-        if getattr(control, "should_evaluate", False):
+        if self._requested(control, "should_evaluate"):
             self.session.set_phase("eval")
-        elif getattr(control, "should_save", False):
+        elif self._requested(control, "should_save"):
             self.session.set_phase("checkpoint")
 
     def on_epoch_begin(self, args: Any, state: Any, control: Any, **_: Any) -> None:
@@ -348,7 +361,7 @@ class TensorQuillCallback(TrainerCallback):
                     if self._first_step + (g - start) == self.session.next_step:
                         self._completed = g
             except Exception:
-                pass
+                self._warn_unreadable("step")
         self._expect_pause(control)
 
     def _metric_step(self, state: Any) -> int | None:
@@ -376,7 +389,7 @@ class TensorQuillCallback(TrainerCallback):
             if values:
                 self.session.log(values, step=step)
         except Exception:
-            pass
+            self._warn_unreadable("logs")
 
     def on_epoch_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         if not self._accept(state, "epoch_end"):
@@ -428,7 +441,7 @@ class TensorQuillCallback(TrainerCallback):
         if _more_datasets_follow(self._trainer, metrics):
             self.session.set_phase(paused if paused != "train" else "eval")
             return
-        self.session.set_phase("checkpoint" if getattr(control, "should_save", False) else "train")
+        self.session.set_phase("checkpoint" if self._requested(control, "should_save") else "train")
 
     def _watch_saves(self, trainer: Any, state: Any, session: Session) -> None:
         # The state writer knows the trial directory. Only the matching on_save proves the
@@ -454,6 +467,7 @@ class TensorQuillCallback(TrainerCallback):
                             self._saved = id(caller), state, step, Path(text).parent
                 except Exception:
                     self._saved = None
+                    self._warn_unreadable("checkpoint destination")
                 finally:
                     del writer, caller
             return result
@@ -480,17 +494,22 @@ class TensorQuillCallback(TrainerCallback):
                     self.session.checkpoint_files(saved[3], event="save", record_folder=self.record_folder, **_config_given(
                         self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
             except Exception:
-                pass
+                self._warn_unreadable("checkpoint save")
 
     def on_train_end(self, args: Any, state: Any, control: Any, **_: Any) -> None:
         if not self._accept(state, "train_end"):
             return
         self._training = None
-        best = getattr(state, "best_model_checkpoint", None)
-        if (self.session is not None and not isinstance(self.session, DisabledSession)
-                and getattr(args, "load_best_model_at_end", False) is True and isinstance(best, str)):
-            self.session.checkpoint_files(best, event="load", record_folder=self.record_folder)
-        self._close()
+        try:
+            if (self.session is not None and not isinstance(self.session, DisabledSession)
+                    and self._requested(args, "load_best_model_at_end")):
+                best = getattr(state, "best_model_checkpoint", None)
+                if type(best) is str and best:
+                    self.session.checkpoint_files(best, event="load", record_folder=self.record_folder)
+        except Exception:
+            self._warn_unreadable("best model")
+        finally:
+            self._close()
 
     def close(self) -> None:
         """Write what was captured and stop. Safe to call twice; never raises.
@@ -529,6 +548,7 @@ class TensorQuillCallback(TrainerCallback):
         self._initial_global = self._completed = None
         self._first_step = None
         self._baseline_keys.clear()
+        self._unreadable.clear()
         if self._pid is not None:
             self._pid = None
             try:

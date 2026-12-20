@@ -543,3 +543,38 @@ def test_best_strategy_reports_only_confirmed_saves_and_missing_load_contents(tm
     load = sink.records[-1]["checkpoint"]["load"]
     assert load["folder"] == trainer.state.best_model_checkpoint
     assert load["contents"] == {"state": "unavailable", "why": "missing"}
+
+
+def test_unreadable_trainer_notifications_warn_once_and_cleanup():
+    import warnings
+    from types import SimpleNamespace
+
+    class Opaque:
+        global_step = 0
+
+        @property
+        def should_evaluate(self):
+            raise RuntimeError("flow unavailable")
+
+        @property
+        def best_model_checkpoint(self):
+            raise RuntimeError("best unavailable")
+
+    state = Opaque()
+    model = Model()
+    optimizer = torch.optim.SGD(model.parameters(), lr=.01)
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, metrics=True)
+    callback.on_train_begin(None, state, None, model=model)
+    try:
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            for n in (1, 2):
+                optimizer.step()
+                state.global_step = n
+                callback.on_step_end(None, state, state)
+            callback.on_train_end(SimpleNamespace(load_best_model_at_end=True), state, state)
+        assert sum("Trainer control" in str(w.message) for w in caught) == 1
+        assert callback.session is None and len(sink.records) == 2
+    finally:
+        callback.close()
