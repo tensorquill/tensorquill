@@ -451,3 +451,51 @@ def test_manual_vector_loss_omits_the_optimizer_loss_and_training_continues(tmp_
     messages = caplog.messages if errors else [str(w.message) for w in caught]
     [notice] = [m for m in messages if "TensorQuill" in m and "train/loss" in m]
     assert "one element" in notice
+
+
+@pytest.mark.parametrize("stage", ["validate", "test", "predict", "lr_find"])
+def test_nonfit_restore_cannot_resume_a_fit(tmp_path, stage):
+    import warnings
+
+    class Unreadable(dict):
+        def items(self):
+            raise RuntimeError("non-fit checkpoint inspected")
+
+    class Evaluated(Module):
+        lr = 0.01
+
+        def on_load_checkpoint(self, checkpoint):
+            if self.trainer.state.fn != "fit":
+                checkpoint["ignored"] = Unreadable({"a": 1})
+
+        def validation_step(self, batch, batch_idx):
+            return self.net(batch)
+
+        test_step = predict_step = validation_step
+
+        def val_dataloader(self):
+            return self.train_dataloader()
+
+        test_dataloader = predict_dataloader = val_dataloader
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    trainer = _trainer(tmp_path, callback, logger=False)
+    model = Evaluated()
+    if stage == "lr_find":
+        from lightning.pytorch.tuner import Tuner
+
+        Tuner(trainer).lr_find(model, num_training=10)
+    else:
+        source = _trainer(tmp_path, TensorQuillCallback(enabled=False), logger=False)
+        source.fit(Module())
+        path = tmp_path / "earlier.ckpt"
+        source.save_checkpoint(path)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            getattr(trainer, stage)(model, ckpt_path=path)
+        assert not any("non-fit checkpoint inspected" in str(w.message) for w in caught)
+    trainer.fit(model)
+    assert trainer.global_step == 4
+    assert [r["step"] for r in sink.records] == [0, 1, 2, 3]
+    assert all("load" not in r.get("checkpoint", {}) for r in sink.records)

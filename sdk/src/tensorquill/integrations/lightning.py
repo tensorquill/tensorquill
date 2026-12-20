@@ -64,6 +64,10 @@ class TensorQuillCallback(L.Callback):
         self._loaded: dict[str, Any] | None = None
         self._loaded_step = 0
 
+    def setup(self, trainer: L.Trainer, pl_module: L.LightningModule, stage: str) -> None:
+        # Setup precedes both restoration orders, including a fit after a tuner's temporary restore.
+        self._loaded, self._loaded_step = None, 0
+
     def on_fit_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         """Starts capture here unless the strategy restores the checkpoint after setup (FSDP, DeepSpeed, model
         parallel: `restore_checkpoint_after_setup`). Those have yet to call `on_load_checkpoint`, so starting now
@@ -151,14 +155,22 @@ class TensorQuillCallback(L.Callback):
         from ..data import load_manifest
 
         try:
+            if getattr(getattr(trainer, "state", None), "fn", "fit") != "fit":
+                return
+        except Exception:
+            return
+        try:
             self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"),
                                          checkpoint_readers=self.init_kwargs.get("checkpoint_readers"))
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
             self._loaded = None
             warn_safely(f"TensorQuillCallback could not take the note of the checkpoint loaded ({brief_error(error)}), so the load "
                  "is not recorded; the resumed run is still numbered from the checkpoint's global_step")
-        step = checkpoint.get("global_step")
-        self._loaded_step = step if isinstance(step, int) and not isinstance(step, bool) else 0
+        try:
+            step = checkpoint.get("global_step")
+        except Exception:
+            step = None
+        self._loaded_step = step if type(step) is int and 0 <= step < 2**63 else 0
 
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         self._close()
