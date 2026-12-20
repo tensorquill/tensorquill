@@ -840,3 +840,23 @@ def test_lightning_keeps_both_private_checkpoint_saves(tmp_path):
     saves = list(record_saves(sink.records[0]))
     assert len(saves) == 2 and all("folder" not in note for note in saves)
     assert ["optimizer" in note["components"] for note in saves] == [True, False]
+
+
+def test_cleanup_cannot_mask_a_lightning_training_error(tmp_path):
+    class Protected(L.strategies.SingleDeviceStrategy):
+        def __delattr__(self, name):
+            if name == "save_checkpoint":
+                raise RuntimeError("cannot delete this method")
+            super().__delattr__(name)
+
+    class Broken(Module):
+        def training_step(self, batch, batch_idx):
+            raise RuntimeError("original training error")
+
+    strategy = Protected("cpu")
+    original = strategy.save_checkpoint
+    callback = TensorQuillCallback(sink=tensorquill.MemorySink())
+    trainer = _trainer(tmp_path, callback, strategy=strategy, logger=False)
+    with pytest.raises(RuntimeError, match="original training error"):
+        trainer.fit(Broken())
+    assert strategy.save_checkpoint == original and callback.session is None

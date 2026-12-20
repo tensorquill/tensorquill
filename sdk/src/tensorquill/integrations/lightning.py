@@ -409,8 +409,11 @@ class TensorQuillCallback(L.Callback):
             self._loggers = None
         if self._saving is not None:
             (strategy, save), self._saving = self._saving, None
-            if vars(strategy).get("save_checkpoint") is save:
-                del strategy.save_checkpoint
+            try:
+                if vars(strategy).get("save_checkpoint") is save:
+                    vars(strategy).pop("save_checkpoint", None)
+            except Exception:
+                warn_safely("TensorQuill could not release the Lightning save observer.")
         self._loss = None
         self._backwards = 0
         self._in_batch = self._count_batches = False
