@@ -595,3 +595,16 @@ def test_two_reported_checkpoint_folders_keep_both_destinations():
     saved = [s for r in sink.records for s in record_saves(r)]
     assert sorted(s["folder"] for s in saved) == ["before", "early", "first", "second"]
     assert [s["after_step"] for s in saved if s["folder"] in ("first", "second")] == [0, 0]
+
+
+def test_known_destinations_need_no_disclosed_folder_to_keep_both_saves(tmp_path):
+    from tensorquill.data_checks import record_saves
+
+    model, optimizer, session, sink = _session()
+    _step(model, optimizer)
+    session.checkpoint({"model": model.state_dict(), "step": 1}, path=tmp_path / "private.ckpt")
+    session.checkpoint_files(tmp_path, event="save")
+    session.close()
+    saves = list(record_saves(sink.records[0]))
+    assert len(saves) == 2 and "model" in saves[0]["components"]
+    assert all("folder" not in note for note in saves)

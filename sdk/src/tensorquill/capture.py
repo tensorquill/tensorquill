@@ -3027,7 +3027,8 @@ class Session:
         not read there.
 
         Give `folder=` to include a known checkpoint directory, redacted as in checkpoint_files,
-        without listing it. Omit it to keep the location private.
+        without listing it. Omit it to keep the location private. Saves with an observed path or
+        folder can share one step. Repeated unnamed mapping saves keep the latest as before.
 
         `resume_config=` (opt-in; `tensorquill.training_config(...)` or a mapping of its fields) records the training
         configuration for `resume_config_mismatch`: at a save it is written to a sidecar beside `path` (the file
@@ -3057,7 +3058,7 @@ class Session:
             manifest["state_id"] = identity
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, path, resume_allowed, after_step)
-        self._record_manifest(manifest, event, after_step, waiting=waiting, folder=folder)
+        self._record_manifest(manifest, event, after_step, waiting=waiting, folder=folder, located=path is not None)
 
     def _live_optimizers(self) -> list[Any]:
         """The lead optimizer and those seen stepping since it last did: the ones whose state a checkpoint dict may hold."""
@@ -3134,7 +3135,7 @@ class Session:
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, folder, resume_allowed, saved_at)
         self._record_manifest(manifest, event, saved_at, explicit=after_step is not None, waiting=waiting,
-                              folder=text if record_folder else None)
+                              folder=text if record_folder else None, located=True)
 
     def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save",
                             folder: str | Path | None = None) -> None:
@@ -3192,7 +3193,7 @@ class Session:
 
     def _record_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None, *,
                          explicit: bool = False, waiting: tuple[int | None] | None = None,
-                         folder: str | Path | None = None) -> None:
+                         folder: str | Path | None = None, located: bool = False) -> None:
         """`waiting` is `_load_waiting` as the call read it, before it read the step. A save carries `after_load: true`
         when a load recorded on the training thread was still waiting for its step's record then and the save followed
         the same step that load did: it was made after that load, so the readers do not take it as a save the load
@@ -3219,7 +3220,7 @@ class Session:
                 self._handed_checkpoints.append(manifest)
                 return
         self._place_handed(later=True)
-        self._place_manifest(manifest, event, explicit)
+        self._place_manifest(manifest, event, explicit, located)
         if self._deferred_saves:
             self._place_deferred()
 
@@ -3286,7 +3287,7 @@ class Session:
                 left.append(manifest)
         self._deferred_saves = left
 
-    def _place_manifest(self, manifest: dict[str, Any], event: str, explicit: bool) -> None:
+    def _place_manifest(self, manifest: dict[str, Any], event: str, explicit: bool, located: bool) -> None:
         if event == "save":
             last = manifest["after_step"]
             if explicit:
@@ -3295,7 +3296,8 @@ class Session:
             if self._steps:
                 row = self._ring_checkpoint[-1] or {}
                 riding = row.get("save")
-                if isinstance(riding, dict) and riding.get("after_step") == last and _after_load_beside(riding, manifest):
+                if (isinstance(riding, dict) and riding.get("after_step") == last
+                        and (located or _after_load_beside(riding, manifest))):
                     self._add_save(row, manifest)
                     self._ring_checkpoint[-1] = row
                     return
@@ -3313,7 +3315,7 @@ class Session:
                 self._pending_worker_save = False
                 self._add_save(self._pending_checkpoint, manifest)
                 return
-            if "save" in self._pending_checkpoint and _after_load_beside(self._pending_checkpoint["save"], manifest):
+            if "save" in self._pending_checkpoint and (located or _after_load_beside(self._pending_checkpoint["save"], manifest)):
                 self._add_save(self._pending_checkpoint, manifest)
                 return
             if "save" in self._pending_checkpoint and _differ(self._pending_checkpoint["save"], manifest):

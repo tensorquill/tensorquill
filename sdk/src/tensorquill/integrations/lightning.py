@@ -351,7 +351,8 @@ class TensorQuillCallback(L.Callback):
                 original(checkpoint, filepath, *args, **kwargs)
                 try:
                     if session is self.session and session is not None and type(strategy.checkpoint_io) is TorchCheckpointIO:
-                        session.checkpoint(checkpoint, event="save", folder=_parent(filepath) if self.record_folder else None)
+                        session.checkpoint(checkpoint, event="save", path=filepath,
+                                           folder=_parent(filepath) if self.record_folder else None)
                 except Exception:
                     warn_safely("TensorQuill could not record the Lightning save. Training continues.")
 

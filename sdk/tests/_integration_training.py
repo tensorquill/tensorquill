@@ -109,7 +109,7 @@ def plain_loop(path, name, extra=None):
                         session.checkpoint_files(extra, event="load", record_folder=True)
                 if extra and name == "lightning" and index == 5:
                     state = torch.load(extra / "final.ckpt", weights_only=False, map_location="cpu")
-                    session.checkpoint(state, folder=extra)
+                    session.checkpoint(state, path=extra / "final.ckpt", folder=extra)
                 if extra and name == "lightning":
                     session.log({"trainer/score": float(index)}, step=index // 2)
         if extra and name == "lightning":

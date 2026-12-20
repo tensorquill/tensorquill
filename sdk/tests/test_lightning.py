@@ -824,3 +824,19 @@ def test_epoch_cancel_cannot_add_discarded_loss_to_the_next_update(tmp_path):
     record, = sink.records
     assert len(model.losses) == 3 and record["microbatches"] == 2
     assert record["scalars"]["train/loss"] == pytest.approx(sum(model.losses[1:]) / 2)
+
+
+def test_lightning_keeps_both_private_checkpoint_saves(tmp_path):
+    from lightning.pytorch.callbacks import ModelCheckpoint
+    from tensorquill.data_checks import record_saves
+
+    full = ModelCheckpoint(dirpath=tmp_path / "full", every_n_train_steps=1, save_top_k=-1)
+    weights = ModelCheckpoint(dirpath=tmp_path / "weights", every_n_epochs=1, save_weights_only=True)
+    sink = tensorquill.MemorySink()
+    trainer = L.Trainer(default_root_dir=tmp_path, max_epochs=1, limit_train_batches=1, devices=1, accelerator="cpu",
+                        callbacks=[TensorQuillCallback(sink=sink), full, weights], logger=False,
+                        enable_model_summary=False, enable_progress_bar=False)
+    trainer.fit(Module())
+    saves = list(record_saves(sink.records[0]))
+    assert len(saves) == 2 and all("folder" not in note for note in saves)
+    assert ["optimizer" in note["components"] for note in saves] == [True, False]
