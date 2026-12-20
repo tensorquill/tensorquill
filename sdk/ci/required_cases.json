@@ -246,6 +246,16 @@
     "tests/test_checkpoint_readers.py::test_checkpoint_selection_and_run_manifest",
     "tests/test_checkpoint_readers.py::test_checkpoint_sessions_and_worker_handoff",
     "tests/test_checkpoint_readers.py::test_custom_checkpoint_folder_survives_a_separate_judge",
+    "tests/test_checkpoint_readers.py::test_loader_state_choices_are_session_local",
+    "tests/test_checkpoint_readers.py::test_loader_state_follows_checkpoint_selection",
+    "tests/test_checkpoint_readers.py::test_loader_state_refusals_keep_other_components",
+    "tests/test_dataset_readers.py::test_dataset_choices_are_local_and_survive_spawn",
+    "tests/test_dataset_readers.py::test_dataset_identity_follows_the_selected_readers",
+    "tests/test_dataset_readers.py::test_dataset_reader_options_are_checked_before_capture",
+    "tests/test_dataset_readers.py::test_dataset_refusal_keeps_independent_evidence",
+    "tests/test_dataset_readers.py::test_identity_on_records_and_old_incidents_is_unchanged",
+    "tests/test_dataset_readers.py::test_plain_dataset_conventions_without_library_metadata",
+    "tests/test_dataset_readers.py::test_unprintable_explicit_revision_does_not_escape_into_training",
     "tests/test_disabled_session.py::test_a_disabled_session_puts_no_hook_makes_no_file_and_starts_no_thread",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[0]",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[]",
@@ -286,6 +296,7 @@
     "tests/test_gradient_readers.py::test_custom_zero_after_a_change_of_reader_has_no_stale_advice",
     "tests/test_gradient_readers.py::test_discovery_reads_live_gradient_properties_independently",
     "tests/test_gradient_readers.py::test_gradient_discovery_tracks_live_marks",
+    "tests/test_gradient_readers.py::test_gradient_dispatch_does_not_choose_a_library_in_core",
     "tests/test_gradient_readers.py::test_gradient_errors_never_format_tensor_values",
     "tests/test_gradient_readers.py::test_gradient_framework_reads_stay_in_the_shipped_reader",
     "tests/test_gradient_readers.py::test_gradient_reader_failures_are_named_and_training_continues[blank]",
@@ -307,6 +318,7 @@
     "tests/test_gradient_readers.py::test_gradient_warnings_are_once_per_reader_in_each_session",
     "tests/test_gradient_readers.py::test_late_wrapper_flags_and_a_lone_shard_mark_protect_every_pass",
     "tests/test_gradient_readers.py::test_main_grad_preserves_builtin_exception_details",
+    "tests/test_gradient_readers.py::test_only_the_selected_shipped_reader_gets_buffer_advice",
     "tests/test_gradient_readers.py::test_preflight_reports_the_distributed_optimizer_only_when_enabled",
     "tests/test_gradient_readers.py::test_shard_markers_refuse_the_weight_without_reading_device_values",
     "tests/test_import_without_torch.py::test_a_name_that_needs_torch_without_it_raises_one_import_error_naming_the_extra",
@@ -331,6 +343,7 @@
     "tests/test_import_without_torch.py::test_an_unknown_name_is_still_an_attribute_error",
     "tests/test_import_without_torch.py::test_attention_reader_imports_and_boundaries",
     "tests/test_import_without_torch.py::test_checkpoint_reader_boundaries_without_torch",
+    "tests/test_import_without_torch.py::test_dataset_and_loader_marks_belong_to_their_readers",
     "tests/test_import_without_torch.py::test_every_public_name_and_the_old_submodules_resolve_with_torch",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[capture_updates]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[probe]",
@@ -532,6 +545,8 @@
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/megatron.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/peft.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/peft.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchdata.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/torchdata.py-wheel]",
     "tests/test_router_readers.py::test_a_raising_router_attribute_spares_its_neighbour",
     "tests/test_router_readers.py::test_a_registration_cannot_install_a_forward_callback_or_mutate_shipped_layouts",
     "tests/test_router_readers.py::test_bad_options_are_checked_only_for_auto",
@@ -702,7 +717,8 @@
     "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only",
     "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream",
     "tests/test_integration_twins.py::test_transformers_flash_binding",
-    "tests/test_integration_twins.py::test_checkpoint_selection_survives_spawn"
+    "tests/test_integration_twins.py::test_checkpoint_selection_survives_spawn",
+    "tests/test_framework_harnesses.py::test_dataset_readers_follow_trainer_and_plain_loader"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
@@ -886,6 +902,7 @@
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
-    "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge"
+    "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge",
+    "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail"
   ]
 }
