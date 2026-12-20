@@ -714,7 +714,7 @@ INVENTORY = {
     },
     "router": {
         "phase": SHARED,
-        "counts": OWN, "entropy": OWN, "spec": OWN, "held": OWN, "traced": OWN, "experts": SAME, "sigmoid": SAME,
+        "counts": OWN, "entropy": OWN, "spec": OWN, "held": OWN, "traced": OWN, "experts": SAME, "sigmoid": SAME, "custom": SAME,
         "ids_start": OWN, "ids_start32": OWN, "scores_start": OWN, "scores_start32": OWN, "no_ids": OWN,
         "map_checked": OWN, "unchecked_map": OWN,
     },
