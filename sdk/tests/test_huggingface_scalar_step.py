@@ -365,3 +365,39 @@ def test_framework_observers_belong_to_one_session(tmp_path):
     assert [r["step"] for r in sink.records if "seq" not in r] == list(range(4))
     assert [r["step"] for r in sink.records if "seq" in r] == [1, 1, 3, 3]
     assert "training_step" not in vars(trainer)
+
+
+@pytest.mark.parametrize("change", ["update", "tensor"])
+def test_late_trainer_log_requires_the_same_completed_update(change):
+    transformers = _transformers()
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    model = Model()
+    opt = torch.optim.SGD(model.parameters(), lr=.1)
+    sink = tensorquill.MemorySink()
+    cb = TensorQuillCallback(sink=sink, metrics=True)
+    state = transformers.TrainerState()
+    reads = []
+
+    class Watch(torch.overrides.TorchFunctionMode):
+        def __torch_function__(self, func, types, args=(), kwargs=None):
+            if func.__name__ in ("item", "__bool__", "__int__", "__float__"):
+                reads.append(func.__name__)
+            return func(*args, **(kwargs or {}))
+
+    cb.on_train_begin(None, state, None, model=model)
+    try:
+        opt.step()
+        state.global_step = 1
+        cb.on_step_end(None, state, None)
+        if change == "update":
+            opt.step()
+        else:
+            state.global_step = torch.tensor(1)
+        with Watch():
+            cb.on_log(None, state, None, logs={"rate": .5})
+            cb.on_evaluate(None, state, None, metrics={"eval_loss": 1.})
+    finally:
+        cb.close()
+    assert reads == []
+    assert [r["step"] for r in sink.records] == ([0, 1] if change == "update" else [0])

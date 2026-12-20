@@ -40,6 +40,14 @@ from ..reply_endings import reply_endings_for
 _compiled_models: weakref.WeakValueDictionary[int, Any] = weakref.WeakValueDictionary()
 
 
+def _global_step(state: Any) -> int | None:
+    try:
+        value = state.global_step
+        return value if type(value) is int and 0 <= value < 2**63 else None
+    except Exception:
+        return None
+
+
 class TensorQuillCallback(TrainerCallback):
     """Start TensorQuill when training starts and stop it when training ends.
 
@@ -182,7 +190,11 @@ class TensorQuillCallback(TrainerCallback):
             scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)
-        kwargs.setdefault("start_step", state.global_step)
+        initial = _global_step(state)
+        if initial is None and "start_step" not in kwargs:
+            warn_safely("TensorQuill could not read the Trainer starting step. Training continues without capture.")
+            return
+        kwargs.setdefault("start_step", initial)
         kwargs.setdefault("data_wait", True)
         if self.metrics:
             kwargs.setdefault("mirror_scalars", False)
@@ -204,7 +216,7 @@ class TensorQuillCallback(TrainerCallback):
         if isinstance(self.session, DisabledSession):
             return
         self._first_step = self.session.next_step
-        self._initial_global = state.global_step
+        self._initial_global = initial
         try:
             accelerator = getattr(self._trainer, "accelerator", None)
         except Exception:
@@ -245,7 +257,7 @@ class TensorQuillCallback(TrainerCallback):
                 pass
         self._pid = os.getpid()
         atexit.register(self._at_exit)
-        if state.global_step > 0 and isinstance(given, (str, os.PathLike)):
+        if initial is not None and initial > 0 and isinstance(given, (str, os.PathLike)):
             try:
                 folder = os.fsdecode(given)
                 self.session.checkpoint_files(folder, event="load", record_folder=self.record_folder, **_config_given(
@@ -330,7 +342,7 @@ class TensorQuillCallback(TrainerCallback):
         self._completed = None
         if self.metrics and self.session is not None and self._first_step is not None:
             try:
-                g, start = state.global_step, self._initial_global
+                g, start = _global_step(state), self._initial_global
                 if type(g) is int and type(start) is int and g > start:
                     if self._first_step + (g - start) == self.session.next_step:
                         self._completed = g
@@ -338,13 +350,22 @@ class TensorQuillCallback(TrainerCallback):
                 pass
         self._expect_pause(control)
 
+    def _metric_step(self, state: Any) -> int | None:
+        g = _global_step(state)
+        if (g is None or g != self._completed or self._initial_global is None
+                or self._first_step is None or self.session is None):
+            return None
+        next_step = self._first_step + (g - self._initial_global)
+        return next_step - 1 if self.session.next_step == next_step else None
+
     def on_log(self, args: Any, state: Any, control: Any, logs: Any = None, **_: Any) -> None:
         if not self._accept(state, "log"):
             return
         if self.session is None or self._completed is None or not isinstance(logs, Mapping):
             return
         try:
-            if (state.global_step != self._completed or "train_loss" in logs
+            step = self._metric_step(state)
+            if (step is None or "train_loss" in logs
                     or any(type(k) is str and k.startswith(("eval_", "test_")) for k in logs)):
                 return
             values = {"trainer/" + key: value for key, value in logs.items()
@@ -352,7 +373,7 @@ class TensorQuillCallback(TrainerCallback):
                       and not key.endswith(_BOOKKEEPING) and (type(value) is float
                                                              or type(value) is int and -(2**63) <= value < 2**63)}
             if values:
-                self.session.log(values, step=self.session.next_step - 1)
+                self.session.log(values, step=step)
         except Exception:
             pass
 
@@ -393,8 +414,10 @@ class TensorQuillCallback(TrainerCallback):
                 if self.metrics:
                     if paused == _BASELINE and first is not None and self.session.next_step == first:
                         self.session.log(values, step=first)
-                    elif self._completed is not None and state.global_step == self._completed:
-                        self.session.log(values, step=self.session.next_step - 1)
+                    else:
+                        step = self._metric_step(state)
+                        if step is not None:
+                            self.session.log(values, step=step)
                 elif first is not None and self.session.next_step == first + 1 and self._baseline_keys.intersection(values):
                     self.session.log(values, step=first)
                 else:
@@ -425,8 +448,9 @@ class TensorQuillCallback(TrainerCallback):
                             and caller.f_locals.get("self") is trainer):
                         path = args[0] if args else kwargs["json_path"]
                         text = os.fsdecode(path)
-                        if "://" not in "".join(text.split()):
-                            self._saved = id(caller), state, state.global_step, Path(text).parent
+                        step = _global_step(state)
+                        if step is not None and "://" not in "".join(text.split()):
+                            self._saved = id(caller), state, step, Path(text).parent
                 except Exception:
                     self._saved = None
                 finally:
@@ -451,7 +475,7 @@ class TensorQuillCallback(TrainerCallback):
             try:
                 frame, trainer, _given, _resume = _training_frame(self)
                 if (frame[0] == saved[0] and trainer is self._trainer and state is saved[1]
-                        and state.global_step == saved[2]):
+                        and _global_step(state) == saved[2]):
                     self.session.checkpoint_files(saved[3], event="save", record_folder=self.record_folder, **_config_given(
                         self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
             except Exception:
