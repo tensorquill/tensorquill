@@ -58,6 +58,11 @@ def _during_fit(hook: Any) -> Any:
     @wraps(hook)
     def owned(self: TensorQuillCallback, trainer: L.Trainer, *args: Any, **kwargs: Any) -> None:
         if self._fit_trainer is None or self._fit_trainer is trainer:
+            if self._copies > 1:
+                index = self._deliveries.get(hook.__name__, 0)
+                self._deliveries[hook.__name__] = (index + 1) % self._copies
+                if index:
+                    return
             hook(self, trainer, *args, **kwargs)
 
     return owned
@@ -103,6 +108,8 @@ class TensorQuillCallback(L.Callback):
     def __init__(self, *, loss_name: str | None = "train/loss", record_folder: bool = False,
                  metrics: bool = False, **init_kwargs: Any) -> None:
         self._fit_trainer: L.Trainer | None = None
+        self._copies = 1
+        self._deliveries: dict[str, int] = {}
         self.metrics = metrics is True
         self._metrics: _Metrics | None = None
         self._loggers: Any = None
@@ -126,6 +133,11 @@ class TensorQuillCallback(L.Callback):
             return
         if stage == "fit":
             self._fit_trainer = trainer
+            self._deliveries.clear()
+            try:
+                self._copies = max(1, sum(cb is self for cb in trainer.callbacks))
+            except Exception:
+                self._copies = 1
         # Setup precedes both restoration orders, including a fit after a tuner's temporary restore.
         self._loaded, self._loaded_step = None, 0
 

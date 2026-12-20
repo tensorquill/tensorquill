@@ -753,3 +753,20 @@ def test_unreadable_precision_plugin_cannot_interrupt_a_step():
         callback.on_fit_end(trainer, module)
     assert len(sink.records) == 1 and "step_skipped" not in sink.records[0]
     assert "train/loss" not in sink.records[0].get("scalars", {})
+
+
+def test_duplicate_lightning_registration_is_one_observer(tmp_path):
+    class Validate(Module):
+        def validation_step(self, batch, batch_idx):
+            return self.net(batch)
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    trainer = L.Trainer(default_root_dir=tmp_path, max_steps=4, val_check_interval=4, limit_val_batches=1,
+                        accelerator="cpu", devices=1, callbacks=[callback, callback], accumulate_grad_batches=2,
+                        logger=False, enable_progress_bar=False, enable_model_summary=False, enable_checkpointing=False)
+    model = Validate()
+    trainer.fit(model, val_dataloaders=model.train_dataloader())
+    assert [r.get("microbatches") for r in sink.records] == [2] * 4
+    assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx(
+        [sum(model.losses[i:i + 2]) / 2 for i in range(0, 8, 2)])
