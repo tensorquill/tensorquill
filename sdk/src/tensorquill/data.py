@@ -1516,8 +1516,9 @@ def _model_state(name: str, value: Mapping[Any, Any]) -> int:
 
 
 class _CheckpointRefusal(Exception):
-    def note(self):
-        return {"components": {}, "layout": {}, "contents": {"state": "unavailable", "why": str(self)}}
+    def mark(self, manifest):
+        manifest.setdefault("contents", {"state": "unavailable", "why": str(self)})
+        manifest["layout"] = {}
 
 
 class _CheckpointReaders:
@@ -1694,6 +1695,7 @@ def checkpoint_manifest(state: Mapping[str, Any], *, checkpoint_readers: Any = N
 
 
 def _state_manifest(state, plan):
+    manifest: dict[str, Any] = {}
     components: dict[str, dict[str, Any]] = {}
     counters: dict[str, int] = {}
     other: list[str] = []
@@ -1703,7 +1705,11 @@ def _state_manifest(state, plan):
         if key.lower() in _COUNTER_KEYS and _int_or_none(value) is not None:
             counters[key] = int(_int_or_none(value))  # type: ignore[arg-type]
             return
-        found = _classify(key, value, plan)
+        try:
+            found = _classify(key, value, plan)
+        except _CheckpointRefusal as refusal:
+            refusal.mark(manifest)
+            return
         if found is not None:
             kind, identity = found
             if kind == "optimizer" and isinstance(value, (list, tuple)):
@@ -1721,14 +1727,9 @@ def _state_manifest(state, plan):
             return
         other.append(key)
 
-    try:
-        for key, value in state.items():
-            visit(str(key), value, 0)
-    except _CheckpointRefusal as refusal:
-        return refusal.note()
-    manifest: dict[str, Any] = {
-        "components": {name: components[name] for name in COMPONENTS if name in components},
-    }
+    for key, value in state.items():
+        visit(str(key), value, 0)
+    manifest["components"] = {name: components[name] for name in COMPONENTS if name in components}
     if counters:
         manifest["counters"] = counters
     if other:
@@ -1743,7 +1744,7 @@ def _described(manifest, plan, read_json=None):
         try:
             plan.describe(manifest, read_json)
         except _CheckpointRefusal as refusal:
-            manifest.update(contents=refusal.note()["contents"], layout={})
+            refusal.mark(manifest)
     return manifest
 
 
@@ -1823,15 +1824,17 @@ def files_manifest(names: Iterable[str], *, plan: _CheckpointReaders | None = No
     """Classify a listing without opening any weights. Only loads can supply a metadata reader."""
     plan = plan or _CheckpointReaders(None)
     components: dict[str, dict[str, Any]] = {}
+    manifest: dict[str, Any] = {}
     files = sorted(names)
     for name in files:
         try:
             kind = plan.file_component(name)
         except _CheckpointRefusal as refusal:
-            return refusal.note()
+            refusal.mark(manifest)
+            continue
         if kind is not None:
             components.setdefault(kind, {"files": []})["files"].append(name)
-    manifest = {"components": {name: components[name] for name in COMPONENTS if name in components}}
+    manifest["components"] = {name: components[name] for name in COMPONENTS if name in components}
     if not components:
         if plan.explicit:
             manifest["layout"] = {}

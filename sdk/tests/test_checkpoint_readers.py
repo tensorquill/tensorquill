@@ -304,6 +304,28 @@ def test_checkpoint_failure_is_named_and_local(tmp_path):
         note = tq.checkpoint_manifest({"cursor": 1}, checkpoint_readers=[Broken, Position])
     assert not note["components"] and "unknown cursor" in note["contents"]["why"]
 
+    class Selective:
+        name = "selective"
+
+        @staticmethod
+        def data_key(key):
+            return "unknown cursor" if key == "cursor" else None
+
+        @staticmethod
+        def file_component(filename):
+            return "unknown weights" if filename == "weights.blob" else None
+
+    state = {"optimizer": {"state": {}, "param_groups": []}, "cursor": 1, "global_step": 7}
+    with pytest.warns(RuntimeWarning, match="unknown cursor"):
+        note = tq.checkpoint_manifest(state, checkpoint_readers=[Selective, Position])
+    assert "optimizer" in note["components"] and note["counters"] == {"global_step": 7}
+    assert "data" not in note["components"] and note["layout"] == {}
+    with pytest.warns(RuntimeWarning, match="unknown weights"):
+        load = _load(tmp_path, [Selective, LocalFolder])
+    assert set(load["components"]) == {"data", "optimizer"} and load["layout"] == {}
+    incidents, skipped = _independent(_resuming(load))
+    assert not incidents and any("unknown weights" in item["reason"] for item in skipped)
+
 
 def test_checkpoint_saved_names_and_config_identity(tmp_path):
     from tensorquill.readers.peft import PeftCheckpointReader
