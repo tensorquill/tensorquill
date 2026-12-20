@@ -380,9 +380,10 @@ def test_a_plain_loop_with_a_sampler_of_its_own_records_the_data_fields_the_trai
 
 
 def test_a_reused_iterator_and_an_unreadable_epoch_do_not_reuse_the_previous_sampler_epoch():
-    pytest.importorskip("transformers")
     from types import SimpleNamespace
-    from tensorquill.integrations.huggingface import _TrainerBatchWatch
+
+    transformers = pytest.importorskip("transformers")
+    from tensorquill.integrations.huggingface import TensorQuillCallback
 
     class Sampler:
         current = 1
@@ -393,25 +394,36 @@ def test_a_reused_iterator_and_an_unreadable_epoch_do_not_reuse_the_previous_sam
                 raise RuntimeError("epoch unavailable")
             return self.current
 
-    sampler, epochs = Sampler(), []
+    class Trainer:
+        def get_batch_samples(self, iterator, count):
+            sampler.current = 99
+            return [next(iterator)], None
 
-    def fetch(iterator, count):
-        sampler.current = 99
-        return [next(iterator)], None
+        def training_step(self, model, inputs):
+            pass
 
-    trainer = SimpleNamespace(get_batch_samples=fetch, training_step=lambda *args: None)
-    session = SimpleNamespace(data=lambda indices, **kw: epochs.append(kw["sampler_epoch"]))
-    watch = _TrainerBatchWatch(session, trainer, train_dataloader=SimpleNamespace(sampler=sampler), model=None,
-                               batch_stats=False, batch_refs=False, shift_labels=False, ignore_index=-100,
-                               pad_token_id=0, dataset_revision=None, dataset_name=None, ids=lambda batch: [batch])
-    same = iter([1, 2])
-    for epoch, iterator in [(1, same), (2, same), (None, iter([3]))]:
-        sampler.current = epoch
-        if epoch == 2:
-            watch.on_epoch_begin()
-        batches, _ = trainer.get_batch_samples(iterator, 1)
-        trainer.training_step(None, batches[0])
-    watch.close()
+        def train(self, callback):
+            model, state = _Model(), transformers.TrainerState()
+            callback.on_train_begin(None, state, None, model=model, train_dataloader=SimpleNamespace(sampler=sampler))
+            same = iter([1, 2])
+            for epoch, iterator in [(1, same), (2, same), (None, iter([3]))]:
+                sampler.current = epoch
+                if epoch == 2:
+                    callback.on_epoch_begin(None, state, None)
+                batches, _ = self.get_batch_samples(iterator, 1)
+                self.training_step(model, batches[0])
+                callback.session.step()
+            callback.on_train_end(None, state, None)
+
+    sampler, trainer, sink = Sampler(), Trainer(), tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, auto_step=False, batch_refs=True, ids=lambda batch: [batch])
+    try:
+        trainer.train(callback)
+    finally:
+        callback.close()
+    assert "training_step" not in vars(trainer) and "get_batch_samples" not in vars(trainer)
+    assert [row["data"]["batches"] for row in sink.records] == [1, 1, 1]
+    epochs = [row["data"].get("sampler_epoch") for row in sink.records]
     assert epochs == [1, 2, None]
 
 
