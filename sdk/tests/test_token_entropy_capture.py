@@ -33,6 +33,7 @@ from torch import nn
 import tensorquill
 from tensorquill import capture
 from tensorquill import evidence as ev
+from tensorquill.readers.huggingface import _AutoLogits
 
 E, DIM = 8, 16
 CASES = json.loads((Path(__file__).parent / "fixtures" / "token_entropy" / "cases.json").read_text(encoding="utf-8"))
@@ -504,7 +505,7 @@ def test_each_refused_router_of_the_shared_cases_is_refused_by_the_capture_in_it
     indices = {"logits_weights_ids": lambda out: out[2], "ids": lambda out: out,
                "ids_weights": lambda out: out[0], "scores_weights_ids": lambda out: out[2]}.get(made["output"]) \
         if made["indices"] else None
-    logits = capture._AutoLogits("case", made["n_experts"]) if made.get("logits") else None
+    logits = _AutoLogits("case", made["n_experts"]) if made.get("logits") else None
     spec = tensorquill.Router(made["n_experts"], made["top_k"], indices=indices, logits=logits,
                               scoring=made.get("scoring", "softmax"))
     records = _refused_run(tmp_path, Shaped(made["n_experts"], made["top_k"], made["output"]), spec, name=name)
@@ -537,7 +538,7 @@ def test_routers_auto_reads_a_linear_gate_and_refuses_indices_without_logits():
     auto = type("Auto", (), {"entry": type("Entry", (), {"family": "Mixtral"})(), "layout": layout})()
     assert capture._entropy_refusal("g", tensorquill.Router(E, 2), auto) is None
     assert capture._entropy_refusal(
-        "g", tensorquill.Router(E, 2, indices=capture._AutoIndices("Mixtral"), logits=capture._AutoLogits("Mixtral", E)), auto
+        "g", tensorquill.Router(E, 2, indices=capture._AutoIndices("Mixtral"), logits=_AutoLogits("Mixtral", E)), auto
     ) is None
     why = capture._entropy_refusal("g", tensorquill.Router(E, 2, indices=lambda out: out), auto)
     assert why is not None and "indices=" in why and "; " not in why
@@ -729,7 +730,7 @@ def test_router_logits_extractor_granite_layouts_compiled_and_microbatch_max(tmp
         torch.manual_seed(0)
         model = Model(order)
         sink = tensorquill.MemorySink()
-        spec = tensorquill.Router(E, 2, indices=capture._AutoIndices("Granite-MoE"), logits=capture._AutoLogits("Granite-MoE", E))
+        spec = tensorquill.Router(E, 2, indices=capture._AutoIndices("Granite-MoE"), logits=_AutoLogits("Granite-MoE", E))
         session = tensorquill.init(
             model, sink=sink, every=2, routers={"router": spec}, token_entropy=True,
             heartbeat_seconds=None, stack_seconds=None,
@@ -767,7 +768,7 @@ def test_router_logits_extractor_granite_layouts_compiled_and_microbatch_max(tmp
     torch.manual_seed(0)
     model2 = Model("2-tuple")
     sink2 = tensorquill.MemorySink()
-    spec2 = tensorquill.Router(E, 2, indices=capture._AutoIndices("DeepSeek-V3"), logits=capture._AutoLogits("DeepSeek-V3", E))
+    spec2 = tensorquill.Router(E, 2, indices=capture._AutoIndices("DeepSeek-V3"), logits=_AutoLogits("DeepSeek-V3", E))
     session2 = tensorquill.init(
         model2, sink=sink2, every=2, routers={"router": spec2}, token_entropy=True,
         heartbeat_seconds=None, stack_seconds=None,

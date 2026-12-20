@@ -721,26 +721,23 @@ def logits_routers(model, routers: dict) -> dict:
     """The routers `token_entropy=True` reads, for `"routers": "logits"`:
     - a router with no `indices=` or already carrying `logits=` (including `_AutoLogits` on transformers 5.13+) as it is;
     - a router in `router_registry` (`INDICES` form, such as `GraniteMoeTopKRouter` on transformers 5.13+) with
-      `_AutoLogits` attached so `token_entropy=True` reads the returned `router_logits` without needing `.layer`;
+      the matched layout’s logits extractor attached so entropy can be read without needing `.layer`;
     - otherwise (pre-5.13 Granite), an `nn.Linear` at `<name>.layer`.
     A router matching none of those is refused so the arm never measures a capture that reads no token entropy."""
     import torch
 
     import tensorquill
-    from tensorquill import router_registry
-    from tensorquill.capture import _AutoLogits
 
     modules = dict(model.named_modules())
-    resolved = router_registry.resolve(model)
-    family = resolved.entry.family if resolved.entry is not None else resolved.model_class
+    resolved = registry_routers(model)
     out = {}
     for name, spec in routers.items():
         if spec.indices is None or spec.logits is not None:
             out[name] = spec
             continue
-        if name in resolved.routers and resolved.routers[name][2] == router_registry.INDICES:
+        if name in resolved and resolved[name].logits is not None:
             out[name] = tensorquill.Router(
-                spec.n_experts, spec.top_k, indices=spec.indices, logits=_AutoLogits(family, spec.n_experts)
+                spec.n_experts, spec.top_k, indices=spec.indices, logits=resolved[name].logits
             )
             continue
         inner = modules.get(f"{name}.layer")

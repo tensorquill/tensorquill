@@ -39,7 +39,7 @@ from . import router_registry as _router_registry
 from .identity import BOUNDS as _BOUNDS
 from .distributed import unwrap_local
 from .capture_stats import LayerFilter, _DTensor, _select_layers
-from .capture_routers import Router, _AutoIndices, _AutoLogits, _PositionLogits, _check_router, _entropy_refusal
+from .capture_routers import Router, _AutoIndices, _PositionLogits, _check_router, _entropy_refusal
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
 
@@ -229,11 +229,11 @@ def _auto_routers(found: Any) -> dict[str, Router]:
     by_ids = [n for n, _, form in found.routers.values() if form == _router_registry.INDICES]
     layout = getattr(found, "layout", None)
     indices = _AutoIndices(family, layout.indices if layout else None) if by_ids else None
-    extractor = getattr(layout, "_logits", None) if layout else _AutoLogits
+    extractor = getattr(layout, "_logits", None)
     if extractor:
         logits = {n: extractor(family, n) for n in set(by_ids)}
     else:
-        selected = _PositionLogits(layout.logits) if layout.logits is not None else None
+        selected = _PositionLogits(layout.logits) if layout and layout.logits is not None else None
         logits = dict.fromkeys(by_ids, selected)
     return {
         name: Router(

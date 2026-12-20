@@ -291,7 +291,7 @@ def test_the_token_entropy_set_judges_it_over_the_same_capture_at_half_a_percent
 def test_routers_named_at_their_logits_supports_logits_extractor_registry_and_legacy_layer(monkeypatch):
     import tensorquill
     from tensorquill import router_registry
-    from tensorquill.capture import _AutoLogits
+    from tensorquill.readers.huggingface import _AutoLogits
     from torch import nn
 
     class Gate(nn.Module):  # transformers 4.46 to 5.12: the router holds its logits Linear at .layer
@@ -303,10 +303,12 @@ def test_routers_named_at_their_logits_supports_logits_extractor_registry_and_le
     model = nn.Module()
     model.plain, model.old, model.new, model.reg = nn.Linear(4, 8), Gate(True), Gate(False), Gate(False)
     # Registry INDICES router (transformers 5.13+ Granite) gets _AutoLogits without needing .layer.
+    entry = next(e for e in router_registry.ENTRIES if e.family == "Granite-MoE")
     monkeypatch.setattr(
         router_registry,
         "resolve",
-        lambda m: router_registry.Resolution(model_class="Granite", routers={"reg": (8, 2, router_registry.INDICES)}),
+        lambda m: router_registry.Resolution(model_class="Granite", entry=entry, layout=entry.layouts[0],
+                                             routers={"reg": (8, 2, router_registry.INDICES)}),
     )
     explicit_logits = tensorquill.Router(8, 2, indices=lambda out: out[2], logits=lambda out: out[0])
     given = {
@@ -327,10 +329,13 @@ def test_routers_named_at_their_logits_supports_logits_extractor_registry_and_le
 def test_the_registrys_routers_are_a_spec_its_logits_form_given_with_no_indices(monkeypatch):
     import tensorquill
     from tensorquill import router_registry
-    from tensorquill.capture import _AutoIndices, _AutoLogits
+    from tensorquill.capture import _AutoIndices
+    from tensorquill.readers.huggingface import _AutoLogits
 
-    found = router_registry.Resolution(model_class="m", routers={"a.layer": (8, 2, router_registry.LOGITS),
-                                                                 "b": (8, 2, router_registry.INDICES)})
+    entry = next(e for e in router_registry.ENTRIES if e.family == "Granite-MoE")
+    found = router_registry.Resolution(model_class="m", entry=entry, layout=entry.layouts[0], routers={
+        "a.layer": (8, 2, router_registry.LOGITS), "b": (8, 2, router_registry.INDICES),
+    })
     monkeypatch.setattr(router_registry, "resolve", lambda model: found)
     spec = oh.registry_routers(object())
     assert spec["a.layer"] == tensorquill.Router(8, 2)

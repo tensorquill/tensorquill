@@ -79,11 +79,15 @@ def test_router_choices_are_exact_and_duplicates_are_atomic():
     assert readers[-1].heads[key] == "" and readers[-1].layouts == (layout,)
 
 
-def test_router_registry_is_library_neutral():
+def test_router_registry_is_library_neutral(monkeypatch):
     import subprocess
     import sys
     from pathlib import Path
 
+    package = Path(registry.__file__).parent
+    for name in ("capture.py", "capture_options.py", "capture_routers.py"):
+        source = (package / name).read_text()
+        assert "_AutoLogits" not in source and "readers.huggingface" not in source
     text = Path(registry.__file__).read_text().lower()
     for library in ("transformers", "huggingface", "hugging face", "mixtral", "olmoe", "qwen", "deepseek", "granite"):
         assert library not in text
@@ -97,6 +101,14 @@ from tensorquill.readers import huggingface
 assert len(router_registry.ENTRIES) == 6 and len(router_registry.REGISTRY) == 12
 assert "torch" not in sys.modules
 """], check=True)
+
+    model = Sparse()
+    model.gate.forward = lambda x: (x, x[:, :2], x.topk(2).indices)
+    partial = registry.Resolution(model_class="unknown", routers={"gate": (3, 2, registry.INDICES)})
+    monkeypatch.setattr(registry, "resolve", lambda model: partial)
+    [row], _ = _capture(model, None)
+    assert row["moe"]["gate"] == [2, 1, 1]
+    assert "gate" in row["token_entropy_refused"] and "token_entropy" not in row
 
 
 def _inputs():

@@ -462,7 +462,8 @@ def _routers(n: int, form: str = "logits") -> dict[str, Router]:
     routers of the Transformers 5.x form, which it reads through functions of the router's output."""
     if form == "logits":
         return {f"blocks.{i}.router": Router(EXPERTS, 1) for i in range(n)}
-    found = SimpleNamespace(entry=SimpleNamespace(family="test", scoring="softmax"),
+    entry = next(e for e in _router_registry.ENTRIES if e.family == "Mixtral")
+    found = SimpleNamespace(entry=entry, layout=entry.layouts[0],
                             routers={f"blocks.{i}.router": (EXPERTS, 1, _router_registry.INDICES) for i in range(n)})
     return _auto_routers(found)
 

@@ -32,7 +32,6 @@ import torch
 from torch import nn
 
 from .readers._routers import _shipped
-from .readers.huggingface import _AutoLogits
 from .capture_stats import (
     _first_tensor,
     _compiled_subclass,
@@ -752,8 +751,8 @@ def _custom_family(auto: Any) -> str | None:
 def _entropy_refusal(name: str, spec: Router, auto: Any) -> str | None:
     """Why a router's token entropy is not read (`token_entropy=True`), from its `Router` alone, before any hook;
     None when it is read. A router is read when it has no `indices=` (hooked module's output is its logits) OR
-    when it supplies `logits=` (including `routers="auto"`'s `_AutoLogits` for transformers 5.x routers that
-    return `router_logits` alongside chosen ids). A router with fewer than two experts has no entropy to speak of."""
+    when it supplies `logits=`, including an extractor supplied by an automatic router layout.
+    A router with fewer than two experts has no entropy to speak of."""
     family = _custom_family(auto)
     prefix = f"router reader {family}: " if family else ""
     if spec.n_experts < 2:
