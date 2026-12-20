@@ -413,3 +413,41 @@ def test_with_two_optimizers_each_batchs_losses_are_on_its_one_step(tmp_path, mo
     assert [r["step"] for r in sink.records] == [0, 1] and len(module.pairs) == 2
     assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx([a + b for a, b in module.pairs], rel=1e-5)
 
+
+@pytest.mark.parametrize("errors", [False, True])
+def test_manual_vector_loss_omits_the_optimizer_loss_and_training_continues(tmp_path, caplog, errors):
+    import warnings
+
+    class Manual(Module):
+        def __init__(self):
+            super().__init__()
+            self.automatic_optimization = False
+
+        def training_step(self, batch, batch_idx):
+            optimizer = self.optimizers()
+            optimizer.zero_grad()
+            if batch_idx == 1:
+                self.manual_backward(self.net(batch).mean())
+            if batch_idx < 3:
+                vector = self.net(batch[:2]).flatten().square()
+                self.manual_backward(vector, torch.ones_like(vector))
+            if batch_idx >= 2:
+                scalar = self.net(batch).square().mean()
+                self.manual_backward(scalar)
+                self.losses.append(scalar.item())
+            optimizer.step()
+
+    sink = tensorquill.MemorySink()
+    module = Manual()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink), logger=False)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.filterwarnings("error" if errors else "always", message="TensorQuill")
+        trainer.fit(module)
+    assert trainer.global_step == 4
+    assert [r["step"] for r in sink.records] == [0, 1, 2, 3]
+    assert all(r["grad_norm"] > 0 for r in sink.records)
+    assert all("train/loss" not in r.get("scalars", {}) for r in sink.records[:3])
+    assert sink.records[3]["scalars"]["train/loss"] == pytest.approx(module.losses[-1])
+    messages = caplog.messages if errors else [str(w.message) for w in caught]
+    [notice] = [m for m in messages if "TensorQuill" in m and "train/loss" in m]
+    assert "one element" in notice

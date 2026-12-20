@@ -16,6 +16,9 @@ from ..disabled import DisabledSession
 from ..tracker import brief_error, warn_safely
 
 
+_NON_SCALAR = object()
+
+
 class TensorQuillCallback(L.Callback):
     """Start TensorQuill when fitting starts and stop it when fitting ends.
 
@@ -36,7 +39,9 @@ class TensorQuillCallback(L.Callback):
     - **Loss.** The loss Lightning back-propagates is logged as `loss_name` for each
       optimizer step, summed over gradient-accumulation microbatches (Lightning has
       already divided each by `accumulate_grad_batches`, so the sum is their mean). It
-      stays a tensor on the device, with no sync. `loss_name=None` turns this off. A fit
+      stays a tensor on the device, with no sync. If any backward loss has more or fewer
+      than one element, that optimizer's whole contribution is omitted with one warning
+      per fit. `loss_name=None` turns this off. A fit
       that raises after a backward and before its optimizer step leaves that loss out; the
       next fit through the same callback starts with none. With
       several optimizers (manual optimization; Lightning allows no other), TensorQuill
@@ -55,6 +60,7 @@ class TensorQuillCallback(L.Callback):
         self.init_kwargs = init_kwargs
         self.session: Session | None = None
         self._loss: Any = None
+        self._loss_warned = False
         self._loaded: dict[str, Any] | None = None
         self._loaded_step = 0
 
@@ -98,13 +104,24 @@ class TensorQuillCallback(L.Callback):
 
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
-            loss = _unscaled(trainer, loss.detach())
-            loss = loss.reshape(()) if loss.numel() == 1 else loss
+            if loss.numel() != 1:
+                self._loss = _NON_SCALAR
+                return
+            if self._loss is _NON_SCALAR:
+                return
+            loss = _unscaled(trainer, loss.detach()).reshape(())
             self._loss = loss if self._loss is None else self._loss + loss
 
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         if self.session is not None and self._loss is not None:
-            if self.session.is_follower(optimizer):
+            if self._loss is _NON_SCALAR:
+                if not self._loss_warned:
+                    self._loss_warned = True
+                    warn_safely(
+                        f"TensorQuill omitted an optimizer's contribution to {self.loss_name} because a backward "
+                        "loss did not have exactly one element. Only optimizers with scalar losses contribute."
+                    )
+            elif self.session.is_follower(optimizer):
                 self.session.log_after_step({self.loss_name: self._loss}, add=True)
             else:
                 self.session.log({self.loss_name: self._loss})
@@ -152,6 +169,7 @@ class TensorQuillCallback(L.Callback):
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
         self._loss = None
+        self._loss_warned = False
         self._loaded, self._loaded_step = None, 0
         if self.session is not None:
             session, self.session = self.session, None

@@ -625,6 +625,8 @@
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.huggingface]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.lightning]",
     "tests/test_import_without_torch.py::test_the_mcp_server_answers_with_torch_blocked",
+    "tests/test_lightning.py::test_manual_vector_loss_omits_the_optimizer_loss_and_training_continues[False]",
+    "tests/test_lightning.py::test_manual_vector_loss_omits_the_optimizer_loss_and_training_continues[True]",
     "tests/test_router_readers.py::test_lightning_can_spawn_with_registered_routers",
     "tests/test_router_readers.py::test_lightning_uses_the_selected_router_entries",
     "tests/test_router_readers.py::test_trainer_uses_the_selected_router_entries",
