@@ -1048,12 +1048,12 @@ class _AttentionChoice:
     selected: bool
     failure: str | None = None
 
-    def refuse(self, state: ProbeState, why: str) -> str:
+    def refuse(self, state: ProbeState | None, why: str) -> str:
         if getattr_static(self.reader, "_preserve_refusals", False) is True:
             return why
         text = " ".join(why.split())[:200].encode("utf-8", "replace").decode()
         named = f"attention reader {self.name}: {text}"
-        if self.name not in state.warned:
+        if state is not None and self.name not in state.warned:
             state.warned.add(self.name)
             warn_safely(f"TensorQuill could not read attention with {named}")
         return named if getattr_static(self.reader, "name", None) is not None else why
@@ -1104,7 +1104,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
     owned: set[int] = set()
     observers = contextlib.ExitStack()
     notes: list[str] = []
-    undo: list[tuple[str, Callable[[], None]]] = []
+    undo: list[tuple[str, _AttentionChoice, Callable[[], None]]] = []
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
         switch_note_only = False
@@ -1151,7 +1151,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                             raise RuntimeError("another probe owns this switch")
                         _switch_owners.update(targets)
                         owned.update(targets)
-                    undo.append((name, reader.switch(module, unread)))
+                    undo.append((name, choice, reader.switch(module, unread)))
                     switched = True
                 except Exception as error:  # noqa: BLE001  that module is named as not read
                     state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_reader_error(error)}")
@@ -1170,11 +1170,11 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
             state.attention_not_read[name] = reason
     finally:
         observers.close()
-        for name, restore in reversed(undo):
+        for name, choice, restore in reversed(undo):
             try:
                 restore()
             except Exception as error:  # noqa: BLE001  the others are still put back
-                state.attention_restore_failed[name] = _reader_error(error)
+                state.attention_restore_failed[name] = choice.refuse(None, _reader_error(error))
         with _sdpa_lock:
             _switch_owners.difference_update(owned)
 

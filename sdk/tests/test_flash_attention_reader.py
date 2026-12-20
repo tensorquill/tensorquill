@@ -200,6 +200,21 @@ def test_attention_reader_failures_are_local():
             assert "busy" in probe["attention_not_read"]["root"]
 
 
+    class BadRestore(BadSwitch):
+        name = "restore"
+
+        def switch(self, module, unread):
+            def undo():
+                raise RuntimeError("lost owner")
+
+            return undo
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        probe = _probe(lambda: None, [BadRestore()])
+    assert probe["attention_restore_failed"]["root"] == "attention reader restore: RuntimeError: lost owner"
+
+
 class _Local:
     name = "local"
 
