@@ -135,6 +135,8 @@ class TensorQuillCallback(TrainerCallback):
         self._training: tuple[int, Any] | None = None
         self._trainer: Any = None
         self._pid: int | None = None
+        self._first_step: int | None = None
+        self._baseline_keys: set[str] = set()
 
     def on_train_begin(
         self,
@@ -159,6 +161,7 @@ class TensorQuillCallback(TrainerCallback):
         self.session = init(model, **kwargs)
         if isinstance(self.session, DisabledSession):
             return
+        self._first_step = self.session.next_step
         self._watch = watch_accelerator(self.session, loss_name=self.loss_name, checkpoints=False, data_wait=False)
         self._training, self._trainer, given, resume_state = _training_frame(self)
         if (self.batch_stats or self.batch_refs or self.reply_endings is not None) and self._trainer is not None:
@@ -228,7 +231,14 @@ class TensorQuillCallback(TrainerCallback):
             if values:
                 if self.session.current_phase != "eval":
                     self.session.set_phase("eval")
-                self.session.log_after_step(values)
+                first = self._first_step
+                if paused == _BASELINE and self.session.next_step == first:
+                    self._baseline_keys.update(values)
+                # A scalar-only baseline outranks a buffered value on the same step. Keep both in sequence.
+                if first is not None and self.session.next_step == first + 1 and self._baseline_keys.intersection(values):
+                    self.session.log(values, step=first)
+                else:
+                    self.session.log_after_step(values)
         except Exception:  # noqa: BLE001  nothing here may stop the Trainer
             pass
         if _more_datasets_follow(self._trainer, metrics):
@@ -270,6 +280,8 @@ class TensorQuillCallback(TrainerCallback):
         raised = self.session is not None and self._training is not None and not on_purpose
         exception = self._stopped_by() if raised else None
         self._training = self._trainer = None
+        self._first_step = None
+        self._baseline_keys.clear()
         if self._pid is not None:
             self._pid = None
             try:

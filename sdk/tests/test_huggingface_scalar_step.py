@@ -269,3 +269,30 @@ def test_on_evaluate_with_no_state_still_never_raises():
         callback.on_evaluate(None, None, control, metrics={"eval_loss": 1.5, "epoch": 0.0})
     callback.session.close()
     assert [(r["record"], r["step"], r["scalars"]) for r in sink.records] == [("scalars", 3, {"eval/loss": 1.5})]
+
+
+@pytest.mark.parametrize("resume", [False, True])
+def test_first_evaluation_supersedes_baseline_in_series(tmp_path, resume):
+    _transformers()
+    from tensorquill.evidence_records import merged_scalar_points
+    from tensorquill.integrations.huggingface import TensorQuillCallback
+
+    start = 2 if resume else 0
+    if resume:
+        _trainer(tmp_path, Model(), [], max_steps=2, save_strategy="steps", save_steps=2, eval_steps=1,
+                 lr_scheduler_type="constant").train()
+    path = tmp_path / "history.jsonl"
+    callback = TensorQuillCallback(sink=tensorquill.JsonlSink(path))
+    trainer = _trainer(tmp_path, Model(), [callback], max_steps=start + 2, eval_on_start=True, eval_steps=1,
+                       lr_scheduler_type="constant")
+    trainer.eval_dataset = {"a": _data(16), "b": _data(16, seed=1)}
+    trainer.train(resume_from_checkpoint=True if resume else None)
+    training, rows = _step_records(path), _scalar_records(path)
+    assert [r["step"] for r in training] == [start, start + 1]
+    for dataset in ("a", "b"):
+        key = f"eval_{dataset}_loss"
+        values = [r[key] for r in trainer.state.log_history if key in r]
+        name = f"eval/{dataset}_loss"
+        assert merged_scalar_points(training, rows)[name][start] == pytest.approx(values[1])
+        assert [r["scalars"][name] for r in rows if name in r["scalars"]] == pytest.approx(values[:2])
+    assert [r["step"] for r in rows] == [start] * 4
