@@ -127,7 +127,7 @@ def test_flash_call_matches_sdpa(monkeypatch):
                                            rtol=1e-5, atol=1e-6, equal_nan=True)
 
 
-def test_flash_refusals_and_early_binding(monkeypatch):
+def test_flash_refusals_and_early_binding(monkeypatch, tmp_path):
     from tensorquill.readers.flash_attn import FlashAttentionReader
 
     mod = _package(monkeypatch)
@@ -139,6 +139,25 @@ def test_flash_refusals_and_early_binding(monkeypatch):
     missed = _probe(lambda: early(q, q, q), readers)
     assert not missed["attention"] and "no call" in missed["attention_note"]
     assert "flash_attn" in missed["attention_not_read"]
+
+    from tensorquill.evidence import RankJudge
+
+    def mixed(model):
+        early(q, q, q)
+        torch.nn.functional.scaled_dot_product_attention(q, q, q)
+
+    path = tmp_path / "mixed.rank0.jsonl"
+    with tq.init(Toy(), sink=tq.JsonlSink(path), run_id="mixed", quiet=True, auto_step=False,
+                 probe=mixed, probe_every=1, attention_readers=[_Local(), *readers]) as session:
+        session.step()
+    rows = tq.load_records(path)
+    judge = RankJudge()
+    judge.feed(rows)
+    for evidence in (judge.evidence(), tq.build_evidence(path)):
+        check = evidence["kind_checks"]["attention_uniform"]
+        assert check["modules_not_judged"] == ["flash_attn"]
+        assert any(e["check"] == "attention_not_read" and e["coverage"] == "partial"
+                   for e in evidence["not_checked"])
 
     def unsupported():
         mod.flash_attn_func(q, q, q)
@@ -348,6 +367,22 @@ def test_concurrent_flash_probes_restore_bindings(monkeypatch):
     foreign = lambda *args: q
     _probe(lambda: setattr(mod, "flash_attn_func", foreign), plan)
     assert mod.flash_attn_func is foreign
+
+    shared = SimpleNamespace(_attn_implementation="flash_attention_2")
+    first, second = Toy(), Toy()
+    first.config = second.config = shared
+    sink = tq.MemorySink()
+    with tq.init(second, sink=sink, auto_step=False, probe=PROBE, probe_every=1) as nested:
+        with tq.init(first, sink=tq.MemorySink(), auto_step=False, probe=lambda _: nested.step(),
+                     probe_every=1) as outer:
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                outer.step()
+        nested.step()
+    conflict, normal = [row["probe"] for row in sink.records]
+    assert "another probe" in conflict["attention_not_read"]["model"]
+    assert "attention_not_read" not in normal and "switched" in normal["attention_note"]
+    assert shared._attn_implementation == "flash_attention_2"
 
     class Second(_Local):
         name = "second"

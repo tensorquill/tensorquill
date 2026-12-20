@@ -1124,6 +1124,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
         switch_note_only = False
+        prior_notes = 0
         if state.readers is None:
             state.readers = check_attention_readers(None, True, model)
         for choice in state.readers:
@@ -1134,10 +1135,18 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
             reader = choice.reader
             try:
                 if callable(getattr(reader, "_bindings", None)):
+                    prior_notes = len(notes)
                     if observers.enter_context(_observed(state, reader)):
                         break
                     continue
                 found = [(inside.get(id(module), str(name)), module) for name, module in reader.modules(model)]
+                # A shared target may already show another probe's temporary setting.
+                if not found and _switch_owners and callable(getattr_static(reader, "_targets", None)):
+                    targets = reader._targets(model)
+                    with _sdpa_lock:
+                        conflict = not _switch_owners.isdisjoint(targets)
+                    if conflict:
+                        state.attention_not_read["model"] = choice.refuse(state, "another probe owns this switch")
             except Exception as error:  # noqa: BLE001  the other readers are still asked
                 why = f"its modules() raised {_reader_error(error)}"
                 choice.refuse(state, why)
@@ -1179,7 +1188,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     state.attention_note_failed[choice.name] = f"its note raised {_reader_error(error)}"
                     notes.append(AttentionReader.note)
         yield switch_note_only, notes
-        if state.observer is not None and not state.observed and not notes:
+        if state.observer is not None and not state.observed and len(notes) == prior_notes:
             name = state.observer.name
             reason = f"{name}: no call seen through a supported function"
             notes.append(reason)
