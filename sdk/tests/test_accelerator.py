@@ -479,3 +479,23 @@ def test_unbound_options_warn_safely_and_leave_facts_absent():
         _loop(accel, model, opt, torch.ones(1, 2, 4))
     assert len(sink.records) == 1 and "microbatches" not in sink.records[0]
     assert "step_skipped" not in sink.records[0]
+
+
+def test_shared_accelerator_cannot_identify_which_model_reported(tmp_path):
+    accel, model, opt = _setup()
+    other = nn.Linear(4, 1)
+    other, opt2 = accel.prepare(other, torch.optim.SGD(other.parameters(), lr=.01))
+    a, b = tensorquill.MemorySink(), tensorquill.MemorySink()
+    with tensorquill.init(model, sink=a) as one, tensorquill.init(other, sink=b) as two:
+        for session in (one, two):
+            watch_accelerator(session, accelerator=accel, metrics=True, count_microbatches=True, record_folder=True)
+        with pytest.warns(RuntimeWarning, match="ambiguous") as caught:
+            _loop(accel, model, opt, torch.randn(1, 2, 4))
+            _loop(accel, other, opt2, torch.randn(1, 2, 4))
+            accel.log({"value": 1.}, step=1)
+            accel.save_state(str(tmp_path / "shared"))
+        assert len(caught) == 1
+    assert len(a.records) == len(b.records) == 1
+    for record in a.records + b.records:
+        assert not {"checkpoint", "microbatches", "scalars"} & set(record)
+        assert record["clip_grad_norm"] > 0

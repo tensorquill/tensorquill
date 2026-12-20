@@ -155,13 +155,11 @@ def _live() -> list[Watch]:
 def _owners(accelerator: Any) -> list[Watch]:
     live = _live()
     bound = [w for w in live if w._accelerator is accelerator]
-    if bound:
-        return bound
-    unbound = [w for w in live if w._accelerator is None]
-    if len(unbound) <= 1:
-        return unbound
-    if not any(w._ambiguous for w in unbound):
-        for watch in unbound:
+    candidates = bound or [w for w in live if w._accelerator is None]
+    if len(candidates) <= 1:
+        return candidates
+    if not any(w._ambiguous for w in candidates):
+        for watch in candidates:
             watch._ambiguous = True
         warn_safely("TensorQuill omitted ambiguous Accelerate observations from overlapping watches.")
     return []
