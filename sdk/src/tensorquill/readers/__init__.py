@@ -69,9 +69,12 @@ def _gradient_sharding(modules, trainable, holds_shard):
 def _dataset_text(value):
     """Format host metadata, including library version and split objects."""
     import sys
+    from collections.abc import Iterable
 
     torch = sys.modules.get("torch")
     if value is None or (torch is not None and isinstance(value, torch.Tensor)):
+        return None
+    if callable(value) or (not isinstance(value, (str, bytes)) and isinstance(value, Iterable)):
         return None
     return str(value).strip()[:128] or None
 

@@ -377,3 +377,22 @@ def test_unprintable_explicit_revision_does_not_escape_into_training():
     assert "dataset_revision" not in sink.records[0]["data"]
     with pytest.warns(RuntimeWarning, match="dataset access.*invalid version"):
         assert dataset_info(None, revision=BadVersion(), name="known") == {"name": "known"}
+
+
+def test_dataset_metadata_never_formats_samples_or_device_containers(monkeypatch):
+    samples = torch.tensor([11, 22])
+    loader = torch.utils.data.DataLoader(samples)
+    sink = tq.MemorySink()
+    attempts = []
+    with monkeypatch.context() as patch:
+        patch.setattr(torch.Tensor, "__repr__", lambda value: attempts.append(1) or "samples")
+        with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink) as session:
+            next(iter(session.watch_loader(loader, batch_refs=True)))
+            session.step()
+        for value in ([samples], (samples,), {"dataset": samples}, samples.split):
+            ds = SimpleNamespace(info=SimpleNamespace(version=value, config_name="known"), split=value)
+            assert dataset_info(ds, name=value) == {"config": "known"}
+    assert not attempts
+    data = sink.records[0]["data"]
+    assert data["microbatches"][0]["ref"]["indices"] == [0]
+    assert "dataset" not in data and "dataset" not in data["microbatches"][0]
