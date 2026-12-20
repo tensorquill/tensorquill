@@ -17,6 +17,24 @@ _MIXED = (
 )
 
 
+def _main_grad_error(error: Exception) -> str:
+    """Keep the original one-line reason without invoking user formatters or reading tensors."""
+    kind = type(error).__name__
+    args = BaseException.args.__get__(error)
+    formatter = BaseException.__str__
+    if isinstance(error, OSError):
+        args += tuple(field.__get__(error) for field in (
+            OSError.errno, OSError.strerror, OSError.filename, OSError.filename2
+        ))
+        formatter = OSError.__str__
+    elif isinstance(error, KeyError):
+        formatter = KeyError.__str__
+    if not all(any(type(arg) is t for t in (str, bytes, int, float, bool, type(None))) for arg in args):
+        return kind
+    text = " ".join(f"{kind}: {formatter(error)}".split()).replace("; ", ", ")
+    return text if len(text) <= 200 else text[:199] + "…"
+
+
 def _ddp_config_verdict(modules: Sequence[Any]) -> bool | None:
     """What the `ddp_config` of `modules` (Megatron-LM's DistributedDataParallel) says: True when one has
     `use_distributed_optimizer` True, False when every one present says otherwise, None when none has one
@@ -90,7 +108,10 @@ class MegatronGradientReader:
         self._shard_view = shard_view
 
     def read(self, parameter):
-        main = getattr(parameter, "main_grad", None)
+        try:
+            main = getattr(parameter, "main_grad", None)
+        except Exception as error:
+            return f"reading its main_grad raised {_main_grad_error(error)}"
         if not isinstance(main, torch.Tensor):
             return None
         if not self._checked:

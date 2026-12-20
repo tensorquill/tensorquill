@@ -305,6 +305,32 @@ def test_a_reader_norm_failure_keeps_the_reader_name(monkeypatch):
 
 
 def test_a_failed_mark_lookup_does_not_hide_other_gradients():
+    class Marked(Moved):
+        name = "marked"
+
+        def read(self, parameter):
+            if getattr(parameter, "marked", False):
+                return parameter.moved_grad
+
+    class Faulty(nn.Parameter):
+        @property
+        def marked(self):
+            raise RuntimeError("mark inaccessible")
+
+    model = nn.Linear(2, 1)
+    model.weight = Faulty(model.weight.detach())
+    model.bias.marked = True
+    model.bias.moved_grad = torch.tensor([9.])
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        record = _run(model, gradient_readers=[Marked])
+    assert record["grad_norms"] == {"bias": 9.}
+    why = "gradient reader marked: RuntimeError: mark inaccessible"
+    assert record["grads_not_read"] == {"weight": why}
+    assert [str(w.message) for w in said] == [f"TensorQuill could not read a gradient with {why}"]
+
+
+def test_a_failed_main_grad_read_keeps_the_historical_reason():
     class Faulty(nn.Parameter):
         @property
         def main_grad(self):
@@ -313,10 +339,42 @@ def test_a_failed_mark_lookup_does_not_hide_other_gradients():
     model = nn.Linear(2, 1)
     model.weight = Faulty(model.weight.detach())
     model.bias.main_grad = torch.tensor([9.])
-    record = _run(model)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        record = _run(model)
     assert record["grad_norms"] == {"bias": 9.}
     why = record["grads_not_read"]["weight"]
-    assert "megatron" in why and "buffer inaccessible" in why
+    assert why == "reading its main_grad raised RuntimeError: buffer inaccessible"
+    assert len(said) == 1 and "read the gradient norms of 1 parameter from main_grad" in str(said[0].message)
+
+    model.bias.grad = torch.tensor([1.])
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        record = _run(model)
+    assert record["grad_norms"] == {"bias": 1.}
+    assert record["grads_not_read"] == {"weight": why}
+    assert not said
+
+
+def test_main_grad_preserves_builtin_exception_details():
+    class Faulty(nn.Parameter):
+        @property
+        def main_grad(self):
+            raise failure
+
+    model = nn.Linear(2, 1)
+    model.weight = Faulty(model.weight.detach())
+    for failure, detail in (
+        (RuntimeError(), "RuntimeError:"),
+        (KeyError("buffer"), "KeyError: 'buffer'"),
+        (FileNotFoundError(2, "missing", "weights"), "FileNotFoundError: [Errno 2] missing: 'weights'"),
+        (RuntimeError("x;  y\n" + "z" * 220), "RuntimeError: x, y " + "z" * 180 + "…"),
+    ):
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            record = _run(model)
+        assert record["grads_not_read"] == {"weight": f"reading its main_grad raised {detail}"}
+        assert not said
 
 
 def test_a_custom_zero_is_not_a_cleared_megatron_buffer():
@@ -366,11 +424,24 @@ def test_gradient_errors_never_format_tensor_values(monkeypatch):
         def read(self, parameter):
             raise RuntimeError([parameter.detach()])
 
+    class UnsafeError(RuntimeError):
+        def __format__(self, spec):
+            return repr(model.weight)
+
+    class Faulty(nn.Parameter):
+        @property
+        def main_grad(self):
+            raise UnsafeError("buffer inaccessible")
+
+    model = nn.Linear(2, 1)
+    model.weight = Faulty(model.weight.detach())
     attempts = []
     with monkeypatch.context() as patch:
         patch.setattr(torch.Tensor, "__repr__", lambda t: attempts.append(1) or "tensor")
         record = _run(nn.Linear(2, 1), gradient_readers=[Broken])
+        shipped = _run(model)
     assert not attempts
+    assert shipped["grads_not_read"]["weight"] == "reading its main_grad raised UnsafeError: buffer inaccessible"
     assert record["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError"
 
 
