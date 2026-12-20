@@ -235,3 +235,16 @@ def test_watch_accelerator_refuses_the_old_name_update_adapters_as_an_invented_k
     finally:
         session.close()
     assert said["update_adapters"] == said["made_up_option"] and _patched() == originals
+
+
+def test_accelerate_explicit_dry_run():
+    accelerator, model, optimizer = _setup()
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session)
+        with session.not_a_step():
+            accelerator.backward(model(torch.ones(2, 4)).sum() + 99)
+            optimizer.zero_grad()
+        losses, _ = _loop(accelerator, model, optimizer, torch.randn(2, 8, 4))
+    assert [r["step"] for r in sink.records] == [0, 1]
+    assert [r["scalars"]["train/loss"] for r in sink.records] == pytest.approx(losses)

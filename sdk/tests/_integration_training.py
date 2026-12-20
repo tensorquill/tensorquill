@@ -62,6 +62,10 @@ def plain_loop(path, name, extra=None):
                     model(**batch)
                     session.tick()
                 model.train()
+        if name == "accelerate":
+            with session.not_a_step():
+                (model(**next(iter(batches())))["loss"] / 2).backward()
+                optim.zero_grad()
         total = 0
         for index, batch in enumerate(loader):
             if record_batches:
@@ -120,6 +124,9 @@ def accelerate(actual):
     model, optim, loader = accelerator.prepare(model, optimizer(model), batches())
     with tensorquill.init(model, **capture(actual)) as session:
         watch_accelerator(session)
+        with session.not_a_step():
+            accelerator.backward(model(**next(iter(batches())))["loss"])
+            optim.zero_grad()
         for batch in loader:
             with accelerator.accumulate(model):
                 accelerator.backward(model(**batch)["loss"])
