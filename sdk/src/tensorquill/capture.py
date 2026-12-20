@@ -3003,7 +3003,8 @@ class Session:
         )
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
-                   path: str | Path | None = None, resume_config: Any = None, resume_allowed: Any = ()) -> None:
+                   path: str | Path | None = None, folder: str | Path | None = None,
+                   resume_config: Any = None, resume_allowed: Any = ()) -> None:
         """Record what a checkpoint holds: call it with the dict passed to `torch.save`
         (`event="save"`) or the one loaded to resume (`event="load"`, before the first step, or
         before the next step for a rollback inside the run).
@@ -3022,6 +3023,9 @@ class Session:
         (`model_state=state["model"]`), which says which entry is the model's; without it the
         entry is found by its key and its names. A save is not compared, and `model_state` is
         not read there.
+
+        Give `folder=` to include a known checkpoint directory, redacted as in checkpoint_files,
+        without listing it. Omit it to keep the location private.
 
         `resume_config=` (opt-in; `tensorquill.training_config(...)` or a mapping of its fields) records the training
         configuration for `resume_config_mismatch`: at a save it is written to a sidecar beside `path` (the file
@@ -3051,7 +3055,7 @@ class Session:
             manifest["state_id"] = identity
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, path, resume_allowed, after_step)
-        self._record_manifest(manifest, event, after_step, waiting=waiting)
+        self._record_manifest(manifest, event, after_step, waiting=waiting, folder=folder)
 
     def _live_optimizers(self) -> list[Any]:
         """The lead optimizer and those seen stepping since it last did: the ones whose state a checkpoint dict may hold."""
@@ -3116,10 +3120,6 @@ class Session:
             why = "layout"
         if why is not None:
             manifest["contents"] = {"state": "unavailable", "why": why}
-        if record_folder:
-            manifest["folder"], removed = folder_text(text)
-            if removed:
-                manifest["folder_removed"] = removed
         if event == "load":
             try:
                 manifest["tensors"] = (folder_tensor_coverage(folder, self._model, names, plan=readers)
@@ -3131,14 +3131,17 @@ class Session:
             manifest["saved_after_step"] = after_step
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, folder, resume_allowed, saved_at)
-        self._record_manifest(manifest, event, saved_at, explicit=after_step is not None, waiting=waiting)
+        self._record_manifest(manifest, event, saved_at, explicit=after_step is not None, waiting=waiting,
+                              folder=text if record_folder else None)
 
-    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
+    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save",
+                            folder: str | Path | None = None) -> None:
         """Record a checkpoint note taken earlier with `tensorquill.load_manifest` (a load) or
         `tensorquill.checkpoint_manifest` (a save), as `checkpoint` and `checkpoint_files` record theirs:
         for a checkpoint read before the session existed, whose dict is no longer at hand once it does (a
         framework restores before capture starts, say).
 
+        An explicit `folder=` adds its redacted location without reading the directory.
         The session copies the dict's top level and writes nothing to the dict given, so a key added to it or
         replaced in it afterwards reaches no record, and one note can be recorded twice. The values inside are not
         copied: leave them as they are once the note is recorded, since a change inside one made before the record
@@ -3158,7 +3161,7 @@ class Session:
                             f"checkpoint_manifest returns, not {type(manifest).__name__}")
         waiting = self._load_waiting
         after_step = self._checkpoint_step()
-        self._record_manifest(dict(manifest), event, after_step, waiting=waiting)
+        self._record_manifest(dict(manifest), event, after_step, waiting=waiting, folder=folder)
 
     def _checkpoint_step(self) -> int | None:
         """Read once before building a manifest. A worker can still be reading it when another step ends."""
@@ -3186,7 +3189,8 @@ class Session:
                                                "why": "error"})
 
     def _record_manifest(self, manifest: dict[str, Any], event: str, after_step: int | None, *,
-                         explicit: bool = False, waiting: tuple[int | None] | None = None) -> None:
+                         explicit: bool = False, waiting: tuple[int | None] | None = None,
+                         folder: str | Path | None = None) -> None:
         """`waiting` is `_load_waiting` as the call read it, before it read the step. A save carries `after_load: true`
         when a load recorded on the training thread was still waiting for its step's record then and the save followed
         the same step that load did: it was made after that load, so the readers do not take it as a save the load
@@ -3197,6 +3201,12 @@ class Session:
         followed or no mark with a later step."""
         if event not in ("save", "load"):
             raise ValueError('event must be "save" or "load"')
+        if folder is not None:
+            manifest["folder"], removed = folder_text(os.fspath(folder))
+            if removed:
+                manifest["folder_removed"] = removed
+            else:
+                manifest.pop("folder_removed", None)
         if event == "save":
             manifest["after_step"] = after_step
             if waiting is not None and waiting[0] == after_step:

@@ -156,14 +156,16 @@ class DisabledSession:
         return loader
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
-                   path: str | Path | None = None, resume_config: Any = None, resume_allowed: Any = ()) -> None:
+                   path: str | Path | None = None, folder: str | Path | None = None,
+                   resume_config: Any = None, resume_allowed: Any = ()) -> None:
         return None
 
     def checkpoint_files(self, folder: str | Path, *, event: str = "save", after_step: int | None = None,
                          record_folder: bool = False, resume_config: Any = None, resume_allowed: Any = ()) -> None:
         return None
 
-    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save") -> None:
+    def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save",
+                            folder: str | Path | None = None) -> None:
         return None
 
     def record_replica_spread(self, group_or_spread: Any = None) -> None:

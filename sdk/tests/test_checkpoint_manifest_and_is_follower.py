@@ -557,3 +557,24 @@ def test_a_resume_from_the_newest_save_is_judged_as_without_a_save_before_the_fi
         assert {"component": "optimizer", "finding": "missing"} in incident["changes"][0]["findings"]
     else:
         assert found == []
+
+
+def test_mapping_checkpoint_folder_keeps_identity():
+    model = nn.Linear(2, 1)
+    optimizer = torch.optim.Adam(model.parameters())
+    state = {"model": model.state_dict(), "optimizer": optimizer.state_dict()}
+    note = load_manifest(state, model)
+    before = copy.deepcopy(note)
+    sink = MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        session.checkpoint_manifest(note, event="load", folder="s3://user:key@bucket/run?q=secret#part")
+        for folder in ("saves", None):
+            model(torch.ones(1, 2)).sum().backward()
+            optimizer.step()
+            session.checkpoint({"model": model.state_dict(), "optimizer": optimizer.state_dict()}, folder=folder)
+    assert note == before
+    first, second = (row["checkpoint"] for row in sink.records)
+    assert first["load"] == {**note, "folder": "s3://bucket/run", "folder_removed": ["userinfo", "query", "fragment"]}
+    assert first["save"]["folder"] == "saves" and "folder" not in second["save"]
+    assert first["save"]["state_id"] == second["save"]["state_id"]
+    assert first["save"]["shares_live"] == second["save"]["shares_live"]
