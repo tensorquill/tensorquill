@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 import weakref
 from typing import Any, Sequence
 
@@ -33,6 +34,18 @@ def _main_grad_error(error: Exception) -> str:
         return kind
     text = " ".join(f"{kind}: {formatter(error)}".split()).replace("; ", ", ")
     return text if len(text) <= 200 else text[:199] + "…"
+
+
+def _refuse_mark(mark: Any) -> bool:
+    """Only test known host values for truth. An opaque mark may require a device read."""
+    if mark is False or mark is None:
+        return False
+    if mark is True:
+        return True
+    host_types = (int, float, complex, str, bytes, bytearray, list, tuple, dict, set, frozenset, range)
+    if any(type(mark) is t for t in host_types) or type(mark) is getattr(sys.modules.get("numpy"), "bool_", None):
+        return bool(mark)
+    return True
 
 
 def _ddp_config_verdict(modules: Sequence[Any]) -> bool | None:
@@ -120,8 +133,9 @@ class MegatronGradientReader:
             if self._verdict is None and (self._marked or self._shard_view):
                 self._distributed = True
             self._checked = True
-        if self._verdict is not False and getattr(parameter, "main_param_sharded", False) is True:
-            if self._verdict is None:
+        mark = getattr(parameter, "main_param_sharded", False) if self._verdict is not False else False
+        if _refuse_mark(mark):
+            if self._verdict is None and mark is True:
                 self._marked = True
                 self._distributed = True
             return ("its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in "

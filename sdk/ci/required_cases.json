@@ -291,6 +291,7 @@
     "tests/test_gradient_readers.py::test_late_wrapper_flags_and_a_lone_shard_mark_protect_every_pass",
     "tests/test_gradient_readers.py::test_main_grad_preserves_builtin_exception_details",
     "tests/test_gradient_readers.py::test_preflight_reports_the_distributed_optimizer_only_when_enabled",
+    "tests/test_gradient_readers.py::test_shard_markers_refuse_the_weight_without_reading_device_values",
     "tests/test_import_without_torch.py::test_a_name_that_needs_torch_without_it_raises_one_import_error_naming_the_extra",
     "tests/test_import_without_torch.py::test_a_plain_import_leaves_olmo_core_unimported_and_only_its_integration_imports_it",
     "tests/test_import_without_torch.py::test_a_plain_import_leaves_torch_unimported",

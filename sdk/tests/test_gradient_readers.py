@@ -509,3 +509,55 @@ def test_gradient_warnings_are_once_per_reader_in_each_session():
             warnings.simplefilter("always")
             _run(nn.Linear(2, 1), gradient_readers=[Missing])
         assert sum("gradient reader moved" in str(w.message) for w in said) == 1
+
+
+def test_shard_markers_refuse_the_weight_without_reading_device_values(monkeypatch):
+    marker = torch.tensor(True)
+    reads = []
+
+    class Meta(type):
+        def __eq__(cls, other):
+            return marker
+
+    class Opaque(metaclass=Meta):
+        def __bool__(self):
+            return bool(marker)
+
+    original = torch.Tensor.__bool__
+
+    def truth(value):
+        if value is marker:
+            reads.append(value)
+        return original(value)
+
+    monkeypatch.setattr(torch.Tensor, "__bool__", truth)
+    model = nn.Linear(2, 1)
+    model.weight.main_grad = torch.tensor([[3., 4.]])
+    model.bias.grad = torch.tensor([1.])
+    for mark in (1, "sharded", marker, True, Opaque()):
+        model.weight.main_param_sharded = mark
+        with warnings.catch_warnings(record=True) as said:
+            warnings.simplefilter("always")
+            record = _run(model)
+        assert not reads
+        assert record["grad_norms"] == {"bias": 1.}
+        assert record["grads_not_read"] == {
+            "weight": "its gradient is in main_grad, which Megatron-LM's distributed optimizer reduces only in this rank's shard"
+        }
+        assert not said
+
+    model.bias.grad = None
+    model.bias.main_grad = torch.tensor([2.])
+    false_marks = [0, False, None, 0j, bytearray(), frozenset(), range(0)]
+    try:
+        import numpy
+    except ImportError:
+        pass
+    else:
+        false_marks.append(numpy.bool_(False))
+    for mark in [1, *false_marks]:
+        model.weight.main_param_sharded = mark
+        with pytest.warns(RuntimeWarning, match="from main_grad") as said:
+            record = _run(model)
+        assert len(said) == 1
+        assert record["grad_norms"] == ({"bias": 2.} if mark else {"weight": 5., "bias": 2.})
