@@ -802,3 +802,25 @@ def test_directory_restore_keeps_mapping_without_guessing_a_file_parent(tmp_path
     trainer.fit(Module(), ckpt_path=tmp_path / "shards")
     assert sink.records[0]["step"] == 1
     assert "folder" not in sink.records[0]["checkpoint"]["load"]
+
+
+def test_epoch_cancel_cannot_add_discarded_loss_to_the_next_update(tmp_path):
+    class Skip(Module):
+        def on_train_batch_start(self, batch, batch_idx):
+            if self.current_epoch == 0 and batch_idx == 1:
+                return -1
+            return None
+
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)
+            return loss + 50 if self.current_epoch == 0 else loss
+
+    model = Skip()
+    sink = tensorquill.MemorySink()
+    trainer = L.Trainer(default_root_dir=tmp_path, accelerator="cpu", devices=1, callbacks=[TensorQuillCallback(sink=sink)],
+                        max_epochs=2, limit_train_batches=2, accumulate_grad_batches=2, logger=False,
+                        enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
+    trainer.fit(model)
+    record, = sink.records
+    assert len(model.losses) == 3 and record["microbatches"] == 2
+    assert record["scalars"]["train/loss"] == pytest.approx(sum(model.losses[1:]) / 2)

@@ -266,6 +266,7 @@ class TensorQuillCallback(L.Callback):
     @_during_fit
     def on_before_zero_grad(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         self._backwards = 0
+        self._loss = None
 
     @_during_fit
     def on_after_backward(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
