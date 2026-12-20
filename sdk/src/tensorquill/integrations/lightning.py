@@ -21,6 +21,34 @@ from ..tracker import brief_error, warn_safely
 _NON_SCALAR = object()
 
 
+class _Metrics(L.loggers.Logger):
+    """Receive the same finalized scalar dictionary as the fit's existing loggers."""
+
+    name, version = "tensorquill", ""
+
+    def __init__(self, session: Session) -> None:
+        super().__init__()
+        self.session = session
+        self.start: int | None = None
+        self.completed: int | None = None
+        self.publish = False
+
+    def log_hyperparams(self, params: Any, *args: Any, **kwargs: Any) -> None:
+        pass
+
+    def log_metrics(self, metrics: dict[str, Any], step: int | None = None) -> None:
+        if not self.publish or self.completed is None:
+            return
+        try:
+            values = {"trainer/" + key: value for key, value in metrics.items()
+                      if type(key) is str and key and key != "epoch"
+                      and (type(value) is float or type(value) is int and -(2**63) <= value < 2**63)}
+            if values and self.session.next_step == self.completed + 1:
+                self.session.log(values, step=self.completed)
+        except Exception:
+            pass
+
+
 class TensorQuillCallback(L.Callback):
     """Start TensorQuill when fitting starts and stop it when fitting ends.
 
@@ -59,7 +87,10 @@ class TensorQuillCallback(L.Callback):
     """
 
     def __init__(self, *, loss_name: str | None = "train/loss", record_folder: bool = False,
-                 **init_kwargs: Any) -> None:
+                 metrics: bool = False, **init_kwargs: Any) -> None:
+        self.metrics = metrics is True
+        self._metrics: _Metrics | None = None
+        self._loggers: Any = None
         self.record_folder = record_folder
         self.loss_name = loss_name
         self.init_kwargs = init_kwargs
@@ -105,6 +136,16 @@ class TensorQuillCallback(L.Callback):
         if self.session is None:
             self._start(trainer, pl_module)
 
+        if self.metrics and self._metrics is None and self.session is not None and not isinstance(self.session, DisabledSession):
+            try:
+                loggers = trainer.loggers
+                if loggers:
+                    observer = _Metrics(self.session)
+                    loggers.append(observer)
+                    self._loggers, self._metrics = loggers, observer
+            except Exception:
+                warn_safely("TensorQuill could not observe Lightning logs. Training continues.")
+
     def _start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         kwargs = dict(self.init_kwargs)
         if kwargs.get("run_id") is None and trainer.is_global_zero:
@@ -114,6 +155,8 @@ class TensorQuillCallback(L.Callback):
             kwargs.setdefault("scaler", scaler)
         kwargs.setdefault("start_step", max(trainer.global_step, self._loaded_step))
         kwargs.setdefault("data_wait", True)
+        if self.metrics:
+            kwargs.setdefault("mirror_scalars", False)
         target: Any = pl_module
         if (("routers" not in kwargs or kwargs.get("routers") == "auto")
                 and environment.capture_on(kwargs.get("enabled"))):
@@ -153,6 +196,21 @@ class TensorQuillCallback(L.Callback):
 
     def on_train_batch_start(self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int) -> None:
         self._in_batch = True
+        if self._metrics is not None:
+            self._metrics.start = self._metrics.session.next_step
+            self._metrics.publish = False
+
+    def on_train_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, outputs: Any,
+                           batch: Any, batch_idx: int) -> None:
+        self._in_batch = False
+        logger = self._metrics
+        if logger is not None and logger.start is not None:
+            if logger.session.next_step == logger.start + 1:
+                logger.completed = logger.start
+                logger.publish = True
+            else:
+                logger.completed = None
+            logger.start = None
 
     def on_before_zero_grad(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         self._backwards = 0
@@ -192,12 +250,18 @@ class TensorQuillCallback(L.Callback):
 
     def on_validation_start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None and not isinstance(self.session, DisabledSession):
+            if self._metrics is not None:
+                self._metrics.publish = False
             self._outer_phase = self.session.current_phase
             self.session.set_phase("eval")
 
     def on_validation_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, *args: Any, **kwargs: Any) -> None:
         if self.session is not None:
             self.session.tick()
+
+    def on_validation_epoch_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        if self._metrics is not None:
+            self._metrics.publish = self._sanity is None
 
     def on_validation_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         if self.session is not None:
@@ -258,6 +322,17 @@ class TensorQuillCallback(L.Callback):
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
         self._end_sanity()
+        if self._metrics is not None:
+            logger, self._metrics = self._metrics, None
+            logger.publish = False
+            try:
+                for i, item in enumerate(self._loggers):
+                    if item is logger:
+                        del self._loggers[i]
+                        break
+            except Exception:
+                pass
+            self._loggers = None
         if self._saving is not None:
             (strategy, save), self._saving = self._saving, None
             if vars(strategy).get("save_checkpoint") is save:

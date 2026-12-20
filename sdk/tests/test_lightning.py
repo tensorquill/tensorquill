@@ -639,3 +639,31 @@ def test_lightning_successful_checkpoint_parent(tmp_path):
     resumed = _trainer(tmp_path, TensorQuillCallback(sink=again, record_folder=True), logger=False)
     resumed.fit(Module(), ckpt_path=tmp_path / "one" / "earlier.ckpt")
     assert again.records[0]["checkpoint"]["load"]["folder"] == str(tmp_path / "one")
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_lightning_final_logger_rows(tmp_path, enabled):
+    class Metrics(Module):
+        def training_step(self, batch, batch_idx):
+            self.log("score", float(batch_idx), on_step=True, on_epoch=True)
+            self.log("bar", 10., prog_bar=True, logger=False)
+            self.log("private", 11., logger=False)
+            return super().training_step(batch, batch_idx)
+
+        def validation_step(self, batch, batch_idx):
+            self.log("val", float(batch_idx), on_step=True, on_epoch=True)
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(metrics=True, start_step=8, sink=sink)
+    loggers = [RunLogger(), RunLogger()] if enabled else []
+    trainer = _trainer(tmp_path, callback, logger=loggers.copy() if enabled else False, log_every_n_steps=2,
+                       accumulate_grad_batches=2, limit_val_batches=2)
+    module = Metrics()
+    trainer.fit(module, val_dataloaders=module.train_dataloader())
+    assert trainer.loggers == loggers
+    assert [r["step"] for r in sink.records if "seq" not in r] == [8, 9, 10, 11]
+    rows = sorted((r for r in sink.records if "seq" in r), key=lambda r: r["seq"])
+    expected = [(9, {"trainer/score_step": 3.}), (11, {"trainer/score_step": 7.}),
+                (11, {"trainer/val_epoch": .5}), (11, {"trainer/score_epoch": 3.5})]
+    assert [(r["step"], r["scalars"]) for r in rows] == (expected if enabled else [])
+    assert all("whole" not in r for r in rows)

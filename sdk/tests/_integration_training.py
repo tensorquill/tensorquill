@@ -110,6 +110,10 @@ def plain_loop(path, name, extra=None):
                 if extra and name == "lightning" and index == 5:
                     state = torch.load(extra / "final.ckpt", weights_only=False, map_location="cpu")
                     session.checkpoint(state, folder=extra)
+                if extra and name == "lightning":
+                    session.log({"trainer/score": float(index)}, step=index // 2)
+        if extra and name == "lightning":
+            session.log({"trainer/validation": 2.5}, step=2)
 
 
 def lightning(actual, extra=None):
@@ -118,6 +122,8 @@ def lightning(actual, extra=None):
 
     class Module(Model, L.LightningModule):
         def training_step(self, batch, batch_idx):
+            if extra:
+                self.log("score", float(batch_idx), on_step=True, on_epoch=False)
             return self(**batch)
 
         def on_train_batch_end(self, outputs, batch, batch_idx):
@@ -127,16 +133,19 @@ def lightning(actual, extra=None):
         def validation_step(self, batch, batch_idx):
             if self.trainer.sanity_checking:
                 callback.session.data([999])
+            if extra:
+                self.log("validation", float(batch_idx), on_step=False, on_epoch=True)
             return self(**batch)
 
         def configure_optimizers(self):
             return optimizer(self)
 
     model = Module()
-    callback = TensorQuillCallback(record_folder=bool(extra), **capture(actual))
+    callback = TensorQuillCallback(metrics=bool(extra), record_folder=bool(extra), **capture(actual))
     trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_epochs=1,
                         callbacks=[callback], accumulate_grad_batches=2, gradient_clip_val=0.05,
-                        logger=False, enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
+                        logger=L.loggers.CSVLogger(actual.parent) if extra else False, log_every_n_steps=1,
+                        enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
     trainer.fit(model, batches(), batches())
 
 
