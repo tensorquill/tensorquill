@@ -6,7 +6,21 @@ import re
 from collections import Counter, defaultdict
 from pathlib import Path
 
-REQUIRED = json.loads(Path(__file__).with_name("required_cases.json").read_text(encoding="utf-8"))
+
+def unique_keys(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+def read_json(path):
+    return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_keys)
+
+
+REQUIRED = read_json(Path(__file__).with_name("required_cases.json"))
 
 
 def problems(report, case):
@@ -117,7 +131,7 @@ def check_cell(history, reports, job, python, torch, count, name):
             if path is None:
                 yield f"{link}: missing or invalid report"
                 continue
-            report = json.loads(path.read_text(encoding="utf-8"))
+            report = read_json(path)
             expected = dict(url=url, job=job, python=python, torch=torch, shard=shard, sha=os.environ["GITHUB_SHA"],
                             run=int(os.environ["GITHUB_RUN_ID"]), check=execution["id"], attempt=execution["run_attempt"])
             mismatch = [f"{key} {report.get(key)!r}, expected {value!r}" for key, value in expected.items()
@@ -153,7 +167,7 @@ def check_cell(history, reports, job, python, torch, count, name):
 
 def check():
     history = defaultdict(list)
-    pages = json.loads(Path("jobs.json").read_text())
+    pages = read_json(Path("jobs.json"))
     jobs = [job for page in pages for job in page["jobs"]]
     if not jobs or any(page["total_count"] != len(jobs) for page in pages) or len({job["id"] for job in jobs}) != len(jobs):
         yield "incomplete job history"

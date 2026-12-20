@@ -132,11 +132,13 @@ def gate(tmp_path):
                                   shard=i, exit=0, collected=cases, collectors=[], results=results,
                                   seconds=dict.fromkeys(cases, 3), files=Counter(case.split("::")[0] for case in cases for _ in range(3)))
 
-    def run(history=None, success=False):
+    def run(history=None, success=False, raw_frameworks=None):
         for label, report in reports.items():
             folder = tmp_path / "logs" / f"pytest-log-{label}"
             folder.mkdir(parents=True, exist_ok=True)
             (folder / "outcomes.json").write_text(json.dumps(report))
+        if raw_frameworks is not None:
+            (tmp_path / "logs/pytest-log-frameworks/outcomes.json").write_text(raw_frameworks)
         entries = list(jobs.values()) if history is None else history
         (tmp_path / "jobs.json").write_text(json.dumps([dict(total_count=len(entries), jobs=entries)]))
         env = dict(os.environ, CPU_MATRIX=json.dumps({"include": matrix}), GITHUB_SHA="abc", GITHUB_RUN_ID="123",
@@ -460,3 +462,11 @@ def test_missing_report_is_distinct_from_a_deleted_test(gate):
     output = run()
     assert HF in output and jobs["frameworks"]["html_url"] in output
     assert "missing or invalid report" in output and "not collected" not in output
+
+
+def test_duplicate_json_keys_cannot_replace_a_failed_result_with_a_pass(gate):
+    reports, _, run = gate
+    raw = json.dumps(reports["frameworks"])
+    duplicate = json.dumps(HF) + ': [{"phase":"call","outcome":"failed"}], '
+    output = run(raw_frameworks=raw.replace('"results": {', '"results": {' + duplicate))
+    assert HF in output and "duplicate" in output
