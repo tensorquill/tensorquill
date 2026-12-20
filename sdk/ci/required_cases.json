@@ -552,6 +552,9 @@
     "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step"
   ],
   "frameworks": [
+    "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
+    "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop",
+    "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop",
     "tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record",
     "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[accelerate-packages0]",
     "tests/test_framework_harnesses.py::test_framework_resume_and_capture_parity[lightning-packages1]",
@@ -590,6 +593,7 @@
     "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only"
   ],
   "olmo-core": [
+    "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
     "tests/test_olmo_core_callback.py::test_one_record_per_update_numbered_with_olmo_cores_steps_with_every_groups_rate",
     "tests/test_olmo_core_callback.py::test_each_gradient_norm_and_the_total_are_read_before_clipping_also_on_checkpoint_steps[adamw]",
     "tests/test_olmo_core_callback.py::test_each_gradient_norm_and_the_total_are_read_before_clipping_also_on_checkpoint_steps[skip_step_adamw]",

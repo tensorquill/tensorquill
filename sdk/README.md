@@ -55,6 +55,19 @@ Rules the capture keeps:
 - Nothing adds a GPU sync to the training thread: statistics stay on the device until the flush, every `every` steps (50 by default).
 - A router or module that cannot be read is refused by name with a reason and reported as not checked. It is never written as zeros.
 
+### Recording the same run in a plain loop
+
+A plain PyTorch loop can record everything each integration records. Start with `tensorquill.init(model, ...)` and close the session after the last update. Pass the same `run_id`, `start_step`, `scaler` and capture options. By default the optimizer hooks count steps, and PyTorch's `clip_grad_norm_` supplies the norm before clipping.
+
+| Integration | Public calls in a plain loop |
+| --- | --- |
+| Lightning | Use `init(data_wait=True)` and `session.log` for the accumulated loss. For a second optimizer, check `session.is_follower` and add its loss with `session.log_after_step(..., add=True)`. Use `session.checkpoint` for a save and `session.checkpoint_manifest` with `tensorquill.data.load_manifest` for a restore. |
+| Hugging Face Trainer | Record loss, clipping and loader time as for Accelerate. Use `tensorquill.sampler_info` and `tensorquill.tap_sampler`, then `session.data(tap.pop_indices(), batch=batch, batch_ref=True, ...)` for each microbatch in training order. Pass `reply_counts` from `tensorquill.reply_endings.reply_endings_for` when checking replies. Use `session.log_after_step` for evaluation values and `session.checkpoint_files` for saves and loads, with `resume_config` from `tensorquill.resume_config.build_config` when comparing settings. |
+| Accelerate | Use `session.watch_loaders()` for fetch time. After each successful backward pass, give `session.log` the running sum of losses divided by the accumulation count. If backward itself ends the step, use `session.next_step` to detect it and `session.log_after_step(..., add=True)` for that contribution. For custom clipping, call `session.before_clip` and the returned marker's `record(norm)`. Use `session.checkpoint_files` for saves and loads. |
+| OLMo-core | Use `init(auto_step=False, system=True, mirror_scalars=False)` and exclude the dry run with `session.not_a_step()`. Call `session.record_grads()` before clipping, `session.record_grad_norm(norm, whole=True)` for the total and, with update tracking, `session.record_updates(optimizer)` before clearing gradients. Pass the step, rates, skip flag and microbatch count to `session.step`. Use `session.log(values, step=n, whole=...)` for metrics and `session.checkpoint_files(..., after_step=n, record_folder=True)` for checkpoints. See [OLMo-core](#olmo-core) for the optimizer reader and timing. |
+
+For validation in Lightning, Trainer or OLMo-core, wrap evaluation in `with session.phase("eval"):` and call `session.tick()` once per batch. Use `session.set_phase("checkpoint")` while saving and restore the previous `session.current_phase` afterwards.
+
 ## What is captured
 
 There are two capture modes. `capture="routers"`, the default when `routers` are given, records only MoE router load (`moe`, `moe_stats`, `moe_top_k`) and the learning rate: this is the always-on mode. `capture="full"`, the default for models without routers, adds block activation statistics, gradient norms on every step and a weight check every 50 steps: this is the debugging mode. `layers`, `grads` and `weights` override either mode.

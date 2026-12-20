@@ -1,4 +1,4 @@
-"""No module under integrations/ uses a private name of the core, except the uses listed here.
+"""No module under integrations/ uses a private name of the core.
 
 An integration is a module of the package that imports, at its top level, a package that is neither the standard
 library, PyTorch nor this one: today accelerator.py, huggingface.py, lightning.py and olmo_core.py, all four under
@@ -35,7 +35,8 @@ What it reads:
 - A place is one import statement that names the name (once, also when it names it as a module and as a name, as
   from .. import _x does), one attribute node, or one such call. ALLOWED holds, by the path of the module read and by
   name, the number of places. More places than listed fails, and so does a name not listed; fewer places than listed
-  fails until the number is lowered, and an entry with no place fails until it is removed. The list only shrinks.
+  fails until the number is lowered, and an entry with no place fails until it is removed. Only synthetic cases may
+  have allowances. The real tree must have none.
 
 Limits, each shown by a case below that passes unseen: a name built at run time; a private name read through
 vars(x)["_y"] or x.__dict__; a module outside integrations/ that imports its framework only inside a function, or only
@@ -380,6 +381,7 @@ def _a_core_name() -> str:
 
 
 def test_the_integrations_use_no_private_core_name_but_the_listed_ones():
+    assert not ALLOWED, "Integrations must use public core calls without exceptions."
     assert problems(_real(), INTEGRATIONS, ALLOWED) == []
 
 

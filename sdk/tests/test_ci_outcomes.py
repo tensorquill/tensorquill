@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 543, "extras": 5, "frameworks": 36, "olmo-core": 176}
+        "cpu": 543, "extras": 5, "frameworks": 39, "olmo-core": 177}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]
@@ -470,3 +470,21 @@ def test_duplicate_json_keys_cannot_replace_a_failed_result_with_a_pass(gate):
     duplicate = json.dumps(HF) + ': [{"phase":"call","outcome":"failed"}], '
     output = run(raw_frameworks=raw.replace('"results": {', '"results": {' + duplicate))
     assert HF in output and "duplicate" in output
+
+
+@pytest.mark.parametrize("group,case", [
+    ("frameworks", "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop"),
+    ("frameworks", "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop"),
+    ("frameworks", "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop"),
+    ("olmo-core", "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop"),
+])
+def test_each_integration_twin_must_run_and_pass_in_its_framework_job(gate, group, case):
+    from test_ci_workflow import job
+
+    reports, _, run = gate
+    report = reports[group]
+    assert case in report["collected"]
+    assert case.split("::")[0] in job(group).split("--junitxml=")[1].split()
+    report["results"][case][1].update(outcome="skipped", reason="missing framework")
+    output = run()
+    assert all(detail in output for detail in (case, group, "skipped", "missing framework"))

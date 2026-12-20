@@ -52,6 +52,8 @@ from olmo_core.utils import seed_all  # noqa: E402
 import tensorquill  # noqa: E402
 from tensorquill.integrations.olmo_core import TensorQuillCallback  # noqa: E402
 
+from test_integration_twins import assert_same_records, capture, twin_paths  # noqa: E402, F401
+
 RUN = "olmo-tiny"
 SEQ, VOCAB = 16, 32
 STEPS = 24
@@ -1037,3 +1039,51 @@ def test_the_callback_refuses_the_old_name_update_adapters_when_made_as_an_inven
         said[name] = (type(raised.value), str(raised.value).replace(name, "<name>"))
         assert name in str(raised.value)
     assert said["update_adapters"] == said["made_up_option"]
+
+
+def test_olmo_core_records_match_the_plain_loop(tmp_path, twin_paths):
+    """Three updates, two microbatches each, a reduced scalar per update and one synchronous final save."""
+    from copy import deepcopy
+    from itertools import islice
+
+    actual, plain = twin_paths
+    configs = _configs(tmp_path, steps=3)
+    trainer = _build(configs)
+    trainer.callbacks["checkpointer"].pre_train_checkpoint = False
+    trainer.callbacks["checkpointer"].save_async = False
+    model = deepcopy(trainer.train_module.model)
+    metric = "optim/total grad norm"
+    trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **capture(actual)))
+    trainer.fit()
+
+    loader = configs["data_loader"].build(configs["dataset"].build())
+    loader.reshuffle(1)
+    optim = torch.optim.AdamW(model.parameters(), lr=LR)
+    with tensorquill.init(model, auto_step=False, **capture(plain)) as session:
+        for step, batch in enumerate(islice(loader, 3), 1):
+            for tokens in batch["input_ids"].chunk(2):
+                labels = torch.nn.functional.pad(tokens[:, 1:], (0, 1), value=-100)
+                output = model(tokens, labels=labels, loss_reduction="sum", loss_div_factor=4 * (SEQ - 1),
+                               return_logits=False)
+                output.loss.backward()
+            session.record_grads()
+            norm = torch.nn.utils.get_total_norm([p.grad for p in model.parameters()])
+            torch.nn.utils.clip_grads_with_norm_(model.parameters(), 1e-3, norm)
+            optim.step()
+            optim.zero_grad()
+            session.record_grad_norm(norm, whole=True)
+            session.step(step=step, lr=[LR], microbatches=2)
+            session.log({metric: norm}, step=step, whole=True)
+        session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, record_folder=True)
+
+    rows = assert_same_records(actual, plain)
+    steps = [row for row in rows if row.get("seq") is None]
+    metrics = [row for row in rows if row.get("seq") is not None]
+    assert [row["step"] for row in steps] == [1, 2, 3]
+    assert [row["step"] for row in metrics] == [1, 2, 3]
+    for row in steps:
+        assert row["grad_norms"] and row["layers"] and row["clip_grad_norm_whole"] is True
+        assert row["microbatches"] == 2 and row["lr"] == [LR]
+    for row in metrics:
+        assert row["whole"] is True and row["scalars"][metric] > 0
+    assert steps[-1]["checkpoint"]["save"]["after_step"] == 3
