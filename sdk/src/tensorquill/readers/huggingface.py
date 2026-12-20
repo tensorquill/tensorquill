@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-from . import _RestoreFailed, _dataset_name, _dataset_text, _revision
+from . import _RestoreFailed, _dataset_attr, _dataset_name, _dataset_text, _revision
 from ._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int
 
 
@@ -328,27 +328,27 @@ class HuggingFaceDatasetReader:
     @staticmethod
     def read(dataset, *, fields):
         out = {}
-        info = getattr(dataset, "info", None) if any(k in fields for k in ("name", "config")) else None
+        info = _dataset_attr(dataset, "info") if any(k in fields for k in ("name", "config")) else None
         if "revision" in fields:
             revision = _revision(dataset, "dataset_revision", "_fingerprint", "revision", "fingerprint")
             if revision is None:
                 if "name" not in fields and "config" not in fields:
-                    info = getattr(dataset, "info", None)
-                revision = _dataset_text(getattr(info, "version", None)) or _revision(dataset, "version")
+                    info = _dataset_attr(dataset, "info")
+                revision = _dataset_text(_dataset_attr(info, "version")) or _revision(dataset, "version")
             if revision:
                 out["revision"] = revision
         if "name" in fields:
-            name = (_dataset_text(getattr(info, "dataset_name", None))
-                    or _dataset_text(getattr(info, "builder_name", None))
+            name = (_dataset_text(_dataset_attr(info, "dataset_name"))
+                    or _dataset_text(_dataset_attr(info, "builder_name"))
                     or _dataset_name(dataset, "dataset_name") or _dataset_name(dataset))
             if name:
                 out["name"] = name
         if "config" in fields:
-            config = _dataset_text(getattr(info, "config_name", None))
+            config = _dataset_text(_dataset_attr(info, "config_name"))
             if config:
                 out["config"] = config
         if "split" in fields:
-            split = _dataset_text(getattr(dataset, "split", None))
+            split = _dataset_text(_dataset_attr(dataset, "split"))
             if split:
                 out["split"] = split
         return out or None

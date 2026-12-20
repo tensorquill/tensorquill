@@ -593,9 +593,15 @@ class _TrainerBatchWatch:
         self._pad_token_id = _trainer_pad_token_id(trainer, model, pad_token_id)
         self._ids = ids
         try:
-            ds = getattr(trainer, "train_dataset", None)
-            if ds is None and train_dataloader is not None:
-                ds = getattr(train_dataloader, "dataset", None)
+            ds = None
+            for owner, key in ((trainer, "train_dataset"), (train_dataloader, "dataset")):
+                try:
+                    ds = getattr(owner, key)
+                except AttributeError:
+                    if inspect.getattr_static(owner, key, None) is not None:
+                        raise
+                if ds is not None:
+                    break
         except Exception as error:
             ds = None
             warn_safely(f"TensorQuill dataset access failed: {type(error).__name__[:100]}")

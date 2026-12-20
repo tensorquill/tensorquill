@@ -70,7 +70,7 @@ import torch
 
 from .jsontext import loads as _json_loads
 from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
-from .readers import _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
+from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
 from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
@@ -270,8 +270,8 @@ def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, datase
         try:
             if not plan.read(dataset, known) or len(known) == len(_DATASET_FIELDS) or depth == 7:
                 break
-            child = getattr(dataset, "dataset", None)
-            dataset = getattr(dataset, "data_source", None) if child is None else child
+            child = _dataset_attr(dataset, "dataset")
+            dataset = _dataset_attr(dataset, "data_source") if child is None else child
         except Exception as error:
             plan.refuse(None, _reader_error(error))
             break
@@ -1334,7 +1334,7 @@ class WatchedLoader:
         self._dataset = None
         if batch_stats or batch_refs or dataset_revision is not None or dataset_name is not None:
             try:
-                dataset = getattr(loader, "dataset", None)
+                dataset = _dataset_attr(loader, "dataset")
             except Exception as error:
                 dataset = None
                 if session._dataset_readers is not None:

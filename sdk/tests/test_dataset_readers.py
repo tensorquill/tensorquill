@@ -396,3 +396,38 @@ def test_dataset_metadata_never_formats_samples_or_device_containers(monkeypatch
     data = sink.records[0]["data"]
     assert data["microbatches"][0]["ref"]["indices"] == [0]
     assert "dataset" not in data and "dataset" not in data["microbatches"][0]
+
+
+def test_failed_metadata_properties_do_not_redirect_attribution():
+    class Wrapper:
+        data_source = Samples()
+        attempts = 0
+
+        @property
+        def dataset(self):
+            self.attempts += 1
+            raise AttributeError("wrapper offline")
+
+    class Source(Samples):
+        @property
+        def _fingerprint(self):
+            raise AttributeError("fingerprint offline")
+
+    class Plain:
+        fingerprint = "wrong"
+
+        @property
+        def revision(self):
+            raise AttributeError("revision offline")
+
+    wrapped = Wrapper()
+    with pytest.warns(RuntimeWarning, match="dataset access.*wrapper offline"):
+        assert dataset_info(wrapped, name="mine") == {"name": "mine"}
+    assert wrapped.attempts == 1
+    with pytest.warns(RuntimeWarning, match="dataset reader huggingface.*fingerprint offline"):
+        assert dataset_info(Source(), name="mine") == {"name": "mine"}
+    with pytest.warns(RuntimeWarning, match="dataset access.*revision offline"):
+        assert dataset_info(Plain(), dataset_readers=[]) is None
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert dataset_info(SimpleNamespace(data_source=Samples())) == dataset_info(Samples())

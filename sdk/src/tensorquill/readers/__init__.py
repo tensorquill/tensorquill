@@ -66,6 +66,18 @@ def _gradient_sharding(modules, trainable, holds_shard):
     return _shard_observation(modules, trainable, holds_shard), _SHARD_NOTE, _NO_SHARD_MARK
 
 
+def _dataset_attr(obj, key):
+    """Distinguish a missing field from a declared property that failed while reading it."""
+    from inspect import getattr_static
+
+    try:
+        return getattr(obj, key)
+    except AttributeError:
+        if getattr_static(obj, key, None) is not None:
+            raise
+        return None
+
+
 def _dataset_text(value):
     """Format host metadata, including library version and split objects."""
     import sys
@@ -81,7 +93,7 @@ def _dataset_text(value):
 
 def _revision(dataset, *attributes):
     for attr in attributes:
-        value = getattr(dataset, attr, None)
+        value = _dataset_attr(dataset, attr)
         if isinstance(value, (str, int)) and not isinstance(value, bool):
             text = _dataset_text(value)
             if text:
@@ -90,7 +102,7 @@ def _revision(dataset, *attributes):
 
 
 def _dataset_name(dataset, attr="name"):
-    value = getattr(dataset, attr, None)
+    value = _dataset_attr(dataset, attr)
     return _dataset_text(value) if isinstance(value, str) else None
 
 
