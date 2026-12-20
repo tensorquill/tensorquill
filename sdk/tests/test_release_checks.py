@@ -39,7 +39,7 @@ SDK = ROOT / "sdk"
 CHECK_ARCHIVES = SDK / "packaging" / "check_archives.py"
 CHECK_WHEEL = SDK / "packaging" / "check_wheel.py"
 DRIVER = ROOT / "server" / "examples" / "simulated_ranks.sh"
-LICENSES = {name: (SDK / name).read_bytes() for name in ("LICENSE-APACHE", "LICENSE-MIT")}
+LICENSES = {"LICENSE-MIT": (SDK / "LICENSE-MIT").read_bytes()}
 
 
 def _load(name: str, path: Path):
@@ -52,8 +52,8 @@ def _load(name: str, path: Path):
 # --- X05: the SDK's wheel and sdist ---------------------------------------------------------
 
 SDK_METADATA = (
-    "Metadata-Version: 2.4\nName: tensorquill\nVersion: 0.0.1\nLicense-Expression: Apache-2.0 OR MIT\n"
-    "License-File: LICENSE-APACHE\nLicense-File: LICENSE-MIT\nRequires-Dist: pyarrow>=17\n"
+    "Metadata-Version: 2.4\nName: tensorquill\nVersion: 0.0.1\nLicense-Expression: MIT\n"
+    "License-File: LICENSE-MIT\nRequires-Dist: pyarrow>=17\n"
     "Provides-Extra: torch\nRequires-Dist: torch>=2.6; extra == \"torch\"\n\nThe description.\n"
 )
 SDIST_CRATE = ("hatch_build.py", "rust-toolchain.toml", "server/Cargo.toml", "server/Cargo.lock", "server/src/main.rs",
@@ -170,8 +170,8 @@ def tensorquill_wheel(folder: Path, file_name: str | None = None, *, platform: s
         for record in records:
             if record == "METADATA":
                 wheel.writestr(f"{dist_info}/METADATA", f"Metadata-Version: 2.4\nName: {name}\nVersion: {version}\n"
-                                                        "License-Expression: Apache-2.0 OR MIT\n"
-                                                        "License-File: LICENSE-APACHE\nLicense-File: LICENSE-MIT\n"
+                                                        "License-Expression: MIT\n"
+                                                        "License-File: LICENSE-MIT\n"
                                                         + "".join(f"{line}\n" for line in metadata_lines)
                                                         + "".join(f"Requires-Dist: {r}\n" for r in requires) + "\n")
             else:

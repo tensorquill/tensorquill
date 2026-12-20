@@ -9,7 +9,7 @@
 `wheel` checks the file: its tags; every field of its file name (distribution, version, interpreter, ABI and platform
 tags) against METADATA and WHEEL, since the name is what pip and PyPI read (a build tag is refused, as the release
 builds none); its version against Cargo.toml's (in a checkout) and the `__version__` written in the wheel's own
-tensorquill/__init__.py; both license files and the license expression; that it requires pyarrow alone of every
+tensorquill/__init__.py; the MIT license file and the license expression; that it requires pyarrow alone of every
 install and that nothing in it names `tensorquill-server` as a requirement; the two console scripts; that it holds the
 package and, for a platform, the program `tensorquill-<version>.data/scripts/tensorquill-server`, executable, and for
 `any` no program. Where the program can run on this machine (its platform is this one's), it must report the protocol
@@ -37,7 +37,7 @@ from pathlib import Path
 
 DISTRIBUTION = "tensorquill"
 PROGRAM = "tensorquill-server"
-LICENSES = {"LICENSE-APACHE", "LICENSE-MIT"}
+LICENSES = {"LICENSE-MIT"}
 SCRIPTS = {"tensorquill = tensorquill.evidence:main", "tensorquill-mcp = tensorquill.mcp_server:main"}
 MAX_BYTES = 100 * 1000 * 1000
 # The tags each platform's wheel may carry. `manylinux2014` is the older name of `manylinux_2_17`
@@ -192,7 +192,7 @@ def check_wheel(path: Path, platform: str) -> None:
         written = package_text(wheel, "__init__.py", r'^__version__ = "([^"]+)"$', path.name)
         if written != version:
             fail(f"{path.name}: tensorquill/__init__.py says __version__ {written}, METADATA Version {version}")
-        if get("License-Expression") != ["Apache-2.0 OR MIT"]:
+        if get("License-Expression") != ["MIT"]:
             fail(f"{path.name}: License-Expression is {get('License-Expression')}")
         if set(get("License-File")) != LICENSES:
             fail(f"{path.name}: License-File lines are {get('License-File')}")

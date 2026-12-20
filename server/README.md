@@ -425,4 +425,4 @@ Delete the catalog file, which the start line names, and the next start rebuilds
 
 ## License
 
-Licensed under either of Apache License, Version 2.0 or the MIT license, at your option.
+TensorQuill is licensed under the [MIT License](LICENSE-MIT).

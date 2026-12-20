@@ -151,7 +151,7 @@ def build(image: str) -> None:
         sdk = root / "sdk"
         shutil.copytree(sdk / "src", stage / "sdk" / "src",
                         ignore=shutil.ignore_patterns("__pycache__", "*.egg-info"))
-        for name in ("pyproject.toml", "hatch_build.py", "README.md", "LICENSE-APACHE", "LICENSE-MIT"):
+        for name in ("pyproject.toml", "hatch_build.py", "README.md", "LICENSE-MIT"):
             shutil.copy2(sdk / name, stage / "sdk" / name)
         (stage / "server").mkdir()
         shutil.copy2(root / "server" / "Cargo.toml", stage / "server" / "Cargo.toml")  # the package's version

@@ -2,13 +2,12 @@
 
 They pin what a release must carry: one distribution, `tensorquill`, whose platform wheels carry the
 `tensorquill-server` program (sdk/hatch_build.py), its version written in Cargo.toml and in the package and equal,
-the dual `Apache-2.0 OR MIT` license with both license files shipped, the sdist kept to the package's source and the
+the MIT license with its text shipped, the sdist kept to the package's source and the
 crate's, and no author metadata that the project owner has not chosen yet. The wheel and sdist contents themselves
 are checked by packaging/check_wheel.py and packaging/check_archives.py on real builds (test_release_checks.py holds
 those checks).
 """
 
-import hashlib
 import re
 import subprocess
 from pathlib import Path
@@ -21,9 +20,8 @@ SDK = Path(__file__).resolve().parents[1]
 ROOT = SDK.parent
 SERVER = ROOT / "server"
 
-LICENSE_EXPRESSION = "Apache-2.0 OR MIT"
-LICENSE_FILES = ["LICENSE-APACHE", "LICENSE-MIT"]
-APACHE_SHA256 = "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+LICENSE_EXPRESSION = "MIT"
+LICENSE_FILES = ["LICENSE-MIT"]
 MIT_COPYRIGHT = "Copyright (c) 2026 TensorQuill contributors"
 
 needs_server = pytest.mark.skipif(not (SERVER / "Cargo.toml").exists(), reason="server/ not in this checkout")
@@ -53,9 +51,10 @@ def test_license_file_exists_and_is_not_empty(where, name):
     assert path.stat().st_size > 500, f"{path} is empty or truncated"
 
 
-def test_apache_text_is_the_unmodified_original():
-    text = _read(ROOT / "LICENSE-APACHE")
-    assert hashlib.sha256(text).hexdigest() == APACHE_SHA256, "LICENSE-APACHE differs from the apache.org text"
+def test_the_mit_license_is_the_only_project_license():
+    for folder in (ROOT, SDK, SERVER):
+        if folder.exists():
+            assert sorted(p.name for p in folder.glob("LICENSE-*")) == LICENSE_FILES
 
 
 def test_mit_text_uses_the_project_copyright_line():
@@ -74,7 +73,7 @@ def test_package_license_copies_match_the_root_ones(name):
         assert (SERVER / name).read_bytes() == root, f"server/{name} drifted from the root copy"
 
 
-def test_sdk_license_is_the_dual_spdx_expression():
+def test_sdk_license_is_the_mit_spdx_expression():
     project = _project()
     assert project["license"] == LICENSE_EXPRESSION
     assert project["license-files"] == LICENSE_FILES
@@ -114,10 +113,10 @@ def test_sdist_is_kept_to_the_package_and_the_crate():
     manifest, its lock (the hook builds with --locked), its source, the page's files it compiles in and the toolchain
     pin. Not the tests or examples of either, which would not run from it."""
     sdist = _toml(SDK / "pyproject.toml")["tool"]["hatch"]["build"]["targets"]["sdist"]
-    assert sdist["only-include"] == ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
+    assert sdist["only-include"] == ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-MIT"]
     assert sdist["force-include"] == {
         "../server/Cargo.toml": "server/Cargo.toml", "../server/Cargo.lock": "server/Cargo.lock",
-        "../server/src": "server/src", "../server/ui": "server/ui", "../server/LICENSE-APACHE": "server/LICENSE-APACHE",
+        "../server/src": "server/src", "../server/ui": "server/ui",
         "../server/LICENSE-MIT": "server/LICENSE-MIT", "../rust-toolchain.toml": "rust-toolchain.toml"}
     for source in sdist["force-include"]:
         assert (SDK / source).exists(), source
@@ -160,7 +159,7 @@ def test_nothing_in_the_tree_builds_a_distribution_named_tensorquill_server():
 
 
 @needs_server
-def test_server_crate_ships_both_license_files():
+def test_server_crate_ships_the_mit_license():
     package = _toml(SERVER / "Cargo.toml")["package"]
     include = package.get("include")
     if include is not None:

@@ -1,12 +1,12 @@
-"""Check what a built tensorquill sdist contains, and that its license files are the wheel's.
+"""Check what a built tensorquill sdist contains, and that its license file is the wheel's.
 
     python packaging/check_archives.py <dist-dir>
 
 The folder holds one wheel and one sdist. The sdist is the one the platform wheels are built from: it must carry the
 hook, the toolchain pin and the crate cargo builds the program from (Cargo.toml, Cargo.lock, src/, the page's files in
 ui/), and none of the crate's tests, examples or build output. Fails (exit 1) if tests, examples, experiments or
-bytecode ship in the sdist, if it lacks exactly one PKG-INFO, if that lacks the dual license expression or carries
-author or maintainer fields the project owner has not chosen yet or a License classifier, or if either license file is
+bytecode ship in the sdist, if it lacks exactly one PKG-INFO, if that lacks the MIT license expression or carries
+author or maintainer fields the project owner has not chosen yet or a License classifier, or if the license file is
 missing, truncated, or differs between the two archives, and if either archive lacks one of PACKAGE_FILES (the package's
 sub-folders and the modules in them). The wheel itself (its contents, metadata, requirements and console scripts) is
 checked by packaging/check_wheel.py, which every job that runs this also runs on the wheel.
@@ -17,7 +17,7 @@ import tarfile
 import zipfile
 from pathlib import Path
 
-LICENSES = ["LICENSE-APACHE", "LICENSE-MIT"]
+LICENSES = ["LICENSE-MIT"]
 FORBIDDEN_TOP = {"tests", "test", "examples", "experiments", "docs"}
 FORBIDDEN_SERVER = {"target", "tests", "examples", "fuzz", "packaging"}
 PACKAGE_FILES = ["tensorquill/integrations/__init__.py", "tensorquill/integrations/accelerator.py",
@@ -39,7 +39,7 @@ def check(ok: bool, message: str) -> None:
 
 def check_metadata(text: str, where: str) -> None:
     header = text.split("\n\n", 1)[0]
-    check(re.search(r"^License-Expression: Apache-2\.0 OR MIT$", header, re.M) is not None, f"{where}: License-Expression is not 'Apache-2.0 OR MIT'")
+    check(re.search(r"^License-Expression: MIT$", header, re.M) is not None, f"{where}: License-Expression is not 'MIT'")
     check(sorted(re.findall(r"^License-File: (.+)$", header, re.M)) == LICENSES, f"{where}: License-File lines are not exactly {LICENSES}")
     check(not re.search(r"^(Author|Author-email|Maintainer|Maintainer-email):", header, re.M), f"{where}: has author or maintainer fields")
     check(not re.search(r"^Classifier: License ::", header, re.M), f"{where}: has a License classifier")
@@ -87,7 +87,6 @@ if sdists:
 for lic in LICENSES:
     check(wheel_licenses.get(lic) == sdist_licenses.get(lic), f"{lic} differs between the wheel and the sdist")
     check(len(wheel_licenses.get(lic, b"")) > 500, f"{lic} is missing or truncated")
-check(b"Apache License" in wheel_licenses.get("LICENSE-APACHE", b"") and b"Version 2.0, January 2004" in wheel_licenses.get("LICENSE-APACHE", b""), "LICENSE-APACHE is not the Apache-2.0 text")
 check(b"Copyright (c) 2026 TensorQuill contributors" in wheel_licenses.get("LICENSE-MIT", b""), "LICENSE-MIT lacks the project copyright line")
 
 if problems:

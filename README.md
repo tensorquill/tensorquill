@@ -71,4 +71,4 @@ With a coding agent, through the read-only MCP server over standard input and ou
 
 ## License
 
-Apache-2.0 OR MIT, at your option. Both license files are at the repository root and in each package (`sdk/` and `server/`).
+TensorQuill is licensed under the [MIT License](LICENSE-MIT).

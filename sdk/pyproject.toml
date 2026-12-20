@@ -8,8 +8,8 @@ dynamic = ["version"]
 description = "See inside a PyTorch training run: cheap per-layer capture that survives torch.compile."
 readme = "README.md"
 requires-python = ">=3.11"
-license = "Apache-2.0 OR MIT"
-license-files = ["LICENSE-APACHE", "LICENSE-MIT"]
+license = "MIT"
+license-files = ["LICENSE-MIT"]
 keywords = ["pytorch", "training", "observability", "debugging", "mixture-of-experts", "torch-compile", "profiling"]
 classifiers = [
     "Development Status :: 3 - Alpha",
@@ -59,14 +59,13 @@ pattern = '(?m)^version = "(?P<version>[^"]+)"'
 packages = ["src/tensorquill"]
 
 [tool.hatch.build.targets.sdist]
-only-include = ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-APACHE", "LICENSE-MIT"]
+only-include = ["src/tensorquill", "hatch_build.py", "README.md", "LICENSE-MIT"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "../server/Cargo.toml" = "server/Cargo.toml"
 "../server/Cargo.lock" = "server/Cargo.lock"
 "../server/src" = "server/src"
 "../server/ui" = "server/ui"
-"../server/LICENSE-APACHE" = "server/LICENSE-APACHE"
 "../server/LICENSE-MIT" = "server/LICENSE-MIT"
 "../rust-toolchain.toml" = "rust-toolchain.toml"
 
