@@ -410,3 +410,28 @@ def test_accelerate_resolved_checkpoint_events(tmp_path, automatic):
             handle.remove()
     assert [r["checkpoint"][event]["folder"] for r, event in zip(sink.records, ("save", "load"))] == [str(folder)] * 2
     assert len(sink.records) == 2 and "save" not in sink.records[-1]["checkpoint"]
+
+
+def test_integration_capture_keeps_compiled_hooks():
+    from test_per_block_compile import _hooks
+
+    graphs = []
+
+    def count(graph, inputs):
+        graphs.append(graph)
+        return graph.forward
+
+    accel, model, optimizer = _setup()
+    model.compile(backend=count, fullgraph=True)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, capture="full", mirror_scalars=False) as session:
+        watch_accelerator(session, accelerator=accel, count_microbatches=True, metrics=True)
+        _loop(accel, model, optimizer, torch.randn(1, 3, 4))
+        initial = _hooks(model)
+        for n in range(3):
+            accel.log({"score": 5.}, step=n)
+            _loop(accel, model, optimizer, torch.randn(1, 3, 4))
+            assert _hooks(model) == initial
+    assert _hooks(model) == initial and len(graphs) == 1
+    assert len([r for r in sink.records if "seq" in r]) == 3
+    assert [r["microbatches"] for r in sink.records if "seq" not in r] == [1] * 4

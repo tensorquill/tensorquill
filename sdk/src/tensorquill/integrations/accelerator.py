@@ -38,7 +38,7 @@ class Watch:
         self._accelerator: Any = None
         self._count_microbatches = False
         self._count_step = -1
-        self._count = 0
+        self._backward_total = 0
         self._ambiguous = False
         self._loss: Any = None
         self._loss_step = -1
@@ -220,9 +220,9 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         try:
             if (watch._count_microbatches and step == watch.session.next_step
                     and self.distributed_type not in ("DEEPSPEED", "MEGATRON_LM")):
-                watch._count = watch._count + 1 if step == watch._count_step else 1
+                watch._backward_total = watch._backward_total + 1 if step == watch._count_step else 1
                 watch._count_step = step
-                watch.session.record_microbatches(watch._count)
+                watch.session.record_microbatches(watch._backward_total)
             unscaled = kwargs.get("scale_wrt_gas") is False and self.distributed_type == "DEEPSPEED"
             watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step)
         except Exception:

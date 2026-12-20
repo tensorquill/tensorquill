@@ -389,6 +389,19 @@ def test_the_integrations_are_the_four_modules_that_import_a_framework():
     assert find_integrations(_real()) == set(INTEGRATIONS)
 
 
+def test_trainer_facts_do_not_move_into_core():
+    facts = {"gradient_accumulation_steps", "current_gradient_accumulation_steps", "sync_gradients",
+             "sanity_checking", "handles_gradient_accumulation", "is_main_process", "on_before_optimizer_step",
+             "save_to_json", "_get_output_dir", "_save_checkpoint", "should_evaluate", "precision_plugin"}
+    for path in ("capture.py", "capture_step.py", "disabled.py"):
+        tree = ast.parse(_real()[path])
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Attribute):
+                assert node.attr not in facts, (path, node.lineno)
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                assert node.value not in facts, (path, node.lineno)
+
+
 _KINDS = ("import", "session attribute", "core module attribute", "getattr", "setattr", "hasattr", "delattr")
 
 

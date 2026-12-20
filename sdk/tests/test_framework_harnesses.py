@@ -16,6 +16,8 @@ from pathlib import Path
 import pytest
 import torch
 
+from test_scalar_store_seams import needs_server
+
 SDK = Path(__file__).resolve().parents[1]
 EXAMPLES = SDK / "examples"
 sys.path.insert(0, str(EXAMPLES))
@@ -582,3 +584,46 @@ def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
                     assert "readers" not in session.manifest
             assert plain.records[0]["data"].get("dataset") == want
             assert sum("dataset reader broken" in str(w.message) for w in seen) == (2 if choices == [Broken] else 0)
+
+
+@needs_server
+def test_framework_rows_are_scalar_only(tmp_path, monkeypatch):
+    import time
+
+    accelerate = pytest.importorskip("accelerate")
+    from test_scalar_store_seams import _Server, _entry, _judged
+    import tensorquill
+    from tensorquill import evidence
+    from tensorquill.integrations.accelerator import watch_accelerator
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("TENSORQUILL_TOKEN", raising=False)
+    accel = accelerate.Accelerator(cpu=True)
+    model = torch.nn.Linear(4, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=.01)
+    server = _Server(tmp_path / "store")
+    try:
+        with tensorquill.init(model, run_id="metrics", endpoint=server.endpoint, mirror_scalars=False) as session:
+            watch_accelerator(session, accelerator=accel, metrics=True)
+            for _ in range(3):
+                optimizer.zero_grad()
+                accel.backward(model(torch.ones(2, 4)).square().mean())
+                optimizer.step()
+            accel.log({"score": torch.tensor(1.25), "bad": torch.ones(2)}, step=900)
+            assert session.next_step == 3
+        time.sleep(1.5)
+    finally:
+        server.close()
+    run = tmp_path / "store" / "runs" / "metrics"
+    assert _entry(run)["last_step"] == 2
+    rows = evidence.load_records(run, scalars=True)
+    steps, scalars = evidence.set_apart_scalars(rows)
+    assert [r["step"] for r in steps] == [0, 1, 2]
+    assert [(r["step"], r["seq"], r["scalars"]) for r in scalars] == [(900, 0, {"score": 1.25})]
+    assert evidence.scalar_series(run)["score"] == [[900, 1.25]]
+    assert evidence.load_records(tmp_path / "tensorquill-out" / "metrics.rank0.jsonl", scalars=True) == rows
+    assert _judged(evidence.build_evidence(rows)) == _judged(evidence.build_evidence(steps))
+    judge = evidence.RankJudge()
+    for row in steps:
+        assert judge.feed([dict(row)]) == "ok"
+    assert _judged(judge.evidence()) == _judged(evidence.build_evidence(steps))
