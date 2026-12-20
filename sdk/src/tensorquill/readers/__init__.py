@@ -46,6 +46,26 @@ class _RestoreFailed(RuntimeError):
     """The switch failed and its immediate rollback failed too."""
 
 
+def _gradient_defaults():
+    from .megatron import MegatronGradientReader
+
+    return (MegatronGradientReader,)
+
+
+def _gradient_policy(reader):
+    from .megatron import MegatronGradientReader
+
+    if reader is MegatronGradientReader:
+        return True, reader._notice, reader._zero
+    return False, None, None
+
+
+def _gradient_sharding(modules, trainable, holds_shard):
+    from .megatron import _shard_observation, _SHARD_NOTE, _NO_SHARD_MARK
+
+    return _shard_observation(modules, trainable, holds_shard), _SHARD_NOTE, _NO_SHARD_MARK
+
+
 def _dataset_text(value):
     """Format host metadata, including library version and split objects."""
     import sys

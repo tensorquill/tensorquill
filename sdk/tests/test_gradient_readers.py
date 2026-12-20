@@ -561,3 +561,57 @@ def test_shard_markers_refuse_the_weight_without_reading_device_values(monkeypat
             record = _run(model)
         assert len(said) == 1
         assert record["grad_norms"] == ({"bias": 2.} if mark else {"weight": 5., "bias": 2.})
+
+
+def test_only_the_selected_shipped_reader_gets_buffer_advice():
+    from tensorquill.readers.megatron import MegatronGradientReader
+
+    class Namesake(Moved):
+        name = "megatron"
+
+    models = [nn.Linear(2, 1, bias=False) for _ in range(2)]
+    sinks = [tq.MemorySink(), tq.MemorySink()]
+    for model in models:
+        model.weight.moved_grad = model.weight.main_grad = torch.zeros_like(model.weight)
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with tq.init(models[0], sink=sinks[0], every=1, weights=1, auto_step=False,
+                     gradient_readers=[MegatronGradientReader]) as shipped, tq.init(
+                models[1], sink=sinks[1], every=1, weights=1, auto_step=False, gradient_readers=[Namesake]) as own:
+            for _ in range(3):
+                for model, session in zip(models, (shipped, own)):
+                    with torch.no_grad():
+                        model.weight.add_(1.)
+                    session.step()
+    notices = [str(w.message) for w in seen if "main_grad" in str(w.message)]
+    assert len(notices) == 1 and notices[0].startswith("TensorQuill read the gradient norms of 1 parameter ")
+    for sink in sinks:
+        assert len(sink.records) == 3
+        assert all(record["grad_norms"] == {"weight": 0.} for record in sink.records)
+    why = ("weight changed, but its main_grad was all zero at every read at steps 1 to 1, as when it is read after "
+           "the buffer is zeroed (call session.step() after optimizer.step() and before the next zero_grad_buffer())")
+    assert sinks[0].records[1]["grads_not_read"] == {"weight": why}
+    assert all("grads_not_read" not in record for record in sinks[1].records)
+    assert not _run(models[0], gradient_readers=[]).get("grad_norms")
+    models[1].weight.moved_grad = "unreadable"
+    with pytest.warns(RuntimeWarning, match="gradient reader megatron: unreadable") as notices:
+        record = _run(models[1], gradient_readers=[Namesake])
+    assert len(notices) == 1
+    assert record["grads_not_read"] == {"weight": "gradient reader megatron: unreadable"}
+
+
+def test_gradient_dispatch_does_not_choose_a_library_in_core():
+    import ast
+    from pathlib import Path
+
+    model = nn.Linear(1, 1)
+    model.weight.main_grad = torch.ones_like(model.weight)
+    model.weight.main_param_sharded = True
+    assert any(f["check"] == "sharding" and "main_param_sharded" in f["why"] for f in tq.scan(model))
+    record = _run(model, gradient_readers=[Moved])
+    assert not record.get("grad_norms") and not record.get("grads_not_read")
+    for file in ("capture_gradients.py", "preflight.py"):
+        text = (Path(tq.__file__).parent / file).read_text()
+        assert "readers.megatron" not in text and "MegatronGradientReader" not in text
+        assert not any(isinstance(node, ast.Constant) and node.value == "megatron"
+                       for node in ast.walk(ast.parse(text)))

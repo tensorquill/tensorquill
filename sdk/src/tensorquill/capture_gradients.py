@@ -6,19 +6,14 @@ from typing import Any
 import torch
 
 from .distributed import unwrap_local
-from .readers.megatron import MegatronGradientReader
-from .readers import _reader_error
+from .readers import _gradient_defaults, _gradient_policy, _reader_error
 from .tracker import warn_safely
-
-
-def zero_buffer_reason(start, step):
-    return MegatronGradientReader._zero.format(start=start, step=step)
 
 
 def plan_gradients(model: Any, gradient_readers: Any) -> tuple:
     default = gradient_readers is None
     if default:
-        gradient_readers = (MegatronGradientReader,)
+        gradient_readers = _gradient_defaults()
     if not isinstance(gradient_readers, (tuple, list)):
         raise ValueError("gradient_readers must be a list or tuple of reader classes")
     gradient_readers = tuple(gradient_readers)
@@ -40,9 +35,7 @@ def plan_gradients(model: Any, gradient_readers: Any) -> tuple:
 class _Reader:
     def __init__(self, name, cls, model, default):
         self.name = name
-        self.shipped = cls is MegatronGradientReader
-        self.notice = cls._notice if self.shipped else None
-        self.warn_on_zero = self.shipped
+        self.shipped, self.notice, self.zero_reason = _gradient_policy(cls)
         self.warned = False
         self.selected = True
         self.failure = None

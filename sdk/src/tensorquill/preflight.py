@@ -14,7 +14,7 @@ promise bit-identical replicas) is an `observation`, with its context in `why`. 
 `not_checked` with the reason, never `ok`.
 
 Each check is the rule the capture applies, called here: `capture_options._ownership`,
-`_check_given_optimizers`' rule, `_sharded`, `_shard_observation`, `_holds_shard_view`, `capture_routers._check_router`
+`_check_given_optimizers`' rule, `_sharded`, `_gradient_sharding`, `_holds_shard_view`, `capture_routers._check_router`
 and `_entropy_refusal`, `router_registry.resolve`, `manifest.numerical_settings_block` and the replica judge's
 `bitwise_expected` (`evidence_replica._settings_said`). docs/adr/sdk-capture/pre-flight-role-hardware-mps-rows.md lists every
 check the SDK makes at `init` or at the first step and which of them are here. The module is `preflight`, not `scan`:
@@ -40,7 +40,7 @@ from torch import nn
 
 from . import manifest as _manifest
 from . import router_registry as _router_registry
-from .readers.megatron import _shard_observation, _SHARD_NOTE, _NO_SHARD_MARK
+from .readers import _gradient_sharding
 from .capture_options import (
     _auto_routers, _holds_shard_view, _ownership, _sharded,
 )
@@ -182,16 +182,16 @@ def _sharding(m: _Model, optimizers: Any) -> dict[str, Any]:
             for o in given
         )
 
-    note = _shard_observation(m.modules.values(), m.trainable, holds_shard)
+    note, shard_note, no_mark = _gradient_sharding(m.modules.values(), m.trainable, holds_shard)
     if note:
         seen.append(note)
     if seen:
         return _finding("sharding", OBSERVATION, FOUND,
                         f"the model is sharded across ranks ({'; '.join(seen)}): normal for a large model; the probe "
                         "is then off under FSDP1 (its forward would be a collective) and run by every rank at the same steps "
-                        f"under FSDP2, {_SHARD_NOTE}", seen)
+                        f"under FSDP2, {shard_note}", seen)
     return _finding("sharding", OBSERVATION, OK,
-                    f"no FSDP wrapper or fully_shard module, no sharded DTensor parameter, {_NO_SHARD_MARK} "
+                    f"no FSDP wrapper or fully_shard module, no sharded DTensor parameter, {no_mark} "
                     "DeepSpeed ZeRO is not seen from the model (an optimizer that holds none of its parameters shows it)")
 
 

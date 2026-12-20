@@ -118,7 +118,6 @@ from . import probe_ranks as _probe_ranks
 from . import resume_config as _resume_config
 from . import router_registry as _router_registry
 from . import capture_updates as _updates
-from .capture_gradients import zero_buffer_reason
 from .capture_updates import (
     UPDATES_HOOKS_OFF, UPDATES_NO_OPTIMIZER, _BY_READER, _NO_OPTIMIZER_WHY, _PROFILE_WRAPPER_CODE, _READER_OPTIMIZERS,
     _READER_ROWS, _READER_SKIPPED, _UPDATE_ROWS, _UPDATE_SKIPPED, _ReaderFlag, _bare_step, _keeps_moments, _not_adam,
@@ -780,7 +779,7 @@ class Session:
         by_name = layers is not None and not isinstance(layers, str) and not callable(layers)
         self._layers_named = list(self.layer_names) if by_name else []
         modules = dict(model.named_modules())
-        self._zero_buffers = set()
+        self._zero_buffers: dict[str, str] = {}
         self._routers = dict(plan.routers)
         self._router_problems: dict[str, list[tuple[str, str | None]]] = {name: [] for name in self._routers}
         self._router_traced: dict[str, _Traced] = {name: _Traced() for name in self._routers}
@@ -1306,7 +1305,7 @@ class Session:
         return {"ownership": self._optimizer_ownership(), "held": self._optimizer_ownership(raw=True),
                 "dtypes": self._weight_dtypes, "sixteen": self._weight_16bit,
                 "holders": holders, "foreign": foreign, "read_at_step": read_at_step,
-                "from_main": frozenset(self._zero_buffers)}
+                "zero_reasons": self._zero_buffers.copy()}
 
     def _may_give_back(self, optimizer: Any) -> bool:
         """Whether something could set a gradient on `optimizer`'s parameters between this session's read
@@ -1539,10 +1538,10 @@ class Session:
         if sources:
             notices = {}
             for index, reader in sources.items():
-                if reader.warn_on_zero:
-                    self._zero_buffers.add(self.param_names[index])
+                if reader.zero_reason is not None:
+                    self._zero_buffers[self.param_names[index]] = reader.zero_reason
                 else:
-                    self._zero_buffers.discard(self.param_names[index])
+                    self._zero_buffers.pop(self.param_names[index], None)
                 if reader.notice:
                     notices[reader] = notices.get(reader, 0) + 1
             for reader, count in notices.items():
@@ -2006,9 +2005,9 @@ class Session:
                         if row[3] == 0 and name not in state["had"] and name not in said
                         and name not in self._grad_why_written and name not in exempt
                     }
-                    buffers = seen.get("from_main", ())
+                    buffers = seen.get("zero_reasons", {})
                     moved.update({
-                        name: zero_buffer_reason(since + 1, step) for name, row in zip(names, rows)
+                        name: buffers[name].format(start=since + 1, step=step) for name, row in zip(names, rows)
                         if row[3] == 0 and name in buffers and name in state["had"]
                         and name not in state["nonzero"] and name not in said and name not in self._grad_why_written
                     })
