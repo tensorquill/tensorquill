@@ -235,7 +235,9 @@ class TensorQuillCallback(L.Callback):
             folder = None
             if self.record_folder:
                 try:
-                    if type(trainer.strategy.checkpoint_io) is TorchCheckpointIO:
+                    strategy = trainer.strategy
+                    if (type(strategy).load_checkpoint is L.strategies.Strategy.load_checkpoint
+                            and "load_checkpoint" not in vars(strategy) and type(strategy.checkpoint_io) is TorchCheckpointIO):
                         folder = _parent(trainer.ckpt_path)
                 except Exception:
                     pass

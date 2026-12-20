@@ -785,3 +785,20 @@ def test_only_an_explicit_true_discloses_a_checkpoint_parent(tmp_path):
     callback = TensorQuillCallback(sink=again, record_folder=torch.ones(2))
     _trainer(tmp_path, callback, logger=False).fit(Module(), ckpt_path=tmp_path / "private.ckpt")
     assert "folder" not in again.records[0]["checkpoint"]["load"]
+
+
+def test_directory_restore_keeps_mapping_without_guessing_a_file_parent(tmp_path):
+    class Directory(L.strategies.SingleDeviceStrategy):
+        def load_checkpoint(self, checkpoint_path, *args, **kwargs):
+            return super().load_checkpoint(tmp_path / "shards" / "part.ckpt", *args, **kwargs)
+
+    seed = L.Trainer(default_root_dir=tmp_path, max_steps=1, accelerator="cpu", devices=1,
+                     enable_checkpointing=False, logger=False, enable_progress_bar=False, enable_model_summary=False)
+    seed.fit(Module())
+    seed.save_checkpoint(tmp_path / "shards" / "part.ckpt")
+    sink = tensorquill.MemorySink()
+    trainer = _trainer(tmp_path, TensorQuillCallback(sink=sink, record_folder=True), logger=False,
+                       strategy=Directory("cpu"))
+    trainer.fit(Module(), ckpt_path=tmp_path / "shards")
+    assert sink.records[0]["step"] == 1
+    assert "folder" not in sink.records[0]["checkpoint"]["load"]
