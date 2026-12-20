@@ -563,3 +563,22 @@ def test_failed_second_count_does_not_leave_a_partial_update(monkeypatch):
         _loop(accel, model, opt, torch.ones(2, 2, 4))
         assert not torch.equal(model[-1].bias, before)
     assert not sink.records
+
+
+def test_accelerate_keeps_valid_metrics_beside_unsupported_tensors(monkeypatch):
+
+    accel, model, opt = _setup()
+    sink = tensorquill.MemorySink()
+    to = torch.Tensor.to
+
+    def refuse_one_dtype(value, *args, **kwargs):
+        if value.dtype == torch.int16:
+            raise RuntimeError("unsupported scalar conversion")
+        return to(value, *args, **kwargs)
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session, accelerator=accel, metrics=True)
+        _loop(accel, model, opt, torch.ones(1, 2, 4))
+        with monkeypatch.context() as patch:
+            patch.setattr(torch.Tensor, "to", refuse_one_dtype)
+            accel.log({"valid": 1., "unreadable": torch.ones(1, dtype=torch.int16), "bad": torch.ones(3)}, step=2)
+    assert [r["scalars"] for r in sink.records if "seq" in r] == [{"valid": 1.}]

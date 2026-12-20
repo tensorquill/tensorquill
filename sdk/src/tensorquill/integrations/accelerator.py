@@ -41,6 +41,7 @@ class Watch:
         self._count_step = -1
         self._backward_total = 0
         self._ambiguous = False
+        self._metric_warning = False
         self._restore_close: Any = None
         self._loss: Any = None
         self._loss_step = -1
@@ -294,7 +295,17 @@ def _log(original: Any, self: Any, values: Any, *args: Any, **kwargs: Any) -> An
                 metrics[key] = value
         for watch in watched:
             if metrics and watch in _live():
-                watch.session.log(metrics, step=step)
+                try:
+                    watch.session.log(metrics, step=step)
+                except (TypeError, ValueError, RuntimeError):
+                    # Public log validates the whole dictionary before appending its row.
+                    for name, value in metrics.items():
+                        try:
+                            watch.session.log({name: value}, step=step)
+                        except Exception:
+                            if not watch._metric_warning:
+                                watch._metric_warning = True
+                                warn_safely("TensorQuill could not record an Accelerate metric.")
     except Exception:
         pass
     return result
