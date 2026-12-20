@@ -35,7 +35,13 @@ def test_checkpoint_selection_and_run_manifest(tmp_path, monkeypatch):
     assert keys([Position]) == ["cursor"]
     assert keys((Position, LightningCheckpointReader)) == ["loops", "nested.my_loops", "cursor"]
     monkeypatch.chdir(tmp_path)
-    for invalid in ([Position, Position], ["bad"], [Position()], [object], "position"):
+    class InstanceMethod:
+        name = "needs-instance"
+
+        def data_key(self, key):
+            return True
+
+    for invalid in ([InstanceMethod], [Position, Position], ["bad"], [Position()], [object], "position"):
         with pytest.raises(ValueError, match="checkpoint_readers"):
             tq.init(torch.nn.Linear(2, 2), checkpoint_readers=invalid)
     assert not list(tmp_path.iterdir())

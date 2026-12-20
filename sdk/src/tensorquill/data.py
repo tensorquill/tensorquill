@@ -1535,8 +1535,9 @@ class _CheckpointReaders:
                     or not name.isprintable() or name in choices):
                 raise ValueError("checkpoint_readers need classes with unique printable nonblank names")
             methods = [getattr_static(reader, key, None) for key in ("file_component", "data_key", "layout", "saved_names")]
-            if not any(isinstance(fn, (staticmethod, classmethod)) or callable(fn) for fn in methods):
-                raise ValueError(f"checkpoint_readers: {name} has no checkpoint operation")
+            if not any(isinstance(fn, (staticmethod, classmethod)) for fn in methods) or any(
+                    callable(fn) and not isinstance(fn, (staticmethod, classmethod)) for fn in methods):
+                raise ValueError(f"checkpoint_readers: {name} needs static or class methods")
             choices[name] = reader
         self.choices = tuple(choices.items())
         self.selected = [name for name, reader in self.choices if self.explicit or (

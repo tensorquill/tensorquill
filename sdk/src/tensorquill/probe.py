@@ -1078,7 +1078,7 @@ def check_attention_readers(readers: Any, probe: Any, model: nn.Module) -> list[
     choices: list[_AttentionChoice] = []
     for reader in readers:
         methods = [getattr_static(reader, attr, None) for attr in ("modules", "switch")]
-        if not (getattr_static(reader, "_bindings", None) or
+        if isinstance(reader, type) or not (getattr_static(reader, "_bindings", None) is not None or
                 all(callable(m) or hasattr(type(m), "__get__") for m in methods)):
             raise ValueError(f"attention_readers: a {type(reader).__name__} is not an attention reader: it needs "
                              "callable modules() and switch()")

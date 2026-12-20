@@ -43,7 +43,7 @@ def test_attention_selection_and_manifest(tmp_path, monkeypatch):
     monkeypatch.setenv("WORLD_SIZE", "2")
     with tq.init(Toy(), run_id="probes", probe=PROBE, attention_readers=[hf], sink=tq.MemorySink()) as secondary:
         assert secondary.manifest is None
-    for bad in ([hf, hf], [type("Bad", (HuggingFaceAttentionReader,), {"name": " "})()]):
+    for bad in ([HuggingFaceAttentionReader], [hf, hf], [type("Bad", (HuggingFaceAttentionReader,), {"name": " "})()]):
         with pytest.raises(ValueError, match="attention_readers"):
             tq.init(Toy(), probe=PROBE, attention_readers=bad, sink=tq.MemorySink())
 
