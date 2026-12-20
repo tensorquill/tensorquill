@@ -239,12 +239,43 @@ def test_c21_a_parameter_named_like_a_sampler_or_rng_is_not_that_component():
 
 
 def test_sdk26_a_folder_given_as_a_path_is_the_checkpoint_folder(tmp_path):
-    from types import SimpleNamespace
+    from pathlib import Path
 
-    pytest.importorskip("transformers")
-    pytest.importorskip("accelerate")  # tensorquill.integrations.huggingface imports both
-    from tensorquill.integrations.huggingface import _checkpoint_folder
+    transformers = pytest.importorskip("transformers")
+    pytest.importorskip("accelerate")
+    from tensorquill import MemorySink
+    from tensorquill.integrations.huggingface import TensorQuillCallback
 
-    args, state = SimpleNamespace(output_dir=str(tmp_path / "out")), SimpleNamespace(global_step=3)
-    assert _checkpoint_folder(args, state, tmp_path) == tmp_path
-    assert _checkpoint_folder(args, state, str(tmp_path)) == tmp_path
+    class Model(nn.Linear):
+        def forward(self, x):
+            return {"loss": super().forward(x).square().mean()}
+
+    def train(sink, resume=None):
+        args = transformers.TrainingArguments(
+            output_dir=str(tmp_path), max_steps=1 if resume is None else 2, per_device_train_batch_size=1,
+            save_strategy="steps" if resume is None else "no", save_steps=1, use_cpu=True,
+            disable_tqdm=True, report_to="none",
+        )
+        callback = TensorQuillCallback(sink=sink, record_folder=True)
+        trainer = transformers.Trainer(model=Model(1, 1), args=args, callbacks=[callback],
+                                       train_dataset=[{"x": torch.ones(1)} for _ in range(2)])
+        try:
+            trainer.train(resume_from_checkpoint=resume)
+        finally:
+            callback.close()
+
+    first = MemorySink()
+    train(first)
+    saved = Path(first.records[0]["checkpoint"]["save"]["folder"])
+    folder = saved.rename(tmp_path / "explicit")
+    saved.mkdir()  # A conventional checkpoint name must not override the actual resume path.
+    for given in (folder, str(folder)):
+        sink = MemorySink()
+        train(sink, given)
+        assert [row["step"] for row in sink.records] == [1]
+        assert sink.records[0]["checkpoint"]["load"]["folder"] == str(folder)
+
+    missing = MemorySink()
+    with pytest.raises(ValueError, match="valid checkpoint"):
+        train(missing, tmp_path / "missing")
+    assert not missing.records
