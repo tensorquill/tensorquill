@@ -77,6 +77,8 @@ def test_lightning_records_match_the_plain_loop(tmp_path):
 def test_accelerate_records_match_the_plain_loop(tmp_path):
     if find_spec("accelerate") is None:
         pytest.skip("Accelerate is not installed")
+    extra = compare_training(tmp_path / "extended", "accelerate", extra=True)
+    assert [r["scalars"]["score"] for r in extra if "seq" in r] == [1, 3, 5]
     rows = compare_training(tmp_path, "accelerate")
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
 

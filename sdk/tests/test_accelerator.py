@@ -323,3 +323,43 @@ def test_accelerate_bound_backward_count():
     assert [r.get("microbatches") for r in sink.records] == [2, 2, 1]
     assert all("train/loss" not in r.get("scalars", {}) for r in sink.records)
     assert len(peer.records) == 1 and "microbatches" not in peer.records[0]
+
+
+def test_accelerate_explicit_log_rows(monkeypatch):
+    accel, model, opt = _setup()
+    peer = Accelerator(cpu=True)
+    sink = tensorquill.MemorySink()
+    calls = []
+
+    class Tracker:
+        name = "live"
+
+        def log(self, values, **kwargs):
+            calls.append(kwargs["step"])
+            if kwargs["step"] == 8:
+                raise RuntimeError("tracker failed")
+
+    accel.trackers = [Tracker(), Tracker()]
+    original = Accelerator.log
+    with tensorquill.init(model, sink=sink, mirror_scalars=False) as session:
+        watch = watch_accelerator(session, accelerator=accel, metrics=True)
+        assert watch_accelerator(session, accelerator=accel, metrics=True) is watch
+        log = accel.log
+        values = {"rate": 3., "one": torch.tensor([2.]), "bad": True, "": 7, "v": torch.ones(2),
+                  "object": {}, "meta": torch.empty((), device="meta"), "sparse": torch.ones(1).to_sparse()}
+        for n in (None, -1, True, 1., 0, 9, 9):
+            log(values, step=n)
+        with pytest.raises(RuntimeError, match="tracker failed"):
+            log(values, step=8)
+        peer.log(values, step=5)
+        with monkeypatch.context() as local:
+            local.setattr(Accelerator, "is_main_process", False)
+            log(values, step=12)
+        _loop(accel, model, opt, torch.ones(1, 2, 4))
+        watch.close()
+        log(values, step=14)
+    assert Accelerator.log is original and calls[-1] == 14
+    rows = [r for r in sink.records if "seq" in r]
+    assert [(r["step"], r["seq"]) for r in rows] == [(0, 0), (9, 1), (9, 2)]
+    assert all(r["scalars"] == {"rate": 3., "one": 2.} and "whole" not in r for r in rows)
+    assert [r["step"] for r in sink.records if "seq" not in r] == [0]

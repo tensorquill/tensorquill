@@ -8,6 +8,7 @@ Accelerate is imported only by this module, so the core SDK keeps no dependency 
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from functools import wraps
 from threading import RLock
 from typing import Any
@@ -33,6 +34,7 @@ class Watch:
         self.session = session
         self.loss_name = loss_name
         self.checkpoints = checkpoints
+        self._metrics = False
         self._accelerator: Any = None
         self._count_microbatches = False
         self._count_step = -1
@@ -71,7 +73,7 @@ class Watch:
 
 def watch_accelerator(
     session: Session, *, loss_name: str | None = "train/loss", checkpoints: bool = True, data_wait: bool = True,
-    accelerator: Accelerator | None = None, count_microbatches: bool = False,
+    accelerator: Accelerator | None = None, count_microbatches: bool = False, metrics: bool = False,
 ) -> Watch:
     """Record what goes through any `Accelerator` for `session`'s model, until the session
     or the returned `Watch` is closed.
@@ -114,8 +116,9 @@ def watch_accelerator(
         return watch
     watch._accelerator = accelerator
     watch._count_microbatches = accelerator is not None and count_microbatches is True
-    if accelerator is None and count_microbatches:
-        warn_safely("TensorQuill needs accelerator= to count microbatches.")
+    watch._metrics = accelerator is not None and metrics is True
+    if accelerator is None and (count_microbatches or metrics):
+        warn_safely("TensorQuill needs accelerator= for the requested observations.")
     with _registry_lock:
         for existing in _live():
             if existing.session is session and existing._accelerator is accelerator:
@@ -125,6 +128,8 @@ def watch_accelerator(
             _patch("backward", _backward)
             _patch("save_state", _save_state)
             _patch("load_state", _load_state)
+        if watch._metrics and "log" not in _patches:
+            _patch("log", _log)
         _active.append(watch)
     if data_wait:
         watch._timed_loaders = session.watch_loaders()
@@ -221,6 +226,33 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         except Exception:
             pass
     _restore_if_unused()
+    return result
+
+
+def _log(original: Any, self: Any, values: Any, *args: Any, **kwargs: Any) -> Any:
+    step = args[0] if args else kwargs.get("step")
+    watched = [w for w in _owners(self) if w._metrics]
+    result = original(self, values, *args, **kwargs)
+    if not watched or type(step) is not int or step < 0:
+        return result
+    try:
+        if self.is_main_process is not True or not isinstance(values, Mapping):
+            return result
+        metrics = {}
+        for key, value in values.items():
+            if type(key) is not str or not key:
+                continue
+            if type(value) is float or (type(value) is int and -(2**63) <= value < 2**63):
+                metrics[key] = value
+            elif (type(value) is torch.Tensor and value.layout == torch.strided and not value.is_nested
+                  and not value.is_meta and not value.is_quantized and not value.is_complex()
+                  and value.dtype != torch.bool and value.numel() == 1):
+                metrics[key] = value
+        for watch in watched:
+            if metrics and watch in _live():
+                watch.session.log(metrics, step=step)
+    except Exception:
+        pass
     return result
 
 
