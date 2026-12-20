@@ -445,3 +445,165 @@ def test_checkpoint_sessions_and_worker_handoff(tmp_path):
         closed = list(pool.map(train, ("data_optional", "rng_optional")))
     gc.collect()
     assert all(reference() is None for session, reference in closed)
+
+
+def test_loader_state_follows_checkpoint_selection():
+    from tensorquill.data import load_manifest
+
+    model = torch.nn.Linear(1, 1)
+    for key in ("_num_yielded", "_sampler_iter_yielded"):
+        state = {"cursor": {key: None}}
+        data = {"components": {"data": {"keys": ["cursor"]}}}
+        assert tq.checkpoint_manifest(state) == data
+        assert load_manifest(state, model)["components"] == data["components"]
+        off = {"components": {}, "other": [f"cursor.{key}"], "layout": {}}
+        assert tq.checkpoint_manifest(state, checkpoint_readers=[]) == off
+        assert load_manifest(state, model, checkpoint_readers=[])["other"] == off["other"]
+
+    from tensorquill.readers.torchdata import TorchDataCheckpointReader
+
+    decoy = {"outer": {"upsampler": 1, "_sampler_iter_yielded_extra": 1}}
+    assert tq.checkpoint_manifest(decoy, checkpoint_readers=[])["components"]["data"]["keys"] == [
+        "outer.upsampler", "outer._sampler_iter_yielded_extra"]
+    both = {"_num_yielded": torch.ones(2), "_sampler_iter_yielded": False}
+    state = {"one": {"two": both}, "many": [both, both], "loops": {},
+             "old": {"samples_seen": 0}, "rng": both, "sched": dict(both, last_epoch=0),
+             "opt": dict(both, state={}, param_groups=[]), "amp": dict(both, scale=2, growth_factor=1)}
+    sink = tq.MemorySink()
+    with tq.init(model, auto_step=False, sink=sink) as session:
+        session.checkpoint(state)
+        session.step()
+    note = sink.records[0]["checkpoint"]["save"]
+    assert note == {**tq.checkpoint_manifest(state), "after_step": None}
+    assert "layout" not in note
+    assert note["components"]["data"]["keys"] == ["one.two", "many", "loops", "old"]
+    for kind, key in (("optimizer", "opt"), ("scheduler", "sched"), ("scaler", "amp"), ("rng", "rng")):
+        assert note["components"][kind]["keys"] == [key]
+    for choices, keys in (([Position], ["old"]), ([TorchDataCheckpointReader], ["one.two", "many", "old"])):
+        actual = tq.checkpoint_manifest(state, checkpoint_readers=choices)
+        assert actual["layout"] == {}
+        assert actual["components"]["data"]["keys"] == keys
+
+
+def test_loader_state_refusals_keep_other_components():
+    from test_checkpoint_load_position import _findings
+
+    class Invalid(Position):
+        data_state = staticmethod(42)
+
+    with pytest.raises(ValueError, match="checkpoint_readers"):
+        tq.checkpoint_manifest({}, checkpoint_readers=[Invalid])
+
+    class Miss:
+        name = "miss"
+
+        @staticmethod
+        def data_state(value):
+            return None
+
+    class Answer:
+        name = "position"
+
+        @staticmethod
+        def data_state(value):
+            if reply is RuntimeError:
+                raise RuntimeError(torch.ones(2))
+            return reply
+
+    class Later:
+        name = "later"
+
+        @staticmethod
+        def data_state(value):
+            pytest.fail("tried another reader after a claim or refusal")
+
+    state = {"rng": {}, "cursor": {"count": 1}, "epoch": 4}
+    choices = [Miss, Answer, Later]
+    reply = True
+    assert tq.checkpoint_manifest(state, checkpoint_readers=choices)["components"]["data"]["keys"] == ["cursor"]
+    for reply, text in [(RuntimeError, "RuntimeError"), (False, "expected True or None"),
+                        ("", "no reason given"), ("not\nknown" + "x" * 500, "not known")]:
+        sink = tq.MemorySink()
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter("always")
+            with tq.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, checkpoint_readers=choices) as session:
+                for _ in range(2):
+                    session.checkpoint(state, event="load")
+                    session.step()
+        assert sum("checkpoint reader position" in str(w.message) for w in seen) == 1
+        assert len(sink.records) == 2
+        for record in sink.records:
+            note = record["checkpoint"]["load"]
+            assert note["layout"] == {} and note["contents"]["state"] == "unavailable"
+            why = note["contents"]["why"]
+            assert why.startswith(f"checkpoint reader position (data_state): {text}")
+            assert len(why) < 260 and "tensor(" not in why
+            assert list(note["components"]) == ["rng"] and note["counters"] == {"epoch": 4}
+            evidence = tq.build_evidence(_resuming(note))
+            assert not _findings(evidence, 10)
+            assert any(why in item["reason"] for item in evidence["not_checked"])
+
+
+def _read_state(choices):
+    return tq.checkpoint_manifest({"cursor": {"_num_yielded": 2}}, checkpoint_readers=choices)
+
+
+def test_loader_state_choices_are_session_local():
+    import gc
+    import multiprocessing
+    import pickle
+    import threading
+    import weakref
+    from concurrent.futures import ProcessPoolExecutor
+
+    from test_checkpoint_load_position import _findings
+    from tensorquill.readers.torchdata import TorchDataCheckpointReader
+
+    choices = (TorchDataCheckpointReader,)
+    with ProcessPoolExecutor(1, mp_context=multiprocessing.get_context("spawn")) as child:
+        result = child.submit(_read_state, copy.deepcopy(pickle.loads(pickle.dumps(choices)))).result(30)
+    assert result == {"components": {"data": {"keys": ["cursor"]}}, "layout": {}}
+    barrier = threading.Barrier(2, timeout=10)
+
+    def train(label):
+        class Local:
+            name = "local"
+
+            @staticmethod
+            def data_state(value):
+                return label if "bad" in value else None
+
+        ref = weakref.ref(Local)
+        selected = [Local, *choices] if label == "first" else [Local]
+        names = [reader.name for reader in selected]
+        sink = tq.MemorySink()
+        barrier.wait()
+        with tq.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, checkpoint_readers=selected) as session:
+            selected.clear()
+            Local.name = "later"
+            del Local
+            barrier.wait()
+            assert session.manifest["readers"]["checkpoint"] == names
+            with ThreadPoolExecutor(1) as worker:
+                for key in ("_num_yielded", "bad", "bad"):
+                    worker.submit(session.checkpoint, {"cursor": {key: 1}}).result(5)
+                    session.step()
+        saves = {row["checkpoint"]["save"]["after_step"]: row["checkpoint"]["save"] for row in sink.records}
+        assert ("data" in saves[None]["components"]) == (label == "first")
+        for step in (0, 1):
+            assert saves[step]["contents"]["why"] == f"checkpoint reader local (data_state): {label}"
+        return session, ref
+
+    with warnings.catch_warnings(record=True) as seen, ThreadPoolExecutor(2) as pool:
+        warnings.simplefilter("always")
+        closed = list(pool.map(train, ("first", "second")))
+    assert sum("checkpoint reader local" in str(w.message) for w in seen) == 2
+    gc.collect()
+    assert all(ref() is None for session, ref in closed)
+    with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=tq.MemorySink()) as session:
+        session.checkpoint({"cursor": {"_num_yielded": 1}})
+        session.step()
+        assert "readers" not in session.manifest
+    old = {"components": {"model": {}, "optimizer": {}, "rng": {"files": ["random_states_0.pkl"]}}}
+    assert not _findings(tq.build_evidence(_resuming(old)), 10)
+    assert _findings(tq.build_evidence(_resuming(dict(old, layout={}))), 10) == [("data", "missing")]

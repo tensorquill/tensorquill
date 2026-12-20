@@ -69,7 +69,7 @@ from typing import Any
 import torch
 
 from .jsontext import loads as _json_loads
-from .readers import _checkpoint_defaults, _reader_error, _reason_text, _valid_layout
+from .readers import _checkpoint_counter_fields, _checkpoint_defaults, _reader_error, _reason_text, _valid_layout
 from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
@@ -1536,7 +1536,12 @@ class _CheckpointReaders:
             if (not isinstance(reader, type) or type(name) is not str or not name.strip()
                     or not name.isprintable() or name in choices):
                 raise ValueError("checkpoint_readers need classes with unique printable nonblank names")
-            methods = [getattr_static(reader, key, None) for key in ("file_component", "data_key", "layout", "saved_names")]
+            state = getattr_static(reader, "data_state", None)
+            if state is not None and (not isinstance(state, (staticmethod, classmethod))
+                                      or not callable(state.__func__)):
+                raise ValueError(f"checkpoint_readers: {name} needs a static or class method for data_state")
+            methods = [state, *(getattr_static(reader, key, None) for key in (
+                "file_component", "data_key", "layout", "saved_names"))]
             if not any(isinstance(fn, (staticmethod, classmethod)) for fn in methods) or any(
                     callable(fn) and not isinstance(fn, (staticmethod, classmethod)) for fn in methods):
                 raise ValueError(f"checkpoint_readers: {name} needs static or class methods")
@@ -1563,13 +1568,13 @@ class _CheckpointReaders:
         except Exception as error:
             self.refuse(name, operation, _reader_error(error))
 
-    def data_key(self, key):
+    def identifies_data(self, operation, subject):
         for name, reader in self.choices:
-            answer = self.answer(name, reader, "data_key", key)
+            answer = self.answer(name, reader, operation, subject)
             if answer is True:
                 return True
             if answer is not None:
-                self.refuse(name, "data_key", answer if type(answer) is str else "expected True or None")
+                self.refuse(name, operation, answer if type(answer) is str else "expected True or None")
         return False
 
     def file_component(self, filename):
@@ -1618,14 +1623,15 @@ def _selection(readers):
     return readers if isinstance(readers, _CheckpointReaders) else _CheckpointReaders(readers)
 
 
-def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None) -> tuple[str, dict[str, Any]] | None:
+def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None, *,
+              counter: bool = False) -> tuple[str, dict[str, Any]] | None:
     """The component a state-dict entry holds, with its identities; None when not known.
 
     A name is matched by its last dotted part, so a parameter path inside a model's state
     dict (`model.resampler.weight`) is never taken for a sampler or an RNG state."""
     name = key.rsplit(".", 1)[-1].lower()
     if isinstance(value, (list, tuple)) and value and all(isinstance(v, Mapping) for v in value):
-        found = [_classify(key, v, plan) for v in value]
+        found = [_classify(key, v, plan, counter=counter) for v in value]
         kinds = {f[0] for f in found if f is not None}
         if len(kinds) == 1 and all(f is not None for f in found):
             kind = kinds.pop()
@@ -1633,6 +1639,7 @@ def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None) -> t
             first["count"] = len(value)
             return kind, first
         return None
+    data_name = not counter and any(word in name for word in _DATA_WORDS)
     if isinstance(value, Mapping):
         if "state" in value and "param_groups" in value:
             state = value["state"] if isinstance(value["state"], Mapping) else {}
@@ -1662,9 +1669,10 @@ def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None) -> t
             return "scaler", {"scale": _number(value["scale"]), "growth_tracker": _number(value.get("_growth_tracker"))}
         if "rng" in name or "random" in name:
             return "rng", {}
-        if any(word in name for word in _DATA_WORDS) or (plan is not None and plan.data_key(key)) or any(
-            k in value for k in ("_num_yielded", "_sampler_iter_yielded", "samples_seen")
-        ):
+        if (data_name
+                or (plan is not None and (plan.identifies_data("data_key", key)
+                                          or plan.identifies_data("data_state", value)))
+                or "samples_seen" in value):
             return "data", {}
         tensors = _model_state(name, value)
         if tensors:
@@ -1672,7 +1680,7 @@ def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None) -> t
         return None
     if "rng" in name or "random" in name:
         return "rng", {}
-    if any(word in name for word in _DATA_WORDS) or (plan is not None and plan.data_key(key)):
+    if data_name or (plan is not None and plan.identifies_data("data_key", key)):
         return "data", {}
     return None
 
@@ -1685,7 +1693,7 @@ def checkpoint_manifest(state: Mapping[str, Any], *, checkpoint_readers: Any = N
     of tensors (with any module's `_extra_state` entries) when its name or its keys say it is a
     model's (`_model_state`: a cache of tensors is not); RNG states and a data position by
     the last dotted part of their names (`rng`, `random`;
-    `dataloader`, `sampler`, ...) or a StatefulDataLoader's keys. A mapping that is
+    `dataloader`, `sampler`, ...) or keys recognised by the selected readers. A mapping that is
     none of these is looked into once, so `{"training": {"optimizer": ...}}` is found too.
     Integer counters such as `step`, `global_step` and `epoch` are listed as `counters`.
     No tensor is read except one-element ones (an optimizer's step, a scaler's scale).
@@ -1701,12 +1709,12 @@ def _state_manifest(state, plan):
     other: list[str] = []
     optimizers: list[dict[str, Any]] = []
 
-    def visit(key: str, value: Any, depth: int) -> None:
+    def visit(key: str, value: Any, depth: int, *, counter: bool = False) -> None:
         if key.lower() in _COUNTER_KEYS and _int_or_none(value) is not None:
             counters[key] = int(_int_or_none(value))  # type: ignore[arg-type]
             return
         try:
-            found = _classify(key, value, plan)
+            found = _classify(key, value, plan, counter=counter)
         except _CheckpointRefusal as refusal:
             refusal.mark(manifest)
             return
@@ -1723,7 +1731,8 @@ def _state_manifest(state, plan):
             return
         if depth == 0 and isinstance(value, Mapping) and value:
             for child_key, child in value.items():
-                visit(f"{key}.{child_key}", child, depth + 1)
+                visit(f"{key}.{child_key}", child, depth + 1,
+                      counter=type(child_key) is str and child_key in _checkpoint_counter_fields())
             return
         other.append(key)
 

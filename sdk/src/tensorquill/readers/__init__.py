@@ -57,8 +57,17 @@ def _checkpoint_defaults():
     from .huggingface import HuggingFaceCheckpointReader
     from .lightning import LightningCheckpointReader
     from .peft import PeftCheckpointReader
+    from .torchdata import TorchDataCheckpointReader
 
-    return HuggingFaceCheckpointReader, AccelerateCheckpointReader, LightningCheckpointReader, PeftCheckpointReader
+    return (HuggingFaceCheckpointReader, AccelerateCheckpointReader, LightningCheckpointReader,
+            PeftCheckpointReader, TorchDataCheckpointReader)
+
+
+def _checkpoint_counter_fields():
+    """Counter fields inside a component never name a separate component."""
+    from .torchdata import TorchDataCheckpointReader
+
+    return TorchDataCheckpointReader._iterator_fields
 
 
 def _valid_layout(facts):

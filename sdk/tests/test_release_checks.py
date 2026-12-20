@@ -65,7 +65,8 @@ PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integratio
                  "tensorquill/readers/_routers.py", "tensorquill/readers/accelerate.py",
                  "tensorquill/readers/flash_attn.py", "tensorquill/readers/huggingface.py",
                  "tensorquill/readers/lightning.py", "tensorquill/readers/megatron.py",
-                 "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py")
+                 "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py",
+                 "tensorquill/readers/torchdata.py")
 
 
 def sdk_archives(folder: Path, metadata: list[str] | None = None, text: str = SDK_METADATA,
