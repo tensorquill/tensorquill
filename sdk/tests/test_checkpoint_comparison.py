@@ -239,6 +239,7 @@ def test_c21_a_parameter_named_like_a_sampler_or_rng_is_not_that_component():
 
 
 def test_sdk26_a_folder_given_as_a_path_is_the_checkpoint_folder(tmp_path):
+    import shutil
     from pathlib import Path
 
     transformers = pytest.importorskip("transformers")
@@ -267,8 +268,8 @@ def test_sdk26_a_folder_given_as_a_path_is_the_checkpoint_folder(tmp_path):
     first = MemorySink()
     train(first)
     saved = Path(first.records[0]["checkpoint"]["save"]["folder"])
-    folder = saved.rename(tmp_path / "explicit")
-    saved.mkdir()  # A conventional checkpoint name must not override the actual resume path.
+    # Leave the original as a decoy. Trainer 4.46 cannot reload its NumPy RNG state under torch 2.6.
+    folder = shutil.copytree(saved, tmp_path / "explicit", ignore=shutil.ignore_patterns("rng_state.pth"))
     for given in (folder, str(folder)):
         sink = MemorySink()
         train(sink, given)
