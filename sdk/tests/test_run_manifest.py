@@ -541,3 +541,57 @@ def test_a_sender_older_than_the_manifest_still_streams_and_its_run_reads_as_unc
     block = {"project": "uncategorized", "name": "old-sender", "run_id": "old-sender"}
     assert ev.build_evidence(folder)["run"] == block
     assert json.loads(ev.watch(folder, tmp_path / "all.json", rank="all", polls=1).read_text())["run"] == block
+
+
+def test_checkpoint_statements_reach_the_store_and_judge(tmp_path):
+    from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
+    from test_checkpoint_readers import LocalFolder, _folder
+    from test_judge_worker import _last, _rank_differences
+
+    if not (HAS_BINARY and HAS_PYARROW):
+        pytest.skip("needs the server binary and pyarrow")
+    import pyarrow.parquet as pq
+
+    _folder(tmp_path)
+    records = tmp_path / "records"
+    path = records / "reader.rank0.jsonl"
+    live = tmp_path / "live"
+    server = real_server(live)
+    try:
+        with tensorquill.init(torch.nn.Linear(2, 2), run_id="reader", auto_step=False, quiet=True,
+                              checkpoint_readers=[LocalFolder], sink=tensorquill.JsonlSink(path),
+                              endpoint=server.endpoint) as session:
+            session.step()
+            session.checkpoint_files(tmp_path, event="load")
+            session.step()
+            session.checkpoint_files(tmp_path)
+        reports_current(live, ["reader"])
+    finally:
+        assert server.terminate() == 0
+    rows = tensorquill.load_records(path, all_attempts=True)
+    notes = [row["checkpoint"] for row in rows if row.get("checkpoint")]
+    assert notes[-1]["load"]["layout"] == {"steps_completed": 10, "rng_optional": True}
+    assert notes[-1]["save"]["layout"] == {"rng_optional": True}
+
+    def check_store(store):
+        run = store / "runs" / "reader"
+        manifest = json.loads((run / "run.json").read_text())
+        assert manifest == json.loads((records / "reader.run.json").read_text())
+        assert manifest["readers"]["checkpoint"] == ["lab"]
+        stored = []
+        for part in sorted((run / "rank=0").rglob("*.parquet")):
+            table = pq.ParquetFile(part).read(columns=["checkpoint_json"])
+            stored.extend(json.loads(v) for v in table["checkpoint_json"].to_pylist() if v)
+        assert stored == notes
+        return manifest
+
+    manifest = check_store(live)
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "reader", {0: _last(rows)}), "the checkpoint judged")
+        assert check_store(served.store) == manifest
+        code, detail = served.get("/v1/runs/reader")
+        assert code == 200 and detail["manifest"] == manifest
+        assert _rank_differences(served, "reader", 0, path) == []
+    finally:
+        assert served.stop() == 0, served.said()

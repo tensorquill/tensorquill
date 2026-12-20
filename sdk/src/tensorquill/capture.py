@@ -62,7 +62,6 @@ from .data import (
     optimizer_state_id,
     optimizer_step_value,
     shares_live,
-    trainer_global_step,
 )
 from . import datawait
 from .reply_endings import reply_endings_for
@@ -709,6 +708,7 @@ class Session:
         update_readers: Any = None,
         attention_readers: Any = None,
         gradient_readers: Any = None,
+        checkpoint_readers: Any = None,
         router_readers: Any = None,
         _plan: _Plan | None = None,
         _beat_seconds: float | None = None,
@@ -721,6 +721,7 @@ class Session:
             replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
             mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
             replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
+            checkpoint_readers=checkpoint_readers,
             attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
         )
         self._update_table = plan.update_table if plan.update_table is not None else _updates.EMPTY
@@ -751,6 +752,7 @@ class Session:
 
         params = plan.params
         self._gradient_readers = plan.gradient_readers
+        self._checkpoint_readers = plan.checkpoint_readers
         self._params = [p for _, p in params]
         self._reader_params = tuple(self._params)
         self._param_ids = {id(p) for p in self._params}
@@ -3014,13 +3016,15 @@ class Session:
         beside this one, for the judge to compare; `resume_allowed=` names fields changed on purpose
         (`resume_config.py`). Without `resume_config=` nothing of this runs and no file is touched.
         """
+        readers = self._checkpoint_readers
         if self._closed_call("checkpoint()"):
             return
         waiting = self._load_waiting
         after_step = self._checkpoint_step()
         try:
-            manifest = (load_manifest(state, self._model, model_state=model_state) if event == "load"
-                        else checkpoint_manifest(state))
+            manifest = (load_manifest(state, self._model, model_state=model_state,
+                                      checkpoint_readers=readers) if event == "load"
+                        else checkpoint_manifest(state, checkpoint_readers=readers))
         except Exception:  # noqa: BLE001  nothing in the manifest may stop the training (lane H1, round 5)
             return
         try:
@@ -3050,14 +3054,12 @@ class Session:
 
     def checkpoint_files(self, folder: str | Path, *, event: str = "save", after_step: int | None = None,
                          record_folder: bool = False, resume_config: Any = None, resume_allowed: Any = ()) -> None:
-        """`checkpoint` for a checkpoint folder, as the Hugging Face `Trainer` and Accelerate's
-        `save_state` write: the components are read from the file names (`optimizer.pt`,
-        `scheduler.pt`, `scaler.pt`, `rng_state*.pth` or `random_states_*.pkl`, the model's
-        weights, `trainer_state.json` or `sampler*.bin` for the data position).
+        """Record a checkpoint folder. The selected checkpoint readers classify its files
+        and describe the components and counters that the layout can establish.
 
         At a load the model's weights in the folder are also compared with the model given to
         `init`, by name and shape, as `checkpoint` compares a state dict (`tensors` on the
-        manifest; CHECKPOINT_TENSOR_CONTRACT.md, the folder section): `model.safetensors.index.json`
+        manifest; CHECKPOINT_TENSOR_CONTRACT.md, the folder section): a safetensors index
         and its shards, or the `.safetensors` files, of each of which only the 8-byte header length
         and the JSON header are read, never a tensor's bytes. A folder with only pickled weights
         (`.bin`, `.pt`) is not opened, and a header that cannot be trusted is refused: both read
@@ -3066,9 +3068,9 @@ class Session:
 
         A folder whose contents are not read is still recorded, with no component and `contents: {"state":
         "unavailable", "why": ...}` saying why: named by a URL (`s3://`, `gs://` and the like, never looked at:
-        `remote`), not there (`missing`), not listed (`unreadable`), or holding none of the names above (`layout`,
-        as an OLMo-core checkpoint folder). Nothing in the folder is opened then, and the readers list a resume judged
-        from it under `not_checked`, never a component missing. With `record_folder=True` the folder is on the record
+        `remote`), not there (`missing`), not listed (`unreadable`), or unrecognized (`layout`).
+        Component checks then read `not_checked`. A listed folder can still supply independent
+        tensor evidence. With `record_folder=True` the folder is on the record
         as the text given too (`folder`: a path can hold a user's or a bucket's name, so it is written only when asked
         for), except a URL's userinfo, query and fragment, which can hold a key, a password or a signed token: they
         are taken out, and `folder_removed` names them.
@@ -3085,6 +3087,7 @@ class Session:
         `after_step=` names the step the loaded checkpoint was saved after (the step OLMo-core's folder name holds),
         written on the load as `saved_after_step`; the load is still on the first step after it. Run on macOS with
         Python 3.12 and PyTorch 2.15.0, Dec 17, 2026."""
+        readers = self._checkpoint_readers
         if self._closed_call("checkpoint_files()"):
             return
         waiting = self._load_waiting
@@ -3094,8 +3097,9 @@ class Session:
         text = os.fspath(folder)
         text = text.decode(errors="replace") if isinstance(text, bytes) else text
         names, why = list_folder(text)
-        manifest = files_manifest(names or ())
-        if why is None and not manifest["components"]:
+        manifest = files_manifest(names or (), plan=readers,
+                                  folder=text if event == "load" and names is not None else None)
+        if why is None and not manifest["components"] and "contents" not in manifest:
             why = "layout"
         if why is not None:
             manifest["contents"] = {"state": "unavailable", "why": why}
@@ -3104,11 +3108,9 @@ class Session:
             if removed:
                 manifest["folder_removed"] = removed
         if event == "load":
-            step = trainer_global_step(text, names) if names is not None else None
-            if step is not None:
-                manifest["counters"] = {"global_step": step}
             try:
-                manifest["tensors"] = (folder_tensor_coverage(folder, self._model, names) if names is not None
+                manifest["tensors"] = (folder_tensor_coverage(folder, self._model, names, plan=readers)
+                                       if names is not None
                                        else dict(FOLDER_TENSORS))
             except Exception:  # noqa: BLE001  nothing here may stop the training
                 manifest["tensors"] = {**FOLDER_TENSORS, "why": "error"}
@@ -5292,6 +5294,7 @@ class Session:
                 self._not_a_step.end()
             self._closed, self._close_owed = True, False
             self._gradient_readers = ()
+            self._checkpoint_readers = None
             self._probe_state.readers = []
             self._reader_params = ()
             self._step_account.clear_on_close()
@@ -6201,6 +6204,7 @@ def init(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    checkpoint_readers: Any = None,
     router_readers: Any = None,
 ) -> Session | DisabledSession:
     """Start capturing `model`. Call after `model.to(device)` and before the model's first compiled call.
@@ -6503,6 +6507,10 @@ def init(
             disables it. Each class declares a unique name and takes the model at construction.
             When .grad is absent, read(parameter) returns a local dense floating tensor, None to
             pass or a reason string to refuse. See the SDK README for the optional begin_read hook.
+        checkpoint_readers: ordered classes for checkpoint files, data keys, layout statements
+            and saved names. None selects the shipped readers. A list or tuple replaces them,
+            including an empty list to disable recognition. Pass the same selection to
+            load_manifest or checkpoint_manifest when taking a note before init.
         attention_readers: ordered reader instances for the probe. None selects the shipped default.
             A list or tuple replaces it. Empty leaves only native scaled_dot_product_attention. A reader
             observes calls or switches modules for this pass and puts them back afterwards. A module
@@ -6666,6 +6674,7 @@ def init(
         replica_params=replica_params, scaler=scaler, ends_step=ends_step, auto_step=auto_step,
         mirror_scalars=mirror_scalars, start_step=start_step, token_entropy=token_entropy,
         replica_probe=replica_probe, optimizers=optimizers, updates=updates, update_readers=update_readers,
+        checkpoint_readers=checkpoint_readers,
         attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
     )
     undo: list[Callable[[], Any]] = []
@@ -6703,6 +6712,8 @@ def init(
             if plan.auto is not None and plan.auto.entry is not None:
                 run_manifest.setdefault("readers", {})["router"] = [plan.auto.entry.family]
             attention = [r.name for r in plan.attention_readers if r.selected]
+            if plan.checkpoint_readers.selected:
+                run_manifest.setdefault("readers", {})["checkpoint"] = plan.checkpoint_readers.selected
             if attention:
                 run_manifest.setdefault("readers", {})["attention"] = attention
             if records_file is not None and run.run_id:

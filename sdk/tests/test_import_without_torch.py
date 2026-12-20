@@ -370,3 +370,31 @@ assert 'torch' not in {k for k, v in sys.modules.items() if v is not None}
     for mark in ("_attn_implementation", "flash_attn", "_flash_fn", "flash_attention_", "FlashAttention",
                  "HuggingFaceAttentionReader", "olmo_core"):
         assert mark not in core
+
+
+def test_checkpoint_reader_boundaries_without_torch(tmp_path):
+    done = _run(tmp_path, BLOCK + """
+sys.modules.update(dict.fromkeys(('lightning', 'peft', 'accelerate', 'transformers')))
+from tensorquill.readers.huggingface import HuggingFaceCheckpointReader
+from tensorquill.readers.accelerate import AccelerateCheckpointReader
+from tensorquill.readers.lightning import LightningCheckpointReader
+from tensorquill.readers.peft import PeftCheckpointReader
+from tensorquill.data_checks import _layout
+for reader, note, facts in (
+    (LightningCheckpointReader, {'other':['pytorch-lightning_version']}, {'rng_optional':True}),
+    (AccelerateCheckpointReader, {'components':{'rng':{'files':['random_states_0.pkl']}}}, {'data_optional':True}),
+    (HuggingFaceCheckpointReader, {'components':{'data':{'files':['trainer_state.json']}},
+                                   'counters':{'global_step':7}}, {'steps_completed':7}),
+):
+    assert reader.layout(note, read_json=None) == facts
+    assert _layout(note) == facts
+    assert _layout(dict(note, layout={})) == {}
+assert PeftCheckpointReader.name == 'peft'
+assert 'torch' not in {k for k, v in sys.modules.items() if v is not None}
+""")
+    assert done.returncode == 0, done.stderr
+    for module in ("capture", "data", "data_checks"):
+        core = (SRC / "tensorquill" / (module + ".py")).read_text()
+        for mark in ("trainer_state.json", "pytorch-lightning_version", "adapter_config.json",
+                     "peft_config", "active_adapter", "random_states_", '"loops"'):
+            assert mark not in core

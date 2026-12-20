@@ -23,9 +23,10 @@ FORBIDDEN_SERVER = {"target", "tests", "examples", "fuzz", "packaging"}
 PACKAGE_FILES = ["tensorquill/integrations/__init__.py", "tensorquill/integrations/accelerator.py",
                  "tensorquill/integrations/huggingface.py", "tensorquill/integrations/lightning.py",
                  "tensorquill/integrations/olmo_core.py", "tensorquill/readers/__init__.py",
-                 "tensorquill/readers/_routers.py", "tensorquill/readers/flash_attn.py",
-                 "tensorquill/readers/huggingface.py", "tensorquill/readers/megatron.py",
-                 "tensorquill/readers/olmo_core.py"]
+                 "tensorquill/readers/_routers.py", "tensorquill/readers/accelerate.py",
+                 "tensorquill/readers/flash_attn.py", "tensorquill/readers/huggingface.py",
+                 "tensorquill/readers/lightning.py", "tensorquill/readers/megatron.py",
+                 "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py"]
 SDIST_CRATE = ["hatch_build.py", "rust-toolchain.toml", "server/Cargo.toml", "server/Cargo.lock", "server/src/main.rs",
                "server/ui/index.html"]
 problems: list[str] = []

@@ -151,7 +151,8 @@ class TensorQuillCallback(L.Callback):
         from ..data import load_manifest
 
         try:
-            self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"))
+            self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"),
+                                         checkpoint_readers=self.init_kwargs.get("checkpoint_readers"))
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
             self._loaded = None
             warn_safely(f"TensorQuillCallback could not take the note of the checkpoint loaded ({brief_error(error)}), so the load "

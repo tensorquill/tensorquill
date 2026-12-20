@@ -113,3 +113,56 @@ def test_transformers_flash_binding(monkeypatch):
     assert "error" not in probe and len(probe["attention"]) == 2, probe
     assert "attention_not_read" not in probe and "attention_note" not in probe
     assert utils._flash_fn is _dense and model.config._attn_implementation == "flash_attention_2"
+
+
+def _restore_with_readers(callback, folder, package):
+    from types import SimpleNamespace
+
+    import torch
+    import tensorquill as tq
+
+    assert Path(tq.__file__).resolve() == package
+    model = torch.nn.Linear(2, 2)
+    trainer = SimpleNamespace(precision_plugin=None, global_step=0, is_global_zero=True)
+    callback.init_kwargs["sink"] = tq.MemorySink()
+    callback.init_kwargs["probe"] = torch.ones(2, 2)
+    callback.on_load_checkpoint(trainer, model, {"state_dict": model.state_dict(), "cursor": 1,
+                                                 "loops": {}, "global_step": 4})
+    callback.on_train_start(trainer, model)
+    callback.session.step()
+    callback.session.close()
+    [row] = callback.init_kwargs["sink"].records
+    assert row["step"] == 4
+    assert row["checkpoint"]["load"]["components"]["data"]["keys"] == ["cursor"]
+    folder.joinpath("readers.json").write_text(json.dumps(callback.session.manifest["readers"]))
+
+
+def test_checkpoint_selection_survives_spawn(tmp_path):
+    import copy
+    import multiprocessing
+    import pickle
+
+    pytest.importorskip("lightning.pytorch")
+    import tensorquill as tq
+    from tensorquill.integrations.lightning import TensorQuillCallback
+    from tensorquill.readers.flash_attn import FlashAttentionReader
+    from test_checkpoint_readers import Position
+    from test_router_readers import registry, _entry, _one_layer
+
+    routers = registry.register(_entry(layers=_one_layer))
+    callback = TensorQuillCallback(run_id="child", auto_step=False, checkpoint_readers=[Position],
+                                   attention_readers=[FlashAttentionReader()], router_readers=routers)
+    for restored in (copy.deepcopy(callback), pickle.loads(pickle.dumps(callback))):
+        assert restored.init_kwargs["checkpoint_readers"] == [Position]
+        assert restored.init_kwargs["router_readers"] == routers
+        assert isinstance(restored.init_kwargs["attention_readers"][0], FlashAttentionReader)
+    child = multiprocessing.get_context("spawn").Process(
+        target=_restore_with_readers, args=(restored, tmp_path, Path(tq.__file__).resolve()))
+    child.start()
+    child.join(60)
+    if child.is_alive():
+        child.terminate()
+        child.join(10)
+        pytest.fail("the spawned callback did not return")
+    assert child.exitcode == 0
+    assert json.loads((tmp_path / "readers.json").read_text())["checkpoint"] == ["position"]

@@ -42,6 +42,7 @@ from .capture_stats import LayerFilter, _DTensor, _select_layers
 from .capture_routers import Router, _AutoIndices, _PositionLogits, _check_router, _entropy_refusal
 from .capture_updates import check_readers
 from .capture_gradients import plan_gradients
+from .data import _CheckpointReaders
 
 
 WEIGHT_EVERY = 50
@@ -215,6 +216,7 @@ class _Plan:
     probe_ranks: bool = False
     attention_readers: tuple[Any, ...] = ()
     gradient_readers: tuple[Any, ...] = ()
+    checkpoint_readers: Any = None
 
 
 def _auto_routers(found: Any) -> dict[str, Router]:
@@ -272,6 +274,7 @@ def _plan_session(
     update_readers: Any = None,
     attention_readers: Any = None,
     gradient_readers: Any = None,
+    checkpoint_readers: Any = None,
     router_readers: Any = None,
 ) -> _Plan:
     """Every check `init` and `Session` make of the model and the options, and what they work
@@ -380,6 +383,7 @@ def _plan_session(
         entropy_refused=entropy_refused, update_table=update_table, probe_ranks=probe_ranks,
         attention_readers=tuple(readers),
         gradient_readers=plan_gradients(model, gradient_readers),
+        checkpoint_readers=_CheckpointReaders(checkpoint_readers, model),
     )
 
 

@@ -34,6 +34,7 @@ from typing import Any
 from .evidence_system import _count as _int
 from .identity import check as _check_identity
 from .identity import in_list
+from .readers import _valid_layout
 
 DATA_STALL_STEPS = 3
 ORDER_MIN_BATCHES = 3
@@ -691,32 +692,17 @@ def _expected_components(lr_varies: bool, scale_seen: bool, data: bool = True, r
             *(["rng"] if rng else []), *(["data"] if data else [])]
 
 
-def _accelerate_folder(components: Mapping[str, Any]) -> bool:
-    """Whether a folder's manifest is one Accelerate's `save_state` wrote: its RNG states are `random_states_<n>.pkl`.
-    Accelerate writes a sampler's or a loader's file there only for a `SeedableRandomSampler` or a stateful loader
-    (`save_accelerator_state` in accelerate's checkpointing.py), so a folder without one lacks no data position by
-    design (lane H1, Dec 5, 2026)."""
-    rng = components.get("rng")
-    files = rng.get("files") if isinstance(rng, Mapping) else None
-    return isinstance(files, list) and any(isinstance(f, str) and f.lower().startswith("random_states") for f in files)
+def _layout(manifest: Mapping[str, Any]) -> dict[str, Any]:
+    """Read capture's statements. Only older notes need the shipped recognizers."""
+    if "layout" in manifest:
+        return manifest["layout"] if _valid_layout(manifest["layout"]) else {}
+    from .readers import _checkpoint_defaults
 
-
-def _lightning(manifest: Mapping[str, Any]) -> bool:
-    """Whether a manifest is of a Lightning checkpoint (its `pytorch-lightning_version` key): Lightning saves no RNG state
-    by design (it seeds with `seed_everything`), so its checkpoint lacks none (lane H1)."""
-    other = manifest.get("other")
-    return isinstance(other, list) and "pytorch-lightning_version" in other
-
-
-def _global_step_trusted(manifest: Mapping[str, Any]) -> bool:
-    """Whether a load's `global_step` is the step it resumes at: a Lightning checkpoint's, or a Hugging Face Trainer
-    folder's (its `trainer_state.json`), both a count of the optimizer steps done. In a dict of the caller's own it may be
-    the index of the last step taken, or anything, so it places nothing there (lane H1, round 5)."""
-    if _lightning(manifest):
-        return True
-    data = _components(manifest).get("data")
-    files = data.get("files") if isinstance(data, Mapping) else None
-    return isinstance(files, list) and "trainer_state.json" in files
+    facts = {}
+    for reader in _checkpoint_defaults():
+        if hasattr(reader, "layout"):
+            facts.update(reader.layout(manifest, read_json=None) or {})
+    return facts
 
 
 def _identity(components: Mapping[str, Any], name: str, key: str) -> float | None:
@@ -755,7 +741,7 @@ def _presence(components: Mapping[str, Any], lr_varies: bool, scale_seen: bool, 
     SGD with momentum 0 keeps no state at all (it writes `momentum_buffer` only with momentum), so its every checkpoint
     is empty (lane H1)."""
     findings: list[dict[str, Any]] = []
-    for name in _expected_components(lr_varies, scale_seen, data and not _accelerate_folder(components), rng):
+    for name in _expected_components(lr_varies, scale_seen, data, rng):
         if name not in components:
             findings.append({"component": name, "finding": "not_identified" if name == "model" else "missing"})
     optimizer = components.get("optimizer")
@@ -767,9 +753,9 @@ def _presence(components: Mapping[str, Any], lr_varies: bool, scale_seen: bool, 
 
 def _tensor_findings(load: Any) -> list[dict[str, Any]]:
     """The tensors a load compared with the model (CHECKPOINT_TENSOR_CONTRACT.md, section 4): only where it compared.
-    For a `peft` adapter's checkpoint (lane H1, round 3): one that is another adapter's than the active one
+    For an adapter's checkpoint (lane H1, round 3): one that is another adapter's than the active one
     (`adapter_not_active`: it compares whole with that adapter, or its folder is named for it), and one whose
-    `adapter_config.json` differs from the adapter's live configuration in a key that changes what it loads
+    saved configuration differs from the adapter's live configuration in a key that changes what it loads
     (`adapter_config_differs`)."""
     tensors = load_tensors(load)
     if tensors is None or tensors.get("state") != "compared":
@@ -921,6 +907,19 @@ CONTENTS_NOT_READ = {
 }
 
 
+def _reader_problem(manifest, key="contents"):
+    if not isinstance(manifest, Mapping) or "layout" not in manifest:
+        return None
+    if key == "contents" and not _valid_layout(manifest["layout"]):
+        return "invalid checkpoint layout"
+    body = manifest.get(key)
+    if isinstance(body, Mapping) and body.get("state") == "unavailable":
+        why = body.get("why")
+        if isinstance(why, str) and why.startswith("checkpoint reader "):
+            return why
+    return None
+
+
 def _state_findings(
     first: Mapping[str, Any],
     resumed_at: int,
@@ -935,8 +934,8 @@ def _state_findings(
     """What a resume at an attempt's start did not bring back, where the list came from, and whether anything was
     checked: the rule as it stood at 2fb75ebc, with three changes that each remove a false incident and lose no fault
     (lane H1, round 4): an optimizer saved empty whose snapshot shows it keeps no state after the step either (SGD
-    without momentum) is no `empty_in_checkpoint`; a Lightning checkpoint lacks no RNG state; an Accelerate folder lacks
-    no data position. Since Dec 10, 2026 the scheduler's `last_epoch` is judged by
+    without momentum) is no `empty_in_checkpoint`; the layout can mark RNG state or data position optional.
+    Since Dec 10, 2026 the scheduler's `last_epoch` is judged by
     `_scheduler_position` against `saves` (the run's recorded saves before the resume, oldest first), and a reason it
     could not be compared is added to `unjudged`. Since Dec 17, 2026 a manifest whose folder's contents were not read
     (`contents` unavailable, `Session.checkpoint_files`) is not compared at all: no component is
@@ -950,14 +949,22 @@ def _state_findings(
         (saved[1], "save") if saved is not None else (None, None)
     )
     contents = manifest.get("contents") if manifest is not None else None
-    if isinstance(contents, Mapping) and contents.get("state") == "unavailable":
+    problem = _reader_problem(manifest)
+    if unjudged is not None and (tensor_problem := _reader_problem(manifest, "tensors")):
+        unjudged.append(tensor_problem)
+    if problem:
+        if unjudged is not None:
+            unjudged.append(problem)
+    elif isinstance(contents, Mapping) and contents.get("state") == "unavailable":
         if unjudged is not None:
             unjudged.append(f"the contents of the {source}'s folder were not read "
                             f"({CONTENTS_NOT_READ.get(contents.get('why'), 'unavailable')}), so no component is compared")
     elif manifest is not None:
         checked = True
         components = _components(manifest)
-        findings += _presence(components, lr_varies, first_scale is not None, True, snapshot, not _lightning(manifest))
+        facts = _layout(manifest)
+        findings += _presence(components, lr_varies, first_scale is not None, not facts.get("data_optional"),
+                              snapshot, not facts.get("rng_optional"))
         last_epoch = _last_epoch(components)
         if last_epoch is not None:
             placed, why = _scheduler_position(last_epoch, resumed_at, saves)
@@ -1105,7 +1112,7 @@ def _slim(manifest: Mapping[str, Any]) -> dict[str, Any]:
     slim: dict[str, Any] = {"components": {
         name: {k: copy.deepcopy(v) for k, v in body.items() if k not in ("keys", "keys_hash", "files", "tensors")}
         if isinstance(body, Mapping) else {} for name, body in _components(manifest).items()}}
-    for key in ("counters", "optimizers", "other", "shares_live", "state_id", "contents"):
+    for key in ("counters", "optimizers", "other", "shares_live", "state_id", "contents", "layout"):
         if key in manifest:
             slim[key] = copy.deepcopy(manifest[key])
     if manifest.get("after_load") is True:
@@ -1239,6 +1246,9 @@ class ResumeState:
                 findings.append({"component": "optimizer", "finding": "empty", "entries_after": after})
         findings += _tensor_findings(load)
         self._entry(attempt, step, load)
+        for key in ("contents", "tensors"):
+            if problem := _reader_problem(load, key):
+                self.state_skipped.append({"check": "resume_state", "step": step, "rank": self.rank, "reason": problem})
         self._change(attempt, step, findings, fresh=where)
 
     def _place(self, load: Mapping[str, Any], step: int, saves: list[tuple[int, Mapping[str, Any]]],
@@ -1250,9 +1260,8 @@ class ResumeState:
         matched = [(a, save) for a, save in saves if a < step and _is_save(save, load)]
         if len({a for a, _ in matched}) == 1:
             return matched[-1][0] + 1, "save", matched[-1][1]
-        counters = load.get("counters")
-        value = _int(counters.get("global_step")) if isinstance(counters, Mapping) else None
-        if value is not None and value >= 0 and not matched and _global_step_trusted(load):
+        value = _int(_layout(load).get("steps_completed"))
+        if value is not None and value >= 0 and not matched:
             return value, "global_step", None
         return None
 
@@ -1304,7 +1313,7 @@ class ResumeState:
         """A load recorded on a later row of an attempt: a rollback in the same process, an EMA swap, a restore of the
         best weights (lane H1, round 4). Only what the checkpoint holds is judged, and only where the records show it:
 
-        - Always: its tensors (`missing_tensors`, `shape_differs`, a peft adapter's identity and configuration); each
+        - Always: its tensors (`missing_tensors`, `shape_differs`, an adapter's identity and configuration); each
           optimizer it holds against the live one that loaded it (`_optimizer_findings`); and a checkpoint kept in memory
           and moved on by training since an earlier load or save of it (`_changed_since`). No component is expected: a
           checkpoint of the model alone (an EMA swap) lacks nothing.
@@ -1323,6 +1332,9 @@ class ResumeState:
         nor one it was moved on since; for any later load it is a save like any other. Records written before capture
         wrote the mark, and records no session wrote, carry none and are read as before."""
         rank = self.rank
+        problem = _reader_problem(load)
+        if problem:
+            self.state_skipped.append({"check": "resume_state", "step": step, "rank": rank, "reason": problem})
         after = _int(load.get("after_step")) is not None
         findings = _tensor_findings(load)
         self._entry(attempt, step, load)

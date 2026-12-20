@@ -45,6 +45,10 @@ costs one C loop over the batch's types beside the one that packs it.
 from __future__ import annotations
 
 import collections
+from inspect import getattr_static
+from .readers import _checkpoint_defaults, _reader_error, _valid_layout
+from .tracker import warn_safely
+import copy
 import copyreg
 import functools
 import hashlib
@@ -68,7 +72,7 @@ from typing import Any
 import torch
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
-_DATA_WORDS = ("dataloader", "data_loader", "sampler", "data_state", "data_position", "loops", "dataset")
+_DATA_WORDS = ("dataloader", "data_loader", "sampler", "data_state", "data_position", "dataset")
 _COUNTER_KEYS = ("step", "global_step", "epoch", "iteration", "steps", "global_steps")
 _MAX_OTHER = 20
 
@@ -1510,14 +1514,115 @@ def _model_state(name: str, value: Mapping[Any, Any]) -> int:
     return 0
 
 
-def _classify(key: str, value: Any) -> tuple[str, dict[str, Any]] | None:
+class _CheckpointRefusal(Exception):
+    def note(self):
+        return {"components": {}, "layout": {}, "contents": {"state": "unavailable", "why": str(self)}}
+
+
+class _CheckpointReaders:
+    """An ordered selection fixed for one session or standalone call."""
+
+    def __init__(self, readers: Any, model: Any = None):
+        self.explicit = readers is not None
+        if not self.explicit:
+            readers = _checkpoint_defaults()
+        if not isinstance(readers, (tuple, list)):
+            raise ValueError("checkpoint_readers must be a list or tuple of reader classes")
+        choices = {}
+        for reader in tuple(readers):
+            name = getattr_static(reader, "name", None)
+            if (not isinstance(reader, type) or type(name) is not str or not name.strip()
+                    or not name.isprintable() or name in choices):
+                raise ValueError("checkpoint_readers need classes with unique printable nonblank names")
+            methods = [getattr_static(reader, key, None) for key in ("file_component", "data_key", "layout", "saved_names")]
+            if not any(isinstance(fn, (staticmethod, classmethod)) or callable(fn) for fn in methods):
+                raise ValueError(f"checkpoint_readers: {name} has no checkpoint operation")
+            choices[name] = reader
+        self.choices = tuple(choices.items())
+        self.selected = [name for name, reader in self.choices if self.explicit or (
+            model is not None and hasattr(reader, "_matches") and reader._matches(model))]
+
+        self._warned: dict[str, object] = {}
+
+    def refuse(self, name, operation, reason):
+        detail = " ".join(reason.split())[:200].encode("utf-8", "replace").decode() or "no reason given"
+        message = f"checkpoint reader {name} ({operation}): {detail}"
+        token = object()
+        if self._warned.setdefault(name, token) is token:
+            warn_safely(f"TensorQuill could not read a checkpoint with {message}")
+        raise _CheckpointRefusal(message)
+
+    def answer(self, name, reader, operation, subject):
+        if getattr_static(reader, operation, None) is None:
+            return None
+        try:
+            return getattr(reader, operation)(subject)
+        except Exception as error:
+            self.refuse(name, operation, _reader_error(error))
+
+    def data_key(self, key):
+        for name, reader in self.choices:
+            answer = self.answer(name, reader, "data_key", key)
+            if answer is True:
+                return True
+            if answer is not None:
+                self.refuse(name, "data_key", answer if type(answer) is str else "expected True or None")
+        return False
+
+    def file_component(self, filename):
+        weak = None
+        for name, reader in self.choices:
+            suffix_match = getattr_static(reader, "_weak_model", False) is True
+            if weak and not suffix_match:
+                continue
+            answer = self.answer(name, reader, "file_component", filename)
+            if answer is None:
+                continue
+            if type(answer) is not str or answer not in COMPONENTS:
+                self.refuse(name, "file_component", answer if type(answer) is str else "invalid component")
+            if answer != "model" or not suffix_match:
+                return answer
+            weak = answer
+        return weak
+
+    def describe(self, manifest, read_json=None):
+        facts, owners = {}, {}
+        for name, reader in self.choices:
+            try:
+                if read_json is not None and getattr_static(reader, "_counters", None) is not None:
+                    counters = reader._counters(read_json)
+                    if counters:
+                        manifest["counters"] = counters
+                if getattr_static(reader, "layout", None) is None or (
+                        read_json is None and getattr_static(reader, "_load_only", False) is True):
+                    continue
+                answer = reader.layout(copy.deepcopy(manifest), read_json=read_json)
+            except Exception as error:
+                self.refuse(name, "layout", _reader_error(error))
+            if answer is None:
+                continue
+            if not _valid_layout(answer):
+                self.refuse(name, "layout", answer if type(answer) is str else "invalid statements")
+            for key, value in answer.items():
+                if key in facts and facts[key] != value:
+                    self.refuse(name, "layout", f"{key} conflicts with {owners[key]}")
+                owners[key], facts[key] = name, value
+        if facts or self.explicit:
+            manifest["layout"] = facts
+
+
+def _selection(readers):
+    return readers if isinstance(readers, _CheckpointReaders) else _CheckpointReaders(readers)
+
+
+def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None) -> tuple[str, dict[str, Any]] | None:
     """The component a state-dict entry holds, with its identities; None when not known.
 
     A name is matched by its last dotted part, so a parameter path inside a model's state
     dict (`model.resampler.weight`) is never taken for a sampler or an RNG state."""
     name = key.rsplit(".", 1)[-1].lower()
     if isinstance(value, (list, tuple)) and value and all(isinstance(v, Mapping) for v in value):
-        found = [_classify(key, v) for v in value]
+        found = [_classify(key, v, plan) for v in value]
         kinds = {f[0] for f in found if f is not None}
         if len(kinds) == 1 and all(f is not None for f in found):
             kind = kinds.pop()
@@ -1554,7 +1659,7 @@ def _classify(key: str, value: Any) -> tuple[str, dict[str, Any]] | None:
             return "scaler", {"scale": _number(value["scale"]), "growth_tracker": _number(value.get("_growth_tracker"))}
         if "rng" in name or "random" in name:
             return "rng", {}
-        if any(word in name for word in _DATA_WORDS) or any(
+        if any(word in name for word in _DATA_WORDS) or (plan is not None and plan.data_key(key)) or any(
             k in value for k in ("_num_yielded", "_sampler_iter_yielded", "samples_seen")
         ):
             return "data", {}
@@ -1564,12 +1669,12 @@ def _classify(key: str, value: Any) -> tuple[str, dict[str, Any]] | None:
         return None
     if "rng" in name or "random" in name:
         return "rng", {}
-    if any(word in name for word in _DATA_WORDS):
+    if any(word in name for word in _DATA_WORDS) or (plan is not None and plan.data_key(key)):
         return "data", {}
     return None
 
 
-def checkpoint_manifest(state: Mapping[str, Any]) -> dict[str, Any]:
+def checkpoint_manifest(state: Mapping[str, Any], *, checkpoint_readers: Any = None) -> dict[str, Any]:
     """Which components a checkpoint's state dict holds, and cheap identities of each.
 
     Each top-level entry is recognised by its shape: an optimizer's `state` and
@@ -1577,11 +1682,16 @@ def checkpoint_manifest(state: Mapping[str, Any]) -> dict[str, Any]:
     of tensors (with any module's `_extra_state` entries) when its name or its keys say it is a
     model's (`_model_state`: a cache of tensors is not); RNG states and a data position by
     the last dotted part of their names (`rng`, `random`;
-    `dataloader`, `sampler`, `loops`, ...) or a StatefulDataLoader's keys. A mapping that is
+    `dataloader`, `sampler`, ...) or a StatefulDataLoader's keys. A mapping that is
     none of these is looked into once, so `{"training": {"optimizer": ...}}` is found too.
     Integer counters such as `step`, `global_step` and `epoch` are listed as `counters`.
     No tensor is read except one-element ones (an optimizer's step, a scaler's scale).
     """
+    plan = _selection(checkpoint_readers)
+    return _described(_state_manifest(state, plan), plan)
+
+
+def _state_manifest(state, plan):
     components: dict[str, dict[str, Any]] = {}
     counters: dict[str, int] = {}
     other: list[str] = []
@@ -1591,11 +1701,11 @@ def checkpoint_manifest(state: Mapping[str, Any]) -> dict[str, Any]:
         if key.lower() in _COUNTER_KEYS and _int_or_none(value) is not None:
             counters[key] = int(_int_or_none(value))  # type: ignore[arg-type]
             return
-        found = _classify(key, value)
+        found = _classify(key, value, plan)
         if found is not None:
             kind, identity = found
             if kind == "optimizer" and isinstance(value, (list, tuple)):
-                optimizers.extend({**_classify(key, item)[1], "key": f"{key}.{i}"}  # type: ignore[index]
+                optimizers.extend({**_classify(key, item, plan)[1], "key": f"{key}.{i}"}  # type: ignore[index]
                                   for i, item in enumerate(value))
             elif kind == "optimizer":
                 optimizers.append({**identity, "key": key})
@@ -1609,8 +1719,11 @@ def checkpoint_manifest(state: Mapping[str, Any]) -> dict[str, Any]:
             return
         other.append(key)
 
-    for key, value in state.items():
-        visit(str(key), value, 0)
+    try:
+        for key, value in state.items():
+            visit(str(key), value, 0)
+    except _CheckpointRefusal as refusal:
+        return refusal.note()
     manifest: dict[str, Any] = {
         "components": {name: components[name] for name in COMPONENTS if name in components},
     }
@@ -1623,27 +1736,26 @@ def checkpoint_manifest(state: Mapping[str, Any]) -> dict[str, Any]:
     return manifest
 
 
-TRAINER_STATE_MOST_BYTES = 1 << 20
+def _described(manifest, plan, read_json=None):
+    if "contents" not in manifest:
+        try:
+            plan.describe(manifest, read_json)
+        except _CheckpointRefusal as refusal:
+            manifest.update(contents=refusal.note()["contents"], layout={})
+    return manifest
 
 
-def trainer_global_step(folder: Any, names: Iterable[str]) -> int | None:
-    """The `global_step` of a checkpoint folder's `trainer_state.json`, as the Hugging Face `Trainer` writes it (its
-    count of optimizer steps done, which is the step a load of the folder resumes at), when it is a whole number of
-    0 or more; None for a folder without the file, a file over `TRAINER_STATE_MOST_BYTES` or one that cannot be
-    read, or a value that is no such number (a bool, a float, text). At a load only (lane H1, Dec 5, 2026)."""
-    if "trainer_state.json" not in names:
-        return None
-    try:
-        path = os.path.join(os.fspath(folder), "trainer_state.json")
-        found = os.stat(path)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > TRAINER_STATE_MOST_BYTES:
+def _metadata(folder, names):
+    def read_json(name):
+        if (type(name) is not str or not name.lower().endswith(".json") or name not in names
+                or "/" in name or "\\" in name):
             return None
-        with open(path, "rb") as handle:
-            state = _json_loads(handle.read(TRAINER_STATE_MOST_BYTES + 1).decode("utf-8"))
-    except (OSError, ValueError, UnicodeDecodeError, RecursionError):
-        return None
-    step = state.get("global_step") if isinstance(state, Mapping) else None
-    return step if type(step) is int and step >= 0 else None
+        try:
+            return _json_loads(_read_file_start(folder, name, [1 << 20], header=False).decode("utf-8"))
+        except (OSError, _Refused, ValueError, RecursionError):
+            return None
+
+    return read_json
 
 
 _URL = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*://")
@@ -1704,23 +1816,25 @@ def folder_text(text: str) -> tuple[str, list[str] | None]:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", "")), removed
 
 
-def files_manifest(names: Iterable[str]) -> dict[str, Any]:
-    """A manifest from the file names in a Hugging Face `Trainer` or Accelerate checkpoint folder."""
+def files_manifest(names: Iterable[str], *, plan: _CheckpointReaders | None = None,
+                   folder: str | None = None) -> dict[str, Any]:
+    """Classify a listing without opening any weights. Only loads can supply a metadata reader."""
+    plan = plan or _CheckpointReaders(None)
     components: dict[str, dict[str, Any]] = {}
-    for name in sorted(names):
-        lower = name.lower()
-        kind = (
-            "optimizer" if lower.startswith("optimizer") else
-            "scheduler" if lower.startswith("scheduler") else
-            "scaler" if lower.startswith("scaler") else
-            "rng" if lower.startswith(("rng_state", "random_states")) else
-            "data" if lower == "trainer_state.json" or lower.startswith(("sampler", "dl_state_dict")) else
-            "model" if lower.endswith((".safetensors", ".bin")) and ("model" in lower) else
-            None
-        )
+    files = sorted(names)
+    for name in files:
+        try:
+            kind = plan.file_component(name)
+        except _CheckpointRefusal as refusal:
+            return refusal.note()
         if kind is not None:
             components.setdefault(kind, {"files": []})["files"].append(name)
-    return {"components": {name: components[name] for name in COMPONENTS if name in components}}
+    manifest = {"components": {name: components[name] for name in COMPONENTS if name in components}}
+    if not components:
+        if plan.explicit:
+            manifest["layout"] = {}
+        return manifest
+    return _described(manifest, plan, _metadata(folder, files) if folder is not None else None)
 
 
 NAMES_LISTED = 50
@@ -2014,85 +2128,10 @@ def _model_table(model: Any) -> tuple[dict[str, tuple[list[int], str, int | None
     return names, None
 
 
-def _peft_model(model: Any) -> Any:
-    """The `peft` model inside `DataParallel`, DDP (`module`) or `torch.compile` (`_orig_mod`), or the model itself."""
-    for _ in range(4):
-        inner = next((vars(model).get("_modules", {}).get(name) for name in ("module", "_orig_mod")
-                      if isinstance(vars(model).get("_modules", {}).get(name), torch.nn.Module)), None)
-        if inner is None or getattr(model, "peft_config", None) is not None:
-            break
-        model = inner
-    return model
-
-
-def _peft_adapters(model: Any) -> tuple[str | None, list[str], Mapping[str, Any]]:
-    """A `peft` model's active adapter (its `active_adapter` when it is one of its `peft_config`'s names, else the one
-    name there is), every adapter's name, and `peft_config`; `(None, [], {})` for another model. Two attributes are
-    read, `peft_config` and `active_adapter`; `peft` is never imported, and a read that raises is no adapter."""
-    try:
-        model = _peft_model(model)
-        config = getattr(model, "peft_config", None)
-        if not isinstance(config, Mapping) or not config:
-            return None, [], {}
-        names = [name for name in config if isinstance(name, str)]
-        active = getattr(model, "active_adapter", None)
-        if isinstance(active, (list, tuple)) and active:
-            active = active[0]
-        if not (isinstance(active, str) and active in config):
-            active = names[0] if len(names) == 1 else None
-        return active, names, config
-    except Exception:  # noqa: BLE001  an attribute that raises says nothing
-        return None, [], {}
-
-
-def _peft_adapter(model: Any) -> str | None:
-    """The active adapter's name of a `peft` model (`_peft_adapters`), or None."""
-    return _peft_adapters(model)[0]
-
-
-def _saved_name(name: str, adapter: str) -> str | None:
-    """A model's tensor name as `peft` saves it for `adapter` (`get_peft_model_state_dict`, which `save_pretrained`
-    writes), or None for a tensor that is not the adapter's: the adapter's name taken out where peft's own
-    `_remove_adapter_name_from_state_dict_key` takes it out (the last part, or the one before it), and a
-    `ModulesToSaveWrapper`'s `modules_to_save.<adapter>.` (its `adapter_state_dict_load_map`)."""
-    wrapped = f".modules_to_save.{adapter}."
-    if wrapped in name:
-        return name.replace(wrapped, ".", 1)
-    parts = name.split(".")
-    if parts[-3:] == ["lora_magnitude_vector", adapter, "weight"]:
-        return ".".join(parts[:-2])
-    if len(parts) >= 2 and parts[-1] == adapter:
-        return ".".join(parts[:-1])
-    if len(parts) >= 3 and parts[-2] == adapter:
-        return ".".join(parts[:-2] + parts[-1:])
-    return None
-
-
-def _peft_table(model: Any, names: dict[str, tuple[list[int], str, int | None]], adapter: str | None = None
-                ) -> tuple[str, dict[str, tuple[list[int], str, int | None]], dict[str, str]] | None:
-    """For a `peft` model: an adapter's name (the active one unless `adapter` names another), its tensors by the names
-    peft saves them under, and those names back to the model's (lane H1, round 2, Dec 5, 2026; peft 0.22.0 read). The
-    frozen base weights and any other adapter's tensors are left out: an adapter's checkpoint holds its own tensors
-    alone, by design, and two adapters' would fold onto one name. None for another model, or one whose names fold."""
-    adapter = adapter if adapter is not None else _peft_adapter(model)
-    if adapter is None:
-        return None
-    table: dict[str, tuple[list[int], str, int | None]] = {}
-    back: dict[str, str] = {}
-    for name, row in names.items():
-        saved = _saved_name(name, adapter)
-        if saved is None:
-            continue
-        if saved in table:
-            return None
-        table[saved], back[saved] = row, name
-    return (adapter, table, back) if table else None
-
-
-def _named_back(tensors: dict[str, Any], back: Mapping[str, str], adapter: str) -> dict[str, Any]:
-    """A comparison made against an adapter's saved names, its lists of the model's tensors named by the model's own
-    names again (`unexpected` is the checkpoint's), with `adapter` naming the adapter compared."""
-    out = {**tensors, "adapter": adapter}
+def _named_back(tensors: dict[str, Any], back: Mapping[str, str]) -> dict[str, Any]:
+    """A comparison made against saved names, its lists of the model's tensors named by the model's own
+    names again (`unexpected` is the checkpoint's)."""
+    out = dict(tensors)
     for key in ("missing", "missing_frozen", "missing_buffers", "shape_differs", "tied"):
         listed = out.get(key)
         if isinstance(listed, Mapping):
@@ -2103,114 +2142,34 @@ def _named_back(tensors: dict[str, Any], back: Mapping[str, str], adapter: str) 
     return out
 
 
-def _whole(tensors: Mapping[str, Any]) -> bool:
-    return tensors.get("state") == "compared" and "missing" not in tensors and "shape_differs" not in tensors
-
-
-def _as_adapter(model: Any, names: dict[str, tuple[list[int], str, int | None]], found: dict[str, Any],
-                compare: Callable[[dict[str, tuple[list[int], str, int | None]]], tuple[dict[str, Any], Any]]
-                ) -> tuple[dict[str, Any], Any] | None:
-    """For a comparison of a `peft` model that was not made against its own names: the same, against its active
-    adapter's saved names (`_peft_table`), when that one is made; else None, and the first stands. Where the active
-    adapter's comparison leaves a tensor missing or of another shape and another adapter of the model holds the
-    checkpoint whole, the checkpoint is that adapter's (`adapter`, with `adapters_active` and
-    `adapter_not_active`, lane H1 round 3): it was not the adapter being trained. No value is read."""
-    if found.get("state") == "compared":
-        return None
-    active, adapters, _ = _peft_adapters(model)
-    tried: tuple[dict[str, Any], Any] | None = None
-    for adapter in ([active] if active else []) + [a for a in adapters if a != active]:
-        peft = _peft_table(model, names, adapter)
-        if peft is None:
+def _saved_comparison(plan, model, names, found, compare, folder=None, read_json=None):
+    if found[0].get("state") == "compared":
+        return found
+    for name, reader in plan.choices:
+        if getattr_static(reader, "saved_names", None) is None:
             continue
-        _, table, back = peft
-        tensors, match = compare(table)
+        try:
+            if getattr_static(reader, "_compare", None) is not None:
+                result = reader._compare(model, names, _named_back, compare, folder, read_json)
+                if result is not None:
+                    return result
+                continue
+            mapping = reader.saved_names(model, tuple(names))
+        except Exception as error:
+            plan.refuse(name, "saved_names", _reader_error(error))
+        if mapping is None:
+            continue
+        if type(mapping) is str:
+            plan.refuse(name, "saved_names", mapping)
+        if (type(mapping) is not dict or not mapping or
+                any(type(k) is not str or k not in names or type(v) is not str or not v for k, v in mapping.items())
+                or len(set(mapping.values())) != len(mapping)):
+            plan.refuse(name, "saved_names", "invalid or colliding saved names")
+        tensors, match = compare({v: names[k] for k, v in mapping.items()})
         if tensors.get("state") != "compared":
-            continue
-        named = _named_back(tensors, back, adapter)
-        if active:
-            named["adapters_active"] = [active]
-        if adapter == active and (_whole(named) or len(adapters) == 1):
-            other = _storage_adapter(model, match, adapters, active)
-            if other is not None:
-                return {**named, "adapter": other, "adapter_not_active": True}, match
-            return named, match
-        if adapter != active and _whole(named):
-            return {**named, "adapter_not_active": True}, match
-        tried = tried or (named, match)
-    return tried
-
-
-def _storage_adapter(model: Any, match: Any, adapters: list[str], active: str) -> str | None:
-    """The adapter whose own parameters a checkpoint dict's tensors are views of, by storage (data pointers; no value
-    read), when it is another than the active one: `get_peft_model_state_dict(model, adapter_name=...)` with no copy
-    gives such a dict, whose names and shapes are those of any adapter of one configuration (lane H1, round 3). A copy
-    has storage of its own and is not told this way. The model's parameters are read through `torch.nn.Module`'s own
-    walk, as the comparison reads them."""
-    mapping = getattr(match, "mapping", None)
-    if not isinstance(mapping, Mapping) or len(adapters) < 2:
-        return None
-    try:
-        pointers = {t.data_ptr() for t in mapping.values() if isinstance(t, torch.Tensor) and t.numel() > 0}
-        if not pointers:
-            return None
-        rows = torch.nn.Module.named_parameters(_peft_model(model), remove_duplicate=False)
-        owners = {p.data_ptr(): name for name, p in rows if p.numel() > 0}
-    except Exception:  # noqa: BLE001  a model that cannot be walked says nothing
-        return None
-    for adapter in adapters:
-        if adapter == active:
-            continue
-        own = {ptr for ptr, name in owners.items() if f".{adapter}." in f".{name}."}
-        if pointers & own and not pointers & (set(owners) - own):
-            return adapter
-    return None
-
-
-ADAPTER_CONFIG_KEYS = ("peft_type", "r", "lora_alpha", "target_modules", "use_dora", "use_rslora", "modules_to_save",
-                       "rank_pattern", "alpha_pattern", "bias", "layers_to_transform", "task_type")
-
-
-def _config_value(value: Any) -> Any:
-    """A configuration value as JSON holds it: an enum's value, a set as a sorted list, a list of strings sorted."""
-    value = getattr(value, "value", value)
-    if isinstance(value, (set, frozenset, tuple, list)):
-        items = [getattr(v, "value", v) for v in value]
-        return sorted(items, key=str) if all(isinstance(v, str) for v in items) else list(items)
-    if isinstance(value, Mapping):
-        return {str(k): _config_value(v) for k, v in sorted(value.items(), key=lambda kv: str(kv[0]))}
-    return value
-
-
-def adapter_config_identity(folder: Any, model: Any, adapter: str) -> dict[str, Any] | None:
-    """The folder's `adapter_config.json` (at most 1 MiB) against the live configuration of `adapter` (lane H1, round
-    3): `hash`, a SHA-256 of the keys that change what a load gives (`ADAPTER_CONFIG_KEYS`, and the base model's
-    name as its own hash, never the name, which can hold a local path), and `differs`, the keys whose values differ
-    (not the base model's name, which one base can have two of).
-    `inference_mode`, `auto_mapping` and `peft_version` are left out: they differ between a saved and a live
-    configuration that load the same (peft 0.22.0 read). None where the file is absent or unreadable."""
-    try:
-        path = os.path.join(os.fspath(folder), "adapter_config.json")
-        found = os.stat(path)
-        if not stat.S_ISREG(found.st_mode) or found.st_size > (1 << 20):
-            return None
-        with open(path, "rb") as handle:
-            saved = _json_loads(handle.read((1 << 20) + 1).decode("utf-8"))
-        if not isinstance(saved, Mapping):
-            return None
-        live = _peft_adapters(model)[2].get(adapter)
-        if live is None:
-            return None
-        digest = lambda v: hashlib.sha256(str(v).encode("utf-8")).hexdigest()[:16]  # noqa: E731
-        theirs = {k: _config_value(saved.get(k)) for k in ADAPTER_CONFIG_KEYS}
-        ours = {k: _config_value(getattr(live, k, None)) for k in ADAPTER_CONFIG_KEYS}
-        theirs["base_model"], ours["base_model"] = digest(saved.get("base_model_name_or_path")), digest(
-            getattr(live, "base_model_name_or_path", None))
-        differs = sorted(k for k in theirs if k != "base_model" and json.dumps(theirs[k], sort_keys=True, default=str)
-                         != json.dumps(ours[k], sort_keys=True, default=str))
-        return {"hash": digest(json.dumps(theirs, sort_keys=True, default=str)), "differs": differs}
-    except Exception:  # noqa: BLE001  nothing here may stop the training
-        return None
+            plan.refuse(name, "saved_names", tensors.get("why", "no match"))
+        return _named_back(tensors, {v: k for k, v in mapping.items()}), match
+    return found
 
 
 def _compared_or_collides(match: _Match, by: str, names: dict[str, tuple[list[int], str, int | None]]
@@ -2250,7 +2209,7 @@ def _by_rules(matches: list[_Match], names: dict[str, tuple[list[int], str, int 
 
 
 def tensor_coverage(
-    state: Mapping[Any, Any], model: Any, *, model_state: Any = None
+    state: Mapping[Any, Any], model: Any, *, model_state: Any = None, plan: _CheckpointReaders | None = None
 ) -> tuple[dict[str, Any], _Match | None]:
     """The load manifest's `tensors` object (CHECKPOINT_TENSOR_CONTRACT.md, sections 1 to 3), and
     the entry it names as the model's (compared, or the loader's entry whose names differ). May
@@ -2268,7 +2227,7 @@ def tensor_coverage(
         return _by_rules([_Match(key, mapping, shapes, table) for key, mapping, shapes in _entries(state)], table)
 
     found = compare(names)
-    return _as_adapter(model, names, found[0], compare) or found
+    return _saved_comparison(_selection(plan), model, names, found, compare)
 
 
 def _with_model_entry(manifest: dict[str, Any], tensors: Mapping[str, Any], match: _Match | None) -> dict[str, Any]:
@@ -2297,18 +2256,21 @@ def _with_model_entry(manifest: dict[str, Any], tensors: Mapping[str, Any], matc
     return out
 
 
-def load_manifest(state: Mapping[str, Any], model: Any, *, model_state: Any = None) -> dict[str, Any]:
+def load_manifest(state: Mapping[str, Any], model: Any, *, model_state: Any = None,
+                  checkpoint_readers: Any = None) -> dict[str, Any]:
     """`checkpoint_manifest(state)` for a load, compared with `model`: with `tensors`, and
     `components.model` as section 2 of CHECKPOINT_TENSOR_CONTRACT.md says. Never raises from the
     comparison: the manifest is then today's with `{"state": "unavailable", "why": "error"}`."""
-    manifest = checkpoint_manifest(state)
+    plan = _selection(checkpoint_readers)
+    manifest = _state_manifest(state, plan)
     try:
-        tensors, match = tensor_coverage(state, model, model_state=model_state)
-        out = _with_model_entry(manifest, tensors, match)
+        tensors, match = tensor_coverage(state, model, model_state=model_state, plan=plan)
+        manifest = _with_model_entry(manifest, tensors, match)
+    except _CheckpointRefusal as refusal:
+        tensors = _unavailable(str(refusal))
     except Exception:  # noqa: BLE001  nothing here may stop the training
-        return {**manifest, "tensors": _unavailable("error")}
-    out["tensors"] = tensors
-    return out
+        tensors = _unavailable("error")
+    return {**_described(manifest, plan), "tensors": tensors}
 
 
 SAFETENSORS_HEADER_CAP = 100_000_000
@@ -2441,8 +2403,7 @@ def safetensors_listing(folder: str | os.PathLike[str], names: Iterable[str] | N
     their headers only: `{"state": "listed", "entries": {file: {tensor: shape}}}`.
 
     Each `*.safetensors.index.json` is one entry, the shards its `weight_map` names read together;
-    each other `.safetensors` file is an entry of its own (Accelerate's `model.safetensors` and
-    `model_1.safetensors` are two models). `names` is the folder's listing when the caller has it.
+    each other `.safetensors` file is an entry of its own. `names` is the caller's listing.
     A folder with no `.safetensors` file is `{"state": "unavailable", "why": "folder"}`, nothing
     opened. Never raises: what cannot be read gives that object with `refused` (`unreadable`,
     `short_file`, `header_too_large`, `header_past_end`, `not_utf8`, `not_json`, `not_an_object`,
@@ -2489,7 +2450,8 @@ def safetensors_listing(folder: str | os.PathLike[str], names: Iterable[str] | N
     return {"state": "listed", "entries": entries}
 
 
-def folder_tensor_coverage(folder: str | os.PathLike[str], model: Any, names: Iterable[str] | None = None
+def folder_tensor_coverage(folder: str | os.PathLike[str], model: Any, names: Iterable[str] | None = None,
+                           *, plan: _CheckpointReaders | None = None
                            ) -> dict[str, Any]:
     """The `tensors` object of a folder load: the folder's entries (`safetensors_listing`) set
     against `model` by the contract's rules 2 to 6, each entry read by its file's stem (`model` is
@@ -2509,19 +2471,10 @@ def folder_tensor_coverage(folder: str | os.PathLike[str], model: Any, names: It
             return _by_rules(matches, names, lambda key: _conventional(_weights_stem(key)))
 
         found = compare(table)
-        tensors = (_as_adapter(model, table, found[0], compare) or found)[0]
-        adapter = tensors.get("adapter") if isinstance(tensors, dict) else None
-        if isinstance(adapter, str):
-            tensors = dict(tensors)
-            identity = adapter_config_identity(folder, model, adapter)
-            if identity is not None:
-                tensors["adapter_config"] = identity
-            own = os.path.basename(os.path.normpath(os.fspath(folder)))
-            active, adapters, _ = _peft_adapters(model)
-            if own in adapters and own != active:
-                tensors["adapter_folder"] = own
-                tensors.setdefault("adapters_active", [active] if active else [])
-        return tensors
+        read_json = _metadata(os.fspath(folder), names if names is not None else os.listdir(folder))
+        return _saved_comparison(_selection(plan), model, table, found, compare, folder, read_json)[0]
+    except _CheckpointRefusal as refusal:
+        return _unavailable(str(refusal))
     except Exception:  # noqa: BLE001  nothing here may stop the training
         return _unavailable("error")
 

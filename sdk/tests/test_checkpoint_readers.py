@@ -1,0 +1,413 @@
+"""Checkpoint evidence through standalone helpers, sessions and the independent judge."""
+
+import copy
+import json
+import subprocess
+import sys
+import warnings
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+import torch
+
+import tensorquill as tq
+
+
+class Position:
+    name = "position"
+
+    @staticmethod
+    def data_key(key):
+        return True if key == "cursor" else None
+
+
+def test_checkpoint_selection_and_run_manifest(tmp_path, monkeypatch):
+    from tensorquill.readers.lightning import LightningCheckpointReader
+
+    state = {"loops": {}, "nested": {"my_loops": 42}, "cursor": 1}
+
+    def keys(plan):
+        note = tq.checkpoint_manifest(state, checkpoint_readers=plan)
+        return note["components"].get("data", {}).get("keys", [])
+
+    assert keys(None) == ["loops", "nested.my_loops"]
+    assert keys([]) == []
+    assert keys([Position]) == ["cursor"]
+    assert keys((Position, LightningCheckpointReader)) == ["loops", "nested.my_loops", "cursor"]
+    monkeypatch.chdir(tmp_path)
+    for invalid in ([Position, Position], ["bad"], [Position()], [object], "position"):
+        with pytest.raises(ValueError, match="checkpoint_readers"):
+            tq.init(torch.nn.Linear(2, 2), checkpoint_readers=invalid)
+    assert not list(tmp_path.iterdir())
+    model = torch.nn.Linear(2, 2)
+    choices = [Position, LightningCheckpointReader]
+    with tq.init(model, run_id="choice", checkpoint_readers=choices, quiet=True, auto_step=False) as session:
+        choices.clear()
+        session.checkpoint(state)
+        session.step()
+    out = tmp_path / "tensorquill-out"
+    assert json.loads((out / "choice.run.json").read_text())["readers"] == {"checkpoint": ["position", "lightning"]}
+    note = json.loads((out / "choice.rank0.jsonl").read_text())["checkpoint"]["save"]
+    assert note["components"]["data"]["keys"] == ["loops", "nested.my_loops", "cursor"]
+    with tq.init(model, run_id="choice", checkpoint_readers=[], quiet=True, start_step=1) as session:
+        assert "readers" not in session.manifest
+    monkeypatch.setenv("RANK", "1")
+    monkeypatch.setenv("WORLD_SIZE", "2")
+    with tq.init(model, run_id="choice", checkpoint_readers=[Position], sink=tq.MemorySink()) as worker:
+        assert worker.manifest is None
+
+
+def _load(path, readers=None, model=None):
+    sink = tq.MemorySink()
+    if model is None:
+        model = torch.nn.Linear(2, 2)
+    with tq.init(model, auto_step=False, sink=sink, checkpoint_readers=readers) as session:
+        session.checkpoint_files(path, event="load")
+        session.step()
+    return sink.records[0]["checkpoint"]["load"]
+
+
+def test_checkpoint_readers_preserve_shipped_records(tmp_path):
+    from tensorquill.readers.accelerate import AccelerateCheckpointReader
+    from tensorquill.readers.huggingface import HuggingFaceCheckpointReader
+
+    files = ["model.safetensors", "optimizer.pt", "random_states_model.bin", "dl_state_dict_model.bin"]
+    for name in files:
+        (tmp_path / name).touch()
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        loaded = _load(tmp_path)
+        assert not seen
+    assert loaded["layout"] == {"data_optional": True}
+    assert loaded["components"] == {name: {"files": [file]} for name, file in zip(
+        ("model", "optimizer", "rng", "data"), files)}
+    assert loaded["tensors"] == {"state": "unavailable", "why": "folder", "file": files[0], "refused": "short_file"}
+    class Private:
+        name = "private"
+
+        @staticmethod
+        def file_component(filename):
+            return "data" if filename == files[0] else None
+
+    assert _load(tmp_path, [Private, HuggingFaceCheckpointReader])["components"]["data"]["files"] == [files[0]]
+    assert files[0] in _load(tmp_path, [HuggingFaceCheckpointReader, Private])["components"]["model"]["files"]
+    state = tmp_path / "trainer_state.json"
+    state.write_text('{"global_step":9}')
+    trainer = _load(tmp_path, [HuggingFaceCheckpointReader])
+    assert trainer["counters"] == {"global_step": 9}
+    assert trainer["layout"] == {"steps_completed": 9}
+    assert "counters" not in _load(tmp_path, [AccelerateCheckpointReader])
+    state.write_text('{"global_step":true}')
+    assert "counters" not in _load(tmp_path)
+    note = tq.checkpoint_manifest({"pytorch-lightning_version": "2.6.6", "global_step": 5, "loops": {}})
+    assert note["layout"] == {"rng_optional": True, "steps_completed": 5}
+    assert _load(tmp_path, [])["components"] == {}
+    for path, why in ((tmp_path / "missing", "missing"), ("s3://bucket/key", "remote"), (state, "unreadable")):
+        assert _load(path)["contents"] == {"state": "unavailable", "why": why}
+
+
+class LocalFolder:
+    name = "lab"
+
+    @staticmethod
+    def file_component(filename):
+        return {"weights.blob": "model", "momentum.blob": "optimizer", "position.json": "data"}.get(filename)
+
+    @staticmethod
+    def layout(manifest, *, read_json):
+        if "data" not in manifest["components"]:
+            return None
+        facts = {"rng_optional": True}
+        if read_json is not None:
+            fields = read_json("position.json")
+            if not fields:
+                return "missing count"
+            facts["steps_completed"] = fields["updates"]
+        return facts
+
+
+def _folder(path):
+    (path / "weights.blob").touch()
+    (path / "momentum.blob").touch()
+    (path / "position.json").write_text('{"updates":10}')
+
+
+def _resuming(note):
+    from test_checkpoint_load_position import FIRST, SECOND, rows
+
+    return rows([(FIRST, range(10)), (SECOND, range(10, 14))], {(SECOND, 10): note})
+
+
+def _independent(records):
+    code = """
+import sys, json
+sys.modules.update(dict.fromkeys(('torch', 'transformers', 'accelerate', 'lightning', 'peft')))
+from tensorquill import build_evidence
+out = build_evidence(json.load(sys.stdin))
+assert 'test_checkpoint_readers' not in sys.modules
+print(json.dumps([out['incidents'], out.get('not_checked', [])]))
+"""
+    return json.loads(subprocess.check_output([sys.executable, "-c", code], input=json.dumps(records), text=True))
+
+
+def test_custom_checkpoint_folder_survives_a_separate_judge(tmp_path):
+    _folder(tmp_path)
+    custom = _load(tmp_path, [LocalFolder])
+    assert custom["layout"] == {"rng_optional": True, "steps_completed": 10}
+    incidents, skipped = _independent(_resuming(custom))
+    assert incidents == [] and not [n for n in skipped if n["check"] == "resume_state"]
+    plain = _load(tmp_path)
+    assert plain["contents"] == {"state": "unavailable", "why": "layout"}
+    incidents, skipped = _independent(_resuming(plain))
+    assert not incidents
+    assert any(n["check"] == "resume_state" and "none of its files" in n["reason"] for n in skipped)
+
+
+def test_checkpoint_history_and_statements_agree():
+    from tensorquill.evidence import RankJudge
+    from test_checkpoint_load_position import _load_at_20, _findings, _listed, COMPONENTS, SCHEDULED
+
+    def same(records, stated):
+        a, b = RankJudge(), RankJudge()
+        for row, new in zip(records, stated):
+            a.feed([row])
+            b.feed([new])
+            assert json.dumps(a.evidence(), sort_keys=True) == json.dumps(b.evidence(), sort_keys=True)
+        assert a.evidence() == tq.build_evidence(records)
+
+    for saves in ((), (8,), (8, 12)):
+        rows = _load_at_20(SCHEDULED, lightning=True, counters={"global_step": 10}, save=SCHEDULED, saves=saves)
+        stated = copy.deepcopy(rows)
+        note = stated[20]["checkpoint"]["load"]
+        note.pop("other")
+        note["layout"] = {"rng_optional": True, "steps_completed": 10}
+        same(rows, stated)
+        if not saves:
+            assert "resume_lr" not in _listed(tq.build_evidence(stated))
+            note["layout"] = {}
+            assert "resume_lr" in _listed(tq.build_evidence(stated))
+    components = {"optimizer": {}, "model": {}, "rng": {"files": ["random_states_0.pkl"]}}
+    rows = _resuming({"components": components})
+    assert not _findings(tq.build_evidence(rows), 10)
+    stated = copy.deepcopy(rows)
+    stated[10]["checkpoint"]["load"]["layout"] = {"data_optional": True}
+    same(rows, stated)
+    stated[10]["checkpoint"]["load"]["layout"] = {}
+    assert _findings(tq.build_evidence(stated), 10) == [("data", "missing")]
+    rows[9]["checkpoint"] = {"save": {"components": components, "after_step": 9}}
+    del rows[10]["checkpoint"]
+    assert _findings(tq.build_evidence(rows), 10) == [("data", "missing")]
+    assert _independent(rows)[0] == tq.build_evidence(rows)["incidents"]
+    save = rows[9]["checkpoint"]["save"]
+    save["components"] = {"optimizer": {}, "model": {}, "data": {}}
+    save["other"] = ["pytorch-lightning_version"]
+    stated = copy.deepcopy(rows)
+    new_save = stated[9]["checkpoint"]["save"]
+    del new_save["other"]
+    new_save["layout"] = {"rng_optional": True}
+    same(rows, stated)
+    assert not _findings(tq.build_evidence(stated), 10)
+
+
+def test_checkpoint_layout_requires_usable_evidence(tmp_path):
+    from test_checkpoint_load_position import _findings
+
+    for layout in (None, True, {"rng_optional": 1}, {"steps_completed": False},
+                   {"steps_completed": -1}, {"steps_completed": 2**63}, {"unknown": True}):
+        rows = _resuming({"components": {"model": {}}, "layout": layout})
+        ev = tq.build_evidence(rows)
+        assert not _findings(ev, 10)
+        assert any(item["check"] == "resume_state" and "layout" in item["reason"] for item in ev["not_checked"])
+    _folder(tmp_path)
+
+    class Conflict:
+        name = "conflict"
+
+        @staticmethod
+        def layout(manifest, *, read_json):
+            assert read_json("../position.json") is None
+            manifest.clear()
+            return {"steps_completed": 42}
+
+    with pytest.warns(RuntimeWarning, match="conflicts with lab"):
+        note = _load(tmp_path, [LocalFolder, Conflict])
+    assert note["layout"] == {} and note["components"]
+    why = note["contents"]["why"]
+    assert "lab" in why and "conflict" in why and "steps_completed" in why
+    (tmp_path / "position.json").write_bytes(b" " * (2**20) + b'{"updates":10}')
+    with pytest.warns(RuntimeWarning, match="missing count"):
+        assert "missing count" in _load(tmp_path, [LocalFolder])["contents"]["why"]
+
+    class Unconditional:
+        name = "unconditional"
+
+        @staticmethod
+        def layout(manifest, *, read_json):
+            return {"steps_completed": 7}
+
+    for path in (tmp_path / "absent", "s3://example", tmp_path):
+        assert _load(path, [Unconditional])["layout"] == {}
+
+
+def test_checkpoint_failure_is_named_and_local(tmp_path):
+    _folder(tmp_path)
+
+    class Broken:
+        name = "bad"
+
+        @staticmethod
+        def file_component(name):
+            raise RuntimeError(torch.tensor(4.))
+
+        @staticmethod
+        def data_key(key):
+            return "unknown cursor"
+
+    for mode in ("always", "error"):
+        with warnings.catch_warnings(record=True) as seen:
+            warnings.simplefilter(mode)
+            sink = tq.MemorySink()
+            with tq.init(torch.nn.Linear(2, 2), sink=sink, auto_step=False,
+                         checkpoint_readers=[Broken, LocalFolder]) as session:
+                for _ in range(2):
+                    session.checkpoint_files(tmp_path, event="load")
+                    session.step()
+        if mode == "always":
+            assert sum("checkpoint reader bad" in str(w.message) for w in seen) == 1
+        for record in sink.records:
+            load = record["checkpoint"]["load"]
+            assert load["components"] == {} and load["layout"] == {}
+            reason = load["contents"]["why"]
+            assert "bad" in reason and "RuntimeError" in reason and "tensor(" not in reason
+            assert any(item["check"] == "resume_state" and reason in item["reason"]
+                       for item in tq.build_evidence([record]).get("not_checked", []))
+            incidents, skipped = _independent(_resuming(load))
+            assert not incidents and any(reason in item["reason"] for item in skipped)
+    class Fault:
+        def __get__(self, instance, owner):
+            raise LookupError("field unavailable")
+
+    class Inaccessible(Position):
+        name = "inaccessible"
+        layout = Fault()
+
+    with pytest.warns(RuntimeWarning, match="inaccessible.*LookupError"):
+        note = tq.checkpoint_manifest({"cursor": 1}, checkpoint_readers=[Inaccessible])
+    assert "inaccessible" in note["contents"]["why"] and "data" in note["components"]
+    with pytest.warns(RuntimeWarning, match="checkpoint reader bad"):
+        note = tq.checkpoint_manifest({"cursor": 1}, checkpoint_readers=[Broken, Position])
+    assert not note["components"] and "unknown cursor" in note["contents"]["why"]
+
+
+def test_checkpoint_saved_names_and_config_identity(tmp_path):
+    from tensorquill.readers.peft import PeftCheckpointReader
+
+    class Renamed:
+        name = "translated"
+
+        @staticmethod
+        def saved_names(model, names):
+            return {key: "saved_" + key for key in names}
+
+    class ModelLayout:
+        name = "model_layout"
+
+        @staticmethod
+        def layout(manifest, *, read_json):
+            if "model" in manifest["components"]:
+                return {"rng_optional": True}
+
+    class Ambiguous(Renamed):
+        name = "ambiguous"
+
+        @staticmethod
+        def saved_names(model, names):
+            return dict.fromkeys(names, "saved_weight")
+
+    model = torch.nn.Linear(2, 2)
+    raw = model.state_dict()
+    assert tq.load_manifest(raw, model, model_state=raw, checkpoint_readers=[ModelLayout])[
+        "layout"] == {"rng_optional": True}
+    state = {"model": {"saved_weight": torch.ones(2, 2)}}
+    got = tq.load_manifest(state, model, checkpoint_readers=[Renamed])
+    assert got["tensors"]["state"] == "compared"
+    assert got["tensors"]["missing"]["names"] == ["bias"]
+    with pytest.warns(RuntimeWarning, match="ambiguous"):
+        note = tq.load_manifest(state, model, checkpoint_readers=[Ambiguous, Renamed])
+    assert note["tensors"]["why"] == "checkpoint reader ambiguous (saved_names): invalid or colliding saved names"
+    assert tq.load_manifest({"model": model.state_dict()}, model, checkpoint_readers=[Ambiguous])[
+        "tensors"]["state"] == "compared"
+
+    from types import SimpleNamespace
+    model = torch.nn.Module()
+    model.lora_A = torch.nn.ModuleDict({"run": torch.nn.Linear(2, 2, bias=False)})
+    model.active_adapter = "run"
+    model.peft_config = {"run": SimpleNamespace(r=2)}
+    state = {"model": {"lora_A.weight": torch.ones(2, 2)}}
+    assert tq.load_manifest(state, model)["tensors"]["adapter"] == "run"
+    assert "adapter" not in tq.load_manifest(state, model, checkpoint_readers=[])["tensors"]
+    with tq.init(model, sink=tq.MemorySink()) as session:
+        assert session.manifest["readers"]["checkpoint"] == [PeftCheckpointReader.name]
+    header = json.dumps({"lora_A.weight": {"dtype": "F32", "shape": [2, 2], "data_offsets": [0, 16]}}).encode()
+    (tmp_path / "adapter_model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(16))
+    (tmp_path / "adapter_config.json").write_text('{"r":3,"base_model_name_or_path":"private/path"}')
+    loaded = _load(tmp_path, None, model)
+    assert loaded["tensors"]["adapter_config"]["differs"] == ["r"]
+    assert "private/path" not in json.dumps(loaded)
+    assert "adapter_config" not in _load(tmp_path, [], model)["tensors"]
+
+
+def test_checkpoint_sessions_and_worker_handoff(tmp_path):
+    import gc
+    import threading
+    import weakref
+
+    _folder(tmp_path)
+    together = threading.Barrier(2, timeout=20)
+
+    def train(name):
+        release = threading.Event()
+        writing = threading.Event()
+
+        class Busy(tq.MemorySink):
+            def write(self, records):
+                writing.set()
+                assert release.wait(10)
+                super().write(records)
+
+        class Reader(LocalFolder):
+            @staticmethod
+            def layout(manifest, *, read_json):
+                return {name: True}
+
+        Reader.name = name
+        reader = weakref.ref(Reader)
+        sink = Busy()
+        together.wait()
+        with tq.init(torch.nn.Linear(2, 2), sink=sink, every=1, auto_step=False,
+                     checkpoint_readers=[Reader]) as session:
+            del Reader
+            together.wait()
+            assert session.manifest["readers"]["checkpoint"] == [name]
+            try:
+                session.step()
+                session.flush()
+                assert writing.wait(5)
+                with ThreadPoolExecutor(2) as workers:
+                    saves = [workers.submit(session.checkpoint_files, tmp_path, after_step=0) for _ in range(2)]
+                    for save in saves:
+                        save.result(5)
+                session.step()
+            finally:
+                release.set()
+        assert session.writer_error is None
+        held = sink.records[-1]["checkpoint"]
+        assert len(held["more_saves"]) == 1
+        for save in [held["save"], *held["more_saves"]]:
+            assert save["layout"] == {name: True} and save["after_step"] == 0
+        return session, reader
+
+    with ThreadPoolExecutor(2) as pool:
+        closed = list(pool.map(train, ("data_optional", "rng_optional")))
+    gc.collect()
+    assert all(reference() is None for session, reference in closed)

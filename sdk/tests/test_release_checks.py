@@ -62,9 +62,10 @@ SDK_INFO = "tensorquill-0.0.1.dist-info"
 PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integrations/accelerator.py",
                  "tensorquill/integrations/huggingface.py", "tensorquill/integrations/lightning.py",
                  "tensorquill/integrations/olmo_core.py", "tensorquill/readers/__init__.py",
-                 "tensorquill/readers/_routers.py", "tensorquill/readers/flash_attn.py",
-                 "tensorquill/readers/huggingface.py", "tensorquill/readers/megatron.py",
-                 "tensorquill/readers/olmo_core.py")
+                 "tensorquill/readers/_routers.py", "tensorquill/readers/accelerate.py",
+                 "tensorquill/readers/flash_attn.py", "tensorquill/readers/huggingface.py",
+                 "tensorquill/readers/lightning.py", "tensorquill/readers/megatron.py",
+                 "tensorquill/readers/olmo_core.py", "tensorquill/readers/peft.py")
 
 
 def sdk_archives(folder: Path, metadata: list[str] | None = None, text: str = SDK_METADATA,

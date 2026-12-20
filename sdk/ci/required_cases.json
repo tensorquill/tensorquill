@@ -238,6 +238,14 @@
     "tests/test_capture_step_end_never_raises.py::test_session_step_still_lets_a_keyboard_interrupt_out",
     "tests/test_capture_step_end_never_raises.py::test_session_step_still_raises_for_a_wrong_argument",
     "tests/test_checkpoint_load_recorded_at_every_load.py::test_bytes_folder_step_read_cannot_raise_into_training",
+    "tests/test_checkpoint_readers.py::test_checkpoint_failure_is_named_and_local",
+    "tests/test_checkpoint_readers.py::test_checkpoint_history_and_statements_agree",
+    "tests/test_checkpoint_readers.py::test_checkpoint_layout_requires_usable_evidence",
+    "tests/test_checkpoint_readers.py::test_checkpoint_readers_preserve_shipped_records",
+    "tests/test_checkpoint_readers.py::test_checkpoint_saved_names_and_config_identity",
+    "tests/test_checkpoint_readers.py::test_checkpoint_selection_and_run_manifest",
+    "tests/test_checkpoint_readers.py::test_checkpoint_sessions_and_worker_handoff",
+    "tests/test_checkpoint_readers.py::test_custom_checkpoint_folder_survives_a_separate_judge",
     "tests/test_disabled_session.py::test_a_disabled_session_puts_no_hook_makes_no_file_and_starts_no_thread",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[0]",
     "tests/test_disabled_session.py::test_a_false_or_empty_variable_leaves_capture_on[]",
@@ -322,6 +330,7 @@
     "tests/test_import_without_torch.py::test_a_torch_that_fails_under_the_capture_modules_fails_at_first_use_not_at_the_import",
     "tests/test_import_without_torch.py::test_an_unknown_name_is_still_an_attribute_error",
     "tests/test_import_without_torch.py::test_attention_reader_imports_and_boundaries",
+    "tests/test_import_without_torch.py::test_checkpoint_reader_boundaries_without_torch",
     "tests/test_import_without_torch.py::test_every_public_name_and_the_old_submodules_resolve_with_torch",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[capture_updates]",
     "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[probe]",
@@ -511,12 +520,18 @@
     "tests/test_per_block_compile.py::test_flash_probe_preserves_compiled_blocks",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_routers.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/_routers.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/accelerate.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/accelerate.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flash_attn.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/flash_attn.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/huggingface.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/huggingface.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/lightning.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/lightning.py-wheel]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/megatron.py-sdist]",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/megatron.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/peft.py-sdist]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/readers/peft.py-wheel]",
     "tests/test_router_readers.py::test_a_raising_router_attribute_spares_its_neighbour",
     "tests/test_router_readers.py::test_a_registration_cannot_install_a_forward_callback_or_mutate_shipped_layouts",
     "tests/test_router_readers.py::test_bad_options_are_checked_only_for_auto",
@@ -686,7 +701,8 @@
     "tests/test_reply_terminator_trl_collator.py::test_completion_only_sequences_under_the_sequence_end_policy",
     "tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only",
     "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream",
-    "tests/test_integration_twins.py::test_transformers_flash_binding"
+    "tests/test_integration_twins.py::test_transformers_flash_binding",
+    "tests/test_integration_twins.py::test_checkpoint_selection_survives_spawn"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
@@ -869,6 +885,7 @@
     "tests/test_olmo_core_attention_reader.py::test_olmo_flash_dispatch"
   ],
   "server": [
-    "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names"
+    "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
+    "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge"
   ]
 }

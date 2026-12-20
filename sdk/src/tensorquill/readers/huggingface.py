@@ -264,3 +264,51 @@ def _flash_aliases():
             for attr in (key, name):
                 if callable(vars(module).get(attr)):
                     yield module, attr, name
+
+
+def _common_file(lower):
+    for label in ("optimizer", "scheduler", "scaler"):
+        if lower.startswith(label):
+            return label
+    if lower.endswith((".safetensors", ".bin")) and "model" in lower:
+        return "model"
+    return None
+
+
+def _trainer_step(read_json):
+    state = read_json("trainer_state.json")
+    value = state.get("global_step") if isinstance(state, Mapping) else None
+    return value if type(value) is int and value >= 0 else None
+
+
+class HuggingFaceCheckpointReader:
+    """Classify Trainer files and trust a count only with its trainer_state.json."""
+
+    name = "huggingface"
+    _weak_model = True
+
+    @staticmethod
+    def file_component(filename):
+        lower = filename.lower()
+        if lower.startswith("rng_state"):
+            return "rng"
+        if lower == "trainer_state.json":
+            return "data"
+        return _common_file(lower)
+
+    @staticmethod
+    def _counters(read_json):
+        step = _trainer_step(read_json)
+        return {"global_step": step} if step is not None else {}
+
+    @staticmethod
+    def layout(manifest, *, read_json):
+        components = manifest.get("components")
+        data = components.get("data") if isinstance(components, Mapping) else None
+        files = data.get("files") if isinstance(data, Mapping) else None
+        if isinstance(files, list) and "trainer_state.json" in files:
+            counters = manifest.get("counters")
+            step = counters.get("global_step") if isinstance(counters, Mapping) else None
+            if type(step) is int and 0 <= step < 2**63:
+                return {"steps_completed": step}
+        return None
