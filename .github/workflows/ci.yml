@@ -449,6 +449,8 @@ jobs:
       - name: The overhead experiment's tests
         if: matrix.shard == 1
         env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          CI_SHARD: 1
           CASES_REPORT: ${{ runner.temp }}/overhead.xml
           REQUIRED_CASES: |
             experiments/overhead/test_overhead.py::test_the_summary_is_met_only_when_every_configuration_is_met
@@ -458,11 +460,14 @@ jobs:
             experiments/overhead/test_overhead.py::test_the_toy_run_of_the_moe_configuration_runs_on_the_cpu
             experiments/overhead/test_overhead.py::test_the_toy_run_of_dense_and_lora_trains_all_weights_and_only_the_adapter
         run: |
-          pytest -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/overhead/test_overhead.py
+          python -m pytest -p ci.pytest_outcomes --outcomes="$CASES_REPORT.json" -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/overhead/test_overhead.py
           python -c "$CASES_CHECK"
+          python ci/check_experiment.py "$CASES_REPORT.json"
       - name: TrainCheck's silent errors against TensorQuill, the catalog and one short run
         if: matrix.shard == 1
         env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          CI_SHARD: 1
           CASES_REPORT: ${{ runner.temp }}/traincheck-bugs.xml
           REQUIRED_CASES: |
             experiments/traincheck-bugs/test_traincheck_bugs.py::test_the_catalog_has_one_row_for_each_of_the_20_bugs
@@ -483,8 +488,9 @@ jobs:
             experiments/traincheck-bugs/test_traincheck_bugs.py::test_replicas_nobody_compared_do_not_read_as_replicas_that_agree[buggy]
             experiments/traincheck-bugs/test_traincheck_bugs.py::test_an_incident_of_the_run_is_told_apart_from_a_ranks_own
         run: |
-          pytest -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/traincheck-bugs/test_traincheck_bugs.py
+          python -m pytest -p ci.pytest_outcomes --outcomes="$CASES_REPORT.json" -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/traincheck-bugs/test_traincheck_bugs.py
           python -c "$CASES_CHECK"
+          python ci/check_experiment.py "$CASES_REPORT.json"
       - name: Trainer callback acceptance script, toy model
         if: matrix.shard == 1
         run: python examples/trainer_check.py --toy --backend aot_eager --steps 150 --seed-step 100 --probe-every 50 --out "$RUNNER_TEMP/trainer-check"
@@ -497,6 +503,8 @@ jobs:
       - name: The optimizer-update experiments, nanochat's cases skipped for want of a clone
         if: matrix.shard == 1
         env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          CI_SHARD: 1
           CASES_REPORT: ${{ runner.temp }}/optimizer-updates.xml
           REQUIRED_CASES: |
             experiments/optimizer_updates/test_torch_muon.py::test_the_kept_direction_is_the_change_applied_and_matches_the_float64_reference[cpu]
@@ -564,8 +572,20 @@ jobs:
             experiments/optimizer_updates/test_torch_muon.py::test_a_seeded_learning_rate_spike_shows_and_a_gradient_spike_does_not_raise_the_update[cuda]
             experiments/optimizer_updates/test_torch_muon.py::test_capture_off_and_on_train_alike_and_say_exactly_why_the_update_is_not_read[cuda]
         run: |
-          pytest -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/optimizer_updates
+          python -m pytest -p ci.pytest_outcomes --outcomes="$CASES_REPORT.json" -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/optimizer_updates
           python -c "$CASES_CHECK"
+          python ci/check_experiment.py "$CASES_REPORT.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: matrix.shard == 1
+        with:
+          name: experiment-outcomes
+          path: |
+            ${{ runner.temp }}/overhead.xml.json
+            ${{ runner.temp }}/traincheck-bugs.xml.json
+            ${{ runner.temp }}/optimizer-updates.xml.json
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true
 
   frameworks:
     name: CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT

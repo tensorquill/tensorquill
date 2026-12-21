@@ -174,3 +174,29 @@ def test_invalid_shard_inputs_fail(tmp_path):
     for count, index in [(0, 1), (1, 0), (1, 2), (2, 2)]:
         bad = plan(tmp_path, "server", {}, count, index)
         assert bad.returncode != 0 and "shard" in bad.stderr
+
+
+def test_experiment_outcomes_require_clean_pytest_phases_and_exact_ids(tmp_path):
+    from test_ci_outcomes import record
+
+    env = dict(os.environ, REQUIRED_CASES="test_sample.py::test_value", EXPECTED_SKIPS="")
+    command = [sys.executable, str(SDK / "ci/check_experiment.py"), str(tmp_path / "report.json")]
+
+    def check(source):
+        record(tmp_path, source)
+        return subprocess.run(command, cwd=SDK, env=env, text=True, capture_output=True)
+
+    passing = "def test_value(): pass"
+    assert check(passing).returncode == 0
+    unexpected = check("import pytest\n@pytest.mark.xfail(reason='issue')\n" + passing)
+    assert unexpected.returncode == 1 and "call xpassed" in unexpected.stdout
+    moved = check("class TestOther:\n    def test_value(self): pass")
+    assert moved.returncode == 1 and "test_sample.py::test_value" in moved.stdout
+    assert check(passing).returncode == 0
+    env.update(REQUIRED_CASES="", EXPECTED_SKIPS="test_sample.py::test_value")
+    skip = "import pytest\n@pytest.mark.skip(reason='CUDA optimizer check requires a GPU')\n" + passing
+    assert check(skip).returncode == 0
+    assert check(skip.replace("CUDA optimizer check requires a GPU", "unknown")).returncode == 1
+    for step in job("extras").split("          REQUIRED_CASES: |\n")[1:]:
+        assert '-p ci.pytest_outcomes --outcomes="$CASES_REPORT.json"' in step
+        assert 'python ci/check_experiment.py "$CASES_REPORT.json"' in step
