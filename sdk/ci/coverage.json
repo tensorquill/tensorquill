@@ -13156,6 +13156,7 @@
       "tests/test_capture_step_end_never_raises.py::test_session_step_still_lets_a_keyboard_interrupt_out",
       "tests/test_capture_step_end_never_raises.py::test_session_step_still_raises_for_a_wrong_argument",
       "tests/test_checkpoint_load_recorded_at_every_load.py::test_bytes_folder_step_read_cannot_raise_into_training",
+      "tests/test_checkpoint_load_recorded_at_every_load.py::test_checkpoint_counters_never_read_device_values",
       "tests/test_checkpoint_manifest_and_is_follower.py::test_known_destinations_need_no_disclosed_folder_to_keep_both_saves",
       "tests/test_checkpoint_manifest_and_is_follower.py::test_mapping_checkpoint_folder_keeps_identity",
       "tests/test_checkpoint_manifest_and_is_follower.py::test_two_reported_checkpoint_folders_keep_both_destinations",

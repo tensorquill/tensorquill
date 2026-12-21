@@ -924,7 +924,7 @@ CONVENTIONS = [
         ('data.py', '_classify', 'if "rng" in name or "random" in name:', 1, 'isinstance(value, Mapping)'),
         ('data.py', '_classify', 'if (data_name or (plan is not None and (plan.identifies_data("data_key", key) or plan.identifies_data("data_state", value))) or "samples_seen" in value):', 1),
         ('data.py', '_classify', 'if "rng" in name or "random" in name:', 1, ''),
-        ('data.py', '_state_manifest.visit', 'if key.lower() in _COUNTER_KEYS and _int_or_none(value) is not None:', 1),
+        ('data.py', '_state_manifest.visit', 'if key.lower() in _COUNTER_KEYS:', 1),
         ('data_checks.py', 'EXACT_COUNTERS', 'EXACT_COUNTERS = ("global_step",)', 1),
         ('data_checks.py', 'NEAR_COUNTERS', 'NEAR_COUNTERS = ("step", "iteration", "steps", "global_steps")', 1),
     ]),

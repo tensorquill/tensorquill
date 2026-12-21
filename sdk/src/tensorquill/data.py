@@ -1445,7 +1445,7 @@ class WatchedLoader:
 
 def _number(value: Any) -> float | int | None:
     if isinstance(value, torch.Tensor):
-        if value.numel() != 1:
+        if value.device.type != "cpu" or value.numel() != 1:
             return None
         value = value.item()
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
@@ -1775,9 +1775,11 @@ def _state_manifest(state, plan):
     optimizers: list[dict[str, Any]] = []
 
     def visit(key: str, value: Any, depth: int, *, counter: bool = False) -> None:
-        if key.lower() in _COUNTER_KEYS and _int_or_none(value) is not None:
-            counters[key] = int(_int_or_none(value))  # type: ignore[arg-type]
-            return
+        if key.lower() in _COUNTER_KEYS:
+            count = _int_or_none(_number(value))
+            if count is not None:
+                counters[key] = count
+                return
         try:
             found = _classify(key, value, plan, counter=counter)
         except _CheckpointRefusal as refusal:

@@ -485,3 +485,13 @@ def test_bytes_folder_step_read_cannot_raise_into_training(tmp_path):
                 session.checkpoint_files(path, event="load")
                 session.step()
             assert sink.records[0]["checkpoint"]["load"]["counters"] == {"global_step": 7}
+
+
+def test_checkpoint_counters_never_read_device_values():
+    counter = torch.empty((), device="meta")
+    state = {"epoch": torch.tensor(7), "step": counter, "optimizer": {"state": {0: {"step": counter}},
+                                                                     "param_groups": []}}
+    note = tensorquill.checkpoint_manifest(state)
+    assert note["counters"] == {"epoch": 7}
+    assert "step" not in note["components"]["optimizer"]
+    assert tensorquill.load_manifest(state, nn.Linear(1, 1))["counters"] == {"epoch": 7}
