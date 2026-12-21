@@ -32,7 +32,7 @@ FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "ca
                   "router_registry", "system"]
 READERS = ("evidence", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
-            "pynvml", "mcp", "pytest", "olmo_core")
+            "pynvml", "mcp", "pytest", "olmo_core", "torchtitan")
 
 
 def _run(tmp_path: Path, code: str, stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -434,3 +434,32 @@ assert sys.modules["torch"] is None
                             _fingerprint="d", split="e")
     assert dataset_info(decoy, dataset_readers=[]) is None
     assert dataset_info(decoy) == {"name": "a", "config": "b", "revision": "d", "split": "e"}
+
+
+def test_torchtitan_imports_are_local_to_the_factory(tmp_path):
+    done = _run(tmp_path, BLOCK + """
+import tensorquill
+from tensorquill.integrations.torchtitan import build_trainer
+assert callable(build_trainer)
+assert "torchtitan" not in sys.modules
+""")
+    assert done.returncode == 0, done.stdout + done.stderr
+    package = SRC / "tensorquill"
+    found = set()
+    for path in package.rglob("*.py"):
+        if "torchtitan" not in path.read_text():
+            continue
+        tree = ast.parse(path.read_bytes())
+        inside = {node for fn in ast.walk(tree) if isinstance(fn, ast.FunctionDef)
+                  for stmt in fn.body for node in ast.walk(stmt)}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                names = [node.module or ""]
+            else:
+                continue
+            if any(name.split(".")[0] == "torchtitan" for name in names):
+                assert node in inside, (path, node.lineno)
+                found.add(path.relative_to(package).as_posix())
+    assert found == {"integrations/torchtitan.py"}

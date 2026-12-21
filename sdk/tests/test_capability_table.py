@@ -460,7 +460,7 @@ def check_table(markdown, api, sdk):
                 plain_names = row.copy()
             if column == 2:
                 _reader_placement(label, {_access(t)[0] for t in tokens}, plain_names)
-        if not re.search(r"\b(?:[LHAO]|[Cc]ore|[Ll]oop|After capture)\b", integrations):
+        if not re.search(r"\b(?:[LHAOT]|[Cc]ore|[Ll]oop|After capture)\b", integrations):
             raise ValueError(f"README.md {label}: missing integration support or conditions")
         if "auto_step=False" in spans(plain) and "lr" in calls.get("s.step", ()) and "s.record_step" in calls:
             forms.add("manual step")
@@ -468,7 +468,7 @@ def check_table(markdown, api, sdk):
             forms.add("scalar log" if "step" in calls["s.log"] else "current log")
         if (row & {"tq.init.scaler", "s.record_microbatches", "s.not_a_step", "s.checkpoint_files"}
                 or "step" in calls.get("s.log", ())):
-            if missing := set("LHAO") - set(re.findall(r"\b[LHAO]\b", integrations)):
+            if missing := set("LHAOT") - set(re.findall(r"\b[LHAOT]\b", integrations)):
                 raise ValueError(f"README.md {label}: missing integration conditions for {missing}")
         covered.update(row)
     if missing := api.keys() - covered:
