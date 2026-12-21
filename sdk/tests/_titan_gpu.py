@@ -224,8 +224,6 @@ def check_worker(run, root, length, selector, arm, rank):
         assert torch.isfinite(update["loss"]).all()
         assert all(t.dtype == torch.bfloat16 for output in run["outputs"][2*i:2*i+2] for t in output.values())
     check_regions(run, blocks=6)
-    if arm not in ("off", "repeat", "fault_off"):
-        assert run["pinned"] == [True] * (len(run["steps"]) + 2)
 
 
 def compare(root):

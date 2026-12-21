@@ -868,7 +868,9 @@ def titan_runs(tmp_path_factory):
 def test_titan_hooks_precede_every_regional_trace(titan_runs):
     from _titan_regions import check_hooks
 
-    check_hooks(titan_runs("on"), blocks=1)
+    run = titan_runs("on")
+    check_hooks(run, blocks=1)
+    assert run["requested_pinned"] is False and run["pinned"] == [False] * 9
 
 
 def test_titan_executes_the_three_compiled_regions(titan_runs):

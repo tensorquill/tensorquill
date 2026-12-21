@@ -6,6 +6,9 @@ import torch
 
 
 def check_rows(base, run, blocks):
+    pinned = "cuda_index" in run
+    assert run["requested_pinned"] is pinned
+    assert run["pinned"] == [pinned] * (len(run["steps"]) + 2)
     rows = run["rows"]
     rank, size = base["rank"], base["size"]
     train = [r for r in rows if "seq" not in r]

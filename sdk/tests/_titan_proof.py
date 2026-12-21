@@ -155,6 +155,7 @@ def track_training(trainer, trace, run, options, first):
     initialize = tq.init
 
     def opening(*args, **kwargs):
+        run["requested_pinned"] = kwargs["pinned_flush"]
         session = initialize(*args, **kwargs)
         sessions.append(session)
         run["pinned"].append(session.pinned_flush)
