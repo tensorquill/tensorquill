@@ -14,6 +14,13 @@ const ctx = {
 };
 await render(target, { run }, ctx);
 
+// The first drawing can precede the last report. The view redraws as the reads finish.
+const deadline = Date.now() + 25000;
+while (target.querySelector(".reports-read")) {
+  if (Date.now() >= deadline) throw new Error(target.querySelector(".reports-read").textContent);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+}
+
 const details = [];
 for (const link of target.querySelectorAll(".incident-row")) {
   const { parseRoute } = await import(pathToFileURL(modules + "/logic/routes.js"));
@@ -21,6 +28,8 @@ for (const link of target.querySelectorAll(".incident-row")) {
   const detail = element("main");
   await incident.render(detail, parseRoute(link.getAttribute("href")), ctx);
   details.push({
+    rank: link.querySelector(".rank").textContent,
+    metadata: Array.from(detail.querySelectorAll(".incident-meta span"), (node) => node.textContent),
     kind: detail.querySelector(".kicker .code").textContent,
     headline: detail.querySelector(".headline").textContent,
     fields: detail.querySelector(".fields").textContent,
@@ -29,7 +38,8 @@ for (const link of target.querySelectorAll(".incident-row")) {
 
 const text = (selector) => Array.from(target.querySelectorAll(selector), (node) => node.textContent);
 console.log(JSON.stringify({
-  verdict: text(".verdict").concat(text(".verdict-next")).join(" "),
+  lead: target.querySelector(".verdict").textContent,
+  summary: text(".verdict-next").join(" "),
   clear: text(".checked-lists li.code"),
   limits: text(".not-checked li"),
   details,

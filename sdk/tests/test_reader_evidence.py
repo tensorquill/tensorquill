@@ -46,7 +46,7 @@ def _serving():
     return os.environ.get("GITHUB_JOB") == "server" or bool(os.environ.get("TENSORQUILL_SERVER_BIN"))
 
 
-def _page(folder):
+def _page(folder, check=None):
     from _judge_harness import Served, judged
     from test_ui_page import ROOT, _page_files
 
@@ -55,6 +55,13 @@ def _page(folder):
     served = Served(base, folder, base / "store", "--ui")
     try:
         served.wait_for(lambda: judged(served.store, "readers", last), "both ranks judged")
+        if check is not None:
+            def status_updated():
+                code, status = served.get("/v1/runs/readers/status")
+                return code == 200 and any(check in reason.get("checks", [])
+                                           for reason in status["run_state"]["reasons"])
+
+            served.wait_for(status_updated, f"the server to report {check}", timeout=25)
         modules = base / "js"
         for path, body in _page_files(served.address).items():
             if path.startswith("/ui/js/") and path.endswith(".js"):
@@ -100,8 +107,9 @@ def _displays(folder, check, kinds, *fragments, value="unavailable"):
             assert view["kind_checks"][kind]["value"] == value
 
     if _serving():
-        page = _page(folder)
-        assert "not checked" in page["verdict"] and "up to date" not in page["verdict"], page
+        page = _page(folder, check)
+        assert "does not call this run healthy (degraded)" in page["lead"], page
+        assert "not checked" in page["summary"] and "up to date" not in page["lead"] + page["summary"], page
         for kind in kinds:
             assert kind not in page["clear"]
             assert any(reason.lower() in line.lower() and f"{kind} (rank 1)" in line for line in page["limits"]), page
@@ -128,6 +136,12 @@ def _limit(folder, check, kinds, *fragments, value="unavailable"):
     assert status["run_state"]["state"] == "degraded"
     assert any(e["reason"] == reason and e["ranks"] == "1" for e in status["not_checked"])
     for kind in kinds:
+        if value == "checked":
+            # The one observed step counts, but cannot yet establish a trend.
+            for response in (answer, status):
+                history = response["kinds"]["not_enough_history"][kind]
+                assert (history["records"], history["records_needed"]) == (1, 13)
+                assert kind not in response["kinds"]["checked"]
         assert (kind in status["kinds"]["unavailable"]) == (value == "unavailable")
         assert answer["kinds"]["unavailable"].get(kind) == (reason if value == "unavailable" else None)
 
@@ -353,8 +367,11 @@ def test_failed_dataset_identity_is_not_borrowed(capture):
 
     def unknown(hit):
         assert hit["kind"] == "loss_mask_empty" and not hit["entire_update_empty"]
-        assert hit["microbatches"][0]["ref"]["indices"] == [2]
-        assert "dataset_revision" not in hit and "dataset_revisions" not in hit and "dataset" not in hit
+        assert hit["rank"] == 1
+        [batch] = hit["microbatches"]
+        assert batch["mb"] == 0 and batch["ref"]["indices"] == [2]
+        for entry in (hit, batch, batch["ref"]):
+            assert not {"dataset", "datasets", "dataset_revision", "dataset_revisions"}.intersection(entry)
 
     printed, cli = _cli(path)
     assert "Empty loss mask" in printed and "later-version" not in printed
@@ -379,8 +396,9 @@ def test_failed_dataset_identity_is_not_borrowed(capture):
     if _serving():
         details = _page(folder)["details"]
         [detail] = details
+        assert detail["rank"] == "rank 1" and "Rank 1" in detail["metadata"], detail
         assert detail["kind"] == "loss_mask_empty"
-        assert "Empty loss mask" in detail["headline"]
+        assert "Empty loss mask at step 0 on microbatch 0" in detail["headline"], detail
         for text in (detail["headline"], detail["fields"]):
             assert "later-version" not in text and "peer-version" not in text
-        assert "Microbatches" in detail["fields"], detail
+        assert '"indices":[2]' in detail["fields"], detail
