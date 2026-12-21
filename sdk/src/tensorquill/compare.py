@@ -608,6 +608,9 @@ def _open_evidence_file(path: Path, rank: int | None) -> dict[str, Any]:
         return _open_all_ranks_file(path, evidence)
     if not isinstance(evidence, dict) or "incidents" not in evidence:
         raise _runs_find.RunLookupError(f"{path} is not one rank's evidence or an all-ranks view")
+    from . import evidence_status as _ev_status
+
+    _ev_status._mark_unjudged_loss(evidence)
     own, note = judged_rank(evidence), rank_conflict(evidence)
     if rank is not None and own is not None and own != rank:
         raise _runs_find.RunLookupError(f"{path} is rank {own}'s evidence, not rank {rank}'s")

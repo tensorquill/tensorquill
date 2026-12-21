@@ -90,6 +90,14 @@ def growing(stretches) -> list[list[dict]]:
 
 def cases() -> dict[str, list[dict]]:
     out = {"everything": everything(), "one parameter": one_parameter(), "moe edges": moe_edges()}
+    out["identified loss with finite gradients"] = [
+        {"run_id": "objective", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
+         "training_loss": {"name": "train/loss", "value": value, "contributions": 2}}
+        for step, value in enumerate((1.5, "nan", "inf", "-inf", 9.5))]
+    out["identified loss missing"] = [
+        {"run_id": "gap", "rank": 0, "attempt": 1, "step": 0, "training_loss_requested": True},
+        {"run_id": "gap", "rank": 0, "attempt": 1, "step": 1,
+         "training_loss": {"name": "nll", "value": 0, "contributions": 1}}]
     out["routing entropy"] = routing_entropy()
     out.update({f"edge {name}": records for name, records in edges().items()})
     stretches = _data_cases.attempts()

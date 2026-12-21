@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from . import runs_not_stored as _runs_not_stored
-from .kind_support import PROVEN_WORDS, proven
+from .kind_support import PROVEN_WORDS, _incident_proven
 from .evidence_common import NO_PEER_WORDS
 from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
 from .evidence_all_ranks import all_ranks_kinds
@@ -64,6 +64,8 @@ def _where(incident: Mapping[str, Any]) -> dict[str, Any]:
     routing entropy collapse of more than one router every router besides the first.
     At most `WHERE_NAMES` of each, with the count when there are more."""
     where: dict[str, Any] = {}
+    if isinstance(loss := incident.get("training_loss"), Mapping):
+        where["training_loss"] = loss.get("name")
     for key in ("layer", "router"):
         if incident.get(key) is not None:
             where[key] = incident[key]
@@ -123,7 +125,7 @@ def _entries(opened: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _proven(incident: Mapping[str, Any], meaning: bool = False) -> dict[str, Any]:
     """How the incident's kind's rule has been proven (`kind_support`: "gpu", "cpu" or "untested"), with its words when
     `meaning`; nothing for a kind the table does not hold. Taken from the kind, as `class` is."""
-    value = proven(incident.get("kind"))
+    value = _incident_proven(incident)
     if value is None:
         return {}
     return {"proven": value, **({"proven_meaning": PROVEN_WORDS[value]} if meaning else {})}
@@ -137,6 +139,10 @@ def _brief(entry: Mapping[str, Any]) -> dict[str, Any]:
         **_since_start(incident),
         "where": _where(incident),
     }
+    if "training_loss" in incident:
+        out["training_loss"] = incident["training_loss"]
+        if "step_skipped" in incident:
+            out["step_skipped"] = incident["step_skipped"]
     group = entry.get("group")
     if group is not None:
         ranks = group.get("ranks") or []
@@ -291,7 +297,7 @@ def _rank_dropped(dropped: Mapping[str, Any] | None, rank: int) -> dict[str, Any
 
 MEASUREMENT_BLOCKS = ("gradient_trend", "attention_trends", "update_trends", "weight_jumps")
 EVIDENCE_BLOCKS = ("skipped_updates", "skipped_updates_by_rank", "checkpoint_tensors", "checkpoint_tensors_by_rank",
-                   "resume_config", "microbatches", "microbatches_by_rank",
+                   "resume_config", "microbatches", "microbatches_by_rank", "training_loss", "training_loss_by_rank",
                    *MEASUREMENT_BLOCKS,
                    *(f"{name}_by_rank" for name in MEASUREMENT_BLOCKS), "moe_source_by_rank")
 KIND_CHECK_KEYS = ("parameters_not_judged", "parameters_not_judged_by_rank", "modules_not_judged", "coverage",
@@ -302,7 +308,8 @@ _SKIPS = ("skipped_updates", "skipped_updates_by_rank")
 INCIDENT_BLOCKS = {
     "resume_incomplete": ("checkpoint_tensors", "checkpoint_tensors_by_rank"),
     "resume_config_mismatch": ("resume_config",),
-    **{kind: _SKIPS for kind in ("non_finite", "update_spike", "stalled_weights", "loss_scale_trouble")},
+    "non_finite": (*_SKIPS, "training_loss", "training_loss_by_rank"),
+    **{kind: _SKIPS for kind in ("update_spike", "stalled_weights", "loss_scale_trouble")},
     "grad_spike": (*_SKIPS, "gradient_trend", "gradient_trend_by_rank"),
     "update_spike": (*_SKIPS, "update_trends", "weight_jumps", "update_trends_by_rank", "weight_jumps_by_rank"),
     **{kind: ("attention_trends", "attention_trends_by_rank")

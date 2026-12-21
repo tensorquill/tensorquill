@@ -1463,6 +1463,8 @@ class _StepAccount:
         if s._training_loss is not None:
             name, value, count, log = s._training_loss
             self.pending_amp.update(loss_name=name, loss_value=value, loss_contributions=count, loss_log=log)
+        elif s._loss_invalid:
+            self.pending_amp["training_loss_requested"] = True
         s._training_loss, s._loss_invalid = None, False
         s._ring_amp.append(self.pending_amp)
         if s._data_timing:

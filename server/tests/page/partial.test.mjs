@@ -54,6 +54,34 @@ function degraded(checks) {
 }
 
 export const tests = {
+  "loss_verdict_uses_only_the_backward_source"() {
+    const hit = { kind: "non_finite", step: 1, training_loss: { name: "<b>objective</b>", value: "-inf" } };
+    check(L.seriesFor(hit).none, "loss has no gradient or logged scalar series");
+    check(L.incidentSentence(hit).includes("<b>objective</b> = -inf"), "name and sign stay text");
+    equal(L.seriesFor({ ...hit, gradients: ["p"] }).kind, "param_grad");
+    const reason = "no identified training loss";
+    const entry = { check: "training_loss", kinds: ["non_finite"], reason };
+    const rank = { rank: 0, kind_checks: { non_finite: { value: "checked" } }, not_checked: [entry] };
+    for (const hits of [[], [hit]]) {
+      const parts = L.checkedParts([rank], hits);
+      equal(parts.fired.length, hits.length);
+      equal(parts.clear, []);
+      equal(parts.notChecked.length, hits.length ? 0 : 1);
+      equal((hits.length ? parts.fired : parts.notChecked)[0].reason, reason);
+    }
+    const old = L.checkedParts([{ ...rank, not_checked: [], training_loss: { known: 1 } }], []);
+    equal(old.clear, []);
+    equal(old.notChecked[0].kind, "non_finite");
+    const waiting = L.runStanding({ incidents: [], parts: old, ranks: [{rank: 0, report: {last_step: 1}}],
+      status: {run_state: {state: "healthy"}}, last: 1 });
+    equal(waiting.mark, "not_checked");
+    const mixed = L.checkedParts([{ ...rank, not_checked: [entry, { ...entry, reason: "invalid training loss evidence" }] }], [hit]);
+    check(mixed.fired[0].reason.includes(reason) && mixed.fired[0].reason.includes("invalid"), "both gaps shown");
+    const later = L.checkedParts([{ ...rank, training_loss: { first_non_finite: {step: 2, name: "nll", value: "inf"} } }],
+      [{kind: "non_finite", step: 1}]);
+    check(later.fired[0].detail.includes("nll = inf"), "later loss named");
+  },
+
   "a kind judged only in part is not checked and clear, and says what it rests on"() {
     for (const [key, item] of Object.entries(CASES)) {
       const parts = L.checkedParts([report(0, item.kind, item.check, item.entry)], []);

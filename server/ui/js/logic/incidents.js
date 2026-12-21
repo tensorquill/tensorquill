@@ -60,6 +60,11 @@ export function capSentence(text) {
 
 export function incidentSentence(incident) {
   if (typeof incident.sentence === "string" && incident.sentence.trim()) return capSentence(incident.sentence.trim());
+  if (incident.kind === "non_finite" && incident.training_loss) {
+    const loss = incident.training_loss;
+    return capSentence("Non-finite training loss " + loss.name + " = " + loss.value + " at step " + formatStep(incident.step) +
+      (incident.step_skipped ? " (update skipped)" : ""));
+  }
   if (LIVENESS_KINDS.includes(incident.kind)) {
     const stops = stoppedRanks(incident);
     if (stops) return kindWords(incident.kind) + " at step " + formatStep(incident.step) + ": " + stops + ".";

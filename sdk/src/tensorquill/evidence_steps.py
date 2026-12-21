@@ -15,6 +15,7 @@ from typing import Any, Iterable, Mapping
 
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
+from . import evidence_records as _ev_records
 
 
 SKIPPED_BY = ("caller", "scaler", "both")
@@ -629,7 +630,7 @@ class _LayerOverflow:
 
 
 class _NonFinite:
-    """The `non_finite` rule: the first step where a value of a layer's output or a gradient norm is NaN or Inf. A
+    """The `non_finite` rule: the first step with a nonfinite layer output, gradient norm or identified training loss. A
     layer's `mean` or `std` that overflowed on finite values (`overflowed_stats`) is not one; `_LayerOverflow`
     names it.
 
@@ -640,34 +641,52 @@ class _NonFinite:
     [+0.56%, +0.90%] of step time (SmolLM2-360M, RTX PRO 6000 Blackwell, Dec 13, 2026) and was not taken.
 
     On a skipped update (`step_skipped`, whoever reported it), Inf or NaN gradients are what
-    the skip is for, so only activations are checked there: a layer statistic that is not
+    the skip is for, so activations and the loss are still checked: a layer statistic that is not
     finite is raised with no gradient named. A gradient that is not finite on a skip the caller
     reported is kept in the evidence's `skipped_updates` instead (STEP_AND_EVIDENCE_CONTRACT.md,
     section 1); the scaler's skips are counted in `_LossScale`.
 
     The state: the first record found, fed records in their order (lane AD11), which `RankJudge`
-    gives in step order, records of one step in the order given (wave AJ, A6). Once one is found
-    the records after it are not read."""
-
-    __slots__ = ("found",)
+    gives in step order, records of one step in the order given. Keep the first bad loss even
+    when another source fired earlier."""
 
     def __init__(self) -> None:
         self.found: dict[str, Any] | None = None
+        self.first_loss: dict[str, Any] | None = None
+        self.last_loss: dict[str, Any] | None = None
+        self.known = 0
+        self.missing: dict[str, dict[str, Any]] = {}
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
-        if self.found is not None:
-            return
         for record in records:
+            loss = _ev_records.training_loss(record)
+            if "value" in loss:
+                self.known += 1
+            else:
+                reason = loss["reason"]
+                if reason not in self.missing:
+                    self.missing[reason] = {"check": "training_loss", "kinds": ["non_finite"],
+                                            "reason": reason, "step": int(record["step"]), "records": 0}
+                self.missing[reason]["records"] += 1
+            if self.last_loss is not None or "training_loss" in record or record.get("training_loss_requested") is True:
+                self.last_loss = {"attempt": _ev_records._whole_attempt(record.get("attempt")) or 0,
+                                  "step": int(record["step"]), **loss}
+            bad_loss = isinstance(loss.get("value"), str)
+            skip = {"step_skipped": record["step_skipped"]} if type(record.get("step_skipped")) is bool else {}
+            if bad_loss and self.first_loss is None:
+                self.first_loss = {**self.last_loss, **skip}
+            if self.found is not None:
+                continue
             bad_layers = _non_finite_layers(record)
             bad_grads = [] if record.get("step_skipped") else _non_finite_gradients(record)
-            if bad_layers or bad_grads:
+            if bad_layers or bad_grads or bad_loss:
                 self.found = {
                     "kind": "non_finite",
                     "step": record["step"],
                     "layers": bad_layers,
                     "gradients": bad_grads,
+                    **({"training_loss": loss, **skip} if bad_loss else {}),
                 }
-                return
 
     def result(self) -> dict[str, Any] | None:
         return copy.deepcopy(self.found)

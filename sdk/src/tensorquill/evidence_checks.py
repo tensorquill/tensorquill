@@ -25,6 +25,7 @@ from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
+from . import evidence_records as _ev_records
 from . import evidence_weights as _ev_weights
 
 
@@ -259,7 +260,7 @@ class _RowsUnread(_ColumnsUnread):
     __slots__ = ()
 
 
-_PARTIAL_CHECKS = frozenset({"clip_groups", _ev_moe.ENTROPY_CHECK, _ev_weights.ZERO_LR_CHECK})
+_PARTIAL_CHECKS = frozenset({"training_loss", "clip_groups", _ev_moe.ENTROPY_CHECK, _ev_weights.ZERO_LR_CHECK})
 
 
 def _partial_check(item: Mapping[str, Any]) -> bool:
@@ -316,14 +317,19 @@ class _InputCounts:
     """`input_counts`'s state: the counts so far, fed the records that count in step order (lane 1
     of the one-engine work: `RankJudge` keeps one)."""
 
-    __slots__ = ("counts", "grad_key")
+    __slots__ = ("counts", "grad_key", "requested", "skipped_only")
 
     def __init__(self, grad_key: str) -> None:
         self.counts = dict.fromkeys(_ev_kinds.INPUT_NEEDS, 0)
         self.grad_key = grad_key
+        self.requested = False
+        self.skipped_only = 0
 
     def result(self) -> dict[str, int]:
-        return dict(self.counts)
+        counts = dict(self.counts)
+        if self.requested:
+            counts["numbers"] -= self.skipped_only
+        return counts
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_InputCounts":
         counts = self.counts
@@ -358,7 +364,13 @@ class _InputCounts:
                 isinstance(probe, dict) and "error" not in probe
                 and isinstance(probe.get("attention"), dict) and bool(probe["attention"])
             )
-            counts["numbers"] += layers or total or norms
+            if "training_loss" in record or record.get("training_loss_requested") is True:
+                self.requested = True
+            if layers or ("training_loss" in record and "value" in _ev_records.training_loss(record)):
+                counts["numbers"] += 1
+            elif total or norms:
+                counts["numbers"] += 1
+                self.skipped_only += bool(record.get("step_skipped"))
             counts["replica_spread"] += bool(_ev_common._held_spread_table(record))
             system = record.get("system")
             for part in ("cuda", "nvml"):

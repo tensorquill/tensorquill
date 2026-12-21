@@ -106,7 +106,7 @@ def _nulled(value):
     if isinstance(value, str) and value in ("nan", "inf", "-inf"):
         return None
     if isinstance(value, dict):
-        return {key: _nulled(item) for key, item in value.items()}
+        return {key: item if key == "training_loss" else _nulled(item) for key, item in value.items()}
     if isinstance(value, list):
         return [_nulled(item) for item in value]
     return value
@@ -139,7 +139,10 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
         elif key in want:
             # A value that is not finite is spelled as the capture spells it (`json_safe`): a rank's parts give
             # the scalars' "nan" as text where its file gives a float, and a report carries null for a float NaN.
-            found += differences(ev.json_safe(want[key]), _nulled(got[key]), f"{run} rank {rank} {key}")
+            if key == "training_loss":
+                found += differences(want[key], got[key], key)
+            else:
+                found += differences(ev.json_safe(want[key]), _nulled(got[key]), f"{run} rank {rank} {key}")
     # The same report through the read API, as the server stored it.
     code, served_report = served.get(f"/v1/runs/{run}/ranks/{rank}/report")
     stored = json.loads((folder / "incidents.json").read_text(encoding="utf-8"))
@@ -153,7 +156,9 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
         found.append(f"{run} rank {rank} GET .../report sentences {said}")
     # And its `proven`, its kind's row of kind_support, which the intake keeps as given, as it keeps `sentence`.
     proven = [i.get("proven") for i in stored["incidents"]]
-    if proven != [kind_support.proven(i["kind"]) for i in own] or None in proven:
+    expected = ["cpu" if i["kind"] == "non_finite" and "training_loss" in i
+                else kind_support.proven(i["kind"]) for i in own]
+    if proven != expected or None in proven:
         found.append(f"{run} rank {rank} GET .../report proven {proven}")
     bare = [{k: v for k, v in i.items() if k not in ("sentence", "proven")} for i in stored["incidents"]]
     found += differences(ev.json_safe(own), _nulled(bare), f"{run} rank {rank} GET .../report incidents")
@@ -166,7 +171,7 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
     if code != 200 or served_said != firsts:
         found.append(f"{run} rank {rank}: GET .../incidents sentences {served_said}, not {firsts}")
     served_proven = {e["kind"]: e.get("proven") for e in listed.get("incidents", ()) if e.get("rank") == rank}
-    if served_proven != {kind: kind_support.proven(kind) for kind in firsts}:
+    if served_proven != {i["kind"]: proof for i, proof in zip(own, expected)}:
         found.append(f"{run} rank {rank}: GET .../incidents proven {served_proven}")
     found += differences({k: want["kind_checks"][k] for k in ev.SERVER_KINDS}, stored["kind_checks"],
                          f"{run} rank {rank} GET .../report kind_checks")

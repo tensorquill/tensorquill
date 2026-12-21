@@ -159,6 +159,8 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
         parts = [incident.get("confirmed_step"), [r.get("router") for r in incident.get("routers") or ()]]
     elif kind == "non_finite":
         parts = [list(incident.get("layers") or ()), list(incident.get("gradients") or ())]
+        if isinstance(loss := incident.get("training_loss"), Mapping):
+            parts.append(loss.get("name"))
     elif kind == "loss_scale_trouble":
         parts = [incident.get("reason")]
     elif kind == "replica_drift":
@@ -576,6 +578,8 @@ def run_kind_checks(
         kind: _run_check({rank: found[kind] for rank, found in rank_checks.items()}, _ev_kinds.INPUT_NEEDS[_ev_kinds.KIND_INPUTS[kind]])
         for kind in _ev_kinds.SERVER_KINDS
     }
+    if any("training_loss" in str(check["non_finite"].get("needs", "")) for check in rank_checks.values()):
+        checks["non_finite"]["needs"] += " or training_loss"
     _run_parameters_not_judged(checks[_ev_gradients.GRADS_NOT_READ_NAMED], {rank: found[_ev_gradients.GRADS_NOT_READ_NAMED] for rank, found in rank_checks.items()})
     _run_below_precision(checks["stalled_weights"], {rank: found["stalled_weights"] for rank, found in rank_checks.items()})
     for kind in (*_ev_activations.LAYERS_NOT_READ_KINDS, *_ev_common.ATTN_KINDS):
@@ -942,7 +946,7 @@ def _skipped_updates_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
 #: The blocks of one rank's evidence or report that say how its observations were made, or what
 #: they measured, carried into the all-ranks view as `<block>_by_rank` (WAVE_AF_CONTRACT.md,
 #: section 2, EV-04): each rank's are its own, so they are not added up or merged.
-RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches")
+RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss")
 
 
 def _rank_blocks(found: Mapping[int, Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:

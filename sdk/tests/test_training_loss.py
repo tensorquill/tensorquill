@@ -287,8 +287,10 @@ def test_training_loss_round_trip_and_prefixes(tmp_path, monkeypatch, capsys):
         evidence = tq.build_evidence(rows[:end])
         report = judge.report_from_evidence(evidence, attempt=row["attempt"], last_step=end - 1, steps=end)
         expected = {"known": end, "missing": 0, "last": {"step": end - 1, "attempt": row["attempt"], **read}}
-        assert report["training_loss"] == evidence.pop("training_loss") == expected
-        assert evidence == tq.build_evidence(old[:end])
+        expected["first_non_finite"] = ({"step": 1, "attempt": row["attempt"], "name": "train/loss",
+                                         "value": "nan", "contributions": 2} if end >= 2 else None)
+        assert report["training_loss"] == evidence["training_loss"] == expected
+        _compare_with_unmarked(evidence, tq.build_evidence(old[:end]), fired=end >= 2)
     scalar = {"schema_version": 2, "record": "scalars", "run_id": "objective", "step": 900, "seq": 1, "scalars": {"train/loss": 8},
               "training_loss": rows[-1]["training_loss"]}
     later = {**old[2], "attempt": rows[0]["attempt"] + 1}
@@ -320,6 +322,38 @@ def test_training_loss_survives_the_real_store(tmp_path, monkeypatch):
         prefix.write_text("".join(path.read_text().splitlines(keepends=True)[:end]))
         assert tq.training_loss(rows[end - 1])["value"] == expected
         _through_store(root, prefix, "objective", rows[:end], "training_loss")
+    refused = tmp_path / "refused"
+    prefix = refused / "records" / path.name
+    prefix.parent.mkdir(parents=True)
+    with tq.init(torch.nn.Linear(1, 1), run_id="objective", sink=tq.JsonlSink(prefix), auto_step=False) as session:
+        session.record_training_loss(True)
+        session.step()
+    _through_store(refused, prefix, "objective", tq.load_records(prefix), "training_loss")
+
+
+def _compare_with_unmarked(result, old, *, fired):
+    assert not old["incidents"]
+    assert "training_loss" not in old
+    if fired:
+        assert result["incidents"] == [{"kind": "non_finite", "class": "invariant", "step": 1,
+                                         "training_loss": {"name": "train/loss", "value": "nan", "contributions": 2},
+                                         "layers": [], "gradients": []}]
+        assert result["run_state"]["state"] == "unhealthy"
+        assert result["compute_at_risk"]["since_step"] == 1
+    else:
+        assert not result["incidents"]
+    copy = dict(result)
+    del copy["training_loss"]
+    checks = dict(copy["kind_checks"])
+    check = dict(checks["non_finite"])
+    assert check["needs"] == old["kind_checks"]["non_finite"]["needs"] + " or training_loss"
+    check["needs"] = old["kind_checks"]["non_finite"]["needs"]
+    checks["non_finite"] = check
+    copy["kind_checks"] = checks
+    if fired:
+        for key in ("incidents", "run_state", "compute_at_risk"):
+            copy[key] = old[key]
+    assert copy == old
 
 
 def _compare_readers(tmp_path, monkeypatch, capsys, old, rows):
@@ -337,15 +371,16 @@ def _compare_readers(tmp_path, monkeypatch, capsys, old, rows):
         status = mcp_server.Source(path).open(None)
         assert status["source"]["steps"] == {"first": 0, "last": 4, "records": 5}
         report = json.loads(out.read_text())
-        trigger = Trigger("unused")
+        trigger = Trigger("true")
         try:
             trigger.look(report, out, rank=0)
-            assert not trigger.deliveries
+            trigger.look(report, out, rank=0)
+            assert len(trigger.deliveries) == (1 if records is rows else 0)
         finally:
             trigger.close()
         both = records + [{**r, "rank": 1} for r in records]
         by_rank = [evidence.build_evidence(both, rank=rank) for rank in (0, 1)]
-        for result in [report, *by_rank]:
-            result.pop("training_loss", None)
-        projections.append((text, status["source"]["steps"], report, by_rank))
-    assert projections[0] == projections[1]
+        assert ("training loss train/loss = nan" in text) == (records is rows)
+        projections.append([report, *by_rank])
+    for unmarked, marked in zip(*projections):
+        _compare_with_unmarked(marked, unmarked, fired=True)

@@ -18,10 +18,12 @@ exits non-zero then, else by a PASS line it printed that the repository records.
 Where lines of the repository disagree about a row, the lower claim wins: a GPU run that another line says did not
 happen, or did not test the rule against a planted failure, counts as no GPU run. The judge writes the value into each
 incident of a rank's report as `proven` (`judge.report_from_evidence`); the command line and the MCP server read it
-from here by kind. Imports nothing.
+from here. The training-loss branch of non_finite has its own CPU proof.
 """
 
 from __future__ import annotations
+
+from typing import Any, Mapping
 
 PROVEN_VALUES = ("gpu", "cpu", "untested")
 
@@ -225,8 +227,11 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
     ),
     "non_finite": (
         "gpu",
+        "The identified training loss branch is proven on CPU only. "
         "seeded_kinds.py --case non_finite plants the fault at a known step in a real training run and exits 1 unless the planted arm reports non_finite inside its window at the planted place and the matched control, with the kind checked, reports none; it printed PASS on an RTX PRO 6000 Blackwell at 12fe107a (Dec 12, 2026; SmolLM2-360M in BF16). Two limits are documented: a negative infinity in an activation reads as NaN, and a finite gradient whose squares overflow float32 reads as non_finite",
         (
+            ("sdk/examples/loss_check.py", "PASS identified backward loss with finite gradients"),
+            ("sdk/VERIFICATION.md", "The identified training loss branch of `non_finite` was tested on CPU only."),
             ("sdk/examples/seeded_kinds.py", "return Verdict(kind, FAIL, f\"the control arm, with nothing planted, reports {kind} at step {hit.get('step')}: \""),
             ("sdk/VERIFICATION.md", "`seeded_kinds.py --case <kind>` printed PASS for sixteen kinds on an RTX PRO 6000 Blackwell at `12fe107a` (Dec 12, 2026; PyTorch 2.15.0, SmolLM2-360M in BF16, eager)"),
         ),
@@ -338,6 +343,12 @@ PROVEN_WORDS = {
 def proven(kind: object) -> str | None:
     """How the rule of `kind` has been proven (`KIND_PROVEN`), or None for a kind this table does not hold."""
     return KIND_PROVEN.get(kind) if isinstance(kind, str) else None
+
+
+def _incident_proven(incident: Mapping[str, Any]) -> str | None:
+    if incident.get("kind") == "non_finite" and "training_loss" in incident:
+        return "cpu"
+    return proven(incident.get("kind"))
 
 
 def proven_words(kind: object) -> str | None:

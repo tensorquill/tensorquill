@@ -422,8 +422,6 @@ class RankJudge:
         self.skipped = _ev_steps._SkippedUpdates()
         self.microbatches = _ev_steps._Microbatches()
         self.resume_position: dict[str, Any] | None = None
-        self.loss_known = 0
-        self.last_loss: dict[str, Any] | None = None
         self.memory = _ev_system._LatestMemory()
         self.top_k = _ev_moe._LastTopK()
         self.update = _ev_gradients._UpdateSpikes(self._grad_key, options["update_window"])
@@ -682,10 +680,6 @@ class RankJudge:
                 if "resume_position" in record:
                     self.resume_position = {**_ev_records.resume_position(record),
                                             "attempt": attempt, "step": int(record["step"])}
-            if "training_loss" in record or self.last_loss is not None:
-                loss = _ev_records.training_loss(record)
-                self.loss_known += int("value" in loss)
-                self.last_loss = {"attempt": attempt, "step": int(record["step"]), **loss}
             self.step_attempts.setdefault(attempt)
             self.replica_records += _ev_replica._observation(record) is not None or _ev_common._held_spread_table(record) is not None
         self.inputs.feed(records)
@@ -860,11 +854,16 @@ class RankJudge:
                                     + (f" and {more} more, the last at step {last}," if more > 0 else "")
                                     + " and not raised, since the record's extra_json, which can hold the spread read"
                                     " in its place, could not be read")
-        not_checked.extend(unread_entries)
         counts = self.inputs.result()
+        if self.non_finite.last_loss is not None:
+            for entry in self.non_finite.missing.values():
+                not_checked.append({**copy.deepcopy(entry), "compared": counts["numbers"]})
+        not_checked.extend(unread_entries)
         counts["token_entropy"] = self.entropy.judged
         rank_checks = _ev_checks.kind_checks(counts, not_checked, starve_window=options["starve_window"],
                                   update_window=options["update_window"])
+        if self.non_finite.last_loss is not None:
+            rank_checks["non_finite"]["needs"] += " or training_loss"
         _ev_moe._name_starting_state(rank_checks, self.starts.starting())
         _ev_gradients.name_gradients_not_judged(rank_checks, not_checked)
         _ev_activations.name_modules_not_judged(rank_checks, not_checked)
@@ -903,8 +902,9 @@ class RankJudge:
             "skipped_updates": self.skipped.result(),
             "microbatches": self.microbatches.result(),
             "resume_position": self.resume_position,
-            "training_loss": ({"known": self.loss_known, "missing": self.count - self.loss_known,
-                               "last": dict(self.last_loss)} if self.last_loss is not None else None),
+            "training_loss": ({"known": self.non_finite.known, "missing": self.count - self.non_finite.known,
+                               "first_non_finite": copy.deepcopy(self.non_finite.first_loss),
+                               "last": dict(self.non_finite.last_loss)} if self.non_finite.last_loss is not None else None),
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": self.measurements.blocks(),

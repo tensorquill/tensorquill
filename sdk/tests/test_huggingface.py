@@ -672,6 +672,9 @@ def test_training_loss_survives_trainer_filter(tmp_path):
         with_history = [{**r, "scalars": {**r["scalars"], "trainer/loss": interval}}
                         for r, interval in zip(rows, history)]
         assert [tensorquill.training_loss(r)["value"] for r in with_history] == expected
+        for trace in (rows, with_history):
+            hits = [i for i in tensorquill.build_evidence(trace)["incidents"] if i["kind"] == "non_finite"]
+            assert [(i["step"], i["training_loss"]["value"]) for i in hits] == ([(1, "nan")] if planted else [])
         _replay(rows)
 
 

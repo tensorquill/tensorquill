@@ -339,6 +339,9 @@ def _read_evidence_file(records: Path) -> tuple[dict[str, Any] | None, dict[str,
         stale = written < records.stat().st_mtime
     except OSError:
         stale = False
+    from . import evidence_status as _ev_status
+
+    _ev_status._mark_unjudged_loss(evidence)
     return evidence, {"state": "older_than_records" if stale else "current", "path": str(path)}
 
 

@@ -52328,6 +52328,43 @@
    ],
    "says": "five records: no trend, the block is absent"
   },
+  "identified_loss_overflow_on_a_skip": {
+   "expected": {
+    "incident": {
+     "gradients": [],
+     "kind": "non_finite",
+     "layers": [
+      "block"
+     ],
+     "step": 1,
+     "step_skipped": true,
+     "training_loss": {
+      "contributions": 2,
+      "name": "nll",
+      "value": "-inf"
+     }
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "grad_norm": "inf",
+     "layers": {
+      "block": {
+       "abs_max": "inf"
+      }
+     },
+     "step": 1,
+     "step_skipped": true,
+     "training_loss": {
+      "contributions": 2,
+      "name": "nll",
+      "value": "-inf"
+     }
+    }
+   ],
+   "says": "A skipped gradient is excluded, while the backward loss and layer both count."
+  },
   "layers_not_read_no_module": {
    "expected": {
     "kind_checks": {

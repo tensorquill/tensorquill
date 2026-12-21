@@ -18,7 +18,7 @@ from typing import Any, Iterable, Mapping
 
 from . import evidence_system as _ev_system
 from .resume_config_checks import describe as _describe_resume_config
-from .kind_support import proven_words
+from .kind_support import PROVEN_WORDS, _incident_proven
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
@@ -905,6 +905,12 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
         )
     if kind == "non_finite":
         parts = [*incident.get("layers", ()), *incident.get("gradients", ())]
+        if isinstance(loss := incident.get("training_loss"), Mapping):
+            skipped = " (update skipped)" if incident.get("step_skipped") else ""
+            parts = [f"training loss {loss.get('name')} = {loss.get('value')}{skipped}"]
+            for field in ("layers", "gradients"):
+                if names := incident.get(field):
+                    parts.append(f"{field} {', '.join(names[:4])}")
         return f"NaN or Inf at step {incident['step']} in {', '.join(parts[:5])}"
     if kind == "replica_drift":
         bad = sum(1 for v in incident["parameters"].values() if v.get("non_finite"))
@@ -1082,6 +1088,26 @@ def partial_reason_lines(evidence: Mapping[str, Any], entries: Iterable[Mapping[
             " session.watch_loader, to have it looked for)"]
 
 
+def _later_losses(evidence: Mapping[str, Any]) -> list[str]:
+    lines = []
+    for entry in evidence.get("training_loss_by_rank") or [evidence]:
+        block = entry.get("training_loss")
+        loss = block.get("first_non_finite") if isinstance(block, Mapping) else None
+        if not loss:
+            continue
+        rank = entry.get("rank")
+        if entry is evidence:
+            hits = evidence.get("incidents") or ()
+        else:
+            hits = (g["incident"] for g in evidence.get("incident_groups", ()) if rank in g["ranks"])
+        if any("training_loss" in hit for hit in hits):
+            continue
+        where = f" on rank {rank}" if rank is not None else ""
+        skipped = " (update skipped)" if loss.get("step_skipped") else ""
+        lines.append(f"First nonfinite training loss {loss['name']} = {loss['value']} at step {loss['step']}{where}{skipped}")
+    return lines
+
+
 def incident_summary(evidence: Mapping[str, Any]) -> str:
     """Human- and agent-readable summary matching the bake-off's text document format.
 
@@ -1107,14 +1133,14 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(f"  The counts of router {moe.get('router')} are {source}.")
         if moe_incident is not None:
             lines += _scalar_lines(moe_incident)
-        lines += _proven_lines("moe_imbalance", "  ")
+        lines += _proven_lines({"kind": "moe_imbalance"}, "  ")
         if at_risk is not None and first is not None and first is moe_incident:
             lines.append(at_risk)
             at_risk = None
     starved = _starved_line(evidence)
     if starved is not None:
         lines.append(starved)
-        lines += _proven_lines("starved_experts", "  ")
+        lines += _proven_lines({"kind": "starved_experts"}, "  ")
         if at_risk is not None and first is not None and first.get("kind") == "starved_experts":
             lines.append(at_risk)
             at_risk = None
@@ -1122,7 +1148,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
         if incident.get("kind") not in ("moe_imbalance", "starved_experts"):
             lines.append(incident_line(incident))
             lines += _scalar_lines(incident)
-            lines += _proven_lines(incident.get("kind"), "  ")
+            lines += _proven_lines(incident, "  ")
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None
@@ -1150,6 +1176,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
         for item in evidence.get("not_checked", ())
         if item["check"] != "resume_lr"
     ]
+    notes += _later_losses(evidence)
     notes += partial_reason_lines(evidence)
     if isinstance(evidence.get("slices"), Mapping) and evidence["slices"].get("words"):
         notes.append(f"Slices: {evidence['slices']['words']}.")
@@ -1173,11 +1200,11 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     return "\n".join([*lines, *notes])
 
 
-def _proven_lines(kind: Any, indent: str) -> list[str]:
+def _proven_lines(incident: Mapping[str, Any], indent: str) -> list[str]:
     """The line under an incident that says how its kind's rule has been proven (`kind_support`): a planted failure
     caught on a GPU run, on CPU only, or not yet tried; none for a kind the table does not hold. Read from the kind,
     as a report's `proven` is left out by the readers of the evidence (`read_server_report`)."""
-    words = proven_words(kind)
+    words = PROVEN_WORDS.get(_incident_proven(incident))
     return [indent + words] if words else []
 
 
@@ -1298,7 +1325,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                  f" {_ev_common._rank_ranges([int(n) for n in stopped], 8)} ({_ev_common._rank_ranges(counted, 8)}):"
         )
         for group in common:
-            lines += [f"  - {_group_line(group)}", *_proven_lines(group["kind"], "    ")]
+            lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    ")]
     if partial:
         lines.append("Only on some ranks:")
         for group in partial[:SUMMARY_PARTIAL_LINES]:
@@ -1306,7 +1333,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
             who = (f"rank {ranks[0]} only" if len(ranks) == 1
                    else f"ranks {_ev_common._rank_ranges(ranks, 8)} ({len(ranks)} of {len(counted)})")
             lines.append(f"  - {who}: {_group_line(group)}")
-            lines += _proven_lines(group["kind"], "    ")
+            lines += _proven_lines(group["incident"], "    ")
         rest = partial[SUMMARY_PARTIAL_LINES:]
         if rest:
             kinds: dict[str, int] = {}
@@ -1348,7 +1375,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(f"  - rank{'s' if len(found['ranks']) != 1 else ''} {_ev_common._rank_ranges(found['ranks'], 8)}: {changed}")
     for incident in evidence.get("run_incidents", ()):
         lines.append(incident_line(incident))
-        lines += _proven_lines(incident.get("kind"), "  ")
+        lines += _proven_lines(incident, "  ")
     at_risk = run_compute_at_risk_line(evidence)
     if at_risk is not None:
         lines.append(at_risk)
@@ -1386,6 +1413,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
     ]
     lines += [f"Not checked {_ev_all_ranks._on_ranks(ranks)} ({item.get('check')}): {item.get('reason')}"
               for item, ranks in rank_not_checked(evidence) if item.get("check") != "resume_lr"]
+    lines += _later_losses(evidence)
     lines += partial_reason_lines(evidence, [item for item, _ in rank_not_checked(evidence)])
     lines += _source_lines(evidence)
     applied = _ev_thresholds.thresholds_line(evidence)

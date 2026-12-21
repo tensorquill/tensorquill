@@ -85,6 +85,7 @@ export function seriesFor(incident, stepRow) {
     if (gradient) return { kind: "param_grad", name: gradient, label: "Gradient norm of " + gradient, rule: null };
     const layer = Array.isArray(incident.layers) && typeof incident.layers[0] === "string" ? incident.layers[0] : null;
     if (layer) return { kind: "layer", name: layer + ".abs_max", label: "Largest activation of " + layer, rule: null };
+    if (incident.training_loss) return { none: "The identified backward loss is separate from logged scalar series." };
     return { kind: "grad_norm", label: "Total gradient norm", rule: null };
   }
   if (kind === "loss_scale_trouble") return { kind: "grad_scale", label: "Loss scale", rule: null };

@@ -92,7 +92,8 @@ def test_each_incident_of_a_report_carries_its_kinds_proven_value_and_the_wire_k
         back = json.loads(jd.report_body(report))
         for incident in back["incidents"]:
             kinds.add(incident["kind"])
-            assert incident.get("proven") == ks.KIND_PROVEN[incident["kind"]], (where, incident["kind"])
+            loss = incident["kind"] == "non_finite" and "training_loss" in incident
+            assert incident.get("proven") == ("cpu" if loss else ks.KIND_PROVEN[incident["kind"]]), (where, incident["kind"])
     assert {"grad_spike", "non_finite", "replica_drift"} <= kinds
 
 

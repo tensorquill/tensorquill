@@ -29,6 +29,9 @@ RUN = "detect"
 def differences(python, rust, path="incidents"):
     """Where two JSON values differ. A NaN or Inf in Python's evidence is `null` in the
     server's file, which is strict JSON."""
+    # Identified losses must retain the signed JSON strings, including in the incident.
+    if isinstance(python, str) and (path.startswith("training_loss.") or ".training_loss." in path):
+        return [] if python == rust else [f"{path}: {python!r} != {rust!r}"]
     # Read back from Parquet, Python has the strings the capture writes for them.
     if (isinstance(python, float) and not math.isfinite(python)) or (isinstance(python, str) and python in ("nan", "inf", "-inf")):
         return [] if rust is None else [f"{path}: {python!r} != {rust!r}"]

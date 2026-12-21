@@ -5937,6 +5937,8 @@ class Session:
                         value = batch.value(offset)
                     record["training_loss"] = {"name": amp["loss_name"], "value": value,
                                                "contributions": amp["loss_contributions"]}
+                elif amp.get("training_loss_requested"):
+                    record["training_loss_requested"] = True
                 if "resume_position" in amp:
                     record["resume_position"] = amp["resume_position"]
                 by_scaler = "step_skipped" in amp and bool(amp["step_skipped"])

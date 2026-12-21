@@ -46,6 +46,7 @@ export function runStanding(options) {
   else if (unreported.length) why = plural(unreported.length, "rank has", "ranks have") + " no current report";
   else if (omitted) why = plural(omitted, "rank was", "ranks were") + " not read (the summary lists the first " + formatStep(ranks.length) + ")";
   else if (readingWhy(options.reading)) why = readingWhy(options.reading);
+  else if (options.parts?.outdated) why = options.parts.outdated;
   else if (behind) why = "steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
   else if (runState !== "healthy") {
     const own = reasonsOf(status).find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
@@ -92,6 +93,8 @@ export function verdictLines(options) {
   } else if (standing.omitted) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
+  } else if (parts?.outdated) {
+    detector = parts.outdated;
   } else if (readingWhy(options.reading)) {
     detector = withClause(readingSentence({ first, last: standing.behind ? standing.judged : last, reading: options.reading }));
   } else {
@@ -138,6 +141,7 @@ export function serverLines(options) {
 }
 
 export function judgedFact(options) {
+  if (options.parts?.outdated) return options.parts.outdated;
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!(ranks || []).some(hasCurrentReport)) {

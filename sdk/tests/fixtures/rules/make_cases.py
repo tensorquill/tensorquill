@@ -483,6 +483,13 @@ def evidence_cases():
     other = [{**r, "rank": 1, **({"grads_not_read": {"c": "a nested tensor"}} if r["step"] == 0 else {})}
              for r in ({k: v for k, v in r.items() if k != "grads_not_read"} for r in unread)]
     return {
+        "identified_loss_overflow_on_a_skip": {
+            "part": "evidence", "says": "A skipped gradient is excluded, while the backward loss and layer both count.",
+            "records": [{"step": 1, "grad_norm": "inf", "layers": {"block": {"abs_max": "inf"}},
+                         "step_skipped": True, "training_loss": {"name": "nll", "value": "-inf", "contributions": 2}}],
+            "expected": {"incident": {"kind": "non_finite", "step": 1, "gradients": [], "layers": ["block"],
+                                      "step_skipped": True,
+                                      "training_loss": {"name": "nll", "value": "-inf", "contributions": 2}}}},
         "update_spike_carries_the_learning_rate": {
             "part": "evidence", "says": f"the parity suite's `{name}` records with a learning rate on every record, which changes at the flagged step: the incident carries the rate there and at the record it was compared with",
             "records": with_lr, "expected": {"incident": {**today, "lr": [3e-3, 3e-4], "lr_before": [1e-3, 1e-4]}}},

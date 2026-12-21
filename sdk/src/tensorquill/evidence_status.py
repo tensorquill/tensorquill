@@ -34,6 +34,23 @@ from . import evidence_thresholds as _ev_thresholds
 from . import evidence_checks as _ev_checks
 
 
+def _mark_unjudged_loss(document: dict[str, Any]) -> None:
+    """A saved evidence file can predate the verdict while already carrying a backward sum."""
+    loss = document.get("training_loss")
+    if not isinstance(loss, dict) or "first_non_finite" in loss:
+        return
+    why = "the report predates the training loss verdict"
+    state = document.get("run_state")
+    if not isinstance(state, dict) or state.get("state") != "unhealthy":
+        reasons = state.get("reasons") if isinstance(state, dict) else None
+        document["run_state"] = {"state": "unknown", "reasons": [
+            *(reasons if isinstance(reasons, list) else []),
+            {"code": "report_not_current", "state": "unknown", "detail": why}]}
+    checks = document.get("kind_checks")
+    if isinstance(checks, dict) and isinstance(checks.get("non_finite"), dict):
+        checks["non_finite"].update(value="unavailable", reason=why)
+
+
 def _watchdog_beside(source: Any) -> Path | None:
     if not isinstance(source, (str, Path)) or not Path(source).is_dir():
         return None
@@ -233,6 +250,8 @@ def read_server_report(
                            for i in report["incidents"]]
     if f"rank={report.get('rank')}" != folder.resolve().name or str(report.get("run_id")) != folder.resolve().parent.name:
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
+    if isinstance(loss := report.get("training_loss"), Mapping) and "first_non_finite" not in loss:
+        return result("unusable", "the report predates the training loss verdict", report)
     absent = [kind for kind in _ev_kinds.SERVER_KINDS if kind not in (report.get("checked") or ())]
     if absent:
         return result("unusable", f"the server's report does not cover {', '.join(absent)} (an older server wrote it)", report)

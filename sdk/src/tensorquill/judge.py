@@ -381,7 +381,7 @@ def _with_sentence(incident: Mapping[str, Any]) -> dict[str, Any]:
     sentence = incident_sentence(incident)
     if sentence is not None:
         out["sentence"] = sentence
-    proven = _kind_support.proven(incident.get("kind"))
+    proven = _kind_support._incident_proven(incident)
     if proven is not None:
         out["proven"] = proven
     return out

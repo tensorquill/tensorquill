@@ -94,7 +94,7 @@ function build(data, route, live, known) {
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
   out.push(incidentsPart(data, route, known));
   if (data.hasJudge) out.push(checkedPart(parts, data, known));
-  out.push(factsPart(data, route, known));
+  out.push(factsPart(data, route, known, parts));
   return out;
 }
 
@@ -187,7 +187,8 @@ function checkedPart(parts, data, known) {
   const shapes = checkedShapes(parts.fired);
   section.append(h("div", { class: "checked-lists" },
     h("div", null, h("h3", null, markShape(known, shapes.fired, null), "Fired"),
-      fired ? list(parts.fired, (entry) => h("li", { class: "code" }, entry.kind)) : h("p", { class: "soft small" }, "None.")),
+      fired ? list(parts.fired, (entry) => h("li", { class: "code" }, entry.kind,
+        entry.detail ? h("p", null, entry.detail) : null, entry.reason ? h("p", null, entry.reason) : null)) : h("p", { class: "soft small" }, "None.")),
     h("div", null, h("h3", null, markShape(known, standing.mark, null), known.fact(standing.heading)),
       clear ? list(parts.clear, (kind) => h("li", { class: "code" }, kind)) : h("p", { class: "soft small" }, "None.")),
     h("div", { class: "not-checked" }, h("h3", null, markShape(known, shapes.off, null), "Not checked"),
@@ -203,7 +204,7 @@ function checkedPart(parts, data, known) {
 }
 
 
-function factsPart(data, route, known) {
+function factsPart(data, route, known, parts) {
   const summary = data.summary;
   const attempts = [...new Set(data.ranks.map((rank) => rank.attempt).filter((value) => typeof value === "number"))];
   const started = attempts.length ? Math.min(...attempts) : null;
@@ -212,7 +213,7 @@ function factsPart(data, route, known) {
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + new Date(started).toLocaleString() + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
     ["Steps stored", stepText(data.first, data.last)],
-    ["Judged through", known.fact(judgedFact({ ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
+    ["Judged through", known.fact(judgedFact({ parts, ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
   ];
   if (summary.project) facts.push(["Project", h("span", { class: "code" }, String(summary.project))]);
   if (summary.name) facts.push(["Name", h("span", { class: "code" }, String(summary.name))]);
