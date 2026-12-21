@@ -43,6 +43,7 @@ def cells():
     yield "extras", "3.12", "2.15", 2, "CPU with Lightning and Hugging Face"
     yield "server", "3.12", "2.15", 4, "Ingest server and end-to-end streaming"
     yield "frameworks", "3.12", "2.15", 1, "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
+    yield "trackers", "3.12", "2.15", 1, "Offline trackers and historical records"
     yield "olmo-core", "3.12", "2.11", 1, "CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11"
 
 

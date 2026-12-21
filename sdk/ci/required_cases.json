@@ -820,7 +820,30 @@
     "tests/test_integration_twins.py::test_transformers_flash_binding",
     "tests/test_integration_twins.py::test_checkpoint_selection_survives_spawn",
     "tests/test_framework_harnesses.py::test_dataset_readers_follow_trainer_and_plain_loader",
-    "tests/test_framework_harnesses.py::test_framework_rows_are_scalar_only"
+    "tests/test_framework_harnesses.py::test_framework_rows_are_scalar_only",
+    "tests/test_framework_harnesses.py::test_continuity_judge_fails_each_way_continuity_can_break",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[new]",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[none]",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[repeat]",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[second]",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[skip]",
+    "tests/test_framework_harnesses.py::test_continuity_judge_passes_the_capture_the_injected_order_gives[text]",
+    "tests/test_framework_harnesses.py::test_lightning_expects_the_watched_wrapper_of_a_wrapped_block",
+    "tests/test_framework_harnesses.py::test_mean_over_ranks",
+    "tests/test_framework_harnesses.py::test_megatron_judge_fails_when_dropping_on_drops_nothing",
+    "tests/test_framework_harnesses.py::test_megatron_judge_fails_when_the_record_disagrees_with_the_router",
+    "tests/test_framework_harnesses.py::test_megatron_router_path_without_cuda_says_what_is_missing",
+    "tests/test_framework_harnesses.py::test_megatron_routing_cpu_compares_every_arm",
+    "tests/test_framework_harnesses.py::test_megatron_routing_cpu_position_policy",
+    "tests/test_framework_harnesses.py::test_resumed_orders_put_the_named_batch_at_the_resume_step",
+    "tests/test_framework_harnesses.py::test_skip_agreement_compares_each_step_with_accelerate",
+    "tests/test_framework_harnesses.py::test_split_breaks_keeps_only_ddp_wrapper_breaks_apart",
+    "tests/test_framework_harnesses.py::test_the_fp16_zero2_allowance_is_one_resume_lr_gap_at_the_resume_step",
+    "tests/test_framework_harnesses.py::test_trainer_ddp_control_cannot_be_eager",
+    "tests/test_framework_harnesses.py::test_trainer_ddp_refuses_one_process",
+    "tests/test_framework_harnesses.py::test_zero2_fp16_skip_before_the_resume_leaves_resume_lr_unchecked",
+    "tests/test_quantized_adamw_lora.py::test_an_adamw_from_outside_torch_keeps_update_size_unavailable",
+    "tests/test_quantized_adamw_lora.py::test_the_reason_for_an_adamw_from_outside_torch_does_not_contradict_its_name"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",
@@ -1002,7 +1025,8 @@
     "tests/test_olmo_core_attention_reader.py::test_another_threads_forward_during_the_probe_runs_on_the_module_s_own_backend",
     "tests/test_olmo_core_attention_reader.py::test_olmo_flash_dispatch",
     "tests/test_olmo_core_callback.py::test_second_olmo_fit_reports_closed_capture",
-    "tests/test_olmo_core_attention_reader.py::test_other_or_empty_reader_plan_leaves_olmo_backend_alone"
+    "tests/test_olmo_core_attention_reader.py::test_other_or_empty_reader_plan_leaves_olmo_backend_alone",
+    "tests/test_olmo_core_callback.py::test_the_callback_refuses_the_old_name_update_adapters_when_made_as_an_invented_option"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
@@ -1020,5 +1044,28 @@
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[layout]",
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
     "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed"
+  ],
+  "trackers": [
+    "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",
+    "tests/test_mirror_explicit_integers.py::test_real_mlflow_does_not_replace_an_explicit_integer",
+    "tests/test_mirror_explicit_integers.py::test_real_wandb_does_not_replace_an_explicit_integer[disabled]",
+    "tests/test_mirror_explicit_integers.py::test_real_wandb_does_not_replace_an_explicit_integer[offline]",
+    "tests/test_scalar_log_late.py::test_a_run_that_logs_only_before_the_step_writes_the_same_bytes_as_the_base",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_mlflow_late_values[False]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_mlflow_late_values[True]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_mlflow_on_a_local_sqlite_store",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_trackers_on_another_thread_never_replace_an_explicit_value[mlflow-Ma-Ua-Ub-Mb]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_trackers_on_another_thread_never_replace_an_explicit_value[mlflow-Ua-Ma-Ub-Mb]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_trackers_on_another_thread_never_replace_an_explicit_value[wandb-Ma-Ua-Ub-Mb]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_trackers_on_another_thread_never_replace_an_explicit_value[wandb-Ua-Ma-Ub-Mb]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_finished_and_a_new_run_while_the_session_is_open",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_in_both_orders[False-disabled]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_in_both_orders[False-offline]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_in_both_orders[True-disabled]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_in_both_orders[True-offline]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_late_values[False-2]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_late_values[False-4]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_late_values[True-2]",
+    "tests/test_scalar_mirror_real_trackers.py::test_real_wandb_late_values[True-4]"
   ]
 }

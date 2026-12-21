@@ -15,6 +15,7 @@ import json
 import re
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import quote
 
@@ -53,6 +54,9 @@ def test_the_page_s_pure_functions_pass_their_tests():
                           timeout=120)
     assert done.returncode == 0, done.stdout + done.stderr
     assert " passed, 0 failed" in done.stdout
+    checked = subprocess.run([sys.executable, str(ROOT / "sdk/ci/check_native.py"), "page"],
+                             input=done.stdout, capture_output=True, text=True)
+    assert checked.returncode == 0, checked.stdout + checked.stderr
 
 
 def test_serve_passes_ui_on_and_adds_no_address_of_its_own():

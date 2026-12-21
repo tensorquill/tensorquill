@@ -44,7 +44,7 @@ def test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failur
 
 def test_coverage_runs_even_after_a_producer_failure_and_uses_all_attempts():
     check = job("shards-check")
-    assert "needs: [changes, cpu, extras, server, frameworks, olmo-core]" in check
+    assert "needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers]" in check
     assert "actions: read" in check and "actions/checkout@" in check
     assert "pattern: pytest-log-*" in check
     assert "--paginate --slurp" in check and "jobs?filter=all" in check

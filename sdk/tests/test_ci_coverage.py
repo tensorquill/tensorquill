@@ -22,3 +22,105 @@ def test_experiment_reports_count_each_case_once(tmp_path):
     assert junit(tmp_path, [row], "one.py::test_one").returncode == 0
     duplicate = junit(tmp_path, [row, row], "one.py::test_one")
     assert duplicate.returncode == 1 and "one.py::test_one" in duplicate.stdout
+
+
+def test_every_supported_execution_is_required(monkeypatch):
+    monkeypatch.syspath_prepend(str(SDK / "ci"))
+    import check_coverage as coverage
+
+    cells = coverage.inventory()
+    assert {name: len(passes) for name, (passes, _) in cells.items()} == {
+        "cpu-3.11-2.6": 12953, "cpu-3.14-2.15": 13136, "extras": 13737,
+        "server": 13819, "frameworks": 67, "olmo-core": 181, "trackers": 21}
+    case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
+    assert case in cells["server"][0]
+    expected = ({case}, {})
+    rows = [{"phase": phase, "outcome": "passed"} for phase in ("setup", "call", "teardown")]
+    assert not list(coverage.review("server", expected, {case: rows}, []))
+    rows[1].update(outcome="skipped", reason="node unavailable")
+    failure = list(coverage.review("server", expected, {case: rows}, []))
+    assert any(case in line and "server" in line and "call skipped" in line for line in failure)
+    assert any(case in line and "server" in line for line in coverage.review("server", expected, {}, []))
+
+
+def test_only_reviewed_exceptions_and_collections_are_accepted(monkeypatch):
+    monkeypatch.syspath_prepend(str(SDK / "ci"))
+    import check_coverage as coverage
+
+    case = "tests/test_device.py::test_update[gpu]"
+    module = "tests/test_callback.py"
+    expected = (set(), {case: ("call skipped", "needs GPU"), module: ("collection skipped", "needs library")})
+    rows = [dict(phase=phase, outcome="passed") for phase in ("setup", "call", "teardown")]
+    rows[1].update(outcome="skipped", reason="Skipped: needs GPU")
+    collectors = [dict(id=module, outcome="skipped", reason="needs library")]
+
+    def check(results, skipped):
+        return "\n".join(coverage.review("extras", expected, results, skipped))
+
+    assert not check({case: rows}, collectors)
+    assert case in check({}, collectors)
+    assert module in check({case: rows}, [])
+    assert "test_new" in check({case: rows, "test_new": rows}, collectors)
+    rows[1]["reason"] = "missing package"
+    assert case in check({case: rows}, collectors)
+    rows[1]["outcome"] = "passed"
+    assert case in check({case: rows}, collectors)
+    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 68
+
+
+def test_the_gate_needs_every_coverage_job():
+    gate = job("gate")
+    needs = gate.split("    needs: [")[1].split("]")[0].split(", ")
+    assert "    name: Gate for main\n" in gate
+    assert WORKFLOW.rstrip().endswith(gate.rstrip())
+    assert set(needs) == {"changes", "docs", "cpu", "extras", "server", "server-rust", "frameworks",
+                          "olmo-core", "trackers", "server-binary", "shards-check", "package"}
+    assert "python sdk/ci/check_outcomes.py\n          python sdk/ci/check_coverage.py" in job("shards-check")
+    assert "WANDB_MODE: offline" in job("trackers") and "fetch-depth: 0" in job("trackers")
+    script = textwrap.dedent(gate.split("        run: |\n")[1])
+    statuses = {name: {"result": "success"} for name in needs}
+    statuses["changes"]["outputs"] = {"docs_only": "false"}
+    statuses["docs"]["result"] = "skipped"
+    for name in [None, "trackers", "shards-check", "server-rust"]:
+        if name:
+            statuses[name]["result"] = "failure"
+        done = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, NEEDS=json.dumps(statuses)),
+                              text=True, capture_output=True)
+        assert done.returncode == int(name is not None), done.stdout + done.stderr
+        if name:
+            assert f"{name}: failure" in done.stdout
+            statuses[name]["result"] = "success"
+
+
+def test_native_runners_require_every_named_pass(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(str(SDK / "ci"))
+    import check_native as native
+
+    xml = tmp_path / "suite.xml"
+    row = '<testcase classname="server" name="writes"/>'
+    xml.write_text(f"<testsuite>{row}</testsuite>")
+    received = native.nextest(xml, "    SKIP [ ] (---) server benchmark\n")
+    assert received == (["server writes"], ["server benchmark"])
+    assert native.local("test writes ... ok\ntest benchmark ... ignored\n") == (["writes"], ["benchmark"])
+    assert native.page("ok   writes\n1 passed, 0 failed\n") == ["writes"]
+    for group, names in [("page", ["writes"]), ("default", ["server writes"]), ("local", ["writes"])]:
+        assert not list(native.differences(group, names, names))
+        for bad in ([], names * 2, ["other"]):
+            assert any(names[0] in error for error in native.differences(group, names, bad))
+    xml.write_text(f'<testsuite>{row.replace("/>", "><skipped/></testcase>")}</testsuite>')
+    assert not native.nextest(xml, "")[0]
+    assert "check_native.py default" in job("server-rust")
+    assert "check_native.py local" in job("server-rust")
+
+
+def test_experiments_require_their_exact_lists(tmp_path):
+    one = '<testcase file="one.py" name="test_one"/>'
+    assert junit(tmp_path, [one], "one.py::test_one").returncode == 0
+    for rows in ([], [one.replace("/>", "><skipped/></testcase>")], [one, one.replace("test_one", "test_new")]):
+        bad = junit(tmp_path, rows, "one.py::test_one")
+        assert bad.returncode == 1 and "test_" in bad.stdout
+    steps = job("extras").split("          REQUIRED_CASES: |\n")[1:]
+    assert [len(step.split("        run:")[0].split("          EXPECTED_SKIPS:")[0].splitlines())
+            for step in steps] == [6, 17, 18]
+    for step in steps:
+        assert '--junitxml="$CASES_REPORT"' in step and 'python -c "$CASES_CHECK"' in step

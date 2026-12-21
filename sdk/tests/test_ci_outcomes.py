@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 694, "server": 15, "extras": 79, "frameworks": 44, "olmo-core": 180}
+        "cpu": 694, "server": 15, "extras": 79, "frameworks": 67, "olmo-core": 181, "trackers": 21}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]
@@ -104,6 +104,7 @@ def gate(tmp_path):
         ("server", "3.12", "2.15", 4),
         ("frameworks", "3.12", "2.15", 1),
         ("olmo-core", "3.12", "2.11", 1),
+        ("trackers", "3.12", "2.15", 1),
     ]:
         title = job(group).split("    name: ", 1)[1].splitlines()[0]
         for i in range(1, count + 1):
