@@ -5,7 +5,7 @@ holds credentials (`_proxy_with_credentials`, `_say_trace_with_proxy_credentials
 urllib's own reading of those variables: each function's docstring says where, and so, for gRPC's,
 docs/adr/sdk-flight/proxy-gate-mirrors-grpc.md. Moved out of `flight.py`, which still exports every name defined here.
 
-Imports `flight_endpoint` and no other module of the sender; no optional package.
+Imports `flight_endpoint` and no other module of the sender. Reads the Arrow build only for proxy lists.
 """
 
 from __future__ import annotations
@@ -272,16 +272,24 @@ def _as_address(text: str) -> Any:
 
 def _address_included(address: Any, host: str, listed: str) -> bool:
     """gRPC's `AddressIncluded`: whether `host` (an endpoint's host as written, or an address as gRPC writes it) or
-    `address` (an `ipaddress` address, or None) is in the comma-separated `listed`. Each piece that is not empty is
-    stripped of blanks and matches as a suffix of `host` without regard to case (so a piece of blanks matches every
-    host), or as a CIDR block "address/bits" against `address`, the bits as `_simple_atoi` reads them (" 8" and "+8"
+    `address` (an `ipaddress` address, or None) is in the comma-separated `listed`. PyArrow 26.0.1 bundles gRPC
+    1.81.1, which matches arbitrary suffixes. PyArrow 27.0.0 bundles 1.84.0, which matches a domain or its
+    subdomains and ignores blank entries. Both match CIDR blocks against `address` with the bits as
+    `_simple_atoi` reads them (" 8" and "+8"
     are 8; "-8", "8x" and more than 4294967295 match nothing), more bits than the address has meaning all of them,
     and an address with a blank before the "/" none ("*" is no wildcard)."""
+    from pyarrow import cpp_version_info
+
+    host = host.lower()
     for piece in listed.split(","):
         if not piece:
             continue
         entry = piece.strip(_ASCII_BLANKS)
-        if host.lower().endswith(entry.lower()):
+        if cpp_version_info.major >= 27:
+            domain = entry.removeprefix(".").lower()
+            if domain and (host == domain or host.endswith("." + domain)):
+                return True
+        elif host.endswith(entry.lower()):
             return True
         block, _, bits_text = entry.partition("/")
         bits = _simple_atoi(bits_text) if block and bits_text else None
@@ -298,9 +306,9 @@ def proxy_named(location: str, environ: Mapping[str, str] | None = None) -> str 
     """The name of the environment variable whose HTTP proxy gRPC will send a stream to `location` through, or None
     when it goes direct. Only the name: no part of the variable's value is returned or printed, since a proxy URL
     can hold a user and password in any part of it (shown on Dec 5, 2026 with a `/` in a password). It reads the
-    environment as gRPC 1.81.1 does (http_proxy_mapper.cc and uri.cc; `tests/test_sender_behind_http_proxy.py`,
+    environment as gRPC does (http_proxy_mapper.cc and uri.cc; `tests/test_sender_behind_http_proxy.py`,
     `tests/test_review_proxy_named_against_grpc.py` and `tests/test_proxy_values_grpc_refuses.py` hold each rule by
-    a run against a real proxy, pyarrow 26.0.1, Dec 2026):
+    a run against a real proxy, pyarrow 26.0.1 and 27.0.0, Dec 2026):
 
     - the first of `grpc_proxy`, `https_proxy`, `http_proxy` that is set, in lower case only, an empty one meaning
       no proxy; a value gRPC's URI parser refuses (`_grpc_uri`) names nothing (the sender turns the proxy off for

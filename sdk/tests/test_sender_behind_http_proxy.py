@@ -232,7 +232,7 @@ THROUGH, AROUND = "through", "around"
 
 
 @pytest.mark.parametrize("host, env, way", [
-    # no_proxy is matched as a suffix of the host as written: a whole name, a domain, and even part of a label.
+    # With gRPC 1.81.1 a suffix can be part of a label. With 1.84.0 it must start at a label boundary.
     (NAME, {"no_proxy": NAME}, AROUND),
     (NAME, {"no_proxy": ".invalid"}, AROUND),
     (NAME, {"no_proxy": "remote.invalid"}, AROUND),
@@ -253,10 +253,17 @@ def test_what_keeps_the_stream_off_the_proxy(tmp_path, server, host, env, way):
     """Measured, with https_proxy set to the proxy in every case. Through: one CONNECT, every row stored. Around: the
     proxy saw nothing and nothing was stored, the sender having tried the endpoint itself (a name that does not resolve,
     an address no route reaches)."""
+    from pyarrow import cpp_version_info
+    from tensorquill import flight
+
+    if env.get("no_proxy") == "remote.invalid" and cpp_version_info.major >= 27:
+        way = THROUGH
     with ConnectProxy(route_to="127.0.0.1") as proxy:
-        found, _, run_id = run_child(tmp_path, f"grpc://{host}:{server.port}", {"https_proxy": proxy.url(), **env},
-                                     timeout=3.0 if way == THROUGH else 2.0)
+        endpoint = f"grpc://{host}:{server.port}"
+        full = {"https_proxy": proxy.url(), **env}
+        found, _, run_id = run_child(tmp_path, endpoint, full, timeout=3.0 if way == THROUGH else 2.0)
         seen = connects(proxy, host, server.port)
+    assert (flight.proxy_named(endpoint, full) is not None) == (way == THROUGH)
     if way == THROUGH:
         assert (seen, found["ok"], server.steps(run_id)) == (1, True, list(range(STEPS)))
     else:

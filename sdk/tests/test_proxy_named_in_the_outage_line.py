@@ -31,7 +31,7 @@ THROUGH, AROUND = "https_proxy", None
     ("localhost", {}, AROUND),
     # Read against gRPC 1.81.1's source by a review of Dec 5, 2026 and run against a real proxy in
     # test_review_proxy_named_against_grpc.py:
-    (NAME, {"no_proxy": "other.example, "}, AROUND),  # a piece of blanks matches every host
+    (NAME, {"no_proxy": "other.example, "}, AROUND),  # a piece of blanks matched every host on 26
     (NAME, {"no_proxy": "other.example,,"}, THROUGH),  # an empty piece is skipped
     (TEST_NET, {"no_proxy": TEST_NET + "/33"}, AROUND),  # more bits than the address has: all of them
     ("[2001:db8::7]", {"no_proxy": "2001:db8::/32"}, AROUND),
@@ -39,7 +39,24 @@ THROUGH, AROUND = "https_proxy", None
     ("[2001:db8::7]", {"no_proxy": "192.0.2.0/24"}, THROUGH),
 ])
 def test_the_proxy_named_is_the_one_grpc_was_measured_to_use(host, env, way):
+    from pyarrow import cpp_version_info
+
+    if env.get("no_proxy") == "other.example, " and cpp_version_info.major >= 27:
+        way = THROUGH
     assert flight.proxy_named(f"grpc://{host}:50051", {"https_proxy": PROXY, **env}) == way
+
+
+def test_no_proxy_matches_the_domain_rules_of_the_flight_wheel(monkeypatch):
+    import pyarrow
+
+    location = "grpc://tensorquill-remote.invalid:50051"
+    for major, partial, dotted in ((26, AROUND, THROUGH), (27, THROUGH, AROUND)):
+        monkeypatch.setattr(pyarrow, "cpp_version_info", pyarrow.cpp_version_info._replace(major=major))
+        for entry, expected in (("remote.invalid", partial), ("other, ", partial),
+                                (".tensorquill-remote.invalid", dotted), ("INVALID", AROUND),
+                                (".INVALID", AROUND), ("tensorquill-REMOTE.invalid", AROUND)):
+            for variable in ("no_grpc_proxy", "no_proxy"):
+                assert flight.proxy_named(location, {"https_proxy": PROXY, variable: entry}) == expected
 
 
 @pytest.mark.parametrize("env, named", [
