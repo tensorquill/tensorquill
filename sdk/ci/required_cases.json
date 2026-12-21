@@ -901,7 +901,8 @@
     "tests/test_summary_lines_are_printable.py::test_a_printable_name_reads_as_it_is",
     "tests/test_trigger.py::test_trigger_does_not_forward_batch_references",
     "tests/test_incident_batches.py::test_a_later_writing_can_continue_the_previous_steps_gradient_excursion",
-    "tests/test_incident_batches.py::test_incident_detail_limits_stop_coverage_to_the_selected_rank"
+    "tests/test_incident_batches.py::test_incident_detail_limits_stop_coverage_to_the_selected_rank",
+    "tests/test_incident_batches.py::test_large_references_in_a_lagging_report_are_omitted_whole"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

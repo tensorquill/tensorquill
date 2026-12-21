@@ -97,8 +97,11 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict
     payload = copy.deepcopy(payload)
     cut: dict[str, tuple[int, int, str]] = {}
     entries = [("incident", payload.get("incident"))]
-    if isinstance(payload.get("incidents"), list):
-        entries.extend((f"incidents[{i}]", item) for i, item in enumerate(payload["incidents"]))
+    rank = payload.get("rank")
+    previous = rank.get("last_report") if isinstance(rank, dict) else None
+    for prefix, parent in (("", payload), ("rank.last_report.", previous)):
+        if isinstance(parent, dict) and isinstance(parent.get("incidents"), list):
+            entries.extend((f"{prefix}incidents[{i}]", item) for i, item in enumerate(parent["incidents"]))
     for path, item in entries:
         if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
             batch = item.get("batch")

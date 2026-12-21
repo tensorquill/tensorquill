@@ -434,3 +434,23 @@ def test_incident_detail_limits_stop_coverage_to_the_selected_rank(tmp_path):
         note = answer["note"]
         assert f"error-{rank}" in note and f"step {end}" in note
         assert f"error-{1-rank}" not in note
+
+
+def test_large_references_in_a_lagging_report_are_omitted_whole(tmp_path):
+    from tensorquill import mcp_protocol
+
+    r = four()
+    r["data"]["microbatches"] = [{"mb": i, "ref": {"ids": ["a" * 120] * 128}} for i in range(4)]
+    incident = hit(tq.build_evidence([{**r, **BAD}]))
+    view = paired(tmp_path / "ranks")
+    rank = view["ranks"][0]
+    rank["detection"].update(state="behind", judged=False)
+    rank["last_report"] = {"attempt": 101, "last_step": 10, "steps": 1, "incidents": [incident]}
+    path = ev.write_evidence(view, tmp_path / "earlier.evidence.json")
+    args = {"name": "get_all_ranks_status", "arguments": {"rank": 0}}
+    reply = mcp_protocol.call_tool(mcp.Source(path), 1, args)
+    result = json.loads(reply["result"]["content"][0]["text"])
+    old = hit(result["rank"]["last_report"])["batch"]
+    assert old["incomplete"] == ["references_unavailable", "references_limited"]
+    assert old["references"] == []
+    assert any("rank.last_report.incidents[0].batch.references" in note for note in result["truncated"])
