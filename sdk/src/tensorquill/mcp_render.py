@@ -21,13 +21,14 @@ import math
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from . import evidence_common as _ev_common
 from . import runs_not_stored as _runs_not_stored
 from .kind_support import PROVEN_WORDS, _incident_proven
 from .evidence_common import NO_PEER_WORDS
 from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
 from .evidence_all_ranks import all_ranks_kinds
 from .evidence_kinds import incident_class
-from .evidence_summary import incident_summary
+from .evidence_summary import incident_summary, _all_ranks_summary
 from .evidence_checks import kinds_by_value
 from .mcp_source import ToolError, _ranges
 
@@ -131,7 +132,19 @@ def _proven(incident: Mapping[str, Any], meaning: bool = False) -> dict[str, Any
     return {"proven": value, **({"proven_meaning": PROVEN_WORDS[value]} if meaning else {})}
 
 
-def _brief(entry: Mapping[str, Any]) -> dict[str, Any]:
+def _selected_batch(entry, rank):
+    incident = entry["incident"]
+    group = entry.get("group")
+    if not group:
+        return incident.get("batch")
+    if rank is None:
+        rank = group.get("incident_rank")
+    if rank in group.get("ranks", ()):
+        return _ev_common._member_batches(incident, group).get(rank)
+    return None
+
+
+def _brief(entry: Mapping[str, Any], rank: int | None = None) -> dict[str, Any]:
     incident = entry["incident"]
     out: dict[str, Any] = {
         "id": entry["id"], "kind": incident.get("kind"), "class": _class_of(incident), **_proven(incident),
@@ -139,6 +152,12 @@ def _brief(entry: Mapping[str, Any]) -> dict[str, Any]:
         **_since_start(incident),
         "where": _where(incident),
     }
+    if incident.get("kind") in _ev_common._BATCH_KINDS:
+        batch = _selected_batch(entry, rank)
+        if batch is None:
+            out["note"] = _ev_common._BATCH_UNAVAILABLE
+        else:
+            out["batch"] = batch
     if incident.get("kind") == "loss_weighting_mismatch":
         out.update({key: incident[key] for key in ("objective", "observed", "expected", "tolerance") if key in incident})
     if "training_loss" in incident:
@@ -186,10 +205,12 @@ def _kinds(opened: Mapping[str, Any], answer: dict[str, Any]) -> None:
         answer["kinds_not_stated"] = evidence["kind_checks_not_stated"]
 
 
-def _summary(evidence: Mapping[str, Any]) -> str | None:
+def _summary(evidence: Mapping[str, Any], rank: int | None = None) -> str | None:
     """The evidence's text summary. Every evidence shape an earlier version wrote is read by `incident_summary`
     (held by test_mcp_answers.py), so an error here is a fault of the summary and reaches `call_tool`'s failure
     path, which names it, instead of an answer that silently lacks the summary."""
+    if rank is not None and evidence.get("view") == _ev_common.ALL_RANKS_VIEW:
+        return _all_ranks_summary(evidence, batch_rank=rank)
     return incident_summary(evidence)
 
 

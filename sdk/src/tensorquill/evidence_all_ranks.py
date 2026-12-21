@@ -200,7 +200,8 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
 
 def _without_scalars(incident: Mapping[str, Any]) -> dict[str, Any]:
     """The logged values around an incident are each rank's own data and differ by construction."""
-    return {k: v for k, v in incident.items() if k != "scalars"}
+    return {k: v for k, v in incident.items() if k != "scalars" and
+            not (k == "batch" and incident.get("kind") in _ev_common._BATCH_KINDS)}
 
 
 def _empty_step_ranges(incident: Mapping[str, Any]) -> Iterable[tuple[int, int]]:
@@ -398,6 +399,12 @@ def _group_incidents(
             "numbers_differ": group["numbers_differ"], "incident_rank": group["incident_rank"],
             "incident": inc,
         })
+        if len(group["ranks"]) > 1 and group["kind"] in _ev_common._BATCH_KINDS:
+            out[-1]["batches_by_rank"] = [
+                batch for rank, member in zip(group["ranks"], group["members"])
+                if isinstance(batch := member.get("batch"), dict)
+                and batch.get("rank") == rank and batch.get("step") == group["step"]
+            ]
     return out
 
 

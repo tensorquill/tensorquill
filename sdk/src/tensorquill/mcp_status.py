@@ -63,7 +63,7 @@ def get_all_ranks_status(source: Source, arguments: Mapping[str, Any]) -> dict[s
         for name, ranks in by_state.items() if isinstance(ranks, list)
     ]
     answer["last_step"] = evidence.get("last_step")
-    answer["incidents"] = [_brief(entry) for entry in entries[:DEFAULT_INCIDENTS]]
+    answer["incidents"] = [_brief(entry, rank) for entry in entries[:DEFAULT_INCIDENTS]]
     if len(entries) > DEFAULT_INCIDENTS:
         answer["incidents_omitted"] = len(entries) - DEFAULT_INCIDENTS
     answer["not_checked"] = _not_checked(opened)
@@ -125,7 +125,7 @@ def get_all_ranks_status(source: Source, arguments: Mapping[str, Any]) -> dict[s
     for item in answer.get("per_rank") or ():
         if item.get("rank") in stopped:
             item["capture_stopped"] = stopped[item["rank"]]
-    summary = _summary(evidence)
+    summary = _summary(evidence, rank)
     if summary:
         answer["summary"] = summary
     return answer

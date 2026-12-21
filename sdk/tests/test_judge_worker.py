@@ -618,3 +618,44 @@ def test_a_kill_while_the_run_writes_loses_nothing_and_stores_no_step_twice(tmp_
     finally:
         if served.process.poll() is None:
             served.kill()
+
+
+def test_an_old_report_is_readable_and_the_worker_recovers_its_batch_from_parts(tmp_path, monkeypatch):
+    from tensorquill import evidence_status, judge
+    from test_incident_batches import excursion, hit
+
+    records = tmp_path / "records"
+    records.mkdir()
+    path = _write(records, "batch", 0, excursion())
+    store = tmp_path / "store"
+    served = Served(tmp_path, records, store)
+    try:
+        served.wait_for(lambda: judged(store, "batch", {0: 12}), "batch judged")
+        assert _rank_differences(served, "batch", 0, path) == []
+        code, listed = served.get("/v1/runs/batch/incidents")
+        assert code == 200
+        expected = hit(tensorquill.build_evidence(path), "grad_spike")["batch"]
+        assert hit(listed, "grad_spike")["batch"] == expected
+        assert expected["step"] == 10 and expected["batch_hash"] == "v2:3a7a1b66b1ea160a"
+    finally:
+        assert served.stop() == 0, served.said()
+
+    # Present a pre-attribution report at the reader boundary. Only Rust writes this store.
+    folder = store / "runs" / "batch" / "rank=0"
+    legacy = ev.read_server_report(folder)
+    assert hit(legacy["report"], "grad_spike").pop("batch") == expected
+    assert "Batch attribution unavailable" in ev.incident_summary(ev._report_evidence(folder, legacy, None))
+    monkeypatch.setattr(evidence_status, "read_server_report", lambda *a, **kw: legacy)
+    worker = judge.Judge(store, "127.0.0.1:1", "unused", statuses=False)
+    reports = []
+
+    def receive(path, body):
+        if path.endswith("/report"):
+            reports.append(json.loads(body))
+        return 204, "", ""
+
+    monkeypatch.setattr(worker, "put", receive)
+    worker.look()
+    worker.look()
+    [report] = reports
+    assert hit(report, "grad_spike")["batch"] == expected

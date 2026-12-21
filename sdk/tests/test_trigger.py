@@ -133,6 +133,7 @@ def test_a_planted_failure_in_a_growing_file_starts_the_command_once(tmp_path, h
     payload, env = call["payload"], call["env"]
     incident = json.loads(out.read_text())["incidents"][0]
     assert incident["kind"] == "non_finite" and incident["step"] == 30
+    assert incident.pop("batch")["step"] == 30
     assert payload == {
         "event": "incident", "version": 1, "id": "r/rank0/non_finite/30", "mcp_id": "r/rank0/non_finite@30", "attempt": 1,
         "sent_at_ms": payload["sent_at_ms"], "run_id": "r", "evidence": str(out.resolve()),
@@ -1218,6 +1219,7 @@ def test_watchers_of_a_servers_store_fire_once_for_one_rank_and_once_for_all_ran
         (group,) = written["incident_groups"]
         payload = calls()[0]["payload"]
         assert (payload["kind"], payload["step"], payload["rank"], payload["ranks"]) == ("non_finite", 40, None, [0, 1, 2])
+        assert group["incident"].pop("batch")["step"] == 40
         assert payload["incident"] == group["incident"] and payload["evidence"] == str(out.resolve())
         assert calls()[0]["env"]["TENSORQUILL_INCIDENT_RANKS"] == "0-2"
         assert (tmp_path / "all.fired.json").exists()
@@ -1958,3 +1960,19 @@ def test_the_heartbeat_names_the_attempt_the_sessions_records_carry(tmp_path):
     session.close()
     records = [r for batch in rows for r in (batch if isinstance(batch, list) else [batch])]
     assert records and {r["attempt"] for r in records} == {beat.attempt}
+
+
+def test_trigger_does_not_forward_batch_references(tmp_path, hook):
+    command, calls = hook
+    source = tmp_path / "batch.jsonl"
+    data = {"batches": 1, "train_batches": 1, "batch_hash": "v2:3a7a1b66b1ea160a",
+            "microbatches": [{"mb": 0, "ref": {"ids": ["local-only"]}}]}
+    _write(source, _records([10], microbatches=1, data=data, **NAN))
+    trigger = Trigger(command())
+    out = watch(source, interval=0.02, polls=2, trigger=trigger)
+    trigger.close(wait=20)
+    [call] = calls()
+    [incident] = json.loads(out.read_text())["incidents"]
+    assert incident["batch"]["references"] == data["microbatches"]
+    assert "batch" not in call["payload"]["incident"]
+    assert "local-only" not in json.dumps(call)

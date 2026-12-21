@@ -199,6 +199,29 @@ def one_line(text: str) -> str:
                    for c in text)
 
 
+_BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")
+_BATCH_UNAVAILABLE = "Batch attribution unavailable in this report."
+
+
+def _without_batch_references(batch):
+    reasons = [r for r in batch["incomplete"] if r not in ("references_partial", "references_limited")]
+    return {**batch, "references": [], "incomplete": [*reasons, "references_unavailable", "references_limited"]}
+
+
+def _member_batches(incident, group=None):
+    """Only a group's own members can supply their saved batches, including in older evidence."""
+    batches = {}
+    if group:
+        for batch in group.get("batches_by_rank") or ():
+            if isinstance(batch, dict) and type(batch.get("rank")) is int and batch.get("step") == group.get("step"):
+                batches[batch["rank"]] = batch
+    first = incident.get("batch")
+    if isinstance(first, dict) and first.get("step") == incident.get("step") and type(first.get("rank")) is int:
+        if not group or group.get("incident_rank") == first["rank"]:
+            batches[first["rank"]] = first
+    return batches
+
+
 def _sample_reference(ref: Any, reasons: set[str]) -> dict[str, Any] | None:
     """Only the approved sample locator fields of a recorded ref. Custom refs are arbitrary JSON."""
     if not isinstance(ref, dict) or ("ids" in ref and "indices" in ref):

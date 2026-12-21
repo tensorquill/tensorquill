@@ -285,3 +285,121 @@ def test_accumulation_and_a_skipped_boundary_do_not_shift_the_batch(tmp_path):
     assert batch["step"] == 1 and batch["step_skipped"] is True
     assert batch["batch_hash"] == "v2:70abe06b01fe3141" and batch["incomplete"] == ["references_partial"]
     assert batch["references"] == [{"mb": 0, "ref": {"indices": [4]}}, {"mb": 2, "ref": {"indices": [6]}}]
+
+
+def paired(folder=None):
+    if folder:
+        folder.mkdir()
+        for rank in (0, 1):
+            r = row(10, rank=rank, attempt=101 * (rank + 1), sample=10 + 100 * rank, **BAD)
+            (folder / f"batch.rank{rank}.jsonl").write_text(json.dumps(r) + "\n")
+        return ev.all_ranks_evidence(folder)
+    return ev.combine_rank_evidence({
+        rank: tq.build_evidence([row(10, rank=rank, attempt=101 * (rank + 1), sample=10 + 100 * rank, **BAD)])
+        for rank in (0, 1)
+    })
+
+
+def test_batch_is_local_to_each_rank():
+    [group] = paired()["incident_groups"]
+    assert group["ranks"] == [0, 1] and group["numbers_differ"] is False
+    assert group["incident_rank"] == 0
+    own, peer = group["batches_by_rank"]
+    assert own == group["incident"]["batch"]
+    assert [(b["rank"], b["attempt"], b["step"], b["batch_hash"]) for b in (own, peer)] == [
+        (0, 101, 10, "v2:3a7a1b66b1ea160a"), (1, 202, 10, "v2:c62c1084b8395d32")]
+    assert peer["references"] == [{"mb": 0, "ref": {"indices": [110]}}]
+
+
+def test_batch_readers_agree(tmp_path, monkeypatch, capsys):
+    from test_capture_stopped_every_reader import _command
+    from tensorquill.compact import compact_evidence
+
+    path = tmp_path / "batch.rank0.jsonl"
+    r = dict(four(), **BAD)
+    r["data"]["microbatches"][1]["ref"] = {"ids": ["<b>unsafe</b>\n\x1b[31m"]}
+    path.write_text(json.dumps(r) + "\n")
+    expected = batch_of(r)
+    out = tmp_path / "one.evidence.json"
+    text = _command(monkeypatch, capsys, str(path), "-o", str(out))
+    assert "rank 0, attempt 101, step 10" in text and expected["batch_hash"] in text
+    assert "2 of 4" in text and "references_partial" in text
+    assert "<b>unsafe</b>" in text and "\x1b" not in text
+    evidence = json.loads(out.read_text())
+    assert hit(evidence)["batch"] == hit(compact_evidence(evidence))["batch"] == expected
+    for where in (path, out):
+        source = mcp.Source(where)
+        [item] = mcp.list_incidents(source, {})["incidents"]
+        assert item["batch"] == expected
+        assert mcp.get_incident(source, {"id": item["id"]})["incident"]["batch"] == expected
+
+    view = paired(tmp_path / "paired")
+    folder = ev.write_evidence(view, tmp_path / "group.evidence.json")
+    text = ev.incident_summary(view)
+    assert "v2:c62c1084b8395d32" in text and "v2:3a7a1b66b1ea160a" in text
+    source = mcp.Source(folder)
+    for rank, batch in enumerate(view["incident_groups"][0]["batches_by_rank"]):
+        [item] = mcp.list_incidents(source, {"rank": rank})["incidents"]
+        assert item["batch"] == batch
+        for key in (item["id"], f"batch/rank{rank}/non_finite@10"):
+            detail = mcp.get_incident(source, {"id": key, "rank": rank})
+            assert detail["incident"]["batch"] == batch
+            assert detail["ranks"]["numbers_are_from_rank"] == 0
+    assert "batch" not in mcp.get_incident(source, {"rank": 2, "id": item["id"]})["incident"]
+    assert mcp.get_incident(source, {"id": item["id"]})["incident"]["batch"]["rank"] == 0
+
+
+def test_a_legacy_report_never_borrows_the_group_representatives_batch(tmp_path):
+    view = paired(tmp_path / "paired")
+    group = view["incident_groups"][0]
+    del group["batches_by_rank"]
+    source = mcp.Source(ev.write_evidence(view, tmp_path / "old.evidence.json"))
+    answer = mcp.get_incident(source, {"id": "non_finite@10", "rank": 1})
+    assert "batch" not in answer["incident"]
+    assert "Batch attribution unavailable" in answer["note"]
+    del group["incident"]["batch"]
+    assert "Batch attribution unavailable" in ev.incident_summary(view)
+
+
+def test_stop_coverage_accompanies_the_saved_batch(tmp_path):
+    from tensorquill import sink
+
+    path = tmp_path / "batch.rank0.jsonl"
+    path.write_text("".join(json.dumps(row(i, **(BAD if i == 5 else {}))) + "\n" for i in range(8)))
+    assert sink.write_stop_notice(path, run_id="batch", rank=0, attempt=101, reason="sink_error", step=7)
+    for source in (mcp.Source(path), mcp.Source(ev.write_evidence(ev.all_ranks_evidence(tmp_path),
+                                                                  tmp_path / "stopped.evidence.json"))):
+        answer = mcp.get_incident(source, {"id": "non_finite@5"})
+        assert answer["incident"]["batch"]["batch_hash"] == "v2:5f999cf97573c9e0"
+        assert "capture stopped" in answer["note"] and "step 7" in answer["note"]
+        assert any(r["code"] == "capture_stopped" for r in mcp.list_incidents(source, {})["run_state"]["reasons"])
+
+
+def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
+    from tensorquill import judge, mcp_protocol
+
+    r = four()
+    r["data"]["microbatches"] = [{"mb": i, "ref": {"ids": ["a" * 120] * 128}} for i in range(4)]
+    evidence = tq.build_evidence([{**r, **BAD}])
+    path = ev.write_evidence(evidence, tmp_path / "large.evidence.json")
+    for name, args in (("list_incidents", {}), ("get_incident", {"id": "non_finite@10"})):
+        reply = mcp_protocol.call_tool(mcp.Source(path), 1, {"name": name, "arguments": args})
+        result = json.loads(reply["result"]["content"][0]["text"])
+        b = (result["incident"] if args else result["incidents"][0])["batch"]
+        assert "references_limited" in b["incomplete"] and result["truncated"]
+        assert "a" * 40 not in json.dumps(result)
+        assert any(".batch.references" in note for note in result["truncated"])
+        assert b["batch_hash"] == "v2:f68fa927b529f60f"
+    report = judge.report_from_evidence(evidence, attempt=101, last_step=10, steps=1)
+    bare = copy.deepcopy(report)
+    del bare["incidents"][0]["batch"]
+    size = len(judge.report_body(bare))
+    for cap in (size, size + 600):
+        kept, body, omitted = judge._bounded_report(report, cap)
+        assert not omitted and len(body) <= cap
+        [incident] = kept["incidents"]
+        if cap > size:
+            assert incident["batch"]["incomplete"] == ["references_unavailable", "references_limited"]
+        else:
+            assert incident == bare["incidents"][0]
+    assert len(hit(report)["batch"]["references"]) == 4

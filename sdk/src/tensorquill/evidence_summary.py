@@ -1135,6 +1135,36 @@ def _later_losses(evidence: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _batch_lines(incident, group=None, rank=None):
+    if incident.get("kind") not in _ev_common._BATCH_KINDS:
+        return []
+    indent = "    " if group else "  "
+    ranks = group["ranks"] if group else [rank]
+    batches = _ev_common._member_batches(incident, group)
+    lines = []
+    for number in ranks:
+        if rank is not None and number != rank:
+            continue
+        b = batches.get(number)
+        if not b or b.get("rank") != number or b.get("step") != incident.get("step"):
+            lines.append(f"{indent}Rank {number}. {_ev_common._BATCH_UNAVAILABLE}")
+            continue
+        label = f"Batch for rank {number}, attempt {b['attempt']}, step {b['step']}"
+        if b["step_skipped"]:
+            label += " (update skipped)"
+        total, noted = b["microbatches"], b["train_batches"]
+        refs = b["references"]
+        count = f"{len(refs)} of {total} microbatches" if total is not None else f"{len(refs)} microbatches (total unknown)"
+        scope = f"{noted} training notes" if noted is not None else "Training notes unknown"
+        line = f"{indent}{label}. {scope}. Hash {b['batch_hash'] or 'unavailable'}. References for {count}."
+        if b["incomplete"]:
+            line += " Incomplete (" + ", ".join(b["incomplete"]) + ")."
+        if refs:
+            line += " " + json.dumps(refs, ensure_ascii=False)
+        lines.append(line)
+    return lines
+
+
 def incident_summary(evidence: Mapping[str, Any]) -> str:
     """Human- and agent-readable summary matching the bake-off's text document format.
 
@@ -1176,6 +1206,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(incident_line(incident))
             lines += _scalar_lines(incident)
             lines += _proven_lines(incident, "  ")
+            lines += _batch_lines(incident, rank=evidence.get("rank", 0))
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None
@@ -1290,7 +1321,7 @@ _RECORDS_FOLDER_WORDS = {
 }
 
 
-def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
+def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = None) -> str:
     """The cross-rank picture for an agent: what is common to every judged rank, what only some
     ranks show (named), the ranks with nothing, and what is unknown because a rank's report is
     not current. "No incidents" is said only of ranks that are judged."""
@@ -1358,6 +1389,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
         )
         for group in common:
             lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    ")]
+            lines += _batch_lines(group["incident"], group, batch_rank)
     if partial:
         lines.append("Only on some ranks:")
         for group in partial[:SUMMARY_PARTIAL_LINES]:
@@ -1366,6 +1398,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                    else f"ranks {_ev_common._rank_ranges(ranks, 8)} ({len(ranks)} of {len(counted)})")
             lines.append(f"  - {who}: {_group_line(group)}")
             lines += _proven_lines(group["incident"], "    ")
+            lines += _batch_lines(group["incident"], group, batch_rank)
         rest = partial[SUMMARY_PARTIAL_LINES:]
         if rest:
             kinds: dict[str, int] = {}

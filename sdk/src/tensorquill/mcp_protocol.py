@@ -18,6 +18,7 @@ import sys
 import traceback
 from typing import Any, Callable, Mapping
 
+from . import evidence_common as _ev_common
 from .jsontext import loads as _json_loads
 from .mcp_source import ToolError, Source
 from .mcp_series import get_series
@@ -95,6 +96,19 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict
         return payload
     payload = copy.deepcopy(payload)
     cut: dict[str, tuple[int, int, str]] = {}
+    entries = [("incident", payload.get("incident"))]
+    if isinstance(payload.get("incidents"), list):
+        entries.extend((f"incidents[{i}]", item) for i, item in enumerate(payload["incidents"]))
+    for path, item in entries:
+        if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
+            batch = item.get("batch")
+            if isinstance(batch, dict) and batch.get("references"):
+                cut[path + ".batch.references"] = (0, len(batch["references"]), "items")
+                item["batch"] = _ev_common._without_batch_references(batch)
+    # The human summary repeats references (even those outside a filtered list).
+    # Drop it whole before generic shortening could leave part of an identifier.
+    if "incidents" in payload and isinstance(payload.get("summary"), str) and (cut or len(payload["summary"]) > 256):
+        cut["summary"] = (0, len(payload.pop("summary")), "characters")
     for _ in range(400):
         notes = [f"{path}: {shown} of {total} {unit} shown" for path, (shown, total, unit) in cut.items()]
         trial = {**payload, "truncated": notes}

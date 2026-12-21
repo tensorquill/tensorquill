@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any, Mapping
 
+from . import evidence_common as _ev_common
+
 from . import compact as _compact
 from .evidence_common import ATTN_KINDS, _router_total
 from .evidence_status import capture_stopped_words
@@ -24,6 +26,7 @@ from .mcp_render import (
     _entries,
     _proven,
     _brief,
+    _selected_batch,
     _not_checked,
     _kinds,
     _summary,
@@ -108,7 +111,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, An
             kinds.append(entry["incident"].get("kind"))
     answer["incident_count"] = len(entries)
     answer["by_class"] = by_class
-    answer["incidents"] = [_brief(entry) for entry in entries[:limit]]
+    answer["incidents"] = [_brief(entry, rank) for entry in entries[:limit]]
     if len(entries) > limit:
         answer["incidents_omitted"] = len(entries) - limit
     answer["not_checked"] = _not_checked(opened)
@@ -126,7 +129,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, An
     kind_keys = _kind_check_keys(evidence)
     if kind_keys is not None:
         answer["kind_checks"] = kind_keys
-    summary = _summary(evidence)
+    summary = _summary(evidence, rank)
     if summary:
         answer["summary"] = summary
     return answer
@@ -289,6 +292,20 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
             )
     elif entry.get("run_level"):
         answer["ranks"] = {"on_ranks": "the run as a whole"}
+    if incident.get("kind") in _ev_common._BATCH_KINDS:
+        incident = dict(incident)
+        batch = _selected_batch(entry, rank)
+        if batch is None:
+            incident.pop("batch", None)
+            answer["note"] = _ev_common._BATCH_UNAVAILABLE
+        else:
+            incident["batch"] = batch
+        own = rank if rank is not None else (group or {}).get("incident_rank", opened["source"].get("rank"))
+        state = opened["evidence"].get("run_state")
+        if isinstance(state, dict):
+            for reason in state.get("reasons") or ():
+                if isinstance(reason, dict) and reason.get("code") == "capture_stopped" and own in reason.get("ranks", ()):
+                    answer["note"] = " ".join(filter(None, (answer.get("note"), reason.get("detail"))))
     answer["incident"] = incident
     _carry_blocks(opened["evidence"], answer, INCIDENT_BLOCKS.get(str(incident.get("kind")), ()),
                   ranks=(group.get("ranks") or []) if group is not None else None)

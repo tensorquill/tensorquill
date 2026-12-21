@@ -217,6 +217,12 @@ def test_ranks_that_are_all_current_with_no_incidents_are_said_to_be_clean(tmp_p
     assert run.server.terminate() == 0
 
 
+def missing_batch(rank, step):
+    return (f"    Batch for rank {rank}, attempt 1, step {step}. Training notes unknown. Hash unavailable. "
+            "References for 0 microbatches (total unknown). Incomplete (microbatches_unknown, no_batch_notes, "
+            "hash_unavailable, references_unavailable).")
+
+
 def test_identical_incidents_on_every_rank_are_one_group_that_names_the_ranks(tmp_path):
     run = Run(tmp_path, *FAST)
     for rank in range(4):
@@ -238,6 +244,7 @@ def test_identical_incidents_on_every_rank_are_one_group_that_names_the_ranks(tm
         "Common to all 4 judged ranks (0-3):",
         "  - NaN or Inf at step 30 in blk2",
         "    Rule proven: caught a planted failure on a GPU run.",
+        *[missing_batch(r, 30) for r in range(4)],
         "Compute at risk: not available from a store's report.",
         "By class: invariant non_finite",
     ]
@@ -255,7 +262,9 @@ def test_the_same_fault_with_different_numbers_is_still_one_group_and_says_whose
     assert round(group["incident"]["ratio"]) == 8
     lines = without_count(summary)
     assert lines[2].startswith("  - Gradient spike at step 40: norm 8") and lines[2].endswith("(rank 0's numbers)")
-    assert lines[3:] == ["    Rule proven: caught a planted failure on a GPU run.", "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)"]
+    assert lines[3:] == ["    Rule proven: caught a planted failure on a GPU run.",
+                        *[missing_batch(r, 40) for r in range(4)],
+                        "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)"]
     assert run.server.terminate() == 0
 
 
@@ -275,6 +284,7 @@ def test_an_incident_on_one_rank_only_is_named_and_the_others_are_listed_as_havi
         # The score's words follow the ratio (rules contract, part 1; wave AD's trial).
         "  - rank 2 only: Gradient spike at step 40: norm 8, 8× the median of recent steps (score 85.8)",
         "    Rule proven: caught a planted failure on a GPU run.",
+        missing_batch(2, 40),
         "No incidents on ranks 0-1, 3 (3 of 4 judged).",
         "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)",
     ]
@@ -309,8 +319,10 @@ def test_the_same_kind_at_the_same_step_naming_different_things_is_two_groups(tm
         "Only on some ranks:",
         "  - ranks 0-2 (3 of 4): NaN or Inf at step 30 in blk2",
         "    Rule proven: caught a planted failure on a GPU run.",
+        *[missing_batch(r, 30) for r in range(3)],
         "  - rank 3 only: NaN or Inf at step 30 in blk3",
         "    Rule proven: caught a planted failure on a GPU run.",
+        missing_batch(3, 30),
         "Compute at risk: not available from a store's report.",
         "By class: invariant non_finite",
     ]
@@ -1003,14 +1015,15 @@ def test_when_every_rank_has_a_different_incident_the_summary_is_still_a_few_lin
     assert len(evidence["incident_groups"]) == 64 and [g["ranks"] for g in evidence["incident_groups"]][:2] == [[0], [1]]
     lines = incident_summary(evidence).splitlines()
     # Each group listed has the line under it that says how its kind's rule has been proven.
-    assert len(lines) == 1 + 1 + 2 * ev.SUMMARY_PARTIAL_LINES + 1 + 1 + 1 + 1 == 22
+    assert len(lines) == 1 + 1 + 3 * ev.SUMMARY_PARTIAL_LINES + 1 + 1 + 1 + 1 == 30
+    assert lines[4:26:3] == [f"    Rank {r}. Batch attribution unavailable in this report." for r in range(8)]
     assert lines[0] == "64 distinct incidents on 64 of 64 ranks; every rank's report from tensorquill-server is current through step 1999."
-    assert lines[2] == "  - rank 0 only: NaN or Inf at step 100 in blk0" and lines[16] == "  - rank 7 only: NaN or Inf at step 107 in blk7"
-    assert lines[3] == lines[17] == "    Rule proven: caught a planted failure on a GPU run."
-    assert lines[18] == "  - and 56 more distinct incidents on other ranks (non_finite x56); see incident_groups in the evidence file"
-    assert lines[19] == "Compute at risk: not available from a store's report."
-    assert lines[20] == "By class: invariant non_finite"
-    assert re.match(r"\d+ of 40 kinds checked on all 64 ranks, ", lines[21]) and len(lines[21]) < 400, lines[21]
+    assert lines[2] == "  - rank 0 only: NaN or Inf at step 100 in blk0" and lines[23] == "  - rank 7 only: NaN or Inf at step 107 in blk7"
+    assert lines[3] == lines[24] == "    Rule proven: caught a planted failure on a GPU run."
+    assert lines[26] == "  - and 56 more distinct incidents on other ranks (non_finite x56); see incident_groups in the evidence file"
+    assert lines[27] == "Compute at risk: not available from a store's report."
+    assert lines[28] == "By class: invariant non_finite"
+    assert re.match(r"\d+ of 40 kinds checked on all 64 ranks, ", lines[29]) and len(lines[29]) < 400, lines[29]
     # Common and partial together: ten incidents on every rank and one extra on rank 5 only.
     run = fabricated_run(tmp_path / "g", 64, 2000, template, lambda rank: template["incidents"] + (
         [{"kind": "non_finite", "step": 9, "layers": ["x"], "gradients": []}] if rank == 5 else []))
@@ -1099,3 +1112,29 @@ def test_what_was_checked_is_said_for_the_run_from_the_servers_own_reports(tmp_p
     assert evidence["judged_ranks"] == [0, 1, 2] and "kind_checks" not in evidence
     assert evidence["kind_checks_not_stated"]["ranks"] == [1] and " kinds checked" not in summary
     assert summary.splitlines()[-1].startswith("What was checked is not stated: the report of rank 1 ")
+
+
+def test_batch_identity_through_flight_resend_and_rollback(tmp_path):
+    from test_incident_batches import BAD, hit, row
+    from tensorquill import mcp_server as mcp
+
+    run = Run(tmp_path, *FAST)
+    for rank in (0, 1):
+        rows = [dict(row(10, rank=rank, attempt=101 + rank, sample=10 + rank, **BAD), run_id=RUN)]
+        run.send(rank, rows)
+        assert send_file(run.file(rank), run.server.endpoint, RUN, rank, timeout=30.)
+    view, _ = look(run, tmp_path)
+    [group] = view["incident_groups"]
+    assert [b["batch_hash"] for b in group["batches_by_rank"]] == ["v2:3a7a1b66b1ea160a", "v2:479690f9db4ebae0"]
+    run.send(1, [dict(row(10, rank=1, attempt=203, sample=12, **BAD), run_id=RUN)])
+    view, summary = look(run, tmp_path)
+    assert {g["kind"] for g in view["incident_groups"]} == {"repeated_steps", "non_finite"}
+    [group] = [g for g in view["incident_groups"] if g["kind"] == "non_finite"]
+    for rank, batch in enumerate(group["batches_by_rank"]):
+        assert batch == hit(json.loads(run.report_file(rank).read_text()))["batch"]
+        assert batch == hit(ev.build_evidence(run.file(rank)))["batch"]
+        item = hit(mcp.list_incidents(mcp.Source(run.folder), {"rank": rank}))
+        assert batch == item["batch"]
+    assert batch["attempt"] == 203 and batch["batch_hash"] == "v2:4982d20c56f8702e"
+    assert batch["batch_hash"] in summary and "v2:479690f9db4ebae0" not in summary
+    assert run.server.terminate() == 0

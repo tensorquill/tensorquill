@@ -176,7 +176,7 @@ from typing import Any, Callable, Iterable, Mapping
 
 from .jsontext import loads as _json_loads
 from .flight_proxy import _urllib_proxy_unusable, proxy_unusable_words
-from .evidence_common import ALL_RANKS_VIEW, _rank_ranges
+from .evidence_common import ALL_RANKS_VIEW, _BATCH_KINDS, _rank_ranges
 from .evidence_kinds import INCIDENT_CLASSES, incident_class
 from .evidence_summary import _group_line
 from .evidence_records import json_safe, replace_atomically
@@ -778,6 +778,10 @@ class Trigger:
 
     def _payload(self, delivery: Mapping[str, Any], unit: Mapping[str, Any], target: str) -> dict[str, Any]:
         ranks = [r for r in unit["ranks"] if isinstance(r, int)]
+        # Consent to record sample references locally does not extend to commands or webhooks.
+        incident = unit["incident"]
+        if unit["kind"] in _BATCH_KINDS:
+            incident = {k: v for k, v in incident.items() if k != "batch"}
         return _strict({
             "event": "incident",
             "version": PAYLOAD_VERSION,
@@ -796,7 +800,7 @@ class Trigger:
             "new_ranks": [r for r in delivery["ranks"] if isinstance(r, int)],
             "assessment": unit["assessment"],
             "summary": unit["summary"],
-            "incident": unit["incident"],
+            "incident": incident,
         })
 
     def _failed(self, delivery: dict[str, Any], target: str, what: str) -> None:

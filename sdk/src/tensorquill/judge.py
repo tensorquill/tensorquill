@@ -489,6 +489,21 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
     incidents = made.get("incidents")
     if not isinstance(incidents, list) or not incidents:
         return dict(made), report_body(made), 0
+    # A batch must never crowd out an incident that would otherwise fit.
+    if any(isinstance(i, dict) and "batch" in i and i.get("kind") in _ev_common._BATCH_KINDS for i in incidents):
+        if len(body := report_body(made)) <= cap:
+            return dict(made), body, 0
+        incidents = [dict(i) if isinstance(i, dict) else i for i in incidents]
+        made = {**made, "incidents": incidents}
+        for item in incidents:
+            if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
+                if isinstance(batch := item.get("batch"), dict) and batch.get("references"):
+                    item["batch"] = _ev_common._without_batch_references(batch)
+        if len(body := report_body(made)) <= cap:
+            return made, body, 0
+        for item in incidents:
+            if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
+                item.pop("batch", None)
     total = len(incidents)
     seen: set[tuple[Any, Any]] = set()
     essential_idx: list[int] = []
@@ -1574,7 +1589,11 @@ class Judge:
             state = self.ranks[(run, rank)] = _Rank()
             asked = {name: value for name, value in self.options.items() if value is not None}
             look = _ev_status.read_server_report(folder, **asked) if self.looks == 0 and names else None
-            if look is not None and look["state"] == "current":
+            # A legacy report can still be read. Recover missing attribution once from the original rows.
+            if look is not None and look["state"] == "current" and not any(
+                isinstance(i, dict) and i.get("kind") in _ev_common._BATCH_KINDS and "batch" not in i
+                for i in look["report"]["incidents"]
+            ):
                 state.skipped, state.skipped_at = set(names), tuple(look["stored"])
                 return False
         for name in [name for name in state.bad if name not in names]:
