@@ -506,3 +506,20 @@ def test_flash_observation_does_not_read_device_values(monkeypatch):
     assert "transfer failed" in got["attention_not_read"]["attention"]
     assert list(got["attention"]) == ["attention#1"]
     assert isinstance(got["attention"]["attention#1"]["map"], list)
+
+
+def test_loaded_flash_calls_need_an_explicit_observer(monkeypatch):
+    mod = _package(monkeypatch)
+    mod.flash_attn_func = _dense
+    q = torch.ones(1, 5, 2, 8)
+    native = torch.ones(1, 2, 3, 8)
+
+    def mixed():
+        mod.flash_attn_func(q, q, q)
+        torch.nn.functional.scaled_dot_product_attention(native, native, native)
+
+    for selection in (None, [_Local()]):
+        result = _probe(mixed, selection)
+        assert [a["query_len"] for a in result["attention"].values()] == [3]
+        assert "attention_not_read" not in result
+        assert ("attention switched" in result.get("attention_note", "")) == bool(selection)

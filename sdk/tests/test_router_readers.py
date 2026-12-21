@@ -563,3 +563,40 @@ def test_invalid_router_count_has_a_bounded_reason():
     model.experts = "x" * 10000
     reason = registry.resolve(model, router_readers=[_entry()]).refused["gate"]
     assert "(local)" in reason and "experts" in reason and "not an integer" in reason and len(reason) < 400
+
+
+@pytest.mark.parametrize("module, head, family", [
+    pytest.param("mixtral", "Mixtral", "Mixtral", id="mixtral"),
+    pytest.param("olmoe", "Olmoe", "OLMoE", id="olmoe"),
+    pytest.param("qwen2_moe", "Qwen2Moe", "Qwen2-MoE", id="qwen2_moe"),
+    pytest.param("qwen3_moe", "Qwen3Moe", "Qwen3-MoE", id="qwen3_moe"),
+    pytest.param("deepseek_v3", "DeepseekV3", "DeepSeek-V3", id="deepseek_v3"),
+    pytest.param("granitemoe", "GraniteMoe", "Granite-MoE", id="granitemoe"),
+])
+def test_shipped_router_selection_at_capture(module, head, family):
+    def unavailable(model):
+        raise RuntimeError("configuration is offline")
+
+    cls = type(head + "ForCausalLM", (Sparse,), {
+        "__module__": f"transformers.models.{module}.modeling_{module}",
+        "config": property(unavailable),
+    })
+    key = registry.qualified(cls)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        [refused], manifest = _capture(cls(), None)
+        assert manifest["readers"]["router"] == [family]
+        reason = refused["moe_refused"][key]
+        assert f"({family})" in reason and "configuration is offline" in reason
+        assert "moe" not in refused
+
+        replacement = registry.register(_entry(heads={key: ""}), entries=[])
+        [counted], manifest = _capture(cls(), replacement)
+        assert manifest["readers"]["router"] == ["local"]
+        assert counted["moe"] == {"gate": [2, 1, 1]} and "moe_refused" not in counted
+
+        if family != "Mixtral":  # Its empty selection is exercised with the real layout above.
+            [disabled], manifest = _capture(cls(), [])
+            assert "router" not in manifest.get("readers", {})
+            assert "not in TensorQuill's router registry" in disabled["moe_refused"][key]
+            assert "moe" not in disabled

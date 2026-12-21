@@ -684,7 +684,16 @@
     "tests/test_capability_table.py::test_the_block_convention_explains_nested_containers",
     "tests/test_capability_table.py::test_the_mask_convention_allows_padding_at_every_position",
     "tests/test_batch_loss_mask.py::test_an_entirely_negative_additive_mask_counts_all_padding",
-    "tests/test_capability_table.py::test_install_requirements_match_the_project_metadata"
+    "tests/test_capability_table.py::test_install_requirements_match_the_project_metadata",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[mixtral]",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[olmoe]",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[qwen2_moe]",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[qwen3_moe]",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[deepseek_v3]",
+    "tests/test_router_readers.py::test_shipped_router_selection_at_capture[granitemoe]",
+    "tests/test_flash_attention_reader.py::test_loaded_flash_calls_need_an_explicit_observer",
+    "tests/test_checkpoint_readers.py::test_excluded_checkpoint_readers_leave_no_layout_or_counter",
+    "tests/test_checkpoint_readers.py::test_peft_marker_miss_and_replacement_keep_ordinary_comparison"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -992,7 +1001,8 @@
     "tests/test_olmo_core_attention_reader.py::test_a_model_with_pytorchs_own_backend_is_read_as_before",
     "tests/test_olmo_core_attention_reader.py::test_another_threads_forward_during_the_probe_runs_on_the_module_s_own_backend",
     "tests/test_olmo_core_attention_reader.py::test_olmo_flash_dispatch",
-    "tests/test_olmo_core_callback.py::test_second_olmo_fit_reports_closed_capture"
+    "tests/test_olmo_core_callback.py::test_second_olmo_fit_reports_closed_capture",
+    "tests/test_olmo_core_attention_reader.py::test_other_or_empty_reader_plan_leaves_olmo_backend_alone"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",

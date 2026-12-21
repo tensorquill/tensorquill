@@ -629,3 +629,67 @@ def test_loader_state_choices_are_session_local():
     old = {"components": {"model": {}, "optimizer": {}, "rng": {"files": ["random_states_0.pkl"]}}}
     assert not _findings(tq.build_evidence(_resuming(old)), 10)
     assert _findings(tq.build_evidence(_resuming(dict(old, layout={}))), 10) == [("data", "missing")]
+
+
+def test_excluded_checkpoint_readers_leave_no_layout_or_counter(tmp_path):
+    from tensorquill.readers.huggingface import HuggingFaceCheckpointReader
+
+    (tmp_path / "trainer_state.json").write_text('{"global_step": 9}')
+    (tmp_path / "random_states_0.pkl").touch()
+    (tmp_path / "dl_state_dict.bin").touch()
+    off = _load(tmp_path, [])
+    assert "counters" not in off and off["layout"] == {}
+    assert off["components"] == {}
+
+    trainer = _load(tmp_path, [HuggingFaceCheckpointReader])
+    assert trainer["components"] == {"data": {"files": ["trainer_state.json"]}}
+    assert trainer["layout"] == {"steps_completed": 9}
+
+    state = {"pytorch-lightning_version": "2.6.6", "global_step": 5, "cursor": 3}
+    for plan in ([], [Position]):
+        saved = tq.checkpoint_manifest(state, checkpoint_readers=plan)
+        loaded = tq.load_manifest(state, torch.nn.Linear(1, 1), checkpoint_readers=plan)
+        for note in (saved, loaded):
+            assert note["layout"] == {}
+            assert note["counters"] == {"global_step": 5}
+            assert note["components"] == ({"data": {"keys": ["cursor"]}} if plan else {})
+
+
+def test_peft_marker_miss_and_replacement_keep_ordinary_comparison():
+    class Adapter(torch.nn.Module):
+        peft_config = {"run": {}}
+        active_adapter = "run"
+
+        def __init__(self):
+            super().__init__()
+            self.lora_A = torch.nn.ModuleDict({"run": torch.nn.Linear(2, 2, bias=False)})
+
+    class Archive:
+        name = "archive"
+
+        @staticmethod
+        def saved_names(model, names):
+            return {"lora_A.run.weight": "lora_A.weight"}
+
+    model = Adapter()
+    state = {"model": {"lora_A.weight": torch.ones(2, 2)}}
+    with tq.init(model, checkpoint_readers=[Archive], sink=tq.MemorySink()) as session:
+        assert session.manifest["readers"]["checkpoint"] == ["archive"]
+    tensors = tq.load_manifest(state, model, checkpoint_readers=[Archive])["tensors"]
+    assert tensors["state"] == "compared" and "adapter" not in tensors and "missing" not in tensors
+
+    class Unreadable(Adapter):
+        @property
+        def peft_config(self):
+            raise RuntimeError("adapter metadata offline")
+
+    model = Unreadable()
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        with tq.init(model, sink=tq.MemorySink()) as session:
+            assert "checkpoint" not in session.manifest.get("readers", {})
+        unmatched = tq.load_manifest(state, model)["tensors"]
+        ordinary = tq.load_manifest({"model": model.state_dict()}, model)["tensors"]
+    assert not seen
+    assert "adapter" not in unmatched and unmatched["state"] == "unavailable"
+    assert ordinary["state"] == "compared" and "adapter" not in ordinary

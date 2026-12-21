@@ -540,3 +540,29 @@ def test_olmo_flash_dispatch(monkeypatch):
         assert set(probe["attention"]) == set(BLOCKS)
         assert "attention_note" not in probe and "attention_not_read" not in probe
     assert mod.flash_attn_func is _dense
+
+
+def test_other_or_empty_reader_plan_leaves_olmo_backend_alone():
+    from test_flash_attention_reader import _Local
+
+    for plan in ([], [_Local()]):
+        model = _model()
+        original = model.blocks["0"].attention.backend
+        during = []
+
+        def probe(net):
+            during.append(net.blocks["0"].attention.backend)
+            return net(IDS)
+
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, sink=sink, auto_step=False, probe=probe, probe_every=1,
+                              attention_readers=plan) as session:
+            assert session.manifest.get("readers", {}).get("attention", []) == (["local"] if plan else [])
+            session.step()
+        [result] = _probes(sink.records)
+        assert during == [original] and model.blocks["0"].attention.backend is original
+        assert result["attention"] == {} and "attention_not_read" not in result
+        note = result["attention_note"]
+        assert "no scaled_dot_product_attention call seen" in note
+        assert ("attention switched" in note) == bool(plan)
+        assert OlmoCoreAttentionReader.note not in note
