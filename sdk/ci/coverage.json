@@ -13688,6 +13688,7 @@
       "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]",
       "tests/test_training_loss.py::test_training_loss_belongs_to_the_completed_update",
       "tests/test_training_loss.py::test_training_loss_is_independent_of_scalar_delivery",
+      "tests/test_training_loss.py::test_committed_loss_wins_over_the_tracker_but_respects_explicit_logs",
       "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
       "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes"
     ],

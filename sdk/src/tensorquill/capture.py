@@ -3951,6 +3951,12 @@ class Session:
         locked = None
         try:
             locked = self._take()
+            amp = self._ring_amp[-1]
+            if amp.get("loss_log"):
+                name = amp["loss_name"]
+                mirrored = self._mirror_marks.get(("pending", self._steps_committed), {})
+                if name not in self._pending_scalars or self._pending_scalars[name] is mirrored.get(name):
+                    self._pending_scalars[name] = amp["loss_value"]
             self._ring_scalars.append(self._pending_scalars)
             self._pending_scalars = {}
             self._steps_committed += 1
@@ -4405,6 +4411,17 @@ class Session:
             stacklevel=4,
         )
 
+    def _step_scalar_rows(self) -> list[dict[str, Any]]:
+        """Reuse the writer's loss value unless an explicit log has since replaced the scalar."""
+        rows = self._ring_scalars
+        for i, amp in enumerate(self._ring_amp):
+            if amp.get("loss_log") and rows[i].get(amp["loss_name"]) is amp["loss_value"]:
+                if rows is self._ring_scalars:
+                    rows = rows.copy()
+                rows[i] = rows[i].copy()
+                del rows[i][amp["loss_name"]]
+        return rows
+
     def _gather_ring(
         self, moves: _Moves, *, n: int, hold_newest: bool, include_records: bool,
     ) -> tuple[dict[str, Any], tuple[list[Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any] | None]]]:
@@ -4432,10 +4449,11 @@ class Session:
         clips = moves.add(self._ring_clip[:n]) if any(clip_seen) else None
         update_seen = self._ring_update_seen
         updates = moves.add(self._ring_update[:n]) if any(update_seen) else None
-        amp_rows, scalar_rows, checkpoint_rows, raw_data_rows = (
+        amp_rows, raw_scalar_rows, checkpoint_rows, raw_data_rows = (
             self._ring_amp, self._ring_scalars, self._ring_checkpoint, self._ring_data
         )
         amps = _scalars_gather(_loss_rows(amp_rows), moves)
+        scalar_rows = self._step_scalar_rows()
         scalars = _scalars_gather(scalar_rows, moves)
         checkpoints = _checkpoints_gather(checkpoint_rows, moves)
         data_rows = _data_gather(raw_data_rows, moves)
@@ -4458,7 +4476,7 @@ class Session:
                               if self._pinned_mode else None),
             "layer_firsts": self._layer_firsts() if self._pinned_mode else None,
         }
-        return data, (raw_data_rows, scalar_rows, amp_rows, checkpoint_rows)
+        return data, (raw_data_rows, raw_scalar_rows, amp_rows, checkpoint_rows)
 
     def _keep_newest_in_ring(
         self,
@@ -4629,7 +4647,7 @@ class Session:
             "probes": self._ring_probe,
             "weight_seen": self._ring_weight_seen,
             "update_seen": self._ring_update_seen,
-            "scalars": _scalars_gather(self._ring_scalars, moves) if "scalars" in dirty else None,
+            "scalars": _scalars_gather(self._step_scalar_rows(), moves) if "scalars" in dirty else None,
             "amps": _scalars_gather(_loss_rows(self._ring_amp), moves) if "amp" in dirty else None,
             "updates": moves.add(self._ring_update[:1]) if "update" in dirty else None,
             "grad": moves.add(self._ring_grad[0, :, 2:]) if "grad" in dirty and self._ring_grad is not None else None,

@@ -55,17 +55,17 @@ def test_training_loss_belongs_to_the_completed_update(monkeypatch):
 
     monkeypatch.setattr(capture, "_cpu_copy", copy)
     controls = []
-    for identify in (False, True):
+    for identify, log in ((False, False), (True, False), (True, True)):
         copied.clear()
         model = torch.nn.Linear(1, 1)
         with tq.init(model, sink=tq.MemorySink(), auto_step=False) as session:
             for i in range(2):
                 session.log({"ordinary": torch.tensor(2.)})
                 if identify:
-                    session.record_training_loss(torch.tensor(2.))
+                    session.record_training_loss(torch.tensor(2.), log=log)
                 session.step()
-        controls.append(len(copied))
-    assert controls[1] <= controls[0]
+        controls.append(list(copied))
+    assert controls[1] == controls[2] == controls[0]
     for manual in (False, True):
         for planted in (True, False):
             sink = tq.MemorySink()
@@ -117,6 +117,30 @@ def test_training_loss_is_independent_of_scalar_delivery(monkeypatch):
                {"columns_not_read": ColumnsNotRead(extra_json="broken")}]
     assert len({tq.training_loss(r)["reason"] for r in invalid}) == 4
     assert all(tq.training_loss(r)["state"] == "not_checked" for r in invalid)
+
+
+def test_committed_loss_wins_over_the_tracker_but_respects_explicit_logs(monkeypatch):
+    from capture_tracker_stand_ins import wandb_stand_in
+
+    tracker = wandb_stand_in(lambda name, module: monkeypatch.setitem(sys.modules, name, module))
+    tracker.module.init()
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), run_id="logged", auto_step=False, sink=sink,
+                 mirror_scalars=True, every=2) as session:
+        for step in range(4):
+            tracker.module.log({"objective": 40})
+            session.record_training_loss(torch.tensor(2.), loss_name="objective", log=True)
+            if step == 1:
+                session.log({"objective": 17})
+            session.step()
+            with session.phase("eval"):
+                tracker.module.log({"objective": 60, "validation": 7})
+            if step == 2:
+                session.log_after_step({"objective": 3}, add=True)
+        tracker.module.log({"objective": 80})
+    assert [row["scalars"]["objective"] for row in sink.records] == [2., 17, 5., 2.]
+    assert [row["scalars"]["validation"] for row in sink.records] == [7] * 4
+    assert [tq.training_loss(row)["value"] for row in sink.records] == [2.] * 4
 
 
 def test_training_loss_isolated_on_error_and_close(monkeypatch):
