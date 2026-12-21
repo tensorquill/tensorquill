@@ -146,7 +146,8 @@ def _stats_hook(
     phase = phase or _Evaluating()
     problems = [] if problems is None else problems
     traced = _Traced() if traced is None else traced
-    index = torch.tensor([row], dtype=torch.int64, device=buf.device)
+    # Fill on the device to avoid a synchronizing host copy for each registered block.
+    index = torch.full((1,), row, dtype=torch.int64, device=buf.device)
 
     def kept_eager() -> torch.Tensor:
         return buf[row, 2]

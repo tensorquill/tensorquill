@@ -364,6 +364,8 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
 
 
 def test_sessions_and_hooks_have_one_owner(tmp_path, monkeypatch):
+    from unittest.mock import patch
+
     import torch
     from _titan_cpu import config
     from tensorquill.integrations.torchtitan import build_trainer
@@ -375,8 +377,11 @@ def test_sessions_and_hooks_have_one_owner(tmp_path, monkeypatch):
     b = build_trainer(config(monkeypatch, tmp_path, values=(2, 4)), sink=right, run_id="b")
     assert Trainer.engine_cls is TrainingEngine
     try:
-        a.engine.load_checkpoint()
-        b.engine.load_checkpoint()
+        # Constructing a tensor from host data on the model device synchronizes CUDA at setup.
+        with patch.object(torch, "tensor", wraps=torch.tensor) as from_host:
+            a.engine.load_checkpoint()
+            b.engine.load_checkpoint()
+        assert not [call for call in from_host.call_args_list if call.kwargs.get("device") is not None]
         layer = a.engine.model_parts[0].layers[0]
         hooks = tuple(layer._forward_hooks.values())
         assert hooks
