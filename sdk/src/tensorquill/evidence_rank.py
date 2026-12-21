@@ -422,6 +422,8 @@ class RankJudge:
         self.skipped = _ev_steps._SkippedUpdates()
         self.microbatches = _ev_steps._Microbatches()
         self.resume_position: dict[str, Any] | None = None
+        self.loss_known = 0
+        self.last_loss: dict[str, Any] | None = None
         self.memory = _ev_system._LatestMemory()
         self.top_k = _ev_moe._LastTopK()
         self.update = _ev_gradients._UpdateSpikes(self._grad_key, options["update_window"])
@@ -680,6 +682,10 @@ class RankJudge:
                 if "resume_position" in record:
                     self.resume_position = {**_ev_records.resume_position(record),
                                             "attempt": attempt, "step": int(record["step"])}
+            if "training_loss" in record or self.last_loss is not None:
+                loss = _ev_records.training_loss(record)
+                self.loss_known += int("value" in loss)
+                self.last_loss = {"attempt": attempt, "step": int(record["step"]), **loss}
             self.step_attempts.setdefault(attempt)
             self.replica_records += _ev_replica._observation(record) is not None or _ev_common._held_spread_table(record) is not None
         self.inputs.feed(records)
@@ -897,6 +903,8 @@ class RankJudge:
             "skipped_updates": self.skipped.result(),
             "microbatches": self.microbatches.result(),
             "resume_position": self.resume_position,
+            "training_loss": ({"known": self.loss_known, "missing": self.count - self.loss_known,
+                               "last": dict(self.last_loss)} if self.last_loss is not None else None),
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": self.measurements.blocks(),
@@ -1140,6 +1148,7 @@ def _build_evidence(
         **({"skipped_updates": skipped} if (skipped := parts["skipped_updates"]) else {}),
         **({"microbatches": counted} if (counted := parts.get("microbatches")) else {}),
         **({"resume_position": dict(position)} if (position := parts.get("resume_position")) else {}),
+        **({"training_loss": loss} if (loss := parts.get("training_loss")) else {}),
         **({"checkpoint_tensors": tensors_block} if (tensors_block := _ev_checks.checkpoint_tensors_block(tensor_entries)) else {}),
         **({"resume_config": config_block} if (config_block := parts.get("resume_config")) else {}),
         **({"lines_left_out": left_out} if left_out else {}),

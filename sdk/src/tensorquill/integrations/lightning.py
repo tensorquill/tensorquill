@@ -13,6 +13,7 @@ from typing import Any
 
 import lightning.pytorch as L
 from lightning.pytorch.plugins.io import TorchCheckpointIO
+from lightning.pytorch.plugins.precision import MixedPrecision, Precision
 import torch
 
 from .. import environment, router_registry as _router_registry
@@ -127,6 +128,8 @@ class TensorQuillCallback(L.Callback):
         self._loss_warned = False
         self._count_batches = False
         self._awaiting_backward = False
+        self._candidate: torch.Tensor | None = None
+        self._identify_loss = False
         self._backwards = 0
         self._in_batch = False
         self._sanity: Any = None
@@ -271,6 +274,12 @@ class TensorQuillCallback(L.Callback):
                                    and not isinstance(trainer.optimizers[0], torch.optim.LBFGS))
         except Exception:
             self._count_batches = False
+        try:
+            self._identify_loss = (self.loss_name is not None and len(trainer.optimizers) == 1
+                                   and not isinstance(trainer.optimizers[0], torch.optim.LBFGS)
+                                   and type(trainer.precision_plugin) in (Precision, MixedPrecision))
+        except Exception:
+            self._identify_loss = False
         self._watch_saves(trainer)
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
@@ -289,6 +298,7 @@ class TensorQuillCallback(L.Callback):
     def on_train_batch_start(self, trainer: L.Trainer, pl_module: L.LightningModule, batch: Any, batch_idx: int) -> None:
         if self._awaiting_backward:
             self._loss, self._backwards, self._awaiting_backward = None, 0, False
+            self._identify(None)
         self._in_batch = True
         if self._metrics is not None:
             self._metrics.start = self._metrics.session.next_step
@@ -312,9 +322,20 @@ class TensorQuillCallback(L.Callback):
         self._backwards = 0
         self._loss = None
         self._awaiting_backward = False
+        self._identify(None)
+
+    def _identify(self, value: torch.Tensor | None) -> None:
+        self._candidate = None
+        if self._identify_loss and self.session is not None:
+            try:
+                self.session.record_training_loss(value, loss_name=self.loss_name)
+            except Exception:
+                warn_safely("TensorQuill could not record this backward's training loss.")
 
     @_during_fit
     def on_after_backward(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        if self._awaiting_backward and self._in_batch:
+            self._identify(self._candidate)
         self._awaiting_backward = False
         if self._count_batches and self._in_batch:
             self._backwards += 1
@@ -323,6 +344,10 @@ class TensorQuillCallback(L.Callback):
     @_during_fit
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
+            if self._awaiting_backward and self._in_batch:
+                self._loss = None
+                self._backwards = 0
+                self._identify(None)
             self._awaiting_backward = True
             try:
                 if loss.numel() != 1:
@@ -332,12 +357,16 @@ class TensorQuillCallback(L.Callback):
                     return
                 loss = _unscaled(trainer, loss.detach()).reshape(())
                 self._loss = loss if self._loss is None else self._loss + loss
+                if self._identify_loss and self._in_batch:
+                    self._candidate = loss.clone()
             except Exception:
                 self._loss = _UNREADABLE
 
     @_during_fit
     def on_before_optimizer_step(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
         try:
+            if self._awaiting_backward:
+                self._identify(None)
             if self.session is not None and self._count_batches:
                 self.session.record_microbatches(self._backwards or None)
                 self._backwards = 0
@@ -468,6 +497,7 @@ class TensorQuillCallback(L.Callback):
                 warn_safely("TensorQuill could not release the Lightning save observer.")
         self._loss = None
         self._backwards = 0
+        self._candidate, self._identify_loss = None, False
         self._in_batch = self._count_batches = self._awaiting_backward = False
         self._loss_warned = False
         self._loaded, self._loaded_step = None, 0

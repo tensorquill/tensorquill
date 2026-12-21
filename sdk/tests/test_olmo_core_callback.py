@@ -945,23 +945,21 @@ def _without_wall_clock(records):
 def _fit_with_large_dry_run(trainer):
     """Make a leaked dry run dominate the first update's largest activation."""
     dry_runs = []
-    real = trainer.train_module.train_batch
+    real = trainer._dry_run_batch
     embeddings = trainer.train_module.model.embeddings.weight
 
-    def train_batch(batch, dry_run=False):
-        dry_runs.append(dry_run)
-        if not dry_run:
-            return real(batch, dry_run)
+    def dry_run_batch():
+        dry_runs.append(True)
         kept = embeddings.detach().clone()
         with torch.no_grad():
             embeddings.mul_(100.0)
         try:
-            return real(batch, dry_run)
+            return real()
         finally:
             with torch.no_grad():
                 embeddings.copy_(kept)
 
-    trainer.train_module.train_batch = train_batch
+    trainer._dry_run_batch = dry_run_batch
     trainer.fit()
     assert dry_runs[0] is True and dry_runs.count(True) == 1
 
@@ -1115,6 +1113,7 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
             output = model(tokens, labels=labels, loss_reduction="sum", loss_div_factor=4 * (SEQ - 1),
                            return_logits=False)
             output.loss.backward()
+            session.record_training_loss(output.loss)
         session.record_grads()
         norm = torch.nn.utils.get_total_norm([p.grad for p in model.parameters()])
         torch.nn.utils.clip_grads_with_norm_(model.parameters(), 1e-3, norm)
@@ -1133,6 +1132,7 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     steps = [row for row in rows if row.get("seq") is None]
     metrics = [row for row in rows if row.get("seq") is not None]
     assert [row["step"] for row in steps] == [1, 2, 3]
+    assert [row["training_loss"]["contributions"] for row in steps] == [2, 2, 2]
     assert [row["step"] for row in metrics] == [1, 2, 3]
     for row in steps:
         assert row["grad_norms"] and row["layers"] and row["clip_grad_norm_whole"] is True
@@ -1176,3 +1176,48 @@ def test_second_olmo_fit_reports_closed_capture(tmp_path, out, caplog):
         trainer.fit()
     assert trainer.global_step == 7 and first == _rows(out)
     assert len([m for m in _said(caught, caplog.records) if "another fit" in m]) == 1
+
+
+def test_the_backward_total_includes_z_loss_and_can_be_omitted(tmp_path, monkeypatch):
+    real = torch.Tensor.backward
+    observed = []
+
+    def backward(loss, *args, **kwargs):
+        result = real(loss, *args, **kwargs)
+        observed.append(loss.detach().clone())
+        return result
+
+    monkeypatch.setattr(torch.Tensor, "backward", backward)
+    for name in ("objective", None):
+        config = _configs(tmp_path / str(name), steps=3)
+        config["train_module"].z_loss_multiplier = .01
+        fit = _build(config)
+        sink = tensorquill.MemorySink()
+        method = fit.train_module.model_forward
+        fit.add_callback("tensorquill", TensorQuillCallback(run_id=RUN, sink=sink, loss_name=name))
+        fit.fit()
+        assert fit.train_module.model_forward == method
+        steps = [r for r in sink.records if "seq" not in r]
+        assert len(steps) == 3
+        if name is None:
+            assert all("training_loss" not in r for r in steps)
+            continue
+        totals = [float(a + b) for a, b in zip(observed[-6::2], observed[-5::2])]
+        assert [tensorquill.training_loss(r) for r in steps] == [
+            {"name": name, "contributions": 2, "value": t} for t in totals]
+        ce = [r["scalars"]["train/CE loss"] for r in sink.records if "train/CE loss" in r.get("scalars", {})]
+        assert len(ce) == 3 and all(a > b for a, b in zip(totals, ce))
+
+    custom = _build(_configs(tmp_path / "custom", steps=2))
+    original = custom.train_module.train_batch
+
+    def augmented(batch, dry_run=False):
+        original(batch, dry_run)
+        if not dry_run:
+            next(custom.train_module.model.parameters()).sum().backward()
+
+    custom.train_module.train_batch = augmented
+    sink = tensorquill.MemorySink()
+    custom.add_callback("tensorquill", TensorQuillCallback(run_id=RUN, sink=sink))
+    custom.fit()
+    assert not any("training_loss" in row for row in sink.records)

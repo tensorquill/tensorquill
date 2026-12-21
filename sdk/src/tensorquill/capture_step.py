@@ -1460,6 +1460,10 @@ class _StepAccount:
                 self.pending_amp[_MICROBATCHES_NOTED] = counted
         if s._resume_position is not None and not s._steps_committed:
             self.pending_amp["resume_position"] = s._resume_position
+        if s._training_loss is not None:
+            name, value, count, log = s._training_loss
+            self.pending_amp.update(loss_name=name, loss_value=value, loss_contributions=count, loss_log=log)
+        s._training_loss, s._loss_invalid = None, False
         s._ring_amp.append(self.pending_amp)
         if s._data_timing:
             clock = time.perf_counter()
@@ -1517,6 +1521,7 @@ class _StepAccount:
         self.stepped = self.foreign_stepped = False
         self.microbatches = None
         self.pending_lr, self.pending_amp = None, {}
+        self.session._training_loss, self.session._loss_invalid = None, False
 
     def take_back_step(self, frames: int = 0) -> None:
         """Roll back an interrupted step end so the next step ended takes its number and holds only its own values.

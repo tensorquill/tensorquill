@@ -555,6 +555,8 @@ def _interrupt_then_train(count):
     else:
         assert "microbatches" not in record
     assert record["scalars"]["train/loss"] == pytest.approx(losses[0])
+    assert record["training_loss"]["contributions"] == 1
+    assert record["training_loss"]["value"] == pytest.approx(losses[0])
 
 
 def test_failed_second_count_does_not_leave_a_partial_update(monkeypatch):
@@ -614,6 +616,7 @@ def test_bound_watch_cannot_count_a_step_ended_inside_backward(monkeypatch):
             accelerator.backward(model(torch.ones(1, 4)).square().mean())
     assert [r["step"] for r in sink.records] == [0, 1]
     assert all("microbatches" not in r and "train/loss" in r["scalars"] for r in sink.records)
+    assert all("training_loss" not in row for row in sink.records)
 
 
 def test_accelerate_observer_failure_warns_once_per_source(tmp_path, monkeypatch):
@@ -712,4 +715,27 @@ def test_failed_backward_clears_the_previous_microbatch():
             opt.step()
             opt.zero_grad()
     assert [r["scalars"]["train/loss"] for r in sink.records] == [3., 3.]
+    assert [tensorquill.training_loss(r) for r in sink.records] == [
+        {"value": 3., "name": "train/loss", "contributions": 2}] * 2
     assert [r["microbatches"] for r in sink.records] == [2, 2]
+
+    fresh = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=fresh) as session:
+        watcher = watch_accelerator(session, accelerator=acc)
+        for interrupt in ("raw", "ambiguous", "closed"):
+            acc.backward(model[0].weight.sum() * 0 + 100)
+            if interrupt == "raw":
+                with pytest.raises(RuntimeError):
+                    acc.backward(torch.tensor(7.))
+                opt.zero_grad()
+                model[0].weight.sum().backward()
+            elif interrupt == "ambiguous":
+                with tensorquill.init(nn.Linear(1, 1), sink=tensorquill.MemorySink()) as other:
+                    watch_accelerator(other, accelerator=acc)
+                    acc.backward(model[0].weight.sum() * 0 + 3)
+            else:
+                watcher.close()
+            opt.step()
+            opt.zero_grad()
+    for row in fresh.records:
+        assert "training_loss" not in row and "train/loss" not in row.get("scalars", {})

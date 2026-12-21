@@ -48,7 +48,7 @@ from .evidence import (
     routing_colors,
 )
 from .compare import compare_runs
-from .evidence_records import resume_position
+from .evidence_records import resume_position, training_loss
 from .evidence_system import detect_memory_imbalance, latest_memory
 from .resume_config import training_config
 from .runs import list_runs
@@ -111,6 +111,7 @@ __all__ = [
     "spread_from_fingerprints",
     "tap_sampler",
     "training_config",
+    "training_loss",
     "warn_safely",
 ]
 __version__ = "0.1.0"

@@ -145,7 +145,7 @@ from .capture_routers import (
 )
 from .capture_transfer import (
     _Block, _cpu_copy, PINNED_BUFFERS, _PINNED_ALIGN, _PINNED_MIN_BYTES,
-    _record_stream, _CudaCopies, _pinned_backend, _PinnedPool, _Moves, _Transfer, _Pending, _scalars_gather,
+    _record_stream, _CudaCopies, _pinned_backend, _PinnedPool, _Moves, _Transfer, _Pending, _loss_rows, _scalars_gather,
     _scalars_settle, _checkpoints_gather, _checkpoints_settle, _scalars_to_cpu, _data_gather, _data_settle,
 )
 from .capture_files import (
@@ -993,6 +993,8 @@ class Session:
         self._tensor_serials: Any = ({}, itertools.count(1))
         self._next_step = start_step
         self._resume_position: dict[str, Any] | None = None
+        self._training_loss: tuple[str, Any, int, bool] | None = None
+        self._loss_invalid = self._loss_warned = False
         self._restart_held: tuple[Path, str, int, int] | None = None
         self._steps_committed = 0
         self._grads_recorded = False
@@ -1413,6 +1415,58 @@ class Session:
             return self._step_account.follows(optimizer)
         except Exception:  # noqa: BLE001  never raises into training
             return False
+
+    def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False) -> None:
+        """Identify one successful backward's scalar, after weighting and before AMP scaling.
+
+        Call outside compiled code before the update. Pass None to discard an abandoned group.
+        An invalid contribution makes the group unavailable. With log=True, also emit the
+        group's scalar when it commits. Explicit scalar values remain independent.
+        """
+        if (self._closed_call("record_training_loss()") or loss_name is None or self._phase != "train"
+                or self._not_a_step is not None or threading.get_ident() != self._data_thread):
+            return
+        if loss is None:
+            self._training_loss, self._loss_invalid = None, False
+            return
+        if self._loss_invalid:
+            return
+        current = self._training_loss
+        boundary = self._step_ends
+        try:
+            if type(log) is not bool or type(loss_name) is not str or not loss_name.strip():
+                raise ValueError
+            loss_name.encode("utf-8")
+            if type(loss) is torch.Tensor:
+                if (not loss.is_floating_point() or loss.layout != torch.strided or loss.is_nested
+                        or loss.is_meta or loss.numel() != 1):
+                    raise ValueError
+                dtype = torch.float64 if loss.dtype == torch.float64 else torch.float32
+                value = loss.detach().reshape(()).to(dtype=dtype, copy=True)
+            elif isinstance(loss, numbers.Real) and not isinstance(loss, bool):
+                value = float(loss)
+            else:
+                raise ValueError
+            count = 0
+            if current is not None:
+                name, previous, count, logged = current
+                log = log or logged
+                if (name != loss_name or (isinstance(previous, torch.Tensor) and isinstance(value, torch.Tensor)
+                                          and previous.device != value.device)):
+                    raise ValueError
+                if type(value) is float and isinstance(previous, torch.Tensor):
+                    previous = previous.double()
+                elif type(previous) is float and isinstance(value, torch.Tensor):
+                    value = value.double()
+                value = previous + value
+            if boundary == self._step_ends and not self._closed_call("record_training_loss()"):
+                self._training_loss = (loss_name, value, count + 1, log)
+        except Exception:
+            if boundary == self._step_ends:
+                self._training_loss, self._loss_invalid = None, True
+            if not self._loss_warned:
+                self._loss_warned = True
+                _warn("TensorQuill could not identify the training loss for this update.", stacklevel=2)
 
     def record_microbatches(self, count: int | None) -> None:
         """State the running number of microbatches for the next automatic step, without adding data notes.
@@ -4381,7 +4435,7 @@ class Session:
         amp_rows, scalar_rows, checkpoint_rows, raw_data_rows = (
             self._ring_amp, self._ring_scalars, self._ring_checkpoint, self._ring_data
         )
-        amps = _scalars_gather(amp_rows, moves)
+        amps = _scalars_gather(_loss_rows(amp_rows), moves)
         scalars = _scalars_gather(scalar_rows, moves)
         checkpoints = _checkpoints_gather(checkpoint_rows, moves)
         data_rows = _data_gather(raw_data_rows, moves)
@@ -4576,7 +4630,7 @@ class Session:
             "weight_seen": self._ring_weight_seen,
             "update_seen": self._ring_update_seen,
             "scalars": _scalars_gather(self._ring_scalars, moves) if "scalars" in dirty else None,
-            "amps": _scalars_gather(self._ring_amp, moves) if "amp" in dirty else None,
+            "amps": _scalars_gather(_loss_rows(self._ring_amp), moves) if "amp" in dirty else None,
             "updates": moves.add(self._ring_update[:1]) if "update" in dirty else None,
             "grad": moves.add(self._ring_grad[0, :, 2:]) if "grad" in dirty and self._ring_grad is not None else None,
             "gradread": (moves.add(self._ring_grad[held["row"], :, :2])
@@ -5841,6 +5895,13 @@ class Session:
                     record["microbatches_noted"] = amps[i][_MICROBATCHES_NOTED]
             if amps is not None and amps[i]:
                 amp = amps[i]
+                if "loss_contributions" in amp:
+                    value = amp["loss_value"]
+                    if isinstance(value, tuple):
+                        batch, offset = value
+                        value = batch.value(offset)
+                    record["training_loss"] = {"name": amp["loss_name"], "value": value,
+                                               "contributions": amp["loss_contributions"]}
                 if "resume_position" in amp:
                     record["resume_position"] = amp["resume_position"]
                 by_scaler = "step_skipped" in amp and bool(amp["step_skipped"])
@@ -5877,6 +5938,9 @@ class Session:
                     record["frozen_weights"] = _frozen_record(amp)
             if scalars is not None and scalars[i]:
                 record["scalars"] = scalars[i]
+            if "training_loss" in record and amps[i]["loss_log"]:
+                note = record["training_loss"]
+                record.setdefault("scalars", {}).setdefault(note["name"], note["value"])
             if waits is not None and waits[i] is not None:
                 record["data_wait"] = waits[i][0]
                 if waits[i][1] is not None:

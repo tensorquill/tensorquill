@@ -131,6 +131,7 @@ def plain_loop(folder, steps=6, *, start=0, raise_at=None, own_code_raises_at=No
                 x = torch.randn(BATCH, DIM)
                 loss = model(x).pow(2).mean() / micro
                 loss.backward()
+                session.record_training_loss(loss)
             params = [p for p in model.parameters() if p.grad is not None]
             norms = {name: torch.linalg.vector_norm(p.grad.double()).item()
                      for name, p in model.named_parameters() if p.grad is not None}

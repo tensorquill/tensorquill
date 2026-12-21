@@ -84,13 +84,15 @@ def plain_loop(path, name, extra=None):
             short = extra and record_batches and index == 4
             loss = model(**batch)["loss"] / (1 if short else 2)
             loss.backward()
+            session.record_training_loss(loss, log=name != "lightning")
             total += loss.detach()
             if extra and name == "accelerate":
                 session.record_microbatches(index % 2 + 1)
             if index % 2 == 1 or short:
                 if name in ("lightning", "trainer"):
                     session.record_microbatches(1 if short else 2)
-                session.log({"train/loss": total})
+                if name == "lightning":
+                    session.log({"train/loss": total})
                 norm = nn.utils.clip_grad_norm_(model.parameters(), 0.05)
                 optim.step()
                 optim.zero_grad()
@@ -191,6 +193,7 @@ def resumed_manual_fit(actual, plain, folder):
         with torch.autocast("cpu", dtype=torch.float16):
             loss = model(**batch)["loss"]
         scaler.scale(loss).backward()
+        session.record_training_loss(loss)
         session.log({"train/loss": loss.detach()})
         scaler.step(opt)
         scaler.update()
@@ -294,13 +297,11 @@ def resumed_update(name, actual, plain, folder):
                                             folder=folder, record_folder=True)
     with tensorquill.init(model, data_wait=True, resume_state=progress, **capture(plain)) as session:
         loader = DataLoader([examples()[0]] * 4, batch_size=2) if trainer else batches()
-        total = 0
         for batch in list(loader)[:2]:
             loss = model(**batch)["loss"] / 2
             loss.backward()
-            total += loss.detach()
+            session.record_training_loss(loss, log=True)
         session.record_microbatches(2)
-        session.log({"train/loss": total})
         nn.utils.clip_grad_norm_(model.parameters(), 0.05)
         opt.step()
         opt.zero_grad()

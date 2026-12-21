@@ -13685,7 +13685,11 @@
       "tests/test_resume_progress.py::test_resume_counts_only_completed_attempts",
       "tests/test_resume_progress.py::test_resume_keeps_load_order_and_snapshot_ownership",
       "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-wheel]",
-      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]"
+      "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]",
+      "tests/test_training_loss.py::test_training_loss_belongs_to_the_completed_update",
+      "tests/test_training_loss.py::test_training_loss_is_independent_of_scalar_delivery",
+      "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
+      "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -14838,7 +14842,8 @@
         "tests/test_checkpoint_load_position.py::test_a_placed_load_and_its_findings_go_through_the_servers_intake_as_build_evidence",
         "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge",
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
-        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store"
+        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
+        "tests/test_training_loss.py::test_training_loss_survives_the_real_store"
       ]
     },
     {
@@ -16758,7 +16763,8 @@
         "tests/test_checkpoint_load_position.py::test_a_placed_load_and_its_findings_go_through_the_servers_intake_as_build_evidence",
         "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge",
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
-        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store"
+        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
+        "tests/test_training_loss.py::test_training_loss_survives_the_real_store"
       ]
     },
     {
@@ -18109,7 +18115,8 @@
         "tests/test_checkpoint_load_position.py::test_a_placed_load_and_its_findings_go_through_the_servers_intake_as_build_evidence",
         "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge",
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
-        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store"
+        "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
+        "tests/test_training_loss.py::test_training_loss_survives_the_real_store"
       ]
     },
     {

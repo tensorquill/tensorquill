@@ -236,6 +236,7 @@ class TensorQuillCallback(TrainerCallback):
             accelerator = None
         self._watch = watch_accelerator(self.session, accelerator=accelerator, loss_name=self.loss_name,
                                         checkpoints=False, data_wait=False)
+        self._watch._trainer_active = False
         try:
             self._copies = max(1, sum(cb is self for cb in self._trainer.callback_handler.callbacks))
         except Exception:
@@ -296,7 +297,18 @@ class TensorQuillCallback(TrainerCallback):
                     self._batch_watch._on_training_step(args[1] if len(args) > 1 else kwargs["inputs"])
                 except Exception:
                     pass
-            result = original(*args, **kwargs)
+            watch = self._watch
+            if watch is not None:
+                watch._trainer_active = True
+            try:
+                result = original(*args, **kwargs)
+            except BaseException:
+                if watch is not None:
+                    watch._discard_group()
+                raise
+            finally:
+                if watch is not None:
+                    watch._trainer_active = False
             if standard and self.session is session and session.next_step == step:
                 if self._count_step != step:
                     self._count_step, self._count = step, 0

@@ -165,6 +165,9 @@ def test_forwarded_rows_are_never_steps_and_leave_the_evidence_as_it_is_without_
         assert [r["step"] for r in _records(folder)] == list(range(1, STEPS + 1))
         assert any(r.get("seq") is not None for r in _rows(folder)) is metrics
         evidence[metrics] = tensorquill.build_evidence(_rows(folder))
+        assert evidence[metrics] == tensorquill.build_evidence(_records(folder))
+        last = evidence[metrics]["training_loss"]["last"]
+        assert last.pop("attempt") == _records(folder)[-1]["attempt"]
     assert evidence[True] == evidence[False]
 
 

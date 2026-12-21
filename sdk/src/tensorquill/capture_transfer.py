@@ -213,6 +213,40 @@ class _Pending:
         self.settled = False
 
 
+class _LossBatch:
+    """One detached stack per device per flush, read only by the writer."""
+
+    def __init__(self, terms: list[torch.Tensor]) -> None:
+        self.stack = torch.stack(terms)
+        self.ready = (torch.cuda.current_stream(self.stack.device).record_event()
+                      if self.stack.device.type == "cuda" else None)
+        self.host: list[float] | None = None
+
+    def value(self, index: int) -> float:
+        if self.host is None:
+            if self.ready is not None:
+                torch.cuda.current_stream(self.stack.device).wait_event(self.ready)
+            self.host = self.stack.tolist()
+        return self.host[index]
+
+
+def _loss_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Keep loss transfer independent of user scalar dtypes and of blocking ring copies."""
+    groups: dict[torch.device, list[int]] = {}
+    for i, row in enumerate(rows):
+        value = row.get("loss_value")
+        if isinstance(value, torch.Tensor):
+            groups.setdefault(value.device, []).append(i)
+    if not groups:
+        return rows
+    out = list(rows)
+    for indices in groups.values():
+        batch = _LossBatch([rows[i]["loss_value"] for i in indices])
+        for offset, i in enumerate(indices):
+            out[i] = {**rows[i], "loss_value": (batch, offset)}
+    return out
+
+
 def _scalars_gather(rows: list[dict[str, Any]], moves: _Moves) -> tuple[list[dict[str, Any]], list[tuple[int, list[tuple[int, str]]]]]:
     """`_scalars_to_cpu`'s first half, on the device: each device's tensors stacked (to the dtype of its
     first, as there) and added to `moves`. Returns copies of the rows and where each value goes."""

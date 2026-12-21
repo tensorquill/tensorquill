@@ -43,6 +43,7 @@ def assert_same_records(actual, plain):
 def assert_same_training(actual, plain):
     rows = assert_same_records(actual, plain)
     assert [row["step"] for row in rows] == [0, 1, 2]
+    assert [r["training_loss"]["contributions"] for r in rows] == [2, 2, 2]
     for row in rows:
         assert row.get("seq") is None and row["layers"] and row["grad_norms"]
         assert row["clip_grad_norm"] > 0.05 and row["scalars"]["train/loss"] > 0

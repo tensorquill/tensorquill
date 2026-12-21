@@ -338,6 +338,7 @@ def _report_evidence(
         **({"microbatches": dict(counted)} if isinstance(counted := report.get("microbatches"), Mapping) else {}),
         **({"checkpoint_tensors": dict(served)} if isinstance(served := report.get("checkpoint_tensors"), Mapping) else {}),
         **({"resume_position": dict(position)} if isinstance(position := report.get("resume_position"), Mapping) else {}),
+        **({"training_loss": dict(loss)} if isinstance(loss := report.get("training_loss"), Mapping) else {}),
         **({"resume_config": dict(config)} if isinstance(config := report.get("resume_config"), Mapping) else {}),
         **({"head_trends": dict(heads)} if isinstance(heads := report.get("head_trends"), Mapping) and heads else {}),
         **({"moe_source": dict(source)} if isinstance(source := report.get("moe_source"), Mapping) and source else {}),

@@ -23,6 +23,7 @@ from ._progress import read_progress, save_progress
 from ..disabled import DisabledSession
 from ..tracker import warn_safely
 
+_ordinary_backward = Accelerator.backward
 _registry_lock = RLock()
 
 _active: list["Watch"] = []
@@ -47,9 +48,14 @@ class Watch:
         self._restore_close: Any = None
         self._loss: Any = None
         self._loss_step = -1
+        self._owner_thread = get_ident()
+        self._trainer_active: bool | None = None
+        self._unidentified: int | None = None
         self._timed_loaders = False
 
     def close(self) -> None:
+        if self in _live() and self._loss_step == self.session.next_step:
+            self._discard_group()
         with _registry_lock:
             if self in _active:
                 _active.remove(self)
@@ -63,7 +69,17 @@ class Watch:
             self.session.unwatch_loaders()
         _restore_if_unused()
 
+    def _training_here(self) -> bool:
+        return (self.session.current_phase == "train" and self._owner_thread == get_ident()
+                and self._trainer_active is not False)
+
     def _discard_group(self) -> None:
+        self._unidentified = None
+        if self.loss_name is not None:
+            try:
+                self.session.record_training_loss(None)
+            except Exception:
+                _warn_observers([self], "loss")
         self._backward_total = 0
         self._loss = None
         if self._count_microbatches:
@@ -72,7 +88,7 @@ class Watch:
             except Exception:
                 _warn_observers([self], "interrupted accumulation")
 
-    def _add_loss(self, loss: Any, accumulation_steps: int, step: int) -> None:
+    def _add_loss(self, loss: Any, accumulation_steps: int, step: int, *, logged: bool = False) -> None:
         """Count `loss` once its `Accelerator.backward` has returned; `step` is the session's step
         when that backward began."""
         if self.loss_name is None or not isinstance(loss, torch.Tensor) or loss.numel() != 1:
@@ -83,7 +99,10 @@ class Watch:
         if accumulation_steps != 1:
             loss = loss / accumulation_steps
         first = self._loss is None or step != self._loss_step
+        mixed = not first and self._loss.device != loss.device
         self._loss, self._loss_step = (loss, step) if first else (self._loss + loss, step)
+        if logged and not mixed:
+            return
         if self.session.next_step == step:
             self.session.log({self.loss_name: self._loss})
         else:
@@ -198,12 +217,17 @@ def _live() -> list[Watch]:
         return [w for w in _active if not w.session.closed]
 
 
-def _owners(accelerator: Any) -> list[Watch]:
+def _owners(accelerator: Any, *, backward: bool = False) -> list[Watch]:
     live = _live()
     bound = [w for w in live if w._accelerator is accelerator]
     candidates = bound or [w for w in live if w._accelerator is None]
     if len(candidates) <= 1:
         return candidates
+    if backward:
+        for watch in candidates:
+            if watch._training_here():
+                watch._discard_group()
+                watch._unidentified = watch.session.next_step
     if not any(w._ambiguous for w in candidates):
         for watch in candidates:
             watch._ambiguous = True
@@ -253,7 +277,7 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
 @contextmanager
 def _accumulate(original: Any, self: Any, *args: Any, **kwargs: Any) -> Any:
     """An interrupted commit rolls the step number back. Discard this abandoned window too."""
-    watched = [w for w in _owners(self) if w.session.current_phase == "train"]
+    watched = [w for w in _owners(self) if w._training_here()]
     try:
         with original(self, *args, **kwargs) as value:
             yield value
@@ -264,8 +288,21 @@ def _accumulate(original: Any, self: Any, *args: Any, **kwargs: Any) -> Any:
 
 
 def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
-    watched = [(watch, watch.session.next_step) for watch in _owners(self)
-               if watch.session.current_phase != "not_a_step"]
+    watched = [(watch, watch.session.next_step) for watch in _owners(self, backward=True)
+               if watch._training_here()]
+    contribution = None
+    if watched and watched[0][0].loss_name is not None:
+        try:
+            divisor = self.gradient_accumulation_steps
+            if (original is _ordinary_backward and type(loss) is torch.Tensor
+                    and loss.is_floating_point() and loss.layout == torch.strided
+                    and not loss.is_nested and not loss.is_meta and loss.numel() == 1
+                    and type(divisor) is int and divisor > 0
+                    and self.distributed_type not in ("DEEPSPEED", "MEGATRON_LM")
+                    and not (kwargs.get("learning_rate") is not None and self.has_lomo_optimizer)):
+                contribution = loss.detach() / divisor
+        except Exception:
+            _warn_observers([watched[0][0]], "loss")
     try:
         result = original(self, loss, **kwargs)
     except BaseException:
@@ -274,8 +311,21 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
         _restore_if_unused()
         raise
     for watch, step in watched:
-        if watch not in _live():
+        if watch not in _owners(self, backward=True):
             continue
+        logged = False
+        if watch.loss_name is not None and watch.session.next_step == step:
+            try:
+                if contribution is None:
+                    watch._unidentified = step
+                    watch.session.record_training_loss(None)
+                elif watch._unidentified != step:
+                    watch.session.record_training_loss(contribution, loss_name=watch.loss_name, log=True)
+                    logged = True
+            except Exception:
+                watch._discard_group()
+                watch._unidentified = step
+                _warn_observers([watch], "loss")
         try:
             if (watch._count_microbatches and step == watch.session.next_step
                     and self.distributed_type not in ("DEEPSPEED", "MEGATRON_LM")):
@@ -283,7 +333,7 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
                 watch._count_step = step
                 watch.session.record_microbatches(watch._backward_total)
             unscaled = kwargs.get("scale_wrt_gas") is False and self.distributed_type == "DEEPSPEED"
-            watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step)
+            watch._add_loss(loss, 1 if unscaled else self.gradient_accumulation_steps, step, logged=logged)
         except Exception as error:
             watch.session.stop(error)
     _restore_if_unused()

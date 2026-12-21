@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import inspect
 import re
+import sys
 import threading
 from typing import Any, Callable, ClassVar, NamedTuple, Sequence
 
@@ -146,6 +147,8 @@ class TensorQuillCallback(Callback):
       reduced (`LMEvaluator`'s mean is all-reduced). Any other row is unmarked, which says nothing of where its
       value came from: a callback's own metric, the evaluation time, the learning rates, and what a subclass that
       overrides `perform_eval` records.
+      `loss_name=` names the independent sum differentiated by the stock train module.
+      Pass None to omit that observation. This does not affect the reduced CE and Z metrics.
       `metrics=` narrows forwarding to a list of exact names and of prefixes ending with "/" (`["train/CE loss",
       "eval/"]`); `metrics=False` forwards nothing. OLMo-core's tokens per second and MFU (`LEFT_OUT`, the
       speed monitor's names in 2.6.0) are never forwarded, so that the throughput and MFU on TensorQuill's
@@ -169,7 +172,8 @@ class TensorQuillCallback(Callback):
 
     priority: ClassVar[int] = 100
 
-    def __init__(self, *, metrics: bool | Sequence[str] = True, **init_kwargs: Any) -> None:
+    def __init__(self, *, metrics: bool | Sequence[str] = True, loss_name: str | None = "train/loss",
+                 **init_kwargs: Any) -> None:
         if not isinstance(metrics, bool):
             metrics = [metrics] if isinstance(metrics, str) else list(metrics)
             if not all(isinstance(entry, str) and entry for entry in metrics):
@@ -183,6 +187,10 @@ class TensorQuillCallback(Callback):
                 raise ValueError(f"TensorQuillCallback sets {name}={value} itself ({why}); "
                                  f"{name}={init_kwargs[name]!r} is refused")
         self.metrics = metrics
+        self.loss_name = loss_name
+        self._loss_count = 0
+        self._loss_step: int | None = None
+        self._restore_forward: Callable[[], None] | None = None
         self._refused: set[str] = set()
         self.init_kwargs = init_kwargs
         self.session: Any = None
@@ -276,6 +284,8 @@ class TensorQuillCallback(Callback):
         module = self.trainer.train_module
         if "eval_batch" not in vars(module):
             module.eval_batch = self._ticking(module.eval_batch)
+        if self.loss_name is not None:
+            self._observe_backward_inputs(module)
         module.train_batch = self._leaving_out_the_dry_run(module.train_batch)
 
         self._dry_run = self.session.not_a_step()
@@ -292,6 +302,8 @@ class TensorQuillCallback(Callback):
         the ceiling of sequences over sequences a microbatch. Kept with the step's number for `post_train_batch`."""
         self._microbatches = None
         if self.session is not None and not self._off:
+            if self._restore_forward is not None:
+                self._discard_loss()
             self._guarded("pre_step", lambda: self._count(batch))
 
     def _count(self, batch: Any) -> None:
@@ -343,6 +355,43 @@ class TensorQuillCallback(Callback):
 
         return eval_batch
 
+    def _discard_loss(self) -> None:
+        self._loss_step, self._loss_count = None, 0
+        self._guarded("discarding loss", lambda: self.session.record_training_loss(None))
+
+    def _observe_backward_inputs(self, module: Any) -> None:
+        """Only the stock train_batch unpacks this second result and differentiates it."""
+        try:
+            from olmo_core.train.train_module.transformer.train_module import TransformerTrainModule
+
+            if (not isinstance(module, TransformerTrainModule) or "model_forward" in vars(module)
+                    or getattr(module.train_batch, "__func__", None) is not TransformerTrainModule.train_batch):
+                return
+            original = module.model_forward
+            caller = TransformerTrainModule.train_batch.__code__
+            owner = threading.get_ident()
+
+            @functools.wraps(original)
+            def forward(*args: Any, **kwargs: Any) -> Any:
+                result = original(*args, **kwargs)
+                if self._loss_step is not None and threading.get_ident() == owner:
+                    try:
+                        if sys._getframe(1).f_code is caller:
+                            self.session.record_training_loss(result[1], loss_name=self.loss_name)
+                            self._loss_count += 1
+                    except Exception:
+                        self._discard_loss()
+                return result
+
+            def restore() -> None:
+                if vars(module).get("model_forward") is forward:
+                    del module.model_forward
+
+            module.model_forward = forward
+            self._restore_forward = restore
+        except Exception:
+            warn_safely("TensorQuill could not observe the OLMo-core training loss.")
+
     def _leaving_out_the_dry_run(self, train_batch: Callable[..., Any]) -> Callable[..., Any]:
         """The train module's `train_batch`, which, called with `dry_run=True` (OLMo-core's dry-run batch), notes the
         metrics recorded while it runs (`_noting`). What `train_batch` raises goes on to OLMo-core unchanged."""
@@ -351,8 +400,15 @@ class TensorQuillCallback(Callback):
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             dry_run = kwargs["dry_run"] if "dry_run" in kwargs else len(args) > 1 and args[1]
             done = self._noting() if dry_run and self.session is not None else None
+            observing = not dry_run and self._restore_forward is not None and self._microbatches is not None
+            if observing:
+                self._loss_step = self._microbatches[0]
             try:
                 return train_batch(*args, **kwargs)
+            except BaseException:
+                if observing:
+                    self._discard_loss()
+                raise
             finally:
                 if done is not None:
                     done()
@@ -470,6 +526,9 @@ class TensorQuillCallback(Callback):
             return
         step = self.trainer.global_step
         if self._grads_at != step:
+            if self._restore_forward is not None and (self._loss_step != step
+                                                      or self._microbatches != (step, self._loss_count)):
+                self._discard_loss()
             self._grads_at = step
             if not self._off:
                 self._guarded("pre_optim_step", self.session.record_grads)
@@ -479,6 +538,7 @@ class TensorQuillCallback(Callback):
             return
         step = self.trainer.global_step
         if self._grads_at == step and self._stepped_at != step:
+            self._loss_step = None
             self._stepped_at = step
             self._guarded("post_train_batch", lambda: self._step(step))
 
@@ -569,6 +629,10 @@ class TensorQuillCallback(Callback):
 
     def _close(self, where: str, call: Callable[[], Any]) -> None:
         if self.session is not None:
+            if self._restore_forward is not None:
+                restore, self._restore_forward = self._restore_forward, None
+                self._guarded("restoring model_forward", restore)
+
             def run() -> None:
                 with cuda_sync_debug_mode(0):
                     call()

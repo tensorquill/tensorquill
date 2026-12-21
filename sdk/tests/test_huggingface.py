@@ -165,6 +165,8 @@ def test_second_train_call_and_resumed_step_numbers(tmp_path):
     trainer.state.global_step = 0  # train() again from scratch: a second session
     trainer.train()
     assert [r["step"] for r in sink.records] == [0, 1, 2, 3] * 2
+    assert len({r["attempt"] for r in sink.records}) == 2
+    assert all(r["training_loss"]["contributions"] == 1 for r in sink.records)
 
     callback = TensorQuillCallback(sink=tensorquill.MemorySink())
     state = transformers.TrainerState(global_step=40)
@@ -188,6 +190,10 @@ def test_a_failed_train_can_be_closed_and_the_next_one_starts_clean(tmp_path):
     callback.close()
     callback.close()
     assert callback.session is None and [r["step"] for r in sink.records] == [0, 1]
+    assert all(r["training_loss"]["contributions"] == 1 for r in sink.records)
+    _trainer(tmp_path, Model(), callback, gradient_accumulation_steps=2).train()
+    assert [r["step"] for r in sink.records[2:]] == [0, 1, 2, 3]
+    assert all(r["training_loss"]["contributions"] == 2 for r in sink.records[2:])
 
 
 def test_the_callback_leaves_the_run_id_to_init(tmp_path, monkeypatch):
@@ -612,3 +618,73 @@ def test_trainer_restores_its_selected_progress(tmp_path):
     legacy = train(6, True, run_id="legacy")
     assert [r["step"] for r in legacy] == [4, 5]
     assert legacy[0]["resume_position"]["source"] == "trainer"
+
+
+def _objective_fit(path, *, planted=True, size=10, logging_steps=1, name="train/loss", overflow=False):
+    class Objective(nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.weight = nn.Parameter(torch.tensor(8.))
+            self.ordinal = 0
+
+        def forward(self, x, labels=None):
+            self.ordinal += 1
+            loss = self.weight - self.weight.detach() + self.ordinal
+            if planted:
+                loss = loss + {3: float("nan"), 6: float("inf"), 7: -float("inf")}.get(self.ordinal, 0.)
+            return {"loss": loss}
+
+    model = Objective()
+    opt = torch.optim.SGD(model.parameters(), lr=.25)
+    grads, weights = [], []
+    opt.register_step_post_hook(lambda *_: (grads.append(model.weight.grad.item()), weights.append(model.weight.item())))
+    out = path / "objective.rank0.jsonl"
+    args = transformers.TrainingArguments(output_dir=str(path), num_train_epochs=1, per_device_train_batch_size=1,
+        lr_scheduler_type="constant", max_grad_norm=0, use_cpu=True, disable_tqdm=True, report_to="none",
+        gradient_accumulation_steps=2, save_strategy="no", logging_steps=logging_steps, logging_nan_inf_filter=True)
+    callback = TensorQuillCallback(metrics=True, loss_name=name, run_id="objective", sink=tensorquill.JsonlSink(out))
+    trainer = transformers.Trainer(model=model, args=args, train_dataset=_data(size), callbacks=[callback],
+                                   optimizers=(opt, None))
+    if overflow:
+        trainer.accelerator.scaler = torch.amp.GradScaler("cpu")
+        model.weight.register_hook(lambda grad: torch.full_like(grad, float("inf")) if model.ordinal == 4 else grad)
+    try:
+        trainer.train()
+    finally:
+        callback.close()
+    history = [r["loss"] for r in trainer.state.log_history if "loss" in r]
+    return tensorquill.load_records(out), history, weights, grads
+
+
+def test_training_loss_survives_trainer_filter(tmp_path):
+    from test_resume_progress import _replay
+
+    for planted in (False, True):
+        rows, history, weights, gradients = _objective_fit(tmp_path / str(planted), planted=planted)
+        expected = [1.5, "nan", "inf", "-inf", 9.5] if planted else [1.5, 3.5, 5.5, 7.5, 9.5]
+        assert gradients == [1.] * 5 and weights == [7.75, 7.5, 7.25, 7., 6.75]
+        assert history == ([1.5, 2., 5., 4., 9.5] if planted else expected)
+        assert [r["step"] for r in rows] == list(range(5))
+        assert [tensorquill.training_loss(r) for r in rows] == [
+            {"value": value, "contributions": 2, "name": "train/loss"} for value in expected]
+        assert [str(r["scalars"]["train/loss"]) for r in rows] == list(map(str, expected))
+        # Even when the interval summary is shown beside the raw objective, it is never evidence.
+        with_history = [{**r, "scalars": {**r["scalars"], "trainer/loss": interval}}
+                        for r, interval in zip(rows, history)]
+        assert [tensorquill.training_loss(r)["value"] for r in with_history] == expected
+        _replay(rows)
+
+
+def test_training_loss_follows_real_groups(tmp_path):
+    rows, _, weights, _ = _objective_fit(tmp_path / "skip", planted=False, size=4, overflow=True)
+    assert weights == [7.75] and [r["step_skipped"] for r in rows] == [False, True]
+    assert tensorquill.training_loss(rows[-1]) == {"value": 3.5, "name": "train/loss", "contributions": 2}
+    for name in ("objective", None):
+        rows, history, weights, gradients = _objective_fit(tmp_path / str(name), planted=False, name=name,
+                                                          size=5, logging_steps=2)
+        assert history == [2.5] and gradients == [1.] * 3 and weights == [7.75, 7.5, 7.25]
+        if name is None:
+            assert all("training_loss" not in row and "train/loss" not in row.get("scalars", {}) for row in rows)
+        else:
+            assert [tensorquill.training_loss(r) for r in rows] == [
+                {"value": value, "contributions": count, "name": name} for value, count in ((1.5, 2), (3.5, 2), (5., 1))]

@@ -32,6 +32,28 @@ from .sink import (
 from . import evidence_system as _ev_system
 
 
+def training_loss(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The explicitly identified rank-local backward sum, using JSON spellings for nonfinite values."""
+    from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
+
+    if is_scalar_record(record):
+        return {"state": "not_checked", "reason": "scalar-only record"}
+    unread = record.get(COLUMNS_NOT_READ)
+    if isinstance(unread, ColumnsNotRead) and "extra_json" in unread:
+        return {"state": "not_checked", "reason": "training loss column could not be read"}
+    if "training_loss" not in record:
+        return {"state": "not_checked", "reason": "no identified training loss"}
+    note = record["training_loss"]
+    if isinstance(note, dict):
+        name, count, value = note.get("name"), note.get("contributions"), note.get("value")
+        if type(name) is str and name.strip() and type(count) is int and count > 0:
+            if type(value) is float and not math.isfinite(value):
+                value = str(value)
+            if type(value) in (int, float) or (type(value) is str and value in ("nan", "inf", "-inf")):
+                return {"name": name, "value": value, "contributions": count}
+    return {"state": "not_checked", "reason": "invalid training loss evidence"}
+
+
 def resume_position(record: Mapping[str, Any]) -> dict[str, Any]:
     """The selected position on the first step of a resumed attempt, when recorded."""
     position = record.get("resume_position")

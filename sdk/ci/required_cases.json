@@ -702,7 +702,11 @@
     "tests/test_resume_progress.py::test_resume_counts_only_completed_attempts",
     "tests/test_resume_progress.py::test_resume_keeps_load_order_and_snapshot_ownership",
     "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-wheel]",
-    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]"
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]",
+    "tests/test_training_loss.py::test_training_loss_belongs_to_the_completed_update",
+    "tests/test_training_loss.py::test_training_loss_is_independent_of_scalar_delivery",
+    "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
+    "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -787,7 +791,9 @@
     "tests/test_accelerator.py::test_accelerate_restores_selected_progress",
     "tests/test_huggingface.py::test_trainer_restores_its_selected_progress",
     "tests/test_accelerator.py::test_failed_backward_clears_the_previous_microbatch",
-    "tests/test_lightning.py::test_an_unfinished_backward_cannot_contribute_to_the_next_batch"
+    "tests/test_lightning.py::test_an_unfinished_backward_cannot_contribute_to_the_next_batch",
+    "tests/test_huggingface.py::test_training_loss_survives_trainer_filter",
+    "tests/test_huggingface.py::test_training_loss_follows_real_groups"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
@@ -1039,7 +1045,8 @@
     "tests/test_olmo_core_attention_reader.py::test_olmo_flash_dispatch",
     "tests/test_olmo_core_callback.py::test_second_olmo_fit_reports_closed_capture",
     "tests/test_olmo_core_attention_reader.py::test_other_or_empty_reader_plan_leaves_olmo_backend_alone",
-    "tests/test_olmo_core_callback.py::test_the_callback_refuses_the_old_name_update_adapters_when_made_as_an_invented_option"
+    "tests/test_olmo_core_callback.py::test_the_callback_refuses_the_old_name_update_adapters_when_made_as_an_invented_option",
+    "tests/test_olmo_core_callback.py::test_the_backward_total_includes_z_loss_and_can_be_omitted"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
@@ -1057,7 +1064,8 @@
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[layout]",
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
     "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed",
-    "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store"
+    "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
+    "tests/test_training_loss.py::test_training_loss_survives_the_real_store"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

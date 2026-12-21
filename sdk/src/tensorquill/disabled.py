@@ -176,6 +176,9 @@ class DisabledSession:
         module)."""
         return None
 
+    def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False) -> None:
+        return None
+
     def record_microbatches(self, count: int | None) -> None:
         return None
 

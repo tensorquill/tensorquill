@@ -77,6 +77,8 @@ def test_callback_records_steps_clipping_and_loss(tmp_path, monkeypatch):
     assert [r["step"] for r in records] == list(range(trainer.global_step)) == [0, 1, 2, 3]
     assert all(r["run_id"] == "mlflow-run-7" for r in records)
     assert all(r["clip_grad_norm"] > 0 and r["grad_norm"] > 0 for r in records)
+    assert [tensorquill.training_loss(r)["contributions"] for r in records] == [2] * 4
+    assert [r["training_loss"]["value"] for r in records] == [r["scalars"]["train/loss"] for r in records]
     # Each step's loss is the mean over its two accumulated microbatches.
     expected = [(a + b) / 2 for a, b in zip(module.losses[::2], module.losses[1::2])]
     assert [r["scalars"]["train/loss"] for r in records] == pytest.approx(expected, rel=1e-5)
@@ -841,6 +843,7 @@ def test_epoch_cancel_cannot_add_discarded_loss_to_the_next_update(tmp_path):
     record, = sink.records
     assert len(model.losses) == 3 and record["microbatches"] == 2
     assert record["scalars"]["train/loss"] == pytest.approx(sum(model.losses[1:]) / 2)
+    assert record["training_loss"]["value"] == record["scalars"]["train/loss"]
 
 
 def test_lightning_keeps_both_private_checkpoint_saves(tmp_path):
@@ -925,18 +928,28 @@ def test_an_unfinished_backward_cannot_contribute_to_the_next_batch(tmp_path):
     trainer = _trainer(tmp_path, callback, logger=False)
     module = Module()
     opt = module.configure_optimizers()
-    with tensorquill.init(module, sink=sink) as session:
-        callback.session = session
+    trainer.strategy.optimizers = [opt]
+    callback.setup(trainer, module, "fit")
+    callback.on_fit_start(trainer, module)
+    try:
         callback.on_train_batch_start(trainer, module, None, 0)
+        first = module.net[0].weight.sum() * 0 + 50
+        callback.on_before_backward(trainer, module, first)
+        first.backward()
+        callback.on_after_backward(trainer, module)
+        callback.on_train_batch_start(trainer, module, None, 1)
         callback.on_before_backward(trainer, module, torch.tensor(100.))
         with pytest.raises(RuntimeError, match="does not require grad"):
             torch.tensor(100.).backward()
         opt.zero_grad()
-        callback.on_train_batch_start(trainer, module, None, 1)
+        callback.on_train_batch_start(trainer, module, None, 2)
         loss = module.net[0].weight.sum() * 0 + 3
         callback.on_before_backward(trainer, module, loss)
         loss.backward()
         callback.on_after_backward(trainer, module)
         callback.on_before_optimizer_step(trainer, module, opt)
         opt.step()
+    finally:
+        callback.on_fit_end(trainer, module)
     assert sink.records[0]["scalars"]["train/loss"] == 3
+    assert tensorquill.training_loss(sink.records[0]) == {"value": 3., "name": "train/loss", "contributions": 1}
