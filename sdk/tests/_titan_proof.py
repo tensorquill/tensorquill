@@ -139,13 +139,20 @@ def track_training(trainer, trace, run, options, first):
     import torch
     import tensorquill as tq
 
+    from contextlib import nullcontext
+
     sessions = []
+    run["metrics"] = []
+    run["pinned"] = []
     plain = None
     initialize = tq.init
 
     def opening(*args, **kwargs):
         session = initialize(*args, **kwargs)
         sessions.append(session)
+        run["pinned"].append(session.pinned_flush)
+        if engine.device.type == "cuda":
+            session.step = measured("public step including diagnostic", session.step)
         return session
 
     engine = trainer.engine
@@ -153,6 +160,44 @@ def track_training(trainer, trace, run, options, first):
     model, = engine.model_parts
     optimizer, = engine.optim.optimizers
     params = dict(model.named_parameters())
+    cuda = engine.device.type == "cuda"
+
+    def measured(name, call):
+        if not cuda:
+            return call
+
+        def wrapped(*args, **kwargs):
+            with torch.cuda.nvtx.range(name):
+                return call(*args, **kwargs)
+        return wrapped
+
+    if cuda:
+        from torch.distributed.fsdp import FSDPModule
+        from torch.distributed.tensor import DTensor, Shard
+        from torch.nn.attention import current_flash_attention_impl
+
+        check_recipe(cfg, run["size"] // 8, run["selector"])
+        assert engine.parallelism_context.dp_shard == 2 and isinstance(model, FSDPModule)
+        assert current_flash_attention_impl() == "FA3"
+        run["cuda_index"] = torch.cuda.current_device()
+        assert run["cuda_index"] == run["rank"]
+        run["shards"] = {}
+        for name, p in params.items():
+            assert isinstance(p, DTensor) and len(p.placements) == 1 and isinstance(p.placements[0], Shard)
+            assert p.device_mesh.mesh.flatten().tolist() == [0, 1]
+            run["shards"][name] = (tuple(p.shape), p.placements[0].dim)
+        trainer.train_step = measured("update including fetch and metrics", trainer.train_step)
+        from torchtitan.trainer import dist_utils
+        dist_utils.set_pg_timeouts = measured("native timeout barrier", dist_utils.set_pg_timeouts)
+        if run["arm"].startswith("fault"):
+            write = engine.checkpointer.dcp_save
+
+            def interrupted(*args, **kwargs):
+                if engine.num_completed_steps == 2:
+                    raise OSError("injected DCP failure")
+                return write(*args, **kwargs)
+
+            engine.checkpointer.dcp_save = interrupted
     trace.layers = {name: layer for name, layer in model.named_modules()
                     if name.startswith("layers.") and name.count(".") == 1}
     run["seed"] = torch.initial_seed()
@@ -189,6 +234,22 @@ def track_training(trainer, trace, run, options, first):
     native_load, native_fb = engine.load_checkpoint, engine.forward_backward
     native_step, native_save = engine.optim_step, engine.save_checkpoint
     native_validate = trainer.validator.validate
+    metrics = trainer.metrics_processor
+    log_train, log_eval = metrics.log, metrics.log_validation
+
+    def log(step, global_avg_loss, global_max_loss, *args, **kwargs):
+        result = log_train(step, global_avg_loss, global_max_loss, *args, **kwargs)
+        run["metrics"].append((step, {"loss_metrics/global_avg_loss": global_avg_loss,
+                                      "loss_metrics/global_max_loss": global_max_loss}))
+        return result
+
+    def log_validation(loss, step, *args, **kwargs):
+        result = log_eval(loss, step, *args, **kwargs)
+        run["metrics"].append((step, {"validation_metrics/loss": loss}))
+        return result
+
+    metrics.log = measured("global train metrics", log)
+    metrics.log_validation = measured("validation metrics", log_validation)
 
     def start():
         nonlocal plain
@@ -202,7 +263,10 @@ def track_training(trainer, trace, run, options, first):
         trace.boundary("ready")
         run["loaded"] = (result, engine.num_completed_steps)
         run["initial"] = state()
-        run["rng"] = torch.get_rng_state()
+        run["rng"] = [torch.get_rng_state()]
+        if cuda:
+            run["rng"].append(torch.cuda.get_rng_state(engine.device))
+        run["buffers"] = {name: local(b) for name, b in model.named_buffers()}
         return result
 
     def backward(**kw):
@@ -229,13 +293,16 @@ def track_training(trainer, trace, run, options, first):
             plain.record_grad_norm(norm, whole=True)
             plain.log({"train/loss": engine.loss})
             plain.step(step=engine.num_completed_steps, lr=rates, microbatches=2)
+        if sessions:
+            run["pinned"].append(sessions[0].pinned_flush)
         run["steps"].append(engine.num_completed_steps)
         run["updates"].append(dict(state(), grad=grads, lr=rates, norm=local(norm), loss=local(engine.loss)))
         return norm
 
     def save(*args, **kwargs):
         trace.boundary(f"save:{engine.num_completed_steps}")
-        result = native_save(*args, **kwargs)
+        with plain.phase("checkpoint") if plain else nullcontext():
+            result = native_save(*args, **kwargs)
         if result:
             run["saves"].append(engine.num_completed_steps)
         return result
@@ -250,9 +317,11 @@ def track_training(trainer, trace, run, options, first):
         run["validation"].append(n)
         return result
 
-    engine.load_checkpoint, engine.forward_backward = start, backward
-    engine.optim_step, engine.save_checkpoint = step, save
-    trainer.validator.validate = validate
+    engine.load_checkpoint = measured("load and setup", start)
+    engine.forward_backward = measured("forward and backward", backward)
+    engine.optim_step = measured("optimizer through step end", step)
+    engine.save_checkpoint = measured("synchronous save", save)
+    trainer.validator.validate = measured("validation", validate)
     return sessions
 
 
@@ -262,9 +331,9 @@ def check_match(base, other):
     assert base["process"][0] != other["process"][0], "process reused"
     assert set(base["cache"]).isdisjoint(other["cache"]), "cache reused"
     for field in ("seed", "backend", "precision", "rank", "size", "interpreter", "selector", "loaded", "steps",
-                  "validation", "saves", "bindings", "compiler", "breaks", "skips"):
+                  "validation", "saves", "bindings", "compiler", "breaks", "skips", "metrics"):
         assert base[field] == other[field], field
-    for field in ("initial", "rng", "inputs", "outputs", "updates", "final"):
+    for field in ("initial", "rng", "buffers", "inputs", "outputs", "updates", "final"):
         torch.testing.assert_close(base[field], other[field], rtol=0, atol=0,
                                    msg=lambda message: f"{field}: {message}")
 
@@ -310,24 +379,56 @@ def train(cfg, trace, run, sink):
                 max_context_length=cfg.training.max_context_length)
             return model(x, **kw)
 
+    def diagnostic(model):
+        if engine.device.type == "cuda":
+            with torch.cuda.nvtx.range("diagnostic body"):
+                return probe(model)
+        return probe(model)
+
     if arm in ("plain_probe", "probe"):
-        options.update(probe=probe, probe_every=4)
+        options.update(probe=diagnostic, probe_every=4)
     trainer = (cfg.build() if arm in ("off", "repeat", "plain_probe", "fault_off") else
                build_trainer(cfg, record_folder=True, **options))
     engine = trainer.engine
     sessions = track_training(trainer, trace, run, options, first)
     try:
         trainer.train()
+    except OSError as error:
+        if not arm.startswith("fault") or str(error) != "injected DCP failure":
+            raise
+        run["failure"] = str(error)
+        raise
     finally:
         trace.boundary("close")
         if arm == "plain_probe" and sessions:
             sessions[0].close()
         trainer.close()
         trace.boundary("closed")
-    run["final"] = {name: local(p) for name, p in engine.model_parts[0].named_parameters()}
-    run.update(trace.report())
+        if sessions:
+            assert len(sessions) == 1
+            run["pinned"].append(sessions[0].pinned_flush)
+        run["final"] = {name: local(p) for name, p in engine.model_parts[0].named_parameters()}
+        run.update(trace.report())
 
 
 def records(run, rows):
     run["rows"] = rows
     run["probes"] = [(r["step"], r["probe"]) for r in rows if "probe" in r]
+
+
+if __name__ == "__main__":
+    import sys
+    from _titan_gpu import compare, prepare, worker
+
+    if not __debug__:
+        raise RuntimeError("The proof requires Python assertions")
+    command, directory, *args = sys.argv[1:]
+    root = Path(directory).resolve()
+    if command == "prepare":
+        prepare(root, int(args[0]), Path(args[1]))
+    elif command == "worker":
+        worker(root, int(args[0]), int(args[1]), args[2])
+    elif command == "compare":
+        compare(root)
+    else:
+        raise ValueError(command)

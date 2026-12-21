@@ -25,7 +25,9 @@ import tensorquill as tq
 class Block(nn.Module):
     def __init__(self):
         super().__init__()
-        self.weight = nn.Parameter(torch.randn(32, 4))
+        weights = torch.randn(32, 4)
+        weights[31].fill_(4.)
+        self.weight = nn.Parameter(weights)
         self.activation = SwiGLU.Config().build()
 
     def forward(self, tokens, rope):
@@ -71,6 +73,8 @@ def run(arm):
     groups = []
     for i in range(14):
         values = np.arange(15 - i % 3) + i
+        if i == 0:
+            values[0] = 31
         labels = values % 2
         labels[1] = -100
         groups.append(collate([TextSequence(input_ids=values, labels=labels)]))

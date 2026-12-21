@@ -752,10 +752,17 @@ def test_observer_exception_counts_the_stopped_step_once(tmp_path, monkeypatch, 
 
 def test_titan_recipe_requires_all_three_regions_and_synchronous_saves():
     from _titan_proof import recipe, check_recipe
+    from _titan_gpu import documents, expected_batch
 
     for length in (128, 64):
         cfg = recipe(length, -1)
         check_recipe(cfg, length, -1)
+        docs = list(documents(length))
+        assert len(set(docs)) == 448
+        for rank, amounts in enumerate(((1792, 1536) if length == 128 else (896, 768))):
+            pair = [expected_batch(docs, rank, i, length) for i in (0, 1)]
+            assert sum(int((~mask).sum()) for _, _, _, mask in pair) == amounts
+            assert sum(int((y != -100).sum()) for _, y, _, _ in pair) == amounts - (32 if length == 64 else 0)
         for region in ("loss", "fused_binary_activation", "rope"):
             bad = recipe(length, -1)
             bad.model.local_compile_regions.remove(region)
@@ -853,10 +860,12 @@ def test_titan_hooks_precede_every_regional_trace(titan_runs):
 
 def test_titan_executes_the_three_compiled_regions(titan_runs):
     from _titan_regions import check_regions
+    from _titan_checks import check_rows
 
     for arm in ("off", "repeat", "on"):
         check_regions(titan_runs(arm), blocks=1)
     base = titan_runs("off")
+    check_rows(base, titan_runs("on"), blocks=1)
     for arm in ("repeat", "on"):
         other = titan_runs(arm)
         for key in ("events", "caches", "compiler"):
@@ -886,6 +895,7 @@ def test_titan_training_reuses_regions_after_the_probe(titan_runs):
     import math
     import torch
     from _titan_proof import check_match, check_probe
+    from _titan_checks import check_rows
     from _titan_regions import check_regions
 
     off = titan_runs("off")
@@ -898,4 +908,5 @@ def test_titan_training_reuses_regions_after_the_probe(titan_runs):
         check_regions(run, blocks=1)
         check_match(off, run)
         check_probe(off, run, blocks=1)
+    check_rows(off, titan_runs("probe"), blocks=1)
     assert titan_runs("plain_probe")["probes"] == titan_runs("probe")["probes"]
