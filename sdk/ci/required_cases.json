@@ -786,7 +786,8 @@
     "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step",
     "tests/test_accelerator.py::test_accelerate_restores_selected_progress",
     "tests/test_huggingface.py::test_trainer_restores_its_selected_progress",
-    "tests/test_accelerator.py::test_failed_backward_clears_the_previous_microbatch"
+    "tests/test_accelerator.py::test_failed_backward_clears_the_previous_microbatch",
+    "tests/test_lightning.py::test_an_unfinished_backward_cannot_contribute_to_the_next_batch"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",

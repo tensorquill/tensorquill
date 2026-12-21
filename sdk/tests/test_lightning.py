@@ -917,3 +917,26 @@ def test_lightning_omits_unconfirmed_async_saves_and_missing_backwards(tmp_path)
     assert (tmp_path / "queued.ckpt").is_file()
     assert [r.get("microbatches") for r in sink.records] == [1, 2, 2, 2]
     assert all("checkpoint" not in r for r in sink.records)
+
+
+def test_an_unfinished_backward_cannot_contribute_to_the_next_batch(tmp_path):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink)
+    trainer = _trainer(tmp_path, callback, logger=False)
+    module = Module()
+    opt = module.configure_optimizers()
+    with tensorquill.init(module, sink=sink) as session:
+        callback.session = session
+        callback.on_train_batch_start(trainer, module, None, 0)
+        callback.on_before_backward(trainer, module, torch.tensor(100.))
+        with pytest.raises(RuntimeError, match="does not require grad"):
+            torch.tensor(100.).backward()
+        opt.zero_grad()
+        callback.on_train_batch_start(trainer, module, None, 1)
+        loss = module.net[0].weight.sum() * 0 + 3
+        callback.on_before_backward(trainer, module, loss)
+        loss.backward()
+        callback.on_after_backward(trainer, module)
+        callback.on_before_optimizer_step(trainer, module, opt)
+        opt.step()
+    assert sink.records[0]["scalars"]["train/loss"] == 3
