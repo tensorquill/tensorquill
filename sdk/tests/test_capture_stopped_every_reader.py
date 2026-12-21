@@ -778,3 +778,18 @@ def test_the_all_ranks_view_of_a_records_folder_names_the_stopped_rank_as_every_
     assert [(e["why"], e["ranks"], e["from_step"]) for e in block["not_checked"]] == [("capture_stopped", [1], 8)]
     answer = mcp_server.get_all_ranks_status(mcp_server.Source(folder), {})
     assert answer["whole_norms"] == block and answer["run_state"]["state"] == "unknown"
+
+
+def test_a_single_rank_cli_shows_the_stop_alongside_an_unhealthy_incident(tmp_path, monkeypatch, capsys):
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from tensorquill.flight import records_to_batch
+
+    run = _run(tmp_path, "stopped", "X")
+    rows = [{"schema_version": 1, "run_id": "stopped", "rank": 1, "attempt": 1, "step": i,
+             "ts": float(i), "grad_norm": "nan" if i == 5 else 1.0} for i in range(8)]
+    part = next((run / "rank=1/attempt=1").glob("*.parquet"))
+    pq.write_table(pa.Table.from_batches([records_to_batch(rows)]), part)
+    out = _command(monkeypatch, capsys, str(run), "--rank", "1", "-o", str(tmp_path / "rank.json"))
+    assert "Run state: unhealthy" in out and "NaN or Inf at step 5" in out
+    assert "capture stopped" in out and "rank 1: sink_error, after committing step 7" in out

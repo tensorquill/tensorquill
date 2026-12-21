@@ -763,8 +763,8 @@ def run_state_line(evidence: Mapping[str, Any]) -> str | None:
         return None
     state = found.get("state")
     deciding = [r["detail"] for r in found.get("reasons") or () if r.get("state") == state]
-    deciding += [r["detail"] for r in found.get("reasons") or () if r.get("code") in ("clocks_disagree", "status_rewritten")
-                 and r.get("state") != state]
+    deciding += [r["detail"] for r in found.get("reasons") or ()
+                 if r.get("code") in ("clocks_disagree", "status_rewritten", "capture_stopped") and r.get("state") != state]
     fresh = freshness_text(evidence.get("freshness"))
     return f"Run state: {state}" + (f" ({'; '.join(deciding)})" if deciding else "") + (f"; {fresh}" if fresh else "")
 
