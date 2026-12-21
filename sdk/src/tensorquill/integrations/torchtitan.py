@@ -56,7 +56,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if source not in warned:
                 warned.add(source)
                 tq.warn_safely(f"TensorQuill: TorchTitan {source} failed ({type(error).__name__}).")
-            if source in ("step", "gradients"):
+            if source in ("step", "gradients", "token counts"):
                 observe("stop", session.stop, RuntimeError(f"TorchTitan {source} observation failed"))
 
     @contextmanager
@@ -129,6 +129,9 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         slots = batch.input.numel()
         real = observe("routing token counts", host_count, batch, "routing_token_counts")
         targets = observe("loss token counts", host_count, batch, "loss_token_counts")
+        if real is None and targets == 0:
+            # Without a padding count this could be all padding, not an empty training mask.
+            targets = None
         session.data(input_tokens=slots, pad_tokens=None if real is None else slots - real, loss_tokens=targets)
 
     def folder_for(manager, selector):

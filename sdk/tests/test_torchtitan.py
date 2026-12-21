@@ -273,7 +273,7 @@ def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
             trainer.close()
     assert thrown.value is error and seen
     # Without a pre-clip read the core would retry after clipping. Never publish that as the original gradient.
-    expected = [] if failure in ("init", "step", "record_grads") else [1]
+    expected = [] if failure in ("init", "step", "record_grads", "data") else [1]
     assert [r["step"] for r in sink.records if "seq" not in r] == expected
 
 
@@ -405,7 +405,8 @@ def test_only_a_matched_forward_and_single_advance_can_commit(tmp_path, monkeypa
     assert not sink.records
 
 
-def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch):
+@pytest.mark.parametrize("targets", [0, 2])
+def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch, targets):
     import torch
     from _titan_cpu import config
     from tensorquill.integrations.torchtitan import build_trainer
@@ -416,6 +417,7 @@ def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch
         engine.load_checkpoint()
         batches = iter(trainer.dataloader)
         batch, other = next(batches), next(batches)
+        batch.loss_token_counts = torch.tensor(targets)
         batch.routing_token_counts = torch.empty(1, device="meta")
         other.loss_token_counts = torch.empty((), device="meta")
         with pytest.warns(RuntimeWarning, match="token counts"):
@@ -437,8 +439,11 @@ def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch
     row, = sink.records
     assert row["microbatches"] == 2 and "lr" not in row
     data = row["data"]
-    assert data["batches"] == 2 and data["batches_counted"] == 1
-    assert data["input_tokens"] == 4 and data["loss_tokens"] == 2
+    assert data["batches"] == 2 and data["input_tokens"] == 4
+    if targets:
+        assert data["batches_counted"] == 1 and data["loss_tokens"] == 2
+    else:
+        assert data["batches_counted"] == 0 and "loss_tokens" not in data
     assert data["coverage_complete"] is False and "loss_frac" not in data
 
 
