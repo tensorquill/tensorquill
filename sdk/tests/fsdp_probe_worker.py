@@ -83,6 +83,9 @@ class FailingStore:
             keys = args[0] if args and isinstance(args[0], list) else args[:1]
             if not any(str(key).startswith("tensorquill/probe/") for key in keys):
                 return real(*args, **kwargs)  # only the probe's exchange is planted, not the run's own keys
+            if self.mode == "ready-once" and name == "check" and str(keys[0]).endswith("/ready"):
+                self.mode = None
+                raise RuntimeError("planted: one readiness read failed")
             if self.mode == "fails":
                 raise RuntimeError("planted: the store cannot be reached")
             if name in self.READS:
@@ -113,7 +116,7 @@ def main() -> int:
     parser.add_argument("--rank1-no-probe", action="store_true", help="no probe= on rank 1")
     parser.add_argument("--rank1-no-init", action="store_true", help="rank 1 never calls tensorquill.init")
     parser.add_argument("--rank1-store", default=None, choices=[
-        "fails", "reads-fail", "reads-fail-later", "reads-fail-for-a-while", "verdict-fails", "set-lands-late"])
+        "fails", "ready-once", "reads-fail", "reads-fail-later", "reads-fail-for-a-while", "verdict-fails", "set-lands-late"])
     parser.add_argument("--rank1-wait", type=float, default=None, help="another wait at init on rank 1, in seconds")
     parser.add_argument("--rank1-init-raises", action="store_true",
                         help="rank 1's init raises at the end of making its session, before it returns")

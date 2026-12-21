@@ -257,6 +257,13 @@ def test_ranks_that_resume_at_the_same_step_agree_on_the_probe_steps(tmp_path: P
     _ended_together(fallback, steps=2)
     assert fallback["ranks"][1]["records"][0]["resume_position"]["source"] == "trainer"
 
+    recovered = harness.run("fsdp2", tmp_path / "recovered", *HEALTHY, "--restored", "same", "--rank1-store",
+                            "ready-once", "--wait", "2", "--probe-every", "2", steps=2)
+    _ended_together(recovered, steps=2)
+    for result in recovered["ranks"]:
+        assert result["entered"] == 1
+        assert [step for step, _ in probes(result["records"])] == [501], where(recovered)
+
     refused = harness.run("fsdp2", tmp_path / "store", *HEALTHY, "--restored", "same", "--rank1-store",
                           "reads-fail-later", "--wait", "2", steps=4)
     _ended_together(refused, steps=4)

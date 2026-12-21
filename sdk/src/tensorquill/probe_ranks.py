@@ -129,6 +129,7 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
     found: dict[int, dict[str, Any]] = {}
     failed: BaseException | None = None
     pause = 0.01
+    unconfirmed = False
     while True:
         tried, failing = False, None
         for r, key in keys.items():
@@ -151,13 +152,13 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
                 ready = [_KEY.format(scope, r, "ready") for r in keys]
                 try:
                     _retried(lambda: store.compare_set(ready[rank], "", "1"), deadline)
-                    if not tracker.call_bounded(lambda: store.check(ready), _bound(deadline)):
+                    if not _retried(lambda: store.check(ready), deadline):
                         if time.monotonic() < deadline:
                             time.sleep(min(pause, max(deadline - time.monotonic(), 0.0)))
                             continue
-                        return False, "the ranks could not confirm the resume position", None
+                        unconfirmed = True
                 except Exception:
-                    return False, "this rank could not confirm the resume position", None
+                    unconfirmed = True
             break
         if time.monotonic() >= deadline:
             break
@@ -165,7 +166,9 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
         pause = min(pause * 2, 0.5)
     missing = [r for r in keys if r not in found]
     proposed: dict[str, Any] | None = None
-    if missing and failed is None:
+    if unconfirmed:
+        proposed = {"on": False, "why": "the ranks could not confirm the resume position"}
+    elif missing and failed is None:
         shown = ", ".join(str(r) for r in missing[:5]) + (" and more" if len(missing) > 5 else "")
         proposed = {"on": False, "why": (
             f"rank{'s' if len(missing) > 1 else ''} {shown} of {world} did not give {'their' if len(missing) > 1 else 'its'}"
