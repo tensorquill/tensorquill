@@ -78,6 +78,10 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         bindings.append((owner, name, wrapper))
         setattr(owner, name, wrapper)
 
+    def unbind(owner, name, wrapper):
+        if getattr(owner, name) is wrapper:
+            delattr(owner, name)
+
     def observe_trainer():
         metrics = trainer.metrics_processor
         train_log = metrics.log
@@ -252,10 +256,9 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             closed = True
             if session is not None:
                 if hook is not None:
-                    hook.remove()
+                    observe("optimizer cleanup", hook.remove)
                 for owner, name, wrapper in bindings:
-                    if getattr(owner, name) is wrapper:
-                        delattr(owner, name)
+                    observe("observer cleanup", unbind, owner, name, wrapper)
                 bindings.clear()
                 observe("close", session.__exit__, *sys.exc_info())
             super().close()

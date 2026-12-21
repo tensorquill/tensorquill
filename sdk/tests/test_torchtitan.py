@@ -421,3 +421,77 @@ def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch
         trainer.close()
     row, = sink.records
     assert row["microbatches"] == 1 and "lr" not in row and "data" not in row
+
+
+def test_failed_cleanup_cannot_replace_a_trainer_exception(tmp_path, monkeypatch):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink, updates=True)
+    opt = next(iter(trainer.engine.optim.optimizers))
+    register = opt.register_step_post_hook
+
+    def lose_observer(callback):
+        handle = register(callback)
+        remove = handle.remove
+
+        def detach():
+            remove()
+            raise RuntimeError("observer removal failed")
+        handle.remove = detach
+        return handle
+
+    monkeypatch.setattr(opt, "register_step_post_hook", lose_observer)
+    error = ValueError("failed in training")
+    with pytest.raises(ValueError) as raised:
+        try:
+            trainer.engine.load_checkpoint()
+            trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+            raise error
+        finally:
+            trainer.close()
+    assert raised.value is error
+    assert sink.records[0]["step"] == 1
+
+
+def test_slow_writer_does_not_hold_training_or_another_session(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    blocked, release = Event(), Event()
+
+    class Slow(tq.MemorySink):
+        def write(self, records):
+            blocked.set()
+            assert release.wait(10)
+            super().write(records)
+
+    slow = Slow()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=slow, every=1)
+    with ThreadPoolExecutor() as pool:
+        try:
+            def train():
+                trainer.engine.load_checkpoint()
+                batches = trainer.microbatch_generator(trainer.dataloader)
+                for _ in range(3):
+                    trainer.train_step(batches)
+
+            work = pool.submit(train)
+            assert blocked.wait(5)
+            work.result(timeout=3)
+            closing = pool.submit(trainer.close)
+            other = tq.MemorySink()
+            second = build_trainer(config(monkeypatch, tmp_path), sink=other)
+            try:
+                second.engine.load_checkpoint()
+                second.train_step(second.microbatch_generator(second.dataloader))
+            finally:
+                second.close()
+            assert other.records[0]["step"] == 1
+        finally:
+            release.set()
+        closing.result(timeout=5)
+    assert [r["step"] for r in slow.records if "seq" not in r] == [1, 2, 3]
