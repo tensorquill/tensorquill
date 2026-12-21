@@ -154,7 +154,8 @@ To reproduce the [integration behavior](#what-the-training-integrations-record) 
 **TorchTitan 0.4.0.** For the standard dense Llama 3 trainer, use
 `from tensorquill.integrations.torchtitan import build_trainer` and
 `trainer = build_trainer(config, run_id="my-run")`. Call `trainer.train()` and always call
-`trainer.close()` in a finally block. Use one AdamW, no other parallelism beyond FSDP2,
+`trainer.close()` in a finally block. Use one model part, BF16 mixed precision, FP32 reductions,
+one AdamW with the stock scheduler, no other parallelism beyond FSDP2 sharding,
 `training.disable_cuda_graphs=True` and `optim.enable_cuda_graph=False`. A fresh model is required.
 Install TorchTitan separately with torch 2.15.0. The CPU lifecycle checks do not verify CUDA compatibility.
 
@@ -166,7 +167,9 @@ whole norm and log the local sum of the normalized backward losses as `train/los
 completed count, applied rates and group count. Report reduced losses separately with an explicit step and whole=True.
 Bracket validation with `phase("eval")` and `not_a_step()`. Use `checkpoint_manifest` for confirmed events. An
 asynchronous queue receipt gives no completed save. The optional probe can gather weights and wait for device reads.
-It cannot measure the head when chunked loss receives hidden states.
+It cannot measure the head when chunked loss receives hidden states. The explicit pre-clip gradient read runs on
+each update, even when `grads` disables or spaces out automatic reads. Pass `record_folder=True` to include
+known checkpoint directories. A latest-checkpoint selector does not expose the chosen folder.
 
 For an automatic update, call `session.record_microbatches(n)` before the optimizer runs. Each call replaces the pending count. Use `None` to fall back to observed batch notes. For manual updates, pass `microbatches=n` to `session.step`. Leave unknown counts and skip flags unset. For file checkpoints, give `session.checkpoint` the confirmed file as `path=` to retain repeated saves without disclosing the location. To include the parent, pass `folder=` to `session.checkpoint` or `session.checkpoint_manifest`. For a directory, use `session.checkpoint_files(path, record_folder=True)`.
 

@@ -145,6 +145,28 @@ def test_full_restore_starts_a_new_attempt(tmp_path, monkeypatch):
     note = row["checkpoint"]["load"]
     assert note["saved_after_step"] == 2 and note["contents"]["state"] == "unavailable"
     assert Path(note["folder"]) == tmp_path / "checkpoint" / "step-2"
+    assert note["contents"] == {"state": "unavailable", "why": "layout"}
+
+    from tensorquill import evidence
+    from test_integration_twins import assert_same_records
+
+    history = initial["steps"] + resumed["steps"]
+    kept = evidence.resolve_attempts(history)
+    assert kept == initial["steps"][:2] + resumed["steps"]
+    skipped = evidence.build_evidence(history)["not_checked"]
+    assert any(item["check"] == "resume_state" and item["step"] == 3 and
+               "none of its files is one TensorQuill's folder reader knows" in item["reason"] for item in skipped)
+    subprocess.run([sys.executable, _titan_cpu.__file__, tmp_path, "rollback"], cwd=tmp_path, check=True, timeout=90)
+    rollback = json.loads((tmp_path / "rollback.json").read_text())
+    assert rollback["cursor"] == 2 and rollback["weight"] == .4375
+    assert [r["step"] for r in rollback["steps"]] == [2, 3]
+    assert rollback["steps"][0]["checkpoint"]["load"]["saved_after_step"] == 1
+    assert "load" not in rollback["steps"][1].get("checkpoint", {})
+    assert len({r["attempt"] for r in history + rollback["steps"]}) == 3
+    assert evidence.resolve_attempts(history + rollback["steps"]) == initial["steps"][:1] + rollback["steps"]
+    for load in (-1, 2, 1):
+        _titan_cpu.plain(tmp_path, 2, load=load)
+        assert_same_records(tmp_path / f"attempt-{load}.jsonl", tmp_path / f"plain-{load}.jsonl")
 
 
 @pytest.mark.parametrize("excluded", ["train_state", "optimizer", "lr_scheduler", "dataloader"])
@@ -657,3 +679,33 @@ def test_refuse_unverified_training_boundaries_by_name(tmp_path, monkeypatch, ca
     finally:
         trainer.close()
     assert not sink.records
+
+
+def test_native_logging_failure_keeps_the_update_and_matches_capture_off(tmp_path, monkeypatch):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    error = RuntimeError("native logger failed")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    active_sink, disabled_sink = tq.MemorySink(), tq.MemorySink()
+    off = config(monkeypatch, tmp_path).build()
+    active = build_trainer(config(monkeypatch, tmp_path), sink=active_sink)
+    disabled = build_trainer(config(monkeypatch, tmp_path), sink=disabled_sink, enabled=False)
+    trainers = [off, active, disabled]
+    try:
+        for trainer in trainers:
+            trainer.engine.load_checkpoint()
+            monkeypatch.setattr(trainer.metrics_processor.logger, "log", fail)
+        for trainer in trainers:
+            with pytest.raises(RuntimeError) as raised:
+                trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+            assert raised.value is error
+        assert [t.engine.model_parts[0].layers[0].weight.item() for t in trainers] == [.75] * 3
+    finally:
+        for trainer in trainers:
+            trainer.close()
+    assert [r["step"] for r in active_sink.records] == [1]
+    assert not disabled_sink.records

@@ -113,8 +113,12 @@ def attempt(patch, root, load, *, exclude=()):
     from tensorquill.integrations.torchtitan import build_trainer
 
     cfg = checkpoints(config(patch, root), load=load, exclude=exclude)
-    sink = tq.MemorySink()
-    trainer = build_trainer(cfg, run_id="restart", sink=sink, record_folder=True)
+    import json
+
+    cfg.checkpointer.enable_first_step_checkpoint = True
+    path = root / f"attempt-{load}.jsonl"
+    trainer = build_trainer(cfg, run_id="restart", every=2, grads=True, updates=True,
+                            sink=tq.JsonlSink(path), record_folder=True)
     try:
         engine = trainer.engine
         loaded = engine.load_checkpoint()
@@ -122,13 +126,15 @@ def attempt(patch, root, load, *, exclude=()):
         batches = trainer.microbatch_generator(trainer.dataloader)
         while trainer.should_continue_training():
             trainer.train_step(batches)
-            if loaded:
-                break
-            engine.save_checkpoint(last_step=not trainer.should_continue_training())
+            if exclude:
+                break  # A partial load has no agreed remaining step count.
+            if not loaded:
+                engine.save_checkpoint(last_step=not trainer.should_continue_training())
         weight = engine.model_parts[0].layers[0].weight.item()
     finally:
         trainer.close()
-    return {"cursor": start, "weight": weight, "steps": [r for r in sink.records if "seq" not in r]}
+    rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+    return {"cursor": start, "weight": weight, "steps": [r for r in rows if "seq" not in r]}
 
 
 def validation(patch, cfg):
@@ -146,18 +152,23 @@ def validation(patch, cfg):
     return cfg
 
 
-def twin(patch, root, freq):
+def plain(root, freq, *, load=None):
     import tensorquill as tq
-    from tensorquill.integrations.torchtitan import build_trainer
 
     folder = root / "checkpoint"
-    options = dict(run_id="twins", every=2, grads=True, updates=True, mirror_scalars=False,
-                   auto_step=False, clip_norm=False, start_step=1)
+    path = root / ("plain.jsonl" if load is None else f"plain-{load}.jsonl")
+    start = 1 if load in (None, -1) else load + 1
+    options = dict(run_id="twins" if load is None else "restart", every=2, grads=True, updates=True,
+                   mirror_scalars=False, auto_step=False, clip_norm=False, start_step=start)
     model = Scale()
+    nn.init.constant_(model.layers[0].weight, (1., .75, .5625)[start - 1])
     optimizer = torch.optim.AdamW(model.parameters(), lr=.25, betas=(0., 0.), eps=1e-8, weight_decay=0.,
                                   fused=False)
-    with tq.init(model, optimizers=[optimizer], sink=tq.JsonlSink(root / "plain.jsonl"), **options) as s:
-        for n, rate in enumerate((.25, .1875, .125), 1):
+    with tq.init(model, optimizers=[optimizer], sink=tq.JsonlSink(path), **options) as s:
+        note = {"components": {}, "contents": {"state": "unavailable", "why": "layout"}}
+        if start > 1:
+            s.checkpoint_manifest({**note, "saved_after_step": load}, event="load", folder=folder / f"step-{load}")
+        for n, rate in enumerate((.25, .1875, .125)[start - 1:], start):
             optimizer.zero_grad()
             total = torch.zeros(())
             for value in (1, 3):
@@ -175,17 +186,24 @@ def twin(patch, root, freq):
             s.step(step=n, lr=[rate], microbatches=2)
             if n == 1 or n % freq == 0:
                 s.log({"loss_metrics/global_avg_loss": total.item(), "loss_metrics/global_max_loss": total.item()}, step=n, whole=True)
-            with s.phase("checkpoint"):
-                if n in (2, 3):
-                    s.checkpoint_manifest({"components": {}, "contents": {"state": "unavailable", "why": "layout"}},
-                                          folder=folder / f"step-{n}")
-            if n in (1, 2):
+            if start == 1:
+                with s.phase("checkpoint"):
+                    if n in (2, 3) or load == -1:
+                        s.checkpoint_manifest(note, folder=folder / f"step-{n}")
+            if load is None and n in (1, 2):
                 with s.phase("eval"), s.not_a_step(), torch.no_grad():
                     model.eval()
                     value = float(model(torch.full((2,), 8)).mean())
                     s.log({"validation_metrics/loss": value}, step=n, whole=True)
                     model.train()
     assert model.layers[0].weight.item() == .4375
+
+
+def twin(patch, root, freq):
+    import tensorquill as tq
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    plain(root, freq)
     cfg = validation(patch, checkpoints(config(patch, root, freq=freq)))
     actual = build_trainer(cfg, sink=tq.JsonlSink(root / "actual.jsonl"), every=2, grads=True,
                            updates=True, record_folder=True, run_id="twins")
@@ -206,5 +224,7 @@ if __name__ == "__main__":
         root = Path(sys.argv[1])
         if len(sys.argv) == 2:
             (root / "restart.json").write_text(json.dumps(attempt(patch, root, 2)))
+        elif sys.argv[2] == "rollback":
+            (root / "rollback.json").write_text(json.dumps(attempt(patch, root, 1)))
         else:
             twin(patch, root, int(sys.argv[2]))
