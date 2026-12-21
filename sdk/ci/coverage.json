@@ -1799,6 +1799,7 @@
       "tests/test_ci_workflow.py::test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure[frameworks]",
       "tests/test_ci_workflow.py::test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure[olmo-core]",
       "tests/test_ci_workflow.py::test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure[server]",
+      "tests/test_ci_workflow.py::test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure[trackers]",
       "tests/test_ci_workflow.py::test_experiment_outcomes_require_clean_pytest_phases_and_exact_ids",
       "tests/test_ci_workflow.py::test_frameworks_runs_and_requires_the_real_trainer_baseline_against_the_built_server",
       "tests/test_ci_workflow.py::test_invalid_shard_inputs_fail",

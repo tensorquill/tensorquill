@@ -28,7 +28,7 @@ def test_frameworks_runs_and_requires_the_real_trainer_baseline_against_the_buil
     assert BASELINE in steps.split("--junitxml=")[1].split()
 
 
-@pytest.mark.parametrize("name", ["cpu", "extras", "server", "frameworks", "olmo-core"])
+@pytest.mark.parametrize("name", ["cpu", "extras", "server", "frameworks", "olmo-core", "trackers"])
 def test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure(name):
     steps = job(name)
     assert 'python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra' in steps
