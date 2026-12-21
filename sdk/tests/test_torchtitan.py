@@ -292,6 +292,16 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
     options = {"start_step": 42} if case == "start_step" else {}
     trainer = build_trainer(cfg, sink=sink, enabled=case != "disabled", **options)
     engine = trainer.engine
+    disabled = []
+    if case == "disabled":
+        capture = tq.init
+
+        def opening(*args, **kwargs):
+            session = capture(*args, **kwargs)
+            disabled.append(session)
+            return session
+
+        monkeypatch.setattr(tq, "init", opening)
     if case == "version":
         monkeypatch.setattr(torchtitan, "__version__", "0.5.0")
     elif case == "optimizer graph":
@@ -314,6 +324,9 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
     finally:
         trainer.close()
     assert not sink.records
+    if case == "disabled":
+        assert len(disabled) == 1 and isinstance(disabled[0], tq.DisabledSession)
+        assert engine.model_parts[0].layers[0].weight.item() == .75
 
 
 def test_sessions_and_hooks_have_one_owner(tmp_path, monkeypatch):

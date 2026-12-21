@@ -164,14 +164,17 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             started = True
             self.restored = False
             loaded = super().load_checkpoint()
-            if first and init_kwargs.get("enabled") is not False:
-                observe("startup", self.start_capture, loaded)
+            if first:
+                observe("startup", self._start_capture, loaded)
             elif session is not None and not closed:
                 observe("stop", session.stop, RuntimeError("TorchTitan reloaded an active model"))
             return loaded
 
-        def start_capture(self, loaded):
+        def _start_capture(self, loaded):
             nonlocal session, hook
+            if init_kwargs.get("enabled") is False:
+                tq.init(self.model_parts[0], enabled=False, run_id=init_kwargs.get("run_id"))
+                return
             if reason := unsupported(self):
                 tq.warn_safely(f"TensorQuill: {reason}. TorchTitan capture is off.")
                 return
