@@ -1268,3 +1268,19 @@ def test_build_evidence_reads_one_rank_of_a_run_directory(tmp_path):
     with pytest.raises(ValueError, match="pass rank="):  # --watch on a run of several ranks
         watch(tmp_path, tmp_path / "e.json", polls=1)
     assert watch(tmp_path, tmp_path / "e.json", rank=1, polls=1) == tmp_path / "e.json"
+
+
+def test_detect_starved_experts_returns_each_experts_first_flag():
+    samples = [
+        {"step": 2, "layer": 0, "router": "a", "starved": [3], "starved_shares": {"3": 0.02}},
+        {"step": 3, "layer": 0, "router": "a", "starved": [3], "starved_shares": {"3": 0.03}},
+        {"step": 4, "layer": 1, "router": "b", "starved": [3], "starved_shares": {"3": 0.01}},
+    ]
+    assert tensorquill.detect_starved_experts([{"starved": []}]) is None
+    assert tensorquill.detect_starved_experts(samples) == {
+        "kind": "starved_experts", "step": 2,
+        "experts": [
+            {"step": 4, "layer": 1, "router": "b", "expert": 3, "window_share": 0.01},
+            {"step": 2, "layer": 0, "router": "a", "expert": 3, "window_share": 0.02},
+        ],
+    }
