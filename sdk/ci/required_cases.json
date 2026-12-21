@@ -249,6 +249,7 @@
     "tests/test_checkpoint_readers.py::test_loader_state_choices_are_session_local",
     "tests/test_checkpoint_readers.py::test_loader_state_follows_checkpoint_selection",
     "tests/test_checkpoint_readers.py::test_loader_state_refusals_keep_other_components",
+    "tests/test_ci_outcomes.py::test_a_partial_rerun_keeps_only_the_evidence_of_unchanged_executions",
     "tests/test_dataset_readers.py::test_dataset_choices_are_local_and_survive_spawn",
     "tests/test_dataset_readers.py::test_dataset_identity_follows_the_selected_readers",
     "tests/test_dataset_readers.py::test_dataset_metadata_never_formats_samples_or_device_containers",

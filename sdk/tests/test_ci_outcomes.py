@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 684, "server": 3, "extras": 79, "frameworks": 44, "olmo-core": 179}
+        "cpu": 685, "server": 3, "extras": 79, "frameworks": 44, "olmo-core": 179}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]
@@ -132,7 +132,7 @@ def gate(tmp_path):
                                   shard=i, exit=0, collected=cases, collectors=[], results=results,
                                   seconds=dict.fromkeys(cases, 3), files=Counter(case.split("::")[0] for case in cases for _ in range(3)))
 
-    def run(history=None, success=False, raw_frameworks=None):
+    def run(history=None, success=False, raw_frameworks=None, attempt=2):
         for label, report in reports.items():
             folder = tmp_path / "logs" / f"pytest-log-{label}"
             folder.mkdir(parents=True, exist_ok=True)
@@ -142,7 +142,7 @@ def gate(tmp_path):
         entries = list(jobs.values()) if history is None else history
         (tmp_path / "jobs.json").write_text(json.dumps([dict(total_count=len(entries), jobs=entries)]))
         env = dict(os.environ, CPU_MATRIX=json.dumps({"include": matrix}), GITHUB_SHA="abc", GITHUB_RUN_ID="123",
-                   GITHUB_RUN_ATTEMPT="2", GITHUB_SERVER_URL="https://example.org", GITHUB_REPOSITORY="owner/repo")
+                   GITHUB_RUN_ATTEMPT=str(attempt), GITHUB_SERVER_URL="https://example.org", GITHUB_REPOSITORY="owner/repo")
         done = subprocess.run([sys.executable, str(SDK / "ci/check_outcomes.py")], cwd=tmp_path, env=env,
                               capture_output=True, text=True)
         assert done.returncode == (0 if success else 1), done.stdout + done.stderr
@@ -266,6 +266,29 @@ def test_only_the_retried_job_needs_new_evidence_regardless_of_completion_order(
     else:
         output = run(history[::-1])
         assert retry["html_url"] in output and (conclusion or "in_progress") in output
+
+
+def test_a_partial_rerun_keeps_only_the_evidence_of_unchanged_executions(gate):
+    reports, jobs, run = gate
+    label = FLOOR + "-1"
+    original = jobs[label]
+    original.update(created_at="2026-01-01T01:00:00Z", started_at="2026-01-01T01:00:10Z",
+                    completed_at="2026-01-01T01:10:00Z", runner_id=7,
+                    steps=[dict(name="Run tests", conclusion="success")])
+    # GitHub copies untouched jobs with new IDs but the original runner, times and steps.
+    copy = dict(original, id=700, run_attempt=2, html_url=RUN_URL + "/job/700", created_at="2026-01-01T02:00:00Z")
+    again = dict(copy, id=800, run_attempt=3, html_url=RUN_URL + "/job/800", created_at="2026-01-01T03:00:00Z")
+    history = [again, *jobs.values(), copy]
+    run(history, success=True, attempt=3)
+
+    case = reports[label]["collected"][1]
+    for change in (dict(runner_id=8), dict(steps=[]), dict(started_at="2026-01-01T01:00:11Z"),
+                   dict(created_at="2026-01-01T01:00:00Z"), dict(conclusion="cancelled")):
+        output = run([*jobs.values(), dict(copy, **change)])
+        assert label in output and case in output and copy["html_url"] in output
+    # A later copy must not bypass a different, intervening execution.
+    output = run([again, *jobs.values(), dict(copy, conclusion="cancelled")], attempt=3)
+    assert label in output and case in output
 
 
 @pytest.mark.parametrize("fault", ["missing", "duplicate", "other run", "future attempt", "different head"])

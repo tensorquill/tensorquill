@@ -93,6 +93,24 @@ def validate(report, label, sharded):
             yield f"{collector['id']} {collector['outcome']}: {collector['reason']}"
 
 
+def original_execution(execution, candidates, run_url):
+    # On a partial rerun GitHub gives retained jobs new IDs after their work
+    # finished. Follow only exact copies of the preceding successful execution.
+    while (execution["status"] == "completed" and execution["conclusion"] == "success"
+           and execution.get("completed_at") and execution.get("created_at")
+           and execution["completed_at"] < execution["created_at"]):
+        previous = [row for row in candidates if row["run_attempt"] == execution["run_attempt"] - 1]
+        if (len(previous) != 1 or previous[0]["run_attempt"] < 1
+                or execution["html_url"] != f"{run_url}/job/{execution['id']}"
+                or not all(execution.get(key) for key in ("started_at", "runner_id", "steps"))):
+            return None
+        fields = ("run_id", "head_sha", "status", "conclusion", "runner_id", "started_at", "completed_at", "steps")
+        if any(execution[key] != previous[0].get(key) for key in fields):
+            return None
+        execution = previous[0]
+    return execution
+
+
 def check_cell(history, reports, job, python, torch, count, name):
     cell = f"cpu-{python}-{torch}" if job == "cpu" else job
     required = set(REQUIRED.get(job, []))
@@ -114,7 +132,11 @@ def check_cell(history, reports, job, python, torch, count, name):
             links.append(f"{label} {run_url}")
             yield f"{links[-1]}: missing or ambiguous job history for {title}"
             continue
-        execution = matches[0]
+        execution = original_execution(matches[0], candidates, run_url)
+        if execution is None:
+            links.append(f"{label} {run_url}/job/{matches[0]['id']}")
+            yield f"{links[-1]}: cannot verify the original execution of {title}"
+            continue
         url = f"{run_url}/job/{execution['id']}"
         link = f"{label} {url}"
         links.append(link)
