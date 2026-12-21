@@ -54,6 +54,9 @@ def granite_run():
 
     template = bd.capture_template(blocks=24, experts=32, top_k=8)
     records = [bd.synth_record(template, 1, 0, step) for step in range(10_000)]
+    # Judge the control before planting. Clearing incidents alone leaves the seeded run's
+    # unhealthy verdict, at-risk hours and thousands of starved samples in its compact file.
+    control = compact_evidence(tensorquill.build_evidence(records))
     names = list(records[0]["moe"])
     for record in records[3000:]:
         counts = record["moe"][names[12]]
@@ -65,11 +68,11 @@ def granite_run():
         collapsed = [total // 2, total // 4, total - total // 2 - total // 4] + [0] * 29
         record["moe"][names[5]] = collapsed
         record["moe_stats"][names[5]] = _router_stats(collapsed)
-    return tensorquill.build_evidence(records)
+    return tensorquill.build_evidence(records), control
 
 
 def test_a_10000_step_moe_run_gives_a_compact_file_under_1_mb(granite_run, tmp_path):
-    seeded = granite_run
+    seeded, nothing = granite_run
     assert [i["kind"] for i in seeded["incidents"]] == ["moe_imbalance", "starved_experts"]
     assert len(seeded["samples"]) == 10_000 * 24
     assert _size(seeded) > 80_000_000  # the full file: 86.5 MB when this was written
@@ -109,12 +112,13 @@ def test_a_10000_step_moe_run_gives_a_compact_file_under_1_mb(granite_run, tmp_p
 
     # The same run with no incident listed keeps no sample at all: a few kilobytes (3,482 bytes
     # for the healthy run, measured apart).
-    nothing = compact_evidence({**seeded, "incidents": [], "samples": [
-        {**s, "overloaded": [], "dead": []} for s in seeded["samples"]
-    ]})
+    assert nothing["incidents"] == []
     assert nothing["samples"] == [] and nothing["compact"]["samples"]["omitted"] == 240_000
     # 10,597 bytes with the benchmark's replica observations, their routine steps and one-rank gaps
     # compacted (wave AF); 10,178 with the two measurement blocks of the rules contract, part 6 (8,221 before).
+    assert nothing["compute_at_risk"] is None
+    assert nothing["run_state"] == {"state": "healthy", "reasons": []}
+    assert nothing["compact"]["moe_starved"] == {"samples": 0, "last_step": None}
     assert _size(nothing) < 12_000
 
 
