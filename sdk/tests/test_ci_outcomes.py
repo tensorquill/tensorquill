@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 694, "server": 15, "extras": 79, "frameworks": 67, "olmo-core": 181, "trackers": 21}
+        "cpu": 702, "server": 15, "extras": 79, "frameworks": 67, "olmo-core": 181, "trackers": 21, "torchtitan": 40}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]
@@ -105,6 +105,7 @@ def gate(tmp_path):
         ("frameworks", "3.12", "2.15", 1),
         ("olmo-core", "3.12", "2.11", 1),
         ("trackers", "3.12", "2.15", 1),
+        ("torchtitan", "3.12", "2.15", 1),
     ]:
         title = job(group).split("    name: ", 1)[1].splitlines()[0]
         for i in range(1, count + 1):
@@ -511,6 +512,8 @@ def test_duplicate_json_keys_cannot_replace_a_failed_result_with_a_pass(gate):
     ("frameworks", "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop"),
     ("frameworks", "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop"),
     ("olmo-core", "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop"),
+    *(("torchtitan", f"tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[{freq}]")
+      for freq in (1, 2, 99)),
 ])
 def test_each_integration_twin_must_run_and_pass_in_its_framework_job(gate, group, case):
     """Integration parity (Dec 2026). A skip fails coverage in the job assigned to each twin."""
@@ -519,7 +522,8 @@ def test_each_integration_twin_must_run_and_pass_in_its_framework_job(gate, grou
     reports, _, run = gate
     report = reports[group]
     assert case in report["collected"]
-    assert case.split("::")[0] in job(group).split("--junitxml=")[1].split()
+    target = case.split("[")[0] if group == "torchtitan" else case.split("::")[0]
+    assert target in job(group).split("--junitxml=")[1].split()
     report["results"][case][1].update(outcome="skipped", reason="missing framework")
     output = run()
     assert all(detail in output for detail in (case, group, "skipped", "missing framework"))
