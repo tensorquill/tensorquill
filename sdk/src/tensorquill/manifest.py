@@ -656,8 +656,8 @@ def build_manifest(
     role: str | None = None,
     hardware: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """The run manifest. `pinned_flush` is `init`'s switch as it was given (lane AR-6): the path the
-    flush then took may still have fallen back to the blocking copy (no CUDA, a failed copy), which
+    """The run manifest. `pinned_flush` records the switch after applying the device default.
+    The flush may still have fallen back to the blocking copy (no CUDA, a failed copy), which
     the session says once. Left out (None), as by a caller that is not `init`, the manifest has no
     `pinned_flush` key, so it never claims the switch was off (`PINNED_FLUSH_KEY`).
 

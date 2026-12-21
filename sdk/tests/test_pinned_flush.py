@@ -2,8 +2,8 @@
 
 With the switch on, a flush packs the ring into one fresh staging tensor on the device, copies it into a
 pinned host buffer on a copy stream of its own, and leaves every host read of the block to the writer
-thread, which waits for the copy's event first. The default (`pinned_flush=False`) is today's blocking
-`.cpu()` path, unchanged.
+thread, which waits for the copy's event first. CUDA uses this path by default. Other devices
+default to the blocking `.cpu()` path.
 
 This Mac has no CUDA. The tests stand a CPU copier in for the CUDA one (`FakeCopies`): its host buffers
 start poisoned (every byte 0xFF), and its copy lands either only when the writer waits for the event
@@ -303,6 +303,19 @@ def test_the_training_thread_reads_no_tensor_value_on_the_pinned_path(use_fake):
     assert run(pinned=True) == []
 
 
+def test_cuda_defaults_to_pinned_transfers_and_records_the_resolved_switch(use_fake):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    use_fake()
+    with FakeTensorMode():
+        for options, expected in (({}, True), ({"pinned_flush": False}, False), ({"pinned_flush": True}, True)):
+            model = nn.Module()
+            model.weight = nn.Parameter(torch.empty(2, device="cuda:0"))
+            with tensorquill.init(model, sink=tensorquill.MemorySink(), **options) as session:
+                assert session.pinned_flush is expected
+                assert session.manifest["pinned_flush"] is expected
+
+
 def test_the_default_is_the_blocking_path_and_no_copier_is_made(monkeypatch):
     def refuse(device):
         raise AssertionError("a copier was made with the switch off")
@@ -316,6 +329,8 @@ def test_the_default_is_the_blocking_path_and_no_copier_is_made(monkeypatch):
 def test_the_switch_is_a_bool():
     with pytest.raises(ValueError, match="pinned_flush"):
         tensorquill.init(nn.Linear(2, 2), sink=tensorquill.MemorySink(), pinned_flush="yes")
+    with pytest.raises(ValueError, match="pinned_flush"):
+        tensorquill.init(nn.Linear(2, 2), sink=tensorquill.MemorySink(), pinned_flush=None)
 
 
 def test_on_a_device_without_cuda_it_says_so_once_and_writes_what_the_blocking_path_writes():
@@ -666,7 +681,7 @@ class _Elsewhere(torch.Tensor):
 
 
 def test_a_part_on_another_device_is_read_on_the_training_thread_with_a_blocking_copy(use_fake):
-    """The pinned flush's stated limit (sdk/README.md, "The pinned flush is off by default"): `_launch` packs and
+    """The pinned flush's stated limit (sdk/README.md, "Pinned transfers"): `_launch` packs and
     copies to pinned memory only the parts on the session's device. A part on another device is read at once, on
     the training thread, by `_cpu_copy`'s blocking `.cpu()`, before `_launch` returns, and goes into the transfer as
     the host tensor it read; on a GPU that read waits for that device's queued work. Kept as it is (Dec 10, 2026,

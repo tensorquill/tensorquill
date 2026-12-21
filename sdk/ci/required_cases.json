@@ -709,6 +709,7 @@
     "tests/test_proxy_named_in_the_outage_line.py::test_no_proxy_matches_the_domain_rules_of_the_flight_wheel",
     "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
     "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes",
+    "tests/test_pinned_flush.py::test_cuda_defaults_to_pinned_transfers_and_records_the_resolved_switch",
     "tests/test_parameter_intent.py::test_intent_is_read_only_and_opt_in",
     "tests/test_parameter_intent.py::test_intent_refuses_hidden_or_ambiguous_names",
     "tests/test_parameter_intent.py::test_intent_rejects_invalid_declarations_locally",

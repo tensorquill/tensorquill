@@ -705,7 +705,7 @@ class Session:
         probe_head: str | bool | None = None,
         ends_step: Any = None,
         mirror_scalars: bool = False,
-        pinned_flush: bool = False,
+        pinned_flush: bool = _OMITTED,  # type: ignore[assignment]
         min_free_bytes: int | None = None,
         token_entropy: bool = False,
         replica_probe: bool = False,
@@ -1032,7 +1032,7 @@ class Session:
         self._pool: _PinnedPool | None = None
         self._said_later: collections.deque[str] = collections.deque()
         self._pinned_off_said = False
-        if pinned_flush:
+        if _use_pinned_flush(pinned_flush, self.device):
             try:
                 self._copier = _pinned_backend(self.device)
             except Exception as error:  # noqa: BLE001  never into training: the blocking path, said once
@@ -6128,6 +6128,12 @@ def _grad_unread(grad: torch.Tensor) -> str | None:
     return None
 
 
+def _use_pinned_flush(requested: bool, device: torch.device | None) -> bool:
+    if requested is _OMITTED:
+        return device is not None and device.type == "cuda"
+    return requested
+
+
 def _model_device(model: nn.Module, plan: _Plan) -> torch.device | None:
     """The device a session of `model` keeps its buffers on (`Session.device`), from the plan's trainable parameters
     or else every parameter, for the manifest's `hardware`. None when it cannot be read. Never raises."""
@@ -6317,6 +6323,8 @@ def _disabled_session(model: Any, run_id: Any, *, exchanged: bool = False, **giv
         device = next(iter(model.parameters())).device
     except Exception:  # noqa: BLE001  a model with no parameters, or not a module
         pass
+    if given.get("pinned_flush") is _OMITTED:
+        del given["pinned_flush"]
     return DisabledSession(run=RunInfo(run_id=None, source="disabled", rank=rank), device=device, **given)
 
 
@@ -6360,7 +6368,7 @@ def init(
     ends_step: Any = None,
     optimizers: Any = None,
     mirror_scalars: bool = True,
-    pinned_flush: bool = False,
+    pinned_flush: bool = _OMITTED,  # type: ignore[assignment]
     compress: str | None = None,
     min_free_bytes: int | None = DEFAULT_MIN_FREE_BYTES,
     token_entropy: bool = False,
@@ -6706,13 +6714,13 @@ def init(
             come before or after. A function bound before `init` (`from mlflow import log_metric`)
             and `MlflowClient` calls are not seen. The wrappers come off when the last session that
             mirrors closes or stops. See `mirror.py` and the README. `False` installs nothing.
-        pinned_flush: move each block of steps off a CUDA device without the training thread waiting
-            for it. At a flush the ring is packed into one staging tensor on the device and copied into
-            pinned host memory on a CUDA stream of the session's own, after an event recorded on the
+        pinned_flush: defaults to True for CUDA capture buffers and False elsewhere. Pass False
+            to use blocking copies. With pinned flushing, the ring is packed into one staging tensor
+            on the device and copied into pinned host memory on the session's CUDA stream after an event on the
             current stream; the writer thread waits for the copy's event and makes every read of the
             values. The training thread makes no host read and calls no `torch.cuda.synchronize()`. The
-            records are the same as with `False`, which is the default until this path has run on a GPU.
-            The run manifest records the switch as given (`pinned_flush`).
+            records are the same as with `False`. The manifest records the resolved switch
+            (`pinned_flush`). Inspect `session.pinned_flush` for actual use.
             On a device that is not CUDA, or when pinned memory, the stream or a copy fails, the blocking
             copy is used for the rest of the session, said once in a warning; never an error in training.
             Two pinned buffers of one block each (about 0.3 MB for a 7B dense model at `every=50`, 1 MB
@@ -6800,7 +6808,7 @@ def init(
             _tell(f"TensorQuill: capture is off for this session ({why}): nothing is recorded.")
         return session
     _frozen_options(frozen_check, frozen_samples)
-    if not isinstance(pinned_flush, bool):
+    if pinned_flush is not _OMITTED and not isinstance(pinned_flush, bool):
         raise ValueError(f"pinned_flush must be True or False, not {pinned_flush!r}")
     if isinstance(routers, str) and routers != "auto":
         raise ValueError(f'routers must be "auto", or a mapping of router module names to their expert count or a '
@@ -6909,12 +6917,13 @@ def init(
         run_manifest = None
         if run.rank == 0 and not second_writer:
             labels = tracker_labels()
+            device = _model_device(model, plan)
             run_manifest = _manifest.build_manifest(
                 run_id=run.run_id, run_id_source=run.source,
                 project=_manifest.resolve_project(project, labels.get("project")),
                 name=_manifest.resolve_name(name, run.run_id, labels.get("name")),
                 group=group or labels.get("group"), tags=tags, config=config, world_size=_world_size(),
-                pinned_flush=pinned_flush, role=role, hardware=_manifest.hardware_block(_model_device(model, plan)),
+                pinned_flush=_use_pinned_flush(pinned_flush, device), role=role, hardware=_manifest.hardware_block(device),
             )
             gradients = [r.name for r in plan.gradient_readers if r.selected]
             if gradients:

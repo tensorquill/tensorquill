@@ -426,11 +426,14 @@ SDK = Path(__file__).resolve().parents[1]
 
 
 def test_the_pinned_flush_is_off_by_default_its_scripts_exist_and_slurm_step_tasks_names_a_launcher():
-    import inspect
-
-    from tensorquill import capture
-
-    assert inspect.signature(capture.init).parameters["pinned_flush"].default is False
+    """CPU and disabled sessions keep the original blocking default."""
+    model = nn.Linear(2, 1)
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+        assert session.pinned_flush is False
+        assert session.manifest["pinned_flush"] is False
+    assert tensorquill.init(model, enabled=False).pinned_flush is False
+    with pytest.warns(RuntimeWarning, match="resume position"):
+        assert tensorquill.init(model, resume_state={}).pinned_flush is False
     assert (SDK / "examples" / "pinned_flush_check.py").is_file() and (SDK / "examples" / "overhead_harness.py").is_file()
     from tensorquill import tracker
 

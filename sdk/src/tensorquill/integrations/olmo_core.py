@@ -118,10 +118,9 @@ class TensorQuillCallback(Callback):
     - **No host read.** Device values are passed on as tensors; the callback makes no `.item()`, `.cpu()` or
       `bool()` of one.
     - **Sync-debug mode.** After its first metrics collection OLMo-core sets CUDA's sync-debug mode to "warn" for
-      the process. TensorQuill's flush is a known blocking copy every `every` steps (unless `pinned_flush=True`),
-      so the calls that can flush (`step`, and the closing calls) run inside OLMo-core's own
-      `cuda_sync_debug_mode(0)`, as OLMo-core runs its own known syncs, and warn of nothing, also under
-      `python -W error`. Not run on a GPU yet.
+      the process. CUDA flushes use pinned transfers by default. A disabled or failed pinned transfer
+      can still block, so calls that can flush (`step` and the closing calls) run inside OLMo-core's own
+      `cuda_sync_debug_mode(0)`, also under `python -W error`.
     - **End.** A clean fit closes the session in `close`, which writes the end file; a fit that raises closes it in
       `on_error` with the exception, so the end file says it raised.
     - **Never raises.** Every method keeps its own errors from training, also under `python -W error`: an error
