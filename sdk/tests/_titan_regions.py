@@ -38,6 +38,7 @@ class Trace:
         self.hooks = []
         self.layers = {}
         self.entries = {}
+        self.frame = None
         self.objects = []
         self.caches = []
         self.bindings = {}
@@ -71,7 +72,7 @@ class Trace:
         for name, layer in self.layers.items():
             for kind, hooks in (("pre", layer._forward_pre_hooks), ("post", layer._forward_hooks)):
                 for key, fn in hooks.items():
-                    if fn.__module__.startswith("tensorquill."):
+                    if getattr(fn, "__module__", "").startswith("tensorquill."):
                         items.append((name, kind, key, id(fn)))
         if not self.hooks or self.hooks[-1][1] != items:
             self.hooks.append((self.phase, items))
@@ -93,10 +94,12 @@ class Trace:
         from torch._dynamo.bytecode_transformation import is_compiled_fn_name
 
         name = self.sources.get(code, code.co_filename.rsplit("/", 1)[-1] + ":" + code.co_qualname)
-        self.events.append((self.phase, name, "entry"))
+        index = len(self.objects) if code in self.sources else None
+        self.events.append((self.phase, name, "entry", index))
         if code in self.sources:
             self.objects.append(generated)
-            self.entries[id(generated)] = (name, [k for k in generated.co_names if is_compiled_fn_name(k)])
+            keys = [k for k in generated.co_names if is_compiled_fn_name(k)]
+            self.entries[id(generated)] = (name, keys, index)
             sys.monitoring.set_local_events(self.tool, generated,
                                             sys.monitoring.events.CALL | sys.monitoring.events.PY_RETURN)
 
@@ -110,15 +113,23 @@ class Trace:
             original = getattr(inspect.unwrap(fn), "__code__", None)
             if original in self.sources:
                 self.snapshot()
-                self.events.append((self.phase, self.sources[original], "dispatch"))
+                values = sys._getframe(1).f_locals
+                inputs = (*values["args"], *values["kwargs"].values())
+                shapes = tuple((tuple(t.shape), str(t.dtype)) for t in inputs if isinstance(t, torch.Tensor))
+                self.events.append((self.phase, self.sources[original], "dispatch", (torch.is_grad_enabled(), shapes)))
         else:
-            name, keys = self.entries[id(code)]
+            name, keys, index = self.entries[id(code)]
             if any(FUNCTIONS[name].__wrapped__.__globals__.get(k) is fn for k in keys):
-                self.events.append((self.phase, name, "call"))
+                assert self.frame is None
+                self.frame = sys._getframe(1)
+                self.events.append((self.phase, name, "call", index))
 
     def returned(self, code, offset, value):
         if id(code) in self.entries:
-            self.events.append((self.phase, self.entries[id(code)][0], "return"))
+            assert self.frame is sys._getframe(1)
+            self.frame = None
+            name, _, index = self.entries[id(code)]
+            self.events.append((self.phase, name, "return", index))
         elif self.layers:
             self.snapshot()
 
@@ -142,7 +153,7 @@ def check_hooks(run, blocks):
     assert Counter((name, kind) for name, kind, _, _ in changes[-1][1]) == expected
     for (_, before), (_, after) in zip(changes, changes[1:]):
         assert len(after) == len(before) + 1 and set(before) < set(after)
-    for phase, name, event in run["events"]:
+    for phase, name, event, _ in run["events"]:
         assert phase not in ("setup", "load"), (phase, name, event)
 
 
@@ -153,22 +164,44 @@ def check_regions(run, blocks):
                                "rope": {"options": {**options, "triton.autotune_pointwise": False}}}
     assert not run["breaks"] and not run["skips"]
     assert not [r for r in run["compiler"] if r[1] == "fallback"]
-    events = Counter(run["events"])
-    for name in FUNCTIONS:
-        assert sum(n for (phase, region, kind), n in events.items() if region == name and kind == "entry") > 0, name
-        assert all(not counts[name] for phase, counts in run["caches"] if phase in ("setup", "load", "ready"))
-        assert run["caches"][-1][1][name] == sum(
-            n for (_, region, kind), n in events.items() if region == name and kind == "entry")
-    for phase, name, kind in events:
+    admitted = {name: set() for name in FUNCTIONS}
+    executed = Counter()
+    eager = Counter()
+    pending = active = None
+    for phase, name, kind, detail in run["events"]:
+        probe = phase.startswith("probe:")
         if kind == "entry":
-            assert not phase.startswith("probe")
-        elif phase.startswith("probe"):
-            assert kind == "dispatch" and name != "loss"
+            assert not probe
+            if name in FUNCTIONS:
+                assert pending == (phase, name) and detail not in admitted[name]
+                admitted[name].add(detail)
+        elif kind == "dispatch":
+            grad, shapes = detail
+            assert shapes and pending is None and active is None, (phase, name, "unmatched dispatch")
+            if probe:
+                assert not grad and name != "loss"
+                eager[phase, name] += 1
+            else:
+                pending = phase, name
+        elif kind == "call":
+            assert pending == (phase, name) and detail in admitted[name] and active is None
+            active = phase, name, detail
         else:
-            assert events[phase, name, "call"] == events[phase, name, "return"] == events[phase, name, "dispatch"]
+            assert kind == "return" and active == (phase, name, detail), (phase, name, "wrong return")
+            executed[phase, name] += 1
+            pending = active = None
+    assert pending is None and active is None, "missing compiled call or return"
+    for name in FUNCTIONS:
+        assert admitted[name], name
+        assert all(not counts[name] for phase, counts in run["caches"] if phase in ("setup", "load", "ready"))
+        assert run["caches"][-1][1][name] == len(admitted[name])
     for n in run["steps"]:
+        for group in (0, 1):
+            assert executed[f"backward:{n}:{group}", "loss"] == 8, (n, group, "loss")
+            for name in ("rope", "fused_binary_activation"):
+                assert executed[f"train:{n}:{group}", name] == blocks, (n, group, name)
         for name in FUNCTIONS:
-            phase = "backward" if name == "loss" else "train"
-            assert events[f"{phase}:{n}", name, "return"] == (16 if name == "loss" else 2 * blocks), (n, name)
             expected = 8 if name == "loss" else blocks
-            assert events[f"eval:{n}", name, "return"] == (expected if n in run["validation"] else 0), (n, name)
+            assert executed[f"eval:{n}", name] == (expected if n in run["validation"] else 0), (n, name)
+    assert eager == Counter({(f"probe:{n}", name): blocks
+                             for n in run["diagnostics"] for name in ("rope", "fused_binary_activation")})

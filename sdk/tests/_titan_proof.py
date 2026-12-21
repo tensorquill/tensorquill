@@ -221,7 +221,7 @@ def track_training(trainer, trace, run, options, first):
 
     def begin(module, args):
         if module.training:
-            trace.boundary(f"train:{engine.num_completed_steps + 1}")
+            trace.boundary(f"train:{engine.num_completed_steps + 1}:{len(run['outputs']) % 2}")
             run["outputs"].append({})
 
     def observe_layer(name):
@@ -232,7 +232,7 @@ def track_training(trainer, trace, run, options, first):
 
     def end(module, args, output):
         if module.training:
-            trace.boundary(f"backward:{engine.num_completed_steps + 1}")
+            trace.boundary(f"backward:{engine.num_completed_steps + 1}:{(len(run['outputs']) - 1) % 2}")
 
     model.register_forward_pre_hook(begin)
     model.register_forward_hook(end)

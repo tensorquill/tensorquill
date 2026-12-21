@@ -879,6 +879,11 @@ def test_titan_executes_the_three_compiled_regions(titan_runs):
         check_regions(titan_runs(arm), blocks=1)
     base = titan_runs("off")
     check_rows(base, titan_runs("on"), blocks=1)
+    events = list(base["events"])
+    index = next(i for i, e in enumerate(events) if e[1:3] == ("rope", "return"))
+    events[index] = (*events[index][:3], -1)
+    with pytest.raises(AssertionError, match="return"):
+        check_regions(dict(base, events=events), blocks=1)
     for arm in ("repeat", "on"):
         other = titan_runs(arm)
         for key in ("events", "caches", "compiler"):
