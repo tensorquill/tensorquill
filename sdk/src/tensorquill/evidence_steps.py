@@ -685,6 +685,7 @@ class _NonFinite:
                 self.found = {
                     "kind": "non_finite",
                     "step": record["step"],
+                    "batch": _ev_common._incident_batch(record),
                     "layers": bad_layers,
                     "gradients": bad_grads,
                     **({"training_loss": loss, **skip} if bad_loss else {}),

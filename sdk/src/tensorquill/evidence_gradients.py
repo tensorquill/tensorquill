@@ -107,6 +107,7 @@ class _GradSpikes:
         self.total_count = 0
         self.per_param: dict[str, Any] = {}
         self.baselines: dict[str, _Baseline] = {}
+        self.pending: set[str] = set()
         self.first: dict[str, Any] | None = None
         self.spike_count = 0
         self.spike_steps: list[int] = []
@@ -134,12 +135,15 @@ class _GradSpikes:
                         "ratio": total / baseline,
                         **_ev_common.robust_score(total, totals[-window:]),
                         "parameters": _spiking_parameters(record, per_param, factor, window),
+                        "batch": _ev_common._incident_batch(record),
                     }
             self.totals.append(total)
             self.total_count += 1
             totals.append(total)
             lasted: list[dict[str, Any]] = []
-            for name, value in _ev_common._object(record, "grad_norms").items():
+            norms = _ev_common._object(record, "grad_norms")
+            batch = None
+            for name, value in norms.items():
                 norm = _ev_system._number(value)
                 if norm is None:
                     own = baselines.get(name)
@@ -158,8 +162,14 @@ class _GradSpikes:
                     if usual > 0 and norm >= factor * usual:
                         if own.last_step is not None and step != own.last_step + 1:
                             own.count = 0
-                        if own.count == 0:
+                        if own.count == 0 and self.first is None:
+                            # A skipped step can extend an excursion indefinitely. Share one snapshot
+                            # across parameters that start on the same record.
+                            if batch is None:
+                                batch = _ev_common._incident_batch(record)
+                            self.pending.add(name)
                             own.start = {
+                                "batch": batch,
                                 "step": step, "total": total, "total_baseline": baseline,
                                 "total_window": totals[-(window + 1):-1],
                                 "parameter": {"name": name, "grad_norm": norm, "baseline": usual,
@@ -172,6 +182,8 @@ class _GradSpikes:
                             lasted.append(own.start)
                         continue
                 own.count = 0
+                own.start = None
+                self.pending.discard(name)
                 own.last_step = step
                 own.keep(norm, window)
             if lasted and self.first is None:
@@ -188,13 +200,22 @@ class _GradSpikes:
                     "parameters": parameters[:10],
                     "trigger": "parameter",
                     "sustained": sustain,
+                    "batch": starts[0]["batch"],
                 }
+            for name in tuple(self.pending):
+                own = baselines[name]
+                if self.first is not None or own.last_step != step:
+                    own.start = None
+                    self.pending.remove(name)
 
     def _span_unjudged(self, step: int) -> None:
         """A step the rule does not judge, when it is the next step, leaves each excursion able to continue."""
-        for own in self.baselines.values():
+        for name, own in self.baselines.items():
             if own.last_step is not None and step == own.last_step + 1:
                 own.last_step = step
+            elif own.start is not None and own.last_step != step:
+                self.pending.discard(name)
+                own.start = None
 
     def result(self) -> dict[str, Any] | None:
         """The incident `detect_grad_spikes` returns for the records fed so far, a new copy each time."""
@@ -400,6 +421,7 @@ class _UpdateSpikes:
                                 "baseline": baseline, "threshold": threshold, **({"flat_history": True} if flat else {}),
                                 "grad_norm": now,
                                 "grad_norm_before": then, "grad_rise": rise, "parameters": moved[:10],
+                                "batch": _ev_common._incident_batch(record),
                                 **({"lr": lr} if lr is not None else {}),
                                 **({"lr_before": lr_before} if lr_before is not None else {}),
                             }

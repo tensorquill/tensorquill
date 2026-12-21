@@ -499,7 +499,11 @@ def evidence_cases():
                          "step_skipped": True, "training_loss": {"name": "nll", "value": "-inf", "contributions": 2}}],
             "expected": {"incident": {"kind": "non_finite", "step": 1, "gradients": [], "layers": ["block"],
                                       "step_skipped": True,
-                                      "training_loss": {"name": "nll", "value": "-inf", "contributions": 2}}}},
+                                      "training_loss": {"name": "nll", "value": "-inf", "contributions": 2},
+                                      "batch": {"rank": 0, "attempt": 0, "step": 1, "step_skipped": True,
+                                                "microbatches": None, "train_batches": None, "batch_hash": None,
+                                                "references": [], "incomplete": ["microbatches_unknown", "no_batch_notes",
+                                                                                 "hash_unavailable", "references_unavailable"]}}}},
         "update_spike_carries_the_learning_rate": {
             "part": "evidence", "says": f"the parity suite's `{name}` records with a learning rate on every record, which changes at the flagged step: the incident carries the rate there and at the record it was compared with",
             "records": with_lr, "expected": {"incident": {**today, "lr": [3e-3, 3e-4], "lr_before": [1e-3, 1e-4]}}},

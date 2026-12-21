@@ -52331,6 +52331,22 @@
   "identified_loss_overflow_on_a_skip": {
    "expected": {
     "incident": {
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 1,
+      "step_skipped": true,
+      "train_batches": null
+     },
      "gradients": [],
      "kind": "non_finite",
      "layers": [
@@ -53911,6 +53927,22 @@
     "incident": {
      "affected": 1,
      "affected_steps": 1,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 80,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "kind": "activation_spike",
      "modules": [
       {
@@ -54934,6 +54966,22 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 60,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "grad_norm": 0.98,
      "kind": "grad_spike",
      "parameters": [
@@ -55604,6 +55652,22 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 60,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "grad_norm": 9.8,
      "kind": "grad_spike",
      "parameters": [
@@ -56274,6 +56338,22 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 12,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "grad_norm": 10.2,
      "kind": "grad_spike",
      "parameters": [
@@ -60717,6 +60797,22 @@
    "expected": {
     "incident": {
      "baseline": 0.00022920000000000004,
+     "batch": {
+      "attempt": 1,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 105,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "change": 0.04712,
      "grad_norm": 40.0,
      "grad_norm_before": 1.07,
@@ -64151,6 +64247,22 @@
    "expected": {
     "incident": {
      "baseline": 0.00022920000000000004,
+     "batch": {
+      "attempt": 1,
+      "batch_hash": null,
+      "incomplete": [
+       "microbatches_unknown",
+       "no_batch_notes",
+       "hash_unavailable",
+       "references_unavailable"
+      ],
+      "microbatches": null,
+      "rank": 0,
+      "references": [],
+      "step": 105,
+      "step_skipped": null,
+      "train_batches": null
+     },
      "change": 0.04712,
      "grad_norm": 40.0,
      "grad_norm_before": 1.07,

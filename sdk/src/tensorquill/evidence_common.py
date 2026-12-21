@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import bisect
 import math
+import re
 from array import array
 from typing import Any, Container, Iterable, Mapping
 
-from .flight_rows import _encodable
+from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead, _encodable
 from . import evidence_system as _ev_system
 
 
@@ -196,6 +197,136 @@ def one_line(text: str) -> str:
         return text
     return "".join(c if c.isprintable() or 0xD800 <= ord(c) <= 0xDFFF else c.encode("unicode_escape").decode("ascii")
                    for c in text)
+
+
+def _sample_reference(ref: Any, reasons: set[str]) -> dict[str, Any] | None:
+    """Only the approved sample locator fields of a recorded ref. Custom refs are arbitrary JSON."""
+    if not isinstance(ref, dict) or ("ids" in ref and "indices" in ref):
+        reasons.add("invalid_evidence")
+        return None
+    if "ids" not in ref and "indices" not in ref:
+        return None
+
+    def valid(value, *, number=True, text=True):
+        if type(value) is int:
+            return number and -(2**63) <= value < 2**64
+        if not text or type(value) is not str or not 0 < len(value) <= 128 or re.search(r"[\ud800-\udfff]", value):
+            return False
+        if len(value) == 128:
+            reasons.add("references_limited")
+        return True
+
+    key = "ids" if "ids" in ref else "indices"
+    values = ref[key]
+    if not isinstance(values, list) or not values or not all(valid(v, text=key == "ids") for v in values[:128]):
+        reasons.add("invalid_evidence")
+        return None
+    out = {key: values[:128]}
+    limit = key + "_truncated"
+    if limit in ref:
+        size = ref[limit]
+        if type(size) is not int or not len(values) < size < 2**63:
+            reasons.add("invalid_evidence")
+            return None
+        out[limit] = size
+    elif len(values) > 128:
+        out[limit] = len(values)
+    if limit in out:
+        reasons.add("references_limited")
+    for name in ("batch_index", "offset", "shard", "dataset_revision"):
+        if name in ref:
+            if valid(ref[name], text=name in ("shard", "dataset_revision"), number=name != "dataset_revision"):
+                out[name] = ref[name]
+            else:
+                reasons.add("invalid_evidence")
+    return out
+
+
+def _batch_references(data: Mapping[str, Any], trained: int, reasons: set[str]) -> list[dict[str, Any]]:
+    entries = data.get("microbatches", [])
+    if not isinstance(entries, list) or len(entries) > 16:
+        reasons.add("invalid_evidence")
+        return []
+    if "microbatches_truncated" in data:
+        reasons.add("references_limited")
+    refs = {}
+    for entry in entries:
+        mb = entry.get("mb") if isinstance(entry, dict) else None
+        if type(mb) is not int or not 0 <= mb < trained:
+            reasons.add("invalid_evidence")
+            continue
+        if mb in refs:
+            reasons.add("invalid_evidence")
+            refs[mb] = None
+        else:
+            refs[mb] = _sample_reference(entry["ref"], reasons) if "ref" in entry else None
+    return [{"mb": mb, "ref": ref} for mb, ref in sorted(refs.items()) if ref is not None]
+
+
+def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep the facts of the affected record alone. A hash spans *all* data notes,
+    so even equal counts on an older record cannot exclude an evaluation."""
+    unread = record.get(COLUMNS_NOT_READ)
+    columns = unread if isinstance(unread, ColumnsNotRead) else {}
+    data = {} if "data_json" in columns else _object(record, "data")
+    extra = {} if "extra_json" in columns else record
+    reasons = set()
+    if "data_json" in columns or "extra_json" in columns:
+        reasons.add("unreadable_evidence")
+
+    def count(source, key):
+        if key in source:
+            value = source[key]
+            if type(value) is int and 0 <= value < 2**63:
+                return value
+            reasons.add("invalid_evidence")
+        return None
+
+    total = count(extra, "microbatches")
+    noted = count(extra, "microbatches_noted")
+    batches = count(data, "batches")
+    trained = count(data, "train_batches")
+    if "train_batches" not in data:
+        trained = noted if noted else 0 if batches == 0 else None
+    if total is None:
+        reasons.add("microbatches_unknown")
+    if ("data" in record and "data_json" not in columns and batches is None
+            or noted is not None and (not noted or trained != noted)
+            or trained is not None and (batches is None or trained > batches)):
+        reasons.add("invalid_evidence")
+        trained = None
+    if batches == 0 or "data" not in record and "data_json" not in columns:
+        reasons.add("no_batch_notes")
+    if record.get("phase", "train") != "train" or (trained is not None and trained < batches):
+        reasons.add("non_training_notes")
+    elif batches and trained is None and not reasons.intersection({"invalid_evidence", "unreadable_evidence"}):
+        reasons.add("phase_unknown")
+    if trained is not None and total is not None and trained != total:
+        reasons.add("count_mismatch")
+
+    digest, refs = None, []
+    if (trained and trained == batches and (total is None or trained <= total)
+            and not reasons.intersection({"invalid_evidence", "unreadable_evidence", "non_training_notes"})):
+        value = data.get("batch_hash")
+        if isinstance(value, str) and re.fullmatch(r"(?:v[23]:)?[0-9a-fA-F]{16}", value):
+            digest = value
+        elif value is not None:
+            reasons.add("invalid_evidence")
+        refs = _batch_references(data, trained, reasons)
+    if digest is None:
+        reasons.add("hash_unavailable")
+    if not refs:
+        reasons.add("references_unavailable")
+    elif len(refs) < (total if total is not None else trained):
+        reasons.add("references_partial")
+    order = ("unreadable_evidence", "invalid_evidence", "microbatches_unknown", "no_batch_notes",
+             "phase_unknown", "non_training_notes", "count_mismatch", "hash_unavailable",
+             "references_unavailable", "references_partial", "references_limited")
+    skip = extra.get("step_skipped")
+    return {"rank": record.get("rank", 0), "attempt": record.get("attempt", 0), "step": record["step"],
+            "step_skipped": skip if type(skip) is bool else None, "microbatches": total,
+            "train_batches": trained, "batch_hash": digest, "references": refs,
+            "incomplete": [reason for reason in order if reason in reasons]}
 
 
 def _object(record: Mapping[str, Any], field: str) -> Mapping[str, Any]:

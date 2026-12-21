@@ -132,18 +132,19 @@ class _ActivationAnomalies:
         self.found: dict[str, dict[str, Any]] = {}
         self.counts: dict[str, int] = {}
 
-    def _report(self, kind: str, step: int, hits: list[dict[str, Any]]) -> None:
+    def _report(self, kind: str, record: Mapping[str, Any], hits: list[dict[str, Any]]) -> None:
         if not hits:
             return
         self.counts[kind] = self.counts.get(kind, 0) + 1
         if kind not in self.found:
-            self.found[kind] = {"kind": kind, "step": step, "modules": hits[:20], "affected": len(hits)}
+            self.found[kind] = {"kind": kind, "step": int(record["step"]), "modules": hits[:20], "affected": len(hits)}
+            if kind == "activation_spike":
+                self.found[kind]["batch"] = _ev_common._incident_batch(record)
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         history, rows, baselines = self.history, self.rows, self.baselines
         outlier = lambda kept: _ev_system._median([a / s for s, a, _ in kept if s > 0] or [0.0])
         for record in sorted(records, key=lambda r: r["step"]):
-            step = int(record["step"])
             spikes, drifts, dead = [], [], []
             for name, stats in _ev_common.layer_entries(record):
                 std, amax, zfrac = (_ev_system._number(stats.get(k)) for k in ("std", "abs_max", "zero_frac"))
@@ -184,9 +185,9 @@ class _ActivationAnomalies:
                     now_zero = _ev_system._median([p[2] for p in last])
                     if now_zero - base_zero >= _ev_common.ACT_DEAD_RISE:
                         dead.append({"module": name, "baseline": base_zero, "recent": now_zero})
-            self._report("activation_spike", step, _first_in_forward_pass_leads(spikes))
-            self._report("activation_drift", step, drifts)
-            self._report("dead_activations", step, dead)
+            self._report("activation_spike", record, _first_in_forward_pass_leads(spikes))
+            self._report("activation_drift", record, drifts)
+            self._report("dead_activations", record, dead)
 
     def result(self) -> list[dict[str, Any]]:
         """The incidents `detect_activation_anomalies` returns for the records fed so far, new copies."""

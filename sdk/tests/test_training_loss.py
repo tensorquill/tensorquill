@@ -335,7 +335,12 @@ def _compare_with_unmarked(result, old, *, fired):
     assert not old["incidents"]
     assert "training_loss" not in old
     if fired:
+        batch = {"rank": result["rank"], "attempt": result["training_loss"]["first_non_finite"]["attempt"],
+                 "step": 1, "step_skipped": None, "microbatches": None, "train_batches": None,
+                 "batch_hash": None, "references": [], "incomplete": ["microbatches_unknown", "no_batch_notes",
+                                                                      "hash_unavailable", "references_unavailable"]}
         assert result["incidents"] == [{"kind": "non_finite", "class": "invariant", "step": 1,
+                                         "batch": batch,
                                          "training_loss": {"name": "train/loss", "value": "nan", "contributions": 2},
                                          "layers": [], "gradients": []}]
         assert result["run_state"]["state"] == "unhealthy"
