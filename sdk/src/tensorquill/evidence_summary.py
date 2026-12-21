@@ -1222,10 +1222,14 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     if left_out:
         notes.append(left_out)
     if not lines:
-        return "\n".join(["No incidents detected.", *notes])
+        return _joined(["No incidents detected.", *notes])
     if evidence.get("layer_count"):
         lines.append(_legend(evidence))
-    return "\n".join([*lines, *notes])
+    return _joined([*lines, *notes])
+
+
+def _joined(lines: Iterable[str]) -> str:
+    return "\n".join(map(_ev_common.one_line, lines))
 
 
 def _proven_lines(incident: Mapping[str, Any], indent: str) -> list[str]:
@@ -1260,7 +1264,7 @@ def incident_line(incident: Mapping[str, Any]) -> str:
         except Exception:
             text = None
         text = text or f"Incident at step {incident.get('step')}: {kind}"
-    return text
+    return _ev_common.one_line(text)
 
 
 def _group_line(group: Mapping[str, Any]) -> str:
@@ -1448,7 +1452,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
     applied = _ev_thresholds.thresholds_line(evidence)
     if applied:
         lines.append(applied)
-    return "\n".join(lines)
+    return _joined(lines)
 
 
 def rank_not_checked(evidence: Mapping[str, Any]) -> list[tuple[dict[str, Any], list[int]]]:

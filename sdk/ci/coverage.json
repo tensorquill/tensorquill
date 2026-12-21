@@ -13857,7 +13857,9 @@
       "tests/test_update_rounding.py::test_unavailable_evidence_has_a_reason[unsupported_arithmetic]",
       "tests/test_update_rounding.py::test_untrusted_inputs_cannot_change_measurement_metadata",
       "tests/test_compiled_comparison.py::test_input_and_target_sharing_storage_are_refused",
-      "tests/test_compiled_comparison.py::test_incomplete_child_results_cannot_pass_as_agreement"
+      "tests/test_compiled_comparison.py::test_incomplete_child_results_cannot_pass_as_agreement",
+      "tests/test_summary_lines_are_printable.py::test_a_layer_name_reaches_every_summary_escaped",
+      "tests/test_summary_lines_are_printable.py::test_a_printable_name_reads_as_it_is"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
