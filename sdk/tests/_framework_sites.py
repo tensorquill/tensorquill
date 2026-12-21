@@ -332,6 +332,8 @@ ALLOWED = [
         ('preflight.py', '_Model.__init__', 'inner = vars(model)["_modules"].get("_orig_mod")', 1),
     ]),
     ('Inspect Torch child registrations and refuse a hidden path or flat parameter before checking intent.', [
+        ('preflight.py', '_check_walk', 'if type(getattr_static(module, "_is_fsdp_managed_module", False)) is not bool:', 1),
+        ('preflight.py', '_check_walk', 'if type(getattr_static(param, "_fsdp_flattened", False)) is not bool:', 1),
         ('preflight.py', '_check_walk', 'if getattr(param, "_is_flat_param", False) is True:', 1),
         ('preflight.py', '_check_walk', 'for child in vars(module)["_modules"].values():', 1),
         ('preflight.py', '_missing', 'if owner is not None and (getattr_static(owner, attr, None) is not None or type(owner).__getattr__ is not nn.Module.__getattr__):', 1),

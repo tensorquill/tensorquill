@@ -248,3 +248,27 @@ def test_scans_keep_no_old_ties_or_side_effects(monkeypatch):
     assert obj["status"] == "found"
     for refused in (storage, view):
         assert refused["status"] == "not_checked" and _LEFT in refused["why"] and "AssertionError" in refused["why"]
+
+
+def test_frozen_shard_marks_prevent_local_tie_claims():
+    model = _model().requires_grad_(False)
+    model.embed.weight.main_param_sharded = True
+    previous = tq.scan(model)
+    report = tq.scan(model, parameter_intent={"frozen": [_LEFT]},
+                     weight_ties=[(_LEFT, _RIGHT, mode) for mode in _MODES])
+    assert report[:-4] == previous
+    assert [f["names"] for f in report[-4:]] == [[_LEFT]] + [[_LEFT, _RIGHT]] * 3
+    assert all(f["status"] == "not_checked" and "shard" in f["why"] for f in report[-4:])
+
+
+def test_unreadable_sharding_metadata_cannot_confirm_aliases():
+    class Wrapped(nn.Module):
+        @property
+        def _is_fsdp_managed_module(self):
+            raise RuntimeError("unreadable sharding flag")
+
+    model = Wrapped()
+    model.module = _model()
+    model.module.head.weight._fsdp_flattened = True
+    for finding in _ties(model, "module.embed.weight", "module.head.weight"):
+        assert finding["status"] == "not_checked" and "shard" in finding["why"]

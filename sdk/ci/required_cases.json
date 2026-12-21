@@ -705,11 +705,13 @@
     "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely",
     "tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie",
     "tests/test_weight_ties.py::test_empty_and_meta_storage_is_unavailable",
+    "tests/test_weight_ties.py::test_frozen_shard_marks_prevent_local_tie_claims",
     "tests/test_weight_ties.py::test_hidden_ties_are_unavailable_by_name",
     "tests/test_weight_ties.py::test_scans_keep_no_old_ties_or_side_effects",
     "tests/test_weight_ties.py::test_storage_and_exact_views_are_distinct",
     "tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore",
-    "tests/test_weight_ties.py::test_ties_are_explicit_and_preserve_aliases"
+    "tests/test_weight_ties.py::test_ties_are_explicit_and_preserve_aliases",
+    "tests/test_weight_ties.py::test_unreadable_sharding_metadata_cannot_confirm_aliases"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

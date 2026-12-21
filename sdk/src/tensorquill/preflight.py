@@ -400,9 +400,13 @@ def _check_walk(module: nn.Module, ancestors: set[int]) -> None:
     walk = ("named_modules", "modules", "named_parameters", "parameters", "_named_members")
     if id(module) in ancestors or any(getattr_static(module, key) is not getattr(nn.Module, key) for key in walk):
         raise ValueError("cyclic or replaced model walk")
+    if type(getattr_static(module, "_is_fsdp_managed_module", False)) is not bool:
+        raise ValueError("unreadable module sharding flag")
     for param in vars(module)["_parameters"].values():
         if param is not None and type(param) is not nn.Parameter:
             raise ValueError("unsupported parameter subclass or distributed tensor")
+        if type(getattr_static(param, "_fsdp_flattened", False)) is not bool:
+            raise ValueError("unreadable parameter sharding flag")
         if getattr(param, "_is_flat_param", False) is True:
             raise ValueError("flattened parameter hides the original registration")
     for child in vars(module)["_modules"].values():
@@ -472,6 +476,9 @@ def _declarations(m: _Model | None, intent, ties, unavailable) -> list[dict[str,
             modules = dict(m.module.named_modules(remove_duplicate=False))
             if {id(p) for p in params.values()} != m.ids:
                 unavailable = "model registrations changed during the scan"
+            elif not unavailable and len(m.trainable) < len(m.ids):
+                # The existing optimizer observation looks only at trainable weights.
+                unavailable, _, _ = _gradient_sharding(m.modules.values(), params.items(), lambda: False)
         except Exception as error:
             unavailable = _raised(error)
     out = []
