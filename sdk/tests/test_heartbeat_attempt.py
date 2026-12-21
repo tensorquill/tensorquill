@@ -197,3 +197,37 @@ def test_capture_stopped_step_later_beats_keep_the_first_stop(beats):
         assert all((b["capture_stopped"], b["capture_stopped_step"]) == ("sink_error", 41) for b in stopped)
     finally:
         beat.close()
+
+
+def test_concurrent_opens_get_distinct_attempts():
+    """Hand the thread off just before returning the allocated attempt to its session."""
+    import inspect
+    import sys
+    from concurrent.futures import ThreadPoolExecutor
+
+    allocated, resume = threading.Event(), threading.Event()
+    lines, first = inspect.getsourcelines(capture._next_attempt)
+    line = first + next(i for i, text in enumerate(lines) if text.strip().startswith("return "))
+
+    def switch(frame, event, arg):
+        if frame.f_code is capture._next_attempt.__code__ and event == "line" and frame.f_lineno == line:
+            allocated.set()
+            assert resume.wait(10)
+        return switch
+
+    def open_session(trace=None):
+        sys.settrace(trace)
+        try:
+            with tensorquill.init(nn.Linear(1, 1), run_id="same", sink=tensorquill.MemorySink()) as session:
+                return session.attempt
+        finally:
+            sys.settrace(None)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(open_session, switch)
+        try:
+            assert allocated.wait(10)
+            b = pool.submit(open_session).result(10)
+        finally:
+            resume.set()
+        assert a.result() < b

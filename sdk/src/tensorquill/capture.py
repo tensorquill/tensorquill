@@ -523,13 +523,16 @@ def _noop_hook(*args: Any, **kwargs: Any) -> None:
 
 
 _last_attempt = 0
+_attempt_lock = threading.RLock()
 
 
 def _next_attempt() -> int:
     """This moment in Unix milliseconds, and never the same value twice in one process."""
     global _last_attempt
-    _last_attempt = max(time.time_ns() // 1_000_000, _last_attempt + 1)
-    return _last_attempt
+    now = time.time_ns() // 1_000_000
+    with _attempt_lock:
+        attempt = _last_attempt = max(now, _last_attempt + 1)
+    return attempt
 
 
 def _coming_attempt() -> int:

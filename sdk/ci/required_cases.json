@@ -694,7 +694,8 @@
     "tests/test_flash_attention_reader.py::test_loaded_flash_calls_need_an_explicit_observer",
     "tests/test_checkpoint_readers.py::test_excluded_checkpoint_readers_leave_no_layout_or_counter",
     "tests/test_checkpoint_readers.py::test_peft_marker_miss_and_replacement_keep_ordinary_comparison",
-    "tests/test_checkpoint_load_recorded_at_every_load.py::test_checkpoint_counters_never_read_device_values"
+    "tests/test_checkpoint_load_recorded_at_every_load.py::test_checkpoint_counters_never_read_device_values",
+    "tests/test_heartbeat_attempt.py::test_concurrent_opens_get_distinct_attempts"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

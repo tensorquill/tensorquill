@@ -13677,7 +13677,8 @@
       "tests/test_session_reads.py::test_next_step_is_the_number_the_next_implicit_step_takes",
       "tests/test_session_reads.py::test_the_reads_from_another_thread_see_each_change_once_it_is_made[capturing]",
       "tests/test_session_reads.py::test_the_reads_from_another_thread_see_each_change_once_it_is_made[disabled]",
-      "tests/test_session_reads.py::test_the_reads_leave_the_session_its_timing_and_the_hooks_as_they_were"
+      "tests/test_session_reads.py::test_the_reads_leave_the_session_its_timing_and_the_hooks_as_they_were",
+      "tests/test_heartbeat_attempt.py::test_concurrent_opens_get_distinct_attempts"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
