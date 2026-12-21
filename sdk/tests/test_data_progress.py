@@ -393,7 +393,9 @@ def test_micro_batches_and_steps_without_a_batch(tmp_path):
     session.close()
     records = read(tmp_path)
     assert [r["data"] for r in records] == [
-        {"batches": 2, "batch_hash": batch_hash([0, 1], [2])}, {"batches": 0}, {"batches": 2, "batch_hash": batch_hash([2, 3], [4])}]
+        {"batches": 2, "train_batches": 2, "batch_hash": batch_hash([0, 1], [2])},
+        {"batches": 0},
+        {"batches": 2, "train_batches": 2, "batch_hash": batch_hash([2, 3], [4])}]
     assert batch_hash([0, 1], [2]) != batch_hash([0], [1, 2])
 
 

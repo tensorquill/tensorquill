@@ -935,6 +935,8 @@ class DataStep:
     def snapshot(self) -> "dict[str, Any] | DataStep":
         """Step-end handoff into the ring buffer: returns a plain dict when all counts are already
         on the host, or `self` when device scalar counts are deferred until flush (zero sync)."""
+        if self.batches:
+            self.fields["train_batches"] = self.trained
         if self._deferred_raw or self._reply_deferred():
             return self
         return self._build_record(self._stats)
