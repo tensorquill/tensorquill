@@ -709,3 +709,33 @@ def test_native_logging_failure_keeps_the_update_and_matches_capture_off(tmp_pat
             trainer.close()
     assert [r["step"] for r in active_sink.records] == [1]
     assert not disabled_sink.records
+
+
+@pytest.mark.parametrize("after", [False, True])
+def test_observer_exception_counts_the_stopped_step_once(tmp_path, monkeypatch, after):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink)
+    step = tq.Session.step
+    seen = []
+
+    def interrupted(session, **kwargs):
+        seen.append(session.next_step)
+        if len(seen) == 1:
+            if after:
+                step(session, **kwargs)
+            raise RuntimeError("boundary observation failed")
+        step(session, **kwargs)
+
+    monkeypatch.setattr(tq.Session, "step", interrupted)
+    try:
+        trainer.engine.load_checkpoint()
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        for _ in range(3):
+            trainer.train_step(batches)
+    finally:
+        trainer.close()
+    assert seen == [1, 2, 3]
+    assert len([r for r in sink.records if "seq" not in r]) <= int(after)

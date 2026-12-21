@@ -69,7 +69,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             warned.add(source)
             tq.warn_safely(f"TensorQuill: TorchTitan {message}")
 
-    def observe(source, call, *args, **kwargs):
+    def observe(source, call, *args, critical=False, **kwargs):
         try:
             return call(*args, **kwargs)
         except Exception as error:
@@ -80,7 +80,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                 ):
                     detail = tq.brief_error(error)
                 warn_once(source, f"{source} failed ({detail}).")
-            if source in ("step", "gradients", "token counts"):
+            if critical:
                 observe("stop", session.stop, RuntimeError(f"TorchTitan {source} observation failed"))
 
     @contextmanager
@@ -173,6 +173,15 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         folder = observe("checkpoint folder", folder_for, manager, selector) if record_folder is True else None
         session.checkpoint_manifest(note, event=event, folder=folder)
 
+    def end_step(step, applied, groups):
+        try:
+            session.step(step=step, lr=applied, microbatches=groups)
+        except Exception:
+            session.stop(RuntimeError("TorchTitan step observation failed"))
+            # Stopped ranks still count ends for sharded probes. Never replay an advanced boundary.
+            if session.next_step == step:
+                session.record_step(step=step)
+
     def rates(optimizers):
         values = [g["lr"] for opt in optimizers for g in opt.param_groups]
         if any(type(rate) not in (float, int) for rate in values):
@@ -254,7 +263,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             self.ready = True
             if session is not None and not closed:
                 for group in microbatch_groups:
-                    observe("token counts", data, group[0])
+                    observe("token counts", data, group[0], critical=True)
             return result
 
         def optim_step(self):
@@ -264,7 +273,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if not self.ready:
                 observe("stop", session.stop, RuntimeError("TorchTitan optimization has no matching backward"))
             self.ready = False
-            observe("gradients", session.record_grads)
+            observe("gradients", session.record_grads, critical=True)
             applied = observe("learning rate", rates, self.optim.optimizers)
             optimizing = True
             try:
@@ -277,8 +286,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                 observe("stop", session.stop, RuntimeError("TorchTitan did not advance exactly one step"))
             observe("pre-clip norm", session.record_grad_norm, norm, whole=True)
             observe("backward loss", session.log, {"train/loss": self.loss})
-            observe("step", session.step, step=self.num_completed_steps, lr=applied,
-                    microbatches=self.num_accumulation_steps)
+            observe("step", end_step, self.num_completed_steps, applied, self.num_accumulation_steps, critical=True)
             return norm
 
         def save_checkpoint(self, *, last_step=False):
