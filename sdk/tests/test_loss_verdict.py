@@ -157,6 +157,10 @@ def test_report_before_the_loss_verdict_needs_rejudgment(tmp_path):
     saved.write_bytes(judge.report_body({**report, "run_state": {"state": "healthy"}}))
     assert compare.open_run(saved)["evidence"]["run_state"]["state"] == "unknown"
     assert runs.list_runs(records)[0]["run_state"] == "unknown"
+    (records / "r.rank1.jsonl").write_text('{"step":1,"run_id":"r","rank":1}\n')
+    (records / "r.rank1.evidence.json").write_bytes(judge.report_body(
+        {**report, "rank": 1, "run_state": {"state": "healthy"}}))
+    assert runs.list_runs(records)[0]["run_state"] == "unknown"
     del report["training_loss"]
     path.write_bytes(judge.report_body(report))
     assert ev.read_server_report(folder)["state"] == "current"

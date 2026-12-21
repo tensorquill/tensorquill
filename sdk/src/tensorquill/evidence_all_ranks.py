@@ -737,6 +737,10 @@ def combine_rank_evidence(
     moved to the unknown ranks, as `earlier_attempt` with why, and is in no value (L6).
     """
     unknown = dict(unknown_ranks or {})
+    for rank, own in per_rank.items():
+        loss = own.get("training_loss")
+        if isinstance(loss, Mapping) and "first_non_finite" not in loss:
+            unknown[rank] = "the report predates the training loss verdict"
     named = _ev_status.capture_stopped_in(status, [*per_rank, *unknown],
                                {n: found.get("run_end") for n, found in per_rank.items()})
     if status is not None:

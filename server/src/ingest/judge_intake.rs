@@ -347,6 +347,10 @@ impl Ingest {
         let Ok(facts) = read_report(&text, &key.0, key.1) else {
             return Ok(());
         };
+        if facts.predates_loss_verdict {
+            // A pre-verdict report has only the last loss. Leave it pending for a full replay.
+            return Ok(());
+        }
         drop(text);
         let Some(parts) = self.storage.newest_part(&key.0, key.1).await? else {
             return Ok(());

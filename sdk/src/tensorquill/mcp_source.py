@@ -28,7 +28,8 @@ from .evidence_records import (
     _load_counted, _parquet_parts, rank_number, attempts_first_seen, check_one_run, load_records, resolve_attempts,
     scalar_points_in_order, set_apart_scalars,
 )
-from .evidence_status import _mark_unjudged_loss, read_watchdog
+from . import evidence_status as _ev_status
+from .evidence_status import read_watchdog
 
 
 SERIES_KINDS = ("layer", "parameter", "router", "scalar", "data", "head", "attention")
@@ -216,7 +217,7 @@ class Source:
                     f"{path} is JSON but not a TensorQuill evidence file: it has no `incidents` list and is"
                     " not an all-ranks view."
                 )
-            _mark_unjudged_loss(found)
+            _ev_status._mark_unjudged_loss(found)
             return found
 
         return self._keep(("document", path), _stamp(path), read)

@@ -137,6 +137,7 @@ pub struct ReportFacts {
     pub last_step: Option<i64>,
     pub kinds: Vec<String>,
     pub checks: Vec<String>,
+    pub(crate) predates_loss_verdict: bool,
 }
 
 /// A list's entries' string values at one key, read without keeping the entries: the strings, and the first
@@ -164,6 +165,7 @@ struct Top {
     incidents: Option<Listed>,
     not_checked: Option<Listed>,
     kind_checks_object: Option<bool>,
+    predates_loss_verdict: bool,
 }
 
 /// Visitor methods for every JSON type but the one a visitor reads: each gives `$other` (an array's or an object's
@@ -265,7 +267,10 @@ impl<'de> Visitor<'de> for TopSeed {
                 "last_step" => top.last_step = Some(map.next_value()?),
                 "incidents" => top.incidents = Some(map.next_value_seed(ListSeed("kind"))?),
                 "not_checked" => top.not_checked = Some(map.next_value_seed(ListSeed("check"))?),
-                "kind_checks" => top.kind_checks_object = Some(map.next_value_seed(IsObject)?),
+                "kind_checks" => top.kind_checks_object = Some(map.next_value_seed(IsObject(None))?),
+                "training_loss" => {
+                    top.predates_loss_verdict = map.next_value_seed(IsObject(Some("first_non_finite")))?
+                }
                 _ => {
                     map.next_value_seed(Strict)?;
                 }
@@ -386,8 +391,8 @@ impl<'de> Visitor<'de> for StringOrNone {
     }
 }
 
-/// Whether a value is an object, its contents passed over.
-struct IsObject;
+/// Whether a value is an object, optionally lacking the named key. Skip the contents without allocating a tree.
+struct IsObject(Option<&'static str>);
 
 impl<'de> DeserializeSeed<'de> for IsObject {
     type Value = bool;
@@ -406,9 +411,17 @@ impl<'de> Visitor<'de> for IsObject {
         pass_seq(seq)?;
         Ok(false)
     }
-    fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<bool, A::Error> {
-        pass_map(map)?;
-        Ok(true)
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+        let Some(key) = self.0 else {
+            pass_map(map)?;
+            return Ok(true);
+        };
+        let mut missing = true;
+        while let Some(name) = map.next_key::<std::borrow::Cow<'de, str>>()? {
+            missing &= name != key;
+            map.next_value_seed(Strict)?;
+        }
+        Ok(missing)
     }
 }
 
@@ -472,6 +485,7 @@ pub fn read_report(text: &[u8], run_id: &str, rank: i32) -> Result<ReportFacts, 
         return Err(Refusal::bad("`kind_checks` must be an object"));
     }
     Ok(ReportFacts {
+        predates_loss_verdict: top.predates_loss_verdict,
         attempt,
         last_step,
         kinds,
@@ -557,6 +571,11 @@ mod tests {
         assert_eq!(facts.last_step, Some(9));
         assert_eq!(facts.kinds, ["grad_spike", "non_finite"]);
         assert_eq!(facts.checks, ["a"]);
+        let old = GOOD.replace(r#""engine":"python""#, r#""training_loss":{"known":1}"#);
+        assert!(read_report(old.as_bytes(), "r", 0).unwrap().predates_loss_verdict);
+        let current = old.replace(r#""known":1"#, r#""known":1,"first_non_finite":null"#);
+        assert!(!read_report(current.as_bytes(), "r", 0).unwrap().predates_loss_verdict);
+        assert!(!facts.predates_loss_verdict);
         let twice = GOOD
             .replace("\"attempt\":2", "\"attempt\":\"x\",\"attempt\":3")
             .replace("{\"kind\":\"non_finite\"}", "{\"kind\":\"non_finite\",\"kind\":7}");
