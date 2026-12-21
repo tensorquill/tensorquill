@@ -338,17 +338,21 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
         engine.config.training.disable_cuda_graphs = False
     elif case == "tensor parallel":
         engine.config.parallelism.tensor_parallel_degree = 2
-    elif case in ("seed", "invalid step"):
+    elif case == "invalid step":
         def restore(step):
-            if case == "invalid step":
-                engine.load_state_dict({"step": True, "ntokens_seen": 0})
+            engine.load_state_dict({"step": True, "ntokens_seen": 0})
             return True
         monkeypatch.setattr(engine.checkpointer, "load", restore)
     try:
+        if case == "seed":
+            assert engine.save_checkpoint() is True
+            assert (tmp_path / "checkpoint" / "step-0").is_dir()
         reason = {"every": "every", "version": "0.4.0", "seed": "full restore", "invalid step": "num_completed_steps",
                   "start_step": "start_step", "tensor parallel": "tensor parallel"}.get(case, "CUDA graphs")
         with (nullcontext() if case == "disabled" else pytest.warns(RuntimeWarning, match=reason)):
-            engine.load_checkpoint()
+            loaded = engine.load_checkpoint()
+            if case == "seed":
+                assert loaded is True
         assert not engine.model_parts[0].layers[0]._forward_hooks
         trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
     finally:
