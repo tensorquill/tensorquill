@@ -549,3 +549,40 @@ def test_restore_needs_the_live_state_owners_and_this_load(tmp_path, monkeypatch
     finally:
         trainer.close()
     assert not sink.records
+
+
+@pytest.mark.parametrize("case", ["selector", "no consent", "unknown folder"])
+def test_load_evidence_survives_optional_observation_failures(tmp_path, monkeypatch, case):
+    from _titan_cpu import config, checkpoints
+    from tensorquill.integrations.torchtitan import build_trainer
+    from torchtitan.tools import filesystem
+
+    cfg = checkpoints(config(monkeypatch, tmp_path), load=2)
+    sink = tq.MemorySink()
+    trainer = build_trainer(cfg, record_folder="false" if case == "no consent" else True, sink=sink, updates=True)
+    checkpoints(cfg, load=5)  # A caller can reuse the config for another trainer.
+    engine = trainer.engine
+
+    def load(step):
+        assert step == 2
+        engine.load_state_dict({"step": 1, "ntokens_seen": 4})
+        return True
+
+    def fail(*args):
+        raise RuntimeError("observer failed")
+
+    monkeypatch.setattr(engine.checkpointer, "load", load)
+    if case == "unknown folder":
+        monkeypatch.setattr(filesystem, "join", fail)
+    try:
+        engine.load_checkpoint()
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+    finally:
+        trainer.close()
+    row, = [r for r in sink.records if "seq" not in r]
+    note = row["checkpoint"]["load"]
+    assert row["step"] == 2 and note["saved_after_step"] == 1
+    if case in ("no consent", "unknown folder"):
+        assert "folder" not in note
+    else:
+        assert note["folder"] == str(tmp_path / "checkpoint" / "step-2")

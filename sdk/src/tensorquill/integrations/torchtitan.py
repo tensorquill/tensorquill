@@ -131,17 +131,18 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         targets = observe("loss token counts", host_count, batch, "loss_token_counts")
         session.data(input_tokens=slots, pad_tokens=None if real is None else slots - real, loss_tokens=targets)
 
-    def checkpoint(manager, event, position):
+    def folder_for(manager, selector):
+        if type(selector) is int and selector >= 0:
+            return filesystem.join(manager.folder, f"step-{selector}")
+        raise ValueError("TorchTitan did not expose the selected load folder")
+
+    def checkpoint(manager, event, position, selector=None):
         note = {"components": {}, "contents": {"state": "unavailable", "why": "layout"}}
         if event == "load":
             note["saved_after_step"] = position
-            position = trainer_config.checkpointer.load_step
-        folder = None
-        if record_folder:
-            if position >= 0:
-                folder = filesystem.join(manager.folder, f"step-{position}")
-            else:
-                tq.warn_safely("TensorQuill: TorchTitan did not expose the selected load folder.")
+        else:
+            selector = position
+        folder = observe("checkpoint folder", folder_for, manager, selector) if record_folder is True else None
         session.checkpoint_manifest(note, event=event, folder=folder)
 
     def rates(optimizers):
@@ -163,14 +164,15 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             first = not started and not closed
             started = True
             self.restored = False
+            selector = getattr(self.config.checkpointer, "load_step", None)
             loaded = super().load_checkpoint()
             if first:
-                observe("startup", self._start_capture, loaded)
+                observe("startup", self._start_capture, loaded, selector)
             elif session is not None and not closed:
                 observe("stop", session.stop, RuntimeError("TorchTitan reloaded an active model"))
             return loaded
 
-        def _start_capture(self, loaded):
+        def _start_capture(self, loaded, selector):
             nonlocal session, hook
             if init_kwargs.get("enabled") is False:
                 tq.init(self.model_parts[0], enabled=False, run_id=init_kwargs.get("run_id"))
@@ -208,7 +210,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if session.updates:
                 hook = next(iter(self.optim.optimizers)).register_step_post_hook(updated)
             if loaded:
-                checkpoint(self.checkpointer, "load", start - 1)
+                checkpoint(self.checkpointer, "load", start - 1, selector)
 
         def forward_backward(self, *, microbatch_groups, **kwargs):
             nonlocal started
