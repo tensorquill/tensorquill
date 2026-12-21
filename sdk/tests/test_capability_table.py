@@ -414,3 +414,19 @@ def test_the_mask_convention_allows_padding_at_every_position():
                if line.startswith("| Batch `attention_mask` and optional pad ID |"))
     assert ("Every value in an additive mask must be zero or at most −1000, "
             "with at least one value at most −1000.") in row
+
+
+def test_install_requirements_match_the_project_metadata():
+    import tomllib
+
+    project = tomllib.loads((SDK / "pyproject.toml").read_text())["project"]
+    install = (SDK / "README.md").read_text().split("## Install\n", 1)[1].split("\n## ", 1)[0]
+    [dependency] = project["dependencies"]
+    name = re.match(r"[\w.-]+", dependency)[0]
+    assert f"The only required Python dependency is `{name}`." in install
+    assert "Supported platform wheels include the server program." in install
+    hook = ast.parse((SDK / "hatch_build.py").read_bytes())
+    initialize = next(n for n in ast.walk(hook) if isinstance(n, ast.FunctionDef) and n.name == "initialize")
+    assert any(isinstance(n, ast.Assign) and ast.unparse(n) == "build_data['shared_scripts'][str(program)] = PROGRAM"
+               for n in initialize.body)
+    assert any(isinstance(n, ast.Assign) and ast.unparse(n) == "PROGRAM = 'tensorquill-server'" for n in hook.body)

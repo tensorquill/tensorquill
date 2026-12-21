@@ -11,7 +11,7 @@ The Python package of TensorQuill, a debugger for PyTorch training runs. It reco
 
 ## Install
 
-Python 3.11 or later and PyTorch 2.6 or later. Until 0.1.0 is published, install from a clone as the [front page](../README.md#install) shows. The package requires `tensorquill-server` and `pyarrow`, so one install brings the server and what `serve` needs. Everything else is an extra:
+Python 3.11 or later and PyTorch 2.6 or later. Until 0.1.0 is published, install from a clone as the [front page](../README.md#install) shows. The only required Python dependency is `pyarrow`. Supported platform wheels include the server program. Everything else is an extra:
 
 | Extra | Brings |
 | --- | --- |
