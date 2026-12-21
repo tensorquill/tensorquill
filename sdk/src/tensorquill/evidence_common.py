@@ -315,12 +315,12 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
         reasons.add("microbatches_unknown")
     if ("data" in record and "data_json" not in columns and batches is None
             or noted is not None and (not noted or trained != noted)
-            or trained is not None and (batches is None or trained > batches)):
+            or trained is not None and "data_json" not in columns and (batches is None or trained > batches)):
         reasons.add("invalid_evidence")
         trained = None
     if batches == 0 or "data" not in record and "data_json" not in columns:
         reasons.add("no_batch_notes")
-    if record.get("phase", "train") != "train" or (trained is not None and trained < batches):
+    if record.get("phase", "train") != "train" or (trained is not None and batches is not None and trained < batches):
         reasons.add("non_training_notes")
     elif batches and trained is None and not reasons.intersection({"invalid_evidence", "unreadable_evidence"}):
         reasons.add("phase_unknown")
@@ -345,7 +345,7 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
     order = ("unreadable_evidence", "invalid_evidence", "microbatches_unknown", "no_batch_notes",
              "phase_unknown", "non_training_notes", "count_mismatch", "hash_unavailable",
              "references_unavailable", "references_partial", "references_limited")
-    skip = extra.get("step_skipped")
+    skip = record.get("step_skipped")
     return {"rank": record.get("rank", 0), "attempt": record.get("attempt", 0), "step": record["step"],
             "step_skipped": skip if type(skip) is bool else None, "microbatches": total,
             "train_batches": trained, "batch_hash": digest, "references": refs,

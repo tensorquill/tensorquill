@@ -160,6 +160,15 @@ def test_unreadable_batch_columns_leave_the_incident_intact():
         assert "unreadable_evidence" in batch["incomplete"]
         assert batch["batch_hash"] is None and batch["references"] == []
     assert not batch_of(row(10, columns_not_read={"data_json": "forged"}))["incomplete"]
+    skipped = row(10, step_skipped=True, layers={"one": {"abs_max": "inf"}},
+                  microbatches=4, microbatches_noted=1)
+    for column, count in (("extra_json", None), ("data_json", 4)):
+        rec = row_to_record({**record_to_row(skipped), column: "{"})
+        batch = hit(tq.build_evidence([rec]))["batch"]
+        assert batch["step_skipped"] is True
+        assert (batch["microbatches"], batch["train_batches"]) == (count, 1)
+        reason = "count_mismatch" if count else "microbatches_unknown"
+        assert batch["incomplete"] == ["unreadable_evidence", reason, "hash_unavailable", "references_unavailable"]
 
 
 def test_only_authorized_sample_references_are_exposed():
