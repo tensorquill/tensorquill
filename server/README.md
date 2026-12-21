@@ -2,7 +2,7 @@
 
 The ingest server for TensorQuill (the `tensorquill` package), a debugger for PyTorch training runs.
 It takes a run's readings over Arrow Flight, or reads the SDK's records folder itself, and writes
-partitioned Parquet to local disk, S3 or GCS. It watches each rank's progress, takes each rank's
+partitioned Parquet to local disk. It watches each rank's progress, takes each rank's
 report from the Python judge, and serves what it stored over a read-only HTTP API and a web page.
 `python -m tensorquill serve` starts it with the judge beside it.
 
@@ -51,11 +51,7 @@ owns the rank after a restart). The run's `watchdog.json` says whether each rank
 At the store root the server keeps `store.json`, which names the store with a random ID written
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
 store wiped and made again behind the same address from the one its saved offset belongs to. Do not
-copy `store.json` from one store to another. The ID is written with a create that fails if the file
-already exists. Local disk and GCS always support that, and so does S3 unless
-`AWS_CONDITIONAL_PUT=disabled` is set; on a backend that cannot, the server refuses to start until
-you put a `store.json` at the store root holding `{"store_id": "<32 lowercase hex digits>"}` (for
-example from `openssl rand -hex 16`), once, or turn conditional writes back on.
+copy `store.json` from one store to another. The server creates `store.json` only if it does not already exist.
 
 Beside `store.json`, a local store's root holds `ingest.lock`, the lock of its one ingest server
 ("Starting the server"), and a store fed from a records folder holds `folder/`, the reader's
@@ -70,7 +66,7 @@ others in `missing_ranks_omitted`.
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
 write returns. `--no-fsync` turns that off, which is faster and can lose acknowledged rows at a
-power loss. S3 and GCS are not affected.
+power loss.
 
 ## The ledger
 
@@ -116,7 +112,6 @@ Limits:
 - Any other error of the store is `UNAVAILABLE`, and nothing is acknowledged on the strength of it.
 - Comparing every replayed row costs CPU on a whole-file resend, and each part a batch meets is read
   whole.
-- The ledger has not been run on S3 or GCS.
 
 ## Rank states
 
@@ -192,9 +187,8 @@ line saying another server holds the store. A server whose `ingest.lock` is remo
 exits with code 1 within about 12 s; the rows not stored stay with their senders and in the records
 files.
 
-The lock is not enforced, and the server says so once at start, on an S3 or GCS store, on a
-filesystem without locks, and across machines on a network filesystem. Run only one ingest server
-on such a store.
+The server warns at startup when it cannot enforce the lock. On a filesystem without locks
+or across machines on a network filesystem, run only one ingest server per store.
 
 A write to a local store goes into a staging file beside the object (`<object name>#<n>`) and is
 renamed into place. A server killed in the middle of one leaves the staging file, which nothing

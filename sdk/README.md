@@ -406,6 +406,8 @@ python -m tensorquill serve --listen 127.0.0.1:50051 --store ./store        # li
 
 **The senders' token.** `serve` gives its server a fresh senders' token when its Flight listener is on loopback and no token is given: not when `TENSORQUILL_TOKEN` holds one, not with `--allow-unauthenticated`, and not with `--records`, which has no Flight listener. So the server refuses a stream or a heartbeat without it, on loopback too. The token is written to `$XDG_STATE_HOME/tensorquill/serve/serve-<port>.token` (`~/.local/state/tensorquill/serve/...` without `XDG_STATE_HOME`), made with mode 0600, and `serve` says where in one line; the token itself is never printed. A sender given no token, with `TENSORQUILL_TOKEN` unset, reads that file when the endpoint's host is loopback; a sender on another host needs `TENSORQUILL_TOKEN` set to it.
 
+Without TLS, the sender's token travels in cleartext. Give the server `--tls-cert` and `--tls-key` and use `grpcs://`. Set `TENSORQUILL_TLS_CA` to the sender's CA file. On a shared machine, any local user can send records to a loopback listener that accepts unauthenticated connections.
+
 ### What the server proves about an upload
 
 Every record a sender sends is stored, or proven an identical replay of one stored; a record that is missing, conflicting or cannot be proven stays visible, in the store's ledger, across restarts of the server. Each acknowledgement carries `verdicts`, a count of each kind for the records it covers: `stored`, `replayed`, `conflict`, `gap`, `late`, `unproven` and `dropped` ([server/README.md](../server/README.md), "The ledger"). `sender.verdicts` counts every kind this sender was answered.
@@ -419,19 +421,6 @@ TENSORQUILL_TOKEN=... python -m tensorquill send tensorquill-out --endpoint grpc
 ```
 
 It takes records files or folders of them, and `--run-id` narrows a folder to some runs. Each file goes on from the offset saved beside it by an earlier send to the same store, so the command can be run again and sends only what is still owed. Exit code 0 means every file was confirmed whole by the server or rests on its saved offset. The run's manifest (`run.json`) is not sent.
-
-### Storing to S3 or GCS
-
-```sh
-TENSORQUILL_TOKEN=<your secret> tensorquill-server --listen 0.0.0.0:50051 --store s3://my-bucket/tensorquill
-TENSORQUILL_TOKEN=<your secret> tensorquill-server --listen 0.0.0.0:50051 --store gs://my-bucket/tensorquill
-```
-
-- With a token and no TLS, as here, the token travels in cleartext. Give `--tls-cert` and `--tls-key` and use `grpcs://`; `TENSORQUILL_TLS_CA` names the sender's CA file.
-- Loopback is not a boundary between the users of one machine. Without `TENSORQUILL_TOKEN`, any process on the host can write any run to a server listening on 127.0.0.1.
-- Credentials come from the usual environment (`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_SESSION_TOKEN` and `AWS_REGION`, or the instance or pod role).
-- A store in S3 or GCS is not judged in this version (`python -m tensorquill serve` refuses it): the server stores the run and watches its liveness, and its ranks read unknown.
-- S3 ran against an emulator only; GCS has never run.
 
 ### A quiet stream and proxies
 
@@ -706,8 +695,8 @@ Not read yet: what an OLMo-core checkpoint holds (the state at a save, the folde
 - **PyTorch only.** JAX, TensorFlow and other frameworks are not supported.
 - **Reinforcement learning is untested.** No RL loop has been run with TensorQuill.
 - **Scale.** The multi-GPU checks ran on two and on four GPUs on one node. More than four GPUs and several nodes have not run, nor has Apple MPS beyond the logged scalars.
-- **Streaming, not verified:** GCS stores, more than two ranks from real training processes at once, a remote server and a GPU job.
-- **Detectors on the server's Parquet.** The reader takes a local path, so parts in S3 or GCS cannot be read yet.
+- **Streaming.** We have yet to verify streaming from more than two ranks in real training processes at once, to a remote server or from a GPU job.
+- **Detectors on the server's Parquet.** The reader requires a local path.
 - **The agent loop has not met an agent.** The MCP server has been driven by a scripted client only, and the trigger by a local script and a local HTTP server.
 - **Replay** of a flagged batch is not built.
 - **Detector thresholds are untuned.**

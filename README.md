@@ -8,7 +8,7 @@ TensorQuill is a debugger for PyTorch training runs. It records statistics insid
 ## One package, two parts
 
 - [`sdk/`](sdk/README.md): the Python package `tensorquill`. Capture (`tensorquill.init`), the detectors, and the readers: the command line (`python -m tensorquill`), a read-only MCP server for a coding agent, run comparison, and `python -m tensorquill serve`, which starts the server and runs the detectors beside it.
-- [`server/`](server/README.md): the Rust program `tensorquill-server`, which the `tensorquill` wheel carries. It takes each rank's records over Arrow Flight, or reads the folder the SDK writes them to, stores them as Parquet on local disk, S3 or GCS, judges each rank's liveness and serves what it stored over a read-only HTTP API on loopback. It runs no detector of its own.
+- [`server/`](server/README.md): the Rust program `tensorquill-server`, which the `tensorquill` wheel carries. It takes each rank's records over Arrow Flight, or reads the folder the SDK writes them to, stores them as Parquet on local disk, judges each rank's liveness and serves what it stored over a read-only HTTP API on loopback. It runs no detector of its own.
 
 The two speak one protocol number (8): `serve` refuses a server program that reports another.
 
