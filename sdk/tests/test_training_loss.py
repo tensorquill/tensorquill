@@ -335,7 +335,7 @@ def _compare_with_unmarked(result, old, *, fired):
     assert not old["incidents"]
     assert "training_loss" not in old
     if fired:
-        assert result["incidents"] == [{"kind": "non_finite", "class": "invariant", "step": 1,
+        assert [{k: v for k, v in i.items() if k != "batch"} for i in result["incidents"]] == [{"kind": "non_finite", "class": "invariant", "step": 1,
                                          "training_loss": {"name": "train/loss", "value": "nan", "contributions": 2},
                                          "layers": [], "gradients": []}]
         assert result["run_state"]["state"] == "unhealthy"

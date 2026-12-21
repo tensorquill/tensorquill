@@ -16,6 +16,7 @@ from typing import Any, Iterable, Mapping
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_records as _ev_records
+from . import evidence_batches as _ev_batches
 
 
 SKIPPED_BY = ("caller", "scaler", "both")
@@ -686,6 +687,7 @@ class _NonFinite:
                     "layers": bad_layers,
                     "gradients": bad_grads,
                     **({"training_loss": loss, **skip} if bad_loss else {}),
+                    "batch": _ev_batches.batch_identity(record),
                 }
 
     def result(self) -> dict[str, Any] | None:

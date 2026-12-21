@@ -117,7 +117,7 @@ not name, and counts as a failure; any 2xx answer is a delivery. Headers:
      "sent_at_ms": ..., "run_id": ..., "evidence": "<absolute path>", "run_state": "unhealthy",
      "kind": "non_finite", "class": "invariant", "step": 412, "rank": 0, "ranks": [0],
      "new_ranks": [0], "assessment": null, "summary": "<one line>",
-     "incident": {<as in the evidence file>}}
+     "incident": {<as in the evidence file, its batch without the sample references>}}
 
 `id` names the delivery, the same on every try, and is what it has always been. `mcp_id` (from
 Nov 22, 2026, wave AH; a key added to version 1) names the incident for the MCP server: pass it
@@ -177,6 +177,7 @@ from typing import Any, Callable, Iterable, Mapping
 from .jsontext import loads as _json_loads
 from .flight_proxy import _urllib_proxy_unusable, proxy_unusable_words
 from .evidence_common import ALL_RANKS_VIEW, _rank_ranges
+from .evidence_batches import without_references
 from .evidence_kinds import INCIDENT_CLASSES, incident_class
 from .evidence_summary import _group_line
 from .evidence_records import json_safe, replace_atomically
@@ -796,7 +797,7 @@ class Trigger:
             "new_ranks": [r for r in delivery["ranks"] if isinstance(r, int)],
             "assessment": unit["assessment"],
             "summary": unit["summary"],
-            "incident": unit["incident"],
+            "incident": without_references(unit["incident"]),
         })
 
     def _failed(self, delivery: dict[str, Any], target: str, what: str) -> None:

@@ -25,7 +25,8 @@ def test_finite_gradients_do_not_hide_bad_loss(step, bad):
     result = tq.build_evidence(rows)
     loss = {"name": "objective", "value": bad, "contributions": 2}
     assert _hits(result) == [{"kind": "non_finite", "class": "invariant", "step": step,
-                              "layers": [], "gradients": [], "training_loss": loss}]
+                              "layers": [], "gradients": [], "training_loss": loss,
+                              "batch": ev.batch_identity({"step": step})}]
     assert result["training_loss"]["first_non_finite"] == {"attempt": 0, "step": step, **loss}
     assert result["kind_checks"]["non_finite"]["records"] == 5
 

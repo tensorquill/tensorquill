@@ -22,6 +22,7 @@ from .kind_support import PROVEN_WORDS, _incident_proven
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
+from . import evidence_batches as _ev_batches
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
 from . import evidence_weights as _ev_weights
@@ -1176,6 +1177,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(incident_line(incident))
             lines += _scalar_lines(incident)
             lines += _proven_lines(incident, "  ")
+            lines += _ev_batches.batch_lines(incident)
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None
@@ -1275,6 +1277,10 @@ def _group_line(group: Mapping[str, Any]) -> str:
     return text
 
 
+def _batch_lines(group: Mapping[str, Any]) -> list[str]:
+    return ["  " + line for line in _ev_batches.batch_lines(group["incident"])]
+
+
 _STORE_WORDS = {
     "current": "every rank's report from tensorquill-server is current",
     "whence": "from tensorquill-server's current reports",
@@ -1357,7 +1363,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                  f" {_ev_common._rank_ranges([int(n) for n in stopped], 8)} ({_ev_common._rank_ranges(counted, 8)}):"
         )
         for group in common:
-            lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    ")]
+            lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    "), *_batch_lines(group)]
     if partial:
         lines.append("Only on some ranks:")
         for group in partial[:SUMMARY_PARTIAL_LINES]:
@@ -1366,6 +1372,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                    else f"ranks {_ev_common._rank_ranges(ranks, 8)} ({len(ranks)} of {len(counted)})")
             lines.append(f"  - {who}: {_group_line(group)}")
             lines += _proven_lines(group["incident"], "    ")
+            lines += _batch_lines(group)
         rest = partial[SUMMARY_PARTIAL_LINES:]
         if rest:
             kinds: dict[str, int] = {}

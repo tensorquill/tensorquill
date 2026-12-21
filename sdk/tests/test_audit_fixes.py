@@ -146,7 +146,7 @@ def test_bug2_bounded_report_marks_dropped_kinds_not_checked(tmp_path):
     full_len = len(judge_mod.report_body(report))
     empty_probe = {**report, "incidents": []}
     empty_len = len(judge_mod.report_body(empty_probe))
-    partial_cap = empty_len + 2200
+    partial_cap = empty_len + 2600
     assert empty_len + 400 < partial_cap < full_len
 
     def round_trip(body: bytes, sub: str) -> tuple[dict, dict]:

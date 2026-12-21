@@ -52331,6 +52331,19 @@
   "identified_loss_overflow_on_a_skip": {
    "expected": {
     "incident": {
+     "batch": {
+      "attempt": 0,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 1,
+      "with_references": null
+     },
      "gradients": [],
      "kind": "non_finite",
      "layers": [
@@ -53911,6 +53924,19 @@
     "incident": {
      "affected": 1,
      "affected_steps": 1,
+     "batch": {
+      "attempt": 0,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 80,
+      "with_references": null
+     },
      "kind": "activation_spike",
      "modules": [
       {
@@ -54934,6 +54960,19 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 60,
+      "with_references": null
+     },
      "grad_norm": 0.98,
      "kind": "grad_spike",
      "parameters": [
@@ -55604,6 +55643,19 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 60,
+      "with_references": null
+     },
      "grad_norm": 9.8,
      "kind": "grad_spike",
      "parameters": [
@@ -56274,6 +56326,19 @@
    "expected": {
     "incident": {
      "baseline": 1.0,
+     "batch": {
+      "attempt": 0,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 12,
+      "with_references": null
+     },
      "grad_norm": 10.2,
      "kind": "grad_spike",
      "parameters": [
@@ -60717,6 +60782,19 @@
    "expected": {
     "incident": {
      "baseline": 0.00022920000000000004,
+     "batch": {
+      "attempt": 1,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 105,
+      "with_references": null
+     },
      "change": 0.04712,
      "grad_norm": 40.0,
      "grad_norm_before": 1.07,
@@ -64151,6 +64229,19 @@
    "expected": {
     "incident": {
      "baseline": 0.00022920000000000004,
+     "batch": {
+      "attempt": 1,
+      "hash": null,
+      "incomplete": [
+       "no batch was recorded for this update"
+      ],
+      "microbatches": null,
+      "noted": null,
+      "rank": 0,
+      "references": [],
+      "step": 105,
+      "with_references": null
+     },
      "change": 0.04712,
      "grad_norm": 40.0,
      "grad_norm_before": 1.07,

@@ -144,7 +144,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
         "description": (
             "Call this first. Lists what TensorQuill's detectors found in the run: each incident's id, kind, class"
             " (invariant, anomaly or observation), first step and `where` (the MoE layer and router with expert"
-            " numbers, or the parameters or modules it names), in the order the evidence lists them. Also gives the"
+            " numbers, or the parameters or modules it names), in the order the evidence lists them. A non_finite,"
+            " grad_spike, activation_spike or update_spike has `batch`: get_incident's, without its references. Also gives the"
             " run state with its reasons, what was not checked, and a text summary. An empty list is not by itself"
             " \"no failure\": read the run state's reasons and `kinds`. With no incidents, a state of healthy means"
             " the recorded steps were judged and nothing was found, for the kinds listed under `kinds.checked`"
@@ -200,7 +201,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " calls that show the data behind it, with the rank to read." + _INCIDENT_BLOCKS_WORDS + _SCORES_WORDS
             + " By its kind it also carries the measurement that bears on it (`gradient_trend` for grad_spike,"
             " `update_trends` and `weight_jumps` for update_spike, `attention_trends` for the attention kinds): a"
-            " description, never a finding."
+            " description, never a finding. A non_finite, grad_spike, activation_spike or update_spike names under"
+            " `incident.batch` the batch its update drew: the `rank`, `attempt` and `step` it belongs to, the `hash` of"
+            " the batch's sample ids, how many `microbatches`, and the `references` the job chose to record. What is"
+            " missing is said under `incomplete`. It says what the update drew, not that the batch caused the"
+            " incident. For ranks that share an incident it is one rank's, the `rank` it names."
         ),
         "inputSchema": {
             "type": "object",

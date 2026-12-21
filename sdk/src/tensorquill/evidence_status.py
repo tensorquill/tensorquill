@@ -28,6 +28,7 @@ from .runs_not_stored import rows_not_newer_note
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
+from . import evidence_batches as _ev_batches
 from . import evidence_trends as _ev_trends
 from . import evidence_liveness as _ev_liveness
 from . import evidence_thresholds as _ev_thresholds
@@ -252,6 +253,8 @@ def read_server_report(
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
     if isinstance(loss := report.get("training_loss"), Mapping) and "first_non_finite" not in loss:
         return result("unusable", "the report predates the training loss verdict", report)
+    if any(isinstance(i, dict) and i.get("kind") in _ev_batches.KINDS and "batch" not in i for i in report["incidents"]):
+        return result("unusable", _ev_batches.OLDER_REPORT, report)
     absent = [kind for kind in _ev_kinds.SERVER_KINDS if kind not in (report.get("checked") or ())]
     if absent:
         return result("unusable", f"the server's report does not cover {', '.join(absent)} (an older server wrote it)", report)

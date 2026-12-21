@@ -1294,6 +1294,9 @@
     "watchdog::missing_rank_lookup_tests::lock_hold_timings"
   ],
   "page": [
+    "the incident view draws the batch as text and leaves it out of the record's fields",
+    "a numerical incident's batch is said in the summary's words, with its rank, attempt and step",
+    "a batch that is not known is said with its reason, an older report's too, and no other kind has one",
     "an unavailable local sample cannot become a measured update",
     "rounding fractions reject inconsistent evidence and explain empty denominators",
     "local rounding results render as text and late reads cannot overwrite a newer selection",

@@ -199,8 +199,9 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
 
 
 def _without_scalars(incident: Mapping[str, Any]) -> dict[str, Any]:
-    """The logged values around an incident are each rank's own data and differ by construction."""
-    return {k: v for k, v in incident.items() if k != "scalars"}
+    """The logged values around an incident and the batch its update drew are each rank's own data and differ by
+    construction."""
+    return {k: v for k, v in incident.items() if k not in ("scalars", "batch")}
 
 
 def _empty_step_ranges(incident: Mapping[str, Any]) -> Iterable[tuple[int, int]]:
@@ -261,8 +262,8 @@ def _group_incidents(
     Incidents with the same identity are one group with the ranks that show it; those that
     differ in kind, step or what they name are separate groups, so an incident on one rank is
     listed with that rank alone. A group holds one incident, the first rank's, and says whether
-    the other ranks' incidents differ from it in their numbers (not counting `scalars`: the
-    incident's logged context is the first rank's).
+    the other ranks' incidents differ from it in their numbers (not counting `scalars` and `batch`:
+    the incident's logged context and its batch are the first rank's, which `batch` names).
     """
     groups: dict[str, dict[str, Any]] = {}
     for number in judged:

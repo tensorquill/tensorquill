@@ -59,7 +59,7 @@ def _store(tmp_path: Path, entries: list[dict], incidents: dict[int, list[dict]]
 
 
 STARTED_AGAIN = {"attempt": 2, "last_step": None, "attempt_without_steps": True}
-NAN = {"kind": "non_finite", "step": 5, "layers": ["a"], "grads": []}
+NAN = {"kind": "non_finite", "step": 5, "layers": ["a"], "grads": [], "batch": ev.batch_identity({"step": 5})}
 
 
 def test_l6_a_rank_started_again_is_not_judged_in_the_all_ranks_evidence(tmp_path):

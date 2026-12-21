@@ -9,7 +9,7 @@ export {
   isLive, LIVE_STATES, livenessLead, rankColumns, rankMark, rankNotes, ranksSentence, STATE_WORDS, stateWords,
 } from "./logic/ranks.js";
 export {
-  capSentence, findIncident, incidentKey, incidentKeys, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
+  batchFacts, capSentence, findIncident, incidentKey, incidentKeys, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
   locationText, mergeIncidents, rankText, SENTENCE_CAP, stoppedRanks,
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";

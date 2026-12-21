@@ -238,6 +238,7 @@ def test_identical_incidents_on_every_rank_are_one_group_that_names_the_ranks(tm
         "Common to all 4 judged ranks (0-3):",
         "  - NaN or Inf at step 30 in blk2",
         "    Rule proven: caught a planted failure on a GPU run.",
+        "    Batch drawn for this update (rank 0, attempt 1, step 30): not identified. Incomplete: no batch was recorded for this update.",
         "Compute at risk: not available from a store's report.",
         "By class: invariant non_finite",
     ]
@@ -255,7 +256,9 @@ def test_the_same_fault_with_different_numbers_is_still_one_group_and_says_whose
     assert round(group["incident"]["ratio"]) == 8
     lines = without_count(summary)
     assert lines[2].startswith("  - Gradient spike at step 40: norm 8") and lines[2].endswith("(rank 0's numbers)")
-    assert lines[3:] == ["    Rule proven: caught a planted failure on a GPU run.", "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)"]
+    assert lines[3:] == ["    Rule proven: caught a planted failure on a GPU run.",
+                         "    Batch drawn for this update (rank 0, attempt 1, step 40): not identified. Incomplete: no batch was recorded for this update.",
+                         "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)"]
     assert run.server.terminate() == 0
 
 
@@ -275,6 +278,7 @@ def test_an_incident_on_one_rank_only_is_named_and_the_others_are_listed_as_havi
         # The score's words follow the ratio (rules contract, part 1; wave AD's trial).
         "  - rank 2 only: Gradient spike at step 40: norm 8, 8× the median of recent steps (score 85.8)",
         "    Rule proven: caught a planted failure on a GPU run.",
+        "    Batch drawn for this update (rank 2, attempt 1, step 40): not identified. Incomplete: no batch was recorded for this update.",
         "No incidents on ranks 0-1, 3 (3 of 4 judged).",
         "By class: observation grad_spike (observations claim no failure and do not make the run unhealthy)",
     ]
@@ -309,8 +313,10 @@ def test_the_same_kind_at_the_same_step_naming_different_things_is_two_groups(tm
         "Only on some ranks:",
         "  - ranks 0-2 (3 of 4): NaN or Inf at step 30 in blk2",
         "    Rule proven: caught a planted failure on a GPU run.",
+        "    Batch drawn for this update (rank 0, attempt 1, step 30): not identified. Incomplete: no batch was recorded for this update.",
         "  - rank 3 only: NaN or Inf at step 30 in blk3",
         "    Rule proven: caught a planted failure on a GPU run.",
+        "    Batch drawn for this update (rank 3, attempt 1, step 30): not identified. Incomplete: no batch was recorded for this update.",
         "Compute at risk: not available from a store's report.",
         "By class: invariant non_finite",
     ]
@@ -995,25 +1001,27 @@ def test_when_every_rank_has_a_different_incident_the_summary_is_still_a_few_lin
     template = stored_template(tmp_path)
     run = fabricated_run(
         tmp_path / "f", 64, 2000, template,
-        lambda rank: [{"kind": "non_finite", "step": 100 + rank, "layers": [f"blk{rank}"], "gradients": []}],
+        lambda rank: [{"kind": "non_finite", "step": 100 + rank, "layers": [f"blk{rank}"], "gradients": [],
+                       "batch": ev.batch_identity({"rank": rank, "attempt": 1, "step": 100 + rank})}],
     )
     out = tmp_path / "all.json"
     watch(run, out, interval=0.0, polls=1, rank="all")
     evidence = json.loads(out.read_text())
     assert len(evidence["incident_groups"]) == 64 and [g["ranks"] for g in evidence["incident_groups"]][:2] == [[0], [1]]
     lines = incident_summary(evidence).splitlines()
-    # Each group listed has the line under it that says how its kind's rule has been proven.
-    assert len(lines) == 1 + 1 + 2 * ev.SUMMARY_PARTIAL_LINES + 1 + 1 + 1 + 1 == 22
+    # Each group listed has two lines under it: how its kind's rule has been proven, and its batch.
+    assert len(lines) == 1 + 1 + 3 * ev.SUMMARY_PARTIAL_LINES + 1 + 1 + 1 + 1 == 30
     assert lines[0] == "64 distinct incidents on 64 of 64 ranks; every rank's report from tensorquill-server is current through step 1999."
-    assert lines[2] == "  - rank 0 only: NaN or Inf at step 100 in blk0" and lines[16] == "  - rank 7 only: NaN or Inf at step 107 in blk7"
-    assert lines[3] == lines[17] == "    Rule proven: caught a planted failure on a GPU run."
-    assert lines[18] == "  - and 56 more distinct incidents on other ranks (non_finite x56); see incident_groups in the evidence file"
-    assert lines[19] == "Compute at risk: not available from a store's report."
-    assert lines[20] == "By class: invariant non_finite"
-    assert re.match(r"\d+ of 40 kinds checked on all 64 ranks, ", lines[21]) and len(lines[21]) < 400, lines[21]
+    assert lines[2] == "  - rank 0 only: NaN or Inf at step 100 in blk0" and lines[23] == "  - rank 7 only: NaN or Inf at step 107 in blk7"
+    assert lines[3] == lines[24] == "    Rule proven: caught a planted failure on a GPU run."
+    assert lines[26] == "  - and 56 more distinct incidents on other ranks (non_finite x56); see incident_groups in the evidence file"
+    assert lines[27] == "Compute at risk: not available from a store's report."
+    assert lines[28] == "By class: invariant non_finite"
+    assert re.match(r"\d+ of 40 kinds checked on all 64 ranks, ", lines[29]) and len(lines[29]) < 400, lines[29]
     # Common and partial together: ten incidents on every rank and one extra on rank 5 only.
     run = fabricated_run(tmp_path / "g", 64, 2000, template, lambda rank: template["incidents"] + (
-        [{"kind": "non_finite", "step": 9, "layers": ["x"], "gradients": []}] if rank == 5 else []))
+        [{"kind": "non_finite", "step": 9, "layers": ["x"], "gradients": [],
+          "batch": ev.batch_identity({"rank": 5, "attempt": 1, "step": 9})}] if rank == 5 else []))
     watch(run, out, interval=0.0, polls=1, rank="all")
     lines = incident_summary(json.loads(out.read_text())).splitlines()
     assert lines[0].startswith("11 distinct incidents on 64 of 64 ranks") and lines.count("Only on some ranks:") == 1

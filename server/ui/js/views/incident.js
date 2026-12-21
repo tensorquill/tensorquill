@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchFacts, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
   locationText, plural, provenLabel, rankText, routeHash, routerFor, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -104,6 +104,8 @@ export async function render(target, route, ctx, again) {
   const chartPart = h("section", { class: "chart-part", "aria-label": "The series" });
   view.push(chartPart);
   view.push(atStep(incident));
+  const batch = batchPart(incident);
+  if (batch) view.push(batch);
   view.push(fieldsPart(incident));
   target.replaceChildren(...view);
   const caption = ribbonCaption(target, data, lastKnown(null, 0));
@@ -274,7 +276,18 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
   return row;
 }
 
-const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars"]);
+export function batchPart(incident) {
+  const facts = batchFacts(incident);
+  if (!facts) return null;
+  const samples = h("dl", { class: "fields" });
+  for (const { microbatch, text } of facts.samples) {
+    samples.append(h("dt", null, "Microbatch " + microbatch), h("dd", null, h("span", { class: "code" }, breakable(text))));
+  }
+  return h("section", { class: "part", "aria-labelledby": "batch-head" }, h("h2", { id: "batch-head" }, "The batch"),
+    h("p", { class: "prose" }, breakable(facts.sentence)), facts.samples.length ? samples : null);
+}
+
+const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "batch"]);
 
 export function fieldsPart(incident) {
   const list = h("dl", { class: "fields" });

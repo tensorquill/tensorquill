@@ -56,7 +56,8 @@ def wider_window(folder: Path, rank: int = 0) -> None:
 
 def spike_at_last_step(folder: Path, rank: int = 0) -> None:
     edit_json(folder / f"rank={rank}" / "incidents.json",
-              lambda r: r.update(incidents=[{"kind": "non_finite", "step": 59, "tensor": "loss"}]))
+              lambda r: r.update(incidents=[{"kind": "non_finite", "step": 59, "tensor": "loss",
+                                           "batch": ev.batch_identity({"step": 59})}]))
 
 
 def ranks_entry(folder: Path, rank: int, **said) -> None:

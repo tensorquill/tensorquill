@@ -1004,7 +1004,7 @@ def test_a_kind_checked_on_some_ranks_only_says_when_those_ranks_are_still_warmi
 
 def test_an_incident_on_a_rank_with_enough_history_is_not_called_a_faster_rules(tmp_path):
     spike = {"kind": "grad_spike", "step": 40, "grad_norm": 9.0, "baseline": 1.0, "ratio": 9.0, "parameters": [],
-             "spike_count": 1, "spike_steps": [40]}
+             "spike_count": 1, "spike_steps": [40], "batch": ev.batch_identity({"step": 40})}
     early = {**spike, "step": 3, "spike_steps": [3]}
     folder = hand_store(tmp_path, {0: steps(60), 1: steps(5)}, incidents={0: [spike]})
     _, summary, status = three_ways(folder, tmp_path)

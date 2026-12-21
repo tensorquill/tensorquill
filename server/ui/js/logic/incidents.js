@@ -177,6 +177,39 @@ function ownParts(incident) {
   return parts.sort();
 }
 
+const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spike"];
+const IDS_SHOWN = 8;
+
+function sampleText(reference) {
+  for (const key of ["indices", "ids"]) {
+    const values = reference[key];
+    if (!Array.isArray(values) || !values.length) continue;
+    const total = Math.max(Number.isSafeInteger(reference[key + "_truncated"]) ? reference[key + "_truncated"] : 0, values.length);
+    return values.slice(0, IDS_SHOWN).map((value) => JSON.stringify(value)).join(", ") +
+      (total > IDS_SHOWN ? " and " + (total - IDS_SHOWN) + " more" : "");
+  }
+  return ["batch_index", "shard", "offset"].filter((key) => key in reference)
+    .map((key) => key + " " + JSON.stringify(reference[key])).join(", ");
+}
+
+// The batch the incident's update drew, in the summary's words: a sentence and each microbatch's samples. Null for a
+// kind that names no batch. It never says the batch caused the event.
+export function batchFacts(incident) {
+  if (!BATCH_KINDS.includes(incident.kind)) return null;
+  const held = incident.batch;
+  const block = held && typeof held === "object" && !Array.isArray(held) ? held : { incomplete: ["the report predates batch identity"] };
+  const why = Array.isArray(block.incomplete) ? block.incomplete : [];
+  const references = Array.isArray(block.references) ? block.references.filter((item) => item && typeof item === "object") : [];
+  return {
+    sentence: "Batch drawn for this update" +
+      ("rank" in block ? " (rank " + block.rank + ", attempt " + block.attempt + ", step " + block.step + ")" : "") +
+      ": " + (block.hash || "not identified") +
+      (typeof block.microbatches === "number" ? ", " + block.microbatches + (block.microbatches === 1 ? " microbatch" : " microbatches") : "") +
+      (why.length ? ". Incomplete: " + why.join("; ") : "") + ".",
+    samples: references.map((reference) => ({ microbatch: reference.mb, text: sampleText(reference) })),
+  };
+}
+
 export function incidentKey(incident) {
   const own = LIVENESS_KINDS.includes(incident.kind) ? [] : ownParts(incident);
   return own.length ? addressKey(incident) + "~" + own.join(":") : addressKey(incident);

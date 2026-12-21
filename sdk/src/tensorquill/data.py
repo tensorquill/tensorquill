@@ -954,6 +954,8 @@ class DataStep:
         self, acc: _TokenStatsAccumulator, resolved: Mapping[tuple[int, str], int] | None = None
     ) -> dict[str, Any]:
         out: dict[str, Any] = {"batches": self.batches}
+        if self.trained != self.batches:
+            out["train_batches"] = self.trained
         if self.batches and self._known:
             out["batch_hash"] = (MIXED_PREFIX if self._mixed else HASH_PREFIX) + self._hash.hexdigest()
         out.update(self.fields)
