@@ -17,22 +17,20 @@ from torchtitan.models.common.rope import ComplexRoPE
 from torchtitan.training_engine import TrainingEngine
 
 from _titan_cpu import Scale, checkpoints, config, model, validation
-from _titan_proof import batches, collator
+from _titan_proof import batches, collator, history, records, train
 from _titan_regions import Trace
-from tensorquill.integrations.torchtitan import build_trainer
 import tensorquill as tq
 
 
 class Block(nn.Module):
     def __init__(self):
         super().__init__()
-        self.embed = nn.Embedding(32, 4)
-        self.rope = ComplexRoPE.Config(dim=4, max_context_length=16).build()
+        self.weight = nn.Parameter(torch.randn(32, 4))
         self.activation = SwiGLU.Config().build()
 
-    def forward(self, tokens):
-        x = self.embed(tokens).unsqueeze(1)
-        q, k = self.rope(x, x.clone(), torch.arange(len(tokens)))
+    def forward(self, tokens, rope):
+        x = nn.functional.embedding(tokens, self.weight).unsqueeze(1)
+        q, k = rope(x, x.clone(), torch.arange(len(tokens)))
         return self.activation(torch.cat((q, k), dim=1))
 
 
@@ -40,11 +38,12 @@ class Decoder(Scale):
     def __init__(self):
         nn.Module.__init__(self)
         self.layers = nn.ModuleList([Block()])
+        self.rope = ComplexRoPE.Config(dim=4, max_context_length=16).build()
         self.lm_head = nn.Linear(4, 2, bias=False)
         nn.init.zeros_(self.lm_head.weight)
 
     def forward(self, tokens):
-        return self.layers[0](tokens)
+        return self.layers[0](tokens, self.rope)
 
 
 def initialize(engine, **kwargs):
@@ -58,8 +57,8 @@ def initialize(engine, **kwargs):
 
 
 def run(arm):
+    report = history(arm, 0, -1, 16)
     trace = Trace()
-    trace.snapshot()
     torch.manual_seed(42)
     torch.use_deterministic_algorithms(True)
     patch = pytest.MonkeyPatch()
@@ -78,25 +77,9 @@ def run(arm):
     patch.setattr(type(cfg.dataloader), "build",
                   lambda self, **kw: batches(groups if self is cfg.dataloader else groups[:1]))
     sink = tq.MemorySink()
-    trainer = build_trainer(cfg, sink=sink, every=2, weights=1, layers=["layers.0"])
-    engine = trainer.engine
-    trace.layers = {"layers.0": engine.model_parts[0].layers[0]}
-    load = engine.load_checkpoint
-
-    def start():
-        trace.boundary("load")
-        result = load()
-        trace.boundary("train")
-        return result
-
-    engine.load_checkpoint = start
-    try:
-        trainer.train()
-    finally:
-        trace.boundary("close")
-        trainer.close()
-        trace.boundary("closed")
-    torch.save(dict(trace.report(), arm=arm, rows=sink.records), "report.pt")
+    train(cfg, trace, report, sink)
+    records(report, sink.records)
+    torch.save(report, "report.pt")
 
 
 if __name__ == "__main__":

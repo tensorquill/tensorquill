@@ -849,3 +849,53 @@ def test_titan_hooks_precede_every_regional_trace(titan_runs):
     from _titan_regions import check_hooks
 
     check_hooks(titan_runs("on"), blocks=1)
+
+
+def test_titan_executes_the_three_compiled_regions(titan_runs):
+    from _titan_regions import check_regions
+
+    for arm in ("off", "repeat", "on"):
+        check_regions(titan_runs(arm), blocks=1)
+    base = titan_runs("off")
+    for arm in ("repeat", "on"):
+        other = titan_runs(arm)
+        for key in ("events", "caches", "compiler"):
+            assert base[key] == other[key], key
+
+
+def test_titan_comparisons_require_fresh_matched_processes(titan_runs):
+    from _titan_proof import check_match
+
+    base = titan_runs("off")
+    for arm in ("repeat", "on"):
+        other = titan_runs(arm)
+        check_match(base, other)
+    with pytest.raises(AssertionError, match="process"):
+        check_match(base, base)
+    for key in ("seed", "backend", "cache", "precision", "rank"):
+        bad = dict(other, **{key: base[key] if key == "cache" else "changed"})
+        with pytest.raises(AssertionError, match=key):
+            check_match(base, bad)
+    with pytest.raises(AssertionError, match="initial"):
+        check_match(base, dict(other, initial=dict(other["initial"], weights=other["final"])))
+    with pytest.raises(AssertionError, match="inputs"):
+        check_match(base, dict(other, inputs=list(reversed(other["inputs"]))))
+
+
+def test_titan_training_reuses_regions_after_the_probe(titan_runs):
+    import math
+    import torch
+    from _titan_proof import check_match, check_probe
+    from _titan_regions import check_regions
+
+    off = titan_runs("off")
+    assert off["steps"] == list(range(1, 8)) and off["validation"] == [1, 2, 4, 6]
+    assert off["saves"] == [1, 2, 4, 6, 7]
+    assert off["updates"][0]["loss"].item() == pytest.approx(math.log(2), abs=1e-6)
+    assert not torch.equal(off["initial"]["weights"]["lm_head.weight"], off["final"]["lm_head.weight"])
+    for arm in ("plain_probe", "probe"):
+        run = titan_runs(arm)
+        check_regions(run, blocks=1)
+        check_match(off, run)
+        check_probe(off, run, blocks=1)
+    assert titan_runs("plain_probe")["probes"] == titan_runs("probe")["probes"]
