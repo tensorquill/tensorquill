@@ -63,11 +63,13 @@ class Inputs:
 def runtime(engine):
     engine.device = torch.device("cpu")
     engine.parallelism_context = SimpleNamespace(
-        dp_enabled=False, pp_enabled=False, dp_cp_enabled=False, dp_replicate_enabled=False, cp=1,
+        dp_enabled=False, pp_enabled=False, dp_cp_enabled=False, dp_replicate_enabled=False, cp=1, non_data_parallel_size=1,
         activate_spmd=lambda **kw: nullcontext(), get_optional_mesh=lambda name: None)
     engine.garbage_collector = SimpleNamespace(run=lambda step: None)
     engine.device_memory_monitor = SimpleNamespace(
-        get_peak_stats=lambda: SimpleNamespace(max_reserved_gib=0., max_reserved_pct=0.))
+        device_name="CPU", reset_peak_stats=lambda: None,
+        get_peak_stats=lambda: SimpleNamespace(max_reserved_gib=0., max_reserved_pct=0., max_active_gib=0.,
+                                               max_active_pct=0., num_alloc_retries=0, num_ooms=0))
 
 
 def model(engine, **kwargs):
@@ -93,10 +95,8 @@ def config(patch, root, *, values=(1, 3, 1, 3, 1, 3, 99), freq=2):
     patch.setattr(utils, "device_type", "cpu")
     patch.setattr(type(cfg.tokenizer), "build", lambda self, **kw: None)
     patch.setattr(type(cfg.dataloader), "build", lambda self, **kw: Inputs(values))
-    patch.setattr(type(cfg.metrics), "build", lambda self, **kw: SimpleNamespace(
-        color=None, gpu_peak_flops=1, ntokens_since_last_log=0, data_loading_times=[],
-        step_last_log=None, should_log=lambda n: n == 1 or n % freq == 0, reset=lambda: None,
-        log=lambda *args, **kwargs: None, close=lambda: None))
+    cfg.metrics.log_freq = freq
+    patch.setattr(utils, "get_peak_flops", lambda name: 1)
     return cfg
 
 
@@ -131,6 +131,71 @@ def attempt(patch, root, load, *, exclude=()):
     return {"cursor": start, "weight": weight, "steps": [r for r in sink.records if "seq" not in r]}
 
 
+def validation(patch, cfg):
+    from torchtitan.components.validator import Validator
+    import time
+    from torchtitan import trainer
+
+    cfg.validator = Validator.Config(freq=2, steps=1)
+    patch.setattr(type(cfg.dataloader), "build",
+                  lambda self, **kw: Inputs([8] if self is not cfg.dataloader else [1, 3] * 3))
+    patch.setattr(trainer.dist_utils, "set_pg_timeouts", lambda **kw: None)
+    patch.setattr(trainer, "time", SimpleNamespace(
+        sleep=lambda seconds: None, perf_counter=time.perf_counter))
+    patch.setattr(torch.distributed, "get_rank", lambda *a, **kw: 0)
+    return cfg
+
+
+def twin(patch, root, freq):
+    import tensorquill as tq
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    folder = root / "checkpoint"
+    options = dict(run_id="twins", every=2, grads=True, updates=True, mirror_scalars=False,
+                   auto_step=False, clip_norm=False, start_step=1)
+    model = Scale()
+    optimizer = torch.optim.AdamW(model.parameters(), lr=.25, betas=(0., 0.), eps=1e-8, weight_decay=0.,
+                                  fused=False)
+    with tq.init(model, optimizers=[optimizer], sink=tq.JsonlSink(root / "plain.jsonl"), **options) as s:
+        for n, rate in enumerate((.25, .1875, .125), 1):
+            optimizer.zero_grad()
+            total = torch.zeros(())
+            for value in (1, 3):
+                loss = model(torch.full((2,), value)).sum() / 4
+                loss.backward()
+                total.add_(loss.detach())
+                s.data(input_tokens=2, pad_tokens=0, loss_tokens=2)
+            s.record_grads()
+            optimizer.param_groups[0]["lr"] = rate
+            norm = nn.utils.clip_grad_norm_(model.parameters(), 1., foreach=True)
+            optimizer.step()
+            s.record_updates(optimizer)
+            s.record_grad_norm(norm, whole=True)
+            s.log({"train/loss": total})
+            s.step(step=n, lr=[rate], microbatches=2)
+            if n == 1 or n % freq == 0:
+                s.log({"loss_metrics/global_avg_loss": total.item(), "loss_metrics/global_max_loss": total.item()}, step=n, whole=True)
+            with s.phase("checkpoint"):
+                if n in (2, 3):
+                    s.checkpoint_manifest({"components": {}, "contents": {"state": "unavailable", "why": "layout"}},
+                                          folder=folder / f"step-{n}")
+            if n in (1, 2):
+                with s.phase("eval"), s.not_a_step(), torch.no_grad():
+                    model.eval()
+                    value = float(model(torch.full((2,), 8)).mean())
+                    s.log({"validation_metrics/loss": value}, step=n, whole=True)
+                    model.train()
+    assert model.layers[0].weight.item() == .4375
+    cfg = validation(patch, checkpoints(config(patch, root, freq=freq)))
+    actual = build_trainer(cfg, sink=tq.JsonlSink(root / "actual.jsonl"), every=2, grads=True,
+                           updates=True, record_folder=True, run_id="twins")
+    try:
+        actual.train()
+        assert actual.engine.model_parts[0].layers[0].weight.item() == .4375
+    finally:
+        actual.close()
+
+
 if __name__ == "__main__":
     import json
     from pathlib import Path
@@ -139,4 +204,7 @@ if __name__ == "__main__":
 
     with pytest.MonkeyPatch.context() as patch:
         root = Path(sys.argv[1])
-        (root / "restart.json").write_text(json.dumps(attempt(patch, root, 2)))
+        if len(sys.argv) == 2:
+            (root / "restart.json").write_text(json.dumps(attempt(patch, root, 2)))
+        else:
+            twin(patch, root, int(sys.argv[2]))

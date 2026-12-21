@@ -16,6 +16,42 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
     hook = None
     optimizing = False
 
+    bindings = []
+
+    def bind(owner, name, wrapper):
+        bindings.append((owner, name, wrapper))
+        setattr(owner, name, wrapper)
+
+    def observe_trainer():
+        metrics = trainer.metrics_processor
+        train_log = metrics.log
+        eval_log = metrics.log_validation
+
+        def log(step, global_avg_loss, global_max_loss, *args, **kwargs):
+            result = train_log(step, global_avg_loss, global_max_loss, *args, **kwargs)
+            forward(step, {"loss_metrics/global_avg_loss": global_avg_loss,
+                           "loss_metrics/global_max_loss": global_max_loss})
+            return result
+
+        def log_validation(loss, step, *args, **kwargs):
+            result = eval_log(loss, step, *args, **kwargs)
+            forward(step, {"validation_metrics/loss": loss})
+            return result
+
+        def forward(step, values):
+            session.log(values, step=step, whole=True)
+
+        bind(metrics, "log", log)
+        bind(metrics, "log_validation", log_validation)
+        if trainer.config.validator is not None:
+            validate = trainer.validator.validate
+
+            def evaluating(*args, **kwargs):
+                with session.phase("eval"), session.not_a_step():
+                    return validate(*args, **kwargs)
+
+            bind(trainer.validator, "validate", evaluating)
+
     def updated(optimizer, args, kwargs):
         if optimizing:
             session.record_updates(optimizer)
@@ -53,6 +89,10 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             session = tq.init(self.model_parts[0], auto_step=False, start_step=start, clip_norm=False,
                               mirror_scalars=False, optimizers=list(self.optim.optimizers),
                               pinned_flush=self.device.type == "cuda", **init_kwargs)
+            if isinstance(session, tq.DisabledSession):
+                session = None
+                return loaded
+            observe_trainer()
             if session.updates:
                 hook = next(iter(self.optim.optimizers)).register_step_post_hook(updated)
             if loaded:
@@ -102,10 +142,15 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if session is not None:
                 if hook is not None:
                     hook.remove()
+                for owner, name, wrapper in bindings:
+                    if getattr(owner, name) is wrapper:
+                        delattr(owner, name)
+                bindings.clear()
                 session.close()
             super().close()
 
     class _Trainer(Trainer):
         engine_cls = _Engine
 
-    return _Trainer(replace(trainer_config))
+    trainer = _Trainer(replace(trainer_config))
+    return trainer

@@ -481,7 +481,10 @@ def test_the_package_passes_step_to_session_log_only_where_wave_al_put_it():
         *[f"{package}integrations/accelerator.py"] * 2,
         *[f"{package}integrations/huggingface.py"] * 4,
         f"{package}integrations/lightning.py",
-        *[f"{package}integrations/olmo_core.py"] * 3]
+        *[f"{package}integrations/olmo_core.py"] * 3,
+        f"{package}integrations/torchtitan.py"]
+    assert [line for name, line in found if name == f"{package}integrations/torchtitan.py"] == [
+        "session.log(values, step=step, whole=True)"]
     assert sorted(line for name, line in found if name == f"{package}integrations/accelerator.py") == [
         "watch.session.log(metrics, step=step)", "watch.session.log({name: value}, step=step)"]
     assert sorted(line for name, line in found if name == f"{package}integrations/huggingface.py") == [
