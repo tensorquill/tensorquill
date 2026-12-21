@@ -1458,3 +1458,16 @@ def test_legacy_rank_report_retains_its_first_empty_step_after_truncation():
     update, = updates
     assert update["ranks"] == [0, 1]
     assert update["incident"]["all_empty_steps"] == [1]
+
+
+def test_an_entirely_negative_additive_mask_counts_all_padding():
+    batch = {"input_ids": torch.tensor([[1, 2]]), "attention_mask": torch.full((1, 2), -1000.0)}
+    eager = batch_token_stats(batch)
+    assert eager["pad_tokens"] == 2 and eager["non_pad_tokens"] == 0
+    assert eager["padding_only"] is True
+
+    step = DataStep()
+    step.add([0], {}, token_stats=batch_token_stats(batch, defer_device="always"))
+    record = step.record()
+    assert record["pad_tokens"] == 2 and record["non_pad_tokens"] == 0
+    assert record["microbatches"][0]["padding_only"] is True

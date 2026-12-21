@@ -407,3 +407,10 @@ def test_the_block_convention_explains_nested_containers():
     row = next(line for line in (SDK / "README.md").read_text().splitlines()
                if line.startswith("| Repeated blocks on a model |"))
     assert "If a `ModuleDict` directly contains a `ModuleList` or `ModuleDict`, TensorQuill looks inside instead." in row
+
+
+def test_the_mask_convention_allows_padding_at_every_position():
+    row = next(line for line in (SDK / "README.md").read_text().splitlines()
+               if line.startswith("| Batch `attention_mask` and optional pad ID |"))
+    assert ("Every value in an additive mask must be zero or at most −1000, "
+            "with at least one value at most −1000.") in row
