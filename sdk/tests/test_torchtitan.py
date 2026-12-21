@@ -927,5 +927,10 @@ def test_titan_training_reuses_regions_after_the_probe(titan_runs):
         check_regions(run, blocks=1)
         check_match(off, run)
         check_probe(off, run, blocks=1)
+        with pytest.raises(AssertionError, match="head"):
+            check_probe(off, dict(run, probe_forwards=["lm_head"]), blocks=1)
+        with pytest.raises(AssertionError, match="RNG"):
+            modes, rng = run["after"]
+            check_probe(off, dict(run, after=(modes, [rng[0] ^ 1])), blocks=1)
         check_rows(off, run, blocks=1)
     assert titan_runs("plain_probe")["probes"] == titan_runs("probe")["probes"]

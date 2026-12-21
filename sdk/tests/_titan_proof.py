@@ -219,7 +219,15 @@ def track_training(trainer, trace, run, options, first):
                              for name, p in params.items() if p in optimizer.state},
                     scheduler=engine.optim.lr_schedulers.state_dict())
 
+    run["probe_forwards"] = []
+
+    def head(module, args):
+        if trace.phase.startswith("probe:"):
+            run["probe_forwards"].append("lm_head")
+
     def begin(module, args):
+        if trace.phase.startswith("probe:"):
+            run["probe_forwards"].append(("decoder", module.training, torch.is_grad_enabled()))
         if module.training:
             trace.boundary(f"train:{engine.num_completed_steps + 1}:{len(run['outputs']) % 2}")
             run["outputs"].append({})
@@ -235,6 +243,7 @@ def track_training(trainer, trace, run, options, first):
             trace.boundary(f"backward:{engine.num_completed_steps + 1}:{(len(run['outputs']) - 1) % 2}")
 
     model.register_forward_pre_hook(begin)
+    model.lm_head.register_forward_pre_hook(head)
     model.register_forward_hook(end)
     for name, layer in trace.layers.items():
         layer.register_forward_hook(observe_layer(name))
@@ -303,10 +312,20 @@ def track_training(trainer, trace, run, options, first):
                            loss_tokens=int(b.loss_token_counts))
         return result
 
+    def snapshot():
+        modes = {name: m.training for name, m in model.named_modules()}
+        rng = [torch.get_rng_state()]
+        if cuda:
+            rng.append(torch.cuda.get_rng_state(engine.device))
+        return modes, rng
+
     def step():
         trace.boundary(f"optim:{engine.num_completed_steps + 1}")
         grads = {name: local(p.grad) for name, p in params.items() if p.grad is not None}
         rates = [g["lr"] for g in optimizer.param_groups]
+        fourth = len(run["steps"]) == 3
+        if fourth:
+            run["before"] = snapshot()
         if plain:
             plain.record_grads()
         norm = native_step()
@@ -314,6 +333,8 @@ def track_training(trainer, trace, run, options, first):
             plain.record_grad_norm(norm, whole=True)
             plain.log({"train/loss": engine.loss})
             plain.step(step=engine.num_completed_steps, lr=rates, microbatches=2)
+        if fourth:
+            run["after"] = snapshot()
         if sessions:
             run["pinned"].append(sessions[0].pinned_flush)
         run["steps"].append(engine.num_completed_steps)
@@ -374,6 +395,9 @@ def check_probe(base, run, blocks):
     assert [e for e in run["events"] if not e[0].startswith("probe:")] == base["events"]
     assert [c for c in run["caches"] if not c[0].startswith("probe:")] == base["caches"]
     assert run["diagnostics"] == [expected]
+    assert run["probe_forwards"] == [("decoder", False, False)], "one eager eval decoder, no head"
+    for state in (base["before"], base["after"], run["after"]):
+        torch.testing.assert_close(run["before"], state, rtol=0, atol=0, msg="module modes and RNG")
     torch.testing.assert_close(run["probe_input"], run["inputs"][0][0][0], rtol=0, atol=0)
 
 
