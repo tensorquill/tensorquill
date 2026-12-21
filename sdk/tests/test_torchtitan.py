@@ -748,3 +748,104 @@ def test_observer_exception_counts_the_stopped_step_once(tmp_path, monkeypatch, 
         trainer.close()
     assert seen == [1, 2, 3]
     assert len([r for r in sink.records if "seq" not in r]) <= int(after)
+
+
+def test_titan_recipe_requires_all_three_regions_and_synchronous_saves():
+    from _titan_proof import recipe, check_recipe
+
+    for length in (128, 64):
+        cfg = recipe(length, -1)
+        check_recipe(cfg, length, -1)
+        for region in ("loss", "fused_binary_activation", "rope"):
+            bad = recipe(length, -1)
+            bad.model.local_compile_regions.remove(region)
+            with pytest.raises(AssertionError, match=region):
+                check_recipe(bad, length, -1)
+        for field, value in (("checkpointer", None), ("validator", None)):
+            bad = recipe(length, -1)
+            setattr(bad, field, value)
+            with pytest.raises(AssertionError, match=field):
+                check_recipe(bad, length, -1)
+        cfg.checkpointer.async_mode = "async"
+        with pytest.raises(AssertionError, match="synchronous"):
+            check_recipe(cfg, length, -1)
+        cfg = recipe(length, 2)
+        cfg.training.num_tokens_per_train_step //= 2
+        with pytest.raises(AssertionError, match="accumulation"):
+            check_recipe(cfg, length, 2)
+
+
+def test_folded_titan_groups_keep_slots_padding_and_targets_separate(tmp_path, monkeypatch):
+    from _titan_proof import folded_groups, train_folded
+
+    collate, a, b, short = folded_groups()
+    assert a.input.tolist() == [8, 1, 2, 4, 6, 0, 0, 0]
+    assert a.labels.tolist() == [1, -100, 3, 6, 1, -100, -100, -100]
+    assert a.positions.tolist() == [0, 1, 2, 0, 1, 2, 0, 1]
+    assert b.input.tolist() == [2, 2, 2, 0, 0, 0, 0, 0]
+    assert b.labels.tolist() == [2, -100, 1, -100, -100, -100, -100, -100]
+    assert b.positions.tolist() == [0, 1, 2, 0, 1, 2, 3, 0]
+    for batch, real, targets in ((a, 5, 4), (b, 3, 2)):
+        assert batch.padding_mask.tolist() == [False] * real + [True] * (8 - real)
+        assert batch.routing_token_counts.tolist() == [real]
+        assert batch.loss_token_counts.item() == targets
+    with pytest.raises(ValueError, match="exceed"):
+        collate([short] * 3)
+    records, _ = train_folded(monkeypatch, tmp_path, a, b)
+    for row, totals in zip(records, [(16, 8, 8, 6), (16, 10, 6, 4)], strict=True):
+        data = row["data"]
+        assert data["batches"] == row["microbatches"] == 2
+        assert tuple(data[key] for key in ("input_tokens", "pad_tokens", "non_pad_tokens", "loss_tokens")) == totals
+
+
+def test_folded_titan_statistics_follow_completed_updates(tmp_path, monkeypatch):
+    from math import sqrt
+    from _titan_proof import folded_groups, train_folded
+
+    _, a, b, _ = folded_groups()
+    rows, weight = train_folded(monkeypatch, tmp_path, a, b)
+    assert [r["step"] for r in rows] == [1, 2]
+    assert [r["microbatches"] for r in rows] == [2, 2]
+    assert [r["scalars"]["train/loss"] for r in rows] == [4., 1.5]
+    assert [r["lr"] for r in rows] == [[.25], [.1875]]
+    assert weight == .5625
+    for r, before, after, peak, norm in zip(rows, [1., .75], [.75, .5625], [8., 1.5], [4., 2.], strict=True):
+        assert r["grad_norm"] == r["clip_grad_norm"] == norm and r["clip_grad_norm_whole"]
+        assert r["weight_norms"]["layers.0.weight"] == after
+        assert r["probe"]["histograms"]
+        assert r["layers"]["layers.0"] == pytest.approx({
+            "abs_max": peak, "mean": before * .75, "std": before * sqrt(15 / 14), "zero_frac": .625})
+
+
+@pytest.fixture(scope="module")
+def titan_runs(tmp_path_factory):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import torch
+
+    runs = {}
+
+    def run(arm):
+        if arm not in runs:
+            directory = tmp_path_factory.mktemp(arm)
+            env = dict(os.environ, TORCHINDUCTOR_CACHE_DIR=str(directory / "inductor"),
+                       TRITON_CACHE_DIR=str(directory / "triton"), CUDA_CACHE_PATH=str(directory / "cuda"),
+                       PYTHONHASHSEED="42", OMP_NUM_THREADS="2", TORCH_LOGS="graph_breaks,recompiles,guards,cudagraphs")
+            driver = Path(__file__).with_name("_titan_components.py").resolve()
+            with (directory / "log").open("w") as log:
+                process = subprocess.run([sys.executable, "-B", str(driver), arm], env=env, cwd=directory,
+                                         stdout=log, stderr=subprocess.STDOUT, timeout=240)
+            assert process.returncode == 0, (directory / "log").read_text()[-4000:]
+            runs[arm] = torch.load(directory / "report.pt", map_location="cpu", weights_only=True)
+        return runs[arm]
+
+    return run
+
+
+def test_titan_hooks_precede_every_regional_trace(titan_runs):
+    from _titan_regions import check_hooks
+
+    check_hooks(titan_runs("on"), blocks=1)
