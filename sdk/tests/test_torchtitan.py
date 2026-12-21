@@ -748,3 +748,207 @@ def test_observer_exception_counts_the_stopped_step_once(tmp_path, monkeypatch, 
         trainer.close()
     assert seen == [1, 2, 3]
     assert len([r for r in sink.records if "seq" not in r]) <= int(after)
+
+
+def test_titan_recipe_requires_all_three_regions_and_synchronous_saves():
+    from _titan_proof import recipe, check_recipe
+    from _titan_gpu import documents, expected_batch
+
+    for length in (128, 64):
+        cfg = recipe(length, -1)
+        check_recipe(cfg, length, -1)
+        docs = list(documents(length))
+        assert len(set(docs)) == 448
+        for rank, amounts in enumerate(((1792, 1536) if length == 128 else (896, 768))):
+            pair = [expected_batch(docs, rank, i, length) for i in (0, 1)]
+            assert sum(int((~mask).sum()) for _, _, _, mask in pair) == amounts
+            assert sum(int((y != -100).sum()) for _, y, _, _ in pair) == amounts - (32 if length == 64 else 0)
+        for region in ("loss", "fused_binary_activation", "rope"):
+            bad = recipe(length, -1)
+            bad.model.local_compile_regions.remove(region)
+            with pytest.raises(AssertionError, match=region):
+                check_recipe(bad, length, -1)
+        for field, value in (("checkpointer", None), ("validator", None)):
+            bad = recipe(length, -1)
+            setattr(bad, field, value)
+            with pytest.raises(AssertionError, match=field):
+                check_recipe(bad, length, -1)
+        for owner, key, value in (("optim", "max_norm", .5), ("checkpointer", "keep_latest_k", 1),
+                                  ("activation_remat", "save_regions", []), ("validator", "dataloader", None),
+                                  ("dataloader", "seed", 17), ("optim", "lr_scheduler", None)):
+            bad = recipe(length, -1)
+            setattr(getattr(bad, owner), key, value)
+            with pytest.raises(AssertionError, match=key):
+                check_recipe(bad, length, -1)
+        cfg.checkpointer.async_mode = "async"
+        with pytest.raises(AssertionError, match="synchronous"):
+            check_recipe(cfg, length, -1)
+        cfg = recipe(length, 2)
+        cfg.training.num_tokens_per_train_step //= 2
+        with pytest.raises(AssertionError, match="accumulation"):
+            check_recipe(cfg, length, 2)
+
+
+def test_folded_titan_groups_keep_slots_padding_and_targets_separate(tmp_path, monkeypatch):
+    from _titan_proof import folded_groups, train_folded
+
+    collate, a, b, short = folded_groups()
+    assert a.input.tolist() == [8, 1, 2, 4, 6, 0, 0, 0]
+    assert a.labels.tolist() == [1, -100, 3, 6, 1, -100, -100, -100]
+    assert a.positions.tolist() == [0, 1, 2, 0, 1, 2, 0, 1]
+    assert b.input.tolist() == [2, 2, 2, 0, 0, 0, 0, 0]
+    assert b.labels.tolist() == [2, -100, 1, -100, -100, -100, -100, -100]
+    assert b.positions.tolist() == [0, 1, 2, 0, 1, 2, 3, 0]
+    for batch, real, targets in ((a, 5, 4), (b, 3, 2)):
+        assert batch.padding_mask.tolist() == [False] * real + [True] * (8 - real)
+        assert batch.routing_token_counts.tolist() == [real]
+        assert batch.loss_token_counts.item() == targets
+    with pytest.raises(ValueError, match="exceed"):
+        collate([short] * 3)
+    records, _ = train_folded(monkeypatch, tmp_path, a, b)
+    for row, totals in zip(records, [(16, 8, 8, 6), (16, 10, 6, 4)], strict=True):
+        data = row["data"]
+        assert data["batches"] == row["microbatches"] == 2
+        assert tuple(data[key] for key in ("input_tokens", "pad_tokens", "non_pad_tokens", "loss_tokens")) == totals
+
+
+def test_folded_titan_statistics_follow_completed_updates(tmp_path, monkeypatch):
+    from math import sqrt
+    from _titan_proof import folded_groups, train_folded
+
+    _, a, b, _ = folded_groups()
+    rows, weight = train_folded(monkeypatch, tmp_path, a, b)
+    assert [r["step"] for r in rows] == [1, 2]
+    assert [r["microbatches"] for r in rows] == [2, 2]
+    assert [r["scalars"]["train/loss"] for r in rows] == [4., 1.5]
+    assert [r["lr"] for r in rows] == [[.25], [.1875]]
+    assert weight == .5625
+    for r, before, after, peak, norm in zip(rows, [1., .75], [.75, .5625], [8., 1.5], [4., 2.], strict=True):
+        assert r["grad_norm"] == r["clip_grad_norm"] == norm and r["clip_grad_norm_whole"]
+        assert r["weight_norms"]["layers.0.weight"] == after
+        assert r["probe"]["histograms"]
+        assert r["layers"]["layers.0"] == pytest.approx({
+            "abs_max": peak, "mean": before * .75, "std": before * sqrt(15 / 14), "zero_frac": .625})
+
+
+@pytest.fixture(scope="module")
+def titan_runs(tmp_path_factory):
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    import torch
+
+    if not hasattr(sys, "monitoring"):
+        pytest.skip("The regional dispatch observer requires Python 3.12 sys.monitoring")
+    source = Path(__file__).resolve().parents[1] / "src"
+    runs = {}
+
+    def run(arm):
+        if arm not in runs:
+            directory = tmp_path_factory.mktemp(arm)
+            env = dict(os.environ, PYTHONPATH=str(source), TORCHINDUCTOR_CACHE_DIR=str(directory / "inductor"),
+                       TRITON_CACHE_DIR=str(directory / "triton"), CUDA_CACHE_PATH=str(directory / "cuda"),
+                       PYTHONHASHSEED="42", OMP_NUM_THREADS="2", TORCH_LOGS="graph_breaks,recompiles,guards,cudagraphs")
+            driver = Path(__file__).with_name("_titan_components.py").resolve()
+            with (directory / "log").open("w") as log:
+                process = subprocess.run([sys.executable, "-B", str(driver), arm], env=env, cwd=directory,
+                                         stdout=log, stderr=subprocess.STDOUT, timeout=240)
+            assert process.returncode == 0, (directory / "log").read_text()[-4000:]
+            report = torch.load(directory / "report.pt", map_location="cpu", weights_only=True)
+            assert Path(report["interpreter"][-1]).resolve().parent == source / "tensorquill"
+            assert report["arm"] == arm
+            runs[arm] = report
+        return runs[arm]
+
+    return run
+
+
+def test_titan_hooks_precede_every_regional_trace(titan_runs):
+    from _titan_regions import check_hooks
+
+    run = titan_runs("on")
+    check_hooks(run, blocks=1)
+    assert run["requested_pinned"] is False and run["pinned"] == [False] * 9
+    phases = run["intervals"]
+    assert phases[:2] == ["construction", "load and setup"] and phases[-1] == "close"
+    assert phases.count("fetch group") == 14
+    assert phases.count("global train metrics") == phases.count("validation") == phases.count("validation metrics") == 4
+
+
+def test_titan_executes_the_three_compiled_regions(titan_runs):
+    from _titan_regions import check_regions
+    from _titan_checks import check_rows
+
+    for arm in ("off", "repeat", "on"):
+        check_regions(titan_runs(arm), blocks=1)
+    base = titan_runs("off")
+    check_rows(base, titan_runs("on"), blocks=1)
+    events = list(base["events"])
+    index = next(i for i, e in enumerate(events) if e[1:3] == ("rope", "return"))
+    events[index] = (*events[index][:3], -1)
+    with pytest.raises(AssertionError, match="return"):
+        check_regions(dict(base, events=events), blocks=1)
+    for arm in ("repeat", "on"):
+        other = titan_runs(arm)
+        for key in ("events", "caches", "compiler"):
+            assert base[key] == other[key], key
+
+
+def test_titan_comparisons_require_fresh_matched_processes(titan_runs):
+    from _titan_proof import check_match
+
+    base = titan_runs("off")
+    assert base["seeds"] == (42, 42, 42, 42) and base["seed"] == 42
+    for arm in ("repeat", "on"):
+        other = titan_runs(arm)
+        check_match(base, other)
+    from _titan_checks import check_history, check_metrics
+
+    # Replay the observed rows as two overlapping attempts to exercise the offline comparator.
+    initial = other["rows"]
+    resumed = [dict(r, attempt=2) for r in initial if r["step"] > 2]
+    rollback = [dict(r, attempt=3) for r in initial if r["step"] > 1]
+    check_history(initial, resumed, rollback)
+    with pytest.raises(AssertionError, match="history"):
+        check_history(initial, resumed, [dict(r, run_id="different") for r in rollback])
+    check_metrics(base, other)
+    with pytest.raises(AssertionError, match="metrics"):
+        check_metrics(base, dict(other, metrics=other["metrics"][:-1]))
+    with pytest.raises(AssertionError, match="process"):
+        check_match(base, base)
+    for key in ("seed", "backend", "cache", "precision", "rank"):
+        bad = dict(other, **{key: base[key] if key == "cache" else "changed"})
+        with pytest.raises(AssertionError, match=key):
+            check_match(base, bad)
+    with pytest.raises(AssertionError, match="initial"):
+        check_match(base, dict(other, initial=dict(other["initial"], weights=other["final"])))
+    with pytest.raises(AssertionError, match="inputs"):
+        check_match(base, dict(other, inputs=list(reversed(other["inputs"]))))
+
+
+def test_titan_training_reuses_regions_after_the_probe(titan_runs):
+    import math
+    import torch
+    from _titan_proof import check_match, check_probe
+    from _titan_checks import check_rows
+    from _titan_regions import check_regions
+
+    off = titan_runs("off")
+    assert off["steps"] == list(range(1, 8)) and off["validation"] == [1, 2, 4, 6]
+    assert off["saves"] == [1, 2, 4, 6, 7]
+    assert off["updates"][0]["loss"].item() == pytest.approx(math.log(2), abs=1e-6)
+    assert not torch.equal(off["initial"]["weights"]["lm_head.weight"], off["final"]["lm_head.weight"])
+    for arm in ("plain_probe", "probe"):
+        run = titan_runs(arm)
+        check_regions(run, blocks=1)
+        check_match(off, run)
+        check_probe(off, run, blocks=1)
+        with pytest.raises(AssertionError, match="head"):
+            check_probe(off, dict(run, probe_forwards=["lm_head"]), blocks=1)
+        with pytest.raises(AssertionError, match="RNG"):
+            modes, rng = run["after"]
+            check_probe(off, dict(run, after=(modes, [rng[0] ^ 1])), blocks=1)
+        check_rows(off, run, blocks=1)
+    assert titan_runs("plain_probe")["probes"] == titan_runs("probe")["probes"]
