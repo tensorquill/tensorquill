@@ -1,6 +1,6 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKeys, incidentsNote, incidentSentence,
+  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKeys, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, plural, provenLabel, rankText, ribbonCaptionText, routeHash, serverLines,
   stepText, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
@@ -75,7 +75,7 @@ export function stale(target, info) {
 export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
-    data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt]), data.reading, data.attempts, data.attemptsReading];
+    data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading];
 }
 
 function build(data, route, live, known) {
@@ -125,13 +125,13 @@ function incidentsPart(data, route, known) {
   const key = route.run;
   const shown = opened.has(key) ? data.incidents.length : Math.min(FIRST_ROWS, data.incidents.length);
   const keys = incidentKeys(data.incidents);
-  data.incidents.slice(0, shown).forEach((incident, index) => list.append(incidentRow(incident, keys[index], route.run, known)));
+  data.incidents.slice(0, shown).forEach((incident, index) => list.append(incidentRow(incident, keys[index], route.run, known, data.ranks)));
   section.append(list);
   if (shown < data.incidents.length && !known.stale) {
     const more = h("button", { type: "button", class: "more" }, "Show " + formatStep(data.incidents.length - shown) + " more");
     on(more, "click", () => {
       opened.add(key);
-      data.incidents.slice(shown).forEach((incident, at) => list.append(incidentRow(incident, keys[shown + at], route.run, known)));
+      data.incidents.slice(shown).forEach((incident, at) => list.append(incidentRow(incident, keys[shown + at], route.run, known, data.ranks)));
       more.remove();
       const next = list.children[shown] && list.children[shown].querySelector("a");
       if (next) next.focus();
@@ -141,7 +141,8 @@ function incidentsPart(data, route, known) {
   return section;
 }
 
-function incidentRow(incident, key, run, known) {
+function incidentRow(incident, key, run, known, ranks) {
+  const { text } = batchDisplay(incident, ranks);
   const cls = classOf(incident);
   const span = incidentSpan(incident);
   const where = locate(incident);
@@ -149,7 +150,9 @@ function incidentRow(incident, key, run, known) {
   const href = LIVENESS_KINDS.includes(incident.kind) ? routeHash({ view: "ranks", run }) : routeHash({ view: "incident", run, key });
   return h("li", null, h("a", { class: "incident-row", href },
     markShape(known, cls, SHAPE_WORDS[cls]),
-    h("span", { class: "sentence" }, breakable(incidentSentence(incident)), proven ? h("span", { class: "proven-label" }, proven) : null),
+    h("span", null, h("span", { class: "sentence" }, breakable(incidentSentence(incident)),
+      proven ? h("span", { class: "proven-label" }, proven) : null),
+    text ? h("span", { class: "soft" }, " " + text) : null),
     h("span", { class: "steps num" }, capital(stepText(span.first, span.last))),
     h("span", { class: "where code" }, where ? breakable(locationText(where)) : ""),
     h("span", { class: "rank" }, rankText(incident))));

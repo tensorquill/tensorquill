@@ -1,0 +1,75 @@
+import assert from "node:assert/strict";
+import { element, installFakeDom } from "./fake-dom.mjs";
+import * as L from "../../ui/js/logic.js";
+
+installFakeDom();
+const run = await import("../../ui/js/views/run.js");
+const detail = await import("../../ui/js/views/incident.js");
+
+const hostile = '<img src=x onerror="bad()"><script>bad()</script>';
+const batch = {
+  rank: 0, attempt: 101, step: 10, step_skipped: false, microbatches: 4, train_batches: 4,
+  batch_hash: "v2:f68fa927b529f60f", incomplete: ["references_partial"],
+  references: [{ mb: 0, ref: { ids: [hostile] } }, { mb: 2, ref: { indices: [42] } }],
+};
+const incident = { rank: 0, step: 10, kind: "non_finite", class: "invariant", batch };
+
+function batchText(item, ranks) { return L.batchDisplay(item, ranks).text; }
+
+function data(entry = {}) {
+  const status = { ranks: [{ rank: 0, attempt: 101, last_step: 12, state: "finished", ...entry }] };
+  const ranks = L.joinRanks([{ rank: 0, attempt: 101, last_step: 12, report: { attempt: 101, last_step: 12 } }], status);
+  return { runId: "r", summary: { state: "finished", last_step: 12, ranks }, status, ranks, reports: [],
+    incidents: [incident], first: 0, last: 12, judged: L.judgedThrough(ranks, 12, 0), hasJudge: true };
+}
+
+export const tests = {
+  "the incident list and record show the same partial batch and sample IDs are only text"() {
+    const target = element("div");
+    const current = data();
+    run.draw(target, current, { view: "run", run: "r" }, null);
+    const line = target.querySelector(".incident-row").textContent;
+    const record = detail.fieldsPart(incident, current.ranks);
+    for (const text of [line, record.querySelector(".fields").textContent]) {
+      for (const fact of ["attempt 101", "step 10", batch.batch_hash, "2 of 4", "Incomplete", "references_partial"]) {
+        assert.ok(text.includes(fact), fact);
+      }
+    }
+    assert.ok(record.querySelector(".fields").textContent.includes("<img src=x"));
+    assert.ok(!line.includes("onerror"));
+    for (const tag of ["a", "img", "script", "[onerror]"]) assert.equal(record.querySelectorAll(tag).length, 0);
+  },
+
+  "batch coverage names skips, stops, lag, missing reports and missing identities"() {
+    for (const kind of ["non_finite", "grad_spike", "activation_spike", "update_spike"]) {
+      const one = { ...incident, kind, batch: { ...batch, microbatches: 1, train_batches: 1, step_skipped: true,
+        references: [batch.references[0]], incomplete: [] } };
+      const text = batchText(one, data().ranks);
+      assert.match(text, /update skipped/);
+      assert.doesNotMatch(text, /Incomplete/);
+      assert.match(batchText({ ...one, batch: undefined }, data().ranks), /Batch attribution unavailable/);
+      assert.match(batchText(one, data({ attempt: 102 }).ranks), /earlier report/);
+      assert.match(batchText(one, data({ last_step: 15 }).ranks), /earlier report/);
+      const stopped = batchText(one, data({ capture_stopped: { reason: "sink_error", step: 12 } }).ranks);
+      assert.match(stopped, /capture stopped.*12.*sink_error.*unknown/i);
+      assert.ok(stopped.includes(batch.batch_hash));
+      assert.match(batchText({ ...one, batch: { ...one.batch, batch_hash: null } }, data().ranks), /Incomplete/);
+    }
+    assert.equal(batchText({ ...incident, kind: "activation_drift" }, data().ranks), null);
+  },
+
+  "a batch from a reused step cannot replace the selected attempt or show a rounded sample identifier"() {
+    const next = { ...incident, batch: { ...batch, attempt: 77 } };
+    assert.equal(L.findIncident([next], L.incidentKey(incident)), -1);
+    for (const field of [{ rank: 3 }, { step: 8 }]) {
+      const text = detail.fieldsPart({ ...incident, batch: { ...batch, ...field } }, data().ranks).textContent;
+      assert.ok(!text.includes(batch.batch_hash));
+      assert.match(text, /unavailable/);
+    }
+    for (const field of [{ attempt: 2 ** 53 }, { references: [{ mb: 0, ref: { indices: [2 ** 53] } }] }]) {
+      const text = detail.fieldsPart({ ...incident, batch: { ...batch, ...field } }, data().ranks).textContent;
+      assert.match(text, /precision/);
+      assert.doesNotMatch(text, /9007199254740992/);
+    }
+  },
+};

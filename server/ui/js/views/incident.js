@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
   locationText, plural, provenLabel, rankText, routeHash, routerFor, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -104,7 +104,7 @@ export async function render(target, route, ctx, again) {
   const chartPart = h("section", { class: "chart-part", "aria-label": "The series" });
   view.push(chartPart);
   view.push(atStep(incident));
-  view.push(fieldsPart(incident));
+  view.push(fieldsPart(incident, data.ranks));
   target.replaceChildren(...view);
   const caption = ribbonCaption(target, data, lastKnown(null, 0));
   lastDrawn = { data };
@@ -276,14 +276,18 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
 
 const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars"]);
 
-export function fieldsPart(incident) {
+export function fieldsPart(incident, ranks) {
+  const { text, references, record } = batchDisplay(incident, ranks);
   const list = h("dl", { class: "fields" });
-  for (const [key, value] of Object.entries(incident)) {
+  if (text) list.append(h("dt", null, "Batch"), h("dd", null, text,
+    references ? h("pre", { class: "raw-json" }, references) : null));
+  for (const [key, value] of Object.entries(record)) {
+    if (key === "batch" && text) continue;
     if (LEFT_OUT.has(key) || (key === "proven" && provenLabel(incident))) continue;
     list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0)));
   }
   const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show the raw record"),
-    h("pre", { class: "raw-json" }, JSON.stringify(incident, null, 2)));
+    h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 

@@ -1,6 +1,6 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords } from "./kinds.js";
-import { currentWeighting } from "./reports.js";
+import { currentWeighting, hasCurrentReport } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -93,6 +93,52 @@ export function stoppedRanks(incident) {
   return joinWords(named);
 }
 
+const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spike"];
+
+function ownsBatch(incident) {
+  const b = incident.batch;
+  return BATCH_KINDS.includes(incident.kind) && b && b.rank === incident.rank && b.step === incident.step;
+}
+
+// Both views use the incident's own batch, even if the rank has since restarted.
+// The rows fetched for charts may now describe a different attempt.
+export function batchDisplay(incident, ranks) {
+  if (!BATCH_KINDS.includes(incident.kind)) return { record: incident, text: null };
+  const rank = ranks?.find((r) => r.rank === incident.rank);
+  const stop = rank?.entry?.capture_stopped;
+  let coverage = "";
+  if (stop) {
+    const at = Number.isSafeInteger(stop.step) ? " after step " + stop.step : "";
+    coverage = " Rank " + rank.rank + " capture stopped" + at + (stop.reason ? " (" + stop.reason + ")" : "") +
+      ". Later updates are unknown.";
+  } else if (!hasCurrentReport(rank) || rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) {
+    coverage = " This may be an earlier report. Current coverage is unknown.";
+  }
+  const { batch: b, ...rest } = incident;
+  if (!ownsBatch(incident) || !Array.isArray(b.references) || !Array.isArray(b.incomplete)) {
+    return { record: rest, text: "Batch attribution unavailable in this report." + coverage };
+  }
+  // JSON numbers have already been read as doubles. Never print a rounded ID, even in the raw panel.
+  let precision = false;
+  const safe = JSON.stringify(b, (key, value) => {
+    if (typeof value !== "number" || Number.isSafeInteger(value)) return value;
+    precision = true;
+    return "unavailable (numeric precision)";
+  });
+  const batch = precision ? JSON.parse(safe) : b;
+  const total = batch.microbatches;
+  const n = batch.references.length;
+  const skipped = batch.step_skipped ? " (update skipped)" : "";
+  let text = "Batch for rank " + batch.rank + ", attempt " + batch.attempt + ", step " + batch.step + skipped +
+    ". Training notes " + (batch.train_batches ?? "unknown") + ". Hash " + (batch.batch_hash || "unavailable") +
+    ". References for " + n + (total == null ? " microbatches (total unknown)" : " of " + total + " microbatches") + ".";
+  if (batch.incomplete.length) text += " Incomplete (" + batch.incomplete.join(", ") + ").";
+  else if (!batch.batch_hash || !n || n !== total || total !== batch.train_batches || precision) text += " Incomplete.";
+  if (precision) text += " Some values are unavailable because of numeric precision.";
+  return { record: precision ? { ...rest, batch } : incident, text: text + coverage,
+    references: n ? JSON.stringify(batch.references) : null };
+}
+
 function rankOf(incident) {
   return typeof incident.rank === "number" ? incident.rank : Number.MAX_SAFE_INTEGER;
 }
@@ -164,6 +210,7 @@ function addressKey(incident) {
 
 function ownParts(incident) {
   const parts = [];
+  if (ownsBatch(incident) && Number.isSafeInteger(incident.batch.attempt)) parts.push("attempt=" + incident.batch.attempt);
   for (const key of ["collective", "launch", "source"]) {
     if (typeof incident[key] === "number" || typeof incident[key] === "string") parts.push(key + "=" + incident[key]);
   }

@@ -1432,6 +1432,9 @@
     "value ticks get the decimals their spacing needs",
     "views draw marks and live dots only through the view's last-known rule",
     "what an incident names is found in its fields",
-    "what was checked is split in three from every rank's report"
+    "what was checked is split in three from every rank's report",
+    "a batch from a reused step cannot replace the selected attempt or show a rounded sample identifier",
+    "batch coverage names skips, stops, lag, missing reports and missing identities",
+    "the incident list and record show the same partial batch and sample IDs are only text"
   ]
 }
