@@ -204,7 +204,8 @@ class _GradSpikes:
                 }
             for name in tuple(self.pending):
                 own = baselines[name]
-                if self.first is not None or own.last_step != step:
+                # Another writing of the next step can still supply this parameter.
+                if self.first is not None or step > own.last_step + 1:
                     own.start = None
                     self.pending.remove(name)
 

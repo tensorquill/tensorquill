@@ -403,3 +403,16 @@ def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
         else:
             assert incident == bare["incidents"][0]
     assert len(hit(report)["batch"]["references"]) == 4
+
+
+def test_a_later_writing_can_continue_the_previous_steps_gradient_excursion():
+    rows = excursion()
+    # The first writing of 11 lacks p. Its second writing still follows p's step 10.
+    rows.insert(11, row(11, sample=45))
+    expected = tq.build_evidence(rows)
+    assert [(i["kind"], i["step"]) for i in expected["incidents"]] == [
+        ("grad_spike", 10), ("repeated_steps", 11)]
+    assert hit(expected, "grad_spike")["batch"]["batch_hash"] == "v2:3a7a1b66b1ea160a"
+    judge = ev.RankJudge()
+    assert judge.feed_all(lambda: (rows[:12], [], rows[12:])) == "ok"
+    assert judge.evidence() == expected
