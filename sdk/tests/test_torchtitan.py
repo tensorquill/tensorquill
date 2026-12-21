@@ -514,3 +514,38 @@ def test_slow_writer_does_not_hold_training_or_another_session(tmp_path, monkeyp
             release.set()
         closing.result(timeout=5)
     assert [r["step"] for r in slow.records if "seq" not in r] == [1, 2, 3]
+
+
+@pytest.mark.parametrize("case", ["unknown result", "stale marker", "late failure", "model", "optimizer",
+                                  "train_state", "lr_scheduler", "dataloader"])
+def test_restore_needs_the_live_state_owners_and_this_load(tmp_path, monkeypatch, case):
+    from _titan_cpu import config, checkpoints
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(checkpoints(config(monkeypatch, tmp_path)), sink=sink)
+    engine = trainer.engine
+    state = {"step": 1, "ntokens_seen": 4}
+    engine.load_state_dict(state)
+
+    def load(step):
+        if case != "stale marker":
+            engine.load_state_dict(state)
+        if case == "late failure":
+            raise OSError("model load failed")
+        if case in engine.checkpointer.states:
+            engine.checkpointer.states[case] = object()
+        return 1 if case == "unknown result" else True
+
+    monkeypatch.setattr(engine.checkpointer, "load", load)
+    try:
+        if case == "late failure":
+            with pytest.raises(OSError, match="model load failed"):
+                engine.load_checkpoint()
+        else:
+            with pytest.warns(RuntimeWarning, match="full restore"):
+                engine.load_checkpoint()
+        assert not engine.model_parts[0].layers[0]._forward_hooks
+    finally:
+        trainer.close()
+    assert not sink.records

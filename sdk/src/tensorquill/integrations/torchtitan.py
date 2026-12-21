@@ -179,10 +179,15 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                 tq.warn_safely(f"TensorQuill: {reason}. TorchTitan capture is off.")
                 return
             start = 1
-            if loaded:
+            if loaded is not False:
                 manager = self.checkpointer
-                if (not self.restored or type(manager) is not CheckpointManager or manager.exclude_from_loading
-                        or not {"model", "optimizer", "lr_scheduler", "train_state", "dataloader"} <= manager.states.keys()):
+                if (loaded is not True or not self.restored or type(manager) is not CheckpointManager
+                        or manager.exclude_from_loading
+                        or manager.states.get("train_state") is not self
+                        or manager.states.get("dataloader") is not trainer.dataloader
+                        or manager.states.get("optimizer") is not self.optim.optimizers
+                        or manager.states.get("lr_scheduler") is not self.optim.lr_schedulers
+                        or getattr(manager.states.get("model"), "model", None) is not self.model_parts):
                     tq.warn_safely("TensorQuill: no confirmed full restore of TorchTitan training state. Capture is off.")
                     return
                 completed = self.num_completed_steps
