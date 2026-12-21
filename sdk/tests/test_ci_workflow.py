@@ -28,7 +28,7 @@ def test_frameworks_runs_and_requires_the_real_trainer_baseline_against_the_buil
     assert BASELINE in steps.split("--junitxml=")[1].split()
 
 
-@pytest.mark.parametrize("name", ["cpu", "extras", "server", "frameworks", "olmo-core", "trackers"])
+@pytest.mark.parametrize("name", ["cpu", "extras", "server", "frameworks", "olmo-core", "trackers", "torchtitan"])
 def test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failure(name):
     steps = job(name)
     assert 'python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra' in steps
@@ -44,7 +44,7 @@ def test_each_sdk_job_binds_its_report_to_the_execution_and_uploads_it_on_failur
 
 def test_coverage_runs_even_after_a_producer_failure_and_uses_all_attempts():
     check = job("shards-check")
-    assert "needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers]" in check
+    assert "needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers, torchtitan]" in check
     assert "actions: read" in check and "actions/checkout@" in check
     assert "pattern: pytest-log-*" in check
     assert "--paginate --slurp" in check and "jobs?filter=all" in check
@@ -52,7 +52,7 @@ def test_coverage_runs_even_after_a_producer_failure_and_uses_all_attempts():
     assert "shards-check" in job("gate") and "always()" in job("gate")
 
 
-@pytest.mark.parametrize("name", ["frameworks", "olmo-core"])
+@pytest.mark.parametrize("name", ["frameworks", "olmo-core", "torchtitan"])
 def test_targeted_junit_check_uses_the_same_reviewed_cases_and_rejects_every_unlisted_skip(tmp_path, name):
     import json
     import xml.etree.ElementTree as ET
@@ -62,7 +62,7 @@ def test_targeted_junit_check_uses_the_same_reviewed_cases_and_rejects_every_unl
     script = textwrap.dedent(WORKFLOW.split("  CASES_CHECK: |\n", 1)[1].split("\njobs:", 1)[0])
     required = json.loads((SDK / "ci/required_cases.json").read_text())[name]
     allowed = steps.split("EXPECTED_SKIPS: |")[1].split("        run:")[0].split() if name == "frameworks" else []
-    assert len(allowed) == (6 if name == "frameworks" else 0)
+    assert len(allowed) == (9 if name == "frameworks" else 0)
     path = tmp_path / "result.xml"
     env = dict(os.environ, CASES_GROUP=name, CASES_REPORT=str(path), EXPECTED_SKIPS="\n".join(allowed))
     suite = ET.Element("testsuite")

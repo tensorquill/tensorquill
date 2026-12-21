@@ -48,7 +48,7 @@ defaults:
 #   the change counts as code.
 # - Any other change: the short SDK matrix (cpu: the floor, Python 3.11 with PyTorch 2.6, and the newest pair,
 #   Python 3.14 with PyTorch 2.15; each cell in three shards since Dec 4, 2026), the extras shards, the framework
-#   cases, the olmo-core cases, the server binary, the Rust tests and lints, the four server shards, shards-check and
+#   cases, the olmo-core and torchtitan cases, the server binary, the Rust tests and lints, the four server shards, shards-check and
 #   the packaging smoke.
 # - The nightly schedule, and a run started by hand with full=true: the same with the whole matrix (every cell in
 #   FULL_CELLS below), whatever changed. A fault that shows only on a middle version (Python 3.11 to 3.13, PyTorch
@@ -621,6 +621,9 @@ jobs:
           CASES_REPORT: ${{ runner.temp }}/framework-cases.xml
           CASES_GROUP: frameworks
           EXPECTED_SKIPS: |
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[1]
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[2]
+            tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop[99]
             tests/test_framework_harnesses.py::test_deepspeed_zero2_records_the_engines_learning_rates
             tests/test_framework_harnesses.py::test_megatron_dropping_from_the_clone_equals_the_inline_copy
             tests/test_quantized_adamw_lora.py::test_each_bitsandbytes_variant_trains_restarts_and_is_captured_alike[adamw_bnb_8bit]
@@ -681,6 +684,45 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: pytest-log-olmo-core
+          path: ${{ runner.temp }}/outcomes.json
+          retention-days: 7
+          if-no-files-found: error
+          overwrite: true
+
+  torchtitan:
+    name: CPU TorchTitan 0.4.0 with PyTorch 2.15
+    needs: changes
+    if: ${{ needs.changes.outputs.docs_only != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: sdk/pyproject.toml
+      - name: Install
+        run: |
+          pip install "torch==2.15.0" --index-url https://download.pytorch.org/whl/cpu
+          pip install -e '.[dev,torch]' torch==2.15.0 torchtitan==0.4.0 pytest==9.2.0 numpy==2.5.5 pyarrow==25.0.1 datasets==4.7.0
+          pip check
+          python -c "import torch, torchtitan; from torchtitan.trainer import Trainer; print(torch.__version__, torchtitan.__version__)"
+      - name: The TorchTitan engine and its plain loop
+        env:
+          CHECK_RUN_ID: ${{ job.check_run_id }}
+          CASES_REPORT: ${{ runner.temp }}/torchtitan-cases.xml
+          CASES_GROUP: torchtitan
+          HF_HUB_OFFLINE: "1"
+          HF_DATASETS_OFFLINE: "1"
+          WANDB_MODE: offline
+        run: |
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_torchtitan.py tests/test_integration_twins.py::test_torchtitan_records_match_the_plain_loop
+          python -c "$CASES_CHECK"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() }}
+        with:
+          name: pytest-log-torchtitan
           path: ${{ runner.temp }}/outcomes.json
           retention-days: 7
           if-no-files-found: error
@@ -927,7 +969,7 @@ jobs:
     # module-level skips (passed, failed, skipped, xfailed and xpassed; a test with an error in its setup or teardown
     # may be counted as an error instead or as well, so that equality is exact only when no shard had an error).
     name: Every test of the sharded jobs in exactly one shard
-    needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers]
+    needs: [changes, cpu, extras, server, frameworks, olmo-core, trackers, torchtitan]
     permissions:
       actions: read
       contents: read
@@ -1113,7 +1155,7 @@ jobs:
 
   gate:
     name: Gate for main
-    needs: [changes, docs, cpu, extras, frameworks, olmo-core, trackers, server-binary, server-rust, server, shards-check, package]
+    needs: [changes, docs, cpu, extras, frameworks, olmo-core, trackers, torchtitan, server-binary, server-rust, server, shards-check, package]
     if: ${{ always() }}
     runs-on: ubuntu-latest
     timeout-minutes: 5

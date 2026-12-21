@@ -6,7 +6,7 @@ from check_outcomes import PLAIN, REQUIRED, cells as producers, problems, read_j
 
 def inventory():
     groups = {f"cpu-{python}-{torch}": "cpu" for python, torch in PLAIN}
-    groups.update({name: name for name in ("extras", "server", "frameworks", "olmo-core", "trackers")})
+    groups.update({name: name for name in ("extras", "server", "frameworks", "olmo-core", "trackers", "torchtitan")})
     cells = {cell: (set(REQUIRED[group]), {}) for cell, group in groups.items()}
     data = read_json(Path(__file__).with_name("coverage.json"))
     for names, ids in data["passes"].items():

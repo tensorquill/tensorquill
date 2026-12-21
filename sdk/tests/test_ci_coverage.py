@@ -30,8 +30,8 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 12991, "cpu-3.14-2.15": 13174, "extras": 13787,
-        "server": 13859, "frameworks": 67, "olmo-core": 182, "trackers": 21}
+        "cpu-3.11-2.6": 12999, "cpu-3.14-2.15": 13182, "extras": 13795,
+        "server": 13867, "frameworks": 67, "olmo-core": 182, "trackers": 21, "torchtitan": 65}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})
@@ -65,7 +65,7 @@ def test_only_reviewed_exceptions_and_collections_are_accepted(monkeypatch):
     assert case in check({case: rows}, collectors)
     rows[1]["outcome"] = "passed"
     assert case in check({case: rows}, collectors)
-    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18
+    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18 + 263
 
 
 def test_the_gate_needs_every_coverage_job():
@@ -74,14 +74,14 @@ def test_the_gate_needs_every_coverage_job():
     assert "    name: Gate for main\n" in gate
     assert WORKFLOW.rstrip().endswith(gate.rstrip())
     assert set(needs) == {"changes", "docs", "cpu", "extras", "server", "server-rust", "frameworks",
-                          "olmo-core", "trackers", "server-binary", "shards-check", "package"}
+                          "olmo-core", "trackers", "torchtitan", "server-binary", "shards-check", "package"}
     assert "python sdk/ci/check_outcomes.py\n          python sdk/ci/check_coverage.py" in job("shards-check")
     assert "WANDB_MODE: offline" in job("trackers") and "fetch-depth: 0" in job("trackers")
     script = textwrap.dedent(gate.split("        run: |\n")[1])
     statuses = {name: {"result": "success"} for name in needs}
     statuses["changes"]["outputs"] = {"docs_only": "false"}
     statuses["docs"]["result"] = "skipped"
-    for name in [None, "trackers", "shards-check", "server-rust"]:
+    for name in [None, "torchtitan", "trackers", "shards-check", "server-rust"]:
         if name:
             statuses[name]["result"] = "failure"
         done = subprocess.run([sys.executable, "-c", script], env=dict(os.environ, NEEDS=json.dumps(statuses)),

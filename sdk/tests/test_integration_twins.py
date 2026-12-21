@@ -211,3 +211,20 @@ def test_checkpoint_selection_survives_spawn(tmp_path):
         pytest.fail("the spawned callback did not return")
     assert child.exitcode == 0
     assert json.loads((tmp_path / "readers.json").read_text())["checkpoint"] == ["position"]
+
+
+@pytest.mark.parametrize("freq", [1, 2, 99])
+def test_torchtitan_records_match_the_plain_loop(tmp_path, freq):
+    if find_spec("torchtitan") is None:
+        pytest.skip("TorchTitan is not installed")
+    worker = Path(__file__).with_name("_titan_cpu.py").resolve()
+    env = dict(os.environ, PYTHONPATH=str(worker.parents[1] / "src"))
+    subprocess.run([sys.executable, worker, tmp_path, str(freq)], cwd=tmp_path, env=env,
+                   check=True, timeout=120)
+    rows = assert_same_records(tmp_path / "actual.jsonl", tmp_path / "plain.jsonl")
+    steps = [r for r in rows if "seq" not in r]
+    assert [r["step"] for r in steps] == [1, 2, 3]
+    assert [r["scalars"]["train/loss"] for r in steps] == [2., 1.5, 1.125]
+    assert [r["layers"]["layers.0"]["abs_max"] for r in steps] == [3., 2.25, 1.6875]
+    assert [r["scalars"]["validation_metrics/loss"] for r in rows
+            if "validation_metrics/loss" in r["scalars"]] == [6., 4.5]
