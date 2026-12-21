@@ -911,7 +911,8 @@
     "tests/test_incident_batches.py::test_a_real_loop_says_how_many_batches_training_drew[evaluation watched alone]",
     "tests/test_incident_batches.py::test_a_real_loop_says_how_many_batches_training_drew[both watched]",
     "tests/test_incident_batches.py::test_a_real_run_with_accumulation_and_a_restart[planted]",
-    "tests/test_incident_batches.py::test_a_real_run_with_accumulation_and_a_restart[clean]"
+    "tests/test_incident_batches.py::test_a_real_run_with_accumulation_and_a_restart[clean]",
+    "tests/test_microbatch_count.py::test_notes_from_an_evaluation_alone_that_number_as_many_as_the_stated_count_are_listed"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

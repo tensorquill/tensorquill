@@ -152,6 +152,19 @@ def test_a_stated_count_is_compared_with_the_training_notes_whatever_an_evaluati
     assert block.get("batches_differ") == batches_differ
 
 
+def test_notes_from_an_evaluation_alone_that_number_as_many_as_the_stated_count_are_listed():
+    """Only the evaluation's batches are noted, one before each update of one microbatch: `data.batches` equals the
+    stated count, and `data.train_batches` of 0 says none of them is the update's. Nothing listed such a step until
+    Dec 21, 2026."""
+    records = run([1] * 4, noted=None, evaluate=True)
+    assert [r["microbatches"] for r in records] == [1] * 4
+    assert [r.get("data", {}).get("batches") for r in records] == [None, 1, 1, 1]
+    assert [r["data"]["train_batches"] for r in records[1:]] == [0] * 3
+    block = tensorquill.build_evidence(records)["microbatches"]
+    assert block == {"known": 4, "unknown": 0, "counts": {"1": 4},
+                     "batches_differ": {"steps": 3, "first_step": 1, "count": 1, "batches": 1}}
+
+
 def test_an_update_with_no_forward_reads_zero_when_stated_and_unknown_otherwise():
     stated = run([2, 0, 2])
     assert [r["microbatches"] for r in stated] == [2, 0, 2]
