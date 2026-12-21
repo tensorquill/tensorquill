@@ -488,13 +488,19 @@ def test_bytes_folder_step_read_cannot_raise_into_training(tmp_path):
 
 
 def test_checkpoint_counters_never_read_device_values():
-    import numpy as np
+    from fractions import Fraction
 
     counter = torch.empty((), device="meta")
     state = {"epoch": torch.tensor(7), "step": counter, "optimizer": {"state": {0: {"step": counter}},
                                                                      "param_groups": []}}
     note = tensorquill.checkpoint_manifest(state)
     assert note["counters"] == {"epoch": 7}
-    assert tensorquill.checkpoint_manifest({"epoch": np.int64(2**53 + 1)})["counters"]["epoch"] == 2**53 + 1
     assert "step" not in note["components"]["optimizer"]
     assert tensorquill.load_manifest(state, nn.Linear(1, 1))["counters"] == {"epoch": 7}
+    exact = 2**53 + 1
+    assert tensorquill.checkpoint_manifest({"epoch": Fraction(exact)})["counters"]["epoch"] == exact
+    try:
+        import numpy as np
+    except ImportError:
+        return
+    assert tensorquill.checkpoint_manifest({"epoch": np.int64(exact)})["counters"]["epoch"] == exact
