@@ -38,7 +38,11 @@ def test_allowances_match_exactly_once_at_their_declared_places(tmp_path):
         check(tmp_path, guarded)
     file.write_text("def watch(value):\n    " + read + "\n")
     original = file.read_text()
-    for changed in (original * 2, original.replace("watch", "other"),
+    plain = "return model.module"
+    file.write_text(original.replace(read, plain) + "\ndef other(model):\n    " + plain + "\n")
+    with pytest.raises(ValueError, match="unapproved"):
+        check(tmp_path, [("Use the inner object only in watch.", [("core.py", "watch", plain, 1)])])
+    for changed in (original * 2, original + "\ndef watch(value): pass\n", original.replace("watch", "other"),
                     original.replace("value", "obj"), original.replace(read, "pass"),
                     original + "\ndef other(value):\n    " + read + "\n"):
         file.write_text(changed)
@@ -62,18 +66,25 @@ def _statements(text):
             parts.append(token.string)
 
 
-def _owners(tree):
+def _owners(tree, path, reviewed):
     owners = {}
+    definitions = set()
 
     def visit(node, owner):
         if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
             owner = ".".join(filter(None, (owner, node.name)))
+            if owner in definitions and owner in reviewed:
+                raise ValueError(f"{path}:{node.lineno} duplicate owner {owner}")
+            definitions.add(owner)
             start = min([node.lineno] + [d.lineno for d in node.decorator_list])
             for line in range(start, node.end_lineno + 1):
                 owners[line] = owner
         elif not owner and isinstance(node, (ast.Assign, ast.AnnAssign)):
             target = node.targets[0] if isinstance(node, ast.Assign) else node.target
             if isinstance(target, ast.Name):
+                if target.id in definitions and target.id in reviewed:
+                    raise ValueError(f"{path}:{node.lineno} duplicate binding {target.id}")
+                definitions.add(target.id)
                 owners[node.lineno] = target.id
         for child in ast.iter_child_nodes(node):
             visit(child, owner)
@@ -135,7 +146,7 @@ decoder_sparse_step mlp_only_layers num_hidden_layers first_k_dense_replace num_
 num_local_experts peft_config peft_type active_adapter active_adapters adapter_config.json
 modules_to_save lora_magnitude_vector lora_alpha alpha_pattern rank_pattern layers_to_transform target_modules
 base_model_name_or_path use_dora use_rslora task_type builder_name config_name _sampler_iter_yielded _num_yielded
-loops stepfix cp_enabled sync_gradients gradient_accumulation_steps current_gradient_accumulation_steps
+set_stance stepfix cp_enabled sync_gradients gradient_accumulation_steps current_gradient_accumulation_steps
 sanity_checking handles_gradient_accumulation precision_plugin is_main_process on_before_optimizer_step
 save_to_json _get_output_dir _save_checkpoint should_evaluate cu_doc_lens cu_doc_lens_k cu_doc_lens_q
 q_descale k_descale v_descale kv_cache_manager attention_chunk alibi_slopes softmax_scale
@@ -220,20 +231,54 @@ def _labels(node, parents):
         node.value.startswith("holds none of the model's parameters:"))
 
 
+def _reader_key(node, parents):
+    """Distinguish a framework lookup from the SDK's own step and metric keys."""
+    key = node.value
+    parent = parents[node]
+    if key in {"_fingerprint", ".bin"}:
+        return True
+    if key == "loops":
+        return not (isinstance(parent, ast.Subscript) and isinstance(parent.ctx, ast.Store))
+    if key in {"tokens", "labels"}:
+        if isinstance(parent, ast.Subscript):
+            return ast.unparse(parent.value).split(".")[-1] == "batch"
+        if isinstance(parent, ast.Call):
+            return ast.unparse(parent.func).split(".")[-2:] in (["batch", "get"], ["batch", "pop"])
+    if key in {"dataset_name", "split"} and isinstance(parent, ast.Call):
+        return ast.unparse(parent.func) == "_dataset_attr"
+    if key == "datasets":
+        return isinstance(parent, ast.Subscript) and ast.unparse(parent.value) == "sys.modules"
+    return False
+
+
 def _marks(tree):
     docstrings = {node.body[0].value for node in ast.walk(tree)
                   if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
                   and ast.get_docstring(node, clean=False) is not None}
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     constants = {}
+    lists = {}
+    for binding in ast.walk(tree):
+        if isinstance(binding, ast.Assign) and isinstance(binding.targets[0], ast.Name):
+            if isinstance(binding.value, (ast.Tuple, ast.List, ast.Set)):
+                lists[binding.targets[0].id] = binding.value
     torch_names = {"torch"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
             constants[node.targets[0].id] = _literal(node.value, constants)
+        if isinstance(node, (ast.For, ast.comprehension)) and isinstance(node.target, ast.Name):
+            items = lists.get(node.iter.id) if isinstance(node.iter, ast.Name) else node.iter
+            if isinstance(items, (ast.List, ast.Tuple, ast.Set)):
+                for expr in items.elts:
+                    key = _literal(expr, constants)
+                    if key in {"_fingerprint", "step_skipped", "dataset_name"}:
+                        yield expr.lineno
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for part in node.names:
                 module = node.module if isinstance(node, ast.ImportFrom) else part.name
                 if not getattr(node, "level", 0) and module.split(".")[0] not in sys.stdlib_module_names | _EXTERNAL:
+                    yield node.lineno
+                if module and module.removeprefix("tensorquill.").split(".")[0] == "integrations":
                     yield node.lineno
                 if module and module.removeprefix("tensorquill.").startswith("readers.") and (
                     module.removeprefix("tensorquill.") != "readers._routers"
@@ -253,7 +298,9 @@ def _marks(tree):
                 if any(_known(word) for word in (module or "", part.name, part.asname or "")):
                     yield node.lineno
         elif isinstance(node, ast.Attribute):
-            if node.attr == "split" and ast.unparse(node.value).split(".")[-1] == "info":
+            if node.attr == "split" and ast.unparse(node.value).split(".")[-1] in {"info", "dataset"}:
+                yield node.lineno
+            if node.attr == "decode" and ast.unparse(node.value).split(".")[-1] == "tokenizer":
                 yield node.lineno
             if (_known(node.attr) or node.attr in _BATCH_KEYS or node.attr in {"step_skipped", "_fingerprint", "dataset_name"}
                     or node.attr.startswith("_") and ast.unparse(node).split(".")[0] in torch_names):
@@ -267,6 +314,8 @@ def _marks(tree):
             yield node.lineno
         elif isinstance(node, (ast.Constant, ast.BinOp)) and node not in docstrings:
             word = _literal(node, constants)
+            if word and isinstance(node, ast.Constant) and _reader_key(node, parents):
+                yield node.lineno
             if word in {"_fingerprint", "step_skipped"} and isinstance(parents[node], ast.Subscript):
                 if isinstance(parents[node].value, ast.Call) and ast.unparse(parents[node].value.func) == "vars":
                     yield node.lineno
@@ -295,10 +344,8 @@ def _marks(tree):
             func = getattr(node.func, "attr", getattr(node.func, "id", ""))
             if func in _LOOKUPS and len(node.args) >= 2:
                 key = _literal(node.args[1], constants)
-                if (key == "__version__" and isinstance(parents[node], ast.Assign)
-                        and isinstance(parents.get(parents[node]), ast.ExceptHandler)
-                        and ast.unparse(parents[node]) == "version = getattr(torch, '__version__', None)"):
-                    continue
+                if key in {"sampler", "batch_sampler"} or ast.unparse(node.args[0]) in {"wandb", "mlflow"}:
+                    yield node.lineno
                 if key in _BATCH_KEYS or key in {"step_skipped", "_fingerprint", "dataset_name"} or key and (
                     _known(key) or key.startswith("_") and ast.unparse(node.args[0]) in torch_names
                 ):
@@ -315,6 +362,7 @@ def _marks(tree):
 
 def check(package, reviewed):
     expected, guarded = _expected(reviewed)
+    expressions = {key[2] for key in expected}
     found = Counter()
     errors = []
     files = sorted(path for path in package.rglob("*.py")
@@ -325,7 +373,9 @@ def check(package, reviewed):
         path = file.relative_to(package).as_posix()
         text = file.read_text(encoding="utf-8")
         tree = ast.parse(text, filename=path)
-        owners = _owners(tree)
+        reviewed_owners = {".".join(name.split(".")[:i + 1]) for file_name, name, *_ in expected
+                           if file_name == path for i in range(len(name.split(".")))}
+        owners = _owners(tree, path, reviewed_owners)
         guards = _guards(tree)
         marks = set(_marks(tree))
         for start, end, tokens in _statements(text):
@@ -335,7 +385,7 @@ def check(package, reviewed):
                 key = (*key, ast.unparse(guards[start]) if start in guards else "")
             if key in expected:
                 found[key] += 1
-            elif not marks.isdisjoint(range(start, end + 1)):
+            elif tokens in expressions or not marks.isdisjoint(range(start, end + 1)):
                 errors.append(f"{path}:{start} {owner} unapproved: {' '.join(tokens)}")
     for key, count in expected.items():
         if found[key] != count:
@@ -355,7 +405,13 @@ def test_core_framework_names_have_only_the_reviewed_uses(tmp_path):
         (tmp_path / folder / "new.py").write_text("import transformers")
     check(tmp_path, [])
     for line in (
-        "import lightning as library", "from torch._dynamo import config as settings",
+        "from .integrations.accelerator import Watch", 'run = getattr(wandb, "run", None)',
+        'set_stance = getattr(torch.compiler, "set_stance", None)', 'vars(dataset).get("_fingerprint")',
+        'keys = ("bias", "step_skipped")\nvalues = tuple(getattr(model, key) for key in keys)',
+        'for key in ("step_skipped", "name"):\n    hasattr(obj, key)',
+        'sys.modules["datasets"]', '_revision(dataset, "dataset_revision", "_fingerprint", "revision")',
+        '_dataset_text(_dataset_attr(dataset, "split"))', 'dataset.split == "train"',
+        'name.endswith(".bin") and "model" in name', "import lightning as library", "from torch._dynamo import config as settings",
         "import another_training_library", "from .readers.peft import PeftCheckpointReader",
         "cls = library.Trainer", "x = model.main_grad", "getattr(model, 'main_' + 'grad')",
         "hasattr(obj, '_attn_implementation')", "d['num_experts_per_tok']", "p / 'trainer_state.json'",
@@ -390,7 +446,11 @@ def test_conventions_are_limited_to_their_documented_reads(tmp_path):
     source = tmp_path / "reader_helpers.py"
     source.write_text('"""Trainer"""\n# inputs["input_ids"]\nstep = state.get("step")\n')
     check(tmp_path, [])
-    for expr in ('batch["input_ids"]', 'tokenizer.apply_chat_template()', 'checkpoint.get("global_step")',
+    with pytest.raises(ValueError, match="Checkpoint mapping"):
+        row = next(line for line in readme.splitlines() if line.startswith("| Checkpoint mapping |"))
+        check_conventions(readme.replace(row, "<!--\n" + row + "\n-->"))
+    for expr in ('batch.get("tokens")', 'batch.get("labels")', 'tokenizer.decode([int(token_id)])',
+                 'getattr(loader, "sampler", None)', 'batch["input_ids"]', 'tokenizer.apply_chat_template()', 'checkpoint.get("global_step")',
                  'getattr(obj, "_fingerprint")', 'getattr(model, "get_output_embeddings")'):
         source.write_text(f"def new(): return {expr}\n")
         with pytest.raises(ValueError, match="reader_helpers.py"):
@@ -398,8 +458,11 @@ def test_conventions_are_limited_to_their_documented_reads(tmp_path):
 
 
 def check_conventions(readme):
+    from test_capability_table import _visible
+
+    lines = list(_visible(readme))
     for label, _ in CONVENTIONS:
-        rows = [line for line in readme.splitlines() if line.startswith(f"| {label} |")]
+        rows = [line for line in lines if line.startswith(f"| {label} |")]
         if len(rows) != 1 or rows[0].count("|") != 5 or not all(part.strip() for part in rows[0].split("|")[2:-1]):
             raise ValueError(f"README.md missing object convention: {label}")
 

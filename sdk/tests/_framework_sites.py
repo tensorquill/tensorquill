@@ -820,6 +820,24 @@ ALLOWED = [
     ('Read total device capacity for the allocator report.', [
         ('system.py', 'CudaMemory.__init__', 'self.total = int(torch.cuda.get_device_properties(index).total_memory)', 1),
     ]),
+    ('Track the native version of the accepted update so that a stale value is unavailable on the next read.', [
+        ('capture_updates.py', 'UpdateTracker._stage_from_reader', 'owner, version = version_of(value)', 1),
+    ]),
+    ('Select the first native per-parameter step for the optimizer snapshot without inventing a step.', [
+        ('data.py', 'optimizer_step_value', 'if isinstance(entry, Mapping) and "step" in entry:', 1),
+    ]),
+    ('Include the installed PyTorch version in the missing-setting diagnostic.', [
+        ('manifest.py', '_torch_reader.read', 'version = getattr(torch, "__version__", None)', 1),
+    ]),
+    ('Read numerical settings only if PyTorch is already loaded.', [
+        ('manifest.py', '_read_numerical_settings', 'torch = sys.modules.get("torch")', 1),
+    ]),
+    ('Look up the loaded runtime to compare version and thread settings between observations.', [
+        ('manifest.py', 'observation_settings', 'torch = sys.modules.get("torch")', 1),
+    ]),
+    ('Keep hardware metadata unavailable when the runtime has not loaded.', [
+        ('manifest.py', 'hardware_block', 'torch = sys.modules.get("torch")', 1),
+    ]),
 ]
 
 CONVENTIONS = [
@@ -867,11 +885,16 @@ CONVENTIONS = [
         ('capture_updates.py', 'UpdateTracker._read_by_reader', 'values = getattr(optimizer, PROVIDER_METHOD)()', 1),
     ]),
     ('Router returning a map', [
+        ('capture_routers.py', '_routing_map', 'if isinstance(output, torch.Tensor):', 1),
+        ('capture_routers.py', '_routing_map', 'elif isinstance(output, (tuple, list)):', 1),
+        ('capture_routers.py', '_routing_map', 'elif isinstance(output, dict):', 1),
         ('capture_routers.py', '_routing_map', 'if isinstance(item, torch.Tensor) and item.dtype == torch.bool and item.ndim >= 1 and item.shape[-1] == n_experts:', 1),
         ('capture_routers.py', '_router_hook.count', 'left = (kept & (paired.detach() == 0)).reshape(-1, experts).sum(0)', 1),
         ('capture_routers.py', '_router_hook.count', 'routed = kept.reshape(-1, experts).sum(0) - left', 1),
     ]),
     ('Router input and output', [
+        ('capture_routers.py', '_detached', 'if isinstance(output, torch.Tensor):', 1),
+        ('capture_routers.py', '_PositionLogits.__call__', 'return _position(output, self.position)', 1),
         ('capture_routers.py', '_AutoIndices.__call__', 'if self.position is not None:', 1),
         ('capture_routers.py', '_AutoIndices.__call__', 'return _position(output, self.position)', 1),
         ('capture_routers.py', '_AutoIndices.__call__', 'found = _first_tensor(output, integer=True)', 1),
@@ -961,6 +984,8 @@ CONVENTIONS = [
         ('probe.py', 'install_head_hook.pre', 'if not isinstance(hidden, torch.Tensor) or not hidden.is_floating_point():', 1),
     ]),
     ('Probe input', [
+        ('probe.py', 'input_signature', 'if isinstance(probe, torch.Tensor):', 1),
+        ('probe.py', 'input_signature', 'if isinstance(probe, Mapping):', 1),
         ('probe.py', 'probe_callable', 'if callable(probe) and not isinstance(probe, torch.Tensor):', 1),
         ('probe.py', 'probe_callable', 'if isinstance(probe, torch.Tensor):', 1),
         ('probe.py', 'probe_callable', 'if isinstance(probe, Mapping):', 1),
