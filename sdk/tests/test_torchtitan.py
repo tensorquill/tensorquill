@@ -1,0 +1,154 @@
+"""The installed TorchTitan 0.4.0 engine drives a one-rank arithmetic control."""
+
+from importlib.util import find_spec
+
+import pytest
+
+import tensorquill as tq
+
+pytestmark = pytest.mark.skipif(find_spec("torchtitan") is None, reason="TorchTitan is not installed")
+
+
+def test_only_completed_engine_updates_end_steps(tmp_path, monkeypatch):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+    from torchtitan.components.data.loader import DataloaderExhaustedError
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink, every=2, grads=True)
+    try:
+        assert trainer.engine.load_checkpoint() is False
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        for _ in range(3):
+            trainer.train_step(batches)
+        with pytest.raises(DataloaderExhaustedError):
+            trainer.train_step(batches)
+    finally:
+        trainer.close()
+    steps = [r for r in sink.records if "seq" not in r]
+    assert [r["step"] for r in steps] == [1, 2, 3]
+    assert [r["lr"] for r in steps] == [[.25], [.1875], [.125]]
+    assert [r["scalars"]["train/loss"] for r in steps] == [2., 1.5, 1.125]
+    assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in steps)
+    assert all(r["grad_norm"] == r["clip_grad_norm"] == 2 and r["clip_grad_norm_whole"] for r in steps)
+
+
+def test_training_inputs_and_update_sizes_use_the_applied_rate(tmp_path, monkeypatch):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink, updates=True)
+    try:
+        trainer.engine.load_checkpoint()
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        trainer.train_step(batches)
+        trainer.train_step(batches)
+    finally:
+        trainer.close()
+    steps = [r for r in sink.records if "seq" not in r]
+    assert [r["update_rms"]["layers.0.weight"] for r in steps] == [.25, .1875]
+    for row in steps:
+        data = row["data"]
+        assert data["batches"] == 2
+        assert data["input_tokens"] == data["non_pad_tokens"] == data["loss_tokens"] == 4
+        assert data["pad_tokens"] == 0
+
+
+def test_checkpoint_initialization_is_not_an_update(tmp_path, monkeypatch):
+    from _titan_cpu import checkpoints, config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(checkpoints(config(monkeypatch, tmp_path)), sink=sink, every=1,
+                            updates=True, record_folder=True)
+    engine = trainer.engine
+    try:
+        assert engine.load_checkpoint() is False
+        optimizer = next(iter(engine.optim.optimizers))
+        assert not optimizer.state
+        assert engine.save_checkpoint() is True
+        assert optimizer.state and all(v["step"] == 0 for v in optimizer.state.values())
+        assert engine.model_parts[0].layers[0].weight.item() == 1
+        optimizer.param_groups[0]["lr"] = 0.
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+        assert engine.model_parts[0].layers[0].weight.item() == 1
+    finally:
+        trainer.close()
+    rows = [r for r in sink.records if "seq" not in r]
+    assert [r["step"] for r in rows] == [1]
+    assert rows[0]["lr"] == [0.]
+    save = rows[0]["checkpoint"]["save"]
+    assert save["after_step"] is None
+    assert save["folder"] == str(tmp_path / "checkpoint" / "step-0")
+
+
+def test_only_confirmed_saves_are_recorded(tmp_path, monkeypatch):
+    from concurrent.futures import Future
+    from torchtitan.components.checkpointer.dcp import AsyncMode
+    from _titan_cpu import checkpoints, config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(checkpoints(config(monkeypatch, tmp_path)), sink=sink, every=2)
+    engine = trainer.engine
+    manager = engine.checkpointer
+    pending = Future()
+    try:
+        engine.load_checkpoint()
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        trainer.train_step(batches)
+        assert engine.save_checkpoint() is False
+        trainer.train_step(batches)
+        with monkeypatch.context() as patch:
+            def fail(*args, **kwargs):
+                raise OSError("storage full")
+            patch.setattr(manager, "dcp_save", fail)
+            with pytest.raises(OSError, match="storage full"):
+                engine.save_checkpoint()
+            manager.async_mode = AsyncMode.ASYNC
+            patch.setattr(manager, "dcp_save", lambda *args, **kwargs: pending)
+            assert engine.save_checkpoint() is True
+            assert not pending.done()
+            pending.set_result(None)
+        trainer.train_step(batches)
+        assert engine.save_checkpoint(last_step=True) is True
+    finally:
+        pending.cancel()
+        trainer.close()
+    rows = [r for r in sink.records if "seq" not in r]
+    assert [r["checkpoint"]["save"]["after_step"] for r in rows if "save" in r.get("checkpoint", {})] == [3]
+    assert "folder" not in rows[-1]["checkpoint"]["save"]
+
+
+def test_full_restore_starts_a_new_attempt(tmp_path, monkeypatch):
+    import json
+    from pathlib import Path
+    import subprocess
+    import sys
+    import _titan_cpu
+
+    initial = _titan_cpu.attempt(monkeypatch, tmp_path, -1)
+    assert [r["step"] for r in initial["steps"]] == [1, 2, 3]
+    assert initial["steps"][1]["checkpoint"]["save"]["after_step"] == 2
+    subprocess.run([sys.executable, _titan_cpu.__file__, tmp_path], cwd=tmp_path, check=True, timeout=90)
+    resumed = json.loads((tmp_path / "restart.json").read_text())
+    assert resumed["cursor"] == 4 and resumed["weight"] == initial["weight"] == .4375
+    assert len(resumed["steps"]) == 1
+    row = resumed["steps"][0]
+    assert row["step"] == 3 and row["run_id"] == "restart"
+    assert row["attempt"] != initial["steps"][0]["attempt"]
+    assert row["lr"] == [.125] and row["scalars"]["train/loss"] == 1.125
+    note = row["checkpoint"]["load"]
+    assert note["saved_after_step"] == 2 and note["contents"]["state"] == "unavailable"
+    assert Path(note["folder"]) == tmp_path / "checkpoint" / "step-2"
+
+
+@pytest.mark.parametrize("excluded", ["train_state", "optimizer", "lr_scheduler", "dataloader"])
+def test_incomplete_restore_has_no_position(tmp_path, monkeypatch, excluded):
+    from _titan_cpu import attempt
+
+    attempt(monkeypatch, tmp_path, -1)
+    with pytest.warns(RuntimeWarning, match="full restore"):
+        resumed = attempt(monkeypatch, tmp_path, 2, exclude=[excluded, "lr_scheduler"] if excluded == "optimizer" else [excluded])
+    assert not resumed["steps"]
