@@ -254,3 +254,19 @@ def test_scan_never_raises():
 
     findings = scan(_model(), [Groups()], routers=object())
     assert all(f["status"] in ("ok", "found", "not_checked") for f in findings)
+
+
+def test_scan_reports_unprintable_errors_safely():
+    class UnsafeTensor(torch.Tensor):
+        def __repr__(self):
+            raise AssertionError("reading a tensor value")
+
+    class Broken(nn.Module):
+        def named_parameters(self, *args, **kwargs):
+            raise RuntimeError(torch.empty(1).as_subclass(UnsafeTensor))
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert tensorquill.scan(Broken()) == [
+            {"check": "model", "class": "observation", "status": "not_checked",
+             "why": "reading it raised RuntimeError", "names": []}]

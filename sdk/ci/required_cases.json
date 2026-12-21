@@ -693,7 +693,8 @@
     "tests/test_router_readers.py::test_shipped_router_selection_at_capture[granitemoe]",
     "tests/test_flash_attention_reader.py::test_loaded_flash_calls_need_an_explicit_observer",
     "tests/test_checkpoint_readers.py::test_excluded_checkpoint_readers_leave_no_layout_or_counter",
-    "tests/test_checkpoint_readers.py::test_peft_marker_miss_and_replacement_keep_ordinary_comparison"
+    "tests/test_checkpoint_readers.py::test_peft_marker_miss_and_replacement_keep_ordinary_comparison",
+    "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -40,7 +40,7 @@ from torch import nn
 
 from . import manifest as _manifest
 from . import router_registry as _router_registry
-from .readers import _gradient_sharding
+from .readers import _gradient_sharding, _reader_error
 from .capture_options import (
     _auto_routers, _holds_shard_view, _ownership, _sharded,
 )
@@ -58,9 +58,8 @@ def _finding(check: str, klass: str, status: str, why: str, names: Any = ()) -> 
     return {"check": check, "class": klass, "status": status, "why": why, "names": [str(n) for n in names]}
 
 
-def _raised(error: BaseException) -> str:
-    text = f"{type(error).__name__}: {error}"
-    return f"reading it raised {text[:200]}"
+def _raised(error: Exception) -> str:
+    return f"reading it raised {_reader_error(error)}"
 
 
 def _label(index: int, optimizer: Any) -> str:
