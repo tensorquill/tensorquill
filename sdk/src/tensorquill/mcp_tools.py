@@ -83,7 +83,8 @@ _MICROBATCHES_WORDS = (
     " `noted_differs`, only where the count the training loop stated differs from its training data notes on some step,"
     " how many such steps, the first, and its `stated` and `noted` counts (the stated one is recorded), and"
     " `batches_differ`, only where a step's data notes of every phase, an evaluation's included, number other than"
-    " both its count and its training notes, how many such steps, the first, and its `count` and `batches`. A layer's"
+    " both its count and its training notes or evaluation notes alone match its count, how many such steps,"
+    " the first, and its `count` and `batches`. A layer's"
     " mean, std and"
     " zero_frac are of an update's last microbatch, its abs_max the largest over all of them; gradient norms, router"
     " counts and data notes span the update. For a run folder it is `microbatches_by_rank`. With no key, no record"
@@ -122,6 +123,12 @@ _SCORES_WORDS = (
     " `moe_imbalance` incident with `since_start` has `when` (\"collapsed since step S, reportable at step R\");"
     " an `update_spike` incident may carry `lr` and `lr_before`, the learning rates at the step and at the step it"
     " was compared with; a router's incident carries its `moe_source` and `moe_source_words` where the capture said."
+)
+
+_BATCH_WORDS = (
+    " For non_finite, grad_spike, activation_spike and update_spike, `batch` describes the affected rank, attempt"
+    " and step. Check `incomplete` before using its hash or sample references. Association does not establish cause."
+    " Select a rank for its own batch in a group. Older reports may lack attribution."
 )
 
 _INCIDENT_BLOCKS_WORDS = (
@@ -172,7 +179,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " Where one rank's evidence has them, `head_trends` gives the probe's language-model head numbers over"
             " the run: values with no threshold, never an incident (get_series with kind head gives each probe's). "
             + _SKIPS_WORDS + _TENSORS_WORDS + _BY_RANK_WORDS + _KIND_KEYS_WORDS + _MEASUREMENTS_WORDS
-            + _MICROBATCHES_WORDS + _RULES_WORDS
+            + _MICROBATCHES_WORDS + _BATCH_WORDS + _RULES_WORDS
         ),
         "inputSchema": {
             "type": "object",
@@ -197,7 +204,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " detector recorded, what its class means, the ranks that show it, for an MoE incident the sample it"
             " points at (largest expert shares, and the sample before; from compact evidence that left the steps"
             " between out, the last earlier one it keeps is `previous_kept_sample` instead), and the get_series"
-            " calls that show the data behind it, with the rank to read." + _INCIDENT_BLOCKS_WORDS + _SCORES_WORDS
+            " calls that show the data behind it, with the rank to read." + _INCIDENT_BLOCKS_WORDS + _BATCH_WORDS + _SCORES_WORDS
             + " By its kind it also carries the measurement that bears on it (`gradient_trend` for grad_spike,"
             " `update_trends` and `weight_jumps` for update_spike, `attention_trends` for the attention kinds): a"
             " description, never a finding."

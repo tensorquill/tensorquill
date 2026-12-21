@@ -117,7 +117,7 @@ not name, and counts as a failure; any 2xx answer is a delivery. Headers:
      "sent_at_ms": ..., "run_id": ..., "evidence": "<absolute path>", "run_state": "unhealthy",
      "kind": "non_finite", "class": "invariant", "step": 412, "rank": 0, "ranks": [0],
      "new_ranks": [0], "assessment": null, "summary": "<one line>",
-     "incident": {<as in the evidence file>}}
+     "incident": {<as in the evidence file, excluding the numerical incident’s batch>}}
 
 `id` names the delivery, the same on every try, and is what it has always been. `mcp_id` (from
 Nov 22, 2026, wave AH; a key added to version 1) names the incident for the MCP server: pass it
