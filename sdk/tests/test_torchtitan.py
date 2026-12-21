@@ -152,3 +152,78 @@ def test_incomplete_restore_has_no_position(tmp_path, monkeypatch, excluded):
     with pytest.warns(RuntimeWarning, match="full restore"):
         resumed = attempt(monkeypatch, tmp_path, 2, exclude=[excluded, "lr_scheduler"] if excluded == "optimizer" else [excluded])
     assert not resumed["steps"]
+
+
+def test_chunked_loss_refuses_head_measurements(tmp_path, monkeypatch):
+    import torch
+    from _titan_cpu import config, model
+    from torchtitan.components.loss import ChunkedLossWrapper
+    from torchtitan.training_engine import TrainingEngine
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    cfg = config(monkeypatch, tmp_path)
+
+    def chunked(engine, **kwargs):
+        model(engine, **kwargs)
+        decoder = engine.model_parts[0]
+        decoder.lm_head = torch.nn.Linear(1, 2, bias=False)
+        torch.nn.init.zeros_(decoder.lm_head.weight)
+        engine.loss_fn = ChunkedLossWrapper.Config(num_chunks=2).build()
+        engine.loss_fn.set_lm_head(decoder.lm_head)
+
+    monkeypatch.setattr(TrainingEngine, "_initialize_model", chunked)
+    sink = tq.MemorySink()
+    trainer = build_trainer(cfg, sink=sink, probe=torch.tensor([90, 90]), probe_every=1)
+    try:
+        with pytest.warns(RuntimeWarning, match="lm_head.*chunked"):
+            trainer.engine.load_checkpoint()
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+    finally:
+        trainer.close()
+    row, = [r for r in sink.records if "seq" not in r]
+    assert row["step"] == 1 and row["microbatches"] == 2
+    assert row["scalars"]["train/loss"] == pytest.approx(.69314718)
+    assert row["probe"]["head"].keys() == {"not_read"}
+    assert row["probe"]["histograms"] and row["layers"]["layers.0"]["abs_max"] == 3
+
+
+def test_validation_and_probes_stay_out_of_training(tmp_path, monkeypatch):
+    import torch
+    from _titan_cpu import config, validation
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    phases = []
+    sink = tq.MemorySink()
+    trainer = build_trainer(validation(monkeypatch, config(monkeypatch, tmp_path)), sink=sink,
+                            probe=torch.tensor([100, 100]), probe_every=2)
+    engine = trainer.engine
+    capture = tq.init
+
+    def opening(*args, **kwargs):
+        nonlocal session
+        session = capture(*args, **kwargs)
+        return session
+
+    session = None
+    monkeypatch.setattr(tq, "init", opening)
+    model = engine.model_parts[0]
+    model.register_forward_pre_hook(lambda *_: phases.append(session.current_phase))
+    try:
+        engine.load_checkpoint()
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        trainer.train_step(batches)
+        trainer.validator.validate(engine.model_parts, 1)
+        assert phases == ["train", "train", "eval"] and session.current_phase == "train"
+        trainer.train_step(batches)
+        trainer.train_step(batches)
+        def fail(*args):
+            raise RuntimeError("validation error")
+        monkeypatch.setattr(model, "forward", fail)
+        with pytest.raises(RuntimeError, match="validation error"):
+            trainer.validator.validate(engine.model_parts, 3)
+        assert session.current_phase == "train"
+    finally:
+        trainer.close()
+    steps = [r for r in sink.records if "seq" not in r]
+    assert [r["step"] for r in steps if "probe" in r] == [2]
+    assert [r["layers"]["layers.0"]["abs_max"] for r in steps] == [3., 2.25, 1.6875]

@@ -8,6 +8,7 @@ import tensorquill as tq
 def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
     """Build a standard Trainer with capture starting after its startup load, before first use."""
     from torchtitan.components.checkpointer.dcp import AsyncMode, CheckpointManager
+    from torchtitan.components.loss import ChunkedLossWrapper
     from torchtitan.tools import filesystem
     from torchtitan.trainer import Trainer
     from torchtitan.training_engine import TrainingEngine
@@ -92,6 +93,9 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if isinstance(session, tq.DisabledSession):
                 session = None
                 return loaded
+            if init_kwargs.get("probe") is not None and isinstance(self.loss_fn, ChunkedLossWrapper):
+                tq.warn_safely("TensorQuill: lm_head is called by chunked loss outside the decoder probe. "
+                               "Output logits, log Z and the BF16/FP32 logit gap are unavailable.")
             observe_trainer()
             if session.updates:
                 hook = next(iter(self.optim.optimizers)).register_step_post_hook(updated)
