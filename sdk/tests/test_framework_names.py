@@ -1,0 +1,444 @@
+"""Keep library interpretation in integrations and readers. Check reviewed operations exactly."""
+
+import ast
+from collections import Counter
+from io import StringIO
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tokenize
+
+import pytest
+
+from _framework_sites import ALLOWED, CONVENTIONS
+
+SDK = Path(__file__).resolve().parents[1]
+PACKAGE = SDK / "src/tensorquill"
+
+
+def test_allowances_match_exactly_once_at_their_declared_places(tmp_path):
+    file = tmp_path / "core.py"
+    read = 'return getattr(value, "main_grad")'
+    file.write_text("def watch(value):\n    # moved\n    " + read + "\n")
+    entry = ("core.py", "watch", read, 1)
+    reviewed = [("Read the specific slot here.", [entry])]
+    check(tmp_path, reviewed)
+    for bad in (reviewed * 2, [("", [entry])], [("reason", [entry, entry])],
+                [("reason", [("core.py", "*", read, 1)])], [("reason", [(*entry[:3], 2)])],
+                [("reason", [("core.py", "watch", "getattr", 1)])]):
+        with pytest.raises(ValueError):
+            check(tmp_path, bad)
+    file.write_text("def watch(value):\n    if ok:\n        " + read + "\n")
+    guarded = [("Only after the check.", [(*entry, "ok")])]
+    check(tmp_path, guarded)
+    file.write_text(file.read_text().replace("if ok:", "if other:"))
+    with pytest.raises(ValueError, match="core.py"):
+        check(tmp_path, guarded)
+    file.write_text("def watch(value):\n    " + read + "\n")
+    original = file.read_text()
+    for changed in (original * 2, original.replace("watch", "other"),
+                    original.replace("value", "obj"), original.replace(read, "pass"),
+                    original + "\ndef other(value):\n    " + read + "\n"):
+        file.write_text(changed)
+        with pytest.raises(ValueError, match="core.py"):
+            check(tmp_path, reviewed)
+
+
+def _statements(text):
+    """Logical statements retain the operation (assignment, test, import, decorator, etc.)."""
+    parts = []
+    for token in tokenize.generate_tokens(StringIO(text).readline):
+        if token.type in (tokenize.INDENT, tokenize.DEDENT, tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
+            continue
+        if token.type == tokenize.NEWLINE:
+            if parts:
+                yield first, token.start[0], tuple(parts)
+                parts = []
+        else:
+            if not parts:
+                first = token.start[0]
+            parts.append(token.string)
+
+
+def _owners(tree):
+    owners = {}
+
+    def visit(node, owner):
+        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            owner = ".".join(filter(None, (owner, node.name)))
+            start = min([node.lineno] + [d.lineno for d in node.decorator_list])
+            for line in range(start, node.end_lineno + 1):
+                owners[line] = owner
+        elif not owner and isinstance(node, (ast.Assign, ast.AnnAssign)):
+            target = node.targets[0] if isinstance(node, ast.Assign) else node.target
+            if isinstance(target, ast.Name):
+                owners[node.lineno] = target.id
+        for child in ast.iter_child_nodes(node):
+            visit(child, owner)
+
+    visit(tree, "")
+    return owners
+
+
+def _guards(tree):
+    """The nearest branch distinguishes repeated operations in the same function."""
+    guards = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.If):
+            for item in node.body:
+                for line in range(item.lineno, item.end_lineno + 1):
+                    guards[line] = node.test
+    return guards
+
+
+def _expected(reviewed):
+    expected = {}
+    guarded = set()
+    for reason, sites in reviewed:
+        if not reason.strip() or not sites:
+            raise ValueError("missing reason or sites")
+        for path, owner, text, count, *guard in sites:
+            if (not re.fullmatch(r"(?:\w+/)*\w+\.py", path)
+                    or not re.fullmatch(r"(?:\w+\.)*\w+|<module>", owner)
+                    or type(count) is not int or count <= 0):
+                raise ValueError(f"invalid site {path} {owner} {count}")
+            [(_, _, tokens)] = _statements(text)
+            key = path, owner, tokens
+            if guard:
+                [condition] = guard
+                guarded.add(key)
+                key = (*key, condition)
+            if key in expected:
+                raise ValueError(f"duplicate site {path} {owner}: {text}")
+            expected[key] = count
+    if guarded.intersection(expected):
+        raise ValueError("ambiguous guarded site")
+    return expected, guarded
+
+
+# This vocabulary stays even if a reviewed operation is removed. Plain tensor
+# arithmetic and ordinary public torch imports are part of the SDK's platform.
+_EXTERNAL = set("torch numpy pyarrow rerun mcp mcp_types anyio tensorquill".split())
+_FAMILY = re.compile(
+    r"(?<![a-z0-9])(?:lightning|pytorch[-_]lightning|transformers|hugging[ _-]?face|accelerate|"
+    r"olmo[-_]core|megatron|peft|datasets(?=\.)|torchdata|flash[-_]?(?:attn|attention)\w*|deepspeed|"
+    r"bitsandbytes|transformer_engine|xformers|trl|torchtitan|fairseq|horovod|wandb|mlflow|"
+    r"mixtral\w*|olmoe\w*|qwen[23][_-]?moe\w*|deepseek\w*|granite\w*|gpt[-_]?2\w*|llama\w*|"
+    r"pynvml|nvml(?:Device|Event|Init|Shutdown|Error|_CLOCK|_TEMPERATURE|_MEMORY|_VOLATILE)\w*|\.safetensors|violations_summary\.json)(?![a-z0-9])", re.I)
+_MARKS = set("""
+Trainer TrainerCallback Accelerator AcceleratedOptimizer LightningModule DataLoaderShard SkipStepAdamW
+AttentionBackend TorchAttentionBackend TEAttentionBackend main_grad main_param_sharded ddp_config
+use_distributed_optimizer _attn_implementation sub_configs _flash_fn _flash_varlen_fn _flash_with_kvcache_fn
+decoder_sparse_step mlp_only_layers num_hidden_layers first_k_dense_replace num_experts_per_tok n_routed_experts
+num_local_experts peft_config peft_type active_adapter active_adapters adapter_config.json
+modules_to_save lora_magnitude_vector lora_alpha alpha_pattern rank_pattern layers_to_transform target_modules
+base_model_name_or_path use_dora use_rslora task_type builder_name config_name _sampler_iter_yielded _num_yielded
+loops stepfix cp_enabled sync_gradients gradient_accumulation_steps current_gradient_accumulation_steps
+sanity_checking handles_gradient_accumulation precision_plugin is_main_process on_before_optimizer_step
+save_to_json _get_output_dir _save_checkpoint should_evaluate cu_doc_lens cu_doc_lens_k cu_doc_lens_q
+q_descale k_descale v_descale kv_cache_manager attention_chunk alibi_slopes softmax_scale
+torch.distributed torch.optim. torch.distributed.optim.named_optimizer torch.distributed.checkpoint.state_dict
+torch.distributed.algorithms._checkpoint torch.distributed.fsdp torch.__version__
+Adam AdamW RAdam NAdam SparseAdam Optimizer register_optimizer_step_pre_hook register_optimizer_step_post_hook
+foreach_optimizer_step _dynamo _C _is_compiling _get_name _wrapped_module _saved_tensors_hooks_disable
+_growth_tracker _optimizer_step_post_hooks _get_fsdp_state _checkpoint_hook _fsdp_state _init_optim_state
+get_num_threads untyped_storage register_load_state_dict_pre_hook get_device_properties get_device_name
+exp_avg exp_avg_sq max_exp_avg_sq initial_lr momentum_buffer amsgrad maximize
+DistributedDataParallel DTensor FSDP FSDPModule FullyShardedDataParallel _BaseDataLoaderIter
+_autograd _current_graph_task_id _get_backend _get_default_store _get_fsdp_state _get_nvml_device_index
+_per_optimizer_states _rank_not_in_group _state_ctx _training_state _unsafe_set_version_counter
+_cast_forward_inputs _cast_output_dtype _checkpoint_wrapped_module _extra_state _fsdp_flattened
+_fsdp_param_group _fsdp_param_groups _fsdp_wrapped_module _global_optimizer_pre_hooks _growth_tracker
+_init_group _init_optim_state _is_flat_param _is_fsdp_managed_module _last_lr _non_persistent_buffers_set
+_optimizer_step_pre_hooks _orig_mod _step_count mark_static_address profile_hook_step allow_in_graph
+clip_grad_norm_ distributed_c10d is_dynamo_compiling is_compiling get_current_meta register_forward_hook
+register_forward_pre_hook register_load_state_dict_post_hook scaled_dot_product_attention unshard reshard
+is_partial is_replicate is_shard get_coordinate memory_stats_as_nested_dict recommended_max_memory
+found_inf_per_device log_metric log_metrics active_run weight_map __metadata__ collective_seq_id pg_config
+get_output_embeddings apply_chat_template convert_ids_to_tokens assistant_masks tensorquill_updates
+train/loss global_step global_steps
+buffer_start _version _modules _scale to_local _DTensor device_mesh placements _foreach_norm
+CUBLAS_WORKSPACE_CONFIG CUDA_DEVICE_MAX_CONNECTIONS GROUP_WORLD_SIZE LOCAL_RANK RANK WORLD_SIZE
+""".split())
+_ENV = re.compile(r"^(?:HF|TRANSFORMERS|ACCELERATE|WANDB|MLFLOW|PL|MEGATRON|OLMO|DEEPSPEED|"
+                  r"SLURM|OMPI|PMI|TORCHELASTIC|CUDA|CUBLAS)_")
+_FILE = re.compile(r"(?:^|/)(?:trainer_state\.json|(?:rng_state|random_states|dl_state_dict)"
+                   r"|(?:adapter_model|pytorch_model|model|optimizer|scheduler|scaler|sampler)[_.\d-].*"
+                   r"(?:bin|safetensors|pt|pth|pkl|json)$)")
+_NATIVE = re.compile(r"\btorch(?:\.\w+)*\.(?:_\w+|compiler|distributed\.fsdp|optim\.optimizer)\b")
+
+
+def _known(text):
+    return (text in _MARKS or re.fullmatch(
+        r"(?:HuggingFace|OlmoCore|Lightning|Accelerate|Peft|Megatron|TorchData|FlashAttention|SkipStepAdamW)\w*Reader", text)
+            or re.search(r"(?:^|\.)readers\.(?!_routers\b)\w+", text) or _FAMILY.search(text) or _ENV.match(text) or _FILE.search(text)
+            or _NATIVE.search(text) or text.startswith("_foreach_")
+            or re.search(r"\blayers\.\{i\}\.", text))
+
+
+def _literal(expr, constants):
+    if isinstance(expr, ast.Constant) and isinstance(expr.value, str):
+        return expr.value
+    if isinstance(expr, ast.Name):
+        return constants.get(expr.id)
+    if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
+        left = _literal(expr.left, constants)
+        right = _literal(expr.right, constants)
+        if left is not None and right is not None:
+            return left + right
+    return None
+
+
+_BATCH_KEYS = {"input_ids", "attention_mask", "position_ids", "loss_mask", "shift_labels"}
+_SCHEMAS = {"distinct_invariants_violated", "first_violation_step", "collective_seq_id",
+            "dumped_ranks", "newest_dump_time", "adapter_config"}
+_LOOKUPS = {"getattr", "getattr_static", "hasattr", "setattr", "delattr"}
+
+
+def _labels(node, parents):
+    """Descriptions in a warning or help text. Never exclude a call or a formatted value."""
+    parent = parents[node]
+    if isinstance(parent, ast.Dict):
+        if isinstance(parents[parent], ast.Assign) and ast.unparse(parents[parent].targets[0]) == "_RUN_ID_SOURCES":
+            return node.value in {"MLFLOW_RUN_ID", "mlflow", "the MLflow run", "wandb"}
+        if isinstance(parents[parent], ast.Subscript):
+            return ast.unparse(parent) == "{'mlflow': 'MLflow', 'wandb': 'W&B'}"
+    if not re.search(r"\w+ \w+", node.value):
+        return False
+    if isinstance(parent, ast.keyword):
+        return parent.arg == "help"
+    if isinstance(parent, ast.JoinedStr):
+        return node.value.startswith((" optimizer steps ran,", "no FSDP wrapper", "nvmlInit failed",
+                                      " DeepSpeed ZeRO is not seen", "pynvml is not installed"))
+    if isinstance(parent, ast.Tuple):
+        return node.value.startswith(("Again on an A100 at ", "seeded_failures.py exits 1 unless "))
+    if isinstance(parent, ast.Assign):
+        return ast.unparse(parent.targets[0]) == "_NO_OPTIMIZER_WHY"
+    return isinstance(parent, ast.Call) and ast.unparse(parent.func) == "parts.append" and (
+        node.value.startswith("holds none of the model's parameters:"))
+
+
+def _marks(tree):
+    docstrings = {node.body[0].value for node in ast.walk(tree)
+                  if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+                  and ast.get_docstring(node, clean=False) is not None}
+    parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
+    constants = {}
+    torch_names = {"torch"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            constants[node.targets[0].id] = _literal(node.value, constants)
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            for part in node.names:
+                module = node.module if isinstance(node, ast.ImportFrom) else part.name
+                if not getattr(node, "level", 0) and module.split(".")[0] not in sys.stdlib_module_names | _EXTERNAL:
+                    yield node.lineno
+                if module and module.removeprefix("tensorquill.").startswith("readers.") and (
+                    module.removeprefix("tensorquill.") != "readers._routers"
+                ):
+                    yield node.lineno
+                if module and module.split(".")[0] == "torch":
+                    torch_names.add(part.asname or part.name.split(".")[0])
+                    if isinstance(node, ast.ImportFrom) and part.name.startswith("_"):
+                        yield node.lineno
+                if (isinstance(node, ast.ImportFrom) and node.level and (module, part.name) in {
+                    ("distributed", "DTensor"), ("capture_stats", "_DTensor"), ("capture_stats", "_foreach_norm")
+                }):
+                    continue
+                if (isinstance(node, ast.Import) and module == "torch.distributed"
+                        and part.asname in ("dist", None)):
+                    continue
+                if any(_known(word) for word in (module or "", part.name, part.asname or "")):
+                    yield node.lineno
+        elif isinstance(node, ast.Attribute):
+            if node.attr == "split" and ast.unparse(node.value).split(".")[-1] == "info":
+                yield node.lineno
+            if (_known(node.attr) or node.attr in _BATCH_KEYS or node.attr in {"step_skipped", "_fingerprint", "dataset_name"}
+                    or node.attr.startswith("_") and ast.unparse(node).split(".")[0] in torch_names):
+                yield node.lineno
+        elif isinstance(node, ast.Name):
+            if node.id not in {"wandb", "mlflow", "pynvml", "_foreach_norm", "weight_map", "placements", "_import_pynvml"} and (
+                isinstance(node.ctx, ast.Load) and _known(node.id)
+            ):
+                yield node.lineno
+        elif isinstance(node, ast.keyword) and node.arg and _known(node.arg):
+            yield node.lineno
+        elif isinstance(node, (ast.Constant, ast.BinOp)) and node not in docstrings:
+            word = _literal(node, constants)
+            if word in {"_fingerprint", "step_skipped"} and isinstance(parents[node], ast.Subscript):
+                if isinstance(parents[node].value, ast.Call) and ast.unparse(parents[node].value.func) == "vars":
+                    yield node.lineno
+            if word and (_known(word) or word in _BATCH_KEYS):
+                if word == "Optimizer" and isinstance(parents[node], ast.keyword) and parents[node].arg == "name":
+                    continue
+                if word in {"Adam", "AdamW"} and isinstance(parents[node], ast.Tuple):
+                    comparison = parents.get(parents[node])
+                    if isinstance(comparison, ast.Compare) and ast.unparse(comparison) == "name in ('Adam', 'AdamW')":
+                        branch = parents[comparison]
+                        if isinstance(branch, ast.If) and all(
+                            isinstance(stmt, ast.Assign) and ast.unparse(stmt.targets[0]) == "shown"
+                            for stmt in branch.body + branch.orelse
+                        ):
+                            continue
+                if isinstance(parents[node], ast.Tuple) and word in {"global_step", "get_output_embeddings"}:
+                    if ast.unparse(parents[node]) in {"(value, 'global_step', None)", "(name, 'get_output_embeddings', None)"}:
+                        continue
+                parent = parents[node]
+                if isinstance(node, ast.Constant) and _labels(node, parents):
+                    continue
+                if word == "collective_seq_id" and isinstance(parent, ast.Subscript) and ast.unparse(parent.value) == "incident":
+                    continue
+                yield node.lineno
+        elif isinstance(node, ast.Call):
+            func = getattr(node.func, "attr", getattr(node.func, "id", ""))
+            if func in _LOOKUPS and len(node.args) >= 2:
+                key = _literal(node.args[1], constants)
+                if (key == "__version__" and isinstance(parents[node], ast.Assign)
+                        and isinstance(parents.get(parents[node]), ast.ExceptHandler)
+                        and ast.unparse(parents[node]) == "version = getattr(torch, '__version__', None)"):
+                    continue
+                if key in _BATCH_KEYS or key in {"step_skipped", "_fingerprint", "dataset_name"} or key and (
+                    _known(key) or key.startswith("_") and ast.unparse(node.args[0]) in torch_names
+                ):
+                    yield node.lineno
+            if node.args and func in {"__import__", "import_module", "startswith", "endswith", "get"}:
+                key = _literal(node.args[0], constants)
+                if func in {"__import__", "import_module"} and key and key.split(".")[0] == "datasets":
+                    yield node.lineno
+                if func == "startswith" and key in {"optimizer", "scheduler", "scaler", "sampler"}:
+                    yield node.lineno
+                if func == "get" and key in _SCHEMAS and ast.unparse(node.func) != "tensors.get":
+                    yield node.lineno
+
+
+def check(package, reviewed):
+    expected, guarded = _expected(reviewed)
+    found = Counter()
+    errors = []
+    files = sorted(path for path in package.rglob("*.py")
+                   if path.relative_to(package).parts[0] not in ("integrations", "readers"))
+    if not files:
+        raise ValueError(f"no core Python files in {package}")
+    for file in files:
+        path = file.relative_to(package).as_posix()
+        text = file.read_text(encoding="utf-8")
+        tree = ast.parse(text, filename=path)
+        owners = _owners(tree)
+        guards = _guards(tree)
+        marks = set(_marks(tree))
+        for start, end, tokens in _statements(text):
+            owner = owners.get(start, "<module>")
+            key = path, owner, tokens
+            if key in guarded:
+                key = (*key, ast.unparse(guards[start]) if start in guards else "")
+            if key in expected:
+                found[key] += 1
+            elif not marks.isdisjoint(range(start, end + 1)):
+                errors.append(f"{path}:{start} {owner} unapproved: {' '.join(tokens)}")
+    for key, count in expected.items():
+        if found[key] != count:
+            path, owner, tokens, *guard = key
+            errors.append(f"{path} {owner} expected {count}, found {found[key]}: {' '.join(tokens)}")
+    if errors:
+        raise ValueError("\n".join(errors))
+
+
+def test_core_framework_names_have_only_the_reviewed_uses(tmp_path):
+    nested = tmp_path / "core/readers"
+    nested.mkdir(parents=True)
+    file = nested / "extra.py"
+    file.write_text('"""Trainer"""\n# lightning\nvalue = data.get("step")\n')
+    for folder in ("readers", "integrations"):
+        (tmp_path / folder).mkdir()
+        (tmp_path / folder / "new.py").write_text("import transformers")
+    check(tmp_path, [])
+    for line in (
+        "import lightning as library", "from torch._dynamo import config as settings",
+        "import another_training_library", "from .readers.peft import PeftCheckpointReader",
+        "cls = library.Trainer", "x = model.main_grad", "getattr(model, 'main_' + 'grad')",
+        "hasattr(obj, '_attn_implementation')", "d['num_experts_per_tok']", "p / 'trainer_state.json'",
+        "os.getenv('HF_HOME')", "kind = 'flash_attention_2'", "module = 'transformers.models'",
+        "import torch as t\nx = t._C", "from .readers.new import ConcreteReader",
+        "hasattr(obj, 'main_' + 'grad')", "d = vars(obj)['_fingerprint']",
+        "name = 'dataloaders'\nif name.startswith('sampler'): pass",
+        "if name.endswith(('.safetensors', '.bin')) and 'model' in name: pass",
+        "isinstance(optimizer, torch.optim.AdamW)", "dist = sys.modules.get('torch.distributed')",
+        "step = opt._step_count", "from torch import _dynamo as d", "a = os.getenv('LOCAL_RANK')",
+        "model.register_forward_pre_hook(h)", "data['pytorch-lightning_version']",
+        "value = state.get('found_inf_per_device')", "obj = getattr(model, '_orig_mod')",
+        "if state.step_skipped: pass", "isinstance(obj, trainer.TrainerCallback)",
+        "if object.info.split: pass", "value = library.HuggingFaceCheckpointReader",
+        "importlib.import_module('datasets')", "p = 'optimizer.bin'", "p = 'model.safetensors'",
+        "if args._attn_implementation: pass", "value = getattr(obj, 'mlp_only_layers')",
+        "if kind == 'peft_config': pass", "from torch.distributed import _functional_collectives",
+        "lookup('OLMoE')", "def helper(x): return x.sync_gradients", "warning(f'{obj.main_grad}')",
+        "a = 'peft_'\nb = 'config'\ngetattr(obj, a + b)", "key = f'rng_state_{rank}.pth'",
+    ):
+        file.write_text(line + "\n")
+        with pytest.raises(ValueError, match="core/readers/extra.py"):
+            check(tmp_path, [])
+    check(PACKAGE, ALLOWED + CONVENTIONS)
+
+
+def test_conventions_are_limited_to_their_documented_reads(tmp_path):
+    readme = (SDK / "README.md").read_text(encoding="utf-8")
+    check_conventions(readme)
+    with pytest.raises(ValueError, match="Checkpoint mapping"):
+        check_conventions(readme.replace("| Checkpoint mapping |", "| Missing |"))
+    source = tmp_path / "reader_helpers.py"
+    source.write_text('"""Trainer"""\n# inputs["input_ids"]\nstep = state.get("step")\n')
+    check(tmp_path, [])
+    for expr in ('batch["input_ids"]', 'tokenizer.apply_chat_template()', 'checkpoint.get("global_step")',
+                 'getattr(obj, "_fingerprint")', 'getattr(model, "get_output_embeddings")'):
+        source.write_text(f"def new(): return {expr}\n")
+        with pytest.raises(ValueError, match="reader_helpers.py"):
+            check(tmp_path, [])
+
+
+def check_conventions(readme):
+    for label, _ in CONVENTIONS:
+        rows = [line for line in readme.splitlines() if line.startswith(f"| {label} |")]
+        if len(rows) != 1 or rows[0].count("|") != 5 or not all(part.strip() for part in rows[0].split("|")[2:-1]):
+            raise ValueError(f"README.md missing object convention: {label}")
+
+
+def test_the_enforcement_checks_run_without_optional_imports():
+    run_isolated_checks()
+
+
+def run_isolated_checks():
+    """Block SDK and optional dependencies before collecting either enforcement file."""
+    program = """
+import sys
+import pytest
+
+attempted = set()
+
+
+class Plain:
+    def find_spec(self, fullname, path=None, target=None):
+        name = fullname.split('.')[0]
+        if name in sys.stdlib_module_names or name in {
+            'pytest', '_pytest', 'pluggy', 'pygments', 'packaging', 'iniconfig', 'colorama',
+            'test_framework_names', '_framework_sites', 'test_capability_table', '_public_api'
+        }:
+            return None
+        attempted.add(fullname)
+        raise ImportError('unexpected import during enforcement: ' + fullname)
+
+
+sys.meta_path.insert(0, Plain())
+result = pytest.main(sys.argv[1:])
+assert not attempted, sorted(attempted)
+raise SystemExit(result)
+"""
+    result = subprocess.run(
+        [sys.executable, "-B", "-c", program, "--noconftest", "-p", "no:cacheprovider", "-q", "-ra",
+         "--deselect=tests/test_framework_names.py::test_the_enforcement_checks_run_without_optional_imports",
+         "tests/test_capability_table.py", "tests/test_framework_names.py"],
+        cwd=SDK, text=True, capture_output=True,
+        env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""},
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
