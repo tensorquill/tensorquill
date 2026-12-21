@@ -20123,6 +20123,7 @@
         "tests/test_parameter_intent.py::test_peft_computed_factors_are_unavailable_by_name",
         "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
+        "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
         "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
       ]
@@ -20135,6 +20136,7 @@
         "tests/test_parameter_intent.py::test_peft_computed_factors_are_unavailable_by_name",
         "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
+        "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
         "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
       ]
@@ -20147,6 +20149,7 @@
         "tests/test_parameter_intent.py::test_peft_computed_factors_are_unavailable_by_name",
         "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
         "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
+        "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
         "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
         "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
       ]

@@ -355,3 +355,14 @@ def test_peft_computed_factors_are_unavailable_by_name():
     assert refused["names"] == [_Q, _B]
     [missing] = _intent(model, lora_targets={_Q: "absent"})
     assert missing["status"] == "found" and "missing" in missing["why"]
+
+
+def test_peft_refusals_keep_the_known_row_parameter():
+    model = _peft_model("cpu")
+    with model.disable_adapter():
+        [disabled] = _intent(model, embedding_rows={_EMBED: [60]})
+    model.get_submodule(_EMBED).token_adapter.merge()
+    [merged] = _intent(model, embedding_rows={_EMBED: [60]})
+    for f, reason in ((disabled, "disabled"), (merged, "merged")):
+        assert f["status"] == "not_checked" and f["names"] == [_EMBED + "[60]", _DELTA]
+        assert reason in f["why"] and "default" in f["why"] and "60" in f["why"]

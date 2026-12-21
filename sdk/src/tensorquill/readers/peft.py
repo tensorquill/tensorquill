@@ -282,8 +282,6 @@ def _embedding_row(module, path, params, row):
     wrapper = None
     if _loaded_type(module, "peft.utils.other", "TrainableTokensWrapper"):
         wrapper = module
-        if module.disable_adapters is not False:
-            return None, "row adapter disabled or unreadable", []
         module = module.token_adapter
         path += ".token_adapter"
     if not _loaded_type(module, "peft.tuners.trainable_tokens.layer", "TrainableTokensLayer"):
@@ -291,15 +289,20 @@ def _embedding_row(module, path, params, row):
     active = _active_names(module)
     if wrapper is not None and _active_names(wrapper) != active:
         return None, "inconsistent active row adapter", []
-    if module.disable_adapters or type(module.merged_adapters) is not list or module.merged_adapters or len(active) != 1:
-        return None, "need one active row adapter, neither disabled nor merged", []
+    if len(active) != 1:
+        return None, "need exactly one active row adapter", []
     adapter = active[0]
     name = f"{path}.trainable_tokens_delta.{adapter}"
     delta = params.get(name)
+    resolved = [name] if delta is not None else []
+    if module.disable_adapters or (wrapper is not None and wrapper.disable_adapters):
+        return None, f"row adapter {adapter} is disabled", resolved
+    if type(module.merged_adapters) is not list or module.merged_adapters:
+        return None, f"row adapter {adapter} is merged or merge status is unreadable", resolved
     base = params.get(path + ".base_layer.weight")
     if (type(module.base_layer) is not torch.nn.Embedding or base is None or delta is None
             or delta is not module.trainable_tokens_delta[adapter]):
-        return None, f"inaccessible embedding or row parameter for adapter {adapter}", []
+        return None, f"inaccessible embedding or row parameter for adapter {adapter}", resolved
     embedding = module.base_layer
     if (type(embedding.num_embeddings) is not int or type(embedding.embedding_dim) is not int
             or base.shape != (embedding.num_embeddings, embedding.embedding_dim)):
