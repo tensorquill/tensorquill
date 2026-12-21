@@ -227,3 +227,197 @@ def test_validation_and_probes_stay_out_of_training(tmp_path, monkeypatch):
     steps = [r for r in sink.records if "seq" not in r]
     assert [r["step"] for r in steps if "probe" in r] == [2]
     assert [r["layers"]["layers.0"]["abs_max"] for r in steps] == [3., 2.25, 1.6875]
+
+
+@pytest.mark.parametrize("failure", ["init", "data", "record_grads", "record_updates", "log",
+                                    "record_grad_norm", "step", "phase", "checkpoint_manifest", "close"])
+def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
+    import warnings
+    from _titan_cpu import checkpoints, config, validation
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    cfg = validation(monkeypatch, config(monkeypatch, tmp_path))
+    if failure == "checkpoint_manifest":
+        checkpoints(cfg)
+    error = ValueError("training interrupted")
+    sink = tq.MemorySink()
+    trainer = build_trainer(cfg, sink=sink, updates=True)
+    engine = trainer.engine
+    original = tq.Session.close
+    seen = []
+
+    def broken(*args, **kwargs):
+        seen.append(failure)
+        if failure == "close":
+            original(*args, **kwargs)
+        raise RuntimeError("observer failed")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    monkeypatch.setattr(tq if failure == "init" else tq.Session, failure, broken)
+    with warnings.catch_warnings(), pytest.raises(ValueError) as thrown:
+        warnings.simplefilter("error")
+        try:
+            engine.load_checkpoint()
+            batches = trainer.microbatch_generator(trainer.dataloader)
+            trainer.train_step(batches)
+            assert engine.model_parts[0].layers[0].weight.item() == .75
+            trainer.validator.validate(engine.model_parts, 1)
+            if failure == "checkpoint_manifest":
+                monkeypatch.setattr(engine.checkpointer, "save", lambda *a, **kw: True)
+                engine.save_checkpoint()
+            monkeypatch.setattr(engine.optim, "step", fail)
+            trainer.train_step(batches)
+        finally:
+            trainer.close()
+    assert thrown.value is error and seen
+    # Without a pre-clip read the core would retry after clipping. Never publish that as the original gradient.
+    expected = [] if failure in ("init", "step", "record_grads") else [1]
+    assert [r["step"] for r in sink.records if "seq" not in r] == expected
+
+
+@pytest.mark.parametrize("case", ["disabled", "start_step", "optimizer graph", "training graphs", "tensor parallel",
+                                  "version", "seed", "invalid step"])
+def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
+    from contextlib import nullcontext
+    import torchtitan
+    from _titan_cpu import checkpoints, config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    cfg = config(monkeypatch, tmp_path)
+    if case in ("seed", "invalid step"):
+        checkpoints(cfg)
+    sink = tq.MemorySink()
+    options = {"start_step": 42} if case == "start_step" else {}
+    trainer = build_trainer(cfg, sink=sink, enabled=case != "disabled", **options)
+    engine = trainer.engine
+    if case == "version":
+        monkeypatch.setattr(torchtitan, "__version__", "0.5.0")
+    elif case == "optimizer graph":
+        engine.config.optim.enable_cuda_graph = True
+    elif case == "training graphs":
+        engine.config.training.disable_cuda_graphs = False
+    elif case == "tensor parallel":
+        engine.config.parallelism.tensor_parallel_degree = 2
+    elif case in ("seed", "invalid step"):
+        def restore(step):
+            if case == "invalid step":
+                engine.load_state_dict({"step": True, "ntokens_seen": 0})
+            return True
+        monkeypatch.setattr(engine.checkpointer, "load", restore)
+    try:
+        with (nullcontext() if case == "disabled" else pytest.warns(RuntimeWarning, match="TensorQuill")):
+            engine.load_checkpoint()
+        assert not engine.model_parts[0].layers[0]._forward_hooks
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+    finally:
+        trainer.close()
+    assert not sink.records
+
+
+def test_sessions_and_hooks_have_one_owner(tmp_path, monkeypatch):
+    import torch
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+    from torchtitan.trainer import Trainer
+    from torchtitan.training_engine import TrainingEngine
+
+    left, right = tq.MemorySink(), tq.MemorySink()
+    a = build_trainer(config(monkeypatch, tmp_path), sink=left, run_id="a")
+    b = build_trainer(config(monkeypatch, tmp_path, values=(2, 4)), sink=right, run_id="b")
+    assert Trainer.engine_cls is TrainingEngine
+    try:
+        a.engine.load_checkpoint()
+        b.engine.load_checkpoint()
+        layer = a.engine.model_parts[0].layers[0]
+        hooks = tuple(layer._forward_hooks.values())
+        assert hooks
+        graphs = []
+
+        def backend(graph, inputs):
+            graphs.append(graph)
+            return graph.forward
+
+        layer.compile(backend=backend, fullgraph=True)
+        batches = a.microbatch_generator(a.dataloader)
+        a.train_step(batches)
+        b.train_step(b.microbatch_generator(b.dataloader))
+        a.train_step(batches)
+        replacement = lambda *args: None
+        a.metrics_processor.log = replacement
+        b.close()
+    finally:
+        a.close()
+        b.close()
+    assert len(graphs) == 1 and tuple(layer._forward_hooks.values()) == hooks
+    assert a.metrics_processor.log is replacement
+    assert [r["scalars"]["train/loss"] for r in left.records if "seq" not in r] == [2., 1.5]
+    assert [r["scalars"]["train/loss"] for r in right.records if "seq" not in r] == [3.]
+    assert {r["run_id"] for r in left.records} == {"a"} and {r["run_id"] for r in right.records} == {"b"}
+    a.engine.load_checkpoint()
+    assert tuple(layer._forward_hooks.values()) == hooks
+
+
+@pytest.mark.parametrize("fault", ["unmatched", "repeated", "jump", "late"])
+def test_only_a_matched_forward_and_single_advance_can_commit(tmp_path, monkeypatch, fault):
+    import torch
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=sink)
+    engine = trainer.engine
+    batches = iter(trainer.dataloader)
+
+    def forward():
+        engine.forward_backward(microbatch_groups=[[next(batches)], [next(batches)]],
+                                global_loss_token_counts=4, global_routing_token_counts=torch.tensor([4]))
+
+    try:
+        if fault == "late":
+            forward()
+        engine.load_checkpoint()
+        if fault == "unmatched":
+            engine.loss = torch.tensor(0.)
+        else:
+            forward()
+        if fault == "repeated":
+            forward()
+        if fault == "jump":
+            engine.num_completed_steps = 9
+        engine.optim_step()
+    finally:
+        trainer.close()
+    assert not sink.records
+
+
+def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch):
+    import torch
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=(sink := tq.MemorySink()))
+    engine = trainer.engine
+    try:
+        engine.load_checkpoint()
+        batch = next(iter(trainer.dataloader))
+        batch.routing_token_counts = torch.empty(1, device="meta")
+        with pytest.warns(RuntimeWarning, match="token counts"):
+            engine.forward_backward(microbatch_groups=[[batch]], global_loss_token_counts=2,
+                                    global_routing_token_counts=torch.tensor([2]))
+        opt = next(iter(engine.optim.optimizers))
+        applied = engine.optim.step
+
+        def actual(*args, **kwargs):
+            opt.param_groups[0]["lr"] = .25
+            return applied(*args, **kwargs)
+
+        monkeypatch.setattr(engine.optim, "step", actual)
+        opt.param_groups[0]["lr"] = torch.empty((), device="meta")
+        with pytest.warns(RuntimeWarning, match="learning rate"):
+            engine.optim_step()
+    finally:
+        trainer.close()
+    row, = sink.records
+    assert row["microbatches"] == 1 and "lr" not in row and "data" not in row
