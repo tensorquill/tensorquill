@@ -64,13 +64,22 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         if type(engine.optim.gradient_clipper) is not GradientClipper:
             return "a custom clipper cannot certify the global pre-clip norm"
 
+    def warn_once(source, message):
+        if source not in warned:
+            warned.add(source)
+            tq.warn_safely(f"TensorQuill: TorchTitan {message}")
+
     def observe(source, call, *args, **kwargs):
         try:
             return call(*args, **kwargs)
         except Exception as error:
             if source not in warned:
-                warned.add(source)
-                tq.warn_safely(f"TensorQuill: TorchTitan {source} failed ({type(error).__name__}).")
+                detail = type(error).__name__
+                if source == "startup" and type(error) in (TypeError, ValueError) and all(
+                    type(arg) is str for arg in error.args
+                ):
+                    detail = tq.brief_error(error)
+                warn_once(source, f"{source} failed ({detail}).")
             if source in ("step", "gradients", "token counts"):
                 observe("stop", session.stop, RuntimeError(f"TorchTitan {source} observation failed"))
 
@@ -223,7 +232,8 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                 session = None
                 return
             if init_kwargs.get("probe") is not None and isinstance(self.loss_fn, ChunkedLossWrapper):
-                tq.warn_safely("TensorQuill: lm_head is called by chunked loss outside the decoder probe. "
+                tq.warn_safely("TensorQuill: the decoder returns hidden states. "
+                               "lm_head is called by chunked loss outside the decoder probe. "
                                "Output logits, log Z and the BF16/FP32 logit gap are unavailable.")
             if loaded:
                 observe("load", checkpoint, self.checkpointer, "load", start - 1, selector)
@@ -278,11 +288,11 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                 saved = super().save_checkpoint(last_step=last_step)
             if saved is True and type(self.checkpointer) is CheckpointManager:
                 if last_step and self.checkpointer.last_save_in_hf:
-                    tq.warn_safely("TensorQuill: the HF export is outside native TorchTitan DCP capture.")
+                    warn_once("HF export", "HF export is outside native DCP capture.")
                 elif last_step or self.checkpointer.async_mode == AsyncMode.DISABLED:
                     observe("save", checkpoint, self.checkpointer, "save", self.num_completed_steps)
                 else:
-                    tq.warn_safely("TensorQuill: TorchTitan async save accepted, completion is unknown.")
+                    warn_once("async save", "async save accepted, completion is unknown.")
             return saved
 
         def close(self):

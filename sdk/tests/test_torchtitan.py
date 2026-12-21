@@ -108,9 +108,12 @@ def test_only_confirmed_saves_are_recorded(tmp_path, monkeypatch):
                 engine.save_checkpoint()
             manager.async_mode = AsyncMode.ASYNC
             patch.setattr(manager, "dcp_save", lambda *args, **kwargs: pending)
-            assert engine.save_checkpoint() is True
-            assert not pending.done()
-            pending.set_result(None)
+            with pytest.warns(RuntimeWarning, match="completion is unknown") as queued:
+                assert engine.save_checkpoint() is True
+                assert not pending.done()
+                pending.set_result(None)
+                assert engine.save_checkpoint() is True
+            assert len(queued) == 1
         trainer.train_step(batches)
         assert engine.save_checkpoint(last_step=True) is True
     finally:
@@ -175,7 +178,7 @@ def test_chunked_loss_refuses_head_measurements(tmp_path, monkeypatch):
     sink = tq.MemorySink()
     trainer = build_trainer(cfg, sink=sink, probe=torch.tensor([90, 90]), probe_every=1)
     try:
-        with pytest.warns(RuntimeWarning, match="lm_head.*chunked"):
+        with pytest.warns(RuntimeWarning, match="hidden states.*lm_head.*chunked.*logits.*log Z.*BF16/FP32"):
             trainer.engine.load_checkpoint()
         trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
     finally:
@@ -279,7 +282,7 @@ def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
 
 
 @pytest.mark.parametrize("case", ["disabled", "start_step", "optimizer graph", "training graphs", "tensor parallel",
-                                  "version", "seed", "invalid step"])
+                                  "version", "every", "seed", "invalid step"])
 def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
     from contextlib import nullcontext
     import torchtitan
@@ -291,6 +294,8 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
         checkpoints(cfg)
     sink = tq.MemorySink()
     options = {"start_step": 42} if case == "start_step" else {}
+    if case == "every":
+        options["every"] = 0
     trainer = build_trainer(cfg, sink=sink, enabled=case != "disabled", **options)
     engine = trainer.engine
     disabled = []
@@ -318,7 +323,9 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
             return True
         monkeypatch.setattr(engine.checkpointer, "load", restore)
     try:
-        with (nullcontext() if case == "disabled" else pytest.warns(RuntimeWarning, match="TensorQuill")):
+        reason = {"every": "every", "version": "0.4.0", "seed": "full restore", "invalid step": "num_completed_steps",
+                  "start_step": "start_step", "tensor parallel": "tensor parallel"}.get(case, "CUDA graphs")
+        with (nullcontext() if case == "disabled" else pytest.warns(RuntimeWarning, match=reason)):
             engine.load_checkpoint()
         assert not engine.model_parts[0].layers[0]._forward_hooks
         trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
