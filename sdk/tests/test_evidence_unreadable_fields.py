@@ -12,8 +12,6 @@ import pytest
 
 from tensorquill import evidence
 
-from _reader_helpers import _rerun_recorder
-
 
 # ---- BUG-09: a clipping norm that holds no value ------------------------------------------------
 #
@@ -179,14 +177,6 @@ def test_bug12_no_malformed_field_outside_the_identity_fields_raises(field):
         records = [{**_base(step), field: bad} for step in range(12)]
         built = evidence.build_evidence(records)
         assert built["run_state"]["state"] in evidence.RUN_STATES, (field, bad)
-
-
-@pytest.mark.parametrize("field", FIELDS)
-def test_bug12_the_rerun_export_never_raises_on_one_either(field, tmp_path, monkeypatch):
-    _rerun_recorder(monkeypatch)
-    for bad in BAD:
-        records = [{**_base(step), field: bad} for step in range(12)]
-        evidence.export_rerun(evidence.build_evidence(records), tmp_path / "r.rrd", records=records)
 
 
 AUDIT_CASES = {

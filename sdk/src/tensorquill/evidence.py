@@ -1,8 +1,6 @@
-"""Turn captured JSONL records into detector evidence and a Rerun recording.
+"""Turn captured JSONL records into detector evidence.
 
-The evidence dictionary keeps the schema of the MoE bake-off experiment it began in (out of
-the repository since Dec 14, 2026), so the stock Rerun blueprint can read it directly, while
-adding `incidents` for MoE routing imbalance, chronically starved experts, gradient
+The evidence includes incidents for MoE routing imbalance, chronically starved experts, gradient
 spikes, weights left unchanged by the optimizer, repeated step numbers, activation
 spikes, drift and dead outputs, non-finite activations/gradients and cross-GPU
 parameter drift.
@@ -12,7 +10,7 @@ modules before it in this order: `evidence_common`, `evidence_frozen`, `evidence
 `evidence_moe`, `evidence_steps`, `evidence_gradients`, `evidence_activations`, `evidence_trends`,
 `evidence_weights`, `evidence_liveness`, `evidence_thresholds`, `evidence_checks`,
 `evidence_status`, `evidence_replica`, `evidence_whole`, `evidence_rank`, `evidence_all_ranks`, `evidence_watch`,
-`evidence_summary`, `evidence_rerun`. This module keeps the command line (`main`) and imports every
+`evidence_summary`. This module keeps the command line (`main`) and imports every
 name of theirs again, so `tensorquill.evidence.<name>` finds each as before. Cross-module names are
 read through the defining module (`from . import evidence_<mod> as _ev_<mod>`), so a test that
 replaces a name replaces it once on the module that defines it.
@@ -223,7 +221,8 @@ from .evidence_watch import (
     _status_stamp, check_interval, watch, watch_all_ranks,
 )
 from .evidence_summary import (
-    SUMMARY_PARTIAL_LINES, TENSORS_NAMED, _NO_RANK_NAMED, _PLACED_FROM, _SampleLookup, _TABLE_LOOKUP, _TENSOR_WORDS,
+    DEAD_COLOR, IDLE_COLOR, MISSING_COLOR, OVERLOADED_COLOR, STARVED_COLOR, routing_colors,
+    SUMMARY_PARTIAL_LINES, TENSORS_NAMED, _NO_RANK_NAMED, _PLACED_FROM, _SampleLookup, _TENSOR_WORDS,
     _all_ranks_summary, _attribution_words, _class_line, _classed_words, _describe, _describe_attention,
     _describe_stream, _describe_stuck, _expert_load_text, _finding_words, _group_line, _how_stopped, _leading_start,
     _legend, _lost_text, _missing_sample, _moe_lines, _moe_when, _num, _percent, _proven_lines, _routed_by_router,
@@ -231,14 +230,9 @@ from .evidence_summary import (
     expert_load_table, first_incident, incident_line, incident_summary, optimizer_words, rank_not_checked, run_end_line,
     stopped_stacks_line, compute_at_risk_line, run_compute_at_risk_line,
 )
-from .evidence_rerun import (
-    DEAD_COLOR, IDLE_COLOR, MISSING_COLOR, OVERLOADED_COLOR, STARVED_COLOR, _listed, _log_probe, _logged_entity,
-    export_rerun, routing_colors,
-)
 from . import evidence_common as _ev_common
 from . import evidence_rank as _ev_rank
 from . import evidence_records as _ev_records
-from . import evidence_rerun as _ev_rerun
 from . import evidence_status as _ev_status
 from . import evidence_summary as _ev_summary
 from . import evidence_thresholds as _ev_thresholds
@@ -257,9 +251,6 @@ def _rank_argument(value: str) -> int | str:
 
 def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
     """`--rank all`: the all-ranks view, kept up to date with `--watch` and written once without."""
-    if args.rerun is not None:
-        parser.error("--rank all cannot be combined with --rerun: a Rerun recording is one rank's steps; "
-                     "use --rank N (a rank number) with --rerun")
     if args.recompute:
         parser.error("--rank all cannot be combined with --recompute: it would run the detectors here for every rank, "
                      "one after another, on every change; recompute one rank with --rank N --watch --recompute")
@@ -422,12 +413,10 @@ def _main() -> None:
         "view of a run folder in a server's store (runs/<run_id>): one evidence file for every rank, taken from "
         "each rank's incidents.json and the run's watchdog.json, with identical incidents grouped across ranks and "
         "ranks whose report is not current listed as unknown. It reads no part and runs no detector, so it works "
-        "with or without --watch (one look without) and cannot be combined with --recompute or --rerun; a "
+        "with or without --watch (one look without) and cannot be combined with --recompute; a "
         "threshold option given with it must be the one each rank's server applied; "
         "its default output is <run_id>.all-ranks.evidence.json",
     )
-    parser.add_argument("--rerun", type=Path, help="optional path to write a Rerun .rrd file "
-                        "(one rank's steps: not with --rank all)")
     parser.add_argument(
         "--flight-recorder",
         type=Path,
@@ -508,8 +497,6 @@ def _main() -> None:
         announced_rank = True
         print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
     if args.watch:
-        if args.rerun is not None:
-            parser.error("--rerun cannot be combined with --watch")
         shown: list[str] = []
 
         def report(evidence: dict[str, Any], path: Path) -> None:
@@ -536,7 +523,7 @@ def _main() -> None:
         return
 
     whole_file = not args.input.is_dir()
-    every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file or args.rerun is not None)
+    every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
     records, scalar_only = _ev_records.set_apart_scalars(every)
@@ -566,10 +553,6 @@ def _main() -> None:
     print(_ev_summary.incident_summary(evidence))
     print(_ev_status.run_state_line(evidence))
     print(f"wrote {'evidence' if args.compact_window is None else 'compact evidence'} -> {out_json}")
-    if args.rerun is not None:
-        exported = [r for r in every if judged is None or r.get("rank", 0) == judged]
-        _ev_rerun.export_rerun(evidence, args.rerun, records=_ev_records.resolve_attempts(exported), attempt_order=_ev_records.attempts_first_seen(exported))
-        print(f"wrote Rerun recording -> {args.rerun}")
 
 
 if __name__ == "__main__":

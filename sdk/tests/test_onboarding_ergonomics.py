@@ -6,7 +6,7 @@
 3. `TENSORQUILL_CAPTURE` (`routers`/`full`) and `TENSORQUILL_DIR` configure mode and output folder
    from the job script when the matching argument is left unset.
 4. `RUN_ON_YOUR_JOB.md` opens section 4 with the three recipes and section 5 with the CLI + UI page
-   commands (with Rerun as an optional extra); no test holds the guide's layout since Dec 10, 2026.
+   commands. No test holds the guide's layout since Dec 10, 2026.
 5. `session.record_step(...)` keeps `record_grad_norm` / `log` / `step(skipped=...)` in one place
    for Megatron-LM and DeepSpeed, and the 10-unseen-steps warning names it.
 6. The closing line on stderr includes `python -m tensorquill serve --records <folder> --ui`.

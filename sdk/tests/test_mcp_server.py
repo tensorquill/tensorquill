@@ -325,7 +325,7 @@ def test_the_module_can_only_read():
     """Nothing in the module's text writes a file, starts a process or opens a connection."""
     text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(Path(mcp_server.__file__).parent.glob("mcp_*.py")))
     for word in ("subprocess", "socket", "urllib", "http", "write_text", "write_bytes", "write_evidence",
-                 "os.replace", "os.remove", "os.system", "unlink", "rmtree", "mkdir", "Popen", "watch(", "export_rerun",
+                 "os.replace", "os.remove", "os.system", "unlink", "rmtree", "mkdir", "Popen", "watch(",
                  "flight_recorder=str", "open("):
         assert word not in text.replace(".open(", "").replace("def open(", ""), word
     # The reply stream is the MCP SDK's since Dec 4, 2026 (its stdio transport): the module opens none of its own.

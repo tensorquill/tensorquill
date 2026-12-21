@@ -141,7 +141,7 @@ def test_each_readers_number_reads_such_an_integer_as_a_value_it_cannot_read(mod
 
 
 # The sweep: ±10**400 in each of 43 fields of a full record, through every reader of records (both
-# engines, `compact`, `incident_summary`, the Rerun export, `scalar_series`, `first_divergence`,
+# engines, `compact`, `incident_summary`, `scalar_series`, `first_divergence`,
 # `compare_runs`, `list_runs`, the MCP tools, `compare_replicas`). What it found beyond the two above.
 
 def _memory_run(place: str, value) -> list[dict]:
@@ -199,31 +199,6 @@ def test_a_replica_fingerprint_too_large_for_a_float_reads_as_one_not_finite(at,
     big[at], nan[at] = sign * BIG, "nan"
     assert evidence._fingerprint(sign * BIG) != evidence._fingerprint(sign * BIG)  # NaN
     assert evidence.compare_replicas(_replica_records(big)) == evidence.compare_replicas(_replica_records(nan))
-
-
-@pytest.mark.parametrize("sign", [1, -1])
-@pytest.mark.parametrize("place", ["grad_norm", "layer"])
-def test_the_rerun_export_leaves_out_a_value_too_large_for_a_float(tmp_path, monkeypatch, place, sign):
-    """The export logs a finite number only (`_finite`): such an integer is left out, and nothing raises."""
-    pytest.importorskip("numpy")
-    from unittest import mock
-    import sys
-
-    logged: list[str] = []
-    rr = mock.MagicMock(name="rerun")
-    rr.escape_entity_path_part.side_effect = lambda part: part
-    rr.log.side_effect = lambda entity, *_, **__: logged.append(entity)
-    monkeypatch.setitem(sys.modules, "rerun", rr)
-    monkeypatch.setitem(sys.modules, "rerun.blueprint", mock.MagicMock(name="rerun.blueprint"))
-    rows = _plain_run(**{place: True})
-    for row in rows:
-        if row["step"] == 20 and sign < 0:
-            row["grad_norm"] = -BIG if place == "grad_norm" else row["grad_norm"]
-            row["layers"]["blk"]["abs_max"] = -BIG if place == "layer" else row["layers"]["blk"]["abs_max"]
-    built = evidence.build_evidence(rows)
-    evidence.export_rerun(built, tmp_path / "r.rrd", records=evidence.load_records(rows, scalars=True))
-    entity = "/training/grad_norm" if place == "grad_norm" else "/layers/blk/abs_max"
-    assert logged.count(entity) == 39  # 40 steps, the one holding the integer left out
 
 
 def _flight_recorder_hang(directory: Path) -> Path:

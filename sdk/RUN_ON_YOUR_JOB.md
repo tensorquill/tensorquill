@@ -9,19 +9,18 @@ TensorQuill only records and reports: it does not stop your training. A call you
 Use the training job's environment with Python 3.11 or later. From the repository root:
 
 ```bash
-python -m pip install -e './sdk[torch,rerun]'
+python -m pip install -e './sdk[torch]'
 ```
 
-This installs the SDK from the checkout with the capture and viewer dependencies. Reading local recordings requires no server.
+This installs the SDK from the checkout with the capture dependencies. Reading local recordings requires no server.
 
-Add extras by naming them in the brackets, for example `'./sdk[torch,rerun,flight,lightning]'`:
+Add extras by naming them in the brackets, for example `'./sdk[torch,flight,lightning]'`:
 
-- `rerun`: the Rerun viewer's SDK, for `--rerun` below. Rerun's `rerun` command and viewer send anonymous usage analytics unless you run `rerun analytics disable` once, as each user on each machine that opens a recording; TensorQuill sends none (see [No telemetry](README.md#no-telemetry)).
 - `lightning`: PyTorch Lightning.
 - `huggingface`: Transformers and Accelerate.
 - `flight`: `pyarrow`, to stream to an ingest server and to run the judge beside it (`python -m tensorquill serve`).
 
-Keep the job's own PyTorch build. TensorQuill needs PyTorch 2.6 or later, and an installed 2.6 or later meets the requirement as it is. CI runs the tests on CPU builds of PyTorch 2.6 and 2.15 for every change, and on 2.6, 2.9, 2.10, 2.14 and 2.15 every night (`.github/workflows/ci.yml`). NumPy is not required, except by the `rerun` extra.
+Keep the job's own PyTorch build. TensorQuill needs PyTorch 2.6 or later, and an installed 2.6 or later meets the requirement as it is. CI runs the tests on CPU builds of PyTorch 2.6 and 2.15 for every change, and on 2.6, 2.9, 2.10, 2.14 and 2.15 every night (`.github/workflows/ci.yml`). NumPy is optional.
 
 **The detectors and the server.** The detectors are the rules that read the records and report incidents. They run in Python, and need nothing more on a local file. To stream a job to a server you need the `tensorquill-server` program and `pyarrow`: `python -m tensorquill serve` starts the server and runs the detectors beside it (section 5). Once the package is on PyPI its wheel for Linux x86-64 and arm64 and macOS arm64 carries the program; an install from the clone has none, so build it (this needs a Rust toolchain) and say where it is:
 
@@ -357,20 +356,6 @@ python -m tensorquill serve --records tensorquill-out --ui
 
 The first command prints a summary of what the detectors found and writes `<run_id>.rank0.evidence.json`. The second serves the local UI page over the folder (or whichever folder `TENSORQUILL_DIR` used).
 
-### Optional: Rerun viewer
-
-If you installed the `rerun` extra, you can also export a `.rrd` recording:
-
-```bash
-python -m tensorquill tensorquill-out/<run_id>.rank0.jsonl --rerun tensorquill-out/<run_id>.rrd
-```
-
-```bash
-rerun tensorquill-out/<run_id>.rrd
-```
-
-The second command opens the recording in the Rerun viewer. On a cluster, copy the `.rrd` to your laptop and open it there, or run `rerun --web-viewer <file>.rrd` on the node and forward its ports over SSH (the page is served on port 9090 by default). `rerun analytics disable` does not reach the web viewer, which keeps its own analytics config in the browser with no on-or-off setting (read in Rerun 0.43.2's source, not traced on the network): to send nothing, open the file in the native viewer after running the command. To render on a Linux node without a display driver, install a software Vulkan driver (`mesa-vulkan-drivers` on Ubuntu). Neither has been tested.
-
 **A record the readers cannot place is refused.** Every record needs a `step`, an integer of 0 or more; `rank` and `attempt`, when present, must be integers of 0 or more, and `schema_version` 0 or 1, or 2 for a scalar-only record alone, one with `"record": "scalars"` and a `seq` that is an integer of 0 or more, as `session.log(..., step=N)` writes it; a version 2 record without them, and any other version, is refused. A Boolean, a float (also `1.0`), text or `null` is not an integer. Such a record refuses the whole file: the command prints one line, `tensorquill: error: attempt is 1.0 at <file>, line 4: tensorquill reads an integer of 0 or more`, exits with status 2 and writes no evidence. Nothing of the file is judged. `session.step(step=...)`, `session.log(..., step=...)` and `init`'s `start_step` refuse a step below 0 or past 2**63 - 1 at the call, before anything is written.
 
 What the summary can report:
@@ -422,7 +407,7 @@ If you streamed to `tensorquill-server`, point the same command at the run's dir
 - The summary says what is common to all ranks ("ranks 0-63"), what only some ranks show (it names them), and which ranks have no incidents. Incidents with the same kind, step and names are one group; a group keeps one rank's numbers and says whether the others' differ.
 - A rank is unknown, with the reason, when its report is behind the stored steps, stale, missing, unreadable or from other thresholds, or its folder holds nothing yet. An unknown rank is never listed as a rank with no incidents. The summary also says when the server has stopped or its status is old. After a restart, ranks that have not reconnected still show their last report, which stays current for what is stored.
 - The stalled-job and silent-rank findings are shown once for the run.
-- A look reads two small files for each rank and no part: 34 ms for 64 ranks of 10,000 steps on an 8-core laptop. So it never runs the detectors here. `--recompute` and `--rerun` are refused with `--rank all` (use `--rank <n>` for those), a threshold option such as `--top-k` must be the one the server applied, and without `--watch` it makes one look and exits. To judge an unknown rank yourself from its stored parts, run the command with `--rank <n>`.
+- A look reads two small files for each rank and no part: 34 ms for 64 ranks of 10,000 steps on an 8-core laptop. So it never runs the detectors here. `--rank all` refuses `--recompute` (use `--rank <n>` to recompute), a threshold option such as `--top-k` must be the one the server applied, and without `--watch` it makes one look and exits. To judge an unknown rank yourself from its stored parts, run the command with `--rank <n>`.
 
 **Restarts.** A job that restarts is a new attempt of the same run when it keeps its `run_id`. The newest attempt owns each rank, by when the server first heard from it and not by its number, so a process of the earlier attempt that is still alive cannot take the rank back; its late rows are stored and counted.
 

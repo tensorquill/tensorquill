@@ -1,6 +1,6 @@
 # TensorQuill capture SDK
 
-The Python package of TensorQuill, a debugger for PyTorch training runs. It records what happens inside a PyTorch model during training, cheaply enough to leave on, and in a way that survives `torch.compile`. Its detectors say what went wrong, where and from which step, and say for each kind of incident whether it was checked at all. Its readers show the result: the command line, a read-only MCP server for a coding agent, run comparison and a Rerun export. `python -m tensorquill serve` starts the ingest server ([server/README.md](../server/README.md)) with the detectors beside it.
+The Python package of TensorQuill, a debugger for PyTorch training runs. It records what happens inside a PyTorch model during training, cheaply enough to leave on, and in a way that survives `torch.compile`. Its detectors say what went wrong, where and from which step, and say for each kind of incident whether it was checked at all. Its readers show the result: the command line, a read-only MCP server for a coding agent, run comparison and the browser page. `python -m tensorquill serve` starts the ingest server ([server/README.md](../server/README.md)) with the detectors beside it.
 
 > [!WARNING]
 > **In development.** 0.1.0 is being prepared and is not on PyPI. Interfaces, file formats and the protocol between the SDK and the server can still change without notice.
@@ -18,7 +18,6 @@ Python 3.11 or later and PyTorch 2.6 or later. Until 0.1.0 is published, install
 | `torch` | PyTorch, for capture. Without it the package installs the readers alone, and `tensorquill.init` says in one line what to install |
 | `lightning` | Lightning, for its callback |
 | `huggingface` | `transformers` and `accelerate`, for the `Trainer` callback and the Accelerate integration |
-| `rerun` | Rerun 0.43.2, for `--rerun` (see "No telemetry") |
 | `nvml` | NVML readings for `init(..., system=True)` |
 | `mcp` | the MCP server |
 | `dev` | pytest |
@@ -122,7 +121,7 @@ for the separate hardware checks.
 | Compare replica probes | `replica_probe=True` with a common probe and group on participating ranks. | — | Explicit core configuration on each rank. | `tests/test_replica_probe_capture.py::test_the_record_holds_each_block_signed_and_its_numbers` |
 | Record an explicit replica spread | `s.record_replica_spread(group)`, `tq.replica_spread(params, group)`, or `tq.parameter_fingerprints(params)` and `tq.spread_from_fingerprints(allfp)` after gathering. Coordinate collective calls. | — | Loop coordinates ranks or supplies the result. | `tests/test_replica_observation_writer.py::test_an_explicit_gather_says_what_it_covers` `tests/test_distributed.py::test_weight_drift_and_sign_flip_are_caught` `tests/test_capture_raises.py::test_the_gathered_table_reads_every_dense_parameter_as_before_and_flags_the_rest` `tests/test_replica_spread_gather.py::test_sdk22_public_replica_spread_on_a_parameter_it_cannot_read_gives_nan_and_says_why` |
 | Report a capture problem safely | `tq.warn_safely(message)` and `tq.brief_error(error)` report a warning and shorten an error. | — | L H A O use safe diagnostics. A loop can use the same helpers. | `tests/test_warn_safely_and_brief_error.py::test_brief_error_gives_the_type_and_message_cut_to_200_characters` `tests/test_warn_safely_and_brief_error.py::test_under_an_error_filter_warn_safely_logs_and_a_failing_handler_does_not_raise` |
-| Read records and summarize incidents | `tq.load_records(source)`, `tq.build_evidence(source)`, `tq.first_incident(evidence)`, `tq.incident_summary(evidence)`. Look up logged context with `tq.scalar_context(records, step)`. | — | After capture | `tests/test_evidence.py::test_build_evidence_detects_moe_collapse_and_formats_table` `tests/test_evidence.py::test_non_finite_and_replica_drift_detectors_from_capture_session` `tests/test_evidence.py::test_incidents_carry_logged_scalars_and_export_plots_them` |
+| Read records and summarize incidents | `tq.load_records(source)`, `tq.build_evidence(source)`, `tq.first_incident(evidence)`, `tq.incident_summary(evidence)`. Look up logged context with `tq.scalar_context(records, step)`. | — | After capture | `tests/test_evidence.py::test_build_evidence_detects_moe_collapse_and_formats_table` `tests/test_evidence.py::test_non_finite_and_replica_drift_detectors_from_capture_session` `tests/test_evidence.py::test_incidents_carry_logged_scalars` |
 | Find activation anomalies | `tq.detect_activation_anomalies(records)` for captured layers. | — | After capture | `tests/test_evidence.py::test_activation_detectors_on_planted_failures` |
 | Find gradient and update spikes | `tq.detect_grad_spikes(records)`, `tq.detect_update_spikes(records)` for the respective histories. | — | After capture | `tests/test_evidence.py::test_grad_spike_names_the_parameter_where_it_started` `tests/test_validation_findings.py::test_an_applied_update_spike_on_a_falling_gradient_is_dated_at_its_step` |
 | Check stalled weights and trends | `tq.detect_stalled_weights(records)` for stalls. `tq.weight_norm_trends(records)` and `tq.head_logit_trends(records)` describe observed changes. | — | After capture | `tests/test_evidence.py::test_stalled_weights_detector_and_skipped_steps` `tests/test_evidence.py::test_weight_norm_trends_are_numbers_by_kind_and_never_an_incident` `tests/test_head_probe.py::test_head_numbers_are_in_the_probe_record_and_in_the_evidence` |
@@ -130,7 +129,6 @@ for the separate hardware checks.
 | Compare memory readings | `tq.latest_memory(records)` per rank, then `tq.detect_memory_imbalance(latest)` across ranks with readings. | — | After capture | `tests/test_evidence_system.py::test_build_evidence_lists_them_with_the_logged_loss_and_what_was_not_checked` `tests/test_evidence_system.py::test_nothing_without_readings_and_nothing_on_the_decoys_alone` `tests/test_evidence_system.py::test_memory_imbalance_names_the_ranks_well_above_the_median` |
 | Inspect expert load | `tq.effective_overload_threshold(...)`, `tq.detect_starved_experts(samples)`, `tq.expert_load_table(evidence, step, layer)` on routing evidence. | — | After capture | `tests/test_evidence.py::test_imbalance_rule_allows_balanced_two_expert_router_and_preserves_bakeoff` `tests/test_evidence.py::test_starved_expert_is_flagged_after_a_full_window` `tests/test_evidence.py::test_build_evidence_detects_moe_collapse_and_formats_table` `tests/test_evidence.py::test_detect_starved_experts_returns_each_experts_first_flag` |
 | Color routing samples | `tq.routing_colors(sample)` uses `tq.DEAD_COLOR`, `tq.IDLE_COLOR`, `tq.STARVED_COLOR` and `tq.MISSING_COLOR` for distinct states. | — | After capture | `tests/test_evidence.py::test_missing_routing_data_and_mixed_expert_counts` `tests/test_evidence.py::test_zero_token_expert_not_flagged_as_dead_is_idle_not_red` `tests/test_evidence.py::test_starved_expert_is_flagged_after_a_full_window` |
-| Export a recording | `tq.export_rerun(evidence, path, ...)` with the Rerun extra. | — | After capture | `tests/test_probe.py::test_probe_is_written_to_jsonl_and_exported_to_rerun` |
 | List and compare runs | `tq.list_runs(source)`, `tq.compare_runs(*runs)` for saved runs. | — | After capture | `tests/test_runs_compare.py::test_two_runs_of_one_project_are_listed_under_it_by_name_and_an_older_run_under_uncategorized` `tests/test_runs_compare.py::test_part_1_lists_each_setup_field_and_config_key_that_differs_and_leaves_out_a_run_without_a_manifest` |
 
 With metric forwarding, Lightning and Trainer use `trainer/<key>` for training logs and disable tracker mirroring by default. Trainer keeps evaluation names such as `eval/loss`. Its interval loss can differ from `train/loss`, the accumulated backward loss for one update. Accelerate keeps the loop's names. Use `init(mirror_scalars=False)` when forwarding the same stream. These reports use `session.log(values, step=n)` and never count as training steps. Multiple genuine reports at one step keep their order.
@@ -268,7 +266,7 @@ with tensorquill.init(model, routers="auto", router_readers=readers,
 
 ## Logged scalars
 
-`session.log({"train/loss": loss})` puts values on the step in progress. Call it before `optimizer.step()`, because with automatic step counting the step ends there. A one-element tensor is copied on its device and moved to the CPU with the rest of the step data, so logging a CUDA loss adds no GPU sync. Every incident in the evidence carries the logged values at its step, and the Rerun export plots them.
+`session.log({"train/loss": loss})` puts values on the step in progress. Call it before `optimizer.step()`, because with automatic step counting the step ends there. A one-element tensor is copied on its device and moved to the CPU with the rest of the step data, so logging a CUDA loss adds no GPU sync. Every incident in the evidence carries the logged values at its step.
 
 - **After a step ends.** Call `session.log_after_step({"eval/loss": loss})` before the next step ends. It replaces matching values on the newest buffered step in any phase. Use `add=True` to add a second optimizer's loss to the first. After a flush, the supplied values alone go on a scalar-only record at the last completed step. Before the first step they go on a scalar-only record at `start_step`. A disabled session ignores the call.
 - **Scalar-only records.** `session.log({...}, step=N)` writes a record of its own for a value logged outside a step, such as an evaluation. No detector judges them, and none is a step. `step=N, whole=True` says the values were already reduced across ranks and are the job's, the same on every rank (`"whole": true` on the record); without it a value says nothing either way. Another thread may call it, as a trainer's bookkeeping thread does.
@@ -279,14 +277,13 @@ with tensorquill.init(model, routers="auto", router_readers=readers,
 ```sh
 python -m tensorquill tensorquill-out                           # the run written to last; rank 0, or --rank N
 python -m tensorquill run.rank0.jsonl --watch                   # read again as the file grows
-python -m tensorquill run.rank0.jsonl --rerun run.rrd           # also write a Rerun recording
 python -m tensorquill runs tensorquill-out --project granite    # every run in the folder
 python -m tensorquill compare baseline after-the-fix --source tensorquill-out
 python -m tensorquill <store>/runs/<run_id> --rank all --watch  # every rank of a run in a server's store
 python -m tensorquill tensorquill-out --rank all                 # every rank of the run written to last in a shared folder
 ```
 
-The command prints the incidents and writes `<input>.evidence.json`. From Python, `tensorquill.build_evidence`, `load_records`, `incident_summary`, `export_rerun`, `list_runs` and `compare_runs` do the same work. A local file is judged in the reading process; a server's store is judged by the judge that `python -m tensorquill serve` runs, and its readers take the incidents from the server's reports. Both go through one detector engine, so they give the same evidence on the same records.
+The command prints the incidents and writes `<input>.evidence.json`. From Python, `tensorquill.build_evidence`, `load_records`, `incident_summary`, `list_runs` and `compare_runs` do the same work. A local file is judged in the reading process; a server's store is judged by the judge that `python -m tensorquill serve` runs, and its readers take the incidents from the server's reports. Both go through one detector engine, so they give the same evidence on the same records.
 
 **Run state.** Every evidence file carries `run_state`; the worst reason wins, and each reason is listed with a stable `code`:
 
@@ -723,10 +720,10 @@ From the repository root:
 
 ```sh
 python3 -m venv .venv
-.venv/bin/python -m pip install 'torch==2.14.1' -e './sdk[dev,rerun]'
+.venv/bin/python -m pip install 'torch==2.14.1' -e './sdk[dev]'
 cd sdk
 ../.venv/bin/python -m pytest
-../.venv/bin/python examples/toy_moe.py --rerun
+../.venv/bin/python examples/toy_moe.py
 ```
 
 That environment skips the Lightning, Hugging Face, Accelerate and streaming tests. Before committing a change to an integration or to streaming, run the tests with the extras installed and the server built, as CI does. The ingest server needs a Rust toolchain:
@@ -748,5 +745,3 @@ TensorQuill is licensed under the [MIT License](LICENSE-MIT).
 ## No telemetry
 
 The SDK sends no usage statistics, update checks or crash reports. Its only network traffic is the opt-in Arrow Flight sender, which is off unless you set `endpoint=` or `TENSORQUILL_ENDPOINT`, and which connects only to that address. `tensorquill-server` listens on the address you give it and writes to the store you configure.
-
-TensorQuill itself sends nothing, with or without the `rerun` extra: `export_rerun` and `--rerun` only write an `.rrd` file. Rerun's own programs are another matter: the `rerun` command, and the native viewer it opens, send anonymous usage analytics to Rerun by default. To turn them off, run `rerun analytics disable` once, as each user and on each machine that opens a recording.

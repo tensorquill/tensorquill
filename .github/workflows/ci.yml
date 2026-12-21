@@ -372,8 +372,8 @@ jobs:
         run: python examples/gpu_check.py --skip-overhead
 
   extras:
-    # Lightning, Transformers and Rerun are optional, so their tests are skipped in the matrix above.
-    name: CPU with Lightning, Hugging Face and Rerun, shard ${{ matrix.shard }} of 2
+    # Lightning and Transformers are optional, so their tests are skipped in the matrix above.
+    name: CPU with Lightning and Hugging Face, shard ${{ matrix.shard }} of 2
     needs: changes
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
@@ -394,7 +394,7 @@ jobs:
       - name: Install
         run: |
           pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
-          pip install -e '.[dev,torch,lightning,huggingface,rerun,flight,nvml,mcp]'
+          pip install -e '.[dev,torch,lightning,huggingface,flight,nvml,mcp]' numpy
           # peft, for tests/test_peft_lora.py only, so not an extra of the package. Its requirements are lower bounds
           # (torch>=1.13, accelerate>=0.21, transformers with none) that the lines above already meet, and pip leaves a
           # met requirement as it is: torch, transformers and accelerate do not move. The next line shows them.

@@ -794,10 +794,6 @@ def test_what_all_ranks_cannot_do_is_refused_with_a_message_that_says_what_to_do
     cwd = tmp_path / "cwd"
     cwd.mkdir()
     folder = str(run.folder)
-    rerun = tensorquill(folder, "--rank", "all", "--rerun", str(cwd / "x.rrd"), cwd=cwd)
-    assert rerun.returncode == 2 and "--rank all cannot be combined with --rerun" in rerun.stderr and "use --rank N" in rerun.stderr
-    assert not (cwd / "x.rrd").exists()
-    assert tensorquill(folder, "--rank", "all", "--watch", "--rerun", "x.rrd", cwd=cwd).returncode == 2
     again = tensorquill(folder, "--rank", "all", "--recompute", cwd=cwd)
     assert again.returncode == 2 and "--rank all cannot be combined with --recompute" in again.stderr
     assert "--rank N --watch --recompute" in again.stderr

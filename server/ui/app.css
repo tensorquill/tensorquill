@@ -350,8 +350,6 @@ table.runs .failed-read { color: var(--anomaly); }
 .error .code { overflow-wrap: anywhere; }
 
 .copy { font-size: var(--s-small); color: var(--soft); padding: 0 8px; }
-.rerun-notes { margin-top: 10px; max-width: var(--measure); overflow-wrap: anywhere; }
-.rerun-notes p + p { margin-top: 6px; }
 
 @media (max-width: 760px) {
   :root { --gutter: 56px; }

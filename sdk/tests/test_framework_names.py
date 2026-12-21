@@ -131,7 +131,7 @@ def _expected(reviewed):
 
 # This vocabulary stays even if a reviewed operation is removed. Plain tensor
 # arithmetic and ordinary public torch imports are part of the SDK's platform.
-_EXTERNAL = set("torch numpy pyarrow rerun mcp mcp_types anyio tensorquill".split())
+_EXTERNAL = set("torch numpy pyarrow mcp mcp_types anyio tensorquill".split())
 _FAMILY = re.compile(
     r"(?<![a-z0-9])(?:lightning|pytorch[-_]lightning|transformers|hugging[ _-]?face|accelerate|"
     r"olmo[-_]core|megatron|peft|datasets(?=\.)|torchdata|flash[-_]?(?:attn|attention)\w*|deepspeed|"

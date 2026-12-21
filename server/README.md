@@ -353,8 +353,8 @@ with an address of its own:
 - **An incident** (`#/runs/<id>/incidents/<key>`): its sentence, the ribbon with its span
   emphasised, and below it the series that shows it, with its steps shaded and the report's baseline
   or threshold marked. For `moe_imbalance`, `starved_experts` and `routing_entropy_collapse` a
-  heatmap of the router's tokens per expert comes first. Then the command that writes its rank to a
-  Rerun recording, the scalars logged at its step, its fields and its raw record.
+  heatmap of the router's tokens per expert comes first. The page also shows the scalars logged
+  at the incident step, its fields and its raw record.
 - **Ranks** (`#/runs/<id>/ranks`): each rank's state, its last step against the furthest rank, its
   attempt, host and when it was last heard from.
 

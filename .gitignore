@@ -16,9 +16,6 @@ tensorlens-out/
 .pytest_cache/
 *.egg-info/
 
-# Rerun recordings exported from runs
-*.rrd
-
 # Captures and evidence copied in from runs
 /*.jsonl
 /*.evidence.json

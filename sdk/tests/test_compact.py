@@ -200,7 +200,7 @@ def test_windows_stop_at_the_runs_ends_and_merge_when_they_touch(collapsed):
     assert incident_summary(small) == incident_summary(unnamed)
 
 
-def test_the_readers_of_samples_say_what_a_compact_file_left_out(collapsed, tmp_path):
+def test_the_readers_of_samples_say_what_a_compact_file_left_out(collapsed):
     small = json.loads(json.dumps(compact_evidence(collapsed, window=3)))  # as read back from the file
     # Inside the window the table is the full evidence's table, also between two recorded steps.
     for step in (96, 100, 101, 106):
@@ -226,13 +226,11 @@ def test_the_readers_of_samples_say_what_a_compact_file_left_out(collapsed, tmp_
     early = tensorquill.build_evidence(_moe_records(200, collapse_from=2))
     assert tensorquill.expert_load_table(compact_evidence(early), 0, 1) == tensorquill.expert_load_table(early, 0, 1)
 
-    # A Rerun recording of the kept windows would pass for the run: refused before anything is written.
-    with pytest.raises(SamplesOmitted, match="a Rerun recording needs every step's samples"):
-        tensorquill.export_rerun(small, tmp_path / "small.rrd")
-    assert not (tmp_path / "small.rrd").exists()
+    with pytest.raises(SamplesOmitted, match="a full series needs every step's samples"):
+        compact.require_all_samples(small, "a full series")
     # Compact evidence that left nothing out is as good as the full one.
-    compact.require_all_samples(compact_evidence(collapsed, window=500), "a Rerun recording")
-    compact.require_all_samples(collapsed, "a Rerun recording")
+    compact.require_all_samples(compact_evidence(collapsed, window=500), "a full series")
+    compact.require_all_samples(collapsed, "a full series")
     assert compact.describe(collapsed) is None
 
 
@@ -249,7 +247,7 @@ def test_a_run_with_no_moe_data_comes_back_whole_with_the_marker():
     assert marker["sampled_steps"] is None and marker["moe_flagged"] == {"samples": 0, "last_step": None}
     assert incident_summary(small) == incident_summary(full) and run_state_line(small) == run_state_line(full)
     assert "no per-step samples to leave out" in compact.describe(small)
-    compact.require_all_samples(small, "a Rerun recording")  # nothing is missing
+    compact.require_all_samples(small, "a full series")  # nothing is missing
 
     # The all-ranks view and a server's report hold no samples either: marked, otherwise as they were.
     view = {"view": "all_ranks", "view_version": 1, "run_id": "r", "incident_groups": [], "run_incidents": [], "ranks": []}
@@ -299,6 +297,7 @@ def test_the_cli_writes_the_compact_file_instead_of_the_full_one(tmp_path, monke
     assert printed.replace("compact evidence", "evidence").replace(str(small_path), str(full_path)) == plain
     assert full_path.read_bytes() == full_bytes
     small = json.loads(small_path.read_text())
+    assert small["compact"]["samples"] == {"total": 200, "kept": 11, "omitted": 189}
     assert small["compact"]["window"] == 5 and small["compact"]["kept_steps"] == [[95, 105]]
     # (What was checked, `kind_checks`, is about 3 KB of either file: a tenth was the bound before it.)
     assert len(small["samples"]) == 11 and small_path.stat().st_size < len(full_bytes) / 5
@@ -337,22 +336,6 @@ def test_watch_keeps_the_compact_file_current_and_hands_on_the_full_evidence(tmp
     # A named output is used as it is.
     named = watch(source, tmp_path / "named.json", interval=0.0, polls=1, compact_window=2)
     assert named == tmp_path / "named.json" and json.loads(named.read_text()) == small
-
-
-def test_compact_with_rerun_records_from_the_full_evidence(tmp_path, monkeypatch, capsys):
-    """`--compact --rerun`: the file is compact, the recording is of every step."""
-    pytest.importorskip("rerun")
-    source = tmp_path / "run.jsonl"
-    _write_jsonl(source, _moe_records(200, collapse_from=100))
-    monkeypatch.setattr(sys, "argv", ["tensorquill", str(source), "--compact", "--rerun", str(tmp_path / "run.rrd")])
-    main()
-    printed = capsys.readouterr().out
-    assert "wrote compact evidence" in printed and "wrote Rerun recording" in printed
-    assert (tmp_path / "run.rrd").stat().st_size > 0
-    small = json.loads((tmp_path / "run.evidence.compact.json").read_text())
-    assert small["compact"]["samples"] == {"total": 200, "kept": 11, "omitted": 189}
-    with pytest.raises(SamplesOmitted):  # from the file alone it cannot be made
-        tensorquill.export_rerun(small, tmp_path / "small.rrd")
 
 
 # --- The routine replica step list (wave AF, the author's decision of Nov 21, 2026) ------------

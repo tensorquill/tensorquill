@@ -560,9 +560,6 @@ def test_a_servers_result_without_a_finite_tolerance_is_unreadable(tmp_path, not
 #
 # Each section is one finding: the test that showed it first, then the pins beside the fix. The
 # records are written here, by hand, as `JsonlSink` writes them; none comes from a golden fixture.
-#
-# Needs nothing beyond the SDK and pytest, except where a test says so: the Rerun export tests
-# replace Rerun with a recorder and need NumPy, and skip on their own without it.
 # --------------------------------------------------------------------------------------------------
 
 

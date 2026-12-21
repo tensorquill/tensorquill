@@ -55,8 +55,7 @@ class ToyMoE(nn.Module):
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--rerun", action="store_true", help="also write tensorquill-out/toy-moe.rrd")
-    args = parser.parse_args()
+    parser.parse_args()
 
     torch.manual_seed(0)
     model = ToyMoE()
@@ -88,11 +87,6 @@ def main() -> None:
     print(f"router load at step {first}: {records[first]['moe']['router']}")
     print(f"first step with one expert over half the tokens: {first} (seeded at {BREAK_AT})")
     print(f"evidence -> {evidence_path}")
-    if args.rerun:
-        rrd_path = tensorquill.export_rerun(
-            evidence, Path("tensorquill-out") / "toy-moe.rrd", records=records
-        )
-        print(f"rerun recording -> {rrd_path}")
 
 
 if __name__ == "__main__":

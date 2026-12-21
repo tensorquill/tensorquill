@@ -1,20 +1,16 @@
 """Helpers that several reader test files share, each written once.
 
 Records written as a records file (`write`, `_capture`), the one row of a run listing (`only_row`), a
-router that collapses at step 60 (`moe_records`), Rerun replaced by a recorder (`_rerun_recorder`), an
-MCP tool's answer as an agent gets it (`call`), and two ways of reading a page (`flat`, `section`).
+router that collapses at step 60 (`moe_records`), an MCP tool's answer as an agent gets it (`call`),
+and two ways of reading a page (`flat`, `section`).
 Nothing here is a test; the files that use a helper import it by the name it had there.
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 from typing import Any
-from unittest import mock
-
-import pytest
 
 import tensorquill
 from tensorquill import mcp_server
@@ -45,24 +41,6 @@ def moe_records(steps: int = 120) -> list[dict]:
                     "grad_norm": 1.0, "grad_norms": {"w": 1.0}, "moe": {"router": counts},
                     "moe_top_k": {"router": 1}})
     return out
-
-
-def _rerun_recorder(monkeypatch) -> list[tuple[int | None, str, object]]:
-    """Rerun replaced by a recorder of `(step, entity, value)` for each `rr.log`; the entity path
-    escaping is Rerun's own rule for the characters these tests use (a `/` in a part is `\\/`)."""
-    pytest.importorskip("numpy")
-    logged: list[tuple[int | None, str, object]] = []
-    now: list[int | None] = [None]
-    rr = mock.MagicMock(name="rerun")
-    rr.escape_entity_path_part.side_effect = lambda part: part.replace("\\", "\\\\").replace("/", "\\/")
-    rr.set_time.side_effect = lambda _timeline, sequence: now.__setitem__(0, sequence)
-    rr.Scalars.side_effect = lambda value: ("scalars", value)
-    rr.log.side_effect = lambda entity, value, **_: logged.append((now[0], entity, value))
-    blueprint = mock.MagicMock(name="rerun.blueprint")
-    rr.blueprint = blueprint
-    monkeypatch.setitem(sys.modules, "rerun", rr)
-    monkeypatch.setitem(sys.modules, "rerun.blueprint", blueprint)
-    return logged
 
 
 def call(where: Path, name: str, arguments: dict[str, Any] | None = None) -> dict[str, Any]:

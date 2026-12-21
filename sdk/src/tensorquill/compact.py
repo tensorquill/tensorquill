@@ -19,9 +19,9 @@ full file already on disk is never replaced by a smaller one and no reader mista
 with `-o PATH` it goes to that path.
 
 `incident_summary` and `run_state_line` print the same text for both files: the first flagged
-sample, which the summary quotes, is always kept. `export_rerun` needs every step's samples and
-`expert_load_table` the step it is asked for, and each raises `SamplesOmitted` saying which; a
-kept step whose table compares it with a step left out shows its loads with no delta.
+sample, which the summary quotes, is always kept. `expert_load_table` raises `SamplesOmitted`
+if the requested step is missing. A kept step compared with an omitted step shows its loads
+with no delta.
 """
 
 from __future__ import annotations

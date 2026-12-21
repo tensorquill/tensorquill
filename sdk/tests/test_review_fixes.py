@@ -1,6 +1,5 @@
 """Reproductions of review findings from Nov 14, 2026, each fixed."""
 
-import math
 
 import pytest
 import torch
@@ -263,19 +262,6 @@ def test_probe_counts_rows_over_a_broadcast_batch():
     q, k = torch.randn(1, 2, 3, 4), torch.randn(3, 2, 3, 4)
     stats = probe_mod._attention_stats(q, k, None, False, None, map_size=3)
     assert stats["rows"] == 3 * 2 * 3
-
-
-def test_old_probe_records_keep_their_entropy_curve_on_export(tmp_path, monkeypatch):
-    rr = pytest.importorskip("rerun")
-    old = {"histograms": {}, "attention": {"blocks.0": {
-        "max_logit": [1.0], "entropy": [math.log(4) / 2], "max_entropy": math.log(4),
-        "query_len": 4, "key_len": 4, "map": [[0.25] * 4] * 4}}}
-    records = [{"run_id": "o", "step": 0, "probe": old}]
-    logged = []
-    real = rr.log
-    monkeypatch.setattr(rr, "log", lambda p, *a, **kw: (logged.append((p, a)), real(p, *a, **kw)))
-    tensorquill.export_rerun(tensorquill.build_evidence(records), tmp_path / "o.rrd", records=records)
-    assert any(p == "/probe/entropy/blocks.0" for p, _ in logged)
 
 
 def test_warns_when_only_another_optimizer_steps():

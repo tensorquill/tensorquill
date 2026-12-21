@@ -1,4 +1,4 @@
-import { formatStep, joinWords, plural, rankList, stepText } from "./words.js";
+import { formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords } from "./kinds.js";
 import { stateWords } from "./ranks.js";
 
@@ -190,23 +190,4 @@ export function rankText(incident) {
   const ranks = rankNumbers(incident.group).length ? rankNumbers(incident.group) : rankNumbers(incident.ranks);
   if (ranks.length) return (ranks.length === 1 ? "rank " : "ranks ") + ranks.join(", ");
   return "";
-}
-
-export function rerunCommand(options) {
-  const { run, rank, span } = options;
-  if (typeof run !== "string" || !/^[A-Za-z0-9._-]+$/.test(run) || run === "." || run === "..") {
-    return { none: "No command is shown: this run's ID holds characters a shell would read as more than a name." };
-  }
-  if (typeof rank !== "number" || !Number.isInteger(rank) || rank < 0) return { none: "No command is shown: the incident names no rank." };
-  const file = "./" + run + ".rank" + rank + ".rrd";
-  const text = "python -m tensorquill <store>/runs/" + run + " --rank " + rank + " --rerun " + file;
-  const ranks = Array.isArray(options.ranks) ? options.ranks.filter((value) => typeof value === "number") : [];
-  const others = ranks.length > 1 ? " The incident names " + rankList(ranks) + "; a recording holds one rank's steps, so this one is rank " + rank + "'s." : "";
-  const notes = [
-    "Replace <store> with the store's folder on this machine: the command reads the run's stored parts from a folder, so a store in S3 or GCS is copied down first.",
-    "The recording holds every stored step of rank " + rank + ": the command has no option for a range of steps. The incident is at " +
-      stepText(span.first, span.last) + " on the recording's training_step timeline." + others,
-    "It writes " + file + " and " + run + ".evidence.json in the folder it runs in, and needs the SDK's rerun extra.",
-  ];
-  return { caption: "Write rank " + rank + "'s steps to a Rerun recording", text, notes };
 }

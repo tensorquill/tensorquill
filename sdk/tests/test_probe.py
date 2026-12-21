@@ -187,8 +187,7 @@ def test_probe_input_forms():
         tensorquill.init(nn.Linear(2, 2), sink=tensorquill.MemorySink(), probe=torch.ones(1, 2), probe_every=0)
 
 
-def test_probe_is_written_to_jsonl_and_exported_to_rerun(tmp_path, monkeypatch):
-    rr = pytest.importorskip("rerun")
+def test_probe_is_written_to_jsonl(tmp_path):
     torch.manual_seed(0)
     model = Toy()
     path = tmp_path / "run.jsonl"
@@ -199,16 +198,6 @@ def test_probe_is_written_to_jsonl_and_exported_to_rerun(tmp_path, monkeypatch):
     session.close()
     records = tensorquill.load_records(path)
     assert sum("probe" in r for r in records) == 2
-
-    logged = []
-    real_log = rr.log
-    monkeypatch.setattr(rr, "log", lambda p, *a, **kw: (logged.append(p), real_log(p, *a, **kw)))
-    evidence = tensorquill.build_evidence(records)
-    tensorquill.export_rerun(evidence, tmp_path / "run.rrd", records=records)
-    for layer in ("blocks.0", "blocks.1"):
-        assert logged.count(f"/probe/histograms/{layer}") == 2
-        assert logged.count(f"/probe/attention/{layer}") == 2
-        assert f"/probe/max_logit/{layer}" in logged and f"/probe/entropy/{layer}" in logged
 
 
 def test_uniform_attention_reads_as_full_entropy_despite_causal_mask_and_padding():

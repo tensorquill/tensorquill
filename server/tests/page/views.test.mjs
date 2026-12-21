@@ -108,7 +108,7 @@ const DECISIONS = [
   /"gpu"/, /"cpu"/, /"untested"/, /\.proven\b/, /caught on/i, /planted failure/i,
   /nothing fired/i, /up to date/i, /every stored step/i, /not judged/i, /dashed outline/i, /read again/i,
   /not answering/i, /last known/i, /latest read/i, /not read yet/i, /no report/i, /judged whole/i, /"reading"/,
-  /so far/i, /being read/i, /is shown from/i, /not known whole/i, /later attempt/i, /a resume\b/i, /--rerun/, /--rank/, /"Read from /,
+  /so far/i, /being read/i, /is shown from/i, /not known whole/i, /later attempt/i, /a resume\b/i, /--rank/, /"Read from /,
   /<=?\s*0\.\d/,
 ];
 
@@ -180,7 +180,6 @@ export const tests = {
       assertLastKnown(target, "incident");
       const kickerLabel = target.querySelector(".kicker .proven-label");
       check(kickerLabel && kickerLabel.textContent === L.PROVEN_LABELS.gpu, "the incident's proven label while last known");
-      check(target.querySelector(".rerun code") !== null, "the Rerun command is drawn, with no mark, while last known");
 
       // A router's incident: its heatmap and its series (the router's token entropy) say last known, with no mark.
       server.bodies["./v1/runs/r/incidents"] = { incidents: [{ rank: 0, kind: "routing_entropy_collapse", class: "anomaly", step: 4, router: "g",
@@ -568,15 +567,6 @@ export const tests = {
       drawn = drawRun(data);
       check(drawn.target.querySelector(".freshness").textContent.includes("read 30 s ago"), drawn.target.querySelector(".freshness").textContent);
     });
-  },
-
-  "an incident's Rerun command is text with a copy button, and none for a run ID a shell would misread"() {
-    const part = incidentView.rerunPart("ui-run", 0, { kind: "grad_spike", step: 120, rank: 0 }, { first: 120, last: 122 });
-    check(part.querySelector("code").textContent === "python -m tensorquill <store>/runs/ui-run --rank 0 --rerun ./ui-run.rank0.rrd", part.querySelector("code").textContent);
-    check(part.querySelector("button.copy") !== null, "a copy button");
-    check(part.querySelectorAll(".rerun-notes p").length === 3, "its notes");
-    const none = incidentView.rerunPart("a b", 0, { kind: "grad_spike", step: 1, rank: 0 }, { first: 1, last: 1 });
-    check(none.querySelector("code") === null && none.textContent.includes("No command is shown"), none.textContent);
   },
 
   async "the runs list and the ranks view draw no live dot and no check while the latest read failed"() {

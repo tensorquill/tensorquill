@@ -11,7 +11,7 @@ is not seen by a block summary on a model that already has massive activations. 
 - whether the activation detector finds the outlier at the seeded step and block;
 - the probe's histogram and attention statistics for that block before and after, and a
   PNG of both histograms on one shared axis (if matplotlib is installed);
-- graph breaks under torch.compile, and a Rerun recording of the run.
+- graph breaks under torch.compile.
 
     python examples/dense_outlier_check.py --out runs/dense-outlier
 
@@ -394,15 +394,10 @@ def main() -> None:
     else:
         print("Need a probe before and after the seed step; adjust --probe-every or --seed-step.")
 
-    # ---- compile and export --------------------------------------------------------
+    # ---- compile --------------------------------------------------------
     breaks = sum(torch._dynamo.utils.counters["graph_break"].values())
     if not args.eager:
         print(f"\nGraph breaks: {breaks}")
-    try:
-        rrd = tensorquill.export_rerun(evidence, args.out / "dense.rrd", records=records)
-        print(f"Rerun recording: {rrd}")
-    except ImportError:
-        print("rerun-sdk is not installed; skipped the Rerun recording")
     print(f"Capture: {jsonl}")
 
 

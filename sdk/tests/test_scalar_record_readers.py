@@ -11,8 +11,7 @@ The inputs are the shared cases' records (`fixtures/wave_al/cases.json`, section
 (lane AL-5) and `flight` has no `seq` here (lane AL-1′), so a store's `scalars-*` objects are read
 only on the joined tree: that test skips where `flight`'s schema has no `seq`.
 
-Needs nothing beyond the SDK and pytest, except the store test (pyarrow) and the Rerun export test
-(NumPy), which skip test by test without them.
+Needs nothing beyond the SDK and pytest, except the store test which needs pyarrow.
 """
 
 from __future__ import annotations
@@ -24,7 +23,6 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from unittest import mock
 
 import pytest
 
@@ -371,35 +369,6 @@ def test_compare_runs_reads_scalar_records_as_series_points(tmp_path):
     error, said = _tool(mcp_server.Source(tmp_path / "a.rank0.jsonl", runs=tmp_path), "compare_runs", {"runs": ["a", "b"]})
     assert not error, said
     assert said["divergence"]["state"] == "diverged"
-
-
-# ---- The Rerun export --------------------------------------------------------------------------
-
-
-def test_the_rerun_export_logs_each_point_at_its_step(tmp_path, monkeypatch):
-    """`/logged/<name>` at each point's step, the merged series (Q6), and no step logged for a
-    scalar-only record but its scalars. Rerun itself is replaced by a recorder."""
-    pytest.importorskip("numpy")
-    logged: list[tuple[int | None, str, object]] = []
-    now: list[int | None] = [None]
-    rr = mock.MagicMock(name="rerun")
-    rr.escape_entity_path_part.side_effect = lambda part: part
-    rr.set_time.side_effect = lambda _timeline, sequence: now.__setitem__(0, sequence)
-    rr.Scalars.side_effect = lambda value: ("scalars", value)
-    rr.log.side_effect = lambda entity, value, **_: logged.append((now[0], entity, value))
-    blueprint = mock.MagicMock(name="rerun.blueprint")
-    rr.blueprint = blueprint
-    monkeypatch.setitem(sys.modules, "rerun", rr)
-    monkeypatch.setitem(sys.modules, "rerun.blueprint", blueprint)
-    records = [*_records("scalar_baseline_and_step_0_share_a_point"),
-               {"schema_version": 2, "record": "scalars", "run_id": "al_share", "rank": 0, "attempt": 1, "step": 9,
-                "seq": 1, "ts": 101.0, "scalars": {"eval/loss": 1.0}}]
-    built = evidence.build_evidence(records)
-    evidence.export_rerun(built, tmp_path / "r.rrd", records=evidence.load_records(records, scalars=True))
-    points = [(step, entity, value[1]) for step, entity, value in logged if entity.startswith("/logged/")]
-    assert sorted(points) == [(0, "/logged/eval/loss", 3.0), (0, "/logged/train/loss", 2.9), (1, "/logged/train/loss", 2.7),
-                              (9, "/logged/eval/loss", 1.0)]
-    assert not [x for x in logged if x[0] == 9 and not x[1].startswith("/logged/")]
 
 
 # ---- A store's scalars-* objects (the joined tree) ----------------------------------------------

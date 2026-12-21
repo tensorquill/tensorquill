@@ -31,7 +31,7 @@ FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "ca
                   "capture_step", "capture_transfer", "data", "datawait", "distributed", "environment", "probe",
                   "router_registry", "system"]
 READERS = ("evidence", "judge", "mcp_server", "runs", "compare")
-OPTIONAL = ("torch", "pyarrow", "numpy", "rerun", "lightning", "pytorch_lightning", "transformers", "accelerate",
+OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
             "pynvml", "mcp", "pytest", "olmo_core")
 
 

@@ -220,79 +220,13 @@ def test_missing_routing_data_and_mixed_expert_counts():
     assert table2[4] == "| #001 | 100.00% | +50.00 | Overloaded |"
 
 
-def test_export_rerun_writes_explicit_width_and_height_for_single_layer(tmp_path, monkeypatch):
-    import sys
-    import types
-    np = pytest.importorskip("numpy")  # the Rerun export needs it; the core SDK does not
-
+def test_the_record_of_one_router_has_one_layer_and_its_eight_experts():
     records = [
         {"run_id": "toy", "step": 0, "moe": {"router": [32] * 8}},
         {"run_id": "toy", "step": 1, "moe": {"router": [256, 0, 0, 0, 0, 0, 0, 0]}},
     ]
     evidence = tensorquill.build_evidence(records)
     assert (evidence["layer_count"], evidence["expert_count"]) == (1, 8)
-
-    image_calls = []
-    tensor_calls = []
-
-    fake_rr = types.ModuleType("rerun")
-    fake_rrb = types.ModuleType("rerun.blueprint")
-    for name in ("Blueprint", "Vertical", "Horizontal", "Tabs", "Spatial2DView", "TensorView", "TextDocumentView", "TimeSeriesView"):
-        setattr(fake_rrb, name, lambda *a, **kw: (name, a, kw))
-    fake_rr.blueprint = fake_rrb
-    fake_rr.MediaType = types.SimpleNamespace(MARKDOWN="markdown")
-    fake_rr.init = lambda *a, **kw: None
-    fake_rr.save = lambda *a, **kw: None
-    fake_rr.send_blueprint = lambda *a, **kw: None
-    fake_rr.set_time = lambda *a, **kw: None
-    fake_rr.log = lambda *a, **kw: None
-    fake_rr.disconnect = lambda *a, **kw: None
-    fake_rr.TextDocument = lambda *a, **kw: ("TextDocument", a, kw)
-    fake_rr.SeriesPoints = lambda *a, **kw: ("SeriesPoints", a, kw)
-    fake_rr.Scalars = lambda *a, **kw: ("Scalars", a, kw)
-
-    def record_image(*args, **kwargs):
-        image_calls.append((args, kwargs))
-        return ("Image", args, kwargs)
-
-    def record_tensor(arr, **kwargs):
-        tensor_calls.append((np.asarray(arr), kwargs))
-        return ("Tensor", arr, kwargs)
-
-    fake_rr.Image = record_image
-    fake_rr.Tensor = record_tensor
-
-    monkeypatch.setitem(sys.modules, "rerun", fake_rr)
-    monkeypatch.setitem(sys.modules, "rerun.blueprint", fake_rrb)
-
-    rrd_path = tmp_path / "toy.rrd"
-    tensorquill.export_rerun(evidence, rrd_path, records=records)
-
-    assert len(image_calls) == 2
-    for _, kwargs in image_calls:
-        assert kwargs["width"] == 8
-        assert kwargs["height"] == 1
-        assert kwargs["color_model"] == "RGB"
-        assert len(kwargs["bytes"]) == 1 * 8 * 3
-    assert all(arr.shape == (1, 8) for arr, _ in tensor_calls)
-
-    # Also verify stored .rrd dimensions end-to-end when rerun-sdk is installed
-    monkeypatch.undo()
-    try:
-        import rerun  # noqa: F401
-        from rerun_bindings import RrdReader
-    except ImportError:
-        return
-
-    real_rrd = tmp_path / "real_toy.rrd"
-    tensorquill.export_rerun(evidence, real_rrd, records=records)
-    store = RrdReader(real_rrd).store()
-    view = store.view(contents={"/routing/status": ["Image:format"]})
-    for batch in view.select():
-        col = batch.column("Image:format:ImageFormat")
-        if len(col) and col[0].is_valid:
-            fmt = col[0].as_py()[0]
-            assert (fmt["width"], fmt["height"]) == (8, 1)
 
 
 def test_zero_token_expert_not_flagged_as_dead_is_idle_not_red():
@@ -875,7 +809,7 @@ def test_replica_drift_check_runs_every_replica_every_steps(monkeypatch):
         tensorquill.init(nn.Linear(2, 2), sink=tensorquill.MemorySink(), replica_every=0)
 
 
-def test_incidents_carry_logged_scalars_and_export_plots_them(tmp_path, monkeypatch):
+def test_incidents_carry_logged_scalars():
     norms = [(1.0, 0.1 + 0.01 * (s % 3)) for s in range(30)] + [(1.0, 4.0), (1.2, 30.0), (1.0, 0.1)]
     records = _grad_records(norms)
     for record in records:
@@ -889,14 +823,6 @@ def test_incidents_carry_logged_scalars_and_export_plots_them(tmp_path, monkeypa
     summary = tensorquill.incident_summary(evidence)
     assert "Logged at step 31: rl/kl nan (median before 0.01), train/loss 9.5 (median before 2)" in summary
     assert tensorquill.scalar_context(records, 999) == {}
-
-    rr = pytest.importorskip("rerun")
-    logged = []
-    real_log = rr.log
-    monkeypatch.setattr(rr, "log", lambda path, *a, **kw: (logged.append(path), real_log(path, *a, **kw)))
-    tensorquill.export_rerun(evidence, tmp_path / "run.rrd", records=records)
-    assert "/logged/train/loss" in logged and "/logged/rl/kl" in logged
-    assert logged.count("/logged/rl/kl") == len(records) - 1  # the NaN value is skipped
 
 
 def _steps(attempt, steps, rank=0, **more):

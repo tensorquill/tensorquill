@@ -116,9 +116,7 @@ def test_the_command_reads_the_run_status(tmp_path, capsys, monkeypatch, rank_on
     assert "Job stalled after step 4" in capsys.readouterr().out
 
 
-def test_the_rerun_export_handles_every_incident_kind_from_outside_tools(tmp_path):
-    rr = pytest.importorskip("rerun")
-    del rr
+def test_the_summary_handles_every_incident_kind_from_outside_tools(tmp_path):
     records = [{"run_id": "r", "rank": 0, "step": s, "grad_norm": 1.0, "lr": [1e-3]} for s in range(30)]
     records += [{"run_id": "r", "rank": 0, "attempt": 2, "step": s, "grad_norm": 1.0, "lr": [5e-5]} for s in range(20, 30)]
     for r in records[:30]:
@@ -145,9 +143,6 @@ def test_the_rerun_export_handles_every_incident_kind_from_outside_tools(tmp_pat
     evidence = tensorquill.build_evidence(records, flight_recorder=dumps, **kwargs)
     kinds = {i["kind"] for i in evidence["incidents"]}
     assert {"rank_silent", "collective_hang", "traincheck_violation", "resume_lr_change"} <= kinds
-    out = tmp_path / "x.rrd"
-    tensorquill.export_rerun(evidence, out, records=tensorquill.load_records(records))
-    assert out.stat().st_size > 0
     assert tensorquill.incident_summary(evidence).count("\n") >= 3
 
 

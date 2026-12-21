@@ -1127,21 +1127,4 @@ export const tests = {
     const spike = { kind: "activation_spike", class: "anomaly", step: 4, rank: 0 };
     equal(L.verdictLines(Object.assign(options(reading(1, [], 2)), { incidents: [spike] })).lead, "Unhealthy: 1 anomaly, the first at step 4.");
   },
-
-  "the Rerun command names the run, the rank and a file, and only flags the command has"() {
-    const said = L.rerunCommand({ run: "ui-run", rank: 3, span: { first: 250, last: 252 }, ranks: null });
-    equal(said.text, "python -m tensorquill <store>/runs/ui-run --rank 3 --rerun ./ui-run.rank3.rrd");
-    equal(said.caption, "Write rank 3's steps to a Rerun recording");
-    check(said.notes[1].includes("steps 250 to 252 on the recording's training_step timeline"), said.notes[1]);
-    const flags = said.text.match(/--[a-z-]+/g);
-    equal(flags, ["--rank", "--rerun"]);
-    equal(L.rerunCommand({ run: "-x", rank: 0, span: { first: 1, last: 1 } }).text, "python -m tensorquill <store>/runs/-x --rank 0 --rerun ./-x.rank0.rrd",
-      "a run ID that starts with a dash stays a path");
-    for (const run of ["a b", "x;rm -rf ~", "$(id)", "..", ".", "", "a/b", "<img src=x>"]) {
-      check(Boolean(L.rerunCommand({ run, rank: 0, span: { first: 1, last: 1 } }).none), "no command for " + JSON.stringify(run));
-    }
-    check(Boolean(L.rerunCommand({ run: "r", rank: null, span: { first: 1, last: 1 } }).none), "no command without a rank");
-    const cross = L.rerunCommand({ run: "r", rank: 0, span: { first: 5, last: 5 }, ranks: [0, 1] });
-    check(cross.notes[1].endsWith("The incident names ranks 0, 1; a recording holds one rank's steps, so this one is rank 0's."), cross.notes[1]);
-  },
 };

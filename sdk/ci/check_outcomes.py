@@ -40,7 +40,7 @@ def cells():
     pairs = {(cell["python"], cell["torch"]) for cell in matrix}
     for python, torch in sorted(pairs | PLAIN):
         yield "cpu", python, torch, 3, f"CPU, Python {python}, PyTorch {torch}"
-    yield "extras", "3.12", "2.15", 2, "CPU with Lightning, Hugging Face and Rerun"
+    yield "extras", "3.12", "2.15", 2, "CPU with Lightning and Hugging Face"
     yield "server", "3.12", "2.15", 4, "Ingest server and end-to-end streaming"
     yield "frameworks", "3.12", "2.15", 1, "CPU framework cases with Transformers, Accelerate, Lightning, TRL, Datasets and PEFT"
     yield "olmo-core", "3.12", "2.11", 1, "CPU OLMo-core cases with OLMo-core 2.6.0 and PyTorch 2.11"

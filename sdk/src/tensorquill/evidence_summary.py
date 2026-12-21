@@ -1,6 +1,6 @@
 """The evidence in words: the text summary (`incident_summary`, `_all_ranks_summary`), each incident's
-sentence (`_describe`, `incident_line`), the first incident, the expert-load table (`expert_load_table`), the
-lines for stopped ranks' stacks and the run's end.
+sentence (`_describe`, `incident_line`), the first incident, routing colors, the expert-load table (`expert_load_table`),
+the lines for stopped ranks' stacks and the run's end.
 
 Split from `evidence.py` on Dec 6, 2026, its code moved unchanged; `evidence.py` imports every name here again, so
 `tensorquill.evidence.<name>` still finds it. Of the evidence modules it imports `evidence_common`,
@@ -12,7 +12,6 @@ import `evidence`, nor a module after it in the order `evidence.py`'s docstring 
 from __future__ import annotations
 
 import bisect
-import contextvars
 import json
 import time
 from typing import Any, Iterable, Mapping
@@ -169,6 +168,47 @@ def _missing_sample(step: int, layer: int, expert_count: int) -> dict[str, Any]:
     }
 
 
+MISSING_COLOR = (48, 54, 64)
+DEAD_COLOR = (236, 84, 99)
+OVERLOADED_COLOR = (255, 190, 94)
+STARVED_COLOR = (170, 120, 240)
+IDLE_COLOR = (150, 158, 170)
+
+
+def routing_colors(sample: Mapping[str, Any], expert_count: int | None = None):
+    """RGB colors per expert matching the bake-off status heatmap.
+
+    Missing or skipped router samples (and padded columns when routers have mixed expert
+    counts) render as neutral slate gray `MISSING_COLOR` instead of dead-expert red. Only
+    experts the detector listed in `sample["dead"]` are red. Experts starved over the
+    trailing window are `STARVED_COLOR`, and other zero-token experts are `IDLE_COLOR`.
+    """
+    counts = sample.get("counts", ())
+    target = expert_count if expert_count is not None else len(counts)
+    tokens = int(sample.get("routed_tokens") or 0)
+    if sample.get("missing") or tokens <= 0:
+        for _ in range(target):
+            yield MISSING_COLOR
+        return
+    overloaded = set(sample.get("overloaded", ()))
+    dead = set(sample.get("dead", ()))
+    starved = set(sample.get("starved", ()))
+    for expert, count in enumerate(counts, 1):
+        if expert in dead:
+            yield DEAD_COLOR
+        elif expert in overloaded:
+            yield OVERLOADED_COLOR
+        elif expert in starved:
+            yield STARVED_COLOR
+        elif count == 0:
+            yield IDLE_COLOR
+        else:
+            intensity = min(1.0, 100.0 * (count / tokens))
+            yield (21 + int(15 * intensity), 44 + int(40 * intensity), 65 + int(54 * intensity))
+    for _ in range(max(0, target - len(counts))):
+        yield MISSING_COLOR
+
+
 def expert_load_table(evidence: Mapping[str, Any], step: int, layer: int) -> str:
     """Markdown table of one layer's expert load, sorted by largest positive delta first.
 
@@ -182,20 +222,16 @@ def expert_load_table(evidence: Mapping[str, Any], step: int, layer: int) -> str
     from .compact import require_table
 
     compared_here = require_table(evidence, step, layer)
-    lookup = _TABLE_LOOKUP.get()
-    if lookup is None or lookup.evidence is not evidence:
-        lookup = _SampleLookup(evidence)
+    lookup = _SampleLookup(evidence)
     return _expert_load_text(evidence, lookup.samples, step, layer, lookup.previous(step, layer), compared_here)
 
 
 class _SampleLookup:
     """The samples of one evidence by `(step, layer)` (the last of a key wins), and each layer's steps
     in order, all of them and those on which the router routed tokens: what `expert_load_table`
-    reads. `export_rerun` makes one for the whole recording and puts it in `_TABLE_LOOKUP` while it
-    tables every step (lane AD11: each table made it again, so the export was quadratic in the steps)."""
+    reads."""
 
     def __init__(self, evidence: Mapping[str, Any]) -> None:
-        self.evidence = evidence
         self.samples = {(int(s["step"]), int(s["layer"])): s for s in evidence.get("samples", ())}
         steps: dict[Any, list[int]] = {}
         for step, layer in self.samples:
@@ -215,9 +251,6 @@ class _SampleLookup:
             if index:
                 return found[index - 1]
         return None
-
-
-_TABLE_LOOKUP: contextvars.ContextVar[_SampleLookup | None] = contextvars.ContextVar("tensorquill_table_lookup", default=None)
 
 
 def _expert_load_text(
