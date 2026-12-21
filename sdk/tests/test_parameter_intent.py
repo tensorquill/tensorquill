@@ -155,8 +155,9 @@ def test_whole_embedding_flags_cannot_prove_rows(monkeypatch):
     [outside] = _intent(model, embedding_rows={"embed": [2**63]})
     assert outside["status"] == "found"
 
-    for bad_size in (2, torch.tensor(4)):
-        model.embed.num_embeddings = bad_size
+    for attr, bad_size in (("num_embeddings", 2), ("num_embeddings", torch.tensor(4)), ("embedding_dim", 4)):
+        model.embed = nn.Embedding(4, 3)
+        setattr(model.embed, attr, bad_size)
         reads = []
         with monkeypatch.context() as patch:
             patch.setattr(torch.Tensor, "__bool__", lambda _: reads.append("bool") or False)
@@ -331,3 +332,15 @@ def test_intent_rereads_the_restored_model():
     assert inspect() == (["found", "ok"], [])
     model.head.weight.requires_grad_(True)
     assert inspect() == (["ok", "ok"], ["head.weight"])
+
+
+def test_peft_rows_require_consistent_embedding_dimensions():
+    model = _peft_model("cpu")
+    base = model.get_submodule(_EMBED).token_adapter.base_layer
+    for attr, size in (("num_embeddings", 2), ("embedding_dim", 16), ("embedding_dim", torch.tensor(32))):
+        previous = getattr(base, attr)
+        setattr(base, attr, size)
+        [row] = _intent(model, embedding_rows={_EMBED: [60]})
+        assert row["status"] == "not_checked" and "dimensions" in row["why"]
+        assert row["names"] == [_EMBED + "[60]", _DELTA]
+        setattr(base, attr, previous)

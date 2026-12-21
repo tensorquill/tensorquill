@@ -297,8 +297,12 @@ def _embedding_row(module, path, params, row):
     if (type(module.base_layer) is not torch.nn.Embedding or base is None or delta is None
             or delta is not module.trainable_tokens_delta[adapter]):
         return None, f"inaccessible embedding or row parameter for adapter {adapter}", []
+    embedding = module.base_layer
+    if (type(embedding.num_embeddings) is not int or type(embedding.embedding_dim) is not int
+            or base.shape != (embedding.num_embeddings, embedding.embedding_dim)):
+        return None, f"inconsistent embedding dimensions for adapter {adapter}", [name]
     indices = module.token_indices[adapter]
-    if (type(indices) not in (list, tuple) or base.ndim != 2
+    if (type(indices) not in (list, tuple)
             or not all(type(i) is int and 0 <= i < base.shape[0] for i in indices)
             or len(set(indices)) != len(indices) or delta.shape != (len(indices), base.shape[1])):
         return None, f"row indices unavailable or inconsistent with the embedding and delta for adapter {adapter}", [name]

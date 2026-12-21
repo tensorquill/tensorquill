@@ -452,8 +452,8 @@ def _target(check, name, value, params, modules, unavailable):
             status, why = FOUND, "unmatched module"
         elif check == "embedding_row" and type(module) is nn.Embedding:
             weight = params.get(name + ".weight")
-            if (weight is None or weight.ndim != 2 or type(module.num_embeddings) is not int
-                    or module.num_embeddings != weight.shape[0]):
+            if (weight is None or type(module.num_embeddings) is not int or type(module.embedding_dim) is not int
+                    or weight.shape != (module.num_embeddings, module.embedding_dim)):
                 status, why = NOT_CHECKED, "inconsistent embedding dimensions"
             elif value >= weight.shape[0]:
                 status, why = FOUND, "outside the embedding vocabulary"
