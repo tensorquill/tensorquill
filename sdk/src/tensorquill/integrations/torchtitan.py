@@ -119,12 +119,17 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         if optimizing:
             observe("updates", session.record_updates, optimizer)
 
+    def host_count(batch, field):
+        value = getattr(batch, field)
+        if value.device.type != "cpu":
+            raise ValueError("expected a host count")
+        return int(value[0] if field == "routing_token_counts" else value)
+
     def data(batch):
         slots = batch.input.numel()
-        real, targets = batch.routing_token_counts, batch.loss_token_counts
-        if real.device.type != "cpu" or targets.device.type != "cpu":
-            raise ValueError("expected host counts")
-        session.data(input_tokens=slots, pad_tokens=slots - int(real[0]), loss_tokens=int(targets))
+        real = observe("routing token counts", host_count, batch, "routing_token_counts")
+        targets = observe("loss token counts", host_count, batch, "loss_token_counts")
+        session.data(input_tokens=slots, pad_tokens=None if real is None else slots - real, loss_tokens=targets)
 
     def checkpoint(manager, event, position):
         note = {"components": {}, "contents": {"state": "unavailable", "why": "layout"}}

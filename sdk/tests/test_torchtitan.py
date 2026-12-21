@@ -401,11 +401,13 @@ def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch
     engine = trainer.engine
     try:
         engine.load_checkpoint()
-        batch = next(iter(trainer.dataloader))
+        batches = iter(trainer.dataloader)
+        batch, other = next(batches), next(batches)
         batch.routing_token_counts = torch.empty(1, device="meta")
+        other.loss_token_counts = torch.empty((), device="meta")
         with pytest.warns(RuntimeWarning, match="token counts"):
-            engine.forward_backward(microbatch_groups=[[batch]], global_loss_token_counts=2,
-                                    global_routing_token_counts=torch.tensor([2]))
+            engine.forward_backward(microbatch_groups=[[batch], [other]], global_loss_token_counts=4,
+                                    global_routing_token_counts=torch.tensor([4]))
         opt = next(iter(engine.optim.optimizers))
         applied = engine.optim.step
 
@@ -420,7 +422,11 @@ def test_unknown_counts_and_rates_never_read_device_values(tmp_path, monkeypatch
     finally:
         trainer.close()
     row, = sink.records
-    assert row["microbatches"] == 1 and "lr" not in row and "data" not in row
+    assert row["microbatches"] == 2 and "lr" not in row
+    data = row["data"]
+    assert data["batches"] == 2 and data["batches_counted"] == 1
+    assert data["input_tokens"] == 4 and data["loss_tokens"] == 2
+    assert data["coverage_complete"] is False and "loss_frac" not in data
 
 
 def test_failed_cleanup_cannot_replace_a_trainer_exception(tmp_path, monkeypatch):
