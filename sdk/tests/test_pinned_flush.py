@@ -316,6 +316,24 @@ def test_cuda_defaults_to_pinned_transfers_and_records_the_resolved_switch(use_f
                 assert session.manifest["pinned_flush"] is expected
 
 
+def test_frozen_model_records_the_device_used_for_pinned_transfers(use_fake):
+    from torch._subclasses.fake_tensor import FakeTensorMode
+
+    class TrainableOnly(nn.Module):
+        def parameters(self, recurse=True):
+            return (p for p in super().parameters(recurse) if p.requires_grad)
+
+    use_fake()
+    with FakeTensorMode():
+        model = TrainableOnly()
+        model.weight = nn.Parameter(torch.empty(2, device="cuda:0"), requires_grad=False)
+        with tensorquill.init(model, sink=tensorquill.MemorySink()) as session:
+            assert session.device == torch.device("cuda:0")
+            assert session.pinned_flush is True
+            assert session.manifest["pinned_flush"] is True
+            assert session.manifest["hardware"]["device_type"] == {"value": "cuda"}
+
+
 def test_the_default_is_the_blocking_path_and_no_copier_is_made(monkeypatch):
     def refuse(device):
         raise AssertionError("a copier was made with the switch off")

@@ -6138,7 +6138,7 @@ def _model_device(model: nn.Module, plan: _Plan) -> torch.device | None:
     """The device a session of `model` keeps its buffers on (`Session.device`), from the plan's trainable parameters
     or else every parameter, for the manifest's `hardware`. None when it cannot be read. Never raises."""
     try:
-        return _buffers_device([p for _, p in plan.params] or list(model.parameters()))
+        return _buffers_device([p for _, p in (plan.params or model.named_parameters())])
     except Exception:  # noqa: BLE001
         return None
 

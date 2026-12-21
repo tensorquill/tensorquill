@@ -13693,6 +13693,7 @@
       "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
       "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes",
       "tests/test_pinned_flush.py::test_cuda_defaults_to_pinned_transfers_and_records_the_resolved_switch",
+      "tests/test_pinned_flush.py::test_frozen_model_records_the_device_used_for_pinned_transfers",
       "tests/test_parameter_intent.py::test_intent_is_read_only_and_opt_in",
       "tests/test_parameter_intent.py::test_intent_refuses_hidden_or_ambiguous_names",
       "tests/test_parameter_intent.py::test_intent_rejects_invalid_declarations_locally",
