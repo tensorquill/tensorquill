@@ -147,7 +147,10 @@ env:
     for element in cases:
         where = element.get("file") or element.get("classname") or ""
         found = {child.tag for child in element} & {"failure", "error", "skipped"}
-        outcomes[f"{where}::{element.get('name')}"] |= found or {"passed"}
+        case = f"{where}::{element.get('name')}"
+        if case in outcomes:
+            wrong.append(f"{case}: duplicate test result")
+        outcomes[case] |= found or {"passed"}
     for case in required:
         if case not in outcomes:
             wrong.append(f"{case}: required, and not in the report")
