@@ -5,6 +5,20 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Identify the PyTorch version and compiler used in an isolated numerical comparison.', [
+        ('_compiled_comparison.py', '_TORCH_VERSION', '_TORCH_VERSION = torch.__version__', 1),
+        ('_compiled_comparison.py', '_Backend.__init__', 'from torch._dynamo.backends.registry import lookup_backend', 1),
+    ]),
+    ('Exclude shared storage, previously compiled models, execution hooks and active dropout before comparison.', [
+        ('_compiled_comparison.py', '_validate', 'inputs.add(x.untyped_storage().data_ptr())', 1),
+        ('_compiled_comparison.py', '_validate', 'inputs.add(target.untyped_storage().data_ptr())', 1),
+        ('_compiled_comparison.py', '_validate', 'storage = t.untyped_storage().data_ptr()', 1),
+        ('_compiled_comparison.py', '_validate', 'if (module._compiled_call_impl is not None or hasattr(module, "_orig_mod") or any(getattr(module, key) for key in _HOOKS)):', 1),
+        ('_compiled_comparison.py', '_validate', 'if isinstance(module, nn.modules.dropout._DropoutNd) and module.training and module.p:', 1),
+    ]),
+    ('Attach the permanent device-only observer to the private model before its first compiled call.', [
+        ('_compiled_comparison.py', '_Block.__init__', 'module.register_forward_hook(self.observe)', 1),
+    ]),
     ('Call the inner module so the probe avoids DDP collectives.', [
         ('capture.py', '_probe_target', 'if isinstance(model, nn.parallel.DistributedDataParallel):', 1),
         ('capture.py', '_probe_target', 'return model.module', 1),

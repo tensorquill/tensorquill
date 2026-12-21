@@ -113,6 +113,7 @@ for the separate hardware checks.
 | Compress or guard local output | `compress="gzip"` selects file compression. `min_free_bytes=` stops capture at the reserve. | — | Core with file output. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_lane_gz_reserve.py::test_under_the_reserve_capture_stops_with_one_warning_and_training_goes_on` `tests/test_lane_gz_reserve.py::test_the_reserve_off_reads_nothing` |
 | Stream and report liveness | `endpoint=`, `heartbeat_seconds=`, `stack_seconds=`. Stream file records, report progress and include stalled stacks when configured. | — | Core. Local beat files also follow heartbeat settings. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_session_end_and_beat.py::test_the_beat_file_counts_its_writes_and_follows_the_phase_and_the_stop` `tests/test_flight_e2e.py::test_a_rank_stuck_in_a_call_is_reported_with_the_call_it_is_stuck_in` |
 | Check setup before training | `tq.scan(model, …, routers=…, frozen_check=…, tokenizer=…, reply_endings=…)` checks the supplied model and options, including tokenizer checks when requested. | `tq.scan(…, update_readers=…)`, `tq.scan(…, router_readers=…)` | Loop calls scan explicitly. | `tests/test_preflight_scan.py::test_a_trainable_parameter_no_optimizer_holds_is_the_invariant_found` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
+| Compare eager and compiled numerics (experimental) | `tq.compare_compiled(factory, …)` compares the selected blocks and final output on the requested backend. | — | Loop calls it before training. | `tests/test_compiled_comparison.py::test_repeated_shapes_and_changed_weights` |
 | Check intended trainability | `tq.scan(model, optimizers, parameter_intent=…)` checks declared parameters, projections and embedding rows. The PEFT reader handles LoRA and TrainableTokens. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent` `tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows` |
 | Check declared weight ties | `tq.scan(model, weight_ties=…)` compares registered parameters by object, backing storage or exact view. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie` `tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore` |
 | Choose capture scope | `capture=`, `layers=`. Inspect `s.device`, `s.layer_names` and `s.param_names`. Default scope is full without routers, router-only with routers. | — | Core. L H can select automatic routers. | `tests/test_capture.py::test_capture_modes` `tests/test_capture.py::test_layer_statistics_match_a_direct_calculation` `tests/test_disabled_session.py::test_the_disabled_session_has_every_public_attribute_a_real_session_holds` |
@@ -544,6 +545,22 @@ python sdk/examples/multi_host_check.py                     # build, then every 
 ```
 
 What it cannot show: NCCL collectives and every GPU kind; capture overhead; separate kernels and clocks (the containers share the VM's kernel, its network bridge and its one real clock). Streaming has not been run from a training job to a server on another machine.
+
+## Experimental eager and compiled comparison
+
+Before training, call `tq.compare_compiled("my_model:build", blocks=["first", "last"], backend="aot_eager")`.
+In a fresh interpreter the trusted, importable function `build()` returns an uncompiled FP32 model and
+a list of (input, target) tensor pairs on one CPU or CUDA device. Use None for a forward-only target.
+It compares that reconstruction only. Return the same shape twice around a different one to check reuse.
+List blocks in the order they finish. Each must run once and return one tensor. Avoid randomness, hidden
+state and user hooks. The experiment restores registered buffers, including nonpersistent buffers.
+
+A target requests mean squared error. With targets for every case, `lr=0.01` also compares gradients
+and plain SGD updates and repeats the sequence from the first eager update. Only the instrumented
+forward is compiled. Choose `inductor` to exercise that backend. AOT eager exercises graph capture and
+execution without proving native code generation. The report distinguishes backend submissions from
+actual calls. The first differing block exceeds `atol + rtol * abs(eager)` (defaults 1e-7 and 1e-5).
+A difference is an observation about these executions. Missing evidence gives an unavailable reason.
 
 ## Probe pass
 
