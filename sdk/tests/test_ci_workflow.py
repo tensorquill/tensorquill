@@ -87,7 +87,7 @@ def test_partition_rejects_duplicate_and_omitted_membership_even_with_same_total
     script = textwrap.dedent(script.split("        run: |\n", 1)[1].split("      - name:")[0])
     env = dict(os.environ, CPU_MATRIX='{"include":[{"python":"3.11","torch":"2.6","shards":3}]}',
                SHARD_IDS=str(tmp_path / "ids"), SHARD_LOGS=str(tmp_path / "logs"))
-    for cell, size in [("cpu-3.11-2.6", 3), ("extras", 2), ("server", 4)]:
+    for cell, size in [("cpu-3.11-2.6", 3), ("extras", 4), ("server", 4)]:
         cases = [f"tests/test_one.py::test_part[{index}]\n" for index in range(size)]
         for index, case in enumerate(cases, 1):
             ids = tmp_path / "ids" / f"ids-{cell}-{index}"
@@ -113,3 +113,64 @@ def test_server_dependency_guard_rejects_only_missing_server_prerequisites(tmp_p
     (tmp_path / "server-pytest.log").write_text(f"SKIPPED [1] tests/test_example.py:11: {reason}\n")
     done = subprocess.run(["bash", "-c", "if grep -E " + guard + "fi"], env=dict(os.environ, RUNNER_TEMP=str(tmp_path)))
     assert done.returncode == int(reason != "no CUDA")
+
+
+def plan(tmp_path, cell, times, count=2, index=1):
+    import json
+
+    folder = tmp_path / "ci"
+    folder.mkdir(exist_ok=True)
+    (folder / "shard_seconds.json").write_text(json.dumps(times))
+    script = textwrap.dedent(WORKFLOW.split("  SHARD_PLAN: |\n")[1].split("  CASES_CHECK: |")[0])
+    env = dict(os.environ, SHARD_TOTAL=str(count), SHARD_INDEX=str(index), SHARD_CELL=cell,
+               SHARD_SECONDS_PER_BYTE="1", GITHUB_OUTPUT=str(tmp_path / "outputs"))
+    return subprocess.run([sys.executable, "-c", script], env=env, cwd=tmp_path, capture_output=True, text=True)
+
+
+def test_shards_use_their_own_costs(tmp_path):
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    for name in ("b", "c", "a"):
+        (folder / f"test_{name}.py").write_text("pass")
+    costs = {"extras": {"tests/test_b.py": 10}, "server": {"tests/test_c.py": 10}}
+    for cell, first in [("extras", "b"), ("server", "c"), ("cpu-3.12-2.9", "a")]:
+        run = plan(tmp_path, cell, costs)
+        assert run.returncode == 0, run.stderr
+        assert run.stdout.splitlines()[2] == f"  tests/test_{first}.py"
+        assert plan(tmp_path, cell, costs).stdout == run.stdout
+
+
+def test_new_files_and_renames_partition_once(tmp_path):
+    import shlex
+
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    names = ["new_test.py", "test_b.py", "test_c.py", "test_d.py", "test_renamed.py"]
+    for i, name in enumerate(names, 1):
+        (folder / name).write_text(" " * i)
+    costs = {"extras": {"tests/test_removed.py": 500, "tests/test_b.py": 8}}
+    selected = []
+    for index in range(1, 5):
+        run = plan(tmp_path, "extras", costs, 4, index)
+        assert run.returncode == 0, run.stderr
+        options = (tmp_path / "outputs").read_text().splitlines()[-1].removeprefix("addopts=")
+        excluded = {Path(arg.removeprefix("--ignore=")).name for arg in shlex.split(options)}
+        assert excluded < set(names)
+        selected.append(sorted(set(names) - excluded))
+    assert selected == [["test_b.py"], ["test_renamed.py"], ["test_d.py"], ["new_test.py", "test_c.py"]]
+    extras = job("extras")
+    assert "shard: [1, 2, 3, 4]" in extras and "SHARD_TOTAL: 4" in extras
+    assert "shard ${{ matrix.shard }} of 4" in extras
+    assert '("extras", 4)' in job("shards-check")
+
+
+def test_invalid_shard_inputs_fail(tmp_path):
+    folder = tmp_path / "tests"
+    folder.mkdir()
+    (folder / "test_a.py").write_text("pass")
+    for invalid in [0, -1, True, "five", None, float("nan"), float("inf")]:
+        bad = plan(tmp_path, "server", {"server": {"tests/test_a.py": invalid}}, count=1)
+        assert bad.returncode != 0 and "test_a.py" in bad.stderr
+    for count, index in [(0, 1), (1, 0), (1, 2), (2, 2)]:
+        bad = plan(tmp_path, "server", {}, count, index)
+        assert bad.returncode != 0 and "shard" in bad.stderr

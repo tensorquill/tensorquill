@@ -100,7 +100,7 @@ def gate(tmp_path):
     for group, python, torch, count in [
         ("cpu", "3.11", "2.6", 3),
         ("cpu", "3.14", "2.15", 3),
-        ("extras", "3.12", "2.15", 2),
+        ("extras", "3.12", "2.15", 4),
         ("server", "3.12", "2.15", 4),
         ("frameworks", "3.12", "2.15", 1),
         ("olmo-core", "3.12", "2.11", 1),

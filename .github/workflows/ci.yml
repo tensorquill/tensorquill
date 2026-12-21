@@ -64,32 +64,31 @@ defaults:
 # self-hosted runner (the GPU job) needs runner version 2.327.1 or later for them.
 
 env:
-  # How the sharded jobs below (cpu, extras and server) split the SDK suite, run by each shard before its tests. Every
-  # test file pytest would collect under tests/ (test_*.py or *_test.py, in any folder) is given to one shard, a
-  # whole file at a time, the largest first, each to the shard with the least planned time; a file's weight is its
-  # size in bytes times the job's seconds a byte, or, for a file a job names in SHARD_MEASURED_SECONDS (a line of
-  # "tests/<file>=<seconds>" entries, its measured time where its bytes say far less), those seconds. A renamed or
-  # moved file is weighed by its bytes again until its entry is renamed too. The plan is the same in every shard of
-  # a job, and each shard runs pytest over the whole
-  # of `testpaths` with every other shard's files ignored: a file the plan did not know would run in every shard,
-  # never in none, and the shards-check job fails on it. The weights only balance the shards; which tests run is
-  # checked by the shards-check job.
+  # Longest files first, using per-environment medians from successful CI reports.
+  # Unmeasured files and pairs use the byte estimate. Partition and outcome checks
+  # independently verify the resulting collection, including skipped modules.
   SHARD_PLAN: |
-    import os, shlex
+    import json, math, os, shlex
     from pathlib import Path
 
     total, index = int(os.environ["SHARD_TOTAL"]), int(os.environ["SHARD_INDEX"])
     tests = Path("tests").resolve()
     files = sorted({path for pattern in ("test_*.py", "*_test.py") for path in tests.rglob(pattern)})
+    if not 1 <= index <= total <= len(files):
+        raise SystemExit(f"invalid shard {index} of {total} for {len(files)} files")
     per_byte = float(os.environ["SHARD_SECONDS_PER_BYTE"])
-    measured = dict(entry.rsplit("=", 1) for entry in os.environ.get("SHARD_MEASURED_SECONDS", "").split())
+    history = json.loads(Path("ci/shard_seconds.json").read_text(encoding="utf-8"))
+    measured = history.get(os.environ["SHARD_CELL"], {})
 
     def name(path):
         return path.relative_to(tests.parent).as_posix()
 
     def weight(path):
         if name(path) in measured:
-            return float(measured[name(path)])
+            seconds = measured[name(path)]
+            if type(seconds) not in (float, int) or not math.isfinite(seconds) or seconds <= 0:
+                raise SystemExit(f"invalid timing for {name(path)}")
+            return seconds
         return path.stat().st_size * per_byte
 
     load = [0.0] * total
@@ -100,6 +99,8 @@ env:
         owner[path] = shard
         load[shard] += weight(path)
     mine = [path for path in files if owner[path] == index - 1]
+    if not mine:
+        raise SystemExit(f"empty shard {index} of {total}")
     print(f"{len(files)} test files; planned seconds by shard: " + ", ".join(f"{x:.0f}" for x in load))
     print(f"shard {index} of {total} runs these {len(mine)}:")
     for path in mine:
@@ -327,13 +328,10 @@ jobs:
       - name: Choose this shard's test files
         id: shard
         env:
+          SHARD_CELL: cpu-${{ matrix.python }}-${{ matrix.torch }}
           SHARD_TOTAL: ${{ matrix.shards }}
           SHARD_INDEX: ${{ matrix.shard }}
-          # Shard 1 also runs the compiler gate script after the tests: 4 s on an 8-core Mac on Dec 4, 2026, so a
-          # minute is allowed here for a slower runner.
-          SHARD_HEAD_START: 60
-          # The slowest cell's suite on Dec 3, 2026 (43 minutes, above) over the test files' bytes on that day (about
-          # 5.9 MB); it only puts the head start on the same scale as the files.
+          SHARD_HEAD_START: ${{ matrix.python == '3.11' && matrix.torch == '2.6' && 6 || 5 }}
           SHARD_SECONDS_PER_BYTE: "0.00044"
         run: python -c "$SHARD_PLAN"
       - name: List every test and this shard's tests
@@ -379,17 +377,15 @@ jobs:
 
   extras:
     # Lightning and Transformers are optional, so their tests are skipped in the matrix above.
-    name: CPU with Lightning and Hugging Face, shard ${{ matrix.shard }} of 2
+    name: CPU with Lightning and Hugging Face, shard ${{ matrix.shard }} of 4
     needs: changes
     if: ${{ needs.changes.outputs.docs_only != 'true' }}
     runs-on: ubuntu-latest
-    # On a2e652d the whole suite passed here in 27 minutes 52 seconds (4,531 tests), and in 29 minutes 56 seconds
-    # (8,866 tests) on 8f1d9b4; each shard runs about half of it (SHARD_PLAN, at the top).
     timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -409,12 +405,10 @@ jobs:
       - name: Choose this shard's test files
         id: shard
         env:
-          SHARD_TOTAL: 2
+          SHARD_CELL: extras
+          SHARD_TOTAL: 4
           SHARD_INDEX: ${{ matrix.shard }}
-          # Shard 1 also runs the steps after the tests, about 100 s.
-          SHARD_HEAD_START: 100
-          # The job's whole suite in seconds over the test files' bytes, on 8f1d9b4 (run 46263403248, Nov 29, 2026);
-          # it only puts a head start, if any, on the same scale as the files.
+          SHARD_HEAD_START: 117
           SHARD_SECONDS_PER_BYTE: "0.00037"
         run: python -c "$SHARD_PLAN"
       - name: List every test and this shard's tests
@@ -851,14 +845,10 @@ jobs:
       - name: Choose this shard's test files
         id: shard
         env:
+          SHARD_CELL: server
           SHARD_TOTAL: 4
           SHARD_INDEX: ${{ matrix.shard }}
-          # The job's whole suite in seconds over the test files' bytes, on 8f1d9b4 (run 46263403248, Nov 29, 2026);
-          # it only puts a head start, if any, on the same scale as the files.
           SHARD_SECONDS_PER_BYTE: "0.00065"
-          # The proxy files run behind a test proxy against the server, far longer than their bytes say: each alone,
-          # the longest of its runs on a loaded Apple M1 Pro, Dec 5, 2026.
-          SHARD_MEASURED_SECONDS: "tests/test_sender_behind_http_proxy.py=209 tests/test_proxy_gate.py=115 tests/test_proxy_credentials_sweep.py=75 tests/test_proxy_values_grpc_refuses.py=66 tests/test_sender_behind_http_proxy_judge_and_trigger.py=55 tests/test_review_proxy_credentials_reach.py=48 tests/test_review_proxy_pieces_grpc_decodes_twice.py=27 tests/test_review_proxy_gate_route_changes.py=26"
         run: python -c "$SHARD_PLAN"
       - name: List every test and this shard's tests
         env:
@@ -985,7 +975,7 @@ jobs:
               found = [int(m.group(1)) for line in text(path) for m in [re.match(r"(\d+) tests? collected", line)] if m]
               return found[-1] if found else None
 
-          for job, total in [("extras", 2), ("server", 4), *sorted(cells.items())]:
+          for job, total in [("extras", 4), ("server", 4), *sorted(cells.items())]:
               # ids-<job>-<shard>, the shard a number.
               folders = sorted(f for f in IDS.glob(f"ids-{job}-*") if re.fullmatch(r"\d+", f.name[len(f"ids-{job}-"):]))
               if len(folders) != total:
