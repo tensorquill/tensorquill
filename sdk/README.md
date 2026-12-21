@@ -86,6 +86,7 @@ for the separate hardware checks.
 | Stream and report liveness | `endpoint=`, `heartbeat_seconds=`, `stack_seconds=`. Stream file records, report progress and include stalled stacks when configured. | — | Core. Local beat files also follow heartbeat settings. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_session_end_and_beat.py::test_the_beat_file_counts_its_writes_and_follows_the_phase_and_the_stop` `tests/test_flight_e2e.py::test_a_rank_stuck_in_a_call_is_reported_with_the_call_it_is_stuck_in` |
 | Check setup before training | `tq.scan(model, …, routers=…, frozen_check=…, tokenizer=…, reply_endings=…)` checks the supplied model and options, including tokenizer checks when requested. | `tq.scan(…, update_readers=…)`, `tq.scan(…, router_readers=…)` | Loop calls scan explicitly. | `tests/test_preflight_scan.py::test_a_trainable_parameter_no_optimizer_holds_is_the_invariant_found` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
 | Check intended trainability | `tq.scan(model, optimizers, parameter_intent=…)` checks declared parameters, projections and embedding rows. The PEFT reader handles LoRA and TrainableTokens. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent` `tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows` |
+| Check declared weight ties | `tq.scan(model, weight_ties=…)` compares registered parameters by object, backing storage or exact view. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie` `tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore` |
 | Choose capture scope | `capture=`, `layers=`. Inspect `s.device`, `s.layer_names` and `s.param_names`. Default scope is full without routers, router-only with routers. | — | Core. L H can select automatic routers. | `tests/test_capture.py::test_capture_modes` `tests/test_capture.py::test_layer_statistics_match_a_direct_calculation` `tests/test_disabled_session.py::test_the_disabled_session_has_every_public_attribute_a_real_session_holds` |
 | Schedule gradients and weights | `grads=`, `weights=`. Inspect `s.grad_every`, `s.weight_every` and `s.weights`. A weight check can also need gradients. | — | Core. Zero cadence disables that schedule. | `tests/test_capture.py::test_gradient_norms_match_and_total_is_their_root_sum_square` `tests/test_capture.py::test_weight_check_cadence_turns_on_gradients_for_its_steps` `tests/test_capture.py::test_weight_norms_learning_rate_start_step_and_top_k` |
 | Read a missing gradient | `gradient_readers=` supplies classes tried only after a missing native gradient. `s.record_grads()` captures before clipping. | `tq.Session(…, gradient_readers=…)`, `r.megatron.MegatronGradientReader` by default. Classes supply name, read and optionally begin_read. | Core. O calls before clipping. | `tests/test_gradient_readers.py::test_gradient_reader_selection_is_ordered_and_explicit` `tests/test_gradient_read_from_main_grad.py::test_every_gradient_in_main_grad_is_read` `tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_each_update_is_recorded_with_the_loops_numbers_norms_before_clipping_and_rates` |
@@ -593,6 +594,17 @@ adapter can establish row ownership. A whole embedding's gradient flag alone can
 Read `parameter_intent`, `lora_target` and `embedding_row` observations by name. A proven mismatch
 is `found`. Unavailable evidence such as a hidden registration or a shard is `not_checked` with a reason.
 Omit the declaration to skip these checks.
+
+Use `weight_ties=[("embed.weight", "head.weight", "object")]` to require two names to refer
+to the same Parameter. Each list or tuple entry supplies two distinct registered paths and a
+relationship. Choose `storage` to require only shared PyTorch storage, which permits even
+disjoint slices. Choose `same_view` to require shared storage with identical device, dtype,
+offset, shape, strides and view flags. An equal-valued independent clone fails all three.
+
+Each `weight_tie` observation names both paths. Missing aliases, computed weights and
+hidden shard relationships are `not_checked`. Empty and meta Parameters can still be
+compared by object identity alone. A checkpoint manifest cannot prove that the live
+parameters are tied. Call `scan` explicitly after the loader has succeeded and finished tying.
 
 ## GPU memory, NVML and data wait
 

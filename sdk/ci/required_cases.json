@@ -702,7 +702,14 @@
     "tests/test_parameter_intent.py::test_ownership_is_separate_from_trainability",
     "tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent",
     "tests/test_parameter_intent.py::test_whole_embedding_flags_cannot_prove_rows",
-    "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely"
+    "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely",
+    "tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie",
+    "tests/test_weight_ties.py::test_empty_and_meta_storage_is_unavailable",
+    "tests/test_weight_ties.py::test_hidden_ties_are_unavailable_by_name",
+    "tests/test_weight_ties.py::test_scans_keep_no_old_ties_or_side_effects",
+    "tests/test_weight_ties.py::test_storage_and_exact_views_are_distinct",
+    "tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore",
+    "tests/test_weight_ties.py::test_ties_are_explicit_and_preserve_aliases"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -785,7 +792,8 @@
     "tests/test_lightning.py::test_unreadable_compiler_context_does_not_add_hooks_or_raise",
     "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step",
     "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
-    "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows"
+    "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
+    "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",

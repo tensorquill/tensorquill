@@ -464,16 +464,7 @@ def _target(check, name, value, params, modules, unavailable):
     return _finding(check, OBSERVATION, status, f"{label}: {why}", names)
 
 
-def _intent_checks(m: _Model | None, intent: Any, unavailable=None) -> list[dict[str, Any]]:
-    if type(intent) is not dict:
-        return [_invalid("parameter_intent", "parameter_intent")]
-    fields = {}
-    out = []
-    for key, value in intent.items():
-        if type(key) is str and key in ("trainable", "frozen", "lora_targets", "embedding_rows"):
-            fields[key] = value
-        else:
-            out.append(_invalid("parameter_intent", key if type(key) is str and key else "parameter_intent"))
+def _declarations(m: _Model | None, intent, ties, unavailable) -> list[dict[str, Any]]:
     params, modules = {}, {}
     if m is not None:
         try:
@@ -483,6 +474,83 @@ def _intent_checks(m: _Model | None, intent: Any, unavailable=None) -> list[dict
                 unavailable = "model registrations changed during the scan"
         except Exception as error:
             unavailable = _raised(error)
+    out = []
+    if intent is not None:
+        out.extend(_intent_checks(intent, params, modules, unavailable))
+    if ties is not None:
+        out.extend(_tie_checks(ties, params, modules, unavailable))
+    return out
+
+
+def _tie_checks(ties, params, modules, unavailable):
+    if type(ties) not in (list, tuple):
+        return [_invalid("weight_tie", "weight_ties")]
+    out = []
+    for i, entry in enumerate(ties):
+        triple = tuple(entry) if type(entry) in (tuple, list) else ()
+        names = [n for n in triple[:2] if _path(n)]
+        if (len(triple) != 3 or len(names) != 2 or names[0] == names[1]
+                or type(triple[2]) is not str or triple[2] not in ("object", "storage", "same_view")):
+            out.append(_finding("weight_tie", OBSERVATION, NOT_CHECKED,
+                                f"invalid weight_ties[{i}]: expected two distinct paths and a relationship", names))
+            continue
+        mode = triple[2]
+        try:
+            reason = unavailable
+            if not reason:
+                missing = [f"{name}: {_missing(name, params, modules) or 'no registered parameter'}"
+                           for name in names if name not in params]
+                reason = ", ".join(missing)
+            if reason:
+                status, why = NOT_CHECKED, reason
+            else:
+                status, why = _tie(params, names, mode)
+        except Exception as error:
+            status, why = NOT_CHECKED, _raised(error)
+        out.append(_finding("weight_tie", OBSERVATION, status, f"{mode}: {why}", names))
+    return out
+
+
+def _tie(params, names, mode):
+    a, b = (params[name] for name in names)
+    if mode == "object":
+        matches = a is b
+    else:
+        storages = []
+        for name, p in zip(names, (a, b)):
+            if p.device.type == "meta":
+                return NOT_CHECKED, f"{name} is on meta"
+            if p.device.type not in ("cpu", "cuda", "mps"):
+                return NOT_CHECKED, f"{name} has an unsupported storage device"
+            if p.layout != torch.strided or p.is_nested or p.is_quantized:
+                return NOT_CHECKED, f"{name} has an unsupported storage layout"
+            if p.numel() == 0:
+                return NOT_CHECKED, f"{name} is empty"
+            try:
+                storage = p.untyped_storage()
+            except Exception as error:
+                return NOT_CHECKED, f"{name}: {_raised(error)}"
+            if not isinstance(storage, torch.UntypedStorage):
+                return NOT_CHECKED, f"{name} has no accessible storage"
+            storages.append(storage)
+        matches = storages[0] is storages[1]
+        if mode == "same_view":
+            matches = (matches and a.device == b.device and a.dtype == b.dtype
+                       and a.storage_offset() == b.storage_offset() and a.shape == b.shape
+                       and a.stride() == b.stride() and a.is_conj() == b.is_conj() and a.is_neg() == b.is_neg())
+    return (OK, "relationship verified") if matches else (FOUND, "relationship broken")
+
+
+def _intent_checks(intent, params, modules, unavailable):
+    if type(intent) is not dict:
+        return [_invalid("parameter_intent", "parameter_intent")]
+    fields = {}
+    out = []
+    for key, value in intent.items():
+        if type(key) is str and key in ("trainable", "frozen", "lora_targets", "embedding_rows"):
+            fields[key] = value
+        else:
+            out.append(_invalid("parameter_intent", key if type(key) is str and key else "parameter_intent"))
     out.extend(_flag_checks(fields, params, modules, unavailable))
     out.extend(_adapter_checks(fields, params, modules, unavailable))
     return out
@@ -559,7 +627,7 @@ def _adapter_checks(fields, params, modules, unavailable):
 def scan(
     model: nn.Module, optimizers: Any = None, *, routers: Any = None, frozen_check: Any = None, tokenizer: Any = None,
     reply_endings: Any = None, update_readers: Any = None, router_readers: Any = None,
-    parameter_intent: Any = None,
+    parameter_intent: Any = None, weight_ties: Any = None,
 ) -> list[dict[str, Any]]:
     """The pre-flight findings for `model` (and `optimizers`: one optimizer, or a list or tuple of them; and
     `routers`: `"auto"` or a mapping as `init` takes them), in a fixed order: `init_before_compile`,
@@ -575,6 +643,9 @@ def scan(
     Optional `parameter_intent` is a dict of exact paths. Give lists or tuples of parameter names in
     `trainable` and `frozen`, module paths to adapter names in `lora_targets`, and embedding paths to
     lists or tuples of row IDs in `embedding_rows`. These observations are separate from optimizer ownership.
+    Optional `weight_ties` is a list or tuple of (left path, right path, relationship) triples. Use
+    "object" for the same Parameter, "storage" for shared backing (including disjoint slices), or
+    "same_view" for the same storage and identical layout, dtype, device and view flags.
     Call again on the current model after a successful restore. See the module's docstring. Never raises."""
     findings: list[dict[str, Any]] = []
     if type(parameter_intent) is dict:
@@ -585,16 +656,20 @@ def scan(
                for k, v in parameter_intent.items()):
             parameter_intent = None
 
+    if type(weight_ties) in (list, tuple) and not weight_ties:
+        weight_ties = None
+    declared = parameter_intent is not None or weight_ties is not None
+
     def refused(why):
         out = [_finding("model", OBSERVATION, NOT_CHECKED, why)]
-        if parameter_intent is not None:
-            out.extend(_intent_checks(None, parameter_intent, "model unavailable: " + why))
+        if declared:
+            out.extend(_declarations(None, parameter_intent, weight_ties, "model unavailable: " + why))
         return out
 
     try:
         if not isinstance(model, nn.Module):
             return refused(f"scan reads a torch.nn.Module, not a {type(model).__name__}")
-        m = _Model(model, declared=parameter_intent is not None)
+        m = _Model(model, declared=declared)
     except Exception as error:  # noqa: BLE001
         return refused(_raised(error))
     with torch.no_grad():
@@ -623,8 +698,8 @@ def scan(
             findings.append(_update_reader_check(m, optimizers, update_readers))
         except Exception as error:  # noqa: BLE001
             findings.append(_finding("update_reader", OBSERVATION, NOT_CHECKED, _raised(error)))
-    if parameter_intent is not None:
+    if declared:
         sharding = next(f for f in findings if f["check"] == "sharding")
         unavailable = None if sharding["status"] == OK else "cannot verify unsharded parameters: " + sharding["why"]
-        findings.extend(_intent_checks(m, parameter_intent, unavailable))
+        findings.extend(_declarations(m, parameter_intent, weight_ties, unavailable))
     return findings

@@ -76,7 +76,7 @@ def test_strict(): pass
 def test_reviewed_inventory_assigns_both_plain_pairs_and_the_dependency_specific_cases():
     inventory = json.loads((SDK / "ci/required_cases.json").read_text())
     assert {group: len(set(ids)) for group, ids in inventory.items()} == {
-        "cpu": 703, "server": 15, "extras": 81, "frameworks": 67, "olmo-core": 181, "trackers": 21}
+        "cpu": 710, "server": 15, "extras": 82, "frameworks": 67, "olmo-core": 181, "trackers": 21}
     assert all(len(ids) == len(set(ids)) for ids in inventory.values())
     assert ("tests/test_metadata_failures_never_stop_training.py::"
             "test_z6_an_end_marker_failure_is_still_a_runtime_warning_at_the_caller_of_close") in inventory["cpu"]

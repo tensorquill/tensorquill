@@ -336,6 +336,9 @@ ALLOWED = [
         ('preflight.py', '_check_walk', 'for child in vars(module)["_modules"].values():', 1),
         ('preflight.py', '_missing', 'if owner is not None and (getattr_static(owner, attr, None) is not None or type(owner).__getattr__ is not nn.Module.__getattr__):', 1),
     ]),
+    ('Compare live PyTorch storage objects for an explicitly requested tie without reading values.', [
+        ('preflight.py', '_tie', 'storage = p.untyped_storage()', 1),
+    ]),
     ('FSDP1 representation. Exclude flat weights from whole and replica comparison.', [
         ('distributed.py', 'slice_table', 'if getattr(p, "_fsdp_flattened", False) is True or getattr(p, "_is_flat_param", False) is True:', 1),
         ('distributed.py', '_replica_exclusions.comparable', 'return not (getattr(p, "_fsdp_flattened", False) is True or getattr(p, "_is_flat_param", False) is True)', 1),
