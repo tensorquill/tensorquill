@@ -312,3 +312,92 @@ def references(sdk):
             if name not in cache[file]:
                 raise ValueError(f"{where}: no such test {target}, cite the base definition")
     return check
+
+
+def test_the_capability_table_covers_the_public_api():
+    from _public_api import inventory
+
+    check_table((SDK / "README.md").read_text(encoding="utf-8"), inventory(PACKAGE), SDK)
+
+
+def _access(token):
+    if setting := re.fullmatch(r"(\w+)=(?:True|False|\"\w+\")?", token):
+        return "tq.init." + setting[1], None
+    try:
+        expr = ast.parse(token.replace("…", "..."), mode="eval").body
+    except SyntaxError as error:
+        raise ValueError(f"invalid public call {token}") from error
+    call = expr if isinstance(expr, ast.Call) else None
+    key = ast.unparse(call.func if call else expr)
+    if not re.fullmatch(r"(?:s|tq|rr|r|i|Router|Entry|Layout)(?:\.\w+)+", key):
+        raise ValueError(f"unsupported public name {token}")
+    if key.startswith("Router."):
+        key = "tq." + key
+    if key.startswith(("Layout.", "Entry.")):
+        key = "rr." + key
+    return key, call
+
+
+def _method_keywords(file):
+    return {node.lineno: {arg.arg for arg in node.args.args + node.args.kwonlyargs}
+            for node in ast.walk(ast.parse(file.read_bytes())) if isinstance(node, ast.FunctionDef)}
+
+
+def check_table(markdown, api, sdk):
+    check = references(sdk)
+    covered = set()
+    forms = set()
+    parameters = {}
+    for label, plain, readers, integrations, tests in table(markdown):
+        check(label, tests)
+        row = set()
+        calls = {}
+        for column, cell in enumerate((plain, readers, integrations), 1):
+            where = f"README.md {label}, {COLUMNS[column]}"
+            tokens = spans(cell)
+            if not tokens and (column == 1 or column == 2 and cell != "—"):
+                raise ValueError(f"{where}: no public name in {cell}")
+            for token in tokens:
+                key, call = _access(token)
+                if key not in api or key.startswith("i.") != (column == 3) or key.startswith("r.") and column != 2:
+                    raise ValueError(f"{where}: stale or misplaced {key}")
+                row.add(key)
+                if call is None:
+                    continue
+                if api[key].category in ("attribute", "property", "reader field"):
+                    raise ValueError(f"{where}: {key} is not callable")
+                keywords = {kw.arg for kw in call.keywords}
+                calls[key] = keywords
+                if key == "tq.init" and any(ast.unparse(a) == "model" for a in call.args):
+                    row.add("tq.init.model")
+                if key.startswith("s."):
+                    file = sdk / "src/tensorquill" / api[key].file
+                    if file not in parameters:
+                        parameters[file] = _method_keywords(file)
+                    if unknown := keywords - parameters[file][api[key].line]:
+                        raise ValueError(f"{where}: unknown arguments on {key}: {unknown}")
+                elif column != 3:
+                    for keyword in keywords:
+                        option = f"{key}.{keyword}"
+                        if option not in api:
+                            raise ValueError(f"{where}: unknown option {option}")
+                        row.add(option)
+        if not re.search(r"\b(?:[LHAO]|[Cc]ore|[Ll]oop|After capture)\b", integrations):
+            raise ValueError(f"README.md {label}: missing integration support or conditions")
+        for selector in (key for key in row if key.startswith("tq.Session.")):
+            if "tq.init." + selector.split(".")[-1] not in row:
+                raise ValueError(f"README.md {label}: detached reader option {selector}")
+        if "auto_step=False" in spans(plain) and "lr" in calls.get("s.step", ()) and "s.record_step" in calls:
+            forms.add("manual step")
+        if "s.log" in calls:
+            forms.add("scalar log" if "step" in calls["s.log"] else "current log")
+        if (row & {"tq.init.scaler", "s.record_microbatches", "s.not_a_step", "s.checkpoint_files"}
+                or "step" in calls.get("s.log", ())):
+            if missing := set("LHAO") - set(re.findall(r"\b[LHAO]\b", integrations)):
+                raise ValueError(f"README.md {label}: missing integration conditions for {missing}")
+        covered.update(row)
+    if missing := api.keys() - covered:
+        raise ValueError("README.md missing public names: " + ", ".join(
+            f"{key} ({api[key].file}:{api[key].line})" for key in sorted(missing)))
+    if missing := {"manual step", "scalar log", "current log"} - forms:
+        raise ValueError(f"README.md missing distinct call forms: {sorted(missing)}")
