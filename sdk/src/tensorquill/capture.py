@@ -3951,8 +3951,9 @@ class Session:
         locked = None
         try:
             locked = self._take()
-            amp = self._ring_amp[-1]
-            if amp.get("loss_log"):
+            # A reentrant flush may already have taken the provisional step back.
+            amp = next(reversed(self._ring_amp), None)
+            if amp and amp.get("loss_log"):
                 name = amp["loss_name"]
                 mirrored = self._mirror_marks.get(("pending", self._steps_committed), {})
                 if name not in self._pending_scalars or self._pending_scalars[name] is mirrored.get(name):
