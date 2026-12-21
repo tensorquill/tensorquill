@@ -45,7 +45,7 @@ def test_the_page_gives_each_kind_the_class_the_sdk_gives_it():
     assert table == evidence.INCIDENT_CLASSES
 
 
-def test_the_page_s_pure_functions_pass_their_tests():
+def test_the_page_s_pure_functions_pass_their_tests(tmp_path):
     ui_file("js/logic.js")
     node = shutil.which("node")
     if node is None:
@@ -57,6 +57,18 @@ def test_the_page_s_pure_functions_pass_their_tests():
     checked = subprocess.run([sys.executable, str(ROOT / "sdk/ci/check_native.py"), "page"],
                              input=done.stdout, capture_output=True, text=True)
     assert checked.returncode == 0, checked.stdout + checked.stderr
+
+    suite = ROOT / "server/tests/page"
+    runner = shutil.copy(suite / "run.mjs", tmp_path)
+    for test in suite.glob("*.test.mjs"):
+        (tmp_path / test.name).write_text(f'export const tests = {{ "{test.stem}"() {{}} }};')
+    (tmp_path / "partial.test.mjs").write_text('export const tests = { "logic.test"() {} };')
+    duplicate = subprocess.run([node, runner], capture_output=True, text=True)
+    assert duplicate.returncode != 0 and "logic.test" in duplicate.stderr
+    (tmp_path / "partial.test.mjs").write_text('export const tests = { "partial.test"() {} };')
+    (tmp_path / "new.test.mjs").write_text('export const tests = { "another case"() {} };')
+    added = subprocess.run([node, runner], capture_output=True, text=True)
+    assert added.returncode == 0 and "another case" in added.stdout
 
 
 def test_serve_passes_ui_on_and_adds_no_address_of_its_own():
