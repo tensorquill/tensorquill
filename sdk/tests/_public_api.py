@@ -248,8 +248,10 @@ def options(package, read=None):
         for arg in args.posonlyargs + args.args + args.kwonlyargs:
             key = owner + "." + arg.arg
             if (owner == "tq.init" or arg.arg.endswith("_readers") or key == "tq.data.dataset_info.session"
-                    or file == registry and arg in args.kwonlyargs):
+                    or (file == registry or owner == "tq.scan") and arg in args.kwonlyargs):
                 kind = "init option" if name == "init" else "reader option"
+                if owner == "tq.scan" and not arg.arg.endswith("_readers"):
+                    kind = "scan option"
                 result[key] = Definition(kind, file, node.name + "." + arg.arg, arg.lineno)
     for name in ("Router", "Entry", "Layout"):
         file, cls = _resolve(read, name, Path("__init__.py") if name == "Router" else registry)

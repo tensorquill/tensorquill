@@ -708,7 +708,25 @@
     "tests/test_training_loss.py::test_committed_loss_wins_over_the_tracker_but_respects_explicit_logs",
     "tests/test_proxy_named_in_the_outage_line.py::test_no_proxy_matches_the_domain_rules_of_the_flight_wheel",
     "tests/test_training_loss.py::test_training_loss_isolated_on_error_and_close",
-    "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes"
+    "tests/test_training_loss.py::test_training_loss_round_trip_and_prefixes",
+    "tests/test_parameter_intent.py::test_intent_is_read_only_and_opt_in",
+    "tests/test_parameter_intent.py::test_intent_refuses_hidden_or_ambiguous_names",
+    "tests/test_parameter_intent.py::test_intent_rejects_invalid_declarations_locally",
+    "tests/test_parameter_intent.py::test_intent_rereads_the_restored_model",
+    "tests/test_parameter_intent.py::test_intent_uses_registered_aliases",
+    "tests/test_parameter_intent.py::test_ownership_is_separate_from_trainability",
+    "tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent",
+    "tests/test_parameter_intent.py::test_whole_embedding_flags_cannot_prove_rows",
+    "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely",
+    "tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie",
+    "tests/test_weight_ties.py::test_empty_and_meta_storage_is_unavailable",
+    "tests/test_weight_ties.py::test_frozen_shard_marks_prevent_local_tie_claims",
+    "tests/test_weight_ties.py::test_hidden_ties_are_unavailable_by_name",
+    "tests/test_weight_ties.py::test_scans_keep_no_old_ties_or_side_effects",
+    "tests/test_weight_ties.py::test_storage_and_exact_views_are_distinct",
+    "tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore",
+    "tests/test_weight_ties.py::test_ties_are_explicit_and_preserve_aliases",
+    "tests/test_weight_ties.py::test_unreadable_sharding_metadata_cannot_confirm_aliases"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -795,7 +813,13 @@
     "tests/test_accelerator.py::test_failed_backward_clears_the_previous_microbatch",
     "tests/test_lightning.py::test_an_unfinished_backward_cannot_contribute_to_the_next_batch",
     "tests/test_huggingface.py::test_training_loss_survives_trainer_filter",
-    "tests/test_huggingface.py::test_training_loss_follows_real_groups"
+    "tests/test_huggingface.py::test_training_loss_follows_real_groups",
+    "tests/test_parameter_intent.py::test_peft_computed_factors_are_unavailable_by_name",
+    "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
+    "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
+    "tests/test_parameter_intent.py::test_peft_refusals_keep_the_known_row_parameter",
+    "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",
+    "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",

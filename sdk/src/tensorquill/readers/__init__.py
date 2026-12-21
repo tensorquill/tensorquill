@@ -157,3 +157,10 @@ def _valid_layout(facts):
             (key == "steps_completed" and type(value) is int and 0 <= value < 2**63)
         ) for key, value in facts.items()
     )
+
+
+def _adapter_intent(check, module, path, params, value):
+    from .peft import _embedding_row, _linear_target
+
+    read = _linear_target if check == "lora_target" else _embedding_row
+    return read(module, path, params, value)

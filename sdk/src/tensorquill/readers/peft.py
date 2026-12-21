@@ -221,3 +221,101 @@ def _config_identity(read_json: Callable, model: Any, adapter: str) -> dict[str,
         return {"hash": digest(json.dumps(theirs, sort_keys=True, default=str)), "differs": differs}
     except Exception:  # noqa: BLE001  nothing here may stop the training
         return None
+
+
+def _loaded_type(module, package, name):
+    import sys
+
+    return type(module) is getattr(sys.modules.get(package), name, None)
+
+
+def _active_names(module):
+    names = module.active_adapters
+    if type(names) not in (list, tuple) or not all(type(n) is str and n for n in names):
+        raise ValueError("unreadable active adapter names")
+    if type(module.disable_adapters) is not bool:
+        raise ValueError("unreadable adapter state")
+    return names
+
+
+def _linear_target(module, path, params, adapter):
+    import torch
+
+    if type(module) is torch.nn.Linear:
+        return False, "linear projection has no adapter", []
+    if not _loaded_type(module, "peft.tuners.lora.layer", "Linear"):
+        return None, "unsupported adapter layout", []
+    names = [f"{path}.lora_{side}.{adapter}.weight" for side in ("A", "B")]
+    present = [name for name in names if name in params]
+    for name, factors in zip(names, (module.lora_A, module.lora_B)):
+        if type(factors) is not torch.nn.ModuleDict or (
+                adapter in factors and type(factors[adapter]) is not torch.nn.Linear):
+            return None, f"unsupported or computed factor {name}", present
+    if len(present) != 2:
+        return False, "missing " + ", ".join(n for n in names if n not in params), present
+    a, b = module.lora_A[adapter], module.lora_B[adapter]
+    base = params.get(path + ".base_layer.weight")
+    rank = module.r[adapter]
+    if (type(module.base_layer) is not torch.nn.Linear or base is None or base.ndim != 2
+            or a.weight is not params[names[0]] or b.weight is not params[names[1]]
+            or type(rank) is not int or rank <= 0 or a.weight.shape != (rank, base.shape[1])
+            or b.weight.shape != (base.shape[0], rank)):
+        return None, "unsupported or inconsistent linear factors", present
+    active = _active_names(module)
+    if type(module.merged_adapters) is not list:
+        return None, "unreadable merge state", present
+    if module.disable_adapters:
+        return False, "adapter disabled", present
+    if module.merged_adapters:
+        return False, "adapter layer merged", present
+    if adapter not in active:
+        return False, "adapter inactive", present
+    for name in names:
+        if not params[name].requires_grad:
+            return False, f"{name} is frozen", present
+    return True, "both factors are trainable", present
+
+
+def _embedding_row(module, path, params, row):
+    import torch
+
+    wrapper = None
+    if _loaded_type(module, "peft.utils.other", "TrainableTokensWrapper"):
+        wrapper = module
+        module = module.token_adapter
+        path += ".token_adapter"
+    if not _loaded_type(module, "peft.tuners.trainable_tokens.layer", "TrainableTokensLayer"):
+        return None, "no proof of row ownership", []
+    active = _active_names(module)
+    if wrapper is not None and _active_names(wrapper) != active:
+        return None, "inconsistent active row adapter", []
+    if len(active) != 1:
+        return None, "need exactly one active row adapter", []
+    adapter = active[0]
+    name = f"{path}.trainable_tokens_delta.{adapter}"
+    delta = params.get(name)
+    resolved = [name] if delta is not None else []
+    if module.disable_adapters or (wrapper is not None and wrapper.disable_adapters):
+        return None, f"row adapter {adapter} is disabled", resolved
+    if type(module.merged_adapters) is not list or module.merged_adapters:
+        return None, f"row adapter {adapter} is merged or merge status is unreadable", resolved
+    base = params.get(path + ".base_layer.weight")
+    if (type(module.base_layer) is not torch.nn.Embedding or base is None or delta is None
+            or delta is not module.trainable_tokens_delta[adapter]):
+        return None, f"inaccessible embedding or row parameter for adapter {adapter}", resolved
+    embedding = module.base_layer
+    if (type(embedding.num_embeddings) is not int or type(embedding.embedding_dim) is not int
+            or base.shape != (embedding.num_embeddings, embedding.embedding_dim)):
+        return None, f"inconsistent embedding dimensions for adapter {adapter}", [name]
+    indices = module.token_indices[adapter]
+    if (type(indices) not in (list, tuple)
+            or not all(type(i) is int and 0 <= i < base.shape[0] for i in indices)
+            or len(set(indices)) != len(indices) or delta.shape != (len(indices), base.shape[1])):
+        return None, f"row indices unavailable or inconsistent with the embedding and delta for adapter {adapter}", [name]
+    if row >= base.shape[0]:
+        return False, f"outside the embedding for adapter {adapter}", [name]
+    if row not in indices:
+        return False, f"missing from adapter {adapter}", [name]
+    if not delta.requires_grad:
+        return False, f"adapter {adapter} row parameter is frozen", [name]
+    return True, f"trainable through adapter {adapter}", [name]

@@ -82,10 +82,12 @@ def test_init_and_reader_options_are_discovered_from_definitions(tmp_path):
     change(package / "capture.py", "    project: str | None = None,\n    name:",
            "    switch=True, project: str | None = None,\n    name:")
     change(package / "preflight.py", "def scan(", "def scan(extra_readers, ")
+    change(package / "preflight.py", "*, routers:", "*, extra_check=None, routers:")
     change(package / "readers/_routers.py", "    path: str", "    extra: int\n    path: str")
     change(package / "data.py", "def sampler_info(loader: Any)", "def sampler_info(loader: Any, *, extra_readers)")
     change(package / "router_registry.py", "def register(entry: Entry, *,", "def register(entry: Entry, *, priority=0,")
     names = options(package)
+    assert "tq.scan.extra_check" in names
     assert {"tq.init.model", "tq.init.extra", "tq.init.switch", "tq.scan.extra_readers",
             "rr.Layout.extra", "tq.Session.gradient_readers", "rr.register.entries", "tq.sampler_info.extra_readers", "rr.register.priority"} <= names.keys()
     change(package / "capture.py", "    switch=True,", "    ")
