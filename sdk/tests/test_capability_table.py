@@ -42,12 +42,19 @@ class {cls}(Base):
         here.history: list = []
         self.first, self.second = (1, 2)
         setattr(self, 'status', True)
+        setattr(self, 'new' + '_name', 1)
+        self.__dict__.update(published=True)
+        vars(self)['visible'] = True
+        here = other
+        here.unrelated = 0
+        class Inner:
+            def work(self): self.unrelated = 0
 """)
     names = session_api(package)
     for name in ("inherited", "size", "slot", "available", "observe", "history", "first", "second",
-                 "status", "manifest", "next_step", "record_microbatches"):
+                 "status", "new_name", "published", "visible", "manifest", "next_step", "record_microbatches"):
         assert f"s.{name}" in names
-    assert "s._closed" not in names
+    assert not names.keys() & {"s._closed", "s.unrelated", "s.new"}
     change(package / "disabled.py", "size = 1", "disabled_only = size = 1")
     with pytest.raises(ValueError, match="disabled_only"):
         session_api(package)
@@ -57,6 +64,10 @@ class {cls}(Base):
         session_api(package)
     change(package / "capture.py", "setattr(self, unknown", "setattr(self, 'status'")
     path = package / "capture.py"
+    change(path, "    size = 1", "    locals()['fresh'] = 1")
+    with pytest.raises(ValueError, match="namespace"):
+        session_api(package)
+    change(path, "    locals()['fresh'] = 1", "    size = 1")
     path.write_text(path.read_text() + "\nOther = Session\nOther.observe_more = helper\n")
     with pytest.raises(ValueError, match="observe_more"):
         session_api(package)
@@ -72,9 +83,11 @@ def test_init_and_reader_options_are_discovered_from_definitions(tmp_path):
            "    switch=True, project: str | None = None,\n    name:")
     change(package / "preflight.py", "def scan(", "def scan(extra_readers, ")
     change(package / "readers/_routers.py", "    path: str", "    extra: int\n    path: str")
+    change(package / "data.py", "def sampler_info(loader: Any)", "def sampler_info(loader: Any, *, extra_readers)")
+    change(package / "router_registry.py", "def register(entry: Entry, *,", "def register(entry: Entry, *, priority=0,")
     names = options(package)
     assert {"tq.init.model", "tq.init.extra", "tq.init.switch", "tq.scan.extra_readers",
-            "rr.Layout.extra", "tq.Session.gradient_readers", "rr.register.entries"} <= names.keys()
+            "rr.Layout.extra", "tq.Session.gradient_readers", "rr.register.entries", "tq.sampler_info.extra_readers", "rr.register.priority"} <= names.keys()
     change(package / "capture.py", "    switch=True,", "    ")
     assert "tq.init.switch" not in options(package)
     change(package / "capture.py", ") -> Session | DisabledSession:",
@@ -101,8 +114,12 @@ if available:
     class TensorQuillCallback: pass
 """)
     (nested / "__init__.py").write_text("from .new import TensorQuillCallback as Callback")
+    (package / "integrations/__init__.py").write_text(
+        "from tensorquill.integrations.lightning import TensorQuillCallback as WatchLightning")
+    change(package / "capture_updates.py", "class SGDReader(UpdateReader):",
+           "class SGDReader(UpdateReader):\n    def __init__(self, *, mode=True): pass")
     names = interfaces(package)
-    assert {"r.new.Reader", "r.new.Reader.mode", "r.new.select", "r.new.select.how",
+    assert {"i.WatchLightning", "tq.capture_updates.SGDReader.mode", "r.new.Reader", "r.new.Reader.mode", "r.new.select", "r.new.select.how",
             "i.more.new.TensorQuillCallback", "i.more.Callback", "i.huggingface.TensorQuillCallback",
             "rr.Entry", "rr.LINEAR", "rr.register", "tq.probe.AttentionReader"} <= names.keys()
     assert not any(name.endswith(".Local") for name in names)
@@ -139,6 +156,10 @@ def test_eager_lazy_and_typing_exports_agree_with_the_table(tmp_path):
         with pytest.raises(ValueError, match=error):
             exports(package)
         root.write_text(valid)
+    for dynamic in ('_LAZY["later"] = ".data"', 'globals()["unlisted"] = object()'):
+        root.write_text(valid + "\n" + dynamic)
+        with pytest.raises(ValueError, match="dynamic"):
+            exports(package)
 
 
 def test_one_well_formed_capability_table_is_required():
@@ -151,7 +172,8 @@ def test_one_well_formed_capability_table_is_required():
     row = section.splitlines()[-1]
     assert list(table(section + "\n```\n" + section + "```\n")) == [tuple(c.strip() for c in row[1:-1].split("|"))]
     assert list(table(section.replace("One", r"One \| two")))
-    for bad in ("", section * 2, "```\n" + section + "```", section + row,
+    for bad in ("", section * 2, section.replace("\n|", "\n    |"),
+                section.replace("\n| One", "\n```\n```\n| One"), "```\n" + section + "```", section + row,
                 section.replace("Capability", "Other"), section.replace("---|", "x|", 1),
                 section.replace("| One", "One"), section.replace("One", "One | Two"),
                 section.replace("Core", " "), section.replace("`s.close()`", "`s.close()"),
@@ -179,13 +201,18 @@ def spans(cell):
 
 def _visible(markdown):
     fence = ""
-    for line in re.sub(r"<!--.*?-->", "", markdown, flags=re.S).splitlines():
+    for line in re.sub(r"<!--.*?-->", lambda m: "\n" * m[0].count("\n"), markdown, flags=re.S).splitlines():
+        if line.expandtabs(4).startswith("    "):
+            yield ""
+            continue
         line = line.strip()
         if fence:
+            yield ""
             if line.startswith(fence) and not line.strip(fence[0]):
                 fence = ""
         elif match := re.match(r"^`{3,}|^~{3,}", line):
             fence = match[0]
+            yield ""
         else:
             yield line
 
@@ -243,6 +270,10 @@ class TestOff:
 
 def test_shadowed(): pass
 test_shadowed = None
+def test_rebound(): pass
+from helpers import ignore as test_rebound
+def test_hidden(): pass
+test_hidden.__test__ = False
 """)
     (tests / "test_other.py").write_text("def test_other(): pass")
     check = references(tmp_path)
@@ -250,7 +281,7 @@ test_shadowed = None
     valid = f"`{prefix}test_ok`"
     check("sample", valid + f" [`{prefix}TestChecks::test_method`](here)")
     check("shared", valid)
-    for name in ("test_comment", "test_text", "test_nested", "test_shadowed", "test_deleted",
+    for name in ("test_comment", "test_text", "test_nested", "test_shadowed", "test_hidden", "test_rebound", "test_deleted",
                  "test_other", "TestEmpty::test_method", "TestChecks::test_gone",
                  "TestOff::test_hidden", "test_ok[1]", "test_method"):
         with pytest.raises(ValueError, match="sample"):
@@ -282,10 +313,18 @@ def _tests(node):
         else:
             for child in ast.walk(item):
                 if isinstance(child, ast.Name) and isinstance(child.ctx, (ast.Store, ast.Del)):
-                    if child.id == "__test__":
-                        return set()
-                    bound.add(child.id)
-                    found = {key for key in found if key.split("::")[0] != child.id}
+                    hidden = child.id
+                elif isinstance(child, ast.alias):
+                    hidden = child.asname or child.name.split(".")[0]
+                elif (isinstance(child, ast.Attribute) and child.attr == "__test__"
+                      and isinstance(child.ctx, ast.Store)):
+                    hidden = ast.unparse(child.value).replace(".", "::")
+                else:
+                    continue
+                if hidden == "__test__":
+                    return set()
+                bound.add(hidden)
+                found = {key for key in found if key != hidden and not key.startswith(hidden + "::")}
     if isinstance(node, ast.ClassDef) and bound.intersection({"__init__", "__new__"}):
         return set()
     return found
@@ -317,7 +356,12 @@ def references(sdk):
 def test_the_capability_table_covers_the_public_api():
     from _public_api import inventory
 
-    check_table((SDK / "README.md").read_text(encoding="utf-8"), inventory(PACKAGE), SDK)
+    readme = (SDK / "README.md").read_text(encoding="utf-8")
+    api = inventory(PACKAGE)
+    check_table(readme, api, SDK)
+    for reader in ("`s.close()`", "`r.megatron.MegatronGradientReader`"):
+        with pytest.raises(ValueError, match="detached reader"):
+            check_table(readme.replace("| — |", f"| {reader} |", 1), api, SDK)
 
 
 def _access(token):
@@ -356,6 +400,23 @@ def _check_arguments(where, key, call, args):
         raise ValueError(f"{where}: {key} missing required arguments {sorted(missing)}")
 
 
+def _reader_placement(label, readers, plain):
+    for key in readers:
+        if key.startswith("s."):
+            raise ValueError(f"README.md {label}: detached reader {key}")
+        if key.startswith("tq.Session.") and "tq.init." + key.split(".")[-1] not in plain:
+            raise ValueError(f"README.md {label}: detached reader option {key}")
+        if key.startswith(("r.", "tq.capture_updates.", "tq.probe.")):
+            match = re.search(r"(Gradient|Dataset|Attention|Checkpoint|Update)Reader$", key)
+            family = match[1].lower() if match else None
+            if key.startswith("tq.capture_updates.") or key.endswith(".SkipStepAdamWReader"):
+                family = "update"
+            if family and f"tq.init.{family}_readers" not in plain:
+                if key == "tq.capture_updates.UpdateReader" and "tq.init.scaler" in plain:
+                    continue
+                raise ValueError(f"README.md {label}: detached reader {key}")
+
+
 def check_table(markdown, api, sdk):
     check = references(sdk)
     covered = set()
@@ -365,6 +426,7 @@ def check_table(markdown, api, sdk):
         check(label, tests)
         row = set()
         calls = {}
+        plain_names = set()
         for column, cell in enumerate((plain, readers, integrations), 1):
             where = f"README.md {label}, {COLUMNS[column]}"
             tokens = spans(cell)
@@ -394,11 +456,12 @@ def check_table(markdown, api, sdk):
                         if option not in api:
                             raise ValueError(f"{where}: unknown option {option}")
                         row.add(option)
+            if column == 1:
+                plain_names = row.copy()
+            if column == 2:
+                _reader_placement(label, {_access(t)[0] for t in tokens}, plain_names)
         if not re.search(r"\b(?:[LHAO]|[Cc]ore|[Ll]oop|After capture)\b", integrations):
             raise ValueError(f"README.md {label}: missing integration support or conditions")
-        for selector in (key for key in row if key.startswith("tq.Session.")):
-            if "tq.init." + selector.split(".")[-1] not in row:
-                raise ValueError(f"README.md {label}: detached reader option {selector}")
         if "auto_step=False" in spans(plain) and "lr" in calls.get("s.step", ()) and "s.record_step" in calls:
             forms.add("manual step")
         if "s.log" in calls:

@@ -50,12 +50,20 @@ def _definitions(node):
                     yield name, item
 
 
+def _internal(item):
+    return isinstance(item, ast.ImportFrom) and (
+        item.level or (item.module or "").split(".")[0] == "tensorquill"
+    )
+
+
 def _imports(file, node):
     for item in _scope(node):
-        if isinstance(item, ast.ImportFrom) and item.level:
-            path = file.parents[item.level - 1]
-            if item.module:
-                path = path.joinpath(*item.module.split(".")).with_suffix(".py")
+        if _internal(item):
+            if item.level:
+                path = file.parents[item.level - 1].joinpath(*(item.module or "").split("."))
+            else:
+                path = Path(*item.module.split(".")[1:])
+            path = path.with_suffix(".py") if path.name else Path("__init__.py")
             for part in item.names:
                 if part.name == "*":
                     raise ValueError(f"{file} cannot discover star import")
@@ -83,28 +91,41 @@ def _strings(expr, bindings):
     if isinstance(expr, (ast.Tuple, ast.List)):
         return set().union(*(_strings(x, bindings) for x in expr.elts))
     if isinstance(expr, ast.BinOp) and isinstance(expr.op, ast.Add):
-        return _strings(expr.left, bindings) | _strings(expr.right, bindings)
+        left, right = _strings(expr.left, bindings), _strings(expr.right, bindings)
+        if isinstance(expr.left, ast.Constant) and isinstance(expr.right, ast.Constant):
+            return {expr.left.value + expr.right.value}
+        return left | right
     if isinstance(expr, ast.IfExp):
         return _strings(expr.body, bindings) | _strings(expr.orelse, bindings)
     raise ValueError(f"cannot resolve setattr or slots at {expr.lineno}: {ast.unparse(expr)}")
 
 
+def _body(node, receiver):
+    for child in ast.iter_child_nodes(node):
+        if isinstance(child, ast.ClassDef):
+            continue
+        if isinstance(child, FUNCTION) and any(a.arg == receiver for a in child.args.args):
+            continue
+        yield child
+        yield from _body(child, receiver)
+
+
 def _stores(method, receiver, module):
     aliases = {receiver}
+
+    def namespace(expr):
+        return any(ast.unparse(expr) in (name + ".__dict__", f"vars({name})") for name in aliases)
+
     bindings = {name: item.value for name, item in _definitions(module) if isinstance(item, ast.Assign)}
-    nodes = ast.walk(method) if isinstance(method, FUNCTION) else _scope(method)
-    for item in sorted(nodes, key=lambda node: getattr(node, "lineno", 0)):
-        if isinstance(item, ast.Expr):
-            item = item.value
+    for item in _body(method, receiver):
         if isinstance(item, (ast.Assign, ast.AnnAssign)):
             for target in item.targets if isinstance(item, ast.Assign) else [item.target]:
-                if isinstance(target, ast.Attribute) and isinstance(target.value, ast.Name):
-                    if target.value.id in aliases:
-                        yield target.attr, target
                 if isinstance(target, ast.Name):
                     bindings[target.id] = item.value
                     if isinstance(item.value, ast.Name) and item.value.id in aliases:
                         aliases.add(target.id)
+                    elif target.id != receiver:
+                        aliases.discard(target.id)
         if isinstance(item, ast.For):
             expr = item.iter
             if isinstance(expr, ast.Call) and ast.unparse(expr.func) == "zip":
@@ -112,13 +133,21 @@ def _stores(method, receiver, module):
             elif isinstance(item.target, ast.Name):
                 bindings[item.target.id] = expr
         if isinstance(item, ast.Subscript) and isinstance(item.ctx, ast.Store):
-            if ast.unparse(item.value) in {alias + ".__dict__" for alias in aliases}:
+            if namespace(item.value):
                 for name in _strings(item.slice, bindings):
                     yield name, item
         if isinstance(item, ast.Attribute) and isinstance(item.ctx, ast.Store):
             if isinstance(item.value, ast.Name) and item.value.id in aliases:
                 yield item.attr, item
-        if isinstance(item, ast.Call) and ast.unparse(item.func) in ("setattr", "object.__setattr__"):
+        if not isinstance(item, ast.Call):
+            continue
+        if isinstance(item.func, ast.Attribute) and item.func.attr == "update":
+            if namespace(item.func.value):
+                if item.args or any(kw.arg is None for kw in item.keywords):
+                    raise ValueError(f"dynamic session namespace at {item.lineno}")
+                for kw in item.keywords:
+                    yield kw.arg, item
+        if ast.unparse(item.func) in ("setattr", "object.__setattr__"):
             obj, key, _ = item.args
             if isinstance(obj, ast.Name) and obj.id in aliases:
                 for name in _strings(key, bindings):
@@ -128,6 +157,11 @@ def _stores(method, receiver, module):
 def _members(read, file, cls):
     if cls.keywords or cls.decorator_list:
         raise ValueError(f"unreviewed class construction for {cls.name}")
+    for stmt in _scope(cls):
+        if not isinstance(stmt, (*FUNCTION, ast.ClassDef)) and any(
+            isinstance(n, ast.Name) and n.id in ("locals", "exec", "vars") for n in ast.walk(stmt)
+        ):
+            raise ValueError(f"dynamic class namespace on {cls.name}")
     for base in cls.bases:
         if not isinstance(base, ast.Name):
             raise ValueError(f"unknown base {ast.unparse(base)}")
@@ -192,31 +226,29 @@ def options(package, read=None):
     read = read or _sources(package)
     result = {}
     registry = Path("router_registry.py")
-    for name in ("init", "Session", "scan", "checkpoint_manifest", "load_manifest",
-                 "data.dataset_info", "register", "lookup", "is_registered", "resolve"):
-        if name in dict(_definitions(read(registry))):
-            file, node = _resolve(read, name, registry)
-            owner = "rr." + name
-        elif "." in name:
-            module, symbol = name.split(".")
-            file, node = _resolve(read, symbol, Path(module + ".py"))
-            owner = "tq." + name
-        else:
-            file, node = _resolve(read, name)
-            owner = "tq." + name
-        if name == "Session":
+    roots = {"tq." + name: _resolve(read, name) for name in _declared(read(Path("__init__.py")))}
+    roots["tq.data.dataset_info"] = _resolve(read, "dataset_info", Path("data.py"))
+    roots.update({"rr." + name: (registry, node) for name, node in _definitions(read(registry))
+                  if not name.startswith("_")})
+    for owner, (file, node) in roots.items():
+        name = owner.split(".")[-1]
+        if owner == "tq.Session":
             node = dict(_definitions(node))["__init__"]
+        if not isinstance(node, FUNCTION):
+            continue
         if name == "init" and list(_stores(read(file), name, read(file))):
             raise ValueError("unreviewed init signature overlay")
         if name == "init" and [ast.unparse(d) for d in node.decorator_list] != [
             "torch.compiler.disable", "_manifest.at_the_caller"
         ]:
             raise ValueError("unreviewed init signature wrapper")
-        for arg in _parameters(node):
+        if name in ("init", "Session", "scan", "dataset_info", "checkpoint_manifest", "load_manifest") or file == registry:
+            _parameters(node)
+        args = node.args
+        for arg in args.posonlyargs + args.args + args.kwonlyargs:
             key = owner + "." + arg.arg
-            if name == "init" or arg.arg.endswith("_readers") or key in (
-                "rr.register.entries", "tq.data.dataset_info.session"
-            ):
+            if (owner == "tq.init" or arg.arg.endswith("_readers") or key == "tq.data.dataset_info.session"
+                    or file == registry and arg in args.kwonlyargs):
                 kind = "init option" if name == "init" else "reader option"
                 result[key] = Definition(kind, file, node.name + "." + arg.arg, arg.lineno)
     for name in ("Router", "Entry", "Layout"):
@@ -230,7 +262,16 @@ def options(package, read=None):
 
 
 def _declared(tree):
+    """Require literal inventories and ordinary module bindings, excluding function locals."""
     exports = []
+    for item in _scope(tree):
+        if isinstance(item, (*FUNCTION, ast.ClassDef)):
+            continue
+        for child in ast.walk(item):
+            if isinstance(child, ast.Name) and child.id in ("globals", "locals", "exec"):
+                raise ValueError(f"dynamic module namespace at {child.lineno}")
+            if isinstance(child, ast.Name) and child.id == "_LAZY" and not isinstance(child.ctx, ast.Store):
+                raise ValueError(f"dynamic _LAZY at {child.lineno}")
     for item in _scope(tree):
         if any(isinstance(n, ast.Name) and n.id == "__all__" for n in ast.walk(item)):
             if not isinstance(item, ast.Assign) or ast.unparse(item.targets[0]) != "__all__" or exports:
@@ -239,6 +280,15 @@ def _declared(tree):
             if not isinstance(exports, (list, tuple)) or len(set(exports)) != len(exports):
                 raise ValueError("invalid or duplicate __all__")
     return exports
+
+
+def _reader_options(node, key, path):
+    if isinstance(node, ast.ClassDef):
+        node = dict(_definitions(node)).get("__init__")
+    if isinstance(node, FUNCTION):
+        for arg in _parameters(node):
+            if arg.arg not in ("self", "model"):
+                yield key + "." + arg.arg, Definition("reader option", path, key + "." + arg.arg, arg.lineno)
 
 
 def _surface(read, file, prefix):
@@ -251,10 +301,10 @@ def _surface(read, file, prefix):
         if name.startswith("_"):
             continue
         if (isinstance(node, (*FUNCTION, ast.ClassDef)) or prefix == "rr"
-                or isinstance(node.value, (ast.Name, ast.Attribute))):
+                or isinstance(node.value, (ast.Name, ast.Attribute, ast.Lambda))):
             names.add(name)
     for item in _scope(tree):
-        if isinstance(item, ast.ImportFrom) and item.level:
+        if _internal(item):
             for alias in item.names:
                 name = alias.asname or alias.name
                 if not name.startswith("_") and (prefix == "rr" or file.stem == "__init__" or alias.asname):
@@ -264,14 +314,8 @@ def _surface(read, file, prefix):
         key = prefix + "." + name
         kind = "integration" if prefix.split(".")[0] == "i" else "reader"
         yield key, Definition(kind, path, getattr(node, "name", name), node.lineno)
-        if kind != "reader" or prefix == "rr":
-            continue
-        if isinstance(node, ast.ClassDef):
-            node = dict(_definitions(node)).get("__init__")
-        if isinstance(node, FUNCTION):
-            for arg in _parameters(node):
-                if arg.arg not in ("self", "model"):
-                    yield key + "." + arg.arg, Definition("reader option", path, name + "." + arg.arg, arg.lineno)
+        if kind == "reader" and prefix != "rr":
+            yield from _reader_options(node, key, path)
 
 
 def interfaces(package, read=None):
@@ -290,7 +334,9 @@ def interfaces(package, read=None):
             if isinstance(node, ast.ClassDef) and not name.startswith("_") and (
                 name.endswith("Reader") or any(ast.unparse(b).endswith("Reader") for b in node.bases)
             ):
-                result[f"tq.{module}.{name}"] = Definition("reader", file, name, node.lineno)
+                key = f"tq.{module}.{name}"
+                result[key] = Definition("reader", file, name, node.lineno)
+                result.update(_reader_options(node, key, file))
     for module, symbol in (("data", "dataset_info"), ("reply_endings", "reply_endings_for"),
                            ("resume_config", "build_config")):
         file, node = _resolve(read, symbol, Path(module + ".py"))
@@ -304,6 +350,8 @@ def exports(package, read=None):
     root = read(file)
     declarations = set(_declared(root))
     definitions = dict(_definitions(root))
+    if sum(name == "_LAZY" for name, _ in _definitions(root)) != 1:
+        raise ValueError("dynamic _LAZY assignment")
     literal = definitions["_LAZY"].value
     lazy = ast.literal_eval(literal)
     if len(lazy) != len(literal.keys):
