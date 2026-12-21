@@ -832,7 +832,8 @@
     "tests/test_update_rounding.py::test_unavailable_evidence_has_a_reason[unknown_rounding]",
     "tests/test_update_rounding.py::test_unavailable_evidence_has_a_reason[unsupported_arithmetic]",
     "tests/test_update_rounding.py::test_untrusted_inputs_cannot_change_measurement_metadata",
-    "tests/test_compiled_comparison.py::test_input_and_target_sharing_storage_are_refused"
+    "tests/test_compiled_comparison.py::test_input_and_target_sharing_storage_are_refused",
+    "tests/test_compiled_comparison.py::test_incomplete_child_results_cannot_pass_as_agreement"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

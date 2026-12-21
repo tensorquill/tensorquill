@@ -61,18 +61,52 @@ def compare_compiled(factory, *, blocks, backend, atol=1e-7, rtol=1e-5, lr=None)
             subprocess.run([sys.executable, "-c", "from tensorquill._compiled_comparison import _worker; _worker()",
                             str(result)], input=json.dumps(request), text=True, env=env, timeout=300, check=True)
             report = json.loads(result.read_text())
-            if (report["experimental"] is True and report["status"] in ("agree", "different", "unavailable")
-                    and report.keys() == _unavailable(None).keys()
-                    and (report["reason"] if report["status"] == "unavailable" else
-                         report["cases"] and report["compiled_entries"] == 3 * len(report["cases"])
-                         and all(c["comparisons"] and c["warmup_entries"] == 1 and c["compiled_entries"] == 2
-                                 for c in report["cases"]))):
+            if _valid_result(report, request):
                 return report
     except subprocess.TimeoutExpired:
         return _unavailable("timeout", **request)
     except Exception:
         return _unavailable("worker_failed", **request)
     return _unavailable("worker_failed", **request)
+
+
+def _valid_result(report, request):
+    if report.keys() != _unavailable(None).keys() or report["experimental"] is not True:
+        return False
+    if report["status"] == "unavailable":
+        return bool(report["reason"])
+    cases = report["cases"]
+    states = 2 if request["lr"] is not None else 1
+    width, remainder = divmod(len(cases), states)
+    if (remainder or not 1 <= width <= 8 or report["compiled_entries"] != 3 * len(cases)
+            or report["graphs"] <= 0 or report["graphs"] != sum(c["graphs"] for c in cases)
+            or report["backend"] != request["backend"] or not report["backend_callable"]):
+        return False
+    different = False
+    for i, case in enumerate(cases):
+        if (case["state"], case["case"], case["warmup_entries"], case["compiled_entries"]) != (
+                i // width, i % width, 1, 2):
+            return False
+        rows = case["comparisons"]
+        if [r["name"] for r in rows if r["kind"] == "block"] != list(request["blocks"]):
+            return False
+        kinds = [r["kind"] for r in rows]
+        if kinds.count("output") != 1 or kinds.count("loss") != int(case["target_shape"] is not None):
+            return False
+        if states == 2:
+            grads = [r["name"] for r in rows if r["kind"] == "gradient"]
+            if "loss" not in kinds or not grads or grads != [r["name"] for r in rows if r["kind"] == "update"]:
+                return False
+        for row in rows:
+            if (not 0 <= row["outside"] <= row["elements"] or row["elements"] <= 0
+                    or not all(math.isfinite(row[k]) and row[k] >= 0 for k in ("max_abs", "max_rel"))
+                    or row["status"] != ("different" if row["outside"] else "agree")):
+                return False
+        differs = any(r["outside"] for r in rows)
+        if case["status"] != ("different" if differs else "agree"):
+            return False
+        different |= differs
+    return report["status"] == ("different" if different else "agree")
 
 
 def _worker():

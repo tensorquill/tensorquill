@@ -585,3 +585,31 @@ def shared_target():
 def test_input_and_target_sharing_storage_are_refused():
     result = compare("shared_target")
     assert result["reason"] == "unsupported_model" and result["status"] == "unavailable"
+
+
+def test_incomplete_child_results_cannot_pass_as_agreement(monkeypatch, clean):
+    from copy import deepcopy
+    from pathlib import Path
+    import subprocess
+
+    for fault in ("row", "state", "nonfinite", "missing_block", "wrong_status"):
+        report = deepcopy(clean)
+        first = report["cases"][0]
+        if fault == "row":
+            first["comparisons"] = [None]
+        elif fault == "state":
+            report["cases"] = report["cases"][:3]
+            report["compiled_entries"] = 9
+        elif fault == "nonfinite":
+            first["comparisons"][0]["max_abs"] = float("nan")
+        elif fault == "missing_block":
+            first["comparisons"].pop(1)
+        else:
+            first["comparisons"][0]["outside"] = 1
+
+        def pretend(cmd, **kwargs):
+            Path(cmd[-1]).write_text(json.dumps(report))
+
+        monkeypatch.setattr(subprocess, "run", pretend)
+        result = compare("control")
+        assert result["status"] == "unavailable" and result["reason"] == "worker_failed", fault
