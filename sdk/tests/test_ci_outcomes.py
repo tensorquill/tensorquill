@@ -363,12 +363,22 @@ def test_missing_collector_is_detected_even_if_the_list_of_test_ids_matches(gate
         run(success=True)
 
 
-def test_setup_skip_marks_the_call_as_unexecuted(tmp_path):
+def test_setup_skip_marks_the_call_as_unexecuted(tmp_path, gate):
     report = record(tmp_path, "import pytest\n@pytest.mark.skip(reason='missing binary')\ndef test_example(): pass")
     rows = report["results"]["test_sample.py::test_example"]
     assert [(r["phase"], r["outcome"]) for r in rows] == [
         ("setup", "skipped"), ("call", "unexecuted"), ("teardown", "passed")]
     assert rows[1]["duration"] == 0 and "missing binary" in rows[0]["reason"]
+
+    reports, _, run = gate
+    target = reports["server-1"]
+    case = target["collected"][0]
+    target["results"][case] = rows
+    target["seconds"][case] = target["files"][case.split("::")[0]] = sum(r["duration"] for r in rows)
+    run(success=True)
+    rows[1]["outcome"] = "passed"
+    diagnostic = run()
+    assert case in diagnostic and "call after skipped setup" in diagnostic
 
 
 def test_failed_job_reports_the_failed_case_without_accusing_passing_cases(gate):

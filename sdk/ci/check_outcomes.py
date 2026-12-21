@@ -75,6 +75,8 @@ def validate(report, label, sharded):
         rows = report["results"][case]
         if [row.get("phase") for row in rows] != ["setup", "call", "teardown"]:
             yield f"{case} missing or duplicate phase"
+        elif rows[0]["outcome"] != "passed" and rows[1]["outcome"] != "unexecuted":
+            yield f"{case} call after {rows[0]['outcome']} setup"
         for row in rows:
             outcome = row.get("outcome")
             if outcome in ("skipped", "failed", "xfailed", "xpassed"):
