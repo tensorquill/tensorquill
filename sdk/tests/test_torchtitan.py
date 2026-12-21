@@ -871,6 +871,10 @@ def test_titan_hooks_precede_every_regional_trace(titan_runs):
     run = titan_runs("on")
     check_hooks(run, blocks=1)
     assert run["requested_pinned"] is False and run["pinned"] == [False] * 9
+    phases = run["intervals"]
+    assert phases[:2] == ["construction", "load and setup"] and phases[-1] == "close"
+    assert phases.count("fetch group") == 14
+    assert phases.count("global train metrics") == phases.count("validation") == phases.count("validation metrics") == 4
 
 
 def test_titan_executes_the_three_compiled_regions(titan_runs):

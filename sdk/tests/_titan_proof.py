@@ -141,6 +141,14 @@ def history(arm, rank, selector, size):
                 inputs=[], steps=[], validation=[], saves=[], updates=[], outputs=[], probes=[])
 
 
+def interval(run, name):
+    from contextlib import nullcontext
+    import torch
+
+    run["intervals"].append(name)
+    return torch.cuda.nvtx.range(name) if "device" in run else nullcontext()
+
+
 def track_training(trainer, trace, run, options, first):
     from unittest.mock import patch
     import torch
@@ -149,6 +157,7 @@ def track_training(trainer, trace, run, options, first):
     from contextlib import nullcontext
 
     sessions = []
+    restore = []
     run["metrics"] = []
     run["pinned"] = []
     plain = None
@@ -171,13 +180,22 @@ def track_training(trainer, trace, run, options, first):
     cuda = engine.device.type == "cuda"
 
     def measured(name, call):
-        if not cuda:
-            return call
-
         def wrapped(*args, **kwargs):
-            with torch.cuda.nvtx.range(name):
+            with interval(run, name):
                 return call(*args, **kwargs)
         return wrapped
+
+    generate = trainer.microbatch_generator
+
+    def fetch(loader):
+        iterator = generate(loader)
+        while True:
+            with interval(run, "fetch group"):
+                batch = next(iterator)
+            yield batch
+
+    trainer.microbatch_generator = fetch
+    trainer.train_step = measured("update including fetch and metrics", trainer.train_step)
 
     if cuda:
         from torch.distributed.fsdp import FSDPModule
@@ -194,7 +212,7 @@ def track_training(trainer, trace, run, options, first):
             assert isinstance(p, DTensor) and len(p.placements) == 1 and isinstance(p.placements[0], Shard)
             assert p.device_mesh.mesh.flatten().tolist() == [0, 1]
             run["shards"][name] = (tuple(p.shape), p.placements[0].dim)
-        trainer.train_step = measured("update including fetch and metrics", trainer.train_step)
+
         from torchtitan.trainer import dist_utils
         dist_utils.set_pg_timeouts = measured("native timeout barrier", dist_utils.set_pg_timeouts)
         if run["arm"].startswith("fault"):
@@ -270,8 +288,8 @@ def track_training(trainer, trace, run, options, first):
         recorded(step, {"validation_metrics/loss": loss})
         return result
 
-    metrics.log = measured("global train metrics", log)
-    metrics.log_validation = measured("validation metrics", log_validation)
+    metrics.log = log
+    metrics.log_validation = log_validation
 
     def manifest(event):
         n = engine.num_completed_steps
@@ -291,6 +309,13 @@ def track_training(trainer, trace, run, options, first):
                                 pinned_flush=cuda, **options)
                 if result:
                     manifest("load")
+        # Include the outer phase and metric observers bound during load.
+        for owner, name, label in ((metrics, "log", "global train metrics"),
+                                   (metrics, "log_validation", "validation metrics"),
+                                   (trainer.validator, "validate", "validation")):
+            call = getattr(owner, name)
+            restore.append((owner, name, call))
+            setattr(owner, name, measured(label, call))
         trace.boundary("ready")
         run["loaded"] = (result, engine.num_completed_steps)
         run["initial"] = state()
@@ -366,8 +391,8 @@ def track_training(trainer, trace, run, options, first):
     engine.forward_backward = measured("forward and backward", backward)
     engine.optim_step = measured("optimizer through step end", step)
     engine.save_checkpoint = measured("synchronous save", save)
-    trainer.validator.validate = measured("validation", validate)
-    return sessions
+    trainer.validator.validate = validate
+    return sessions, restore
 
 
 def check_match(base, other):
@@ -421,6 +446,7 @@ def train(cfg, trace, run, sink):
     options = dict(sink=sink, run_id=f"llama-{run['size']}", every=2, weights=1, grads=True, system=False,
                    layers=[f"layers.{i}" for i in range(1 if run["size"] == 16 else 6)],
                    heartbeat_seconds=None, stack_seconds=None)
+    run["intervals"] = []
     run["diagnostics"] = []
     first = []
 
@@ -445,10 +471,11 @@ def train(cfg, trace, run, sink):
 
     if arm in ("plain_probe", "probe"):
         options.update(probe=diagnostic, probe_every=4)
-    trainer = (cfg.build() if arm in ("off", "repeat", "plain_probe", "fault_off") else
-               build_trainer(cfg, record_folder=True, **options))
-    engine = trainer.engine
-    sessions = track_training(trainer, trace, run, options, first)
+    with interval(run, "construction"):
+        trainer = (cfg.build() if arm in ("off", "repeat", "plain_probe", "fault_off") else
+                   build_trainer(cfg, record_folder=True, **options))
+        engine = trainer.engine
+        sessions, restore = track_training(trainer, trace, run, options, first)
     try:
         trainer.train()
     except OSError as error:
@@ -458,9 +485,12 @@ def train(cfg, trace, run, sink):
         raise
     finally:
         trace.boundary("close")
-        if arm == "plain_probe" and sessions:
-            sessions[0].close()
-        trainer.close()
+        with interval(run, "close"):
+            for owner, name, original in restore:
+                setattr(owner, name, original)
+            if arm == "plain_probe" and sessions:
+                sessions[0].close()
+            trainer.close()
         trace.boundary("closed")
         if sessions:
             assert len(sessions) == 1
