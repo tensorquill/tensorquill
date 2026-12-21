@@ -154,10 +154,14 @@ def _validate(model, cases, blocks, lr):
         x, target = pair
         device = device or x.device
         _tensor(x, device)
-        inputs.add(x.untyped_storage().data_ptr())
+        storage = x.untyped_storage().data_ptr()
+        inputs.add(storage)
         if target is not None:
             _tensor(target, device)
-            inputs.add(target.untyped_storage().data_ptr())
+            target_storage = target.untyped_storage().data_ptr()
+            if storage == target_storage:
+                raise _Refusal("unsupported_model")
+            inputs.add(target_storage)
         elif lr is not None:
             raise _Refusal("invalid_options")
     modules = dict(model.named_modules(remove_duplicate=False))

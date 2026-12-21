@@ -23,8 +23,8 @@ ALLOWED = [
         ('_compiled_comparison.py', '_Backend.__init__', 'from torch._dynamo.backends.registry import lookup_backend', 1),
     ]),
     ('Exclude shared storage, previously compiled models, execution hooks and active dropout before comparison.', [
-        ('_compiled_comparison.py', '_validate', 'inputs.add(x.untyped_storage().data_ptr())', 1),
-        ('_compiled_comparison.py', '_validate', 'inputs.add(target.untyped_storage().data_ptr())', 1),
+        ('_compiled_comparison.py', '_validate', 'storage = x.untyped_storage().data_ptr()', 1),
+        ('_compiled_comparison.py', '_validate', 'target_storage = target.untyped_storage().data_ptr()', 1),
         ('_compiled_comparison.py', '_validate', 'storage = t.untyped_storage().data_ptr()', 1),
         ('_compiled_comparison.py', '_validate', 'if (module._compiled_call_impl is not None or hasattr(module, "_orig_mod") or any(getattr(module, key) for key in _HOOKS)):', 1),
         ('_compiled_comparison.py', '_validate', 'if isinstance(module, nn.modules.dropout._DropoutNd) and module.training and module.p:', 1),

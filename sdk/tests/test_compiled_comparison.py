@@ -575,3 +575,13 @@ def test_second_state_includes_both_eager_buffer_updates():
     for case in result["cases"]:
         # Both counters reach 8, then 9. The first eager step takes w from 1 to -39.5.
         assert case["comparisons"][1]["max_rel"] == .25 / (18 if case["state"] == 0 else 790)
+
+
+def shared_target():
+    x = torch.ones(2, 1)
+    return control()[0], [(x, x.view_as(x))]
+
+
+def test_input_and_target_sharing_storage_are_refused():
+    result = compare("shared_target")
+    assert result["reason"] == "unsupported_model" and result["status"] == "unavailable"
