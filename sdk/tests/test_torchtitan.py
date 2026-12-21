@@ -624,3 +624,29 @@ def test_phase_notification_failure_cannot_leak_into_training(tmp_path, monkeypa
     finally:
         trainer.close()
     assert [r["step"] for r in sink.records if "seq" not in r] == [1, 2]
+
+
+@pytest.mark.parametrize("case", ["sharding", "replication", "precision", "reductions", "model part", "scheduler"])
+def test_refuse_unverified_training_boundaries_by_name(tmp_path, monkeypatch, case):
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    trainer = build_trainer(config(monkeypatch, tmp_path), sink=(sink := tq.MemorySink()))
+    engine = trainer.engine
+    try:
+        with monkeypatch.context() as patch:
+            owner, field, value = {
+                "sharding": (engine.config.parallelism, "data_parallel_shard_degree", 1),
+                "replication": (engine.config.parallelism, "data_parallel_replicate_degree", 2),
+                "precision": (engine.config.training, "mixed_precision_param", "float32"),
+                "reductions": (engine.config.training, "mixed_precision_reduce", "bfloat16"),
+                "model part": (engine, "model_parts", engine.model_parts * 2),
+                "scheduler": (engine.optim, "lr_schedulers", object()),
+            }[case]
+            patch.setattr(owner, field, value)
+            with pytest.warns(RuntimeWarning, match=case):
+                engine.load_checkpoint()
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+    finally:
+        trainer.close()
+    assert not sink.records

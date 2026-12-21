@@ -11,6 +11,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
     """Build a standard Trainer with capture starting after its startup load, before first use."""
     import torchtitan
     from torchtitan.components.checkpointer.dcp import AsyncMode, CheckpointManager
+    from torchtitan.components.optim.lr_scheduler import LRSchedulersContainer
     from torchtitan.components.optim.optim import GradientClipper
     from torchtitan.components.optim.optimizer import AdamW
     from torchtitan.models.llama3.model import Llama3Model
@@ -40,6 +41,20 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         for name in ("tensor", "pipeline", "context", "expert"):
             if getattr(config.parallelism, f"{name}_parallel_degree") != 1:
                 return f"{name} parallelism changes the single-part training boundary"
+        if len(engine.model_parts) != 1:
+            return "capture requires one model part per rank"
+        if config.parallelism.data_parallel_replicate_degree != 1:
+            return "replication changes the verified FSDP2 reduction path"
+        if config.parallelism.data_parallel_shard_degree == 1 or (
+            engine.device.type != "cpu" and not engine.parallelism_context.dp_shard_enabled
+        ):
+            return "the accelerator path requires FSDP2 sharding"
+        if config.training.dtype != "float32" or config.training.mixed_precision_param != "bfloat16":
+            return "only BF16 mixed precision with FP32 master weights is verified"
+        if config.training.mixed_precision_reduce != "float32":
+            return "only FP32 reductions are verified"
+        if type(engine.optim.lr_schedulers) is not LRSchedulersContainer:
+            return "a custom scheduler can change the observed learning rate"
         if not config.training.disable_cuda_graphs or config.optim.enable_cuda_graph:
             return "CUDA graphs can replay work outside the observed eager boundaries"
         if config.sdc_replayer is not None or config.training.enable_cpu_offload:
