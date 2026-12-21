@@ -483,6 +483,16 @@ def evidence_cases():
     other = [{**r, "rank": 1, **({"grads_not_read": {"c": "a nested tensor"}} if r["step"] == 0 else {})}
              for r in ({k: v for k, v in r.items() if k != "grads_not_read"} for r in unread)]
     return {
+        "loss_weighting_mean_of_means": {
+            "part": "evidence", "says": "100 targets at 0.5 and 900 at 2 have mean 1.85. Equal microbatch weights give 1.25.",
+            "records": [{"step": 1, "training_loss": {"name": "nll", "value": 1.25, "contributions": 2},
+                         "loss_weighting": {"objective": "token_mean", "rank_reduction": "local", "precision": "float32",
+                                            "terms": [{"loss_sum": 50., "target_count": 100},
+                                                      {"loss_sum": 1800., "target_count": 900}]}}],
+            "expected": {"incident": {"kind": "loss_weighting_mismatch", "step": 1, "name": "nll",
+                                      "objective": "token_mean", "rank_reduction": "local", "precision": "float32",
+                                      "loss_sum": 1850., "target_count": 1000, "contributions": 2,
+                                      "observed": 1.25, "expected": 1.85, "tolerance": 12 * 2**-23 * 1.85}}},
         "identified_loss_overflow_on_a_skip": {
             "part": "evidence", "says": "A skipped gradient is excluded, while the backward loss and layer both count.",
             "records": [{"step": 1, "grad_norm": "inf", "layers": {"block": {"abs_max": "inf"}},

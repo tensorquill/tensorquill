@@ -646,9 +646,11 @@ class Trigger:
             if isinstance(incident, Mapping) and incident.get("kind") in STALL_KINDS:
                 self._stalls.append(incident)
             if isinstance(incident, Mapping):
-                units.append(self._unit(incident, [rank], {
+                participants = (incident["ranks"] if incident.get("kind") == "loss_weighting_mismatch"
+                                and isinstance(incident.get("ranks"), list) else [rank])
+                units.append(self._unit(incident, participants, {
                     "incident": incident, "kind": incident.get("kind"), "step": incident.get("step"),
-                    "ranks": [rank], "incident_rank": rank, "numbers_differ": False,
+                    "ranks": participants, "incident_rank": rank, "numbers_differ": False,
                 }))
         return [unit for unit in units if unit is not None]
 

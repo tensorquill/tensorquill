@@ -23,7 +23,8 @@ export async function loadRun(runId, options) {
   const firstStep = firstRow && Array.isArray(firstRow.rows) && firstRow.rows.length ? firstRow.rows[0].step : 0;
   const lastStep = typeof summary.last_step === "number" ? summary.last_step : firstStep;
   const judgedRanks = ranks.filter(hasCurrentReport);
-  const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status);
+  const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
+    ranks.map((rank) => ({ ...rank.report, rank: rank.rank })));
   const judged = judgedThrough(ranks, lastStep, Math.min(firstStep, lastStep));
   const base = {
     runId,

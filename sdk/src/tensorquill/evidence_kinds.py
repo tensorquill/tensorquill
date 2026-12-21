@@ -23,7 +23,8 @@ SERVER_KINDS = (
     "loss_mask_empty", "resume_config_mismatch",
     "frozen_weights_changed",
     "reply_terminator_masked",
-    "activation_spike", "activation_drift", "dead_activations", *_ev_common.ATTN_KINDS, "non_finite", "replica_drift",
+    "activation_spike", "activation_drift", "dead_activations", *_ev_common.ATTN_KINDS, "non_finite",
+    "loss_weighting_mismatch", "replica_drift",
     *_ev_system.SYSTEM_KINDS, "routing_entropy_collapse",
 )
 INCIDENT_CLASS_NAMES = ("invariant", "anomaly", "observation")
@@ -52,6 +53,7 @@ INCIDENT_CLASSES: dict[str, str] = {
     "attention_uniform": "anomaly",
     "attention_logit_growth": "anomaly",
     "non_finite": "invariant",
+    "loss_weighting_mismatch": "invariant",
     "replica_drift": "invariant",
     "memory_growth": "observation",
     "memory_pressure": "observation",
@@ -125,6 +127,7 @@ INPUT_NEEDS: dict[str, str] = {
     "checkpoint": "checkpoint, or grad_scale (scaler=)",
     "layers": "layers (full capture)",
     "attention": "probe with attention (probe=)",
+    "loss_weighting": "declared loss weighting and independent sums and target counts",
     "numbers": "layers, grad_norm, clip_grad_norm or grad_norms",
     "replica_spread": "replica_spread (replica_group=)",
     "cuda": "system.cuda (system=True)",
@@ -132,13 +135,15 @@ INPUT_NEEDS: dict[str, str] = {
     "data_wait": "data_wait with step_time (data_wait=True)",
     "token_entropy": "token_entropy (token_entropy=True on a router read from its logits)",
 }
+LOSS_NUMBER_NEEDS = INPUT_NEEDS["numbers"] + " or training_loss"
 KIND_INPUTS: dict[str, str] = {
     "moe_imbalance": "moe", "starved_experts": "moe", "grad_spike": "grad_total",
     "update_spike": "update", "stalled_weights": "weight_check", "repeated_steps": "steps", "loss_scale_trouble": "loss_scale", "resume_lr_change": "lr",
     "resume_data_mismatch": "data_hash", "resume_incomplete": "checkpoint", "data_stalled": "data",
     "epoch_order_repeated": "data_hash", "loss_mask_empty": "data_loss_mask", "resume_config_mismatch": "resume_config", "frozen_weights_changed": "frozen_check", "reply_terminator_masked": "data_reply_endings", "activation_spike": "layers", "activation_drift": "layers",
     "dead_activations": "layers", "attention_collapse": "attention", "attention_uniform": "attention",
-    "attention_logit_growth": "attention", "non_finite": "numbers", "replica_drift": "replica_spread",
+    "attention_logit_growth": "attention", "non_finite": "numbers",
+    "loss_weighting_mismatch": "loss_weighting", "replica_drift": "replica_spread",
     "memory_growth": "cuda", "memory_pressure": "cuda", "allocator_retries": "cuda", "hardware_errors": "nvml",
     "gpu_throttled": "nvml", "input_starvation": "data_wait", "routing_entropy_collapse": "token_entropy",
 }
@@ -166,6 +171,7 @@ RECORDS_NEEDED: dict[str, int] = {
     "attention_uniform": _ev_common.ATTN_MIN_HISTORY + _ev_common.ATTN_SUSTAIN,
     "attention_logit_growth": _ev_common.ATTN_MIN_HISTORY + _ev_common.ATTN_SUSTAIN,
     "non_finite": 1,
+    "loss_weighting_mismatch": 1,
     "replica_drift": 1,
     "memory_growth": _ev_system.MEMORY_GROWTH_READINGS,
     "memory_pressure": 1,
@@ -194,7 +200,8 @@ _CHECK_KINDS: dict[str, tuple[str, ...]] = {
 COLUMN_KINDS: dict[str, tuple[str, ...]] = {
     "extra_json": ("moe_imbalance", "starved_experts", "grad_spike", "update_spike", "stalled_weights",
                    "loss_scale_trouble", "activation_spike", "activation_drift", "dead_activations", "replica_drift",
-                   "non_finite", "routing_entropy_collapse", "replica_activation_mismatch", "frozen_weights_changed"),
+                   "non_finite", "routing_entropy_collapse", "replica_activation_mismatch", "frozen_weights_changed",
+                   "loss_weighting_mismatch"),
     "probe_json": _ev_common.ATTN_KINDS,
     "data_json": ("resume_data_mismatch", "data_stalled", "epoch_order_repeated", "loss_mask_empty",
                   "reply_terminator_masked"),

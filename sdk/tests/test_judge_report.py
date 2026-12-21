@@ -36,7 +36,7 @@ FIXTURES = Path(__file__).parent / "fixtures"
 HAS_PYARROW = importlib.util.find_spec("pyarrow") is not None
 
 # What a store reader shows of one rank, compared key by key.
-SHOWN = ("incidents", "training_loss", "kind_checks", "not_checked", "run_state", "skipped_updates", "checkpoint_tensors",
+SHOWN = ("incidents", "training_loss", "loss_weighting", "kind_checks", "not_checked", "run_state", "skipped_updates", "checkpoint_tensors",
          "head_trends", "moe_source", *ev.MEASUREMENT_BLOCKS, "run_id", "rank", "overload_threshold",
          "starve_window", "starve_ratio", "watchdog", "run")
 # What `build_evidence` gives and a report does not carry (the Rust report did not either): per-step data, which

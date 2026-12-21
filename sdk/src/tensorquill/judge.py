@@ -53,6 +53,7 @@ from . import evidence_kinds as _ev_kinds
 from . import evidence_rank as _ev_rank
 from . import evidence_records as _ev_records
 from . import evidence_replica as _ev_replica
+from . import evidence_loss as _ev_loss
 from . import evidence_status as _ev_status
 from . import evidence_steps as _ev_steps
 from . import evidence_summary as _ev_summary
@@ -444,7 +445,7 @@ def report_from_evidence(
         "incidents": incidents,
     }
     for key in ("moe_source", "slices", *_ev_trends.MEASUREMENT_BLOCKS, "skipped_updates", "checkpoint_tensors",
-                "resume_config", "microbatches", "resume_position", "training_loss"):
+                "resume_config", "microbatches", "resume_position", "training_loss", "loss_weighting"):
         if isinstance(evidence.get(key), Mapping) and evidence[key]:
             report[key] = dict(evidence[key])
     return report
@@ -643,6 +644,7 @@ class RankCross:
         self.unread_low: dict[Any, int] = {}
         self.unread_steps: set[int] = set()
         self.probe_pending: list[dict[str, Any]] = []
+        self.weighting: list[dict[str, Any]] = []
         self.slices = _ev_whole.RankSlices(rank)
 
     def reached(self, record: Mapping[str, Any]) -> None:
@@ -680,6 +682,7 @@ class RankCross:
         for record in training:
             self.reached(record)
         resolved = _ev_records.resolve_attempts(training)
+        self.weighting.extend(_ev_loss.distributed(resolved))
         self.hashed.extend(_hashed_steps(resolved).get(self.rank, []))
         self.note_unread(resolved, "data_json")
         self.pending.extend(_replica_part(r) for r in training if _observed(r))
@@ -727,6 +730,7 @@ class RunReplica(_ev_replica._ReplicaObservations):
 
     def __init__(self, tolerance: float) -> None:
         super().__init__(tolerance)
+        self.weighting = _ev_loss.Alignment()
         self.probes = _ac.ProbeCompare()
         self.shares: dict[tuple[Any, int], Any] = {}
         self.touched: set[tuple[Any, int]] = set()
@@ -968,6 +972,11 @@ def _object(ranks: Mapping[int, RankCross], replica: RunReplica, tolerance: floa
     if unread:
         replica_object["columns_not_read"] = unread
         _hold_back(replica_object, ranks)
+    state = replica.weighting.update({n: (cross.generation, cross.weighting) for n, cross in ranks.items()})
+    weighting = _ev_checks.weighting_report(state)
+    if weighting:
+        weighting["incidents"] = [_with_sentence(i) for i in weighting["incidents"]]
+        replica_object["loss_weighting"] = weighting
     probes = getattr(replica, "probes", None)
     if probes is not None and probes.asked():
         replica_object["probe"] = _probe_object(probes, replica, ranks)
@@ -1772,7 +1781,7 @@ class Judge:
         """What the cross-rank functions read besides the records (`compare_replicas`'s `tolerance`, the judge's
         `drift_tolerance`; `detect_duplicate_batches`'s window, a constant): part of the object's mark."""
         return {"drift_tolerance": self.tolerance, "duplicate_window": DUPLICATE_WINDOW, "columns_not_read": 8,
-                "numerical_settings": 2, "activation_compare": 1, "whole_norms": _ev_whole.WHOLE_VERSION}
+                "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "whole_norms": _ev_whole.WHOLE_VERSION}
 
     def _object_covers_reports(self, run: str, run_folder: Path) -> bool:
         """At the first look: whether the run's status holds a cross-rank object whose mark is what this judge would
@@ -2005,6 +2014,9 @@ class _Whole:
                 self.slim.append(first)
             elif step < first["step"]:
                 first["step"] = step
+            for packet in _ev_loss.distributed([record]):
+                self.slim.append({"run_id": packet["run_id"], "rank": rank, "attempt": key[1], "step": step,
+                                  "loss_weighting": packet})
             batch = _hashed(record)
             if batch is not None:
                 self.slim.append(batch)
@@ -2022,6 +2034,7 @@ class _Whole:
 
     def finish(self) -> RankCross:
         resolved = _ev_records.resolve_attempts(self.slim)
+        self.cross.weighting = [r["loss_weighting"] for r in resolved if "loss_weighting" in r]
         self.cross.hashed.extend(_hashed_steps(resolved).get(self.rank, []))
         self.cross.note_unread(resolved, "data_json")
         self.slim, self.firsts = [], {}

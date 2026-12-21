@@ -8,7 +8,7 @@ parameter drift.
 Since Dec 6, 2026 most of the code lives in modules split from this one, each of which imports only
 modules before it in this order: `evidence_common`, `evidence_frozen`, `evidence_kinds`, `evidence_records`,
 `evidence_moe`, `evidence_steps`, `evidence_gradients`, `evidence_activations`, `evidence_trends`,
-`evidence_weights`, `evidence_liveness`, `evidence_thresholds`, `evidence_checks`,
+`evidence_weights`, `evidence_liveness`, `evidence_thresholds`, `evidence_loss`, `evidence_checks`,
 `evidence_status`, `evidence_replica`, `evidence_whole`, `evidence_rank`, `evidence_all_ranks`, `evidence_watch`,
 `evidence_summary`. This module keeps the command line (`main`) and imports every
 name of theirs again, so `tensorquill.evidence.<name>` finds each as before. Cross-module names are

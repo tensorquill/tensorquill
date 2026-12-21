@@ -155,7 +155,8 @@ export const tests = {
   },
 
   "each of the 39 kinds has its class"() {
-    equal(Object.keys(L.KIND_CLASS).length, 39);
+    equal(Object.keys(L.KIND_CLASS).filter((kind) => kind !== "loss_weighting_mismatch").length, 39);
+    equal(Object.keys(L.KIND_CLASS).length, 40);
     equal(L.classOf({ kind: "resume_config_mismatch" }), "observation");
     equal(L.classOf({ kind: "frozen_weights_changed" }), "invariant");
     equal(L.classOf({ kind: "replica_drift" }), "invariant");

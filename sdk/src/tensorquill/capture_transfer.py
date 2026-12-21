@@ -237,13 +237,29 @@ def _loss_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         value = row.get("loss_value")
         if isinstance(value, torch.Tensor):
             groups.setdefault(value.device, []).append(i)
-    if not groups:
-        return rows
     out = list(rows)
+    references = {}
+    for i, row in enumerate(rows):
+        if "terms" not in row.get("loss_weighting", {}):
+            continue
+        note = row["loss_weighting"]
+        terms = [dict(term) for term in note["terms"]]
+        out[i] = {**row, "loss_weighting": {**note, "terms": terms}}
+        for term in terms:
+            for key, tensor in term.items():
+                if isinstance(tensor, torch.Tensor):
+                    references.setdefault((tensor.device, tensor.dtype), []).append((term, key))
+    for locations in references.values():
+        try:
+            batch = _LossBatch([term[key] for term, key in locations])
+        except Exception:
+            batch = None
+        for offset, (term, key) in enumerate(locations):
+            term[key] = (batch, offset)
     for indices in groups.values():
         batch = _LossBatch([rows[i]["loss_value"] for i in indices])
         for offset, i in enumerate(indices):
-            out[i] = {**rows[i], "loss_value": (batch, offset)}
+            out[i] = {**out[i], "loss_value": (batch, offset)}
     return out
 
 

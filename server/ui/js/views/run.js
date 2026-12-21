@@ -79,7 +79,7 @@ export function signature(data) {
 }
 
 function build(data, route, live, known) {
-  const parts = checkedParts(data.reports, data.incidents);
+  const parts = checkedParts(data.reports, data.incidents, data.status);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null)];
   const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
     status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading });
@@ -162,6 +162,7 @@ function checkedPart(parts, data, known) {
   const total = fired + clear + off;
   const section = h("section", { class: "part", "aria-labelledby": "checked-head" },
     h("h2", { id: "checked-head" }, "What was checked", h("span", { class: "count" }, plural(total, "kind", "kinds"))));
+  for (const detail of parts.weighting || []) section.append(h("p", { class: "small" }, detail));
   const readNote = known.fact(reportsReadNote(data.reading));
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
   const standing = clearStanding({ ranks: data.ranks, first: data.first, last: data.last, omitted: data.summary.ranks_omitted,

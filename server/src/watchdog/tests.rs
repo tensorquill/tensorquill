@@ -1876,7 +1876,33 @@ fn the_resume_configuration_kind_is_an_observation() {
 /// read, so a protocol-6 binary given the same reports gives the same run state.
 #[test]
 fn the_kinds_of_protocol_7_are_classed() {
-    assert_eq!(INCIDENT_CLASSES.len(), 39);
+    assert_eq!(INCIDENT_CLASSES.len(), 40);
+    assert_eq!(incident_class("loss_weighting_mismatch"), Some("invariant"));
+    let mut status = two_ranks("active");
+    let reports = [0, 1]
+        .map(|rank| {
+            (
+                rank,
+                RankReport {
+                    last_step: Some(5),
+                    not_checked: vec!["loss_weighting_participants".into()],
+                    ..Default::default()
+                },
+            )
+        })
+        .into_iter()
+        .collect();
+    status["replica"] = json!({
+        "covers": {"0": [0, 5], "1": [0, 5]}, "made_with": {"loss_weighting": 1},
+        "loss_weighting": {"check": {"value": "checked", "records": 1}, "incidents": [],
+                           "not_checked": [], "compared": 1, "missing": 0, "last": {"ranks": [0, 1]}}
+    });
+    assert_eq!(run_state(&status, &reports)["state"], "healthy");
+    status["replica"]["loss_weighting"]["compared"] = json!(0);
+    assert_eq!(run_state(&status, &reports)["state"], "degraded");
+    status["replica"]["loss_weighting"]["compared"] = json!(1);
+    status["replica"]["covers"]["0"] = json!([0, 4]);
+    assert_eq!(run_state(&status, &reports)["state"], "degraded");
     assert_eq!(incident_class("routing_entropy_collapse"), Some("anomaly"));
     assert_eq!(incident_class("replica_activation_mismatch"), Some("invariant"));
     assert_eq!(incident_class("loss_mask_empty"), Some("invariant"));

@@ -78,6 +78,7 @@ export function seriesFor(incident, stepRow) {
     const found = moduleStat(incident, "zero_frac");
     if (found) return { kind: "layer", name: found.module + ".zero_frac", label: "Share of zero activations of " + found.module, rule: null };
   }
+  if (kind === "loss_weighting_mismatch") return { none: "The comparison uses the declared objective and independent totals." };
   if (kind === "non_finite") {
     const gradient = Array.isArray(incident.gradients) && typeof incident.gradients[0] === "string" ? incident.gradients[0] : null;
     if (gradient === "<total>") return { kind: "grad_norm", label: "Total gradient norm", rule: null };

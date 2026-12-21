@@ -54,6 +54,47 @@ function degraded(checks) {
 }
 
 export const tests = {
+  "loss_weighting_requires_current_reports_and_shows_every_refusal"() {
+    const kind = "loss_weighting_mismatch";
+    const hit = { kind, step: 2, observed: 1.25, expected: 1.85, objective: "token_mean", tolerance: 0.0000026, name: "<b>nll</b>" };
+    equal(L.classOf(hit), "invariant");
+    check(L.seriesFor(hit).none, "a scalar is no substitute");
+    for (const word of ["token_mean", "1.25", "1.85", "tolerance"]) check(L.incidentSentence(hit).includes(word), word);
+    const pending = { check: "loss_weighting_participants", records: 2, reason: "loss weighting requires all declared ranks", kinds: [kind] };
+    const reports = [0, 1].map(rank => ({ rank, attempt: rank + 1, last_step: 2, not_checked: [pending],
+      kind_checks: { [kind]: { value: "unavailable", ...pending } } }));
+    const result = { check: { value: "checked", records: 2 }, compared: 2, missing: 0,
+      last: { ...hit, ranks: [0, 1] }, incidents: [hit], not_checked: [] };
+    const replica = { made_with: { loss_weighting: 1 }, covers: { 0: [1, 2], 1: [2, 2] }, loss_weighting: result };
+    equal(L.mergeIncidents([], { replica }, reports), [hit]);
+    const clean = { ...replica, loss_weighting: { ...result, incidents: [] } };
+    equal(L.checkedParts(reports, [], { replica: clean }).clear, [kind]);
+    check(L.checkedParts(reports, [], { replica: clean }).weighting[0].includes("2 compared"), "pass details");
+    equal(L.checkedParts([{ kind_checks: { [kind]: { value: "checked" } } }, { kind_checks: {} }], []).clear, []);
+    for (const bad of [{ missing: 1 }, { check: null }, { incidents: null }, { last: null }, { not_checked: [null] }]) {
+      equal(L.checkedParts(reports, [], { replica: { ...clean, loss_weighting: { ...result, ...bad } } }).clear, []);
+    }
+    for (const stale of [null, { ...replica, waiting: { 0: "part" } }, { ...replica, not_made: "oversize" },
+      { ...replica, remake_pending: true }, { ...replica, covers: { 0: [1, 2], 1: [1, 2] } }]) {
+      equal(L.checkedParts(reports, [], { replica: stale }).notChecked[0].reason, pending.reason);
+      equal(L.mergeIncidents([], { replica: stale }, reports), []);
+    }
+    for (const reason of ["loss weighting objective or rank reduction is missing or unsupported",
+      "loss weighting precision is missing or unsupported", "loss weighting contributions do not match the backward window",
+      "missing or invalid independent loss sums or target counts", "loss weighting inputs are non-finite or out of range",
+      "loss weighting ranks or windows do not agree", "loss weighting mean is undefined for zero targets"]) {
+      const gap = { ...pending, check: "loss_weighting", reason };
+      const partial = [{ ...reports[0], not_checked: [pending, gap] }, reports[1]];
+      equal(L.checkedParts(partial, [], { replica: clean }).notChecked[0].reason, reason);
+      equal(L.checkedParts(partial, [hit], { replica }).fired[0].reason, reason);
+    }
+    const gap = { ...pending, check: "loss_weighting", ranks: [1] };
+    const missing = { ...replica, loss_weighting: { ...result, missing: 1, check: { value: "unavailable", records: 2 },
+      not_checked: [{ ...gap, records: 1, step: 3 }] } };
+    equal(L.checkedParts(reports, [], { replica: missing }).clear, []);
+    check(L.checkedParts(reports, [hit], { replica: missing }).fired[0].reason.includes("rank 1"), "missing rank");
+  },
+
   "loss_verdict_uses_only_the_backward_source"() {
     const hit = { kind: "non_finite", step: 1, training_loss: { name: "<b>objective</b>", value: "-inf" } };
     check(L.seriesFor(hit).none, "loss has no gradient or logged scalar series");

@@ -115,3 +115,28 @@ export function readingSentence(options) {
 }
 
 export { earlierOf, omittedWords, upToDate, withEarlier };
+
+// Accept the judge's comparison only for the exact inputs shown with it.
+export function currentWeighting(status, reports) {
+  const replica = status?.replica;
+  const result = replica?.loss_weighting;
+  if (!result || replica.made_with?.loss_weighting !== 1 || replica.remake_pending || replica.not_made || replica.waiting ||
+      !Array.isArray(reports) || !reports.length || reports.length !== Object.keys(replica.covers || {}).length) return null;
+  const ranks = new Set();
+  for (const report of reports) {
+    const rank = report?.rank;
+    const mark = replica.covers[rank];
+    if (ranks.has(rank) || !Array.isArray(mark) || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
+    ranks.add(rank);
+  }
+  const { check, compared, missing, last, incidents, not_checked: gaps } = result;
+  if (!last || !check || !Number.isInteger(compared) || compared < 0 || !Number.isInteger(missing) || missing < 0 ||
+      check.records !== compared || check.value !== (missing ? "unavailable" : "checked") ||
+      !Array.isArray(incidents) || incidents.length > Math.min(1, compared) ||
+      incidents.some(i => i?.kind !== "loss_weighting_mismatch") ||
+      !Array.isArray(gaps) || gaps.some(g => g?.check !== "loss_weighting" || !Number.isInteger(g.records) || g.records < 1) ||
+      gaps.reduce((n, g) => n + g.records, 0) !== missing) return null;
+  if (!missing && (!compared || !Array.isArray(last.ranks) || last.ranks.length !== ranks.size ||
+      !last.ranks.every((r, i) => r === i && ranks.has(r)))) return null;
+  return result;
+}

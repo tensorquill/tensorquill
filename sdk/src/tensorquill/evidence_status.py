@@ -357,6 +357,7 @@ def _report_evidence(
         **({"microbatches": dict(counted)} if isinstance(counted := report.get("microbatches"), Mapping) else {}),
         **({"checkpoint_tensors": dict(served)} if isinstance(served := report.get("checkpoint_tensors"), Mapping) else {}),
         **({"resume_position": dict(position)} if isinstance(position := report.get("resume_position"), Mapping) else {}),
+        **({"loss_weighting": dict(note)} if isinstance(note := report.get("loss_weighting"), Mapping) else {}),
         **({"training_loss": dict(loss)} if isinstance(loss := report.get("training_loss"), Mapping) else {}),
         **({"resume_config": dict(config)} if isinstance(config := report.get("resume_config"), Mapping) else {}),
         **({"head_trends": dict(heads)} if isinstance(heads := report.get("head_trends"), Mapping) and heads else {}),
@@ -460,7 +461,7 @@ def _kinds_judged(checks: Any) -> dict[str, Any]:
 def judged_to_stop_words(judged: Mapping[Any, Any] | None) -> str | None:
     """What was judged of the ranks judged up to their capture's stop (a view's `judged_to_stop`: each rank's
     `through_step` and `incidents` on the steps it stored), or None for none: "rank 1's stored steps through step 7 were
-    judged, 4 of the 31 kinds read from step records checked: no incident", from the rank's own `kind_checks` of those
+    judged, 4 of the 32 kinds read from step records checked: no incident", from the rank's own `kind_checks` of those
     kinds (`kinds_checked`, `kinds`), as its report and its evidence both give them; with none
     checked, "nothing could be checked", never "no incident" (Dec 4, 2026; before, a stopped rank with no incident read
     only as one nothing is said of)."""
@@ -468,7 +469,7 @@ def judged_to_stop_words(judged: Mapping[Any, Any] | None) -> str | None:
         return None
 
     def parts(found: Any) -> tuple[str, str]:
-        """Through which step, and what was found: with the rank's own kinds checked, "N of the 31 kinds read from step
+        """Through which step, and what was found: with the rank's own kinds checked, "N of the 32 kinds read from step
         records checked: no incident" (0 checked: "nothing could be checked"); without them, the incidents found, if any, and that what was
         checked is not stated, never "no incident"."""
         found = found if isinstance(found, Mapping) else {}

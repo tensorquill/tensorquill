@@ -15,6 +15,7 @@ from typing import Any, Callable, Iterator, Mapping, Sequence
 
 import torch
 
+from . import evidence_loss as _ev_loss
 from .data import DataStep, optimizer_entries, optimizer_step_value
 from .capture_updates import (
     _NO_OPTIMIZER_WHY, _READER_OPTIMIZERS, _READER_ROWS, _READER_SKIPPED, _UPDATE_ROWS, _UPDATE_SKIPPED, SKIP_APPLIED,
@@ -22,6 +23,80 @@ from .capture_updates import (
 )
 from .capture_stats import _restore_versions, _short
 from .capture_options import _counted_step, _explicit_step
+
+
+def _weighting_term(previous, count, loss, declaration):
+    """Save only the caller's scalars. The writer materializes them after the update commits."""
+    def refused(reason):
+        return {"state": "not_checked", "reason": reason}
+
+    if previous and "reason" in previous:
+        return previous
+    if declaration is None:
+        return None if previous is None else refused(_ev_loss.WINDOW)
+    if count and previous is None:
+        return refused(_ev_loss.WINDOW)
+    try:
+        if not isinstance(declaration, Mapping):
+            return refused(_ev_loss.SCOPE)
+        objective, reduction = declaration.get("objective"), declaration.get("rank_reduction")
+        if (type(objective) is not str or objective not in _ev_loss.OBJECTIVES
+                or type(reduction) is not str or reduction not in _ev_loss.REDUCTIONS):
+            return refused(_ev_loss.SCOPE)
+        precision = declaration.get("precision")
+        if type(precision) is not str or precision not in _ev_loss.PRECISIONS:
+            return refused(_ev_loss.PRECISION)
+        meta = dict(objective=objective, rank_reduction=reduction, precision=precision)
+        if reduction != "local":
+            size, window = declaration.get("world_size"), declaration.get("window_id")
+            if (type(size) is not int or not 2 <= size < 2**53 or type(window) is not str
+                    or not window.strip() or not window.encode("utf-8")):
+                return refused(_ev_loss.RANKS)
+            meta.update(world_size=size, window_id=window)
+        if previous and any(previous.get(key) != value for key, value in meta.items()):
+            return refused(_ev_loss.WINDOW)
+        dtypes = (torch.float64,) if precision == "float64" else (torch.float32, torch.float64)
+        if type(loss) is torch.Tensor and loss.dtype not in dtypes:
+            return refused(_ev_loss.PRECISION)
+        term = {}
+        for key in ("loss_sum", "target_count"):
+            value = declaration[key]
+            if type(value) is torch.Tensor:
+                if value.layout != torch.strided or value.is_nested or value.is_meta or value.numel() != 1:
+                    return refused(_ev_loss.INVALID)
+                if key == "loss_sum" and value.dtype not in dtypes:
+                    return refused(_ev_loss.PRECISION)
+                if key == "target_count" and value.dtype not in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+                    return refused(_ev_loss.INVALID)
+                value = value.detach().reshape(()).clone()
+            elif type(value) is int:
+                if key == "target_count" and value < 0:
+                    return refused(_ev_loss.INVALID)
+                if key == "target_count" and value >= 2**53:
+                    return refused(_ev_loss.RANGE)
+                if key == "loss_sum":
+                    value = float(value)
+            elif key == "target_count" or type(value) is not float:
+                return refused(_ev_loss.INVALID)
+            term[key] = value
+        return {**meta, "terms": [*(previous["terms"] if previous else []), term]}
+    except OverflowError:
+        return refused(_ev_loss.RANGE)
+    except Exception:
+        return refused(_ev_loss.INVALID)
+
+
+def _weighting_values(note):
+    if not note:
+        return {"state": "not_checked", "reason": _ev_loss.INVALID}
+    if "reason" in note:
+        return note
+    try:
+        return {**note, "terms": [
+            {k: v[0].value(v[1]) if isinstance(v, tuple) else v for k, v in term.items()}
+            for term in note["terms"]]}
+    except Exception:
+        return {"state": "not_checked", "reason": _ev_loss.INVALID}
 
 
 FOREIGN_STEPS_WARNING = 10
@@ -1465,6 +1540,9 @@ class _StepAccount:
             self.pending_amp.update(loss_name=name, loss_value=value, loss_contributions=count, loss_log=log)
         elif s._loss_invalid:
             self.pending_amp["training_loss_requested"] = True
+        if s._loss_weighting is not None:
+            self.pending_amp["loss_weighting"] = s._loss_weighting
+        s._loss_weighting = None
         s._training_loss, s._loss_invalid = None, False
         s._ring_amp.append(self.pending_amp)
         if s._data_timing:
@@ -1523,6 +1601,7 @@ class _StepAccount:
         self.stepped = self.foreign_stepped = False
         self.microbatches = None
         self.pending_lr, self.pending_amp = None, {}
+        self.session._loss_weighting = None
         self.session._training_loss, self.session._loss_invalid = None, False
 
     def take_back_step(self, frames: int = 0) -> None:

@@ -147,6 +147,29 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
             .filter(|incident| incident["kind"] == "replica_activation_mismatch")
             .map(|_| "replica_activation_mismatch".to_string()),
     );
+    // A single rank cannot establish the declared global normalization. Use the judge's
+    // comparison only when its input marks match the reports in this very status.
+    let replica = &status["replica"];
+    let weighting = &replica["loss_weighting"];
+    let matched = weighting.is_object()
+        && replica["made_with"]["loss_weighting"] == 1
+        && replica["remake_pending"] != true
+        && replica["not_made"].is_null()
+        && replica["waiting"].is_null()
+        && replica["covers"].as_object().is_some_and(|covers| {
+            !covers.is_empty()
+                && covers.len() == reports.len()
+                && reports.iter().all(|(rank, report)| {
+                    !report.behind && covers.get(&rank.to_string()) == Some(&json!([report.attempt, report.last_step]))
+                })
+        });
+    if matched
+        && weighting["incidents"]
+            .as_array()
+            .is_some_and(|hits| hits.iter().any(|hit| hit["kind"] == "loss_weighting_mismatch"))
+    {
+        listed.push("loss_weighting_mismatch".to_string());
+    }
     let (observed, counted): (Vec<String>, Vec<String>) = listed
         .into_iter()
         .partition(|kind| incident_class(kind) == Some("observation"));
@@ -250,16 +273,31 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
         }
         reasons.push(reason);
     }
+    let weighting_complete = matched
+        && weighting["missing"] == 0
+        && weighting["compared"].as_u64().is_some_and(|n| n > 0)
+        && weighting["check"]["records"] == weighting["compared"]
+        && weighting["check"]["value"] == "checked"
+        && weighting["not_checked"].as_array().is_some_and(Vec::is_empty)
+        && weighting["incidents"].is_array()
+        && weighting["last"]["ranks"] == json!(reports.keys().collect::<Vec<_>>())
+        && judged.len() == reports.len();
     let mut checks: Vec<String> = Vec::new();
     for rank in &judged {
         for check in reports
             .get(rank)
             .map_or(&[][..], |report| report.not_checked.as_slice())
         {
+            if check == "loss_weighting_participants" && weighting_complete {
+                continue;
+            }
             if !checks.contains(check) {
                 checks.push(check.clone());
             }
         }
+    }
+    if matched && weighting["check"]["value"] == "unavailable" && !checks.iter().any(|c| c == "loss_weighting") {
+        checks.push("loss_weighting".to_string());
     }
     if let Some(check) = status["replica"]["probe"]["not_checked"]["check"].as_str() {
         if !checks.iter().any(|held| held == check) {

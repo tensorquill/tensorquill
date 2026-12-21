@@ -236,6 +236,15 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
             ("sdk/VERIFICATION.md", "`seeded_kinds.py --case <kind>` printed PASS for sixteen kinds on an RTX PRO 6000 Blackwell at `12fe107a` (Dec 12, 2026; PyTorch 2.15.0, SmolLM2-360M in BF16, eager)"),
         ),
     ),
+    "loss_weighting_mismatch": (
+        "cpu",
+        "loss_check.py asserts a mean of two microbatch means differs from the declared token mean "
+        "and checks both correctly weighted controls",
+        (
+            ("sdk/examples/loss_check.py", "PASS unequal supervised counts"),
+            ("sdk/VERIFICATION.md", "The declared loss weighting comparison was tested on CPU only."),
+        ),
+    ),
     "replica_drift": (
         "gpu",
         "replica_check.py (with replica_proof.py) exits 1 unless each planted step raises one replica_drift naming the planted parameter; its control arm passed on two L40S over NCCL at ec089de (Nov 24, 2026)",

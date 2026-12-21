@@ -855,8 +855,8 @@ ALLOWED = [
 
 CONVENTIONS = [
     ('`session.record_training_loss` backward contributions', [
-        ('capture.py', 'Session.record_training_loss', 'def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False) -> None:', 1),
-        ('disabled.py', 'DisabledSession.record_training_loss', 'def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False) -> None:', 1),
+        ('capture.py', 'Session.record_training_loss', 'def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False, weighting: Mapping[str, Any] | None = None) -> None:', 1),
+        ('disabled.py', 'DisabledSession.record_training_loss', 'def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False, weighting: Mapping[str, Any] | None = None) -> None:', 1),
     ]),
     ('`session.record_step` loss and `loss_name`', [
         ('capture.py', 'Session.record_step', 'def record_step( self, *, step: int | None = None, loss: Any = None, grad_norm: Any = None, lr: float | Sequence[float] | None = None, update_successful: bool | None = None, skipped: bool | torch.Tensor | None = None, loss_name: str = "train/loss", scalars: Mapping[str, Any] | None = None, microbatches: int | None = None, ) -> None:', 1),

@@ -136,6 +136,7 @@ for the separate hardware checks.
 | Exclude a dry pass | Use `s.not_a_step()` as a context manager or end its marker explicitly. Learning-rate warm-up still trains. | — | L excludes sanity validation. H startup evaluation is real, no separate dry training event. A loop marks its own dry run. O excludes dry batch and metrics. T excludes seed creation, DCP state initialization and validation. | `tests/test_not_a_step.py::test_a_warm_up_inside_the_marker_leaves_every_record_as_a_run_without_it` |
 | Capture clipping | `clip_norm=` watches PyTorch clipping. For custom clipping use `s.before_clip(list(model.parameters()))` and the marker’s record(norm), or `s.record_grad_norm(norm, whole=True)` for a job-wide total. | — | L usual PyTorch path. A watches supported L2 calls, also used by H. O supplies the reduced norm when known. T supplies the whole pre-clip norm. | `tests/test_capture.py::test_clip_grad_norm_is_recorded_in_router_only_mode` `tests/test_clip_marker_and_unwatch_loaders.py::test_a_loop_clipping_through_its_own_function_records_what_watch_accelerator_records` `tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_a_total_is_marked_the_jobs_only_when_every_call_of_its_update_says_so` |
 | Read update sizes | `updates=True`, `update_readers=` maps optimizer instances or types to readers. Read `s.updates`. For manual updates call `s.record_updates(optimizer)` before clearing gradients. | `tq.Session(…, update_readers=…)`, `tq.capture_updates.UpdateReader`, `tq.capture_updates.SGDReader`, `r.olmo_core.SkipStepAdamWReader`. Empty mapping retains providers and built-in Adam. | O supplies the skip-step reader when available and requested, with caller overrides, and records after the step. Others use core selection. T observes AdamW before scheduling when requested. | `tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_with_update_sizes_each_applied_update_has_its_size_and_a_skipped_one_has_none` `tests/test_update_readers_wiring.py::test_an_instance_reader_beats_a_type_reader` `tests/test_sgd_update_reader.py::test_each_setting_reads_the_update_the_step_applied` `tests/test_olmo_core_callback.py::test_a_plain_loop_on_skip_step_adamw_registers_the_reader_with_one_call` |
+| Check a declared loss weighting | `s.record_training_loss(loss, weighting=declaration)` after each successful backward. Supply the independent sum and supervised target count for that microbatch. | — | Loop only. Supply all contributions explicitly. No automatic declaration. | `tests/test_loss_weighting.py::test_record_training_loss_weighting` |
 | Identify a backward loss | `s.record_training_loss(loss, loss_name="train/loss", log=False)` after each successful backward. Pass None to discard the group. | — | H and A use the ordinary Accelerator input. L pairs backward events for a single optimizer. O uses the stock total. Each accepts a custom name or opt-out. T logs a scalar only. | `tests/test_training_loss.py::test_training_loss_belongs_to_the_completed_update` |
 | Read the training objective | `tq.training_loss(record)` returns the local sum, name and contribution count or the reason it was unavailable. | — | Core. Independent of scalar logs and evaluation. | `tests/test_training_loss.py::test_training_loss_is_independent_of_scalar_delivery` |
 | Log current values | `s.log(values)` before the step ends. `mirror_scalars=` can copy tracker values. | — | L logs ordinary loss. A watches backward loss, also for H. L H default mirroring off when forwarding metrics. O forces it off. T logs the rank's backward contribution with mirroring off. | `tests/test_capture.py::test_log_records_scalars_for_the_step_in_progress` `tests/test_scalar_mirror.py::test_wandb_log_after_wandb_init_is_mirrored_once_on_the_current_step` |
@@ -181,6 +182,23 @@ session.record_training_loss(term)
 ```
 
 Supply the weighted term before AMP scaling. With a scaler, call `scaler.scale(term).backward()` and still record `term`. Call the observer outside compiled code. Cancel the whole group when discarding gradients or abandoning an update. Each completed update, including a scaler skip, consumes its own sum. The result is local to this rank. A short group has its actual contribution count. An unavailable input, conflicting name or unsupported tensor invalidates the group. The reader returns `not_checked` with a reason for missing evidence, including old records. It spells nonfinite values as `nan`, `inf` and `-inf` strings.
+
+To check an unweighted hard-target NLL, supply one declaration per successful backward in the same update. Use the same forward and the actual eligible targets after shifting and masking. For example, when `total` is a sum and `window_count` is the number of eligible targets across the update on one rank, the call outside compiled code is
+
+```python
+term = total / window_count
+term.backward()
+session.record_training_loss(term, weighting={
+    "objective": "token_mean", "precision": "float32", "rank_reduction": "local",
+    "loss_sum": total, "target_count": count,
+})
+```
+
+`loss_sum` must be the independent nonnegative sum before division and `target_count` the exact integer count in **this microbatch**. Never reconstruct a numerator from a reported mean. Supply host numbers or dense one-element tensors. Certify `float32` or `float64` normalization and supply floating tensors at least that precise. Use the pre-AMP term after all weighting. Own the whole group and disable automatic loss observations if using an integration. Omit `weighting` throughout to leave the check off. A missing independent pair, conflicting declarations, low precision, undefined denominator or incomplete group leaves the requested check under `not_checked`. This includes a fused or composite loss without matching independent totals. Sequence means are unsupported.
+
+`token_mean` divides the total loss by the total count. `microbatch_mean` averages the actual microbatch means, including a short final group. For `local` compare the rank's backward sum. For ordinary DDP use `ddp_mean` to average those sums once. For a replicated global objective use `global` to compare one identical copy. In either distributed case supply `world_size` and a shared nonblank `window_id` unique to this update across launches. Partition the independent totals across ranks 0 through `world_size - 1`, including a zero sum and count for a confirmed empty rank. Use the all-ranks view to see the result. No additional collective runs.
+
+`loss_weighting` reports comparisons, omissions and the last result. The first absolute difference above `(8 + 2m) × ε × max(1, abs(expected))` raises `loss_weighting_mismatch` for `m` contributions and ε of 2⁻²³ or 2⁻⁵² respectively. A skipped optimizer update retains the observation. Agreement checks the supplied numbers only. The caller establishes their provenance.
 
 An identified NaN or infinity raises `non_finite` even on a skipped update with finite gradients. The first affected record names every source seen there. If a different source fired earlier, `training_loss.first_non_finite` still gives the first bad loss. Each training record counts once. When a rank supplies or attempts to identify a loss, its missing observations appear under `not_checked`, including earlier gaps. A refused observation sets `training_loss_requested` on that step. Records without any request retain their existing layer and gradient checks.
 
@@ -373,7 +391,7 @@ The command prints the incidents and writes `<input>.evidence.json`. From Python
 - `anomaly`: judged against the run's own baseline, such as update and activation spikes, drift, collapse or attention.
 - `observation`: context that claims no failure. Observations are listed and never make the run state worse.
 
-**What was checked.** Every evidence file gives each of the 39 kinds one of three values, under `kind_checks`, so "no incidents" is never read as "nothing wrong":
+**What was checked.** Every evidence file gives each of the 40 kinds one of three values, under `kind_checks`, so "no incidents" is never read as "nothing wrong":
 
 | Value | Meaning | Run state |
 | --- | --- | --- |
@@ -381,7 +399,7 @@ The command prints the incidents and writes `<input>.evidence.json`. From Python
 | `not_configured` | The capture was never set up to provide it: no record carries the input, or the file was not given | Unchanged |
 | `unavailable` | It was asked for and could not be judged: a `not_checked` entry names the kind, or a server stores the run and its progress status is missing | `degraded` |
 
-Each kind also says whether its rule has had enough history: `records`, `records_needed` and `enough_history`. The summary carries the count, in a line such as `3 of 39 kinds checked, 36 not configured`, with the unavailable kinds by name when there are any.
+Each kind also says whether its rule has had enough history: `records`, `records_needed` and `enough_history`. The summary carries the count, in a line such as `3 of 40 kinds checked, 37 not configured`, with the unavailable kinds by name when there are any.
 
 ## Incident kinds
 
@@ -412,6 +430,7 @@ The table is the code's own (`tensorquill.evidence.INCIDENT_CLASSES`, `KIND_INPU
 | `attention_collapse` | anomaly | probe with attention (probe=) | 4 |
 | `attention_uniform` | anomaly | probe with attention (probe=) | 4 |
 | `attention_logit_growth` | anomaly | probe with attention (probe=) | 4 |
+| `loss_weighting_mismatch` | invariant | declared loss weighting and independent sums and target counts | 1 |
 | `non_finite` | invariant | layers, grad_norm, clip_grad_norm, grad_norms or an identified training_loss | 1 |
 | `replica_drift` | invariant | replica_spread (replica_group=) | 1 |
 | `memory_growth` | observation | system.cuda (system=True) | 6 |

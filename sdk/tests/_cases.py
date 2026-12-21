@@ -90,6 +90,15 @@ def growing(stretches) -> list[list[dict]]:
 
 def cases() -> dict[str, list[dict]]:
     out = {"everything": everything(), "one parameter": one_parameter(), "moe edges": moe_edges()}
+    for label, objective, total in (("mismatch", "token_mean", 1800.),
+                                    ("intentional", "microbatch_mean", 1800.),
+                                    ("unavailable", "token_mean", None)):
+        out["loss weighting " + label] = [{
+            "run_id": "weighting", "step": 0, "rank": 0, "attempt": 1,
+            "training_loss": {"name": "nll", "value": 1.25, "contributions": 2},
+            "loss_weighting": {"objective": objective, "rank_reduction": "local", "precision": "float32",
+                               "terms": [{"loss_sum": 50., "target_count": 100},
+                                         {"loss_sum": total, "target_count": 900}]}}]
     out["identified loss with finite gradients"] = [
         {"run_id": "objective", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
          "training_loss": {"name": "train/loss", "value": value, "contributions": 2}}

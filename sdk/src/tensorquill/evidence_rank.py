@@ -31,6 +31,7 @@ from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
+from . import evidence_loss as _ev_loss
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
 from . import evidence_gradients as _ev_gradients
@@ -410,6 +411,7 @@ class RankJudge:
         self.grad = _ev_gradients._GradSpikes(self._grad_key)
         self.activation = _ev_activations._ActivationAnomalies()
         self.non_finite = _ev_steps._NonFinite()
+        self.weighting = _ev_loss.LossWeighting()
         self.layer_overflow = _ev_steps._LayerOverflow()
         self.inputs = _ev_checks._InputCounts(self._grad_key)
         self.unread_columns = _ev_checks._ColumnsUnread()
@@ -715,6 +717,7 @@ class RankJudge:
         self.grad.feed(records)
         self.activation.feed(records)
         self.non_finite.feed(records)
+        self.weighting.feed(records)
         self.layer_overflow.feed(records)
 
     def evidence(self) -> dict[str, Any]:
@@ -854,16 +857,20 @@ class RankJudge:
                                     + (f" and {more} more, the last at step {last}," if more > 0 else "")
                                     + " and not raised, since the record's extra_json, which can hold the spread read"
                                     " in its place, could not be read")
+        if self.weighting.found:
+            incidents.append(copy.deepcopy(self.weighting.found))
         counts = self.inputs.result()
+        counts["loss_weighting"] = self.weighting.compared
         if self.non_finite.last_loss is not None:
             for entry in self.non_finite.missing.values():
                 not_checked.append({**copy.deepcopy(entry), "compared": counts["numbers"]})
+        not_checked.extend(copy.deepcopy(list(self.weighting.omissions.values())))
         not_checked.extend(unread_entries)
         counts["token_entropy"] = self.entropy.judged
         rank_checks = _ev_checks.kind_checks(counts, not_checked, starve_window=options["starve_window"],
                                   update_window=options["update_window"])
         if self.non_finite.last_loss is not None:
-            rank_checks["non_finite"]["needs"] += " or training_loss"
+            rank_checks["non_finite"]["needs"] = _ev_kinds.LOSS_NUMBER_NEEDS
         _ev_moe._name_starting_state(rank_checks, self.starts.starting())
         _ev_gradients.name_gradients_not_judged(rank_checks, not_checked)
         _ev_activations.name_modules_not_judged(rank_checks, not_checked)
@@ -902,6 +909,7 @@ class RankJudge:
             "skipped_updates": self.skipped.result(),
             "microbatches": self.microbatches.result(),
             "resume_position": self.resume_position,
+            "loss_weighting": self.weighting.block(),
             "training_loss": ({"known": self.non_finite.known, "missing": self.count - self.non_finite.known,
                                "first_non_finite": copy.deepcopy(self.non_finite.first_loss),
                                "last": dict(self.non_finite.last_loss)} if self.non_finite.last_loss is not None else None),
@@ -1148,6 +1156,7 @@ def _build_evidence(
         **({"skipped_updates": skipped} if (skipped := parts["skipped_updates"]) else {}),
         **({"microbatches": counted} if (counted := parts.get("microbatches")) else {}),
         **({"resume_position": dict(position)} if (position := parts.get("resume_position")) else {}),
+        **({"loss_weighting": parts["loss_weighting"]} if parts.get("loss_weighting") else {}),
         **({"training_loss": loss} if (loss := parts.get("training_loss")) else {}),
         **({"checkpoint_tensors": tensors_block} if (tensors_block := _ev_checks.checkpoint_tensors_block(tensor_entries)) else {}),
         **({"resume_config": config_block} if (config_block := parts.get("resume_config")) else {}),

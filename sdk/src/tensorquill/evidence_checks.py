@@ -27,6 +27,7 @@ from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
 from . import evidence_records as _ev_records
 from . import evidence_weights as _ev_weights
+from . import evidence_loss as _ev_loss
 
 
 COLUMNS_NOT_READ_CHECK = "columns_not_read"
@@ -297,6 +298,16 @@ def _stopped_before_the_end(status: Mapping[str, Any]) -> bool:
     return not ended or bool(status.get("missing_ranks"))
 
 
+def weighting_report(state):
+    if state.last is None:
+        return None
+    gaps = list(state.omissions.values())
+    check = kind_checks({"loss_weighting": state.compared}, gaps)[_ev_loss.KIND]
+    hits = [dict(state.found)] if state.found else []
+    _ev_kinds.with_classes(hits)
+    return {**state.block(), "check": check, "not_checked": gaps, "incidents": hits}
+
+
 def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     """How many of these records carry each input the server's kinds are judged from
     (`INPUT_NEEDS`). Give the records that count (`load_records` without `all_attempts`).
@@ -309,6 +320,7 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     """
     records = list(records)
     counts = _InputCounts(_ev_common._gradient_key(records)).feed(records).result()
+    counts["loss_weighting"] = _ev_loss.LossWeighting().feed(records).compared
     counts["token_entropy"] = _ev_moe._RoutingEntropy(_ev_moe._router_sizes(records), _ev_moe._entropy_refusals(records)).feed(records).judged
     return counts
 
@@ -631,8 +643,8 @@ def _reported_kinds(evidence: Mapping[str, Any]) -> set[Any]:
 
 
 def checked_line(evidence: Mapping[str, Any]) -> str | None:
-    """`3 of 39 kinds checked, 1 of them without enough history yet (grad_spike 3 of 13
-    records), 36 not configured`, and `, N unavailable (...)` when any is, for the summary; None for
+    """`3 of 40 kinds checked, 1 of them without enough history yet (grad_spike 3 of 13
+    records), 37 not configured`, and `, N unavailable (...)` when any is, for the summary; None for
     evidence that does not say what was checked. The part about history is there only when a
     checked kind is still warming up, or when the file does not say. A warming-up kind that
     is among the incidents is marked "but reported by a faster rule", so the line is not read

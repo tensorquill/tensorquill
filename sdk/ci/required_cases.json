@@ -752,7 +752,32 @@
     "tests/test_loss_verdict.py::test_report_before_the_loss_verdict_needs_rejudgment",
     "tests/test_loss_verdict.py::test_training_loss_sources_and_support_reach_readers",
     "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[identified loss missing]",
-    "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[identified loss with finite gradients]"
+    "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[identified loss with finite gradients]",
+    "tests/test_loss_weighting.py::test_independent_sum_exposes_mean_of_means",
+    "tests/test_loss_weighting.py::test_rounding_budget_is_inclusive[float32-23]",
+    "tests/test_loss_weighting.py::test_rounding_budget_is_inclusive[float64-52]",
+    "tests/test_loss_weighting.py::test_short_groups_use_actual_terms_and_declared_objective",
+    "tests/test_loss_weighting.py::test_unavailable_is_neither_disagreement_nor_agreement",
+    "tests/test_loss_weighting.py::test_record_training_loss_weighting",
+    "tests/test_loss_weighting.py::test_bad_reference_does_not_cost_a_backward_observation",
+    "tests/test_loss_weighting.py::test_unequal_ranks_compare_once_in_the_declared_scope",
+    "tests/test_loss_weighting.py::test_window_identity_and_missing_peers",
+    "tests/test_loss_weighting.py::test_distributed_prefixes_agree_with_worker_and_whole_replay",
+    "tests/test_loss_weighting.py::test_weighting_reaches_watch_summary_mcp_and_report",
+    "tests/test_loss_weighting.py::test_independent_unit_weight_cross_entropy_after_shifting_and_padding",
+    "tests/test_loss_weighting.py::test_cross_result_must_match_reports_and_trigger_once",
+    "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[loss weighting mismatch]",
+    "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[loss weighting intentional]",
+    "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[loss weighting unavailable]",
+    "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[loss weighting mismatch]",
+    "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[loss weighting intentional]",
+    "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[loss weighting unavailable]",
+    "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[loss weighting mismatch]",
+    "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[loss weighting intentional]",
+    "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[loss weighting unavailable]",
+    "tests/test_detector_rules_cases.py::test_an_evidence_case_gives_what_the_page_expects[loss_weighting_mean_of_means]",
+    "tests/test_incident_classes.py::test_every_invariant_and_anomaly_makes_a_run_unhealthy[loss_weighting_mismatch]",
+    "tests/test_loss_weighting.py::test_weighting_follows_step_rollback_and_stays_with_its_session"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -1117,7 +1142,8 @@
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
     "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed",
     "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
-    "tests/test_training_loss.py::test_training_loss_survives_the_real_store"
+    "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
+    "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

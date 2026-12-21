@@ -903,6 +903,10 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
             f"{incident['skipped_steps']} of {incident['recorded_steps']} steps skipped in all"
             + (f", and {_ev_steps.PARTIAL_STEP_WORDS.format(n=partial)}" if partial else "")
         )
+    if kind == "loss_weighting_mismatch":
+        return (f"{incident['name']} at step {incident['step']} used {incident['observed']}, "
+                f"expected {incident['expected']} for {incident['objective']} ({incident['rank_reduction']}, "
+                f"{incident['target_count']} targets, tolerance {incident['tolerance']})")
     if kind == "non_finite":
         parts = [*incident.get("layers", ()), *incident.get("gradients", ())]
         if isinstance(loss := incident.get("training_loss"), Mapping):
@@ -1088,6 +1092,29 @@ def partial_reason_lines(evidence: Mapping[str, Any], entries: Iterable[Mapping[
             " session.watch_loader, to have it looked for)"]
 
 
+def _weighting_lines(evidence):
+    lines = []
+    for entry in [evidence, *evidence.get("loss_weighting_by_rank", ())]:
+        block = entry.get("loss_weighting")
+        if not isinstance(block, Mapping) or not isinstance(last := block.get("last"), Mapping):
+            continue
+        if entry is not evidence and evidence.get("loss_weighting") and not block.get("compared"):
+            continue
+        rank = f" on rank {entry['rank']}" if entry.get("rank") is not None else ""
+        text = (f"Loss weighting{rank}, {block.get('compared')} compared, {block.get('missing')} missing. "
+                f"Step {last.get('step')}")
+        if "expected" in last:
+            text += (f" {last.get('objective')} ({last.get('rank_reduction')}) observed {last.get('observed')}, "
+                     f"expected {last['expected']}, tolerance {last.get('tolerance')}")
+        elif last.get("reason"):
+            text += f" {last['reason']}"
+        lines.append(text)
+    for gap in evidence.get("not_checked", ()):
+        if gap.get("check") == "loss_weighting" and gap.get("ranks"):
+            lines.append(f"Missing contributors at step {gap.get('step')} on ranks {_ev_common._rank_ranges(gap['ranks'], 8)}")
+    return lines
+
+
 def _later_losses(evidence: Mapping[str, Any]) -> list[str]:
     lines = []
     for entry in evidence.get("training_loss_by_rank") or [evidence]:
@@ -1176,6 +1203,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
         for item in evidence.get("not_checked", ())
         if item["check"] != "resume_lr"
     ]
+    notes += _weighting_lines(evidence)
     notes += _later_losses(evidence)
     notes += partial_reason_lines(evidence)
     if isinstance(evidence.get("slices"), Mapping) and evidence["slices"].get("words"):
@@ -1413,6 +1441,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
     ]
     lines += [f"Not checked {_ev_all_ranks._on_ranks(ranks)} ({item.get('check')}): {item.get('reason')}"
               for item, ranks in rank_not_checked(evidence) if item.get("check") != "resume_lr"]
+    lines += _weighting_lines(evidence)
     lines += _later_losses(evidence)
     lines += partial_reason_lines(evidence, [item for item, _ in rank_not_checked(evidence)])
     lines += _source_lines(evidence)

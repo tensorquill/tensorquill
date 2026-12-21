@@ -1,5 +1,6 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords } from "./kinds.js";
+import { currentWeighting } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -60,6 +61,10 @@ export function capSentence(text) {
 
 export function incidentSentence(incident) {
   if (typeof incident.sentence === "string" && incident.sentence.trim()) return capSentence(incident.sentence.trim());
+  if (incident.kind === "loss_weighting_mismatch") {
+    return capSentence(incident.objective + " at step " + formatStep(incident.step) + " used " + incident.observed +
+      ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name);
+  }
   if (incident.kind === "non_finite" && incident.training_loss) {
     const loss = incident.training_loss;
     return capSentence("Non-finite training loss " + loss.name + " = " + loss.value + " at step " + formatStep(incident.step) +
@@ -94,7 +99,7 @@ function rankOf(incident) {
 
 const CLASS_RANK = { invariant: 0, anomaly: 1, observation: 2, unknown: 3 };
 
-export function mergeIncidents(rankIncidents, status) {
+export function mergeIncidents(rankIncidents, status, reports) {
   const all = [];
   for (const incident of rankIncidents || []) if (incident && typeof incident === "object") all.push(incident);
   const more = (list, kind) => {
@@ -108,6 +113,7 @@ export function mergeIncidents(rankIncidents, status) {
     more(status.incidents, "incident");
     const replica = status.replica;
     if (replica && typeof replica === "object") {
+      more(currentWeighting(status, reports)?.incidents, "loss_weighting_mismatch");
       more(replica.replica_drift, "replica_drift");
       if (replica.probe && typeof replica.probe === "object") more(replica.probe.incidents, "replica_activation_mismatch");
     }

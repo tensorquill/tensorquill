@@ -160,6 +160,7 @@ from .capture_options import (
     _ownership, _holds_shard_view,
 )
 from .capture_step import (
+    _weighting_term, _weighting_values,
     _check_microbatches,
     FOREIGN_STEPS_WARNING,
     NotAStep,
@@ -995,6 +996,7 @@ class Session:
         self._next_step = start_step
         self._resume_position: dict[str, Any] | None = None
         self._training_loss: tuple[str, Any, int, bool] | None = None
+        self._loss_weighting: dict[str, Any] | None = None
         self._loss_invalid = self._loss_warned = False
         self._restart_held: tuple[Path, str, int, int] | None = None
         self._steps_committed = 0
@@ -1417,20 +1419,29 @@ class Session:
         except Exception:  # noqa: BLE001  never raises into training
             return False
 
-    def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False) -> None:
+    def record_training_loss(self, loss: Any, *, loss_name: str | None = "train/loss", log: bool = False,
+                             weighting: Mapping[str, Any] | None = None) -> None:
         """Identify one successful backward's scalar, after weighting and before AMP scaling.
 
         Call outside compiled code before the update. Pass None to discard an abandoned group.
         An invalid contribution makes the group unavailable. With log=True, also emit the
         group's scalar when it commits. Explicit scalar values remain independent.
+
+        To check the objective, pass weighting on every contribution with objective (token_mean
+        or microbatch_mean), precision (float32 or float64), independent loss_sum before division,
+        target_count after masking, and rank_reduction (local, ddp_mean or global). The last two
+        reductions require world_size and a shared window_id unique to this update across launches.
         """
         if (self._closed_call("record_training_loss()") or loss_name is None or self._phase != "train"
                 or self._not_a_step is not None or threading.get_ident() != self._data_thread):
             return
         if loss is None:
+            self._loss_weighting = None
             self._training_loss, self._loss_invalid = None, False
             return
         if self._loss_invalid:
+            if weighting is not None:
+                self._loss_weighting = {}
             return
         current = self._training_loss
         boundary = self._step_ends
@@ -1460,10 +1471,15 @@ class Session:
                 elif type(previous) is float and isinstance(value, torch.Tensor):
                     value = value.double()
                 value = previous + value
-            if boundary == self._step_ends and not self._closed_call("record_training_loss()"):
+            reference = _weighting_term(self._loss_weighting, count, loss, weighting)
+            if (boundary == self._step_ends and not self._closed_call("record_training_loss()")
+                    and self._phase == "train" and self._not_a_step is None and self._training_loss is current):
+                self._loss_weighting = reference
                 self._training_loss = (loss_name, value, count + 1, log)
         except Exception:
             if boundary == self._step_ends:
+                if weighting is not None or self._loss_weighting is not None:
+                    self._loss_weighting = {}
                 self._training_loss, self._loss_invalid = None, True
             if not self._loss_warned:
                 self._loss_warned = True
@@ -5939,6 +5955,8 @@ class Session:
                                                "contributions": amp["loss_contributions"]}
                 elif amp.get("training_loss_requested"):
                     record["training_loss_requested"] = True
+                if "loss_weighting" in amp:
+                    record["loss_weighting"] = _weighting_values(amp["loss_weighting"])
                 if "resume_position" in amp:
                     record["resume_position"] = amp["resume_position"]
                 by_scaler = "step_skipped" in amp and bool(amp["step_skipped"])

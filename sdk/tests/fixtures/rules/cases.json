@@ -52707,6 +52707,51 @@
    ],
    "says": "one module of two could not be read: coverage is partial, the activation kinds stay checked for what was read and name the module"
   },
+  "loss_weighting_mean_of_means": {
+   "expected": {
+    "incident": {
+     "contributions": 2,
+     "expected": 1.85,
+     "kind": "loss_weighting_mismatch",
+     "loss_sum": 1850.0,
+     "name": "nll",
+     "objective": "token_mean",
+     "observed": 1.25,
+     "precision": "float32",
+     "rank_reduction": "local",
+     "step": 1,
+     "target_count": 1000,
+     "tolerance": 2.646446228027344e-06
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "loss_weighting": {
+      "objective": "token_mean",
+      "precision": "float32",
+      "rank_reduction": "local",
+      "terms": [
+       {
+        "loss_sum": 50.0,
+        "target_count": 100
+       },
+       {
+        "loss_sum": 1800.0,
+        "target_count": 900
+       }
+      ]
+     },
+     "step": 1,
+     "training_loss": {
+      "contributions": 2,
+      "name": "nll",
+      "value": 1.25
+     }
+    }
+   ],
+   "says": "100 targets at 0.5 and 900 at 2 have mean 1.85. Equal microbatch weights give 1.25."
+  },
   "moe_source_a_map_after_dispatch": {
    "expected": {
     "moe_source": {
