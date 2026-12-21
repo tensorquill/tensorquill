@@ -30,7 +30,7 @@ export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, retimeLastKnown,
   retryDelay, troubleText,
 } from "./logic/freshness.js";
-export { rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
+export { roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";
 export {
   canvasPoint, HEATMAP_FEATURED, HEATMAP_ROW_PIXELS, heatmapCellAt, heatmapFeatured, heatmapGeometry, heatmapMarks,

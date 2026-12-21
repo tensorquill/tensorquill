@@ -82,3 +82,75 @@ export function runsSentence(rows) {
   if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + ".";
   return "No run needs a look. " + runs + ", " + formatStep(counts.live) + " live.";
 }
+
+const outcomes = {
+  skipped: "Skipped", untouched: "Untouched", zero_lr: "Zero learning rate", zero_intent: "Zero intended change",
+  rounded_away: "Rounded away", changed: "Stored value changed", master_only: "Only the master changed",
+  unavailable: "Unavailable",
+};
+
+function fraction(count, denominator) {
+  if (!denominator) return "unavailable (no comparable samples)";
+  const percent = (100 * count / denominator).toFixed(2);
+  return count + " of " + denominator + " (" + percent + "%)";
+}
+
+function validRounding(report) {
+  const { name, dtype, sampled, requested, numel, master_policy, counts, samples, direct_nonzero: direct } = report;
+  if (report.experimental !== true || !["measured", "partial", "unavailable"].includes(report.status) ||
+    typeof name !== "string" || !name || new TextEncoder().encode(name).length > 256 ||
+    report.layer !== name.split(".").slice(0, -1).join(".") || !["float16", "bfloat16"].includes(dtype) ||
+    !["direct", "fp32_master"].includes(master_policy) || !Number.isSafeInteger(numel) || numel < 1 ||
+    !Number.isInteger(requested) || requested < 1 || requested > 1024 || sampled !== Math.min(requested, numel) ||
+    !Array.isArray(samples) || samples.length !== sampled || !counts || !direct) return false;
+  const indices = new Set();
+  for (const row of samples) {
+    if (!row || !Number.isSafeInteger(row.index) || row.index < 0 || row.index >= numel || indices.has(row.index) ||
+      typeof row.outcome !== "string" || !Object.hasOwn(outcomes, row.outcome)) return false;
+    if (row.outcome !== "unavailable") {
+      if (![row.old, row.stored].every(Number.isFinite) || report.applied !== (row.outcome !== "skipped")) return false;
+      if (master_policy === "fp32_master" && ![row.master_old, row.master_new].every(Number.isFinite)) return false;
+      if (report.applied && (report.rounding !== "nearest_even" || ![row.delta, row.pre_round].every(Number.isFinite))) return false;
+      if ((row.outcome === "changed") !== (row.old !== row.stored)) return false;
+      if (["rounded_away", "changed", "master_only"].includes(row.outcome) &&
+        (!row.delta || row.touched !== true || !(report.lr > 0) || !Number.isFinite(report.lr))) return false;
+      if (row.outcome === "rounded_away" && (row.pre_round === row.old || !Number.isFinite(row.spacing) ||
+        row.spacing <= 0)) return false;
+    }
+    indices.add(row.index);
+  }
+  for (const key of Object.keys(outcomes)) {
+    if (counts[key] !== samples.filter((r) => r.outcome === key).length) return false;
+  }
+  for (const [key, values] of [["old", report.previous], ["initial", report.start]]) {
+    const pairs = samples.filter((s) => Number.isFinite(s[key]) && Number.isFinite(s.stored));
+    if (!values || values.denominator !== pairs.length ||
+      values.unchanged !== pairs.filter((s) => s[key] === s.stored).length) return false;
+  }
+  const status = counts.unavailable === sampled ? "unavailable" : counts.unavailable ? "partial" : "measured";
+  if (report.status !== status || (status !== "measured" && (typeof report.reason !== "string" || !report.reason))) return false;
+  const eligible = master_policy === "direct" ? counts.changed + counts.rounded_away : 0;
+  if (![direct.below_spacing, direct.below_half, direct.ties].every((n) => Number.isInteger(n) && n >= 0 && n <= eligible) ||
+    direct.below_half + direct.ties > direct.below_spacing) return false;
+  return direct.denominator === eligible && direct.rounded_away === counts.rounded_away &&
+    direct.rounded_away <= eligible && (master_policy !== "direct" || counts.master_only === 0);
+}
+
+export function roundingLines(report) {
+  if (report && report.experimental === true && report.status === "unavailable" && Array.isArray(report.samples) &&
+    report.samples.length === 0 && typeof report.reason === "string" && report.reason) {
+    return ["Sampled update measurements unavailable — " + report.reason.slice(0, 256)];
+  }
+  if (!report || !validRounding(report)) return ["Sampled update measurements unavailable. Choose a valid local report up to 2 MiB."];
+  const { name, dtype, sampled, numel, master_policy, counts, previous, start, direct_nonzero: direct } = report;
+  return [
+    "Layer " + (report.layer || "(root)") + " · " + name + " · " + dtype + " · " +
+      (master_policy === "direct" ? "Direct storage" : "FP32 master"),
+    sampled + " of " + numel + " elements sampled. Results describe only those elements.",
+    "Rounded away among eligible direct updates — " + fraction(direct.rounded_away, direct.denominator),
+    "Unchanged since the previous sample — " + fraction(previous.unchanged, previous.denominator),
+    "Unchanged since the start — " + fraction(start.unchanged, start.denominator),
+    ...Object.entries(outcomes).map(([key, label]) => label + " — " + fraction(counts[key], sampled)),
+    ...(typeof report.reason === "string" ? ["Limited coverage — " + report.reason.slice(0, 256)] : []),
+  ];
+}

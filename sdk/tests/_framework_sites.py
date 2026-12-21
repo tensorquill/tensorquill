@@ -5,6 +5,19 @@ the enclosing condition. Keep framework vocabulary independent of these selectio
 """
 
 ALLOWED = [
+    ('Bind paired samples to the storage and versions of one parameter and its optional master.', [
+        ('_update_rounding.py', '_whole_storage', 'return t.untyped_storage().nbytes() == t.numel() * t.element_size()', 1),
+        ('_update_rounding.py', '_layout', 'return (t.untyped_storage().data_ptr(), t.storage_offset(), t.shape, t.stride(), t.dtype, t.device)', 1),
+        ('_update_rounding.py', 'UpdateRounding._bind', 'if master is not None and (not _eligible(master) or not _same_layout(master, p, torch.float32) or master.untyped_storage().data_ptr() == p.untyped_storage().data_ptr()):', 1),
+        ('_update_rounding.py', 'UpdateRounding._bind', 'self._versions = [t._version for t in tensors]', 1),
+        ('_update_rounding.py', 'UpdateRounding._check', 'if t._version != self._versions[i] + writes:', 1),
+    ]),
+    ('Refuse sampling and report construction in compiled code.', [
+        ('_update_rounding.py', 'UpdateRounding.__init__', 'if torch.compiler.is_compiling():', 1),
+        ('_update_rounding.py', 'UpdateRounding.before', 'if torch.compiler.is_compiling():', 1),
+        ('_update_rounding.py', 'UpdateRounding.after', 'if torch.compiler.is_compiling():', 1),
+        ('_update_rounding.py', 'UpdateRounding.report', 'if torch.compiler.is_compiling():', 1),
+    ]),
     ('Identify the PyTorch version and compiler used in an isolated numerical comparison.', [
         ('_compiled_comparison.py', '_TORCH_VERSION', '_TORCH_VERSION = torch.__version__', 1),
         ('_compiled_comparison.py', '_Backend.__init__', 'from torch._dynamo.backends.registry import lookup_backend', 1),
