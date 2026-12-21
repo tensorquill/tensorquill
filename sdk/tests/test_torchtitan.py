@@ -833,12 +833,15 @@ def titan_runs(tmp_path_factory):
 
     import torch
 
+    if not hasattr(sys, "monitoring"):
+        pytest.skip("The regional dispatch observer requires Python 3.12 sys.monitoring")
+    source = Path(__file__).resolve().parents[1] / "src"
     runs = {}
 
     def run(arm):
         if arm not in runs:
             directory = tmp_path_factory.mktemp(arm)
-            env = dict(os.environ, TORCHINDUCTOR_CACHE_DIR=str(directory / "inductor"),
+            env = dict(os.environ, PYTHONPATH=str(source), TORCHINDUCTOR_CACHE_DIR=str(directory / "inductor"),
                        TRITON_CACHE_DIR=str(directory / "triton"), CUDA_CACHE_PATH=str(directory / "cuda"),
                        PYTHONHASHSEED="42", OMP_NUM_THREADS="2", TORCH_LOGS="graph_breaks,recompiles,guards,cudagraphs")
             driver = Path(__file__).with_name("_titan_components.py").resolve()
@@ -846,7 +849,10 @@ def titan_runs(tmp_path_factory):
                 process = subprocess.run([sys.executable, "-B", str(driver), arm], env=env, cwd=directory,
                                          stdout=log, stderr=subprocess.STDOUT, timeout=240)
             assert process.returncode == 0, (directory / "log").read_text()[-4000:]
-            runs[arm] = torch.load(directory / "report.pt", map_location="cpu", weights_only=True)
+            report = torch.load(directory / "report.pt", map_location="cpu", weights_only=True)
+            assert Path(report["interpreter"][-1]).resolve().parent == source / "tensorquill"
+            assert report["arm"] == arm
+            runs[arm] = report
         return runs[arm]
 
     return run
