@@ -1263,7 +1263,7 @@ def _swap_in(target: Any) -> bool:
         base = type(target)
         try:
             target.__class__ = _recording_class(base)
-        except (TypeError, AttributeError):
+        except Exception:  # The sampler can refuse subclassing or assignment with its own exception.
             return False
         _swapped[id(target)] = [target, base, 1]
         return True
@@ -1282,7 +1282,7 @@ def _swap_out(target: Any) -> None:
         if type(target) is _recording_classes.get(entry[1]):
             try:
                 target.__class__ = entry[1]
-            except (TypeError, AttributeError):
+            except Exception:
                 pass
 
 

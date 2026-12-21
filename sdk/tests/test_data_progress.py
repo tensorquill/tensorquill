@@ -538,3 +538,31 @@ def test_existing_kinds_are_unchanged_on_runs_without_the_new_fields():
     evidence = tensorquill.build_evidence(records + [rec(s, 2) for s in range(3, 6)])
     assert evidence["incidents"] == [] and "not_checked" not in evidence or all(
         n["check"] == "resume_lr" for n in evidence.get("not_checked", []))
+
+
+def test_watching_a_sealed_sampler_preserves_the_loader_and_its_errors():
+    import warnings
+
+    class Sealed:
+        def __init_subclass__(cls, **kwargs):
+            raise RuntimeError("sealed")
+
+        def __iter__(self):
+            yield [0, 1]
+            raise RuntimeError("loader failed")
+
+    loader = DataLoader([0, 1], batch_sampler=Sealed())
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, quiet=True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            it = iter(session.watch_loader(loader))
+            assert next(it).tolist() == [0, 1]
+            session.step()
+            with pytest.raises(RuntimeError, match="loader failed"):
+                next(it)
+    finally:
+        session.close()
+    assert type(loader.batch_sampler) is Sealed
+    assert "batch_hash" not in sink.records[0]["data"]
