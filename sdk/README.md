@@ -84,7 +84,8 @@ for the separate hardware checks.
 | Batch writes | `every=` sets `s.every`. `s.flush()` hands off a partial block. `pinned_flush=True` requests pinned transfers. Inspect `s.pinned_flush` for actual use. | — | Core. Explicit flush belongs to the loop. | `tests/test_capture.py::test_optimizer_hooks_count_steps_and_flush_every_n` `tests/test_pinned_flush.py::test_the_records_are_the_same_as_the_blocking_paths_value_for_value` `tests/test_pinned_flush.py::test_every_ring_size_and_a_flush_before_the_ring_fills` |
 | Compress or guard local output | `compress="gzip"` selects file compression. `min_free_bytes=` stops capture at the reserve. | — | Core with file output. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_lane_gz_reserve.py::test_under_the_reserve_capture_stops_with_one_warning_and_training_goes_on` `tests/test_lane_gz_reserve.py::test_the_reserve_off_reads_nothing` |
 | Stream and report liveness | `endpoint=`, `heartbeat_seconds=`, `stack_seconds=`. Stream file records, report progress and include stalled stacks when configured. | — | Core. Local beat files also follow heartbeat settings. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_session_end_and_beat.py::test_the_beat_file_counts_its_writes_and_follows_the_phase_and_the_stop` `tests/test_flight_e2e.py::test_a_rank_stuck_in_a_call_is_reported_with_the_call_it_is_stuck_in` |
-| Check setup before training | `tq.scan(model, ...)` checks the supplied model and options, including tokenizer checks when requested. | `tq.scan(…, update_readers=…)`, `tq.scan(…, router_readers=…)` | Loop calls scan explicitly. | `tests/test_preflight_scan.py::test_a_trainable_parameter_no_optimizer_holds_is_the_invariant_found` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
+| Check setup before training | `tq.scan(model, …, routers=…, frozen_check=…, tokenizer=…, reply_endings=…)` checks the supplied model and options, including tokenizer checks when requested. | `tq.scan(…, update_readers=…)`, `tq.scan(…, router_readers=…)` | Loop calls scan explicitly. | `tests/test_preflight_scan.py::test_a_trainable_parameter_no_optimizer_holds_is_the_invariant_found` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
+| Check intended trainability | `tq.scan(model, optimizers, parameter_intent=…)` checks declared parameters, projections and embedding rows. The PEFT reader handles LoRA and TrainableTokens. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent` `tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows` |
 | Choose capture scope | `capture=`, `layers=`. Inspect `s.device`, `s.layer_names` and `s.param_names`. Default scope is full without routers, router-only with routers. | — | Core. L H can select automatic routers. | `tests/test_capture.py::test_capture_modes` `tests/test_capture.py::test_layer_statistics_match_a_direct_calculation` `tests/test_disabled_session.py::test_the_disabled_session_has_every_public_attribute_a_real_session_holds` |
 | Schedule gradients and weights | `grads=`, `weights=`. Inspect `s.grad_every`, `s.weight_every` and `s.weights`. A weight check can also need gradients. | — | Core. Zero cadence disables that schedule. | `tests/test_capture.py::test_gradient_norms_match_and_total_is_their_root_sum_square` `tests/test_capture.py::test_weight_check_cadence_turns_on_gradients_for_its_steps` `tests/test_capture.py::test_weight_norms_learning_rate_start_step_and_top_k` |
 | Read a missing gradient | `gradient_readers=` supplies classes tried only after a missing native gradient. `s.record_grads()` captures before clipping. | `tq.Session(…, gradient_readers=…)`, `r.megatron.MegatronGradientReader` by default. Classes supply name, read and optionally begin_read. | Core. O calls before clipping. | `tests/test_gradient_readers.py::test_gradient_reader_selection_is_ordered_and_explicit` `tests/test_gradient_read_from_main_grad.py::test_every_gradient_in_main_grad_is_read` `tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_each_update_is_recorded_with_the_loops_numbers_norms_before_clipping_and_rates` |
@@ -569,6 +570,29 @@ session = tensorquill.init(model, frozen_check=["model.layers.*"]) # only names 
 ```
 
 At each weight check the check reads `frozen_samples` (64 by default) fixed positions of each watched tensor and its norm, and raises `frozen_weights_changed` (an invariant) when they changed. A change is proven only at the sampled positions; elsewhere it is seen only when it moves the norm. It never keeps a copy of a tensor. `tensorquill.scan(model, optimizers, frozen_check=True)` lists what would be watched before a run.
+
+## Check parameter expectations
+
+Call `scan` once wrapping and optimizer setup are complete. After a successful restore, finish any
+re-tying and optimizer reconstruction, then repeat the call on the live model before training resumes.
+Run it outside compiled execution while the model is stable. It installs no hooks and retains no parameters.
+
+```python
+intent = {"trainable": ["head.weight", "head.bias"], "frozen": ["router.weight"]}
+findings = tensorquill.scan(model, optimizer, parameter_intent=intent)
+```
+
+Each field is optional. Use exact registered paths, including wrapper prefixes such as `module.`.
+The outer `torch.compile` wrapper is already removed for inspection. The lists or tuples in
+`trainable` and `frozen` check `requires_grad` only. Check `optimizer_ownership` separately.
+For PEFT, `lora_targets` maps a linear projection path to an adapter name such as `"default"`.
+Both factors must be active, unmerged and trainable. `embedding_rows` maps an embedding module
+path to a list or tuple of distinct nonnegative token IDs. Only the single active TrainableTokens
+adapter can establish row ownership. A whole embedding's gradient flag alone cannot prove it.
+
+Read `parameter_intent`, `lora_target` and `embedding_row` observations by name. A proven mismatch
+is `found`. Unavailable evidence such as a hidden registration or a shard is `not_checked` with a reason.
+Omit the declaration to skip these checks.
 
 ## GPU memory, NVML and data wait
 

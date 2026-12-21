@@ -33,6 +33,7 @@ and `router_registry.py`; `evidence_replica.py` and `capture_updates.py` inside 
 
 from __future__ import annotations
 
+from inspect import getattr_static
 from typing import Any, Callable, Mapping
 
 import torch
@@ -40,7 +41,7 @@ from torch import nn
 
 from . import manifest as _manifest
 from . import router_registry as _router_registry
-from .readers import _gradient_sharding, _reader_error
+from .readers import _adapter_intent, _gradient_sharding, _reader_error
 from .capture_options import (
     _auto_routers, _holds_shard_view, _ownership, _sharded,
 )
@@ -81,8 +82,14 @@ class _Model:
     """What the checks read of the model, read once: the module (inside `torch.compile`'s wrapper), the trainable
     parameters as `init` takes them, every parameter's id, and the modules by name."""
 
-    def __init__(self, model: nn.Module) -> None:
-        inner = getattr(model, "_orig_mod", None)
+    def __init__(self, model: nn.Module, *, declared=False) -> None:
+        if declared:
+            _check_walk(model, set())
+            if getattr_static(model, "_orig_mod", None) is not None:
+                raise ValueError("hidden or unregistered compile wrapper")
+            inner = vars(model)["_modules"].get("_orig_mod")
+        else:
+            inner = getattr(model, "_orig_mod", None)
         self.compiled = isinstance(inner, nn.Module)
         self.module: nn.Module = inner if self.compiled else model
         self.trainable = [(name, p) for name, p in self.module.named_parameters() if p.requires_grad]
@@ -388,9 +395,171 @@ _CHECKS: tuple[tuple[str, str, Callable[..., Any]], ...] = (
 )
 
 
+def _check_walk(module: nn.Module, ancestors: set[int]) -> None:
+    """An overridden walk can hide registrations or even modify weights during enumeration."""
+    walk = ("named_modules", "modules", "named_parameters", "parameters", "_named_members")
+    if id(module) in ancestors or any(getattr_static(module, key) is not getattr(nn.Module, key) for key in walk):
+        raise ValueError("cyclic or replaced model walk")
+    for param in vars(module)["_parameters"].values():
+        if param is not None and type(param) is not nn.Parameter:
+            raise ValueError("unsupported parameter subclass or distributed tensor")
+        if getattr(param, "_is_flat_param", False) is True:
+            raise ValueError("flattened parameter hides the original registration")
+    for child in vars(module)["_modules"].values():
+        if child is not None:
+            _check_walk(child, ancestors | {id(module)})
+
+
+def _missing(name, registered, modules):
+    matches = [key for key in registered if key.endswith("." + name)]
+    if matches:
+        return ("ambiguous name" if len(matches) > 1 else "different path") + ": " + ", ".join(matches)
+    parent, _, attr = name.rpartition(".")
+    while parent and parent not in modules:
+        parent, _, attr = parent.rpartition(".")
+    owner = modules.get(parent)
+    if owner is not None and (getattr_static(owner, attr, None) is not None
+                              or type(owner).__getattr__ is not nn.Module.__getattr__):
+        return "hidden or computed attribute"
+    return None
+
+
+def _path(name):
+    return type(name) is str and all(name.split(".")) and not any(c in name for c in "*?[]")
+
+
+def _invalid(check, name):
+    return _finding(check, OBSERVATION, NOT_CHECKED, f"invalid declaration for {name}", [name])
+
+
+def _target(check, name, value, params, modules, unavailable):
+    if check == "embedding_row":
+        label, names = f"row {value}", [f"{name}[{value}]"]
+    else:
+        label, names = f"adapter {value}", [name]
+    try:
+        module = modules.get(name)
+        reason = unavailable
+        if module is None and not reason:
+            reason = _missing(name, modules, modules)
+        if reason:
+            status, why = NOT_CHECKED, reason
+        elif module is None:
+            status, why = FOUND, "unmatched module"
+        elif check == "embedding_row" and type(module) is nn.Embedding:
+            weight = params.get(name + ".weight")
+            if (weight is None or weight.ndim != 2 or type(module.num_embeddings) is not int
+                    or module.num_embeddings != weight.shape[0]):
+                status, why = NOT_CHECKED, "inconsistent embedding dimensions"
+            elif value >= weight.shape[0]:
+                status, why = FOUND, "outside the embedding vocabulary"
+            else:
+                status, why = NOT_CHECKED, "no proof of row ownership"
+        else:
+            matches, why, resolved = _adapter_intent(check, module, name, params, value)
+            names.extend(resolved)
+            status = NOT_CHECKED if matches is None else OK if matches else FOUND
+    except Exception as error:
+        status, why = NOT_CHECKED, _raised(error)
+    return _finding(check, OBSERVATION, status, f"{label}: {why}", names)
+
+
+def _intent_checks(m: _Model | None, intent: Any, unavailable=None) -> list[dict[str, Any]]:
+    if type(intent) is not dict:
+        return [_invalid("parameter_intent", "parameter_intent")]
+    fields = {}
+    out = []
+    for key, value in intent.items():
+        if type(key) is str and key in ("trainable", "frozen", "lora_targets", "embedding_rows"):
+            fields[key] = value
+        else:
+            out.append(_invalid("parameter_intent", key if type(key) is str and key else "parameter_intent"))
+    params, modules = {}, {}
+    if m is not None:
+        try:
+            params = dict(m.module.named_parameters(remove_duplicate=False))
+            modules = dict(m.module.named_modules(remove_duplicate=False))
+            if {id(p) for p in params.values()} != m.ids:
+                unavailable = "model registrations changed during the scan"
+        except Exception as error:
+            unavailable = _raised(error)
+    out.extend(_flag_checks(fields, params, modules, unavailable))
+    out.extend(_adapter_checks(fields, params, modules, unavailable))
+    return out
+
+
+def _flag_checks(fields, params, modules, unavailable):
+    out = []
+    directions = ("trainable", "frozen")
+    by_id = {}
+    for field in directions:
+        names = fields.get(field, ())
+        if type(names) in (list, tuple):
+            by_id[field] = {id(params[n]): n for n in names if _path(n) and n in params}
+    for field in directions:
+        values = fields.get(field, ())
+        if type(values) not in (list, tuple):
+            out.append(_invalid("parameter_intent", field))
+            continue
+        opposite = by_id.get("frozen" if field == "trainable" else "trainable", {})
+        seen = set()
+        for i, name in enumerate(values):
+            if not _path(name):
+                out.append(_invalid("parameter_intent", f"{field}[{i}]"))
+                continue
+            if name in seen:
+                continue
+            seen.add(name)
+            param = params.get(name)
+            reason = unavailable or (_missing(name, params, modules) if param is None else None)
+            if reason:
+                status, why = NOT_CHECKED, f"expected {field}: {reason}"
+            elif param is None:
+                status, why = FOUND, f"unmatched {field} declaration: no parameter with this name"
+            elif id(param) in opposite:
+                status, why = NOT_CHECKED, f"expected {field} for {name}, conflicting request for {opposite[id(param)]}"
+            else:
+                actual = "trainable" if param.requires_grad else "frozen"
+                status, why = (OK if actual == field else FOUND), f"expected {field}, currently {actual}"
+            out.append(_finding("parameter_intent", OBSERVATION, status, why, [name]))
+    return out
+
+
+def _adapter_checks(fields, params, modules, unavailable):
+    out = []
+    for field, check in (("lora_targets", "lora_target"), ("embedding_rows", "embedding_row")):
+        targets = fields.get(field, {})
+        if type(targets) is not dict:
+            out.append(_invalid(check, field))
+            continue
+        for name, value in targets.items():
+            if not _path(name):
+                out.append(_invalid(check, field))
+            elif field == "lora_targets":
+                if type(value) is not str or not value or "." in value:
+                    out.append(_invalid(check, name))
+                else:
+                    out.append(_target(check, name, value, params, modules, unavailable))
+            elif type(value) not in (list, tuple):
+                out.append(_invalid(check, name))
+            else:
+                seen = set()
+                for i, row in enumerate(value):
+                    if type(row) is not int or row < 0 or row in seen:
+                        out.append(_invalid(check, f"{name} at position {i}"))
+                        continue
+                    seen.add(row)
+                    try:
+                        out.append(_target(check, name, row, params, modules, unavailable))
+                    except ValueError:
+                        out.append(_invalid(check, f"{name} at position {i}"))
+    return out
+
+
 def scan(
     model: nn.Module, optimizers: Any = None, *, routers: Any = None, frozen_check: Any = None, tokenizer: Any = None,
     reply_endings: Any = None, update_readers: Any = None, router_readers: Any = None,
+    parameter_intent: Any = None,
 ) -> list[dict[str, Any]]:
     """The pre-flight findings for `model` (and `optimizers`: one optimizer, or a list or tuple of them; and
     `routers`: `"auto"` or a mapping as `init` takes them), in a fixed order: `init_before_compile`,
@@ -401,15 +570,33 @@ def scan(
     `reply_terminator_template`: whether the template's assistant span ends on a terminator `reply_endings` (a
     `tensorquill.reply_endings.ReplyEndings`) declares (`reply_endings.check_template`; an observation, a template
     risk), then, with `update_readers` (as `init` takes them; an empty mapping asks about the optimizers' own and the
-    built-in readers alone), `update_reader` (`_update_reader_check`). See the module's docstring. Never raises."""
+    built-in readers alone), `update_reader` (`_update_reader_check`).
+
+    Optional `parameter_intent` is a dict of exact paths. Give lists or tuples of parameter names in
+    `trainable` and `frozen`, module paths to adapter names in `lora_targets`, and embedding paths to
+    lists or tuples of row IDs in `embedding_rows`. These observations are separate from optimizer ownership.
+    Call again on the current model after a successful restore. See the module's docstring. Never raises."""
     findings: list[dict[str, Any]] = []
+    if type(parameter_intent) is dict:
+        parameter_intent = parameter_intent.copy()
+        if all(type(k) is str and (
+                (k in ("trainable", "frozen") and type(v) in (list, tuple) and not v)
+                or (k in ("embedding_rows", "lora_targets") and type(v) is dict and not v))
+               for k, v in parameter_intent.items()):
+            parameter_intent = None
+
+    def refused(why):
+        out = [_finding("model", OBSERVATION, NOT_CHECKED, why)]
+        if parameter_intent is not None:
+            out.extend(_intent_checks(None, parameter_intent, "model unavailable: " + why))
+        return out
+
     try:
         if not isinstance(model, nn.Module):
-            return [_finding("model", OBSERVATION, NOT_CHECKED,
-                             f"scan reads a torch.nn.Module, not a {type(model).__name__}")]
-        m = _Model(model)
+            return refused(f"scan reads a torch.nn.Module, not a {type(model).__name__}")
+        m = _Model(model, declared=parameter_intent is not None)
     except Exception as error:  # noqa: BLE001
-        return [_finding("model", OBSERVATION, NOT_CHECKED, _raised(error))]
+        return refused(_raised(error))
     with torch.no_grad():
         for check, klass, run in _CHECKS:
             try:
@@ -436,4 +623,8 @@ def scan(
             findings.append(_update_reader_check(m, optimizers, update_readers))
         except Exception as error:  # noqa: BLE001
             findings.append(_finding("update_reader", OBSERVATION, NOT_CHECKED, _raised(error)))
+    if parameter_intent is not None:
+        sharding = next(f for f in findings if f["check"] == "sharding")
+        unavailable = None if sharding["status"] == OK else "cannot verify unsharded parameters: " + sharding["why"]
+        findings.extend(_intent_checks(m, parameter_intent, unavailable))
     return findings

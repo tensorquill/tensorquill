@@ -13677,6 +13677,14 @@
       "tests/test_session_reads.py::test_the_reads_from_another_thread_see_each_change_once_it_is_made[capturing]",
       "tests/test_session_reads.py::test_the_reads_from_another_thread_see_each_change_once_it_is_made[disabled]",
       "tests/test_session_reads.py::test_the_reads_leave_the_session_its_timing_and_the_hooks_as_they_were",
+      "tests/test_parameter_intent.py::test_intent_is_read_only_and_opt_in",
+      "tests/test_parameter_intent.py::test_intent_refuses_hidden_or_ambiguous_names",
+      "tests/test_parameter_intent.py::test_intent_rejects_invalid_declarations_locally",
+      "tests/test_parameter_intent.py::test_intent_rereads_the_restored_model",
+      "tests/test_parameter_intent.py::test_intent_uses_registered_aliases",
+      "tests/test_parameter_intent.py::test_ownership_is_separate_from_trainability",
+      "tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent",
+      "tests/test_parameter_intent.py::test_whole_embedding_flags_cannot_prove_rows",
       "tests/test_preflight_scan.py::test_scan_reports_unprintable_errors_safely"
     ],
     "server": [
@@ -20096,6 +20104,33 @@
         "tests/test_skip_step_update_reader.py::test_on_cuda_a_step_that_takes_the_readers_flag_makes_no_sync",
         "tests/test_skip_step_update_reader.py::test_on_cuda_reading_the_update_sizes_makes_no_sync",
         "tests/test_update_readers_contract.py::test_a_reader_adds_no_sync"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "call skipped",
+      "reason": "peft is not installed",
+      "ids": [
+        "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
+        "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows"
+      ]
+    },
+    {
+      "cell": "cpu-3.14-2.15",
+      "status": "call skipped",
+      "reason": "peft is not installed",
+      "ids": [
+        "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
+        "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows"
+      ]
+    },
+    {
+      "cell": "server",
+      "status": "call skipped",
+      "reason": "peft is not installed",
+      "ids": [
+        "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
+        "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows"
       ]
     }
   ]
