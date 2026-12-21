@@ -239,7 +239,8 @@ def _numbering_restarts(path: Path, run_id: str, rank: int, last: int) -> str:
     return (
         f"TensorQuill found steps already recorded for run {run_id!r} (rank {rank}) in {_shown(path)}, the last "
         f"written being step {last}, and this session numbers its steps from 0 again. If this job resumes from a "
-        "checkpoint, pass the next optimizer step as start_step= (to tensorquill.init, or to TensorQuillCallback, "
+        "checkpoint, restore it first and give resume_state=checkpoint, or pass the next optimizer step as start_step= "
+        "(to tensorquill.init, or to TensorQuillCallback, "
         "which otherwise passes the trainer's global step) so the numbering goes on; if it is a new run, give it a "
         "new run_id=. Left as it is, the readers report the steps written again as repeated steps. Capture goes on."
     )

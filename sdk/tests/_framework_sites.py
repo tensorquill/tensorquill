@@ -756,6 +756,7 @@ ALLOWED = [
     ]),
     ('Prefer process-group rank and size and coordinate run identity only when initialized.', [
         ('tracker.py', '_rank', 'dist = sys.modules.get("torch.distributed")', 1),
+        ('tracker.py', '_capture_run', 'return _shared_run(sys.modules["torch.distributed"], _rank(), run_id, position)', 1),
         ('tracker.py', 'resolve_run', 'dist = sys.modules.get("torch.distributed")', 1),
         ('tracker.py', '_world_size', 'dist = sys.modules.get("torch.distributed")', 1),
     ]),

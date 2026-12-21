@@ -20,7 +20,8 @@ from pathlib import Path
 LICENSES = ["LICENSE-MIT"]
 FORBIDDEN_TOP = {"tests", "test", "examples", "experiments", "docs"}
 FORBIDDEN_SERVER = {"target", "tests", "examples", "fuzz", "packaging"}
-PACKAGE_FILES = ["tensorquill/integrations/__init__.py", "tensorquill/integrations/accelerator.py",
+PACKAGE_FILES = ["tensorquill/integrations/__init__.py", "tensorquill/integrations/_progress.py",
+                 "tensorquill/integrations/accelerator.py",
                  "tensorquill/integrations/huggingface.py", "tensorquill/integrations/lightning.py",
                  "tensorquill/integrations/olmo_core.py", "tensorquill/readers/__init__.py",
                  "tensorquill/readers/_routers.py", "tensorquill/readers/accelerate.py",

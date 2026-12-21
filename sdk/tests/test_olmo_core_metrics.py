@@ -303,9 +303,9 @@ def test_every_option_of_init_is_taken_and_passed_on_unchanged_and_the_callbacks
         trainer = _build(_configs(tmp_path / str(len(given)), steps=2))
         trainer.add_callback("tensorquill", TensorQuillCallback(**options))
         trainer.fit()
-    assert given[0] == {"auto_step": False, "mirror_scalars": False, "system": True, "start_step": 0}
+    assert given[0] == {"auto_step": False, "mirror_scalars": False, "system": True, "start_step": 1}
     assert given[1] == {**sentinels, "auto_step": False, "mirror_scalars": False}
-    assert given[2] == {"auto_step": False, "mirror_scalars": False, "system": False, "start_step": 0}
+    assert given[2] == {"auto_step": False, "mirror_scalars": False, "system": False, "start_step": 1}
     for name in ("auto_step", "mirror_scalars"):
         with pytest.raises(ValueError, match=name):
             TensorQuillCallback(**{name: True})

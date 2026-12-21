@@ -11,13 +11,15 @@ from __future__ import annotations
 from collections.abc import Mapping
 from contextlib import contextmanager
 from functools import wraps
-from threading import RLock
+from threading import RLock, get_ident
 from typing import Any
 
 import torch
 from accelerate import Accelerator
 
 from ..capture import Session
+from ..capture_options import RestoredProgress
+from ._progress import read_progress, save_progress
 from ..disabled import DisabledSession
 from ..tracker import warn_safely
 
@@ -332,14 +334,61 @@ def _note_folder(watched: list[Watch], folder: Any, event: str) -> None:
 
 def _save_state(original: Any, self: Any, output_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
     watched = [w for w in _owners(self) if w.checkpoints]
+    state = {}
+    if watched and watched[0]._accelerator is self:
+        try:
+            state = watched[0].session.state_dict()
+        except Exception:
+            _warn_observers(watched, "save")
     location = original(self, output_dir, *args, **kwargs)
     try:
         if self.is_main_process is True and self.distributed_type not in ("DEEPSPEED", "FSDP", "MEGATRON_LM"):
+            if state and location is not None and watched[0] in _live():
+                save_progress(location, state, "optimizer.bin")
             _note_folder(watched, location, "save")
     except Exception:
         _warn_observers(watched, "save")
     _restore_if_unused()
     return location
+
+
+@contextmanager
+def _selected_folder(accelerator: Accelerator, watched: list[Watch]):
+    """Observe only this thread's load. Ambiguous or missing selections give no folder."""
+    owner = get_ident()
+    selected = []
+
+    def observe(models, folder):
+        if get_ident() == owner:
+            selected.append(folder)
+
+    try:
+        handle = accelerator.register_load_state_pre_hook(observe)
+    except Exception:
+        if watched:
+            _warn_observers(watched, "load hook")
+        handle = None
+    try:
+        yield selected
+    finally:
+        if handle is not None:
+            try:
+                handle.remove()
+            except Exception:
+                if watched:
+                    _warn_observers(watched, "load hook cleanup")
+                else:
+                    warn_safely("TensorQuill could not release the load observer.")
+
+
+def load_accelerator_state(accelerator: Accelerator, input_dir: Any = None, *, record_folder: bool = False,
+                           **kwargs: Any) -> RestoredProgress:
+    """Load prepared training objects once, before init, and return its resume_state argument."""
+    with _selected_folder(accelerator, []) as selected:
+        accelerator.load_state(input_dir, **kwargs)
+    folder = selected[0] if len(selected) == 1 else None
+    state = read_progress(folder, "optimizer.bin") if folder is not None else None
+    return RestoredProgress(state, folder=folder, record_folder=record_folder is True)
 
 
 def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **kwargs: Any) -> Any:
@@ -350,20 +399,9 @@ def _load_state(original: Any, self: Any, input_dir: Any = None, *args: Any, **k
     watched = [w for w in _owners(self) if w.checkpoints]
     if not watched:
         return original(self, input_dir, *args, **kwargs)
-    picked: list[Any] = [None]
-    try:
-        handle = self.register_load_state_pre_hook(lambda models, folder: picked.__setitem__(0, folder))
-    except Exception:
-        _warn_observers(watched, "load hook")
-        handle = None
-    try:
+    with _selected_folder(self, watched) as selected:
         result = original(self, input_dir, *args, **kwargs)
-    finally:
-        if handle is not None:
-            try:
-                handle.remove()
-            except Exception:
-                _warn_observers(watched, "load hook cleanup")
-    _note_folder(watched, picked[0], "load")
+    if len(selected) == 1:
+        _note_folder(watched, selected[0], "load")
     _restore_if_unused()
     return result

@@ -115,7 +115,8 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
     try:
         _retried(lambda: store.set(own, mine), deadline)
     except Exception as error:  # noqa: BLE001
-        why = (f"this rank could not put its probe options in the process group's store ({tracker._brief(error)}), "
+        kind = "resume probe" if options.get("resume") else "probe"
+        why = (f"this rank could not put its {kind} options in the process group's store ({tracker._brief(error)}), "
                "so the other ranks cannot know it runs the probe")
         try:
             verdict = settle({"on": False, "why": why})
@@ -143,7 +144,22 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
                 failing = error
         if tried:
             failed = failing  # the last round that read anything says whether the store still fails
-        if len(found) == world or time.monotonic() >= deadline:
+        if len(found) == world:
+            if options.get("resume") and not _differences(found):
+                # An offer alone cannot authorize a resumed forward. Each participating
+                # rank must have read matching options in this same bounded exchange.
+                ready = [_KEY.format(scope, r, "ready") for r in keys]
+                try:
+                    _retried(lambda: store.compare_set(ready[rank], "", "1"), deadline)
+                    if not tracker.call_bounded(lambda: store.check(ready), _bound(deadline)):
+                        if time.monotonic() < deadline:
+                            time.sleep(min(pause, max(deadline - time.monotonic(), 0.0)))
+                            continue
+                        return False, "the ranks could not confirm the resume position", None
+                except Exception:
+                    return False, "this rank could not confirm the resume position", None
+            break
+        if time.monotonic() >= deadline:
             break
         time.sleep(min(pause, max(deadline - time.monotonic(), 0.0)))
         pause = min(pause * 2, 0.5)
@@ -169,6 +185,8 @@ def compare(options: dict[str, Any], wants_probe: bool) -> tuple[bool, str | Non
     except Exception as error:  # noqa: BLE001
         if proposed is not None and not proposed["on"]:
             return False, str(proposed["why"]), None
+        if options.get("resume") and proposed is None:
+            return False, "this rank could not confirm the resume position with the other ranks", None
         return True, None, (
             f"TensorQuill could not read the other ranks' probe options through the process group's store "
             f"({tracker._brief(failed or error)}) after giving its own, so this rank runs the probe on its own options. The "

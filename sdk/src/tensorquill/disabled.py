@@ -86,6 +86,9 @@ class DisabledSession:
     def __repr__(self) -> str:
         return f"DisabledSession(rank={self.run.rank})"
 
+    def state_dict(self) -> dict[str, Any]:
+        return {}
+
     def record_grads(self) -> None:
         return None
 

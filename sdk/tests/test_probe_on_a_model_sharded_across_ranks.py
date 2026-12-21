@@ -248,6 +248,32 @@ def test_ranks_that_resume_at_the_same_step_agree_on_the_probe_steps(tmp_path: P
     for r in run["ranks"]:
         assert r["entered"] == 2 and [step for step, _ in probes(r["records"])] == [9, 13], where(run)
 
+    replicated = harness.run("none", tmp_path / "replicated", *HEALTHY, "--restored", "same", steps=2)
+    _ended_together(replicated, steps=2)
+    for result in replicated["ranks"]:
+        assert [r["step"] for r in result["records"]] == [500, 501], where(replicated)
+
+    fallback = harness.run("none", tmp_path / "fallback", *HEALTHY, "--restored", "fallback", steps=2)
+    _ended_together(fallback, steps=2)
+    assert fallback["ranks"][1]["records"][0]["resume_position"]["source"] == "trainer"
+
+    refused = harness.run("fsdp2", tmp_path / "store", *HEALTHY, "--restored", "same", "--rank1-store",
+                          "reads-fail-later", "--wait", "2", steps=4)
+    _ended_together(refused, steps=4)
+    for result in refused["ranks"]:
+        assert not result["entered"] and "not_run" in result["records"][0]["probe"], where(refused)
+
+    for scenario in ("same", "different", "missing"):
+        run = harness.run("fsdp2", tmp_path / scenario, *HEALTHY, "--probe-every", "2", "--restored", scenario,
+                          "--reopen-at", "2", steps=4)
+        _ended_together(run, steps=4)
+        for rank, result in enumerate(run["ranks"]):
+            start = 502 if rank == 1 and scenario != "same" else 500
+            assert [r["step"] for r in result["records"]] == list(range(start, 504)), where(run)
+            expected = [501, 503] if scenario == "same" else [503]
+            assert result["entered"] == len(expected)
+            assert [step for step, note in probes(result["records"]) if "not_run" not in note] == expected, where(run)
+
 
 def test_a_probe_step_that_is_also_an_evaluation_and_a_save_trains_on_unchanged(
     tmp_path: Path, without_probe: dict

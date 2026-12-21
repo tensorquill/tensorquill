@@ -695,7 +695,14 @@
     "tests/test_checkpoint_readers.py::test_excluded_checkpoint_readers_leave_no_layout_or_counter",
     "tests/test_checkpoint_readers.py::test_peft_marker_miss_and_replacement_keep_ordinary_comparison",
     "tests/test_checkpoint_load_recorded_at_every_load.py::test_checkpoint_counters_never_read_device_values",
-    "tests/test_heartbeat_attempt.py::test_concurrent_opens_get_distinct_attempts"
+    "tests/test_heartbeat_attempt.py::test_concurrent_opens_get_distinct_attempts",
+    "tests/test_resume_progress.py::test_resume_uses_the_selected_checkpoint",
+    "tests/test_resume_progress.py::test_resume_precedence_and_refusals",
+    "tests/test_resume_progress.py::test_resume_round_trip_and_prefixes",
+    "tests/test_resume_progress.py::test_resume_counts_only_completed_attempts",
+    "tests/test_resume_progress.py::test_resume_keeps_load_order_and_snapshot_ownership",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-wheel]",
+    "tests/test_release_checks.py::test_an_archive_without_a_file_of_the_package_s_folders_fails[tensorquill/integrations/_progress.py-sdist]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -776,7 +783,9 @@
     "tests/test_lightning.py::test_only_an_explicit_true_discloses_a_checkpoint_parent",
     "tests/test_lightning.py::test_overlapping_lightning_fit_leaves_outer_session_open",
     "tests/test_lightning.py::test_unreadable_compiler_context_does_not_add_hooks_or_raise",
-    "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step"
+    "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step",
+    "tests/test_accelerator.py::test_accelerate_restores_selected_progress",
+    "tests/test_huggingface.py::test_trainer_restores_its_selected_progress"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
@@ -1045,7 +1054,8 @@
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[contents]",
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[layout]",
     "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
-    "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed"
+    "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed",
+    "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

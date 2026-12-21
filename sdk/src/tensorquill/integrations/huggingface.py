@@ -23,6 +23,8 @@ from transformers.trainer_callback import CallbackHandler
 
 from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
+from ._progress import read_progress, save_progress
+from ..capture_options import RestoredProgress
 from ..capture import Session, init
 from ..data import (
     batch_token_stats,
@@ -59,8 +61,8 @@ class TensorQuillCallback(TrainerCallback):
       process group's store (no collective, nothing on a GPU), so every rank writes under one
       run. A `run_id=` given to the callback goes to `init` as it is: with several ranks,
       rank 0's wins.
-    - **Steps** start at `state.global_step`, so a resumed run continues the numbering,
-      and are counted from optimizer steps, as `global_step` is.
+    - **Steps** use an explicit `start_step=`, then compatible progress in the
+      restored checkpoint folder, then the restored `state.global_step`.
     - **Mixed precision.** Accelerate's `GradScaler`, when it has one, is passed as
       `scaler=`, so steps the scaler skips are counted and marked.
     - **Clipping and loss.** `Trainer` clips and back-propagates through its
@@ -161,7 +163,7 @@ class TensorQuillCallback(TrainerCallback):
         self._trainer: Any = None
         self._pid: int | None = None
         self._restore_save: Callable[[], None] | None = None
-        self._saved: tuple[int, Any, int, Path] | None = None
+        self._saved: tuple[int, Any, int, Path, dict[str, Any]] | None = None
         self._restore_step: Callable[[], None] | None = None
         self._count_step: int | None = None
         self._count = 0
@@ -200,7 +202,12 @@ class TensorQuillCallback(TrainerCallback):
         if initial is None and "start_step" not in kwargs:
             warn_safely("TensorQuill could not read the Trainer starting step. Training continues without capture.")
             return
-        kwargs.setdefault("start_step", initial)
+        restoring = isinstance(given, (str, os.PathLike))
+        if restoring and environment.capture_on(kwargs.get("enabled")):
+            saved = read_progress(given, "trainer_state.json", "optimizer.pt")
+            kwargs["resume_state"] = RestoredProgress(saved, trainer_next_step=initial)
+        else:
+            kwargs.setdefault("start_step", initial)
         kwargs.setdefault("data_wait", True)
         if self.metrics:
             kwargs.setdefault("mirror_scalars", False)
@@ -263,7 +270,7 @@ class TensorQuillCallback(TrainerCallback):
                 self._warn_unreadable("checkpoint writer")
         self._pid = os.getpid()
         atexit.register(self._at_exit)
-        if initial is not None and initial > 0 and isinstance(given, (str, os.PathLike)):
+        if restoring:
             try:
                 folder = os.fsdecode(given)
                 self.session.checkpoint_files(folder, event="load", record_folder=self.record_folder, **_config_given(
@@ -468,7 +475,7 @@ class TensorQuillCallback(TrainerCallback):
                         text = os.fsdecode(path)
                         step = _global_step(state)
                         if step is not None and "://" not in "".join(text.split()):
-                            self._saved = id(caller), state, step, Path(text).parent
+                            self._saved = id(caller), state, step, Path(text).parent, session.state_dict()
                 except Exception:
                     self._saved = None
                     self._warn_unreadable("checkpoint destination")
@@ -495,6 +502,8 @@ class TensorQuillCallback(TrainerCallback):
                 frame, trainer, _given, _resume = _training_frame(self)
                 if (frame[0] == saved[0] and trainer is self._trainer and state is saved[1]
                         and _global_step(state) == saved[2]):
+                    if not getattr(args, "save_only_model", False):
+                        save_progress(saved[3], saved[4], "trainer_state.json", "optimizer.pt")
                     self.session.checkpoint_files(saved[3], event="save", record_folder=self.record_folder, **_config_given(
                         self.resume_config, args, state, _.get("optimizer"), _.get("lr_scheduler"), _.get("model")))
             except Exception:

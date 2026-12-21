@@ -30,6 +30,7 @@ except ImportError:  # an OLMo-core without it: a save's step is the newest step
     Checkpointer = None
 
 from ..capture import init
+from ..capture_options import RestoredProgress
 from ..readers.olmo_core import SkipStepAdamWReader
 from ..tracker import brief_error, warn_safely
 
@@ -69,7 +70,7 @@ class TensorQuillCallback(Callback):
     on (`system=True`) unless `system=False` is given.
 
     - **Start.** Capture starts in `pre_train`, after OLMo-core has loaded any checkpoint and before its dry-run
-      batch, the model's first call; `start_step` defaults to the trainer's `global_step` there. The priority (100)
+      batch, the model's first call; the next update defaults to the trainer's `global_step` plus one. The priority (100)
       is above every OLMo-core callback's (evaluators 0, the checkpointer 1, the model merger 2), so the hooks are
       on before an evaluator's `eval_on_startup` forward. A fit that fails while it loads its checkpoint, before
       `pre_train`, opens no session.
@@ -186,6 +187,8 @@ class TensorQuillCallback(Callback):
         self.init_kwargs = init_kwargs
         self.session: Any = None
         self._loaded: list[str] = []
+        self._progress: dict[str, Any] | None = None
+        self._offset = 0
         self._said_checkpoint = False
         self._last_metrics: Any = None
         self._copies = 1
@@ -198,6 +201,21 @@ class TensorQuillCallback(Callback):
         self._dry_run_metrics: _DryRunMetrics | None = None
         self._microbatches: tuple[int, int] | None = None
         self._evaluated: tuple[str, ...] = ()
+
+    def state_dict(self) -> dict[str, Any]:
+        """Freeze progress when trainer state is taken, even for an asynchronous save."""
+        try:
+            if self.session is not None and not self._off:
+                state = self.session.state_dict()
+                if state and state["next_step"] == self.trainer.global_step + 1 + self._offset:
+                    return state
+        except Exception:
+            warn_safely("TensorQuill could not snapshot OLMo-core progress.")
+        return {}
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        if not self._started:
+            self._progress = state_dict if isinstance(state_dict, dict) and state_dict else None
 
     def pre_train(self) -> None:
         if self._started or self._off:
@@ -229,10 +247,24 @@ class TensorQuillCallback(Callback):
                  "it records once.", stacklevel=4)
         kwargs = {**self.init_kwargs, "auto_step": False, "mirror_scalars": False}
         kwargs.setdefault("system", True)
-        kwargs.setdefault("start_step", self.trainer.global_step)
+        completed = self.trainer.global_step
+        if self._loaded:
+            restored = (type(completed) is int and completed >= 0
+                        and getattr(self.trainer, "load_trainer_state", None) is not False
+                        and (completed > 0 or self._progress is not None
+                             or getattr(self.trainer, "load_trainer_state", None) is True))
+            kwargs["resume_state"] = RestoredProgress(self._progress if restored else None,
+                                                      trainer_next_step=completed + 1 if restored else None)
+        else:
+            kwargs.setdefault("start_step", completed + 1)
+        self._progress = None
         if kwargs.get("updates") and SkipStepAdamW is not None:
             kwargs["update_readers"] = {SkipStepAdamW: SkipStepAdamWReader(), **dict(kwargs.get("update_readers") or {})}
         self.session = init(self.trainer.train_module.model, **kwargs)
+        if self.session.next_step is None:
+            self._loaded = []
+            return
+        self._offset = self.session.next_step - (completed + 1)
         if self.session.updates:
             self.trainer.train_module.optim.register_step_post_hook(self._read_updates)
         for folder in self._loaded:
@@ -418,6 +450,8 @@ class TensorQuillCallback(Callback):
                 return
         try:
             step = _saved_step(self.trainer, path)
+            if step is not None and event == "save":
+                step = max(0, step + self._offset)
             self.session.checkpoint_files(path, event=event, after_step=step, record_folder=True)
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core, on any thread
             if not self._said_checkpoint:
@@ -472,7 +506,8 @@ class TensorQuillCallback(Callback):
             except Exception as error:  # noqa: BLE001  nothing here may stop the trainer
                 self._stop(error)
         with cuda_sync_debug_mode(0):
-            self.session.step(step=step, lr=rates, skipped=skipped, microbatches=microbatches, skip_flag_not_read=unread)
+            self.session.step(step=step + self._offset, lr=rates, skipped=skipped, microbatches=microbatches,
+                              skip_flag_not_read=unread)
 
     def log_metrics(self, step: int, metrics: dict[str, float]) -> None:
         """Forward the metrics OLMo-core hands over for `step` as scalar rows on that step (`session.log(values,
@@ -492,7 +527,7 @@ class TensorQuillCallback(Callback):
             own = {name: value for name, value in kept.items() if name not in whole}
             for values, mark in ((whole, True), (own, False)):
                 if values:
-                    self._log(step, values, mark)
+                    self._log(max(0, step + self._offset), values, mark)
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core's thread
             self._forward_none(error, f"forward the metrics of step {step}")
 

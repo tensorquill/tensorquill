@@ -176,6 +176,11 @@ def test_a_resumed_attempt_continues_olmo_cores_numbering_and_records_nothing_fo
         assert trainer.global_step == steps
     expected = [*(range(1, 13) if first else ()), *(range(13, STEPS + 1) if second else ())]
     assert [r["step"] for r in _records(out)] == expected
+    if second:
+        resumed = next(r for r in _records(out) if r["step"] == 13)
+        assert resumed["resume_position"]["source"] == ("tensorquill" if first else "trainer")
+        assert resumed["resume_position"]["next_step"] == 13
+        assert [r["step"] for r in _records(out) if "load" in r.get("checkpoint", {})] == [13]
     evidence = tensorquill.build_evidence(_rows(out))
     assert _findings(evidence) == []
     assert "resume_lr" not in [n.get("check") for n in evidence.get("not_checked", [])]
@@ -508,6 +513,27 @@ def test_a_step_olmo_core_skips_on_purpose_has_no_record(tmp_path, out):
     trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
     trainer.fit()
     assert [r["step"] for r in _records(out)] == [s for s in range(1, STEPS + 1) if s not in (5, 6)]
+
+    for trusted in (True, False):
+        fit = _build(_configs(tmp_path, steps=501))
+        fit.global_step = 500
+        fit.load_trainer_state = trusted
+        sink = tensorquill.MemorySink()
+        callback = TensorQuillCallback(run_id=RUN, sink=sink, updates=True)
+        fit.add_callback("tensorquill", callback)
+        callback.post_checkpoint_loaded("step500")
+        module = fit.train_module
+        train = module.train_batch
+        try:
+            callback.pre_train()
+            if trusted:
+                assert callback.session.next_step == 501
+                fit.global_step = 501
+                assert callback.state_dict() == {}
+            else:
+                assert callback.session.next_step is None and module.train_batch == train
+        finally:
+            callback.close()
 
 
 HOST_READS = ("item", "cpu", "tolist", "numpy", "__bool__", "__float__", "__int__", "__index__")
@@ -1081,21 +1107,26 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     loader = configs["data_loader"].build(configs["dataset"].build())
     loader.reshuffle(1)
     optim = torch.optim.AdamW(model.parameters(), lr=LR)
+    batches = iter(loader)
+
+    def update(session, step, batch):
+        for tokens in batch["input_ids"].chunk(2):
+            labels = torch.nn.functional.pad(tokens[:, 1:], (0, 1), value=-100)
+            output = model(tokens, labels=labels, loss_reduction="sum", loss_div_factor=4 * (SEQ - 1),
+                           return_logits=False)
+            output.loss.backward()
+        session.record_grads()
+        norm = torch.nn.utils.get_total_norm([p.grad for p in model.parameters()])
+        torch.nn.utils.clip_grads_with_norm_(model.parameters(), 1e-3, norm)
+        optim.step()
+        optim.zero_grad()
+        session.record_grad_norm(norm, whole=True)
+        session.step(step=step, lr=[LR], microbatches=2)
+        session.log({metric: norm}, step=step, whole=True)
+
     with tensorquill.init(model, auto_step=False, mirror_scalars=False, **capture(plain)) as session:
-        for step, batch in enumerate(islice(loader, 3), 1):
-            for tokens in batch["input_ids"].chunk(2):
-                labels = torch.nn.functional.pad(tokens[:, 1:], (0, 1), value=-100)
-                output = model(tokens, labels=labels, loss_reduction="sum", loss_div_factor=4 * (SEQ - 1),
-                               return_logits=False)
-                output.loss.backward()
-            session.record_grads()
-            norm = torch.nn.utils.get_total_norm([p.grad for p in model.parameters()])
-            torch.nn.utils.clip_grads_with_norm_(model.parameters(), 1e-3, norm)
-            optim.step()
-            optim.zero_grad()
-            session.record_grad_norm(norm, whole=True)
-            session.step(step=step, lr=[LR], microbatches=2)
-            session.log({metric: norm}, step=step, whole=True)
+        for step, batch in enumerate(islice(batches, 3), 1):
+            update(session, step, batch)
         session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, record_folder=True)
 
     rows = assert_same_records(actual, plain)
@@ -1109,6 +1140,27 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     for row in metrics:
         assert row["whole"] is True and row["scalars"][metric] > 0
     assert steps[-1]["checkpoint"]["save"]["after_step"] == 3
+
+    actual, plain = actual.with_name("again.jsonl"), plain.with_name("again.jsonl")
+    restored = _build(_configs(tmp_path, steps=4))
+    restored.callbacks["checkpointer"].save_async = False
+    restored.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **capture(actual)))
+    restored.fit()
+    state = {"version": 1, "run_id": "twins", "next_step": 4}
+    with tensorquill.init(model, auto_step=False, mirror_scalars=False, **capture(plain),
+                          resume_state=tensorquill.RestoredProgress(state, trainer_next_step=4)) as session:
+        session.checkpoint_files(tmp_path / "save" / "step3", event="load", after_step=3, record_folder=True)
+        update(session, 4, next(batches))
+        session.checkpoint_files(tmp_path / "save" / "step4", event="save", after_step=4, record_folder=True)
+    again = assert_same_records(actual, plain)
+    assert again[0]["step"] == 4 and again[0]["resume_position"]["source"] == "tensorquill"
+
+    override = _build(_configs(tmp_path, steps=5))
+    sink = tensorquill.MemorySink()
+    override.add_callback("tensorquill", TensorQuillCallback(run_id="twins", sink=sink, start_step=17))
+    override.fit()
+    assert sink.records[0]["step"] == 17
+    assert sink.records[0]["checkpoint"]["load"]["saved_after_step"] == 4
 
 
 def test_second_olmo_fit_reports_closed_capture(tmp_path, out, caplog):

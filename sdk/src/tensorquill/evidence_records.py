@@ -32,6 +32,24 @@ from .sink import (
 from . import evidence_system as _ev_system
 
 
+def resume_position(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The selected position on the first step of a resumed attempt, when recorded."""
+    position = record.get("resume_position")
+    if is_scalar_record(record) or position is None:
+        return {"state": "not_checked", "reason": "no resume position on this training record"}
+    counters = {"next_step", "saved_next_step", "trainer_next_step", "checkpoint_next_step"}
+    if (isinstance(position, dict) and position.keys() <= counters | {"source", "reason"}
+            and type(position.get("source")) is str
+            and position["source"] in ("start_step", "tensorquill", "trainer", "checkpoint")
+            and type(position.get("reason", "")) is str and "next_step" in position
+            and all(type(position[k]) is int and 0 <= position[k] < 2**63 for k in counters & position.keys())):
+        source = position["source"]
+        key = "saved_next_step" if source == "tensorquill" else source + "_next_step"
+        if source == "start_step" or position.get(key) == position["next_step"]:
+            return dict(position)
+    return {"state": "not_checked", "reason": "invalid resume position"}
+
+
 def _newest_stamp(records: Iterable[Mapping[str, Any]]) -> float | None:
     """The latest `ts` of `records` that is a finite number (`_finite`), or None: the time of the
     last recorded step that a Flight Recorder dump is compared with. A bool, text and an integer too

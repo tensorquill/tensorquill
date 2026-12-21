@@ -48,6 +48,7 @@ from .evidence import (
     routing_colors,
 )
 from .compare import compare_runs
+from .evidence_records import resume_position
 from .evidence_system import detect_memory_imbalance, latest_memory
 from .resume_config import training_config
 from .runs import list_runs
@@ -55,6 +56,7 @@ from .sink import JsonlSink, MemorySink, Sink
 from .tracker import RunInfo, resolve_run
 
 if _TYPE_CHECKING:
+    from .capture_options import RestoredProgress
     from .capture import Router, Session, init
     from .data import batch_hash, checkpoint_manifest, load_manifest, sampler_info, tap_sampler
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
@@ -69,6 +71,7 @@ __all__ = [
     "JsonlSink",
     "MISSING_COLOR",
     "MemorySink",
+    "RestoredProgress",
     "Router",
     "RunInfo",
     "Session",
@@ -101,6 +104,7 @@ __all__ = [
     "parameter_fingerprints",
     "replica_spread",
     "resolve_run",
+    "resume_position",
     "routing_colors",
     "sampler_info",
     "scan",
@@ -114,6 +118,7 @@ __version__ = "0.1.0"
 TORCH_EXTRA = "pip install 'tensorquill[torch]'"
 
 _LAZY = {
+    "RestoredProgress": ".capture_options",
     "Router": ".capture",
     "Session": ".capture",
     "init": ".capture",

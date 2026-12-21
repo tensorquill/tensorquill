@@ -639,3 +639,50 @@ def test_accelerate_observer_failure_warns_once_per_source(tmp_path, monkeypatch
             assert sum(f"Accelerate {source}" in str(w.message) for w in caught) == 1
         _loop(accel, model, opt, torch.ones(1, 2, 4))
         assert session.next_step == 1
+
+
+def test_accelerate_restores_selected_progress(tmp_path):
+    from accelerate.utils import ProjectConfiguration
+    from tensorquill.integrations.accelerator import load_accelerator_state
+
+    def prepared():
+        acc = Accelerator(cpu=True, gradient_accumulation_steps=2, project_config=ProjectConfiguration(
+            project_dir=str(tmp_path), automatic_checkpoint_naming=True))
+        model = nn.Linear(4, 1)
+        return acc, *acc.prepare(model, torch.optim.SGD(model.parameters(), lr=0.01))
+
+    acc, model, opt = prepared()
+    with tensorquill.init(model, sink=tensorquill.MemorySink(), run_id="grouped") as session:
+        watch_accelerator(session, accelerator=acc)
+        _loop(acc, model, opt, torch.ones(2, 1, 4))
+        old = acc.save_state()
+        _loop(acc, model, opt, torch.ones(4, 1, 4))
+        latest = acc.save_state()
+        assert session.next_step == 3 and acc.step == 6
+    acc, model, opt = prepared()
+    acc.load_state(old)  # no watch or custom object registration
+    with pytest.raises(ValueError):
+        load_accelerator_state(acc, str(tmp_path / "absent"))
+    for path, expected, folder in ((None, 3, latest), (old, 1, old)):
+        progress = load_accelerator_state(acc, path, record_folder=True)
+        sink = tensorquill.MemorySink()
+        with tensorquill.init(model, resume_state=progress, sink=sink) as session:
+            assert session.run.run_id == "grouped"
+            _loop(acc, model, opt, torch.ones(2, 1, 4))
+        row, = sink.records
+        assert row["step"] == expected and row["checkpoint"]["load"]["folder"] == str(folder)
+    (Path(old) / "optimizer.bin").touch()
+    stale = load_accelerator_state(acc, old)
+    with pytest.warns(RuntimeWarning, match="resume position"):
+        assert tensorquill.init(model, resume_state=stale).next_step is None
+    acc.project_configuration.automatic_checkpoint_naming = False
+    legacy = acc.save_state(str(tmp_path / "legacy"))
+    missing = load_accelerator_state(acc, legacy)
+    foreign = Path(legacy) / "tensorquill-progress.json"
+    foreign.write_bytes(b'{"files":0,"state":{}}')
+    with tensorquill.init(model, sink=tensorquill.MemorySink()) as active:
+        watch_accelerator(active, accelerator=acc)
+        acc.save_state(str(legacy))
+    assert foreign.read_bytes() == b'{"files":0,"state":{}}'
+    with pytest.warns(RuntimeWarning, match="resume position"):
+        assert tensorquill.init(model, resume_state=missing).next_step is None

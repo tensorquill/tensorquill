@@ -122,6 +122,7 @@ def main() -> int:
     parser.add_argument("--rank1-slow", type=float, default=0.0, help="rank 1 sleeps this long before each probe step's optimizer step")
     parser.add_argument("--eval-and-save", action="store_true", help="an evaluation forward and a state_dict() right after each probe step")
     parser.add_argument("--start-step", type=int, default=0)
+    parser.add_argument("--restored", choices=["same", "missing", "different", "fallback"])
     parser.add_argument("--stepping", choices=("auto", "manual", "record", "scaler", "two"), default="auto",
                         help="automatic steps, session.step(), session.record_step(), a GradScaler, or two optimizers")
     parser.add_argument("--rank1-start-step", type=int, default=None, help="another start_step on rank 1")
@@ -305,12 +306,26 @@ def main() -> int:
         capture_step._StepAccount.commit = raising
     start_step = args.rank1_start_step if rank == 1 and args.rank1_start_step is not None else args.start_step
     def open_session(mode: str = "w", raises: bool = False):
+        position = {"start_step": start_step}
+        if args.restored:
+            saved = {"version": 1, "run_id": f"fsdp-probe-{args.flavor}", "next_step": 500}
+            if mode == "a":
+                saved["next_step"] += args.reopen_at
+            elif rank == 1 and args.restored == "different":
+                saved["next_step"] += 1
+            elif rank == 1 and args.restored == "missing":
+                saved = {}
+            trainer_next = None
+            if args.restored == "fallback" and rank == 1:
+                saved.update(run_id="foreign", next_step=41)
+                trainer_next = 500
+            position = {"resume_state": tensorquill.RestoredProgress(saved, trainer_next_step=trainer_next)}
         try:
             return tensorquill.init(
                 model.module if args.flavor == "fsdp1-inner" else model, sink=Sink(mode), every=EVERY,
-                run_id=f"fsdp-probe-{args.flavor}", probe_every=probe_every,
+                run_id=None if args.restored == "fallback" else f"fsdp-probe-{args.flavor}", probe_every=probe_every,
                 probe=None if not has_probe else {"callable": probe, "tensor": fixed, "mapping": {"input": fixed}}[args.probe_form],
-                start_step=start_step, heartbeat_seconds=None, stack_seconds=None,
+                **position, heartbeat_seconds=None, stack_seconds=None,
                 auto_step=args.stepping not in ("manual", "record"), **({"scaler": scaler} if scaler is not None else {}),
                 **({"replica_probe": True, "replica_group": dist.group.WORLD} if args.replica_probe else {}),
                 **(readers if has_probe else {}),

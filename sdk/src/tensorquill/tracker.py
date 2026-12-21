@@ -357,7 +357,12 @@ def pass_exchange() -> None:
         pass
 
 
-def _shared_run(dist: Any, rank: int, run_id: str | None) -> RunInfo:
+def _capture_run(run_id: str | None, position: dict[str, Any]) -> RunInfo:
+    """Compare the resumed coordinate in the same exchange that supplies the run ID."""
+    return _shared_run(sys.modules["torch.distributed"], _rank(), run_id, position)
+
+
+def _shared_run(dist: Any, rank: int, run_id: str | None, position: dict[str, Any] | None = None) -> RunInfo:
     """Rank 0's (run ID, source) on every rank, through the default process group's store.
 
     Rank 0 resolves the whole order, puts the pair in the store and goes on: it never waits.
@@ -389,7 +394,7 @@ def _shared_run(dist: Any, rank: int, run_id: str | None) -> RunInfo:
     if rank == 0:
         found = _resolve_here(rank, run_id)
         launch = new_launch()
-        entry = json.dumps(list(found), default=str)
+        entry = json.dumps([*found, position.get("next_step")] if position else list(found), default=str)
         pairs = [(launch_key, launch), (key, entry)]
         if scoped is not None:
             pairs = [(scoped[1], launch), (scoped[0], entry), *pairs]
@@ -434,7 +439,7 @@ def _shared_run(dist: Any, rank: int, run_id: str | None) -> RunInfo:
         wait = _store_wait_seconds(store)
         deadline = time.monotonic() + wait
 
-        def _fetch() -> tuple[str, str, str, str]:
+        def _fetch() -> tuple[str, str, str, str, list[Any]]:
             chosen_key, chosen_launch = key, launch_key
             pause = 0.01
             while not stop.is_set():
@@ -453,16 +458,19 @@ def _shared_run(dist: Any, rank: int, run_id: str | None) -> RunInfo:
                 pause = min(pause * 2, 1.0)
             else:
                 raise TimeoutError("rank 0 has put nothing in the process group's store")
-            got_id, got_source = json.loads(store.get(chosen_key))
-            return got_id, got_source, chosen_key, chosen_launch
+            got_id, got_source, *resume = json.loads(store.get(chosen_key))
+            return got_id, got_source, chosen_key, chosen_launch, resume
 
         try:
-            shared_id, source, key, launch_key = call_bounded(_fetch, wait)
+            shared_id, source, key, launch_key, resume = call_bounded(_fetch, wait)
         finally:
             stop.set()
         if not shared_id or not isinstance(source, str):
             raise ValueError(f"unreadable entry {shared_id!r}, {source!r}")
     except Exception as error:  # noqa: BLE001  nothing here may stop a run
+        if position:
+            position.clear()
+            position["reason"] = "rank zero's resume position could not be read"
         found = _resolve_here(rank, run_id)
         _say(
             f"tensorquill.init on rank {rank} of {world} did not get rank 0's run ID ({_brief(error)}; it waits "
@@ -472,6 +480,8 @@ def _shared_run(dist: Any, rank: int, run_id: str | None) -> RunInfo:
             stacklevel=4,
         )
         return RunInfo(found[0], found[1], rank, None)
+    if position is not None and (position or resume):
+        position["_shared_step"] = resume[0] if len(resume) == 1 else None
     launch = _look_for_launch(store, launch_key)
     if run_id and str(run_id) != str(shared_id):
         _say(

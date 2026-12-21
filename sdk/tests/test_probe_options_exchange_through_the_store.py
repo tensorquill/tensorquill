@@ -57,6 +57,8 @@ def test_a_store_that_hangs_on_every_other_rank_bounds_the_wait_at_init_whatever
         started = time.monotonic()
         on, why, warning = probe_ranks.compare({"probe": True}, True)
         took = time.monotonic() - started
+        resumed, problem, _ = probe_ranks.compare({"probe": True, "resume": True}, True)
+        assert not resumed and "resume" in problem
     finally:
         store.release.set()
     assert took < 0.5 + 0.5 + 0.2 + 1.0, took

@@ -125,7 +125,7 @@ from .capture_updates import (
 )
 from .identity import BOUNDS as _BOUNDS
 from .readers import _reader_error
-from .tracker import LaunchRead, RunInfo, _placement, _world_size, resolve_run, tracker_labels
+from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
 from .disabled import DisabledSession
@@ -153,6 +153,7 @@ from .capture_files import (
     _last_training_step, _numbering_found, _numbering_restarts,
 )
 from .capture_options import (
+    RestoredProgress, _OMITTED, _resume_start, _group_across_ranks,
     WEIGHT_EVERY, CAPTURE_MODES, _sharded, _explicit_step, _counted_step, _Plan, _plan_session,
     _check_given_optimizers, _select_replica_params, _beat_interval, _compress_form, _min_free_bytes,
     _ownership, _holds_shard_view,
@@ -991,6 +992,7 @@ class Session:
         self._each_lead_steps = 0
         self._tensor_serials: Any = ({}, itertools.count(1))
         self._next_step = start_step
+        self._resume_position: dict[str, Any] | None = None
         self._restart_held: tuple[Path, str, int, int] | None = None
         self._steps_committed = 0
         self._grads_recorded = False
@@ -1122,6 +1124,8 @@ class Session:
                         else "ends_step" if ends_step is not None else "lead")
             options = {"probe": self._probe_fn is not None, "probe_every": int(self.probe_every),
                        "stepping": stepping, "start_step": int(start_step), "units": len(fsdp_units(model))}
+            if plan.resumed:
+                options["resume"] = True
             on, why, warning = _probe_ranks.compare(options, self._probe_fn is not None)
         except Exception as error:  # noqa: BLE001  no options given: the others turn theirs off when their wait runs out
             on, why, warning = False, f"this rank could not compare its probe options ({_short(error)})", None
@@ -1801,6 +1805,8 @@ class Session:
                 return
             if not self._owns(optimizer):
                 self._note_shards(optimizer)
+            else:
+                self._step_account.update_pending = True
         except Exception:  # noqa: BLE001
             pass
 
@@ -3906,8 +3912,11 @@ class Session:
         try:
             locked = self._take()
             cut, self._step_account.commit_cut = self._step_account.commit_cut, None
+            checkpoint = self._pending_checkpoint
             if cut is not None:
                 row, current, steps_committed, probe_off_written, _, _ = cut
+                if row < len(self._ring_checkpoint):
+                    checkpoint = self._ring_checkpoint[row] or checkpoint
                 for name in _RING_LISTS:
                     del getattr(self, name)[row:]
                 self._next_step, self._steps_committed, self._probe_off_written = (
@@ -3923,12 +3932,24 @@ class Session:
             self._reader_skipped = None
             self._optimizers_stepped = frozenset()
             self._updates_handed = None
+            # The initial restore predates the interrupted update. Keep its load, never a
+            # provisional optimizer snapshot taken during the failed update.
+            load = None
+            if self._resume_position and not self._steps_committed:
+                load = checkpoint.get("load")
+                self._pending_checkpoint.pop("load", None)
             lost = sorted(self._pending_scalars) + [
                 f"the checkpoint note ({', '.join(sorted(self._pending_checkpoint))})" for _ in [0]
                 if self._pending_checkpoint]
             self._unmark_saves()
             self._load_waiting = None
             self._pending_scalars, self._pending_checkpoint = {}, {}
+            if load is not None:
+                self._pending_checkpoint["load"] = load
+                self._load_waiting = (None,)
+                self._snapshot_due = True
+                self._each_snapshot = {} if isinstance(load.get("optimizers"), list) else None
+                self._each_lead_steps = 0
             return lost
         finally:
             if locked:
@@ -5110,6 +5131,16 @@ class Session:
         read alone, as `current_phase` is."""
         return self._closed
 
+    def state_dict(self) -> dict[str, Any]:
+        """A copy of committed progress for a full training checkpoint, or {} when unavailable."""
+        account = self._step_account
+        step = self._next_step
+        if (self._closed_call("state_dict()") or account.commit_cut is not None or account.step_depth
+                or account.update_pending or account.commit_abandoned is not None or step >= 2**63
+                or self._error is not None or step != self._next_step):
+            return {}
+        return {"version": 1, "run_id": self.run.run_id, "next_step": int(step)}
+
     @property
     def next_step(self) -> int:
         """The number the next step ended without `step=` takes: `init`'s `start_step` at first, one more than
@@ -5810,6 +5841,8 @@ class Session:
                     record["microbatches_noted"] = amps[i][_MICROBATCHES_NOTED]
             if amps is not None and amps[i]:
                 amp = amps[i]
+                if "resume_position" in amp:
+                    record["resume_position"] = amp["resume_position"]
                 by_scaler = "step_skipped" in amp and bool(amp["step_skipped"])
                 by_caller = bool(amp.get(_CALLER_SKIPPED))
                 flag, skipped_of = amp.get(_OPTIMIZER_SKIPPED), None
@@ -6148,7 +6181,7 @@ def _close_open_sessions() -> None:
             pass
 
 
-def _disabled_session(model: Any, run_id: Any, **given: Any) -> DisabledSession:
+def _disabled_session(model: Any, run_id: Any, *, exchanged: bool = False, **given: Any) -> DisabledSession:
     """The session `init` returns with capture off. Its rank is the process group's when one is
     initialised, else the launcher's variables' (`tracker._placement`); its device is the model's first
     parameter's, or None. Never raises.
@@ -6165,7 +6198,9 @@ def _disabled_session(model: Any, run_id: Any, **given: Any) -> DisabledSession:
         dist = sys.modules.get("torch.distributed")
         if dist is not None and dist.is_available() and dist.is_initialized():
             rank = int(dist.get_rank())
-            if dist.get_world_size() > 1 and rank == 0:
+            if exchanged:
+                pass
+            elif dist.get_world_size() > 1 and rank == 0:
                 try:
                     run_id = _manifest.check_run_id(run_id)
                 except (TypeError, ValueError):
@@ -6204,7 +6239,8 @@ def init(
     weights: bool | int | None = None,
     auto_step: bool = True,
     replica_group: Any = None,
-    start_step: int = 0,
+    start_step: int = _OMITTED,  # type: ignore[assignment]
+    resume_state: Mapping[str, Any] | RestoredProgress | None = _OMITTED,  # type: ignore[assignment]
     clip_norm: bool = True,
     replica_every: int = WEIGHT_EVERY,
     replica_projection: bool = True,
@@ -6489,15 +6525,17 @@ def init(
             the parameters or their names. With Megatron, which marks sharded weights with
             `tensor_model_parallel`, that is
             `lambda name, p: not getattr(p, "tensor_model_parallel", False)`.
-        start_step: the first step number. Pass the step you resume from, so a resumed
-            run does not repeat step numbers already written. An integer of 0 or more, by the
+        resume_state: a successfully restored training checkpoint containing the session's state_dict()
+            under "tensorquill", or RestoredProgress with independently verified next coordinates.
+            Omit for fresh runs and warm starts. A requested resume with no reliable coordinate
+            warns and disables capture. Saved progress wins over trainer and checkpoint counters.
+        start_step: an explicit first step number, including zero, overrides restored progress. An integer of 0 or more, by the
             rule `session.log`'s `step=` follows: a bool (`True` is an `int` in Python), a float
             or a string raises `TypeError`, a negative integer `ValueError`. Left at 0 when the
             rank's records file already holds training steps of this run ID, it is warned of once,
             on rank 0, with the last step written there: at `init`, or with `auto_step=False` at
             the first `session.step()` or `session.record_step()` and only when that step is
-            numbered 0 (no `step=`, or `step=0`). The step is never inferred from the file or a checkpoint
-            (docs/adr/sdk-capture/start-step-not-inferred.md). Only the last 1 MiB of a plain
+            numbered 0 (no `step=`, or `step=0`). The records file never determines the next step. Only the last 1 MiB of a plain
             `JsonlSink`'s file is read; with a gzip file, another sink, a second writer's file or a
             file whose last 1 MiB holds no training step of this run nothing is said
             (`capture_files._numbering_found`).
@@ -6701,6 +6739,13 @@ def init(
     _manifest.resolve_name(name, None)
     role = _manifest.resolve_role(role)
     run_id = _manifest.check_run_id(run_id)
+    position = {}
+    if resume_state is not _OMITTED:
+        run_id, position = _resume_start(resume_state, start_step, run_id)
+        if "next_step" in position:
+            start_step = position["next_step"]
+    elif start_step is _OMITTED:
+        start_step = 0
     tags, config = _manifest.clean_tags(tags), _manifest.clean_config(config)
     plan = _plan_session(
         model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
@@ -6711,9 +6756,39 @@ def init(
         dataset_readers=dataset_readers, checkpoint_readers=checkpoint_readers,
         attention_readers=attention_readers, gradient_readers=gradient_readers, router_readers=router_readers,
     )
+    shared = _capture_run(run_id, position) if _group_across_ranks() else None
+    if shared is not None and "_shared_step" in position:
+        expected = position.pop("_shared_step")
+        if run_id != shared.run_id and "saved_next_step" in position:
+            # The shared identity supersedes the local one. Retain independent host counters.
+            position.pop("saved_next_step")
+            position["reason"] = "saved progress belongs to a different run"
+            if position["source"] == "tensorquill":
+                position.pop("next_step")
+                for source in ("trainer", "checkpoint"):
+                    if (key := source + "_next_step") in position:
+                        position["source"], position["next_step"] = source, position[key]
+                        start_step = position[key]
+                        break
+        if type(expected) is not int or position.get("next_step") != expected:
+            position = {"reason": "resume does not match rank zero"}
+    if position:
+        if "next_step" not in position:
+            if plan.probe_ranks:
+                _probe_ranks.compare({"probe": False}, False)
+            _warn(f"TensorQuill cannot verify the resume position ({position['reason']}). "
+                  "Capture is off. Restore saved progress or give start_step explicitly.", stacklevel=2)
+            session = _disabled_session(model, run_id, exchanged=shared is not None,
+                                        every=every, auto_step=auto_step, probe_every=probe_every,
+                                        replica_every=replica_every, pinned_flush=pinned_flush, updates=updates)
+            return session
+        if "reason" in position:
+            _warn(f"TensorQuill: {position['reason']}. Using {position['source']} at {start_step}.", stacklevel=2)
     undo: list[Callable[[], Any]] = []
     try:
-        run = resolve_run(run_id)
+        run = shared or resolve_run(run_id)
+        if position:
+            plan = _replace(plan, resumed=True)
         fitted = _manifest.fit_run_id(run.run_id, run.source)
         if fitted != run.run_id:
             run = _replace(run, run_id=fitted)
@@ -6806,6 +6881,18 @@ def init(
         _undo(undo)
         raise
     session.manifest = run_manifest
+    if position:
+        session._resume_position = position
+        try:
+            if isinstance(resume_state, RestoredProgress):
+                if resume_state.folder is not None:
+                    session.checkpoint_files(resume_state.folder, event="load", record_folder=resume_state.record_folder)
+            elif isinstance(resume_state, Mapping):
+                session.checkpoint(resume_state, event="load")
+                if "load" not in session._pending_checkpoint:
+                    _warn("TensorQuill could not record the restored checkpoint.", stacklevel=2)
+        except Exception:
+            _warn("TensorQuill could not record the restored checkpoint.", stacklevel=2)
     if unwritable is not None:
         session._stop(unwritable[1], reason="sink_error", said=unwritable[0])
     if records_file is not None and run.rank == 0 and not _environment.quiet(quiet):

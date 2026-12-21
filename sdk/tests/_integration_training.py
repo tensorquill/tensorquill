@@ -182,7 +182,9 @@ def resumed_manual_fit(actual, plain, folder):
     opt.load_state_dict(state["optimizer_states"][0])
     note = load_manifest(state, model, model_state=state["state_dict"])
     scaler = torch.amp.GradScaler("cpu", init_scale=16.)
-    with tensorquill.init(model, start_step=3, scaler=scaler, data_wait=True, **capture(plain)) as session:
+    progress = tensorquill.RestoredProgress(state["callbacks"][callback.state_key],
+                                            checkpoint_next_step=state["global_step"])
+    with tensorquill.init(model, resume_state=progress, scaler=scaler, data_wait=True, **capture(plain)) as session:
         session.checkpoint_manifest(note, event="load", folder=folder)
         batch = next(iter(batches()))
         opt.zero_grad()
@@ -244,6 +246,66 @@ def hugging_face(actual, extra=None):
         callback.close()
 
 
+def resumed_update(name, actual, plain, folder):
+    """Reopen the same training state on both sides of a fresh process pair."""
+    from safetensors.torch import load_file
+
+    trainer = name == "trainer"
+    step = 3 if trainer else 1
+    model = Model()
+    if trainer:
+        from transformers import Trainer, TrainingArguments
+        from tensorquill.integrations.huggingface import TensorQuillCallback
+
+        folder = folder / "checkpoint-3"
+        args = TrainingArguments(output_dir=str(folder.parent), per_device_train_batch_size=2, max_steps=4,
+                                 gradient_accumulation_steps=2, lr_scheduler_type="constant", max_grad_norm=0.05,
+                                 use_cpu=True, save_strategy="no", disable_tqdm=True, report_to="none")
+        callback = TensorQuillCallback(record_folder=True, **capture(actual))
+        fit = Trainer(model=model, args=args, train_dataset=[examples()[0]] * 12, optimizers=(optimizer(model), None),
+                      callbacks=[callback])
+        try:
+            fit.train(resume_from_checkpoint=str(folder))
+        finally:
+            callback.close()
+    else:
+        from accelerate import Accelerator
+        from tensorquill.integrations.accelerator import load_accelerator_state, watch_accelerator
+
+        accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
+        model, opt = accelerator.prepare(model, optimizer(model))
+        restored = load_accelerator_state(accelerator, str(folder), record_folder=True)
+        with tensorquill.init(model, resume_state=restored, **capture(actual)) as session:
+            watch_accelerator(session, accelerator=accelerator, count_microbatches=True)
+            for batch in list(batches())[:2]:
+                with accelerator.accumulate(model):
+                    accelerator.backward(model(**batch)["loss"])
+                    if accelerator.sync_gradients:
+                        accelerator.clip_grad_norm_(model.parameters(), 0.05)
+                    opt.step()
+                    opt.zero_grad()
+
+    model = Model()
+    model.load_state_dict(load_file(folder / "model.safetensors"))
+    opt = optimizer(model)
+    opt.load_state_dict(torch.load(folder / ("optimizer.pt" if trainer else "optimizer.bin"), weights_only=True))
+    state = {"version": 1, "run_id": "twins", "next_step": step}
+    progress = tensorquill.RestoredProgress(state, trainer_next_step=step if trainer else None,
+                                            folder=folder, record_folder=True)
+    with tensorquill.init(model, data_wait=True, resume_state=progress, **capture(plain)) as session:
+        loader = DataLoader([examples()[0]] * 4, batch_size=2) if trainer else batches()
+        total = 0
+        for batch in list(loader)[:2]:
+            loss = model(**batch)["loss"] / 2
+            loss.backward()
+            total += loss.detach()
+        session.record_microbatches(2)
+        session.log({"train/loss": total})
+        nn.utils.clip_grad_norm_(model.parameters(), 0.05)
+        opt.step()
+        opt.zero_grad()
+
+
 if __name__ == "__main__":
     name, actual, plain, *more = sys.argv[1:]
     run = {"lightning": lightning, "accelerate": accelerate, "trainer": hugging_face}[name]
@@ -254,6 +316,8 @@ if __name__ == "__main__":
         plain_loop(Path(plain), name, folder)
         if name == "lightning":
             resumed_manual_fit(Path(actual).with_name("again.jsonl"), Path(plain).with_name("again.jsonl"), folder)
+        else:
+            resumed_update(name, Path(actual).with_name("again.jsonl"), Path(plain).with_name("again.jsonl"), folder)
     else:
         plain_loop(Path(plain), name)
         run(Path(actual))

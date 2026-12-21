@@ -59,7 +59,8 @@ SDK_METADATA = (
 SDIST_CRATE = ("hatch_build.py", "rust-toolchain.toml", "server/Cargo.toml", "server/Cargo.lock", "server/src/main.rs",
                "server/ui/index.html")
 SDK_INFO = "tensorquill-0.0.1.dist-info"
-PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integrations/accelerator.py",
+PACKAGE_FILES = ("tensorquill/integrations/__init__.py", "tensorquill/integrations/_progress.py",
+                 "tensorquill/integrations/accelerator.py",
                  "tensorquill/integrations/huggingface.py", "tensorquill/integrations/lightning.py",
                  "tensorquill/integrations/olmo_core.py", "tensorquill/readers/__init__.py",
                  "tensorquill/readers/_routers.py", "tensorquill/readers/accelerate.py",

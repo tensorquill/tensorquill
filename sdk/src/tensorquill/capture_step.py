@@ -429,6 +429,7 @@ class _StepAccount:
         self.foreign_stepped = False
         self.weight_check_owed = False
         self.step_depth = 0
+        self.update_pending = False
         self.outer_frame: tuple[int, Any, Any] | None = None
 
         self.consumed_verdicts: set[int] = set()
@@ -508,6 +509,8 @@ class _StepAccount:
                 self.followers = False
             if self.ends_step is None:
                 self.leading = optimizer is lead
+            if self.leading or self.ends_step is not None:
+                self.update_pending = True
             if self.leading:
                 try:
                     self.others_at_lead = tuple(weakref.ref(o) for o in self.since_lead)
@@ -1455,6 +1458,8 @@ class _StepAccount:
             self.pending_amp = {**self.pending_amp, _MICROBATCHES: counted if microbatches is None else microbatches}
             if microbatches is not None and counted and counted != microbatches:
                 self.pending_amp[_MICROBATCHES_NOTED] = counted
+        if s._resume_position is not None and not s._steps_committed:
+            self.pending_amp["resume_position"] = s._resume_position
         s._ring_amp.append(self.pending_amp)
         if s._data_timing:
             clock = time.perf_counter()
@@ -1489,6 +1494,7 @@ class _StepAccount:
             self.mend_abandoned()
             self.end_unrecorded(ticks)
             return
+        self.update_pending = False
         if s._phase != "train":
             s.set_phase("train")
         if probe_due:

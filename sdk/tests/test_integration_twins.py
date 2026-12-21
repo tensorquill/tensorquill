@@ -62,6 +62,11 @@ def compare_training(tmp_path, integration, *, extra=False):
     args = [tmp_path / "save"] if extra else []
     subprocess.run([sys.executable, worker, integration, actual, plain, *args], cwd=tmp_path, env=env,
                    check=True, timeout=120)
+    if extra and integration != "lightning":
+        resumed, = assert_same_records(actual.with_name("again.jsonl"), plain.with_name("again.jsonl"))
+        assert resumed["step"] == (1 if integration == "accelerate" else 3)
+        assert resumed["resume_position"]["source"] == "tensorquill"
+        assert "load" in resumed["checkpoint"]
     return assert_same_records(actual, plain) if extra else assert_same_training(actual, plain)
 
 

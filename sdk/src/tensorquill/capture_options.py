@@ -26,7 +26,7 @@ import math
 import numbers
 import os
 import sys
-from dataclasses import dataclass
+from dataclasses import KW_ONLY, dataclass
 from typing import Any, Callable, Mapping, Sequence
 
 import torch
@@ -46,6 +46,57 @@ from .data import _CheckpointReaders, _DatasetReaders
 
 
 WEIGHT_EVERY = 50
+_OMITTED = object()
+
+
+@dataclass(frozen=True)
+class RestoredProgress:
+    """Facts from a successful restore. Counts name the next update, on the session's axis."""
+
+    state: Mapping[str, Any] | None = None
+    _: KW_ONLY
+    trainer_next_step: int | None = None
+    checkpoint_next_step: int | None = None
+    folder: str | os.PathLike[str] | None = None
+    record_folder: bool = False
+
+
+def _resume_start(given: Any, start: Any, run_id: str | None) -> tuple[str | None, dict[str, Any]]:
+    """Prefer explicit numbering, then saved progress, then independently translated counters."""
+    facts: dict[str, Any] = {}
+    if start is not _OMITTED:
+        facts["start_step"] = _explicit_step(start, "start_step")
+    try:
+        state = given.state if isinstance(given, RestoredProgress) else given.get("tensorquill")
+        if state is not None:
+            version, saved_id, step = state.get("version"), state.get("run_id"), state.get("next_step")
+            if (type(version) is not int or version != 1 or type(saved_id) is not str
+                    or _manifest.run_id_problem(saved_id) or type(step) is not int or not 0 <= step < 2**63):
+                facts["reason"] = "invalid or unsupported saved progress"
+            elif run_id and saved_id != run_id:
+                facts["reason"] = "saved progress belongs to a different run"
+            else:
+                run_id = saved_id
+                facts["saved_next_step"] = step
+    except Exception:
+        facts["reason"] = "saved progress could not be read"
+    if isinstance(given, RestoredProgress):
+        for key, count in (("trainer_next_step", given.trainer_next_step),
+                           ("checkpoint_next_step", given.checkpoint_next_step)):
+            if type(count) is int and 0 <= count < 2**63:
+                facts[key] = count
+            elif count is not None:
+                facts["reason"] = "invalid restored counter"
+    for key, source in (("start_step", "start_step"), ("saved_next_step", "tensorquill"),
+                        ("trainer_next_step", "trainer"), ("checkpoint_next_step", "checkpoint")):
+        if key in facts:
+            value = facts[key]
+            if any(n != value for k, n in facts.items() if k != "reason"):
+                facts["reason"] = "resume counters disagree"
+            facts.pop("start_step", None)
+            return run_id, {"source": source, "next_step": value, **facts}
+    facts.setdefault("reason", "missing saved progress")
+    return run_id, facts
 
 
 CAPTURE_MODES: dict[str, dict[str, Any]] = {
@@ -214,6 +265,7 @@ class _Plan:
     entropy_refused: Any = None
     update_table: Any = None
     probe_ranks: bool = False
+    resumed: bool = False
     attention_readers: tuple[Any, ...] = ()
     gradient_readers: tuple[Any, ...] = ()
     dataset_readers: Any = None
@@ -288,7 +340,8 @@ def _plan_session(
     if not isinstance(every, bool) and isinstance(every, numbers.Integral) and int(every) < 1:
         raise ValueError("every must be at least 1")
     _explicit_step(every, "every", least=1)
-    _explicit_step(start_step, "start_step")
+    if start_step is not _OMITTED:
+        _explicit_step(start_step, "start_step")
     if isinstance(grads, bool):
         grad_every = 1 if grads else 0
     elif isinstance(grads, int) and grads >= 0:

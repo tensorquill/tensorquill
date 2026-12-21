@@ -529,15 +529,25 @@ def test_lightning_multi_optimizer_resume_axis(tmp_path, scaled):
             trainer.fit(Manual(), ckpt_path=path)
         assert trainer.global_step == limit
         assert all("microbatches" not in row for row in sink.records)
-        return trainer, [r["step"] for r in sink.records], [w for w in caught if "multiple optimizers" in str(w.message)]
+        return trainer, [r["step"] for r in sink.records], [w for w in caught if "multiple optimizers" in str(w.message)
+                                                                          or "resume position" in str(w.message)]
 
     first, steps, said = fit(8)
     assert not said and steps == list(range(8 if scaled else 4))
     path = tmp_path / "both.ckpt"
     first.save_checkpoint(path)
     _, resumed, said = fit(12, path)
-    assert resumed == list(range(8, 12 if scaled else 10))
-    assert len(said) == (0 if scaled else 1)
+    expected = list(range(8, 12) if scaled else range(4, 6))
+    assert resumed == expected and not said
+    state = torch.load(path, weights_only=False)
+    assert state["callbacks"][TensorQuillCallback().state_key]["next_step"] == len(steps)
+    state["callbacks"].pop(TensorQuillCallback().state_key)
+    legacy = tmp_path / "legacy.ckpt"
+    torch.save(state, legacy)
+    _, unknown, said = fit(12, legacy)
+    assert not unknown and len(said) == 1
+    _, manual, said = fit(12, legacy, start_step=len(steps))
+    assert manual == expected and not said
     _, explicit, said = fit(12, path, start_step=len(steps))
     assert not said and explicit == list(range(8, 12) if scaled else range(4, 6))
 
@@ -720,12 +730,18 @@ def test_overlapping_lightning_fit_leaves_outer_session_open(tmp_path):
             if batch_idx == 0:
                 session = capture.session
                 inner.fit(Module())
+                inner.save_checkpoint(tmp_path / "inner.ckpt")
+                saved = torch.load(tmp_path / "inner.ckpt", weights_only=False, map_location="cpu")
+                assert capture.state_key not in saved["callbacks"]
                 assert capture.session is session and not session.closed
             return super().training_step(batch, batch_idx)
 
     outer = _trainer(tmp_path / "outer", capture, logger=False)
     outer.fit(Outer())
     assert inner.global_step == outer.global_step == 4 and capture.session is None
+    inner.save_checkpoint(tmp_path / "reused.ckpt")
+    saved = torch.load(tmp_path / "reused.ckpt", weights_only=False, map_location="cpu")
+    assert capture.state_key not in saved["callbacks"]
     assert [r["step"] for r in sink.records] == list(range(4))
 
 

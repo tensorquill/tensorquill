@@ -5,6 +5,7 @@ Lightning is imported only by this module, so the core SDK keeps no dependency o
 
 from __future__ import annotations
 
+import sys
 import weakref
 from functools import wraps
 from pathlib import Path
@@ -16,6 +17,7 @@ import torch
 
 from .. import environment, router_registry as _router_registry
 from ..capture import Session, init
+from ..capture_options import RestoredProgress
 from ..disabled import DisabledSession
 from ..tracker import brief_error, warn_safely
 
@@ -77,11 +79,12 @@ class TensorQuillCallback(L.Callback):
       on rank 0 and passes it to `init`, which shares rank 0's run ID with every rank through
       the process group's store, so every rank writes under the tracker's run. A `run_id=`
       given to the callback wins over the logger's; with several ranks, rank 0's wins.
-    - **Steps** start at the restored global step unless you pass `start_step=`.
+    - **Steps** use an explicit `start_step=`, then saved callback progress,
+      then a verified single-optimizer checkpoint counter.
       Strategies that restore after setup (FSDP, DeepSpeed and model parallel) start
       capture after restoration, at sanity check start or, without that pass, at train start.
-      Lightning counts optimizer calls. For multiple optimizers without a scaler, give
-      `start_step` explicitly to continue TensorQuill's lead optimizer numbering.
+      Callback state preserves the session's numbering for multiple optimizers.
+      Older multi-optimizer checkpoints need an explicit `start_step`.
     - **Mixed precision.** With `precision="16-mixed"`, the plugin's `GradScaler` is passed
       as `scaler=`, so steps the scaler skips are counted and marked. Lightning gives
       `on_before_backward` the loss after the scaler multiplied it; the loss recorded is
@@ -128,14 +131,41 @@ class TensorQuillCallback(L.Callback):
         self._sanity: Any = None
         self._saving: tuple[Any, Any] | None = None
         self._loaded: dict[str, Any] | None = None
-        self._loaded_step = 0
+        self._loaded_step: int | None = None
+        self._restoring = False
+        self._progress: dict[str, Any] | None = None
+        self._finished: dict[str, Any] = {}
+        self._progress_owner: int | None = None
+
+    # Keep the inherited callback identity when Lightning checks duplicate registrations.
+    # This same object can be registered twice, but owns just one progress snapshot.
+    @wraps(L.Callback.state_dict)
+    def state_dict(self) -> dict[str, Any]:
+        try:
+            # Lightning supplies no trainer argument to state_dict. A reused callback
+            # may still be on another trainer's list when that trainer saves.
+            caller = sys._getframe(1)
+            if caller.f_code.co_name == "_call_callbacks_state_dict":
+                if id(caller.f_locals.get("trainer")) != self._progress_owner:
+                    return {}
+            progress = self.session.state_dict() if self.session is not None else self._finished
+            return {**super().state_dict(), **progress}
+        except Exception:
+            warn_safely("TensorQuill could not take a checkpoint progress snapshot.")
+            return {}
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        if self._restoring and self.session is None:
+            self._progress = state_dict
 
     def setup(self, trainer: L.Trainer, pl_module: L.LightningModule, stage: str) -> None:
         if self._fit_trainer is not None and self._fit_trainer is not trainer:
             warn_safely("TensorQuill callback is already recording another fit. Use one callback per trainer.")
             return
+        self._progress, self._finished, self._restoring = None, {}, False
         if stage == "fit":
             self._fit_trainer = trainer
+            self._progress_owner = id(trainer)
             self._deliveries.clear()
             try:
                 self._copies = max(1, sum(cb is self for cb in getattr(trainer, "callbacks", ())))
@@ -189,7 +219,7 @@ class TensorQuillCallback(L.Callback):
 
     def _start(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
         kwargs = dict(self.init_kwargs)
-        if kwargs.get("run_id") is None and trainer.is_global_zero:
+        if kwargs.get("run_id") is None and self._progress is None and trainer.is_global_zero:
             kwargs["run_id"] = _logger_run_id(trainer)
         try:
             scaler = getattr(trainer.precision_plugin, "scaler", None)
@@ -198,7 +228,16 @@ class TensorQuillCallback(L.Callback):
             scaler = None
         if scaler is not None:
             kwargs.setdefault("scaler", scaler)
-        kwargs.setdefault("start_step", max(trainer.global_step, self._loaded_step))
+        if self._restoring:
+            try:
+                single = len(trainer.optimizers) == 1
+            except Exception:
+                single = self._fit_trainer is None and self._loaded is not None
+            kwargs["resume_state"] = RestoredProgress(
+                self._progress, checkpoint_next_step=self._loaded_step if single else None)
+        else:
+            kwargs.setdefault("start_step", trainer.global_step)
+        self._restoring, self._progress = False, None
         kwargs.setdefault("data_wait", True)
         if self.metrics:
             kwargs.setdefault("mirror_scalars", False)
@@ -231,13 +270,6 @@ class TensorQuillCallback(L.Callback):
                                    and not isinstance(trainer.optimizers[0], torch.optim.LBFGS))
         except Exception:
             self._count_batches = False
-        if self._loaded_step and "start_step" not in self.init_kwargs and kwargs.get("scaler") is None:
-            try:
-                if len(trainer.optimizers) > 1:
-                    warn_safely("TensorQuill: with multiple optimizers, Lightning's restored global_step counts "
-                                "each optimizer call. Pass start_step to continue the lead optimizer's numbering.")
-            except Exception:
-                pass
         self._watch_saves(trainer)
         if self._loaded is not None:
             loaded, self._loaded, self._loaded_step = self._loaded, None, 0
@@ -379,18 +411,21 @@ class TensorQuillCallback(L.Callback):
                 return
         except Exception:
             return
+        if not environment.capture_on(self.init_kwargs.get("enabled")):
+            return
+        self._restoring, self._progress = True, None
         try:
             self._loaded = load_manifest(checkpoint, pl_module, model_state=checkpoint.get("state_dict"),
                                          checkpoint_readers=self.init_kwargs.get("checkpoint_readers"))
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
             self._loaded = None
             warn_safely(f"TensorQuillCallback could not take the note of the checkpoint loaded ({brief_error(error)}), so the load "
-                 "is not recorded; the resumed run is still numbered from the checkpoint's global_step")
+                 "is not recorded")
         try:
             step = checkpoint.get("global_step")
         except Exception:
             step = None
-        self._loaded_step = step if type(step) is int and 0 <= step < 2**63 else 0
+        self._loaded_step = step if type(step) is int and 0 <= step < 2**63 else None
 
     @_during_fit
     def on_fit_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
@@ -404,6 +439,8 @@ class TensorQuillCallback(L.Callback):
         """Closes the session and lets go of a checkpoint load still pending: a checkpoint already complete or a
         restore that failed can end the fit before `on_train_start`, and the load must not reach a later fit."""
         self._end_sanity()
+        self._finished = self.state_dict() if self.session is not None and exception is None else {}
+        self._progress, self._restoring = None, False
         self._fit_trainer = None
         if self._metrics is not None:
             logger, self._metrics = self._metrics, None

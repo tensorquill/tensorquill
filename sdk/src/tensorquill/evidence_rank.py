@@ -421,6 +421,7 @@ class RankJudge:
         self.slice_words = _ev_whole.SliceWords()
         self.skipped = _ev_steps._SkippedUpdates()
         self.microbatches = _ev_steps._Microbatches()
+        self.resume_position: dict[str, Any] | None = None
         self.memory = _ev_system._LatestMemory()
         self.top_k = _ev_moe._LastTopK()
         self.update = _ev_gradients._UpdateSpikes(self._grad_key, options["update_window"])
@@ -673,7 +674,13 @@ class RankJudge:
                 self.newest_ts = stamp
             if not self.has_scalars and record.get("scalars"):
                 self.has_scalars = True
-            self.step_attempts.setdefault(_ev_records._whole_attempt(record.get("attempt", 0)) or 0)
+            attempt = _ev_records._whole_attempt(record.get("attempt", 0)) or 0
+            if attempt not in self.step_attempts:
+                self.resume_position = None
+                if "resume_position" in record:
+                    self.resume_position = {**_ev_records.resume_position(record),
+                                            "attempt": attempt, "step": int(record["step"])}
+            self.step_attempts.setdefault(attempt)
             self.replica_records += _ev_replica._observation(record) is not None or _ev_common._held_spread_table(record) is not None
         self.inputs.feed(records)
         self.unread_columns.feed(records)
@@ -799,6 +806,8 @@ class RankJudge:
         refused = _ev_moe.refused_routers_entry(self.said["moe_refused"])
         if refused is not None:
             not_checked.append(refused)
+        if self.resume_position and self.resume_position.get("state") == "not_checked":
+            not_checked.append({"check": "resume_position", "reason": self.resume_position["reason"]})
         unread_routers = _ev_moe.routers_not_read_entry(self.routers_read.read)
         if unread_routers is not None:
             not_checked.append(unread_routers)
@@ -887,6 +896,7 @@ class RankJudge:
             "slices": self.slice_words.result(),
             "skipped_updates": self.skipped.result(),
             "microbatches": self.microbatches.result(),
+            "resume_position": self.resume_position,
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
             "measurements": self.measurements.blocks(),
@@ -1129,6 +1139,7 @@ def _build_evidence(
         **({"not_checked": not_checked} if not_checked else {}),
         **({"skipped_updates": skipped} if (skipped := parts["skipped_updates"]) else {}),
         **({"microbatches": counted} if (counted := parts.get("microbatches")) else {}),
+        **({"resume_position": dict(position)} if (position := parts.get("resume_position")) else {}),
         **({"checkpoint_tensors": tensors_block} if (tensors_block := _ev_checks.checkpoint_tensors_block(tensor_entries)) else {}),
         **({"resume_config": config_block} if (config_block := parts.get("resume_config")) else {}),
         **({"lines_left_out": left_out} if left_out else {}),

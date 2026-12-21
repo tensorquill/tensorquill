@@ -44,7 +44,7 @@ for batch in loader:
 session.close()                            # one JSON line a step in tensorquill-out/<run_id>.rank<rank>.jsonl
 ```
 
-**Resuming from a checkpoint?** Keep the same run ID and pass the next optimizer step to `tensorquill.init`. After 500 completed updates numbered 0 through 499, use `tensorquill.init(model, run_id=run_id, start_step=500)`. Omitting `start_step` restarts numbering at zero, and TensorQuill warns once at start when the run's records file already holds steps.
+**Resuming from a checkpoint?** Include `"tensorquill": session.state_dict()` when building your training checkpoint. Restore the model and optimizer first, then call `session = tensorquill.init(model, resume_state=checkpoint)`. A save after step 499 continues at 500 under the same run ID. If progress is unavailable, a requested resume leaves capture off unless you supply a trusted `start_step`. See the [checkpoint example](sdk/README.md).
 
 ## Reading a run
 

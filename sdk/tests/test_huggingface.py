@@ -584,3 +584,31 @@ def test_unreadable_trainer_notifications_warn_once_and_cleanup():
         assert callback.session is None and len(sink.records) == 2
     finally:
         callback.close()
+
+
+def test_trainer_restores_its_selected_progress(tmp_path):
+    def train(limit, resume=None, **options):
+        sink = tensorquill.MemorySink()
+        args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=limit, save_steps=2,
+                                               per_device_train_batch_size=2, gradient_accumulation_steps=2,
+                                               report_to="none", use_cpu=True, disable_tqdm=True)
+        callback = TensorQuillCallback(sink=sink, record_folder=True, **options)
+        trainer = transformers.Trainer(model=Model(), args=args, train_dataset=_data(), callbacks=[callback])
+        try:
+            trainer.train(resume_from_checkpoint=resume)
+        finally:
+            callback.close()
+        return sink.records
+
+    first = train(4, run_id="trainer-run", start_step=10)
+    assert [r["step"] for r in first] == [10, 11, 12, 13]
+    selected = tmp_path / "checkpoint-2"
+    again = train(4, str(selected))
+    assert [r["step"] for r in again] == [12, 13]
+    assert all(r["run_id"] == "trainer-run" and r["attempt"] != first[0]["attempt"] for r in again)
+    assert again[0]["resume_position"]["trainer_next_step"] == 2
+    assert [r["checkpoint"]["load"]["folder"] for r in again if "load" in r.get("checkpoint", {})] == [str(selected)]
+    (tmp_path / "checkpoint-4" / "tensorquill-progress.json").unlink()
+    legacy = train(6, True, run_id="legacy")
+    assert [r["step"] for r in legacy] == [4, 5]
+    assert legacy[0]["resume_position"]["source"] == "trainer"
