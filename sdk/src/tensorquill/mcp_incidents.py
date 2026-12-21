@@ -305,7 +305,11 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
         if isinstance(state, dict):
             for reason in state.get("reasons") or ():
                 if isinstance(reason, dict) and reason.get("code") == "capture_stopped" and own in reason.get("ranks", ()):
-                    answer["note"] = " ".join(filter(None, (answer.get("note"), reason.get("detail"))))
+                    stop = {"reason": reason.get("reasons", {}).get(str(own))}
+                    if str(own) in reason.get("steps", {}):
+                        stop["step"] = reason["steps"][str(own)]
+                    words = capture_stopped_words({own: stop})
+                    answer["note"] = " ".join(filter(None, (answer.get("note"), words)))
     answer["incident"] = incident
     _carry_blocks(opened["evidence"], answer, INCIDENT_BLOCKS.get(str(incident.get("kind")), ()),
                   ranks=(group.get("ranks") or []) if group is not None else None)

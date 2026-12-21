@@ -416,3 +416,21 @@ def test_a_later_writing_can_continue_the_previous_steps_gradient_excursion():
     judge = ev.RankJudge()
     assert judge.feed_all(lambda: (rows[:12], [], rows[12:])) == "ok"
     assert judge.evidence() == expected
+
+
+def test_incident_detail_limits_stop_coverage_to_the_selected_rank(tmp_path):
+    from tensorquill import sink
+
+    for rank, end in enumerate((7, 9)):
+        path = tmp_path / f"batch.rank{rank}.jsonl"
+        path.write_text("".join(json.dumps(row(i, rank=rank, **(BAD if i == 5 else {}))) + "\n"
+                                for i in range(end + 1)))
+        assert sink.write_stop_notice(path, run_id="batch", rank=rank, attempt=101,
+                                      reason=f"error-{rank}", step=end)
+    source = mcp.Source(ev.write_evidence(ev.all_ranks_evidence(tmp_path), tmp_path / "both.evidence.json"))
+    for rank, end in enumerate((7, 9)):
+        answer = mcp.get_incident(source, {"rank": rank, "id": "non_finite@5"})
+        assert answer["incident"]["batch"]["rank"] == rank
+        note = answer["note"]
+        assert f"error-{rank}" in note and f"step {end}" in note
+        assert f"error-{1-rank}" not in note
