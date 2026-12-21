@@ -1363,6 +1363,7 @@
     "every view module loads with the names it imports",
     "how long ago is said in seconds, minutes, hours or days",
     "liveness leads the verdict when the job stalled or a rank stopped",
+    "nonfinite_totals_use_the_recorded_gradient_series",
     "main.js writes no words of its own: the button's and the store's come from logic.js",
     "no offer of more incidents or more runs while last known",
     "no view decides a mark, a caption or a fact itself",

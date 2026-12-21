@@ -80,6 +80,8 @@ export function seriesFor(incident, stepRow) {
   }
   if (kind === "non_finite") {
     const gradient = Array.isArray(incident.gradients) && typeof incident.gradients[0] === "string" ? incident.gradients[0] : null;
+    if (gradient === "<total>") return { kind: "grad_norm", label: "Total gradient norm", rule: null };
+    if (gradient === "<total before clipping>") return { kind: "clip_grad_norm", label: "Total gradient norm before clipping", rule: null };
     if (gradient) return { kind: "param_grad", name: gradient, label: "Gradient norm of " + gradient, rule: null };
     const layer = Array.isArray(incident.layers) && typeof incident.layers[0] === "string" ? incident.layers[0] : null;
     if (layer) return { kind: "layer", name: layer + ".abs_max", label: "Largest activation of " + layer, rule: null };

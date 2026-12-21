@@ -19,6 +19,11 @@ function near(actual, expected, what) {
 }
 
 export const tests = {
+  "nonfinite_totals_use_the_recorded_gradient_series"() {
+    for (const [name, kind] of [["<total>", "grad_norm"], ["<total before clipping>", "clip_grad_norm"]]) {
+      equal(L.seriesFor({ kind: "non_finite", gradients: [name] }).kind, kind);
+    }
+  },
   "the clear part is whole only when every rank's current report reaches every stored step, all read, none left out"() {
     const at = (rank, report, last) => ({ rank, attempt: 1, last_step: last === undefined ? 169 : last, report: report === null ? null : { attempt: 1, last_step: report } });
     const joined = (list) => L.joinRanks(list, { ranks: list.map((rank) => ({ rank: rank.rank, attempt: 1, state: "finished", last_step: rank.last_step })) });
