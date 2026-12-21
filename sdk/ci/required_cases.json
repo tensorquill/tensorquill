@@ -1007,6 +1007,18 @@
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
     "tests/test_run_manifest.py::test_checkpoint_statements_reach_the_store_and_judge",
-    "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail"
+    "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
+    "tests/test_reader_evidence.py::test_unread_gradients_keep_both_reasons",
+    "tests/test_reader_evidence.py::test_registered_router_refusal_keeps_counted_neighbour",
+    "tests/test_reader_evidence.py::test_missing_router_logits_keep_choices[none]",
+    "tests/test_reader_evidence.py::test_missing_router_logits_keep_choices[partial]",
+    "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[partial]",
+    "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[none]",
+    "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[discovery]",
+    "tests/test_reader_evidence.py::test_attention_limits_in_cli_and_page[restore]",
+    "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[contents]",
+    "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[layout]",
+    "tests/test_reader_evidence.py::test_unread_checkpoint_keeps_resume_limit[tensors]",
+    "tests/test_reader_evidence.py::test_failed_dataset_identity_is_not_borrowed"
   ]
 }
