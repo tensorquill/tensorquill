@@ -145,8 +145,9 @@ from .capture_routers import (
 )
 from .capture_transfer import (
     _Block, _cpu_copy, PINNED_BUFFERS, _PINNED_ALIGN, _PINNED_MIN_BYTES,
-    _record_stream, _CudaCopies, _pinned_backend, _PinnedPool, _Moves, _Transfer, _Pending, _loss_rows, _scalars_gather,
-    _scalars_settle, _checkpoints_gather, _checkpoints_settle, _scalars_to_cpu, _data_gather, _data_settle,
+    _record_stream, _CudaCopies, _pinned_backend, _PinnedPool, _Moves, _Transfer, _Pending, _LossBatch, _loss_rows,
+    _scalars_gather, _scalars_settle, _checkpoints_gather, _checkpoints_settle, _scalars_to_cpu,
+    _data_gather, _data_settle,
 )
 from .capture_files import (
     _undo, _open_default_sink, _open_records_file, _shown, _brief_error, _restore_file,
@@ -4413,14 +4414,22 @@ class Session:
         )
 
     def _step_scalar_rows(self) -> list[dict[str, Any]]:
-        """Reuse the writer's loss value unless an explicit log has since replaced the scalar."""
+        """Reuse the writer's loss value. A late sum also stays out of the blocking scalar copy."""
         rows = self._ring_scalars
         for i, amp in enumerate(self._ring_amp):
-            if amp.get("loss_log") and rows[i].get(amp["loss_name"]) is amp["loss_value"]:
-                if rows is self._ring_scalars:
-                    rows = rows.copy()
-                rows[i] = rows[i].copy()
-                del rows[i][amp["loss_name"]]
+            if not amp.get("loss_log"):
+                continue
+            name = amp["loss_name"]
+            value = rows[i].get(name)
+            if not isinstance(value, torch.Tensor):
+                continue
+            if rows is self._ring_scalars:
+                rows = rows.copy()
+            rows[i] = rows[i].copy()
+            if value is amp["loss_value"]:
+                del rows[i][name]
+            else:
+                rows[i][name] = _LossBatch([value])
         return rows
 
     def _gather_ring(
@@ -5959,7 +5968,9 @@ class Session:
                 record["scalars"] = scalars[i]
             if "training_loss" in record and amps[i]["loss_log"]:
                 note = record["training_loss"]
-                record.setdefault("scalars", {}).setdefault(note["name"], note["value"])
+                logged = record.setdefault("scalars", {}).setdefault(note["name"], note["value"])
+                if isinstance(logged, _LossBatch):
+                    record["scalars"][note["name"]] = logged.value(0)
             if waits is not None and waits[i] is not None:
                 record["data_wait"] = waits[i][0]
                 if waits[i][1] is not None:

@@ -66,6 +66,19 @@ def test_training_loss_belongs_to_the_completed_update(monkeypatch):
                 session.step()
         controls.append(list(copied))
     assert controls[1] == controls[2] == controls[0]
+    for every in (1, 3):
+        controls = []
+        for identify in (False, True):
+            copied.clear()
+            sink = tq.MemorySink()
+            with tq.init(model, sink=sink, auto_step=False, every=every) as session:
+                if identify:
+                    session.record_training_loss(torch.tensor(2.), log=True)
+                session.step()
+                session.log_after_step({"train/loss": 3}, add=True)
+            assert sink.records[0]["scalars"]["train/loss"] == (5 if identify else 3)
+            controls.append(list(copied))
+        assert controls[1] == controls[0]
     for manual in (False, True):
         for planted in (True, False):
             sink = tq.MemorySink()
@@ -136,10 +149,12 @@ def test_committed_loss_wins_over_the_tracker_but_respects_explicit_logs(monkeyp
             with session.phase("eval"):
                 tracker.module.log({"objective": 60, "validation": 7})
             if step == 2:
-                session.log_after_step({"objective": 3}, add=True)
+                session.log_after_step({"objective": 3, "other": torch.tensor(16777217., dtype=torch.float64)},
+                                       add=True)
         tracker.module.log({"objective": 80})
     assert [row["scalars"]["objective"] for row in sink.records] == [2., 17, 5., 2.]
     assert [row["scalars"]["validation"] for row in sink.records] == [7] * 4
+    assert sink.records[2]["scalars"]["other"] == 16777217.
     assert [tq.training_loss(row)["value"] for row in sink.records] == [2.] * 4
 
 
