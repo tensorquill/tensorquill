@@ -30,7 +30,7 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 12967, "cpu-3.14-2.15": 13150, "extras": 13753,
+        "cpu-3.11-2.6": 12967, "cpu-3.14-2.15": 13150, "extras": 13754,
         "server": 13834, "frameworks": 67, "olmo-core": 181, "trackers": 21}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]

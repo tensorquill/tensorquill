@@ -686,3 +686,30 @@ def test_accelerate_restores_selected_progress(tmp_path):
     assert foreign.read_bytes() == b'{"files":0,"state":{}}'
     with pytest.warns(RuntimeWarning, match="resume position"):
         assert tensorquill.init(model, resume_state=missing).next_step is None
+
+
+def test_failed_backward_clears_the_previous_microbatch():
+    import warnings
+
+    acc, model, opt = _setup()
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink) as session:
+        watch_accelerator(session, accelerator=acc, count_microbatches=True)
+        for fail in ("backward", "context"):
+            acc.backward(model[0].weight.sum() * 0 + 100)
+            with warnings.catch_warnings():
+                warnings.simplefilter("error")
+                if fail == "backward":
+                    with pytest.raises(RuntimeError, match="does not require grad"):
+                        acc.backward(torch.tensor(7.))
+                else:
+                    with pytest.raises(ValueError, match="discard"):
+                        with acc.accumulate(model):
+                            raise ValueError("discard")
+            opt.zero_grad()
+            for value in (1., 2.):
+                acc.backward(model[0].weight.sum() * 0 + value)
+            opt.step()
+            opt.zero_grad()
+    assert [r["scalars"]["train/loss"] for r in sink.records] == [3., 3.]
+    assert [r["microbatches"] for r in sink.records] == [2, 2]

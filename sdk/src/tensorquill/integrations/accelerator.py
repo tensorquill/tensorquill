@@ -63,6 +63,15 @@ class Watch:
             self.session.unwatch_loaders()
         _restore_if_unused()
 
+    def _discard_group(self) -> None:
+        self._backward_total = 0
+        self._loss = None
+        if self._count_microbatches:
+            try:
+                self.session.record_microbatches(None)
+            except Exception:
+                _warn_observers([self], "interrupted accumulation")
+
     def _add_loss(self, loss: Any, accumulation_steps: int, step: int) -> None:
         """Count `loss` once its `Accelerator.backward` has returned; `step` is the session's step
         when that backward began."""
@@ -244,15 +253,13 @@ def _clip_grad_norm(original: Any, self: Any, parameters: Any, *args: Any, **kwa
 @contextmanager
 def _accumulate(original: Any, self: Any, *args: Any, **kwargs: Any) -> Any:
     """An interrupted commit rolls the step number back. Discard this abandoned window too."""
-    watched = [(w, w._count_step, w._backward_total, w._loss) for w in _owners(self)]
+    watched = [w for w in _owners(self) if w.session.current_phase == "train"]
     try:
         with original(self, *args, **kwargs) as value:
             yield value
     except BaseException:
-        for watch, step, count, loss in watched:
-            if watch._loss is not loss or (watch._count_step, watch._backward_total) != (step, count):
-                watch._backward_total = 0
-                watch._loss = None
+        for watch in watched:
+            watch._discard_group()
         raise
 
 
@@ -262,6 +269,8 @@ def _backward(original: Any, self: Any, loss: Any, **kwargs: Any) -> Any:
     try:
         result = original(self, loss, **kwargs)
     except BaseException:
+        for watch, _ in watched:
+            watch._discard_group()
         _restore_if_unused()
         raise
     for watch, step in watched:

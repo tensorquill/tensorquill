@@ -785,7 +785,8 @@
     "tests/test_lightning.py::test_unreadable_compiler_context_does_not_add_hooks_or_raise",
     "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step",
     "tests/test_accelerator.py::test_accelerate_restores_selected_progress",
-    "tests/test_huggingface.py::test_trainer_restores_its_selected_progress"
+    "tests/test_huggingface.py::test_trainer_restores_its_selected_progress",
+    "tests/test_accelerator.py::test_failed_backward_clears_the_previous_microbatch"
   ],
   "frameworks": [
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
