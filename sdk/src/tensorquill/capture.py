@@ -2415,8 +2415,15 @@ class Session:
                     if locked:
                         self._give()
                 # Device arithmetic stays outside the lock. Retry if another log changed a summand.
-                update = {name: before[name] + value if name in before else value
-                          for name, value in converted.items()}
+                update = converted.copy()
+                for name, value in converted.items():
+                    if name in before:
+                        prior = before[name]
+                        # A committed loss can still be FP32. Match the precision of session.log.
+                        if (isinstance(prior, torch.Tensor) and prior.dtype == torch.float32
+                                and prior.device.type != "mps"):
+                            prior = prior.double()
+                        update[name] = prior + value
                 if any(type(total) is int and abs(total) >= _TOO_MANY_DIGITS for total in update.values()):
                     break
         except Exception:  # noqa: BLE001  a failed report must not stop training

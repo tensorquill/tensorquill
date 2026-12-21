@@ -157,6 +157,15 @@ def test_committed_loss_wins_over_the_tracker_but_respects_explicit_logs(monkeyp
     assert sink.records[2]["scalars"]["other"] == 16777217.
     assert [tq.training_loss(row)["value"] for row in sink.records] == [2.] * 4
 
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), run_id="added", auto_step=False, sink=sink, every=2) as session:
+        for term in (16777215, 1e40):
+            session.record_training_loss(torch.tensor(2.), log=True)
+            session.step()
+            session.log_after_step({"train/loss": term}, add=True)
+    assert [row["scalars"]["train/loss"] for row in sink.records] == [16777217., 1e40]
+    assert [tq.training_loss(row)["value"] for row in sink.records] == [2., 2.]
+
 
 def test_training_loss_isolated_on_error_and_close(monkeypatch):
     from test_session_reads import _Cut, _cut_the_step_end_after_its_number_is_taken
