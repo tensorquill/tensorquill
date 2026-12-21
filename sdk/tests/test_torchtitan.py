@@ -551,7 +551,7 @@ def test_restore_needs_the_live_state_owners_and_this_load(tmp_path, monkeypatch
     assert not sink.records
 
 
-@pytest.mark.parametrize("case", ["selector", "no consent", "unknown folder"])
+@pytest.mark.parametrize("case", ["selector", "no consent", "unknown folder", "update hook"])
 def test_load_evidence_survives_optional_observation_failures(tmp_path, monkeypatch, case):
     from _titan_cpu import config, checkpoints
     from tensorquill.integrations.torchtitan import build_trainer
@@ -572,7 +572,9 @@ def test_load_evidence_survives_optional_observation_failures(tmp_path, monkeypa
         raise RuntimeError("observer failed")
 
     monkeypatch.setattr(engine.checkpointer, "load", load)
-    if case == "unknown folder":
+    if case == "update hook":
+        monkeypatch.setattr(next(iter(engine.optim.optimizers)), "register_step_post_hook", fail)
+    elif case == "unknown folder":
         monkeypatch.setattr(filesystem, "join", fail)
     try:
         engine.load_checkpoint()

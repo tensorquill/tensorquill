@@ -206,11 +206,12 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             if init_kwargs.get("probe") is not None and isinstance(self.loss_fn, ChunkedLossWrapper):
                 tq.warn_safely("TensorQuill: lm_head is called by chunked loss outside the decoder probe. "
                                "Output logits, log Z and the BF16/FP32 logit gap are unavailable.")
-            observe_trainer()
-            if session.updates:
-                hook = next(iter(self.optim.optimizers)).register_step_post_hook(updated)
             if loaded:
-                checkpoint(self.checkpointer, "load", start - 1, selector)
+                observe("load", checkpoint, self.checkpointer, "load", start - 1, selector)
+            observe("trainer observers", observe_trainer)
+            if session.updates:
+                optimizer = next(iter(self.optim.optimizers))
+                hook = observe("update hook", optimizer.register_step_post_hook, updated)
 
         def forward_backward(self, *, microbatch_groups, **kwargs):
             nonlocal started
