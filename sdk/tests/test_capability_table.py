@@ -338,9 +338,22 @@ def _access(token):
     return key, call
 
 
-def _method_keywords(file):
-    return {node.lineno: {arg.arg for arg in node.args.args + node.args.kwonlyargs}
-            for node in ast.walk(ast.parse(file.read_bytes())) if isinstance(node, ast.FunctionDef)}
+def _method_signatures(file):
+    return {node.lineno: node.args for node in ast.walk(ast.parse(file.read_bytes()))
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))}
+
+
+def _check_arguments(where, key, call, args):
+    positional = [arg.arg for arg in args.posonlyargs + args.args][1:]
+    keywords = {kw.arg for kw in call.keywords}
+    if unknown := keywords - {arg.arg for arg in args.args + args.kwonlyargs}:
+        raise ValueError(f"{where}: unknown arguments on {key}: {unknown}")
+    if any(isinstance(a, ast.Constant) and a.value is Ellipsis for a in call.args):
+        return
+    required = set(positional[:len(positional) - len(args.defaults)])
+    required.update(a.arg for a, default in zip(args.kwonlyargs, args.kw_defaults) if default is None)
+    if missing := required - set(positional[:len(call.args)]) - keywords:
+        raise ValueError(f"{where}: {key} missing required arguments {sorted(missing)}")
 
 
 def check_table(markdown, api, sdk):
@@ -373,9 +386,8 @@ def check_table(markdown, api, sdk):
                 if key.startswith("s."):
                     file = sdk / "src/tensorquill" / api[key].file
                     if file not in parameters:
-                        parameters[file] = _method_keywords(file)
-                    if unknown := keywords - parameters[file][api[key].line]:
-                        raise ValueError(f"{where}: unknown arguments on {key}: {unknown}")
+                        parameters[file] = _method_signatures(file)
+                    _check_arguments(where, key, call, parameters[file][api[key].line])
                 elif column != 3:
                     for keyword in keywords:
                         option = f"{key}.{keyword}"
