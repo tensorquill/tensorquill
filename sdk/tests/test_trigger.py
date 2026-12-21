@@ -137,8 +137,7 @@ def test_a_planted_failure_in_a_growing_file_starts_the_command_once(tmp_path, h
         "event": "incident", "version": 1, "id": "r/rank0/non_finite/30", "mcp_id": "r/rank0/non_finite@30", "attempt": 1,
         "sent_at_ms": payload["sent_at_ms"], "run_id": "r", "evidence": str(out.resolve()),
         "run_state": "unhealthy", "kind": "non_finite", "class": "invariant", "step": 30, "rank": 0, "ranks": [0],
-        "new_ranks": [0], "assessment": None, "summary": "NaN or Inf at step 30 in <total>",
-        "incident": {**incident, "batch": {key: value for key, value in incident["batch"].items() if key != "references"}},
+        "new_ranks": [0], "assessment": None, "summary": "NaN or Inf at step 30 in <total>", "incident": incident,
     }
     # The command inherits the watcher's environment, so a `TENSORQUILL_*` variable the watcher
     # itself was started with (CI's server job sets `TENSORQUILL_SERVER_BIN`) is there unchanged.
@@ -1219,8 +1218,7 @@ def test_watchers_of_a_servers_store_fire_once_for_one_rank_and_once_for_all_ran
         (group,) = written["incident_groups"]
         payload = calls()[0]["payload"]
         assert (payload["kind"], payload["step"], payload["rank"], payload["ranks"]) == ("non_finite", 40, None, [0, 1, 2])
-        sent = {key: value for key, value in group["incident"]["batch"].items() if key != "references"}
-        assert payload["incident"] == {**group["incident"], "batch": sent} and payload["evidence"] == str(out.resolve())
+        assert payload["incident"] == group["incident"] and payload["evidence"] == str(out.resolve())
         assert calls()[0]["env"]["TENSORQUILL_INCIDENT_RANKS"] == "0-2"
         assert (tmp_path / "all.fired.json").exists()
         # A restart of that watcher, with more steps stored meanwhile: nothing more.

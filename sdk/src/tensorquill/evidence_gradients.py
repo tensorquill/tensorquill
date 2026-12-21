@@ -16,7 +16,6 @@ from typing import Any, Iterable, Mapping
 
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
-from . import evidence_batches as _ev_batches
 from . import evidence_moe as _ev_moe
 
 
@@ -99,10 +98,7 @@ class _GradSpikes:
     Only what the rules read is kept (lane AD11): the last `window + 1` totals (`baseline` and the
     score read `[-window:]`, and the parameter path's `total_window` the `window` before the
     newest), each parameter's last `window` norms (`_spiking_parameters`), its `_Baseline`, the
-    count of totals for `min_history`, and the first 20 spike steps with their count. A parameter's
-    excursion is reported some steps after the one it is dated at, so what it began with, the batch of
-    that record among it, is kept until it ends: one `batch` a record, shared by the parameters that
-    rose on it, and none once the incident is made."""
+    count of totals for `min_history`, and the first 20 spike steps with their count."""
 
     def __init__(self, key: str, *, factor: float = _ev_common.SPIKE_FACTOR, window: int = _ev_common.SPIKE_WINDOW,
                  min_history: int = _ev_common.SPIKE_MIN_HISTORY, sustain: int = _ev_common.SPIKE_SUSTAIN) -> None:
@@ -125,7 +121,6 @@ class _GradSpikes:
                 continue
             total = _ev_system._number(record.get(key))
             totals = list(self.totals)
-            batch: dict[str, Any] | None = None
             baseline = _ev_system._median(totals[-window:]) if self.total_count >= min_history else None
             if baseline is not None and baseline > 0 and total >= factor * baseline:
                 self.spike_count += 1
@@ -139,7 +134,6 @@ class _GradSpikes:
                         "ratio": total / baseline,
                         **_ev_common.robust_score(total, totals[-window:]),
                         "parameters": _spiking_parameters(record, per_param, factor, window),
-                        "batch": _ev_batches.batch_identity(record),
                     }
             self.totals.append(total)
             self.total_count += 1
@@ -165,10 +159,8 @@ class _GradSpikes:
                         if own.last_step is not None and step != own.last_step + 1:
                             own.count = 0
                         if own.count == 0:
-                            if batch is None and self.first is None:
-                                batch = _ev_batches.batch_identity(record)
                             own.start = {
-                                "step": step, "batch": batch, "total": total, "total_baseline": baseline,
+                                "step": step, "total": total, "total_baseline": baseline,
                                 "total_window": totals[-(window + 1):-1],
                                 "parameter": {"name": name, "grad_norm": norm, "baseline": usual,
                                               "ratio": norm / usual, **_ev_common.robust_score(norm, own.values),
@@ -179,7 +171,7 @@ class _GradSpikes:
                         if own.count == sustain and own.start is not None:
                             lasted.append(own.start)
                         continue
-                own.count, own.start = 0, None
+                own.count = 0
                 own.last_step = step
                 own.keep(norm, window)
             if lasted and self.first is None:
@@ -196,7 +188,6 @@ class _GradSpikes:
                     "parameters": parameters[:10],
                     "trigger": "parameter",
                     "sustained": sustain,
-                    "batch": starts[0]["batch"],
                 }
 
     def _span_unjudged(self, step: int) -> None:
@@ -411,7 +402,6 @@ class _UpdateSpikes:
                                 "grad_norm_before": then, "grad_rise": rise, "parameters": moved[:10],
                                 **({"lr": lr} if lr is not None else {}),
                                 **({"lr_before": lr_before} if lr_before is not None else {}),
-                                "batch": _ev_batches.batch_identity(record),
                             }
             before = (attempt, total, own, grads, _ev_common._lr_list(record), calls)
         if before is not None and before[3] is not None:

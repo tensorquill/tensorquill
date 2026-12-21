@@ -26,7 +26,7 @@ import pytest
 from tensorquill import evidence as ev
 from tensorquill import mcp_server
 
-NAN = {"kind": "non_finite", "step": 5, "layers": ["a"], "grads": [], "batch": ev.batch_identity({"step": 5})}
+NAN = {"kind": "non_finite", "step": 5, "layers": ["a"], "grads": []}
 STOPPED_WORDS = "rank 1's capture stopped while training went on (sink_error, after committing step 7)"
 STATES = ("capture_stopped", "lost", "unresponsive", "reconnecting")
 

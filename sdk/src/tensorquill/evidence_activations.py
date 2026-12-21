@@ -17,7 +17,6 @@ from typing import Any, Iterable, Mapping
 
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
-from . import evidence_batches as _ev_batches
 from . import evidence_moe as _ev_moe
 
 
@@ -133,14 +132,12 @@ class _ActivationAnomalies:
         self.found: dict[str, dict[str, Any]] = {}
         self.counts: dict[str, int] = {}
 
-    def _report(self, kind: str, step: int, hits: list[dict[str, Any]],
-                record: Mapping[str, Any] | None = None) -> None:
+    def _report(self, kind: str, step: int, hits: list[dict[str, Any]]) -> None:
         if not hits:
             return
         self.counts[kind] = self.counts.get(kind, 0) + 1
         if kind not in self.found:
-            self.found[kind] = {"kind": kind, "step": step, "modules": hits[:20], "affected": len(hits),
-                                **({"batch": _ev_batches.batch_identity(record)} if record is not None else {})}
+            self.found[kind] = {"kind": kind, "step": step, "modules": hits[:20], "affected": len(hits)}
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         history, rows, baselines = self.history, self.rows, self.baselines
@@ -187,7 +184,7 @@ class _ActivationAnomalies:
                     now_zero = _ev_system._median([p[2] for p in last])
                     if now_zero - base_zero >= _ev_common.ACT_DEAD_RISE:
                         dead.append({"module": name, "baseline": base_zero, "recent": now_zero})
-            self._report("activation_spike", step, _first_in_forward_pass_leads(spikes), record)
+            self._report("activation_spike", step, _first_in_forward_pass_leads(spikes))
             self._report("activation_drift", step, drifts)
             self._report("dead_activations", step, dead)
 

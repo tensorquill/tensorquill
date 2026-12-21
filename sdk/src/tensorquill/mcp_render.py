@@ -24,7 +24,6 @@ from typing import Any, Iterable, Mapping
 from . import runs_not_stored as _runs_not_stored
 from .kind_support import PROVEN_WORDS, _incident_proven
 from .evidence_common import NO_PEER_WORDS
-from .evidence_batches import batch_of, without_references
 from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
 from .evidence_all_ranks import all_ranks_kinds
 from .evidence_kinds import incident_class
@@ -146,9 +145,6 @@ def _brief(entry: Mapping[str, Any]) -> dict[str, Any]:
         out["training_loss"] = incident["training_loss"]
         if "step_skipped" in incident:
             out["step_skipped"] = incident["step_skipped"]
-    batch = batch_of(incident)
-    if batch is not None:
-        out["batch"] = without_references({"kind": incident["kind"], "batch": batch})["batch"]
     group = entry.get("group")
     if group is not None:
         ranks = group.get("ranks") or []

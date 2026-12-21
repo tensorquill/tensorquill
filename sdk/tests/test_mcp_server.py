@@ -234,10 +234,9 @@ def write_capture(path: Path, records: list[dict], tail: str = "") -> Path:
 SPIKE = {
     "kind": "grad_spike", "step": 40, "grad_norm": 9.0, "baseline": 1.0, "ratio": 9.0,
     "parameters": [{"name": "blocks.1.weight", "grad_norm": 8.9, "baseline": 0.4, "ratio": 22.25, "rising_since": 40}],
-    "spike_count": 1, "spike_steps": [40], "batch": ev.batch_identity({"step": 40}),
+    "spike_count": 1, "spike_steps": [40],
 }
-NOT_FINITE = {"kind": "non_finite", "step": 55, "layers": ["blocks.2"], "gradients": [],
-              "batch": ev.batch_identity({"step": 55})}
+NOT_FINITE = {"kind": "non_finite", "step": 55, "layers": ["blocks.2"], "gradients": []}
 RESUMED = {
     "kind": "resume_lr_change", "step": 30, "resumes": 1, "note": "an observation: some restarts change the schedule on purpose",
     "changes": [{"step": 30, "previous_attempt": 1, "basis": "same_step", "expected_lr": [1e-3], "resumed_lr": [5e-4],

@@ -15,7 +15,6 @@ from typing import Any, Mapping
 
 from . import compact as _compact
 from .evidence_common import ATTN_KINDS, _router_total
-from .evidence_batches import batch_of
 from .evidence_status import capture_stopped_words
 from .mcp_source import ToolError, _ranges, Source, _integer
 from .mcp_render import (
@@ -290,8 +289,7 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
             )
     elif entry.get("run_level"):
         answer["ranks"] = {"on_ranks": "the run as a whole"}
-    batch = batch_of(incident)
-    answer["incident"] = incident if batch is None else {**incident, "batch": batch}
+    answer["incident"] = incident
     _carry_blocks(opened["evidence"], answer, INCIDENT_BLOCKS.get(str(incident.get("kind")), ()),
                   ranks=(group.get("ranks") or []) if group is not None else None)
     kind_keys = _kind_check_keys(opened["evidence"], [incident.get("kind")])

@@ -246,8 +246,7 @@ def store(tmp_path: Path) -> Path:
         folder = run / f"rank={entry['rank']}" / "attempt=1"
         folder.mkdir(parents=True)
         (folder / "part-00000000-00000009.parquet").write_bytes(b"")
-        incidents = [{"kind": "non_finite", "step": 5, "layers": ["a"], "grads": [],
-                      "batch": ev.batch_identity({"step": 5})}] if entry["rank"] == 1 else []
+        incidents = [{"kind": "non_finite", "step": 5, "layers": ["a"], "grads": []}] if entry["rank"] == 1 else []
         (folder.parent / "incidents.json").write_text(json.dumps({
             "schema_version": 1, "source": "tensorquill-server", "run_id": STORE_RUN, "rank": entry["rank"],
             "attempt": 1, "last_step": 9, "steps": 10, "incidents": incidents, "checked": list(ev.SERVER_KINDS),

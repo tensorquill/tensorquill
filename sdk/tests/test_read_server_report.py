@@ -179,8 +179,7 @@ def test_a_report_whose_checked_or_thresholds_has_another_type_is_unusable(tmp_p
 # --- Reports with incidents this version cannot read whole (AUDIT.md B-17, Dec 6, 2026) ----------
 
 
-@pytest.mark.parametrize("incidents", [
-    [{"kind": "grad_spike", "step": 3, "batch": ev.batch_identity({"step": 3})}], [{"step": 3}]], ids=["no-parameters", "no-kind"])
+@pytest.mark.parametrize("incidents", [[{"kind": "grad_spike", "step": 3}], [{"step": 3}]], ids=["no-parameters", "no-kind"])
 def test_an_incident_lacking_a_key_is_listed_and_ends_no_reader(tmp_path, incidents):
     """A stored incident lacking a key its sentence reads ended the watcher and the summaries with KeyError until
     Dec 6, 2026; it is listed with the plain line, as `judge.incident_sentence` already gave it."""

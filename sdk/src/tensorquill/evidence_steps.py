@@ -16,7 +16,6 @@ from typing import Any, Iterable, Mapping
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_records as _ev_records
-from . import evidence_batches as _ev_batches
 
 
 SKIPPED_BY = ("caller", "scaler", "both")
@@ -490,8 +489,7 @@ def microbatches(records: Iterable[Mapping[str, Any]]) -> dict[str, Any] | None:
     stated count differs from its `data()` notes made in phase `train` (`microbatches_noted`): how many such steps,
     the first, and its two counts (`stated`, `noted`), and `batches_differ`, only where some record's notes of every
     phase (`data.batches`, an evaluation's included) number above 0 and other than both its count and its training
-    notes, or are as many as its count and none of them training's (`data.train_batches` of 0): how many such steps,
-    the first, and its `count` and `batches`. None unless a record carries
+    notes: how many such steps, the first, and its `count` and `batches`. None unless a record carries
     `microbatches`, so the evidence of a capture written before the count is what it was. A scalar row (a non-null
     `seq`) is no step and is not counted. It raises nothing and changes no kind's verdict."""
     return _Microbatches().feed(r for r in records if isinstance(r, Mapping) and r.get("seq") is None).result()
@@ -528,8 +526,8 @@ class _Microbatches:
                 self.differs["steps"] += 1
             data = record.get("data")
             batches = data.get("batches") if isinstance(data, Mapping) else None
-            if (isinstance(batches, int) and not isinstance(batches, bool) and batches > 0 and batches != noted
-                    and (batches != count or data.get("train_batches") == 0)):
+            if (isinstance(batches, int) and not isinstance(batches, bool) and batches > 0 and batches != count
+                    and batches != noted):
                 step = int(record["step"])
                 if self.batches_differ is None:
                     self.batches_differ = {"steps": 0, "first_step": step, "count": count, "batches": batches}
@@ -688,7 +686,6 @@ class _NonFinite:
                     "layers": bad_layers,
                     "gradients": bad_grads,
                     **({"training_loss": loss, **skip} if bad_loss else {}),
-                    "batch": _ev_batches.batch_identity(record),
                 }
 
     def result(self) -> dict[str, Any] | None:

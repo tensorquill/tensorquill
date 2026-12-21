@@ -7,7 +7,7 @@ parameter drift.
 
 Since Dec 6, 2026 most of the code lives in modules split from this one, each of which imports only
 modules before it in this order: `evidence_common`, `evidence_frozen`, `evidence_kinds`, `evidence_records`,
-`evidence_batches`, `evidence_moe`, `evidence_steps`, `evidence_gradients`, `evidence_activations`, `evidence_trends`,
+`evidence_moe`, `evidence_steps`, `evidence_gradients`, `evidence_activations`, `evidence_trends`,
 `evidence_weights`, `evidence_liveness`, `evidence_thresholds`, `evidence_loss`, `evidence_checks`,
 `evidence_status`, `evidence_replica`, `evidence_whole`, `evidence_rank`, `evidence_all_ranks`, `evidence_watch`,
 `evidence_summary`. This module keeps the command line (`main`) and imports every
@@ -114,7 +114,6 @@ from .evidence_records import (
     records_refusal, replace_atomically, resolve_attempts, resolve_attempts_across, run_of, scalar_points_in_order,
     scalar_series, set_apart_scalars, stored_attempt_order, superseded_rows, write_evidence,
 )
-from .evidence_batches import batch_identity, batch_lines, batch_of, without_references
 from .evidence_moe import (
     ENTROPY_ABOVE, ENTROPY_CHECK, ENTROPY_PROBABILITIES_WORDS, MOE_KINDS, MOE_ROUTING_CHECK, MOE_SOURCE_WORDS,
     MOE_START_GRACE, NEGATIVE_COUNTS_SHOWN, _EntropySeries, _LastTopK, _MoeSamples, _MoeSource, _NegativeCounts,

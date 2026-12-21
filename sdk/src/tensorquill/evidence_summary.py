@@ -22,7 +22,6 @@ from .kind_support import PROVEN_WORDS, _incident_proven
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
-from . import evidence_batches as _ev_batches
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
 from . import evidence_weights as _ev_weights
@@ -1177,7 +1176,6 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(incident_line(incident))
             lines += _scalar_lines(incident)
             lines += _proven_lines(incident, "  ")
-            lines += _ev_batches.batch_lines(incident)
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None
@@ -1224,14 +1222,10 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     if left_out:
         notes.append(left_out)
     if not lines:
-        return _joined(["No incidents detected.", *notes])
+        return "\n".join(["No incidents detected.", *notes])
     if evidence.get("layer_count"):
         lines.append(_legend(evidence))
-    return _joined([*lines, *notes])
-
-
-def _joined(lines: Iterable[str]) -> str:
-    return "\n".join(map(_ev_common.one_line, lines))
+    return "\n".join([*lines, *notes])
 
 
 def _proven_lines(incident: Mapping[str, Any], indent: str) -> list[str]:
@@ -1266,7 +1260,7 @@ def incident_line(incident: Mapping[str, Any]) -> str:
         except Exception:
             text = None
         text = text or f"Incident at step {incident.get('step')}: {kind}"
-    return _ev_common.one_line(text)
+    return text
 
 
 def _group_line(group: Mapping[str, Any]) -> str:
@@ -1275,10 +1269,6 @@ def _group_line(group: Mapping[str, Any]) -> str:
     if group["numbers_differ"] and len(group["ranks"]) > 1:
         text += f" (rank {group['incident_rank']}'s numbers)"
     return text
-
-
-def _batch_lines(group: Mapping[str, Any]) -> list[str]:
-    return ["  " + line for line in _ev_batches.batch_lines(group["incident"])]
 
 
 _STORE_WORDS = {
@@ -1363,7 +1353,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                  f" {_ev_common._rank_ranges([int(n) for n in stopped], 8)} ({_ev_common._rank_ranges(counted, 8)}):"
         )
         for group in common:
-            lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    "), *_batch_lines(group)]
+            lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    ")]
     if partial:
         lines.append("Only on some ranks:")
         for group in partial[:SUMMARY_PARTIAL_LINES]:
@@ -1372,7 +1362,6 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
                    else f"ranks {_ev_common._rank_ranges(ranks, 8)} ({len(ranks)} of {len(counted)})")
             lines.append(f"  - {who}: {_group_line(group)}")
             lines += _proven_lines(group["incident"], "    ")
-            lines += _batch_lines(group)
         rest = partial[SUMMARY_PARTIAL_LINES:]
         if rest:
             kinds: dict[str, int] = {}
@@ -1459,7 +1448,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any]) -> str:
     applied = _ev_thresholds.thresholds_line(evidence)
     if applied:
         lines.append(applied)
-    return _joined(lines)
+    return "\n".join(lines)
 
 
 def rank_not_checked(evidence: Mapping[str, Any]) -> list[tuple[dict[str, Any], list[int]]]:
