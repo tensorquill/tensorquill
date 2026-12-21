@@ -904,6 +904,18 @@ def test_titan_comparisons_require_fresh_matched_processes(titan_runs):
     for arm in ("repeat", "on"):
         other = titan_runs(arm)
         check_match(base, other)
+    from _titan_checks import check_history, check_metrics
+
+    # Replay the observed rows as two overlapping attempts to exercise the offline comparator.
+    initial = other["rows"]
+    resumed = [dict(r, attempt=2) for r in initial if r["step"] > 2]
+    rollback = [dict(r, attempt=3) for r in initial if r["step"] > 1]
+    check_history(initial, resumed, rollback)
+    with pytest.raises(AssertionError, match="history"):
+        check_history(initial, resumed, [dict(r, run_id="different") for r in rollback])
+    check_metrics(base, other)
+    with pytest.raises(AssertionError, match="metrics"):
+        check_metrics(base, dict(other, metrics=other["metrics"][:-1]))
     with pytest.raises(AssertionError, match="process"):
         check_match(base, base)
     for key in ("seed", "backend", "cache", "precision", "rank"):

@@ -5,6 +5,22 @@ import math
 import torch
 
 
+def check_history(initial, resumed, rollback):
+    from tensorquill import evidence
+
+    history = initial + resumed
+    assert evidence.resolve_attempts(history) == [r for r in initial if r["step"] <= 2] + resumed, "resume history"
+    kept = evidence.resolve_attempts(history + rollback)
+    assert kept == [r for r in initial if r["step"] == 1] + rollback, "rollback history"
+    assert [r["step"] for r in kept if "seq" not in r] == list(range(1, 8)), "step history"
+
+
+def check_metrics(reference, run):
+    expected = [(n, values) for n, values in reference["metrics"]
+                if n in run["steps"] and ("validation_metrics/loss" not in values or n in run["validation"])]
+    assert run["metrics"] == expected, "uninterrupted metrics"
+
+
 def check_rows(base, run, blocks):
     pinned = "cuda_index" in run
     assert run["requested_pinned"] is pinned
@@ -14,7 +30,8 @@ def check_rows(base, run, blocks):
     train = [r for r in rows if "seq" not in r]
     assert [r["step"] for r in train] == base["steps"]
     assert len({r["attempt"] for r in rows}) == 1
-    assert all(r["rank"] == rank and r["run_id"] == f"llama-{size}" for r in rows)
+    lineage = "on" if run["arm"] == "own" else run["arm"]
+    assert all(r["rank"] == rank and r["run_id"] == f"llama-{size}-{lineage}" for r in rows)
     assert len(base["outputs"]) == 2 * len(train)
     early_peak = different_mean = False
     for i, (row, inputs, update) in enumerate(zip(train, base["inputs"], base["updates"], strict=True)):

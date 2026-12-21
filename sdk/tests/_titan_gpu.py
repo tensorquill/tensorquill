@@ -91,7 +91,10 @@ def prepare(root, length, assets):
             loader.close()
 
 
-ARMS = ("off", "repeat", "on", "plain_probe", "probe", "own", "fault_off", "fault_on")
+FRESH = ("off", "repeat", "on", "plain_probe", "probe")
+RESUMED = (*FRESH, "own")
+FAULTS = ("fault_off", "fault_on")
+ARMS = (*RESUMED, *FAULTS)
 
 
 def destination(root, length, selector, arm):
@@ -227,18 +230,19 @@ def check_worker(run, root, length, selector, arm, rank):
 
 
 def compare(root):
-    from _titan_checks import check_rows
+    from _titan_checks import check_history, check_metrics, check_rows
     from _titan_proof import check_match, check_probe
 
     launches, processes, caches, attempts = set(), set(), set(), set()
     for length in (128, 64):
         original = []
+        histories = {}
         for selector in (-1, 2, 1):
             controls = []
             diagnostics = []
-            modes = list(ARMS[:5] if selector == -1 else ARMS[:6])
+            modes = list(FRESH if selector == -1 else RESUMED)
             if length == 128 and selector == -1:
-                modes.extend(("fault_off", "fault_on"))
+                modes.extend(FAULTS)
             for arm in modes:
                 label = f"{length}-{selector}-{arm}" if not arm.startswith("fault") else f"{length}-fresh-{arm}"
                 for suffix in (".nsys-rep", ".sqlite"):
@@ -260,6 +264,7 @@ def compare(root):
                     caches.update(run["cache"])
                     check_worker(run, root, length, selector, arm, rank)
                     reference = original[rank]
+                    check_metrics(reference, run)
                     start = max(0, selector)
                     stop = start + len(run["steps"])
                     for key, stride in (("inputs", 1), ("updates", 1), ("outputs", 2)):
@@ -282,8 +287,13 @@ def compare(root):
                         assert run["events"] == base["events"] and run["caches"] == base["caches"]
                     if arm in ("on", "own", "plain_probe", "probe", "fault_on"):
                         check_rows(base, run, 6)
+                        histories[arm, rank, selector] = run["rows"]
                         identity = (rank, run["rows"][0]["attempt"])
                         assert identity not in attempts
                         attempts.add(identity)
                 print(label, "numerical and record checks passed")
+        for arm in ("on", "own", "plain_probe", "probe"):
+            first = "on" if arm == "own" else arm
+            for rank in range(2):
+                check_history(histories[first, rank, -1], histories[arm, rank, 2], histories[arm, rank, 1])
     print("Review CUDA, FA3, NCCL, compiler logs and host timelines separately before accepting compatibility.")

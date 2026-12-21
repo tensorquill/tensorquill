@@ -443,7 +443,8 @@ def train(cfg, trace, run, sink):
     run["seeds"] = (torch.initial_seed(), cfg.debug.seed, cfg.dataloader.seed, cfg.validator.dataloader.seed)
     assert run["seeds"] == (42, 42, 42, 42)
     arm = run["arm"]
-    options = dict(sink=sink, run_id=f"llama-{run['size']}", every=2, weights=1, grads=True, system=False,
+    lineage = "on" if arm == "own" else arm
+    options = dict(sink=sink, run_id=f"llama-{run['size']}-{lineage}", every=2, weights=1, grads=True, system=False,
                    layers=[f"layers.{i}" for i in range(1 if run["size"] == 16 else 6)],
                    heartbeat_seconds=None, stack_seconds=None)
     run["intervals"] = []
