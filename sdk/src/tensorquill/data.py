@@ -1776,7 +1776,7 @@ def _state_manifest(state, plan):
 
     def visit(key: str, value: Any, depth: int, *, counter: bool = False) -> None:
         if key.lower() in _COUNTER_KEYS:
-            count = _int_or_none(_number(value))
+            count = _int_or_none(_number(value) if isinstance(value, torch.Tensor) else value)
             if count is not None:
                 counters[key] = count
                 return
