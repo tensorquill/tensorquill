@@ -113,6 +113,7 @@ for the separate hardware checks.
 | Compress or guard local output | `compress="gzip"` selects file compression. `min_free_bytes=` stops capture at the reserve. | — | Core with file output. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_lane_gz_reserve.py::test_under_the_reserve_capture_stops_with_one_warning_and_training_goes_on` `tests/test_lane_gz_reserve.py::test_the_reserve_off_reads_nothing` |
 | Stream and report liveness | `endpoint=`, `heartbeat_seconds=`, `stack_seconds=`. Stream file records, report progress and include stalled stacks when configured. | — | Core. Local beat files also follow heartbeat settings. | `tests/test_lane_gz_server.py::test_a_live_gzip_session_streams_every_record_to_the_server` `tests/test_session_end_and_beat.py::test_the_beat_file_counts_its_writes_and_follows_the_phase_and_the_stop` `tests/test_flight_e2e.py::test_a_rank_stuck_in_a_call_is_reported_with_the_call_it_is_stuck_in` |
 | Check setup before training | `tq.scan(model, …, routers=…, frozen_check=…, tokenizer=…, reply_endings=…)` checks the supplied model and options, including tokenizer checks when requested. | `tq.scan(…, update_readers=…)`, `tq.scan(…, router_readers=…)` | Loop calls scan explicitly. | `tests/test_preflight_scan.py::test_a_trainable_parameter_no_optimizer_holds_is_the_invariant_found` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
+| Compare eager and compiled numerics (experimental) | `tq.compare_compiled(factory, …)` compares the selected blocks and final output on the requested backend. | — | Loop calls it before training. | `tests/test_compiled_comparison.py::test_repeated_shapes_and_changed_weights` |
 | Check intended trainability | `tq.scan(model, optimizers, parameter_intent=…)` checks declared parameters, projections and embedding rows. The PEFT reader handles LoRA and TrainableTokens. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_parameter_intent.py::test_requested_parameters_are_checked_even_when_absent` `tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows` |
 | Check declared weight ties | `tq.scan(model, weight_ties=…)` compares registered parameters by object, backing storage or exact view. | — | Loop calls scan before training and again after a confirmed restore. | `tests/test_weight_ties.py::test_an_equal_clone_breaks_a_declared_object_tie` `tests/test_weight_ties.py::test_ties_are_checked_only_after_a_successful_restore` |
 | Choose capture scope | `capture=`, `layers=`. Inspect `s.device`, `s.layer_names` and `s.param_names`. Default scope is full without routers, router-only with routers. | — | Core. L H can select automatic routers. | `tests/test_capture.py::test_capture_modes` `tests/test_capture.py::test_layer_statistics_match_a_direct_calculation` `tests/test_disabled_session.py::test_the_disabled_session_has_every_public_attribute_a_real_session_holds` |
@@ -153,6 +154,10 @@ for the separate hardware checks.
 | Interpret saves and restores | `checkpoint_readers=` selects classes. Use `tq.checkpoint_manifest(state)` and `tq.load_manifest(state, model)` before init. An explicit empty layout prevents historical inference. | `tq.Session(…, checkpoint_readers=…)` `tq.checkpoint_manifest(…, checkpoint_readers=…)` `tq.load_manifest(…, checkpoint_readers=…)`. Defaults in order `r.huggingface.HuggingFaceCheckpointReader` `r.accelerate.AccelerateCheckpointReader` `r.lightning.LightningCheckpointReader` `r.peft.PeftCheckpointReader` `r.torchdata.TorchDataCheckpointReader` | L passes selected readers on restore. H A O use the session’s directory handling. Only matching evidence is read. T leaves native DCP contents unverified. | `tests/test_checkpoint_readers.py::test_checkpoint_readers_preserve_shipped_records` `tests/test_checkpoint_readers.py::test_checkpoint_history_and_statements_agree` `tests/test_checkpoint_readers.py::test_checkpoint_saved_names_and_config_identity` `tests/test_checkpoint_readers.py::test_loader_state_follows_checkpoint_selection` |
 | Compare resume settings | Pass `tq.training_config(...)` or `tq.resume_config.build_config(...)` as resume_config on save and load. | — | H opt-in via `i.huggingface.trainer_config`. Otherwise supply snapshots explicitly. | `tests/test_resume_config.py::test_a_live_optimizer_gives_the_configured_rate_not_the_scheduled_one` `tests/test_resume_config.py::test_aliases_normalize_to_one_value` `tests/test_resume_config.py::test_a_changed_accumulation_at_a_resume_is_an_observation_at_the_first_resumed_step` |
 | Check frozen parameters | `frozen_check=`, `frozen_samples=`. Declare expected changes with `s.frozen_change(reason)` or `s.rebaseline_frozen()` after a change. | — | Core when requested. The loop declares changes. | `tests/test_frozen_weights_capture.py::test_a_silent_in_place_write_under_no_grad_at_a_sampled_position_is_found_in_its_window` `tests/test_frozen_weights_capture.py::test_load_state_dict_a_dtype_change_and_the_declared_transitions_take_new_baselines` |
+| Select low-precision elements (experimental) | `tq.UpdateRounding(name, parameter, …)` selects fixed elements. | — | Loop constructs a sampler before use. | `tests/test_update_rounding.py::test_fixed_indices_and_history` |
+| Sample intended changes (experimental) | `tq.UpdateRounding.before(…)` samples the independent change and rounding policy. | — | Loop supplies intent before the update. | `tests/test_update_rounding.py::test_known_rounding_boundaries` |
+| Sample stored results (experimental) | `tq.UpdateRounding.after(…)` pairs the parameter, master and application flag. | — | Loop observes the completed update. | `tests/test_update_rounding.py::test_applied_skipped_and_master` |
+| Read sampled changes (experimental) | `tq.UpdateRounding.report(…)` returns the latest measurement. | — | Loop reads a local report. | `tests/test_update_rounding.py::test_sample_denominators` |
 | Probe a fixed input | `probe=`, `probe_every=`, `probe_head=`. `s.probe_every` gives cadence. Supply a head name or disable head reads with False. | — | Loop supplies the probe to core. T forwards the probe. Chunked loss runs the head outside the probe, so head measurements are unavailable. | `tests/test_torchtitan.py::test_titan_training_reuses_regions_after_the_probe` `tests/test_probe.py::test_probe_runs_on_cadence_and_records_histograms_and_attention` `tests/test_head_probe.py::test_the_head_is_found_only_when_named_or_reported_and_otherwise_not_read` `tests/test_head_probe.py::test_head_numbers_are_in_the_probe_record_and_in_the_evidence` |
 | Read attention during a probe | `attention_readers=` takes instances. Empty retains native SDPA. Only the Hugging Face switch is implicit. Flash observation and OLMo-core backend substitution are opt-in. | `tq.Session(…, attention_readers=…)` `tq.probe.AttentionReader` `r.huggingface.HuggingFaceAttentionReader` `r.flash_attn.FlashAttentionReader` `r.olmo_core.OlmoCoreAttentionReader` | Core with a probe. No integration guarantees kernel visibility. | `tests/test_flash_attention_reader.py::test_attention_selection_and_manifest` `tests/test_flash_attention_reader.py::test_flash_call_matches_sdpa` `tests/test_attention_reader.py::test_a_reader_written_here_gives_a_plain_loops_own_kernel_the_attention_statistics_of_pytorchs_call` `tests/test_olmo_core_attention_reader.py::test_with_the_reader_the_probe_records_each_attention_block_and_says_the_backend_was_switched` |
 | Observe replicas | `replica_group=`, `replica_params=`, `replica_every=`, `replica_projection=`. Read `s.replica_names` and `s.replica_every`. Scheduled observations stay local. | — | Loop supplies the replica group and selection. | `tests/test_distributed.py::test_replica_params_compares_only_replicated_weights` `tests/test_distributed.py::test_session_records_the_projection_unless_switched_off` `tests/test_evidence.py::test_replica_drift_check_runs_every_replica_every_steps` |
@@ -571,6 +576,22 @@ python sdk/examples/multi_host_check.py                     # build, then every 
 
 What it cannot show: NCCL collectives and every GPU kind; capture overhead; separate kernels and clocks (the containers share the VM's kernel, its network bridge and its one real clock). Streaming has not been run from a training job to a server on another machine.
 
+## Experimental eager and compiled comparison
+
+Before training, call `tq.compare_compiled("my_model:build", blocks=["first", "last"], backend="aot_eager")`.
+In a fresh interpreter the trusted, importable function `build()` returns an uncompiled FP32 model and
+a list of (input, target) tensor pairs on one CPU or CUDA device. Use None for a forward-only target.
+It compares that reconstruction only. Return the same shape twice around a different one to check reuse.
+List blocks in the order they finish. Each must run once and return one tensor. Avoid randomness, hidden
+state and user hooks. The experiment restores registered buffers, including nonpersistent buffers.
+
+A target requests mean squared error. With targets for every case, `lr=0.01` also compares gradients
+and plain SGD updates and repeats the sequence from the first eager update. Only the instrumented
+forward is compiled. Choose `inductor` to exercise that backend. AOT eager exercises graph capture and
+execution without proving native code generation. The report distinguishes backend submissions from
+actual calls. The first differing block exceeds `atol + rtol * abs(eager)` (defaults 1e-7 and 1e-5).
+A difference is an observation about these executions. Missing evidence gives an unavailable reason.
+
 ## Probe pass
 
 `tensorquill.init(model, probe={"input_ids": fixed_batch}, probe_every=1000)` runs one fixed batch through the model every 1,000 steps and adds a probe to that step's record:
@@ -658,6 +679,33 @@ You can record a run even when some of these measurements are unavailable.
 | Logged scalar names | Whole words after lowercasing and splitting at non-alphanumerics. Timing, duration, speed, throughput, memory or utilization words, including `ms`, `sec` and `fps`, indicate wall-clock series. | Divergence comparison excludes these series. | Other names remain eligible for comparison. A substring within another word is insufficient. |
 | Loader and sampler | Follow nested `batch_sampler` objects and their `sampler`. Optional `shuffle`, `rank` and `epoch` describe the source. Use ordered batch indices or supply `ids(batch)` on the host. | Attribute drawn samples, epoch and rank. | Missing attributes stay unknown. Out-of-order delivery disables automatic pairing. Without IDs there may be no batch hash, so repeated samples cannot be compared. |
 | Custom attention reader and configured models | An instance with `modules(model)` yielding name/module pairs and `switch(module, unread)` returning a restore callable. It can supply a name and note. The shipped Hugging Face switch checks `model.config` and follows attribute names in a `sub_configs` mapping to find nested attention settings. | Probe attention and restore the chosen settings after one pass. | Without that configuration or mapping there is no corresponding switch or child traversal. Native SDPA may still be observed. Discovery or switch failures are reported in probe evidence. |
+
+## Experimental update rounding
+
+Use one sampler per contiguous BF16 or FP16 parameter, on a single thread and device stream.
+Bind before training. The loop must independently know the signed FP32 change at each position.
+For a controlled FP32 addition followed by a nearest-even cast, the calls surround the actual update.
+
+```python
+u = tq.UpdateRounding("block.weight", weight, master=None, samples=64)
+u.before(delta, lr=lr, rounding="nearest_even", attempt=0)
+with torch.no_grad():
+    weight.copy_(weight.float() + delta)
+u.after(weight, master=None, applied=True, attempt=0)
+report = u.report()
+```
+
+Pass the actual FP32 master at construction and after the update if that master is updated first
+and the low-precision copy refreshed. Pass a boolean tensor as `touched` to identify targeted rows.
+Use `applied=False` for a skip, and None for an unknown delta, rounding mode or application.
+A parameter's update RMS cannot supply a delta. A general optimizer step can have a different
+casting order. Use this experiment only with independently established arithmetic.
+
+Call outside compiled code. Start a fresh sampler and change the attempt number on restore.
+An early CUDA report can say pending. Read it later, before the next observation replaces it.
+Each rate describes its stated sample. To see the counts on the Runs page, save the returned
+dictionary as JSON and open it under **Experimental update rounding**. Keep the file private.
+It contains sampled weight values and stays in the browser when opened.
 
 ## Frozen parameters
 

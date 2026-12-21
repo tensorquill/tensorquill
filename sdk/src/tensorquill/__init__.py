@@ -61,6 +61,8 @@ if _TYPE_CHECKING:
     from .data import batch_hash, checkpoint_manifest, load_manifest, sampler_info, tap_sampler
     from .distributed import parameter_fingerprints, replica_spread, spread_from_fingerprints
     from .preflight import scan
+    from ._compiled_comparison import compare_compiled
+    from ._update_rounding import UpdateRounding
     from .tracker import brief_error, warn_safely
 
 __all__ = [
@@ -108,6 +110,8 @@ __all__ = [
     "routing_colors",
     "sampler_info",
     "scan",
+    "compare_compiled",
+    "UpdateRounding",
     "spread_from_fingerprints",
     "tap_sampler",
     "training_config",
@@ -132,6 +136,8 @@ _LAZY = {
     "replica_spread": ".distributed",
     "spread_from_fingerprints": ".distributed",
     "scan": ".preflight",
+    "compare_compiled": "._compiled_comparison",
+    "UpdateRounding": "._update_rounding",
     "brief_error": ".tracker",
     "warn_safely": ".tracker",
 }

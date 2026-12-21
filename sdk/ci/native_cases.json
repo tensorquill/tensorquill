@@ -1294,6 +1294,9 @@
     "watchdog::missing_rank_lookup_tests::lock_hold_timings"
   ],
   "page": [
+    "an unavailable local sample cannot become a measured update",
+    "rounding fractions reject inconsistent evidence and explain empty denominators",
+    "local rounding results render as text and late reads cannot overwrite a newer selection",
     "a band is painted with its members' lowest and highest share, recorded through a stand-in canvas",
     "a band keeps its experts' lowest and highest share, and a cell both starved and dominant is drawn split",
     "a band over more than 90% of the run is not drawn",

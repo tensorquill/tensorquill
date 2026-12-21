@@ -339,6 +339,10 @@ def interfaces(package, read=None):
                 key = f"tq.{module}.{name}"
                 result[key] = Definition("reader", file, name, node.lineno)
                 result.update(_reader_options(node, key, file))
+    file, cls = _resolve(read, "UpdateRounding")
+    for name, method in _definitions(cls):
+        if not name.startswith("_") and isinstance(method, FUNCTION):
+            result[f"tq.UpdateRounding.{name}"] = Definition("method", file, method.name, method.lineno)
     for module, symbol in (("data", "dataset_info"), ("reply_endings", "reply_endings_for"),
                            ("resume_config", "build_config")):
         file, node = _resolve(read, symbol, Path(module + ".py"))

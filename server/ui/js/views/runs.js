@@ -1,6 +1,6 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { breakable, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
 
@@ -109,12 +109,39 @@ function rowOf(run, stale, reads) {
 
 let lastDrawn = null;
 
+function roundingPanel() {
+  const input = h("input", { type: "file", accept: ".json,application/json" });
+  const output = h("div", { "aria-live": "polite" });
+  let selection = 0;
+  on(input, "change", async () => {
+    const current = ++selection;
+    output.replaceChildren();
+    const file = input.files[0];
+    if (!file) return;
+    let report;
+    try {
+      if (file.size <= 2 * 1024 * 1024) report = JSON.parse(await file.text());
+    } catch {
+      report = null;
+    }
+    if (current === selection) {
+      output.replaceChildren(...roundingLines(report).map((text) => h("p", { class: "prose", text })));
+    }
+  });
+  return h("details", { class: "raw rounding" },
+    h("summary", {}, "Experimental update rounding"),
+    h("label", {}, "Open a local JSON report ", input),
+    h("p", { class: "prose soft" }, "The file stays in this browser. These samples are separate from run health."),
+    output);
+}
+
 export function draw(target, ctx, runs, stale, reads, token) {
   const moreToken = token === undefined ? pages.token : token;
   lastDrawn = { ctx, runs };
   const known = lastKnown(stale, Date.now());
   const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
   const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale)];
+  const rounding = target.querySelector("details.rounding") || roundingPanel();
   if (!rows.length) {
     view.push(
       h("h1", { class: "headline" }, "No runs in this store yet."),
@@ -123,7 +150,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
         command("Record a run (from the repository's sdk folder)", "python examples/seeded_failures.py --case both --toy --out tensorquill-out"),
         command("Serve it, with its judge, on this page", "python -m tensorquill serve --records tensorquill-out --ui")),
     );
-    target.replaceChildren(...view);
+    target.replaceChildren(...view, rounding);
     return;
   }
   view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows))));
@@ -153,7 +180,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
     });
     view.push(more);
   }
-  target.replaceChildren(...view);
+  target.replaceChildren(...view, rounding);
   if (known.stale) markLastKnown(target);
 }
 
