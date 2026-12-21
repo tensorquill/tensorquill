@@ -282,7 +282,7 @@ def compare(root):
                             assert diagnostics[rank] == run["probes"]
                     else:
                         assert run["events"] == base["events"] and run["caches"] == base["caches"]
-                    if arm in ("on", "own", "probe", "fault_on"):
+                    if arm in ("on", "own", "plain_probe", "probe", "fault_on"):
                         check_rows(base, run, 6)
                         identity = (rank, run["rows"][0]["attempt"])
                         assert identity not in attempts

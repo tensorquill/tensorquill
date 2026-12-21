@@ -927,5 +927,5 @@ def test_titan_training_reuses_regions_after_the_probe(titan_runs):
         check_regions(run, blocks=1)
         check_match(off, run)
         check_probe(off, run, blocks=1)
-    check_rows(off, titan_runs("probe"), blocks=1)
+        check_rows(off, run, blocks=1)
     assert titan_runs("plain_probe")["probes"] == titan_runs("probe")["probes"]

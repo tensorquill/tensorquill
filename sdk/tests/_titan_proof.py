@@ -244,19 +244,31 @@ def track_training(trainer, trace, run, options, first):
     metrics = trainer.metrics_processor
     log_train, log_eval = metrics.log, metrics.log_validation
 
+    def recorded(step, values):
+        run["metrics"].append((step, values))
+        if plain:
+            plain.log(values, step=step, whole=True)
+
     def log(step, global_avg_loss, global_max_loss, *args, **kwargs):
         result = log_train(step, global_avg_loss, global_max_loss, *args, **kwargs)
-        run["metrics"].append((step, {"loss_metrics/global_avg_loss": global_avg_loss,
-                                      "loss_metrics/global_max_loss": global_max_loss}))
+        recorded(step, {"loss_metrics/global_avg_loss": global_avg_loss,
+                        "loss_metrics/global_max_loss": global_max_loss})
         return result
 
     def log_validation(loss, step, *args, **kwargs):
         result = log_eval(loss, step, *args, **kwargs)
-        run["metrics"].append((step, {"validation_metrics/loss": loss}))
+        recorded(step, {"validation_metrics/loss": loss})
         return result
 
     metrics.log = measured("global train metrics", log)
     metrics.log_validation = measured("validation metrics", log_validation)
+
+    def manifest(event):
+        n = engine.num_completed_steps
+        note = {"components": {}, "contents": {"state": "unavailable", "why": "layout"}}
+        if event == "load":
+            note["saved_after_step"] = n
+        plain.checkpoint_manifest(note, event=event, folder=Path(engine.checkpointer.folder) / f"step-{n}")
 
     def start():
         nonlocal plain
@@ -266,7 +278,9 @@ def track_training(trainer, trace, run, options, first):
             if run["arm"] == "plain_probe":
                 plain = tq.init(model, start_step=engine.num_completed_steps + 1, optimizers=[optimizer],
                                 auto_step=False, clip_norm=False, mirror_scalars=False,
-                                pinned_flush=engine.device.type == "cuda", **options)
+                                pinned_flush=cuda, **options)
+                if result:
+                    manifest("load")
         trace.boundary("ready")
         run["loaded"] = (result, engine.num_completed_steps)
         run["initial"] = state()
@@ -285,8 +299,8 @@ def track_training(trainer, trace, run, options, first):
         result = native_fb(**kw)
         if plain:
             for (b,) in groups:
-                plain.data(input_tokens=b.input.numel(), pad_tokens=int(b.padding_mask.sum()),
-                           loss_tokens=int((b.labels != -100).sum()))
+                plain.data(input_tokens=b.input.numel(), pad_tokens=b.input.numel() - int(b.routing_token_counts[0]),
+                           loss_tokens=int(b.loss_token_counts))
         return result
 
     def step():
@@ -312,6 +326,8 @@ def track_training(trainer, trace, run, options, first):
             result = native_save(*args, **kwargs)
         if result:
             run["saves"].append(engine.num_completed_steps)
+            if plain:
+                manifest("save")
         return result
 
     def validate(parts, n):

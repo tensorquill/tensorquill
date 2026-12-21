@@ -68,5 +68,5 @@ def check_rows(base, run, blocks):
         assert row["seq"] == seq and row["step"] == n and row["whole"] and row["scalars"].keys() == keys
         assert all(math.isfinite(v) for v in row["scalars"].values())
     assert [(r["step"], r["scalars"]) for r in scalars] == base["metrics"]
-    if run["arm"] != "probe":
+    if run["arm"] not in ("plain_probe", "probe"):
         assert not run["probes"]
