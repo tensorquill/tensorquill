@@ -401,3 +401,9 @@ def check_table(markdown, api, sdk):
             f"{key} ({api[key].file}:{api[key].line})" for key in sorted(missing)))
     if missing := {"manual step", "scalar log", "current log"} - forms:
         raise ValueError(f"README.md missing distinct call forms: {sorted(missing)}")
+
+
+def test_the_block_convention_explains_nested_containers():
+    row = next(line for line in (SDK / "README.md").read_text().splitlines()
+               if line.startswith("| Repeated blocks on a model |"))
+    assert "If a `ModuleDict` directly contains a `ModuleList` or `ModuleDict`, TensorQuill looks inside instead." in row
