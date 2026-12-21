@@ -246,7 +246,8 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             finally:
                 optimizing = False
             self.pending = False
-            if type(self.num_completed_steps) is not int or self.num_completed_steps != session.next_step:
+            expected = observe("next step", getattr, session, "next_step")
+            if type(self.num_completed_steps) is not int or self.num_completed_steps != expected:
                 observe("stop", session.stop, RuntimeError("TorchTitan did not advance exactly one step"))
             observe("pre-clip norm", session.record_grad_norm, norm, whole=True)
             observe("backward loss", session.log, {"train/loss": self.loss})

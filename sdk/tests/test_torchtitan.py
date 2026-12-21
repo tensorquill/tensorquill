@@ -230,7 +230,7 @@ def test_validation_and_probes_stay_out_of_training(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("failure", ["init", "data", "record_grads", "record_updates", "log",
-                                    "record_grad_norm", "step", "phase", "checkpoint_manifest", "close"])
+                                    "record_grad_norm", "step", "next_step", "phase", "checkpoint_manifest", "close"])
 def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
     import warnings
     from _titan_cpu import checkpoints, config, validation
@@ -255,7 +255,8 @@ def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
     def fail(*args, **kwargs):
         raise error
 
-    monkeypatch.setattr(tq if failure == "init" else tq.Session, failure, broken)
+    monkeypatch.setattr(tq if failure == "init" else tq.Session, failure,
+                        property(broken) if failure == "next_step" else broken)
     with warnings.catch_warnings(), pytest.raises(ValueError) as thrown:
         warnings.simplefilter("error")
         try:
@@ -273,7 +274,7 @@ def test_observation_preserves_training_errors(tmp_path, monkeypatch, failure):
             trainer.close()
     assert thrown.value is error and seen
     # Without a pre-clip read the core would retry after clipping. Never publish that as the original gradient.
-    expected = [] if failure in ("init", "step", "record_grads", "data") else [1]
+    expected = [] if failure in ("init", "step", "next_step", "record_grads", "data") else [1]
     assert [r["step"] for r in sink.records if "seq" not in r] == expected
 
 
