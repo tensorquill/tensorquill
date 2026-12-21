@@ -20261,6 +20261,13 @@
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[tensor parallel]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[training graphs]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[version]",
+        "tests/test_torchtitan.py::test_titan_recipe_requires_all_three_regions_and_synchronous_saves",
+        "tests/test_torchtitan.py::test_folded_titan_groups_keep_slots_padding_and_targets_separate",
+        "tests/test_torchtitan.py::test_folded_titan_statistics_follow_completed_updates",
+        "tests/test_torchtitan.py::test_titan_hooks_precede_every_regional_trace",
+        "tests/test_torchtitan.py::test_titan_executes_the_three_compiled_regions",
+        "tests/test_torchtitan.py::test_titan_comparisons_require_fresh_matched_processes",
+        "tests/test_torchtitan.py::test_titan_training_reuses_regions_after_the_probe",
         "tests/test_torchtitan.py::test_validation_and_probes_stay_out_of_training"
       ]
     },
@@ -20340,6 +20347,13 @@
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[tensor parallel]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[training graphs]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[version]",
+        "tests/test_torchtitan.py::test_titan_recipe_requires_all_three_regions_and_synchronous_saves",
+        "tests/test_torchtitan.py::test_folded_titan_groups_keep_slots_padding_and_targets_separate",
+        "tests/test_torchtitan.py::test_folded_titan_statistics_follow_completed_updates",
+        "tests/test_torchtitan.py::test_titan_hooks_precede_every_regional_trace",
+        "tests/test_torchtitan.py::test_titan_executes_the_three_compiled_regions",
+        "tests/test_torchtitan.py::test_titan_comparisons_require_fresh_matched_processes",
+        "tests/test_torchtitan.py::test_titan_training_reuses_regions_after_the_probe",
         "tests/test_torchtitan.py::test_validation_and_probes_stay_out_of_training"
       ]
     },
@@ -20419,6 +20433,13 @@
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[tensor parallel]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[training graphs]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[version]",
+        "tests/test_torchtitan.py::test_titan_recipe_requires_all_three_regions_and_synchronous_saves",
+        "tests/test_torchtitan.py::test_folded_titan_groups_keep_slots_padding_and_targets_separate",
+        "tests/test_torchtitan.py::test_folded_titan_statistics_follow_completed_updates",
+        "tests/test_torchtitan.py::test_titan_hooks_precede_every_regional_trace",
+        "tests/test_torchtitan.py::test_titan_executes_the_three_compiled_regions",
+        "tests/test_torchtitan.py::test_titan_comparisons_require_fresh_matched_processes",
+        "tests/test_torchtitan.py::test_titan_training_reuses_regions_after_the_probe",
         "tests/test_torchtitan.py::test_validation_and_probes_stay_out_of_training"
       ]
     },
@@ -20498,6 +20519,13 @@
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[tensor parallel]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[training graphs]",
         "tests/test_torchtitan.py::test_unsupported_capture_cannot_guess_progress[version]",
+        "tests/test_torchtitan.py::test_titan_recipe_requires_all_three_regions_and_synchronous_saves",
+        "tests/test_torchtitan.py::test_folded_titan_groups_keep_slots_padding_and_targets_separate",
+        "tests/test_torchtitan.py::test_folded_titan_statistics_follow_completed_updates",
+        "tests/test_torchtitan.py::test_titan_hooks_precede_every_regional_trace",
+        "tests/test_torchtitan.py::test_titan_executes_the_three_compiled_regions",
+        "tests/test_torchtitan.py::test_titan_comparisons_require_fresh_matched_processes",
+        "tests/test_torchtitan.py::test_titan_training_reuses_regions_after_the_probe",
         "tests/test_torchtitan.py::test_validation_and_probes_stay_out_of_training"
       ]
     },
