@@ -793,6 +793,7 @@
     "tests/test_lightning.py::test_overlapping_lightning_fit_leaves_outer_session_open",
     "tests/test_lightning.py::test_unreadable_compiler_context_does_not_add_hooks_or_raise",
     "tests/test_lightning.py::test_unreadable_precision_plugin_cannot_interrupt_a_step",
+    "tests/test_parameter_intent.py::test_peft_computed_factors_are_unavailable_by_name",
     "tests/test_parameter_intent.py::test_peft_intent_requires_live_adapter_evidence",
     "tests/test_parameter_intent.py::test_peft_preflight_checks_the_requested_projection_and_rows",
     "tests/test_parameter_intent.py::test_peft_rows_require_consistent_embedding_dimensions",

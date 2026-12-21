@@ -344,3 +344,14 @@ def test_peft_rows_require_consistent_embedding_dimensions():
         assert row["status"] == "not_checked" and "dimensions" in row["why"]
         assert row["names"] == [_EMBED + "[60]", _DELTA]
         setattr(base, attr, previous)
+
+
+def test_peft_computed_factors_are_unavailable_by_name():
+    model = _peft_model("cpu")
+    target = model.get_submodule(_Q)
+    torch.nn.utils.parametrizations.spectral_norm(target.lora_A["default"])
+    [refused] = _intent(model, lora_targets={_Q: "default"})
+    assert refused["status"] == "not_checked" and _A in refused["why"]
+    assert refused["names"] == [_Q, _B]
+    [missing] = _intent(model, lora_targets={_Q: "absent"})
+    assert missing["status"] == "found" and "missing" in missing["why"]

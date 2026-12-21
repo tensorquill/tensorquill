@@ -247,13 +247,16 @@ def _linear_target(module, path, params, adapter):
         return None, "unsupported adapter layout", []
     names = [f"{path}.lora_{side}.{adapter}.weight" for side in ("A", "B")]
     present = [name for name in names if name in params]
+    for name, factors in zip(names, (module.lora_A, module.lora_B)):
+        if type(factors) is not torch.nn.ModuleDict or (
+                adapter in factors and type(factors[adapter]) is not torch.nn.Linear):
+            return None, f"unsupported or computed factor {name}", present
     if len(present) != 2:
         return False, "missing " + ", ".join(n for n in names if n not in params), present
     a, b = module.lora_A[adapter], module.lora_B[adapter]
     base = params.get(path + ".base_layer.weight")
     rank = module.r[adapter]
-    if (type(a) is not torch.nn.Linear or type(b) is not torch.nn.Linear
-            or type(module.base_layer) is not torch.nn.Linear or base is None or base.ndim != 2
+    if (type(module.base_layer) is not torch.nn.Linear or base is None or base.ndim != 2
             or a.weight is not params[names[0]] or b.weight is not params[names[1]]
             or type(rank) is not int or rank <= 0 or a.weight.shape != (rank, base.shape[1])
             or b.weight.shape != (base.shape[0], rank)):
