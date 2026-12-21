@@ -61,10 +61,10 @@ def initialize(engine, **kwargs):
 def run(arm):
     report = history(arm, 0, -1, 16)
     trace = Trace()
-    torch.manual_seed(42)
     torch.use_deterministic_algorithms(True)
     patch = pytest.MonkeyPatch()
     cfg = checkpoints(validation(patch, config(patch, Path.cwd())))
+    cfg.debug.seed, cfg.debug.deterministic = 42, True
     cfg.training = replace(cfg.training, steps=7, num_tokens_per_microbatch_per_dp_rank=16, num_tokens_per_train_step=32)
     cfg.optim.lr_scheduler = replace(cfg.optim.lr_scheduler, total_steps=7)
     cfg.checkpointer.enable_first_step_checkpoint = True

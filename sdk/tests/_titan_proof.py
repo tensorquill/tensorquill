@@ -41,14 +41,21 @@ def check_recipe(cfg, length, selector):
     assert (train.dtype, train.mixed_precision_param, train.mixed_precision_reduce) == ("float32", "bfloat16", "float32")
     assert train.disable_cuda_graphs and not cfg.optim.enable_cuda_graph
     assert cfg.debug.deterministic and cfg.debug.seed == 42 and not cfg.debug.batch_invariant
-    assert cfg.loss.num_chunks == 8 and cfg.activation_remat is not None
+    assert cfg.loss.num_chunks == 8, "loss chunks"
+    assert cfg.activation_remat == llama3_debugmodel(seq_len=length).activation_remat, "rematerialization save_regions"
+    assert cfg.optim.max_norm == 1., "max_norm"
+    lr = cfg.optim.lr_scheduler
+    assert lr and (lr.warmup_steps, lr.decay_ratio, lr.decay_type, lr.min_lr_factor) == (1, .5, "linear", 0.), "lr_scheduler"
+    assert cfg.dataloader.seed == 42 and not cfg.dataloader.num_mtp_layers, "dataloader seed and depth"
     assert cfg.dataloader.max_num_documents == 16 and not cfg.dataloader.shuffle and cfg.dataloader.repeat
     adam, = cfg.optim.optimizer.optimizers
     assert adam.fused and (adam.lr, adam.betas, adam.eps, adam.weight_decay) == (.0008, (.9, .95), 1e-8, .1)
     assert cfg.metrics.log_freq == 2
     assert cfg.validator and (cfg.validator.freq, cfg.validator.steps) == (2, 1), "validator"
+    assert cfg.validator.dataloader == cfg.dataloader, "validation dataloader"
     save = cfg.checkpointer
     assert save and save.interval == 2 and save.enable_first_step_checkpoint, "checkpointer"
+    assert save.keep_latest_k == 0, "keep_latest_k"
     assert save.async_mode == "disabled" and not save.last_save_model_only, "synchronous full DCP"
     assert save.load_step == selector and not save.exclude_from_loading and not save.last_save_in_hf
 
@@ -330,7 +337,7 @@ def check_match(base, other):
 
     assert base["process"][0] != other["process"][0], "process reused"
     assert set(base["cache"]).isdisjoint(other["cache"]), "cache reused"
-    for field in ("seed", "backend", "precision", "rank", "size", "interpreter", "selector", "loaded", "steps",
+    for field in ("seeds", "seed", "backend", "precision", "rank", "size", "interpreter", "selector", "loaded", "steps",
                   "validation", "saves", "bindings", "compiler", "breaks", "skips", "metrics"):
         assert base[field] == other[field], field
     for field in ("initial", "rng", "buffers", "inputs", "outputs", "updates", "final"):
@@ -359,6 +366,16 @@ def train(cfg, trace, run, sink):
     import tensorquill as tq
     from tensorquill.integrations.torchtitan import build_trainer
 
+    import random
+    import numpy as np
+
+    random.seed(42)
+    np.random.seed(42)
+    torch.manual_seed(42)
+    assert random.getstate() == random.Random(42).getstate()
+    assert np.array_equal(np.random.get_state()[1], np.random.RandomState(42).get_state()[1])
+    run["seeds"] = (torch.initial_seed(), cfg.debug.seed, cfg.dataloader.seed, cfg.validator.dataloader.seed)
+    assert run["seeds"] == (42, 42, 42, 42)
     arm = run["arm"]
     options = dict(sink=sink, run_id=f"llama-{run['size']}", every=2, weights=1, grads=True, system=False,
                    layers=[f"layers.{i}" for i in range(1 if run["size"] == 16 else 6)],

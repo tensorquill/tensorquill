@@ -773,6 +773,13 @@ def test_titan_recipe_requires_all_three_regions_and_synchronous_saves():
             setattr(bad, field, value)
             with pytest.raises(AssertionError, match=field):
                 check_recipe(bad, length, -1)
+        for owner, key, value in (("optim", "max_norm", .5), ("checkpointer", "keep_latest_k", 1),
+                                  ("activation_remat", "save_regions", []), ("validator", "dataloader", None),
+                                  ("dataloader", "seed", 17), ("optim", "lr_scheduler", None)):
+            bad = recipe(length, -1)
+            setattr(getattr(bad, owner), key, value)
+            with pytest.raises(AssertionError, match=key):
+                check_recipe(bad, length, -1)
         cfg.checkpointer.async_mode = "async"
         with pytest.raises(AssertionError, match="synchronous"):
             check_recipe(cfg, length, -1)
@@ -882,6 +889,7 @@ def test_titan_comparisons_require_fresh_matched_processes(titan_runs):
     from _titan_proof import check_match
 
     base = titan_runs("off")
+    assert base["seeds"] == (42, 42, 42, 42) and base["seed"] == 42
     for arm in ("repeat", "on"):
         other = titan_runs(arm)
         check_match(base, other)

@@ -101,10 +101,8 @@ def destination(root, length, selector, arm):
 
 def worker(root, length, selector, arm):
     import platform
-    import random
     from importlib.metadata import version
 
-    import numpy as np
     import tensorquill as tq
     from _titan_proof import history, records, train
     from _titan_regions import Trace
@@ -125,9 +123,6 @@ def worker(root, length, selector, arm):
         os.environ[key] += f"/rank{rank}"
     run = history(arm, rank, selector, 8 * length)
     trace = Trace()
-    random.seed(42)
-    np.random.seed(42)
-    torch.manual_seed(42)
     work = root / str(length)
     os.chdir(work)
     target = destination(root, length, selector, arm)
