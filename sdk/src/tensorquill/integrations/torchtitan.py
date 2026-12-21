@@ -63,16 +63,17 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
     def pause(phase):
         stack = ExitStack()
 
-        def enter():
-            stack.enter_context(session.phase(phase))
-            if phase == "eval":
-                stack.enter_context(session.not_a_step())
-
-        observe(phase, enter)
+        previous = observe(phase, getattr, session, "current_phase")
+        observe(phase, lambda: stack.enter_context(session.phase(phase)))
+        if phase == "eval":
+            observe("validation marker", lambda: stack.enter_context(session.not_a_step()))
         try:
             yield
         finally:
             observe(phase, stack.close)
+            # A heartbeat notification can fail after the phase changed but before context entry.
+            if previous is not None and observe(phase, getattr, session, "current_phase") != previous:
+                observe(phase, session.set_phase, previous)
 
     def bind(owner, name, wrapper):
         bindings.append((owner, name, wrapper))

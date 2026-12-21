@@ -594,3 +594,33 @@ def test_load_evidence_survives_optional_observation_failures(tmp_path, monkeypa
         assert "folder" not in note
     else:
         assert note["folder"] == str(tmp_path / "checkpoint" / "step-2")
+
+
+def test_phase_notification_failure_cannot_leak_into_training(tmp_path, monkeypatch):
+    from _titan_cpu import config, validation
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    cfg = validation(monkeypatch, config(monkeypatch, tmp_path))
+    sink = tq.MemorySink()
+    trainer = build_trainer(cfg, sink=sink)
+    phases = []
+    set_phase = tq.Session.set_phase
+
+    def notify(session, name):
+        set_phase(session, name)
+        phases.append(session.current_phase)
+        if name == "eval":
+            raise RuntimeError("heartbeat unavailable")
+
+    monkeypatch.setattr(tq.Session, "set_phase", notify)
+    try:
+        trainer.engine.load_checkpoint()
+        batches = trainer.microbatch_generator(trainer.dataloader)
+        trainer.train_step(batches)
+        with pytest.warns(RuntimeWarning, match="eval"):
+            trainer.validator.validate(trainer.engine.model_parts, 1)
+        assert phases[-1] == "train"
+        trainer.train_step(batches)
+    finally:
+        trainer.close()
+    assert [r["step"] for r in sink.records if "seq" not in r] == [1, 2]
