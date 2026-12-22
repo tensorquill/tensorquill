@@ -66,6 +66,7 @@ fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Pr
 }
 
 /// The status document of one run. Pure, so tests can give it any clock.
+/// Its `critical_seconds` is the time as set; a rank turns critical by `Progress::critical_after`, which can be later.
 pub fn run_status(
     run_id: &str,
     members: &[(i32, &Progress)],

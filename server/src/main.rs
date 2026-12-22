@@ -102,7 +102,11 @@ struct Args {
     /// above your longest evaluation or checkpoint pause; the default is not calibrated.
     #[arg(long, default_value_t = 300.0, value_parser = seconds)]
     silent_seconds: f64,
-    /// A rank quiet for longer than this is reported `critical`; between --silent-seconds and this it is a `warning`.
+    /// A stopped rank (silent, unresponsive or lost) is a `warning` until it has been quiet for longer than this, or for
+    /// longer than three times its own silence threshold if that is more, and then `critical`. The threshold is
+    /// --silent-seconds, or longer for a rank whose batches come slowly, so a value below three times --silent-seconds
+    /// makes no such rank critical sooner. A rank that has shown no training step is judged by --start-seconds first.
+    /// The status gives this value as set, in `critical_seconds`.
     #[arg(long, default_value_t = 900.0, value_parser = seconds)]
     critical_seconds: f64,
     /// A phase other than training (evaluation, a checkpoint) that shows no sign of work is called a suspected hang after this long.
@@ -1568,6 +1572,22 @@ mod tests {
             .unwrap();
         let help = flag.get_long_help().or(flag.get_help()).unwrap().to_string();
         assert!(help.contains("/healthz") && help.contains("With 0"), "{help}");
+    }
+
+    /// The help of `--critical-seconds` says that a rank has three of its own silence thresholds first, and that the
+    /// status gives the value as set: with `--silent-seconds 4 --critical-seconds 6` a hung rank was a warning at 4.5 s
+    /// and critical at 12.5 s, where the help said 6 (Dec 22, 2026).
+    #[test]
+    fn the_help_of_critical_seconds_says_a_rank_has_three_silence_thresholds_first() {
+        let command = Args::command();
+        let flag = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "critical_seconds")
+            .unwrap();
+        let help = flag.get_long_help().or(flag.get_help()).unwrap().to_string();
+        for said in ["three times --silent-seconds", "--start-seconds", "`critical_seconds`"] {
+            assert!(help.contains(said), "{said}: {help}");
+        }
     }
 
     #[test]
