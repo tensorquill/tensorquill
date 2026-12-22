@@ -1,5 +1,9 @@
 """The catalog answers what the store holds, on the real server: after a start of the server that wrote the store without this catalog,
-and for a run whose manifest was written again with another world size."""
+for a run whose manifest was written again with another world size, and once the catalog's file is gone
+from under the running server."""
+import collections
+import threading
+
 import pytest
 
 from _store_server import Server, catalog_ready, get, judge_put, listed, needs_server, put, report, stored, until
@@ -47,3 +51,30 @@ def test_a_manifest_written_again_changes_the_world_size_the_catalog_gives(tmp_p
         with_catalog, from_store = (get(s, "/v1/runs/elastic")[1]["world_size"] for s in (server, viewer))
     assert from_store == 4
     assert with_catalog == 4, f"the catalog gives world_size {with_catalog} beside a manifest that says 4"
+
+
+def test_reads_at_once_are_answered_after_the_catalogs_file_is_deleted(tmp_path):
+    """The server opens a further connection to the catalog's file when several clients read at once. Until Dec 22, 2026 each of those
+    reads was answered 500 once the file was gone, until a restart, while `/v1/status` said the catalog was ready."""
+    state = tmp_path / "state"
+    with Server(tmp_path / "store", state) as server:
+        assert catalog_ready(server)
+        for i in range(30):
+            put(server.endpoint, f"r{i}", 0, range(5))
+        assert until(lambda: len(listed(server)) == 30)
+        for path in (state / "tensorquill").glob("*.sqlite3*"):
+            path.unlink()
+        seen = collections.Counter()
+
+        def read():
+            for _ in range(20):
+                code, body = get(server, "/v1/runs?limit=1000")
+                seen[code, len(body.get("runs", ()))] += 1
+
+        threads = [threading.Thread(target=read) for _ in range(8)]
+        [t.start() for t in threads]
+        [t.join() for t in threads]
+        says, log = get(server, "/v1/status")[1]["catalog"]["state"], server.said()
+    assert not [code for code, _ in seen if code == 500], f"(status, runs listed): {dict(seen)} while /v1/status says the catalog is {says}"
+    assert {runs for code, runs in seen if code == 200} == {30}, f"(status, runs listed): {dict(seen)}"
+    assert log.count("the catalog cannot be read") == 1, log

@@ -415,8 +415,9 @@ the server runs without the catalog and says so in one line at start. `--catalog
 file yourself, and `--catalog off` turns it off: the read API then answers from the store with the
 same bodies.
 
-The catalog is only an index: deleting it loses nothing, and the server rebuilds it from the store
-at the next start. After a clean stop the next server opens the catalog as the last one left it and
+The catalog is only an index: deleting it loses nothing, also while the server runs (what it can no
+longer read there it answers from the store), and the server rebuilds it from the store at the next
+start. After a clean stop the next server opens the catalog as the last one left it and
 does not read the store again, unless another ingest server was started on the store in between, with
 `--catalog off`, another state folder or on another machine: it then reads every run again. A store
 changed by hand while no server ran is listed as it was. Delete the catalog file, which the start line

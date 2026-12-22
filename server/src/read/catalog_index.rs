@@ -8,6 +8,7 @@ use futures::future::BoxFuture;
 use futures::FutureExt;
 
 use crate::catalog::{CatalogReader, CatalogState};
+use crate::lock::locked;
 
 use super::bodies::{detail_json, incidents_json, ranks_after, ranks_json, run_json};
 use super::error::{from_catalog, ReadError};
@@ -19,23 +20,42 @@ use super::{blocking, StoreReader};
 /// of the read API's runtime. `GET /v1/runs` is the catalog's only while it is level (`ready`, with no
 /// message counted stale); a run is the catalog's unless it is being built or resynced or a message was not
 /// applied (`CatalogReader::is_building`), or the catalog holds no such run (a run stored before its
-/// `run.json` or `watchdog.json`), and is then answered from the store. A busy catalog is `503 busy`, not a
-/// fall back to the store (section 2.5).
+/// `run.json` or `watchdog.json`), and is then answered from the store; so is a read SQLite cannot give, as when the
+/// catalog's file was deleted or moved from under the server and a read needs one more connection to it (until
+/// Dec 22, 2026 it was answered `500`). A busy catalog is `503 busy`, not a fall back to the store (section 2.5).
 pub struct CatalogIndex {
     reader: CatalogReader,
+    /// Why SQLite last could not give a read, as said in the log: the same cause is said once, not at each read.
+    said: std::sync::Mutex<String>,
 }
 
 impl CatalogIndex {
     pub fn new(reader: CatalogReader) -> Self {
-        Self { reader }
+        Self {
+            reader,
+            said: std::sync::Mutex::default(),
+        }
     }
 
+    /// What `work` reads of the catalog; none when SQLite cannot give it.
     async fn read<T: Send + 'static>(
         &self,
-        work: impl FnOnce(&CatalogReader) -> Result<T, crate::catalog::ReadError> + Send + 'static,
-    ) -> Result<T, ReadError> {
+        work: impl FnOnce(&CatalogReader) -> Result<Option<T>, crate::catalog::ReadError> + Send + 'static,
+    ) -> Result<Option<T>, ReadError> {
         let reader = self.reader.clone();
-        blocking(move || work(&reader)).await?.map_err(from_catalog)
+        match blocking(move || work(&reader)).await? {
+            Err(crate::catalog::ReadError::Catalog(cause)) => {
+                let mut said = locked(&self.said);
+                if *said != cause {
+                    crate::say_err!(
+                        "tensorquill-server: the catalog cannot be read ({cause}); what it cannot give is answered from the store"
+                    );
+                    *said = cause;
+                }
+                Ok(None)
+            }
+            found => found.map_err(from_catalog),
+        }
     }
 
     fn off(&self) -> bool {
@@ -76,13 +96,13 @@ impl Index for CatalogIndex {
                 limit: query.limit,
                 after: query.cursor()?,
             };
-            let (items, next) = self
+            let page = self
                 .read(move |reader| {
                     let page = reader.runs_page(&asked)?;
-                    Ok((page.runs.iter().map(run_json).collect::<Vec<Json>>(), page.next))
+                    Ok(Some((page.runs.iter().map(run_json).collect::<Vec<Json>>(), page.next)))
                 })
                 .await?;
-            Ok(Some(Page {
+            Ok(page.map(|(items, next)| Page {
                 items,
                 next_page_token: next.as_ref().map(|cursor| query.token(cursor)),
             }))
