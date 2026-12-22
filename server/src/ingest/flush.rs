@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use futures::StreamExt;
+use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
 use super::{behind, put_result, reported, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
@@ -188,17 +188,18 @@ impl Ingest {
     pub async fn flush_due(&self) {
         futures::stream::iter(self.all_buffers())
             .for_each_concurrent(FLUSH_CONCURRENCY, |(key, buffer)| async move {
-                let mut buffer = self.hold(&buffer).await;
-                if *self.stopping.borrow() {
-                    return;
-                }
-                if buffer
-                    .since
-                    .is_some_and(|since| since.elapsed() >= self.config.flush_interval)
-                {
-                    if let Err(status) = self.flush(&key, &mut buffer).await {
-                        crate::say_err!("tensorquill-server: {}", status.message());
+                let flushed = flushed_alone(&key, async {
+                    let mut buffer = self.hold(&buffer).await;
+                    let due = buffer
+                        .since
+                        .is_some_and(|since| since.elapsed() >= self.config.flush_interval);
+                    if *self.stopping.borrow() || !due {
+                        return Ok(());
                     }
+                    self.flush(&key, &mut buffer).await
+                });
+                if let Err(status) = flushed.await {
+                    crate::say_err!("tensorquill-server: {}", status.message());
                 }
             })
             .await;
@@ -229,8 +230,11 @@ impl Ingest {
         self.closed.store(true, Ordering::SeqCst);
         let results: Vec<Result<(), Status>> = futures::stream::iter(self.all_buffers())
             .map(|(key, buffer)| async move {
-                let mut buffer = self.hold(&buffer).await;
-                self.flush(&key, &mut buffer).await
+                let flushed = flushed_alone(&key, async {
+                    let mut buffer = self.hold(&buffer).await;
+                    self.flush(&key, &mut buffer).await
+                });
+                flushed.await
             })
             .buffer_unordered(FLUSH_CONCURRENCY)
             .collect()
@@ -258,4 +262,18 @@ impl Ingest {
         }
         flushed
     }
+}
+
+/// Runs `flush`, one rank's part of a round over every rank, so that a panic in it ends that rank's flush and not the
+/// round (or the flusher's task, which nothing starts again). The rank is left as a panic in one of its streams leaves
+/// it: `HeldBuffer` drops what it held, its streams are ended at their next batch, and their senders send again.
+async fn flushed_alone(key: &Key, flush: impl std::future::Future<Output = Result<(), Status>>) -> Result<(), Status> {
+    let flushed = std::panic::AssertUnwindSafe(flush).catch_unwind().await;
+    flushed.unwrap_or_else(|_| {
+        Err(Status::internal(format!(
+            "storing the rows of {} rank {} failed by a fault of the server (a panic): what it held of the rank is \
+             dropped and is sent again by its sender",
+            key.0, key.1
+        )))
+    })
 }
