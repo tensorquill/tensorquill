@@ -248,6 +248,92 @@ async fn scalar_rows_are_judged_on_their_seq() {
     assert_eq!(verdicts(&reply), [0, 4, 1, 0, 0, 0], "{reply}");
 }
 
+/// `rows` as one batch, each with `bytes` bytes of text in its `extra_json`.
+fn wide(rows: &[Row], bytes: usize) -> arrow::record_batch::RecordBatch {
+    let batch = batch(rows);
+    let mut columns = batch.columns().to_vec();
+    let text = arrow::array::StringArray::from(vec!["x".repeat(bytes); rows.len()]);
+    columns[batch.schema().index_of("extra_json").unwrap()] = std::sync::Arc::new(text);
+    arrow::record_batch::RecordBatch::try_new(batch.schema(), columns).unwrap()
+}
+
+/// An acknowledgement names the entry that holds what its batch found, also when the rank's rows were stored in the
+/// middle of the batch: here the quota has no room for the copies of rows that conflict with one in the buffer. Until
+/// Dec 22, 2026 the acknowledgement sent by that store took the entry with it, and the batch's own said null.
+#[tokio::test]
+async fn a_batch_whose_findings_were_written_while_it_was_taken_is_told_their_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let config = tensorquill_server::ingest::IngestConfig {
+        quota_bytes: 1 << 20,
+        ..held_config()
+    };
+    let server = lane_aa3_support::start_with(dir.path(), config).await;
+    // Five lines of one step: the first waits in the buffer, the four others differ from it.
+    let source = Source::plain((0..5).map(|n| step(0, f64::from(n))).collect());
+    let mut put = open(&server, true).await;
+    for (from, to) in [(0, 1), (1, 5)] {
+        put.send_meta(wide(&source.rows(from..to), 300_000), &source.metadata(from, to, &[]))
+            .await;
+    }
+    let first = put.reply().await.unwrap();
+    assert_eq!(
+        verdicts(&first),
+        [1, 0, 0, 0, 0, 0],
+        "the first batch, told in the middle of the second: {first}"
+    );
+    assert_eq!(first["ledger"], json!(1), "{first}");
+    put.end_requests();
+    let second = put.reply().await.unwrap();
+    assert_eq!(verdicts(&second), [0, 0, 4, 0, 0, 0], "{second}");
+    let entries = ledger_entries(dir.path(), ATTEMPT);
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0]["findings"].as_array().map(Vec::len), Some(4), "{entries:?}");
+    assert_eq!(second["ledger"], json!(1), "entry 1 holds the four conflicts: {second}");
+    assert_eq!(second.get("ledgers"), None, "{second}");
+}
+
+/// A batch whose rows go on into another attempt has the first attempt's rows stored while it is taken. Its
+/// acknowledgement names the entries of the attempts its own rows are of, whatever was told at that store: both
+/// attempts, whether or not a row of the first waited before it, and the second alone when the first's were all sent
+/// before; and the batch after it names its own attempt alone.
+#[tokio::test]
+async fn a_batch_stored_in_two_goes_is_told_the_entries_of_its_own_attempts() {
+    const NEXT: i64 = ATTEMPT + 1;
+    let of_next = |n: i64| Rec {
+        attempt: NEXT,
+        ..step(n, 0.5)
+    };
+    let mut recs = vec![step(0, 0.5), step(1, 0.5)];
+    recs.extend((0..6).map(of_next));
+    let source = Source::plain(recs);
+    let both = json!({ATTEMPT.to_string(): 1, NEXT.to_string(): 1});
+    for (waiting, ledgers) in [(0, Some(&both)), (1, Some(&both)), (2, None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let config = tensorquill_server::ingest::IngestConfig {
+            flush_steps: 3,
+            ..held_config()
+        };
+        let server = lane_aa3_support::start_with(dir.path(), config).await;
+        let mut put = open(&server, true).await;
+        if waiting > 0 {
+            source.send(&mut put, 0, waiting).await;
+        }
+        source.send(&mut put, waiting, 5).await;
+        if waiting > 0 {
+            let reply = put.reply().await.unwrap();
+            assert_eq!(verdicts(&reply), [waiting as u64, 0, 0, 0, 0, 0], "{reply}");
+            assert_eq!((&reply["ledger"], reply.get("ledgers")), (&json!(1), None), "{reply}");
+        }
+        let reply = put.reply().await.unwrap();
+        assert_eq!(verdicts(&reply), [5 - waiting as u64, 0, 0, 0, 0, 0], "{reply}");
+        let told = (&reply["ledger"], reply.get("ledgers"));
+        assert_eq!(told, (&json!(1), ledgers), "{waiting} rows waiting before it: {reply}");
+        source.send(&mut put, 5, 8).await;
+        let reply = put.reply().await.unwrap();
+        assert_eq!((&reply["ledger"], reply.get("ledgers")), (&json!(2), None), "{reply}");
+    }
+}
+
 /// A gzip member taken in part (lines 0 and 2 sent, line 1 skipped) is receipted line by line, not whole: line 1
 /// sent later, never stored, is late, not a gap; once every line of a member is received its receipt is the
 /// member's range. From the review of lane S2, where the member's whole range was receipted.
