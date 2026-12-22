@@ -1,13 +1,18 @@
-//! Schema 2 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
+//! Schema 3 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
 //! and what a server does with the file it finds at start (section 1.5).
 //!
 //! Every column is derived from an object already in the store; none is the only copy of anything.
-//! Schema 2 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
-//! `files.family` is `part` or `scalars`. Schema 1 (until Dec 6, 2026) also held an `attempts` table and six
-//! `files` columns that nothing read; a server of schema 2 opening its file (the same name then) kept those and
-//! served, but a server of schema 1 opening a file of schema 2 could not apply a part's event ("no such table:
-//! attempts"), measured that day, so the number was raised. The columns `listed_in` and `retired_in` and
-//! the tables `manifests` and `snapshots` are 0.2.0's, which raises the number.
+//! Schema 3 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
+//! `files.family` is `part` or `scalars`, and `runs.world_size` is what the run's status names, null when it
+//! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
+//! 2026) it was the first manifest's until a status named one, whatever later manifests said.
+//! `ranks.end_state` is the rank's `ended` in the status, as JSON text; schema 2 took it from a key that no
+//! server writes, so it was null for every rank. Schema 1
+//! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
+//! schema 2 opening its file (the same name then) kept those and served, but a server of schema 1 opening a
+//! file of schema 2 could not apply a part's event ("no such table: attempts"), measured that day, so the
+//! number was raised. The columns `listed_in` and `retired_in` and the tables `manifests` and `snapshots`
+//! are 0.2.0's, which raises the number.
 //!
 //! **A schema change, with no migration crate:** any change to a table or to what a column means
 //! raises [`SCHEMA`]. The number is in the file's name (`place::file_name`), so a new binary makes a
@@ -19,9 +24,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The catalog's schema number, held in `PRAGMA user_version` and in the file's name.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
-/// The tables of schema 2.
+/// The tables of schema 3.
 pub(crate) const TABLES: &str = "
 CREATE TABLE catalog (
     key TEXT PRIMARY KEY NOT NULL,
@@ -93,7 +98,7 @@ CREATE TABLE kind_checks (
 );
 ";
 
-/// The table names of schema 2, in the order [`TABLES`] makes them.
+/// The table names of schema 3, in the order [`TABLES`] makes them.
 pub const TABLE_NAMES: [&str; 7] = [
     "catalog",
     "runs",
@@ -107,8 +112,10 @@ pub const TABLE_NAMES: [&str; 7] = [
 /// SQLite's busy timeout on every connection (section 1.3).
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The cap on the WAL file's size after a checkpoint, 64 MiB. SQLite's own passive checkpoints are left
-/// to run (every 1,000 pages by default); the server schedules no truncating checkpoint of its own.
+/// The cap on the WAL file's size, 64 MiB: SQLite cuts the file to it when its log starts again from the beginning.
+/// SQLite's own passive checkpoints are left to run (every 1,000 pages by default), but the log starts again only at a
+/// moment when no reader is in it, which readers that overlap without a gap never leave: past the cap the writer makes
+/// that moment ([`restart_log`]).
 pub(crate) const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 
 /// What a server finds in the catalog's file at start: the inputs of section 1.5's table.
@@ -210,9 +217,12 @@ pub(crate) fn is_damage(error: &rusqlite::Error) -> bool {
 pub enum StartAction {
     /// Build every run from the store, for the reason given.
     Build(BuildWhy),
-    /// The last server did not stop cleanly: every run is read again from the store, finished ones too
-    /// (section 1.5 says every run not finished or abandoned; an event lost in the channel at a crash is
-    /// on no list, and a finished run can still be written to, so none is passed over).
+    /// The last server did not stop cleanly, or another was started on the store after it
+    /// (`super::LAST_START_FILE`): every run is read again from the store, finished ones too (section 1.5
+    /// says every run not finished or abandoned; an event lost in the channel at a crash is on no list, and
+    /// a finished run can still be written to, so none is passed over). The tables are made again first, as for a
+    /// build, so that nothing the store no longer holds is left in them; until Dec 22, 2026 they were kept, and a run
+    /// taken out of the store stayed listed.
     Resync,
     /// Open the file as it is.
     Open,
@@ -313,11 +323,18 @@ pub(crate) fn settle(connection: &Connection) -> Result<(), String> {
 }
 
 /// The facts of an opened file of ours, beyond whether it existed: its schema number, its
-/// `quick_check`, its store ID and its clean stop, each read only when the ones before it hold. SQLite
+/// `quick_check`, its store ID and its clean stop, each read only when the ones before it hold. A clean
+/// stop holds only while `last_start`, the ID the store held when this server started, is the ID of the
+/// start that stopped: another ID, or none, is a server that may have written the store since. SQLite
 /// calling the file corrupt or not a database, or `quick_check` reporting a fault, is damage; any other
 /// error (busy, locked, an I/O error) is returned, and the caller leaves the file as it is. A key that is
 /// missing, or a `catalog` table that is, counts as not holding.
-pub(crate) fn read_facts(connection: &Connection, file: bool, store_id: &str) -> rusqlite::Result<StartFacts> {
+pub(crate) fn read_facts(
+    connection: &Connection,
+    file: bool,
+    store_id: &str,
+    last_start: Option<&str>,
+) -> rusqlite::Result<StartFacts> {
     let mut facts = StartFacts {
         file,
         user_version_ok: false,
@@ -363,8 +380,19 @@ pub(crate) fn read_facts(connection: &Connection, file: bool, store_id: &str) ->
         }
     };
     facts.store_id_ok = key("store_id")?.as_deref() == Some(store_id);
-    facts.clean_stop = key("clean_stop")?.as_deref() == Some("1");
+    facts.clean_stop =
+        key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
     Ok(facts)
+}
+
+/// Copies the whole log into the database, then waits, for at most the busy timeout, until the readers in the log have
+/// left it, so that the next commit starts it again from the beginning. No read waits for this: one that begins
+/// meanwhile reads the database, and not the log, once all of it is copied (`walTryBeginRead` in `sqlite3.c`). False
+/// when a reader stayed in the log for longer.
+pub(crate) fn restart_log(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+        Ok(row.get::<_, i64>(0)? == 0)
+    })
 }
 
 /// Writes the catalog's mark into a new file's header, before WAL journaling is turned on, so the mark
@@ -390,8 +418,8 @@ pub(crate) fn durably(
 
 /// `clean_stop = 0` at the open of a file that is not built again, durably: under `synchronous =
 /// NORMAL` a power cut could roll it back to the last server's 1, and the next start would then open the
-/// file with no resync and miss this whole session. (A build's own `clean_stop = 0` needs no such care:
-/// rolled back, the file is as it was, and the next start builds it again.)
+/// file with no resync and miss this whole session. (The `clean_stop = 0` of a build or a resync needs no such
+/// care: rolled back, the file is as it was, and the next start builds or resyncs it again.)
 pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Result<()> {
     durably(connection, |connection| {
         set_key(connection, "clean_stop", "0")?;
@@ -399,7 +427,7 @@ pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Resu
     })
 }
 
-/// Every table of the file dropped and schema 2 made, in one transaction, with the catalog's keys.
+/// Every table of the file dropped and schema 3 made, in one transaction, with the catalog's keys.
 pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str) -> rusqlite::Result<()> {
     let names: Vec<(String, String)> = {
         let mut statement = connection.prepare(
@@ -510,33 +538,43 @@ mod tests {
         let path = dir.path().join("c.sqlite3");
         let mut connection = open_writer(&path).unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, false, "s").unwrap()),
+            start_action(&read_facts(&connection, false, "s", None).unwrap()),
             StartAction::Build(BuildWhy::Missing)
         );
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::Version)
         );
         settle(&connection).unwrap();
         make_schema(&mut connection, "s", "missing").unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Resync
         );
         assert_eq!(
-            start_action(&read_facts(&connection, true, "t").unwrap()),
+            start_action(&read_facts(&connection, true, "t", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::StoreReplaced)
         );
         set_key(&connection, "clean_stop", "1").unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
-            StartAction::Open
+            start_action(&read_facts(&connection, true, "s", None).unwrap()),
+            StartAction::Resync,
+            "neither the file nor the store names a start"
         );
+        set_key(&connection, "start_id", "a").unwrap();
+        for (last_start, action) in [
+            (Some("a"), StartAction::Open),
+            (Some("b"), StartAction::Resync),
+            (None, StartAction::Resync),
+        ] {
+            let facts = read_facts(&connection, true, "s", last_start).unwrap();
+            assert_eq!(start_action(&facts), action, "{last_start:?}");
+        }
         connection
             .pragma_update(None, "user_version", i64::from(SCHEMA) + 1)
             .unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::Version)
         );
         make_schema(&mut connection, "s", "version").unwrap();
@@ -556,7 +594,7 @@ mod tests {
         let junk = dir.path().join("junk.sqlite3");
         std::fs::write(&junk, b"this is not a SQLite file, and is longer than a header would be: 0123456789 0123456789 0123456789 0123456789").unwrap();
         let connection = open_writer(&junk).unwrap();
-        let facts = read_facts(&connection, true, "s").unwrap();
+        let facts = read_facts(&connection, true, "s", Some("a")).unwrap();
         assert_eq!(start_action(&facts), StartAction::Build(BuildWhy::Damaged), "{facts:?}");
     }
 

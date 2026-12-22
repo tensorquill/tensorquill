@@ -1,7 +1,8 @@
 //! `--exit-with-parent` (Nov 30, 2026): a server whose parent ends stops as at SIGTERM,
 //! within about a second: its last flush is stored, every status of its runs says it stopped, and the store's lock
 //! is free for the next server. A program of its own because, on Linux, it makes itself the subreaper of the
-//! orphaned server to read its exit status, which is a setting of the whole process.
+//! orphaned server to read its exit status, which is a setting of the whole process. Beside it, the other ends of the
+//! process: SIGHUP, from a terminal that is closed, and a stop while a read never returns.
 
 #![cfg(unix)]
 
@@ -225,5 +226,179 @@ fn without_the_flag_a_server_outlives_its_parent() {
     assert!(
         running,
         "a server without --exit-with-parent stopped when its parent ended"
+    );
+}
+
+/// The server on the records folder `folder` and the store `store`, its other files in `dir`; killed when dropped.
+struct Server(std::process::Child, std::path::PathBuf);
+
+impl Server {
+    fn start(dir: &Path, flush_seconds: &str, change: impl FnOnce(&mut Command)) -> Self {
+        let log = dir.join("server.log");
+        let mut command = Command::new(env!("CARGO_BIN_EXE_tensorquill-server"));
+        command
+            .arg("--records")
+            .arg(dir.join("records"))
+            .arg("--store")
+            .arg(dir.join("store"))
+            .args(["--flush-seconds", flush_seconds, "--watchdog-seconds", "0.2"])
+            .args(["--catalog", "off"])
+            .env("XDG_STATE_HOME", dir.join("state"))
+            .env("XDG_CACHE_HOME", dir.join("cache"))
+            .env("TMPDIR", dir)
+            .stdout(Stdio::null())
+            .stderr(std::fs::File::create(&log).unwrap());
+        change(&mut command);
+        Self(command.spawn().unwrap(), log)
+    }
+
+    fn signal(&self, signal: i32) {
+        // SAFETY: signals the server this test started and has not waited for.
+        unsafe {
+            libc::kill(self.0.id() as i32, signal);
+        }
+    }
+
+    /// Its exit status once it has ended, none when it still runs after `within`.
+    fn ended(&mut self, within: Duration) -> Option<std::process::ExitStatus> {
+        let deadline = Instant::now() + within;
+        loop {
+            let ended = self.0.try_wait().unwrap();
+            if ended.is_some() || Instant::now() > deadline {
+                return ended;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    fn said(&self) -> String {
+        std::fs::read_to_string(&self.1).unwrap()
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn wait_for(what: &str, server: &Server, mut check: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !check() {
+        assert!(Instant::now() < deadline, "never {what}: {}", server.said());
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn status(store: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(store.join("runs").join(RUN).join("watchdog.json")).ok()?).ok()
+}
+
+/// A terminal that is closed, or an ssh session that ends, sends SIGHUP: a server started bare in it stops as at
+/// SIGTERM. Until Dec 22, 2026 the signal ended the process where it stood, with the rows it held not stored and its
+/// runs' statuses left at `active`.
+#[test]
+fn a_server_whose_terminal_is_closed_stops_as_at_sigterm() {
+    for signal in [libc::SIGTERM, libc::SIGHUP] {
+        let dir = tempfile::Builder::new()
+            .prefix("ewp-")
+            .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+            .unwrap();
+        records(&dir.path().join("records"));
+        let store = dir.path().join("store");
+        let mut server = Server::start(dir.path(), "600", |_| {});
+        wait_for("took the rows", &server, || {
+            status(&store).is_some_and(|status| status["ranks"][0]["last_step"] == STEPS as i64 - 1)
+        });
+        assert_eq!(last_stored(&store), None, "a part was written before the stop");
+        server.signal(signal);
+        let ended = server.ended(Duration::from_secs(30));
+        let running = status(&store).map(|status| status["server_running"].clone());
+        assert_eq!(
+            (ended.and_then(|ended| ended.code()), last_stored(&store), running),
+            (Some(0), Some(STEPS as i64 - 1), Some(serde_json::Value::Bool(false))),
+            "after signal {signal}, {ended:?}: {}",
+            server.said()
+        );
+    }
+}
+
+/// Under `nohup`, which starts a program with SIGHUP ignored so that it outlives its terminal, the server goes on.
+#[test]
+fn a_server_started_with_sighup_ignored_outlives_its_terminal() {
+    use std::os::unix::process::CommandExt;
+    let dir = tempfile::Builder::new()
+        .prefix("ewp-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let folder = dir.path().join("records");
+    let store = dir.path().join("store");
+    records(&folder);
+    let mut server = Server::start(dir.path(), "0.2", |command| {
+        // SAFETY: `signal` is async-signal-safe, and the closure does nothing else between the fork and the exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGHUP, libc::SIG_IGN);
+                Ok(())
+            });
+        }
+    });
+    wait_for("stored the rows", &server, || {
+        last_stored(&store) == Some(STEPS as i64 - 1)
+    });
+    server.signal(libc::SIGHUP);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(folder.join(format!("{RUN}.rank0.jsonl")))
+        .unwrap();
+    writeln!(
+        file,
+        r#"{{"schema_version": 1, "run_id": "{RUN}", "rank": 0, "attempt": 1, "step": {STEPS}, "ts": {STEPS}.0, "grad_norm": 1.0}}"#
+    )
+    .unwrap();
+    wait_for("stored the row written after SIGHUP", &server, || {
+        last_stored(&store) == Some(STEPS as i64)
+    });
+    assert_eq!(server.ended(Duration::from_secs(1)), None, "{}", server.said());
+    server.signal(libc::SIGTERM);
+    let ended = server.ended(Duration::from_secs(30));
+    assert!(
+        ended.is_some_and(|ended| ended.success()),
+        "{ended:?}: {}",
+        server.said()
+    );
+}
+
+/// A stop ends the process though a read it began never returns, as one of a network mount that stopped answering.
+/// Here it is the read of a rank's saved offset: a FIFO that nobody writes into, whose opening waits for good. Until
+/// Dec 22, 2026 the runtime waited for that read once everything else had stopped, so the process stayed after its
+/// statuses said it had stopped and its store's lock was free, also when its supervisor was gone.
+#[test]
+fn a_stop_ends_the_process_though_a_read_never_returns() {
+    let dir = tempfile::Builder::new()
+        .prefix("ewp-")
+        .tempdir_in(env!("CARGO_TARGET_TMPDIR"))
+        .unwrap();
+    let store = dir.path().join("store");
+    let offsets = store.join("folder");
+    records(&dir.path().join("records"));
+    std::fs::write(dir.path().join("records").join("hung.rank0.jsonl"), "").unwrap();
+    std::fs::create_dir_all(&offsets).unwrap();
+    let fifo = std::ffi::CString::new(offsets.join("hung.rank0.jsonl.json").to_str().unwrap()).unwrap();
+    // SAFETY: a path of the test's own folder, NUL-terminated.
+    assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+    let mut server = Server::start(dir.path(), "0.2", |_| {});
+    wait_for("stored the rows", &server, || {
+        last_stored(&store) == Some(STEPS as i64 - 1)
+    });
+    server.signal(libc::SIGTERM);
+    let ended = server.ended(Duration::from_secs(20));
+    let said = server.said();
+    assert!(said.contains("ranks still busy"), "no read was left hanging: {said}");
+    let running = status(&store).map(|status| status["server_running"].clone());
+    assert!(
+        ended.is_some_and(|ended| ended.success()),
+        "20 s after SIGTERM: {ended:?}; its status says server_running {running:?}: {said}"
     );
 }

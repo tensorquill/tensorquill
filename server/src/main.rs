@@ -88,7 +88,7 @@ struct Args {
     /// Listen beyond loopback with no token check.
     #[arg(long)]
     allow_unauthenticated: bool,
-    /// Cap on buffered Arrow bytes across all streams, in MiB.
+    /// Cap on buffered Arrow bytes across all streams, in MiB (1 or more).
     #[arg(long, default_value_t = DEFAULT_QUOTA_BYTES / (1024 * 1024))]
     quota_mib: usize,
     /// Write a rank's Parquet part once it holds this many steps.
@@ -125,7 +125,9 @@ struct Args {
     watchdog_seconds: f64,
     /// How long a failing request to S3 or GCS is retried before the stream is told the store is unavailable
     /// (the sender keeps its rows and tries again). Also bounds each wait for a failing store at SIGTERM:
-    /// a write in progress, then the last parts, then the stopped status.
+    /// a write in progress, then the last parts, then the stopped status. And how long /healthz waits for the store,
+    /// on local disk too, before it answers 503. With 0 it answers 503 now and then for a store that is well, since no
+    /// store answers in no time: give 1 or more to a server whose health is checked.
     #[arg(long, default_value_t = 30.0, value_parser = seconds)]
     store_retry_seconds: f64,
     /// Do not sync what is written to a store on local disk before its rows are acknowledged. By default every part,
@@ -433,6 +435,10 @@ fn flag(name: &str, seconds: f64) -> Result<Duration, String> {
 /// and killed the process with nothing written, or was dropped while the handler was being
 /// registered and the server went on running.
 ///
+/// They are SIGTERM, SIGINT (Ctrl-C) and SIGHUP, which a terminal that is closed or an ssh session that ends sends:
+/// until Dec 22, 2026 SIGHUP met the default action, with no last flush and every status left as it was. A server
+/// started with it ignored ([`hangup_ignored`]) goes on.
+///
 /// With `--exit-with-parent` the parent this process had when the signals were asked for is noted (or, with
 /// `--exit-with-parent=PID`, the parent it is to have), and a change (the parent ended and this process was given to
 /// another, init or a subreaper) is a stop as well. The parent is read by `getppid` (`std::os::unix::process::parent_id`) at once and again every 250 ms;
@@ -443,6 +449,8 @@ struct StopSignals {
     terminate: tokio::signal::unix::Signal,
     #[cfg(unix)]
     interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    hangup: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
     parent: Option<u32>,
 }
@@ -455,6 +463,11 @@ impl StopSignals {
             Ok(Self {
                 terminate: signal(SignalKind::terminate())?,
                 interrupt: signal(SignalKind::interrupt())?,
+                hangup: if hangup_ignored() {
+                    None
+                } else {
+                    Some(signal(SignalKind::hangup())?)
+                },
                 parent: exit_with_parent.map(|given| match libc::pid_t::try_from(given) {
                     Ok(pid) if pid > 0 => given,
                     _ => std::os::unix::process::parent_id(),
@@ -468,22 +481,41 @@ impl StopSignals {
         }
     }
 
-    /// Whether a SIGTERM or Ctrl-C has come since `register`, without waiting.
+    /// Whether a signal to stop has come since `register`, without waiting.
     fn came(&mut self) -> bool {
         use futures::FutureExt;
         self.received().now_or_never().is_some()
     }
 
-    /// Returns at the first SIGTERM or Ctrl-C since `register`.
+    /// Returns at the first SIGTERM, Ctrl-C or SIGHUP since `register`.
     async fn received(&mut self) {
+        #[cfg(unix)]
+        let hangup = async {
+            match self.hangup.as_mut() {
+                Some(hangup) => hangup.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         #[cfg(unix)]
         tokio::select! {
             _ = self.terminate.recv() => {}
             _ = self.interrupt.recv() => {}
+            _ = hangup => {}
             _ = parent_gone(self.parent) => {}
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Whether this process was started with SIGHUP ignored, as `nohup` starts one so that it outlives its terminal.
+#[cfg(unix)]
+fn hangup_ignored() -> bool {
+    // SAFETY: with no new action `sigaction` only writes the one in force into the struct given, which lives for the
+    // call and is made of integers and a pointer that may be null.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -649,6 +681,13 @@ async fn run(mut args: Args, listen_given: bool, ingest_flags: Vec<String>) -> R
         }
         _ => None,
     };
+    if args.quota_mib == 0 {
+        return Err(
+            "--quota-mib 0 leaves no room to hold a rank's rows beside another's, so ranks that write at once would \
+             take turns and fall behind: give 1 or more"
+                .into(),
+        );
+    }
     let config = IngestConfig {
         quota_bytes: args.quota_mib.checked_mul(1024 * 1024).ok_or_else(|| {
             format!(
@@ -1278,20 +1317,21 @@ async fn bind_ports(
     }
 }
 
-/// SIGTERM and SIGINT blocked from the first instruction of `main` until the server's own handlers are registered
-/// (`run`), so a signal that comes during the start is held, not taken by the default action, and is then an
+/// SIGTERM, SIGINT and SIGHUP blocked from the first instruction of `main` until the server's own handlers are
+/// registered (`run`), so a signal that comes during the start is held, not taken by the default action, and is then an
 /// ordinary stop; every thread the runtime starts has them blocked too, and the main thread takes them once they
 /// are let through. A signal that comes before `main` runs at all (the first milliseconds after the process is
 /// made) still meets the default action: nothing in the program can be earlier.
 #[cfg(unix)]
 fn hold_stop_signals(hold: bool) {
-    // SAFETY: a signal set made empty and given two signals, then passed to pthread_sigmask for this thread; all
+    // SAFETY: a signal set made empty and given three signals, then passed to pthread_sigmask for this thread; all
     // values are plain integers and the pointers outlive the calls.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGHUP);
         let how = if hold { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK };
         libc::pthread_sigmask(how, &set, std::ptr::null_mut());
     }
@@ -1299,6 +1339,12 @@ fn hold_stop_signals(hold: bool) {
 
 #[cfg(not(unix))]
 fn hold_stop_signals(_hold: bool) {}
+
+/// How long the process, once everything in it has stopped, waits for calls that still block a thread: a read of the
+/// records folder left at the stop (`folder::STOP_WITHIN`), a file operation on a mount that hangs. No answer waits for
+/// one by then. The runtime's drop waits for them without a limit (tokio 1.54.1, `runtime/runtime.rs`), and until
+/// Dec 22, 2026 a server whose read never returned said it had stopped, freed its store's lock and stayed.
+const LEFT_CALLS: Duration = Duration::from_secs(1);
 
 fn main() -> ExitCode {
     hold_stop_signals(true);
@@ -1309,7 +1355,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(start_main())
+    let ended = runtime.block_on(start_main());
+    runtime.shutdown_timeout(LEFT_CALLS);
+    ended
 }
 
 /// The flags an ingest server reads and a viewer never does (its own are --store, --http-listen, --ui, --allow-host,
@@ -1507,6 +1555,19 @@ mod tests {
                 timeout: Duration::from_millis(1500)
             })
         );
+    }
+
+    /// The help of `--store-retry-seconds` says that `/healthz` waits for the store as long, and what 0 does to it: with
+    /// 0 a store on local disk that was well read as `503 store_unavailable` in 6 of 300 requests (Dec 22, 2026).
+    #[test]
+    fn the_help_of_store_retry_seconds_says_what_zero_does_to_healthz() {
+        let command = Args::command();
+        let flag = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "store_retry_seconds")
+            .unwrap();
+        let help = flag.get_long_help().or(flag.get_help()).unwrap().to_string();
+        assert!(help.contains("/healthz") && help.contains("With 0"), "{help}");
     }
 
     #[test]

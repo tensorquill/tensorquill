@@ -24,16 +24,17 @@
 //! `"nan"`, `"inf"` and `"-inf"` (section 3.1), and a 32-bit float through `serialize_f32`, which
 //! serde_json writes in its own shortest form.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
-use arrow::array::{Array, ArrayRef, AsArray};
-use arrow::datatypes::DataType;
+use arrow::array::{Array, AsArray};
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 
+use crate::lock::locked;
 use crate::storage::STORE_FILE;
 
 mod bodies;
@@ -68,7 +69,7 @@ pub use seams::{Held, HeldRows, Index, NoIndex, Page, RunsQuery};
 pub use series::{Kind, SeriesQuery};
 pub use stream::{DocumentStream, STREAM_COST};
 
-use cells::{integer, map_entry};
+use cells::{integer, list_values, map_entry};
 use hold::RESERVE_FLOOR_BYTES;
 use rank_view::{RankObject, RankView};
 use rows::{decode, in_range, meets};
@@ -137,11 +138,27 @@ fn under_a_file(error: &object_store::Error) -> bool {
 pub struct StoreReader {
     store: Arc<dyn ObjectStore>,
     root: Path,
+    /// What the log was told of documents that cannot be read (`say_once`).
+    said: Arc<Mutex<HashSet<String>>>,
 }
 
 impl StoreReader {
     pub fn new(store: Arc<dyn ObjectStore>, root: Path) -> Self {
-        Self { store, root }
+        Self {
+            store,
+            root,
+            said: Arc::default(),
+        }
+    }
+
+    /// Says in the log that a document cannot be read and what is taken instead: once for each cause, since a page that
+    /// is open reads the same documents every 5 s.
+    fn say_once(&self, line: String) {
+        let mut said = locked(&self.said);
+        if !said.contains(&line) {
+            crate::say_err!("tensorquill-server: {line}");
+            said.insert(line);
+        }
     }
 
     /// `/healthz`'s question to the store: its `store.json`, which every store a server has started on
@@ -200,9 +217,22 @@ impl StoreReader {
     }
 }
 
-/// Runs `work` on the blocking pool of the runtime the read is on (the read API's own).
+tokio::task_local! {
+    /// What the read in progress was given to run (`http::Working`): each piece of its work on the blocking pool
+    /// holds this until that piece ends, since a piece that has begun runs on when the request is dropped.
+    pub(crate) static GIVEN: Arc<dyn std::any::Any + Send + Sync>;
+}
+
+/// Runs `work` on the blocking pool of the runtime the read is on (the read API's own), holding what the read was
+/// given ([`GIVEN`]) until it ends; work that `work` itself puts there holds it too.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, ReadError> {
-    tokio::task::spawn_blocking(work).await.map_err(ReadError::internal)
+    let given = GIVEN.try_with(Arc::clone).ok();
+    tokio::task::spawn_blocking(move || match given {
+        Some(given) => GIVEN.sync_scope(given, work),
+        None => work(),
+    })
+    .await
+    .map_err(ReadError::internal)
 }
 
 #[cfg(test)]

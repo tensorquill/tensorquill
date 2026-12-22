@@ -19,6 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::events::{CatalogState, Shared};
 use super::schema;
 use crate::lock::locked;
+use crate::read::Json;
 
 /// How long a read waits for a connection before it is busy (section 2.5).
 pub const BUSY_AFTER: Duration = Duration::from_secs(2);
@@ -153,6 +154,7 @@ pub struct RankSummary {
     pub severity: Option<String>,
     pub owner_attempt: Option<i64>,
     pub last_step: Option<i64>,
+    /// How the rank ended: the `ended` of its entry of the status, as JSON text; none while it has no end.
     pub end_state: Option<String>,
     pub host: Option<String>,
     pub report: Option<ReportSummary>,
@@ -163,6 +165,7 @@ pub struct RankSummary {
 pub struct RunDetail {
     pub summary: RunSummary,
     pub run_id_source: Option<String>,
+    /// The status's, else the manifest's.
     pub world_size: Option<i64>,
     /// `run.json` as compact JSON.
     pub manifest_json: Option<String>,
@@ -325,10 +328,17 @@ impl CatalogReader {
     }
 
     /// Whether `run_id` is not built yet, so a read of it is answered from the store and says
-    /// `catalog: "building"` (section 1.5): a run a build or resync has listed and not applied, or,
-    /// while the catalog is building, any run it does not hold yet.
+    /// `catalog: "building"` (section 1.5): a run a build or resync has listed and not applied, any run
+    /// until a start's build or resync has listed them or while a message was not applied, or, while the catalog is building, any run it does not hold yet.
+    /// A message is not applied when the file cannot be written (a full disk, another program's lock),
+    /// and those about other runs then wait behind it, counted nowhere until their turn fails too.
     pub fn is_building(&self, run_id: &str) -> Result<bool, ReadError> {
-        if locked(&self.pool.shared.pending).contains(run_id) {
+        use std::sync::atomic::Ordering;
+        let shared = &self.pool.shared;
+        if self.status().stale > 0
+            || shared.unlisted.load(Ordering::Acquire)
+            || locked(&shared.pending).contains(run_id)
+        {
             return Ok(true);
         }
         if self.pool.shared.state() != CatalogState::Building {
@@ -394,12 +404,19 @@ impl CatalogReader {
     /// `/v1/runs/{run_id}`; none for a run the catalog does not hold.
     pub fn run(&self, run_id: &str) -> Result<Option<RunDetail>, ReadError> {
         self.read(|transaction| {
+            if !has_run(transaction, run_id)? {
+                return Ok(None);
+            }
             let Some(summary) = run_summary(transaction, run_id)? else {
                 return Ok(None);
             };
-            let (run_id_source, world_size, manifest_json) = transaction
+            let (run_id_source, status_world_size, manifest_json): (_, Option<i64>, Option<String>) = transaction
                 .prepare_cached("SELECT run_id_source, world_size, manifest_json FROM runs WHERE run_id = ?1")?
                 .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let world_size = status_world_size.or_else(|| {
+                let manifest = Json::parse(manifest_json.as_deref()?.as_bytes())?;
+                manifest.get("world_size")?.as_exact_i64()
+            });
             let ranks = rank_summaries(transaction, run_id, None, RUN_RANKS_LISTED + 1)?;
             let total = summary.ranks;
             let listed: Vec<RankSummary> = ranks.into_iter().take(RUN_RANKS_LISTED).collect();
@@ -508,9 +525,18 @@ fn checked_limit(name: &'static str, limit: usize, default: usize, max: usize) -
     }
 }
 
+/// Whether the catalog holds anything of the run beside its name. Of one it knows by name alone (an empty folder under
+/// `runs/`, a rank whose `attempts.json` came first) the store says whether it is a run; the listing names it either
+/// way, as the store path's does.
 fn has_run(transaction: &rusqlite::Transaction<'_>, run_id: &str) -> rusqlite::Result<bool> {
     transaction
-        .prepare_cached("SELECT 1 FROM runs WHERE run_id = ?1")?
+        .prepare_cached(
+            "SELECT 1 FROM runs WHERE run_id = ?1
+               AND (manifest_json IS NOT NULL OR state IS NOT NULL OR status_written_ms IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM ranks WHERE run_id = ?1)
+                    OR EXISTS (SELECT 1 FROM reports WHERE run_id = ?1)
+                    OR EXISTS (SELECT 1 FROM files WHERE run_id = ?1))",
+        )?
         .query_row([run_id], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())

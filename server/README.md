@@ -52,6 +52,9 @@ At the store root the server keeps `store.json`, which names the store with a ra
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
 store wiped and made again behind the same address from the one its saved offset belongs to. Do not
 copy `store.json` from one store to another. The server creates `store.json` only if it does not already exist.
+Beside it, `last-start.json` holds a random ID that every ingest server writes when it starts, which
+tells a server whether another has been started on the store since its catalog was last used
+("The catalog").
 
 Beside `store.json`, a local store's root holds `ingest.lock`, the lock of its one ingest server
 ("Starting the server"), and a store fed from a records folder holds `folder/`, the reader's
@@ -107,8 +110,10 @@ Limits:
   until the server is started again or lets the run go.
 - A part the ledger names that is deleted from the store is not stored again: a replay of its rows
   is told `gap`, and the sender's `close()` returns False. Nothing of the server's deletes a part.
-- A ledger folder that cannot be listed when the server takes the rank up stops that rank until the
-  server is started again; nothing is acknowledged meanwhile and no row is lost.
+- A ledger folder that lists its entries but does not let them be read (mode 644, say) when the
+  server takes the rank up is taken as empty, and stops that rank until the server is started again.
+  One that cannot be listed stops the rank only until it can be. Nothing is acknowledged meanwhile and
+  no row is lost.
 - Any other error of the store is `UNAVAILABLE`, and nothing is acknowledged on the strength of it.
 - Comparing every replayed row costs CPU on a whole-file resend, and each part a batch meets is read
   whole.
@@ -145,7 +150,8 @@ afresh. After a restart of the server every unfinished rank gets a fresh window.
 
 **The end of a rank.** At its own close a sender sends the rank's end on an empty last batch. The
 end counts once the stream has ended without error and its rows are stored, and the server writes
-it in the rank's entry as `ended`. A closed end reads `finished`; a capture stopped reads
+it in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`.
+A closed end reads `finished`; a capture stopped reads
 `capture_stopped` with its reason and step. A stream that closed cleanly with no end the server can
 read is a dropped stream: `reconnecting` and then `lost`. `ended` is cleared when a stream of the
 rank opens again or a newer attempt owns the rank, and is kept over a restart.
@@ -224,7 +230,8 @@ The quota of decoded rows (`--quota-mib`) is apart from that budget.
 **Stopping with its parent.** `--exit-with-parent` (Unix) makes the server stop as at SIGTERM (its
 last flush stored, every status saying it stopped, the store's lock freed) within about a second of
 the process that started it ending. `python -m tensorquill serve` gives it with its own pid, so a
-supervisor killed with SIGKILL leaves no server running.
+supervisor killed with SIGKILL leaves no server running. A read that never returns, as on a network
+mount that stopped answering, keeps the process a few seconds more, however it was stopped.
 
 ## Following a records folder
 
@@ -324,8 +331,12 @@ then `503 busy` with a `Retry-After`. The API serves at most 128 connections; on
 30 s is closed. A connection must send a request's head within 10 s of starting it, and one idle for
 5 s between requests is closed.
 
-**Errors.** Anything the store holds that cannot be read is `503 store_unavailable`, never 500. A
-listing leaves out a run it cannot read.
+**Errors.** What the store holds for the path asked and cannot be read is `503 store_unavailable`,
+never 500: a run's status, a rank's report, the parts of a series or of a page of rows. The answers that
+sum such documents up (the lists of runs, ranks and incidents, and a run's own) take one that is not JSON
+as absent and answer `200`, and the server's log names the file; so it does an `attempts.json` that
+cannot be read, whose attempts are then taken in numeric order. A listing leaves out a run whose files the
+store refuses to give, and is `503` when it is refused every run.
 
 ## The page
 
@@ -350,7 +361,7 @@ with an address of its own:
   heatmap of the router's tokens per expert comes first. The page also shows the scalars logged
   at the incident step, its fields and its raw record.
 - **Ranks** (`#/runs/<id>/ranks`): each rank's state, its last step against the furthest rank, its
-  attempt, host and when it was last heard from.
+  attempt and when it was last heard from.
 
 A class is told by a shape as well as a colour. The page reads again every 5 s while a run is live
 and its tab shows. Light and dark themes follow the system, or the button in the top bar.
@@ -405,17 +416,20 @@ logged) besides the read API's host and origin rules. Without the token a `PUT` 
 ## The catalog
 
 The read API answers what it can from the catalog, a small SQLite index of the store on this
-machine's own disk: `catalog-<store_id>-v2.sqlite3` in the state folder,
+machine's own disk: `catalog-<store_id>-v3.sqlite3` in the state folder,
 `$XDG_STATE_HOME/tensorquill/` or `~/.local/state/tensorquill/`. If that folder is on a network
 filesystem, the file goes in `$TMPDIR/tensorquill-<uid>/` instead; if neither is on a local disk,
 the server runs without the catalog and says so in one line at start. `--catalog PATH` names the
 file yourself, and `--catalog off` turns it off: the read API then answers from the store with the
 same bodies.
 
-The catalog is only an index: deleting it loses nothing, and the server rebuilds it from the store
-at the next start. After a clean stop the next server opens the catalog as the last one left it and
-does not read the store again, so a store changed by hand while no server ran is listed as it was.
-Delete the catalog file, which the start line names, and the next start rebuilds it.
+The catalog is only an index: deleting it loses nothing, also while the server runs (what it can no
+longer read there it answers from the store), and the server rebuilds it from the store at the next
+start. After a clean stop the next server opens the catalog as the last one left it and
+does not read the store again, unless another ingest server was started on the store in between, with
+`--catalog off`, another state folder or on another machine: it then reads every run again. A store
+changed by hand while no server ran is listed as it was. Delete the catalog file, which the start line
+names, and the next start rebuilds it.
 
 ## License
 

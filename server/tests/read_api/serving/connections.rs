@@ -554,3 +554,49 @@ async fn health_past_the_cap_is_answered_beside_unfinished_health_heads() {
     assert!(statuses.iter().all(|s| s.is_none() || *s == Some(200)), "{statuses:?}");
     drop(held);
 }
+
+/// `/healthz` past the cap is answered as below it, however it is asked for: a health check that sends `HEAD`, or one
+/// that names the server in the request's target (RFC 9112, section 3.2.2), is told the same. An answer to `HEAD` has
+/// no body, the refusal of another path neither. Until Dec 22, 2026 only `GET /healthz` was: both others were told
+/// `503 busy`, and `HEAD` with a body.
+#[tokio::test(flavor = "multi_thread")]
+async fn health_past_the_cap_is_answered_as_below_it_however_it_is_asked() {
+    let store = store();
+    let below = listen_on(quick(), store.store.clone());
+    let full = HttpConfig {
+        max_connections: 1,
+        idle_timeout: Duration::from_secs(60),
+        ..quick()
+    };
+    let past = listen_on(full, store.store.clone());
+    let held = TcpStream::connect(past).await.unwrap();
+    let ask = |address: SocketAddr, line: &'static str| async move {
+        let request = format!("{line} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+        let (status, body) = raw(address, &request).await;
+        (line, status, body)
+    };
+    let mut seen = Vec::new();
+    let mut expected = Vec::new();
+    for line in [
+        "GET /healthz",
+        "GET /healthz?probe=1",
+        "HEAD /healthz",
+        "GET http://127.0.0.1/healthz",
+        "HEAD http://127.0.0.1/healthz",
+    ] {
+        let (_, status, body) = ask(below, line).await;
+        assert_eq!(status, 200, "{line} below the cap: {body}");
+        expected.push((line, status, body));
+        seen.push(ask(past, line).await);
+    }
+    assert_eq!(seen, expected, "past the cap (left) and below it (right)");
+    assert_eq!(
+        ask(past, "HEAD /v1/status").await,
+        ("HEAD /v1/status", 503, String::new())
+    );
+    for line in ["GET /healthzz", "GET http://127.0.0.1/v1/status", "POST /healthz"] {
+        let (_, status, body) = ask(past, line).await;
+        assert_eq!((status, code(&body)), (503, json!("busy")), "{line}: {body}");
+    }
+    drop(held);
+}

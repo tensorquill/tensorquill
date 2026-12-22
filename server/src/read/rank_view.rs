@@ -190,14 +190,20 @@ impl StoreReader {
         let mut with_rows: Vec<i64> = parts.iter().chain(&scalars).map(|object| object.attempt).collect();
         with_rows.sort_unstable();
         with_rows.dedup();
-        let listed = if attempts_file {
-            self.get(&dir.clone().join(ATTEMPTS_FILE))
-                .await?
-                .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
-                .and_then(|document| AttemptOrder::from_json(&document))
-        } else {
-            None
-        };
+        let mut listed = None;
+        if attempts_file {
+            let location = dir.clone().join(ATTEMPTS_FILE);
+            if let Some(bytes) = self.get(&location).await? {
+                listed = serde_json::from_slice::<serde_json::Value>(&bytes)
+                    .ok()
+                    .and_then(|document| AttemptOrder::from_json(&document));
+                if listed.is_none() {
+                    self.say_once(format!(
+                        "{location} cannot be read; the read API takes the rank's attempts in numeric order"
+                    ));
+                }
+            }
+        }
         let order = match listed {
             Some(mut order) => {
                 order.place_unlisted(&with_rows);

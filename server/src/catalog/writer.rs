@@ -9,7 +9,8 @@
 //! the wall clock, so a clock stepping back loses nothing; wall times are kept only as data. Within a
 //! process the numbers held for each row are kept in memory and changed only when a transaction
 //! commits; a new process starts with none, since everything it applies came after what the file holds
-//! (a clean stop leaves the file level with the store; any other start resyncs or builds from it).
+//! (a clean stop leaves the file level with the store until another server is started on it; any other
+//! start resyncs or builds from it).
 //! Files are immutable and keyed by their store key, written once whether learned from an event or a listing.
 //!
 //! A handful that cannot be applied (its transaction fails or panics) is counted, not retried: each of
@@ -17,7 +18,7 @@
 //! tick, so a store or a disk that keeps failing is read once a tick and not in a loop. A panic is
 //! caught there, so the thread lives on; the server joins the thread when it stops.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -32,6 +33,7 @@ use super::schema::{self, Found, StartAction};
 use crate::lock::locked;
 use crate::read::Json;
 use crate::storage::{ObjectFamily, Storage};
+use crate::watchdog::MAX_RANKS;
 
 /// What the thread reports once its file is open.
 #[derive(Debug)]
@@ -56,6 +58,9 @@ pub(crate) enum OpenError {
 pub(crate) struct WriterSetup {
     pub path: PathBuf,
     pub store_id: String,
+    /// The ID of the last start on the store before this one, and this one's (`super::LAST_START_FILE`).
+    pub last_start: Option<String>,
+    pub start_id: String,
     pub receiver: mpsc::Receiver<Message>,
     pub sender: mpsc::Sender<Message>,
     pub shared: Arc<Shared>,
@@ -128,17 +133,22 @@ impl Memo {
 /// The writer's state between handfuls.
 struct Writer {
     connection: Connection,
+    /// The catalog's `-wal` file.
+    wal: PathBuf,
     shared: Arc<Shared>,
     sender: mpsc::Sender<Message>,
     storage: Storage,
     runtime: tokio::runtime::Handle,
     batch: usize,
     memo: Memo,
+    start_id: String,
     /// A sweep is reading the store.
     sweeping: bool,
     /// A sweep or a transaction failed since the last tick: the runs it listed wait for the next tick,
     /// so a failure that repeats is tried once a tick, not again at once.
     wait_for_tick: bool,
+    /// A reader stayed in the WAL file past the wait since the last tick (`bound_wal`).
+    wal_waits: bool,
     /// Told to stop: no sweep is started any more.
     stopping: bool,
     /// The thread was told to stop or halt.
@@ -149,6 +159,8 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
     let WriterSetup {
         path,
         store_id,
+        last_start,
+        start_id,
         mut receiver,
         sender,
         shared,
@@ -158,7 +170,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         lock,
     } = setup;
     let _lock = lock;
-    let (connection, opened) = match open(&path, &store_id) {
+    let (connection, opened) = match open(&path, &store_id, last_start.as_deref()) {
         Ok(found) => found,
         Err(error) => {
             shared.set_state(CatalogState::Off);
@@ -167,21 +179,29 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         }
     };
     let action = opened.action;
+    let mut wal = path.into_os_string();
+    wal.push("-wal");
     let mut writer = Writer {
         connection,
+        wal: wal.into(),
         shared,
         sender,
         storage,
         runtime,
         batch,
         memo: Memo::default(),
+        start_id,
         sweeping: false,
         wait_for_tick: false,
+        wal_waits: false,
         stopping: false,
         ended: false,
     };
     match action {
-        StartAction::Build(_) | StartAction::Resync => writer.start_sweep(Sweep::All),
+        StartAction::Build(_) | StartAction::Resync => {
+            writer.shared.unlisted.store(true, Ordering::Release);
+            writer.start_sweep(Sweep::All);
+        }
         StartAction::Open => {
             let built: Option<i64> = writer
                 .connection
@@ -218,7 +238,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
 /// Opens the file and brings it to the current schema as section 1.5's table says, after the busy timeout and the
 /// pragmas of section 1.3. Only a file that is provably a catalog of ours (`schema::inspect`) is ever
 /// moved aside or rebuilt; a passing error leaves the file as it is.
-fn open(path: &Path, store_id: &str) -> Result<(Connection, Opened), OpenError> {
+fn open(path: &Path, store_id: &str, last_start: Option<&str>) -> Result<(Connection, Opened), OpenError> {
     let shown = path.display();
     let file = match schema::inspect(path) {
         Found::Missing | Found::Empty => false,
@@ -232,7 +252,7 @@ fn open(path: &Path, store_id: &str) -> Result<(Connection, Opened), OpenError> 
     };
     let passing = |what: &str, error: &dyn std::fmt::Display| OpenError::Passing(format!("{what} {shown}: {error}"));
     let facts = match schema::open_writer(path) {
-        Ok(connection) => match schema::read_facts(&connection, file, store_id) {
+        Ok(connection) => match schema::read_facts(&connection, file, store_id, last_start) {
             Ok(facts) => Ok((connection, facts)),
             Err(error) => return Err(passing("cannot read the catalog", &error)),
         },
@@ -265,10 +285,13 @@ fn open(path: &Path, store_id: &str) -> Result<(Connection, Opened), OpenError> 
     }
     schema::settle(&connection).map_err(|error| passing("cannot set up the catalog", &error))?;
     match action {
-        StartAction::Build(why) => schema::make_schema(&mut connection, store_id, why.as_str())
-            .map_err(|error| passing("cannot make the catalog's tables in", &error))?,
-        StartAction::Resync | StartAction::Open => schema::mark_running(&connection, action.why().unwrap_or("none"))
-            .map_err(|error| passing("cannot write to the catalog", &error))?,
+        StartAction::Build(_) | StartAction::Resync => {
+            schema::make_schema(&mut connection, store_id, action.why().unwrap_or("none"))
+                .map_err(|error| passing("cannot make the catalog's tables in", &error))?
+        }
+        StartAction::Open => {
+            schema::mark_running(&connection, "none").map_err(|error| passing("cannot write to the catalog", &error))?
+        }
     }
     Ok((connection, Opened { action, moved_aside }))
 }
@@ -333,7 +356,10 @@ impl Writer {
 
     fn control(&mut self, message: Message) {
         match message {
-            Message::Listed(runs) => locked(&self.shared.pending).extend(runs),
+            Message::Listed(runs) => {
+                locked(&self.shared.pending).extend(runs);
+                self.shared.unlisted.store(false, Ordering::Release);
+            }
             Message::Done { full, drops_through } => {
                 self.sweeping = false;
                 if full {
@@ -357,6 +383,7 @@ impl Writer {
             }
             Message::Tick => {
                 self.wait_for_tick = false;
+                self.wal_waits = false;
                 self.resync_stale();
             }
             Message::Halt => self.ended = true,
@@ -370,7 +397,8 @@ impl Writer {
     /// counted; every message already in it, and the rest of the handful, is applied or handled in
     /// order (a sweep's `Done` ends the sweep, a `Failed` counts its runs); no sweep is started; then
     /// `clean_stop = 1` is written only when the file is level with everything it was offered: no sweep
-    /// still reading and nothing counted stale. Otherwise the next start resyncs.
+    /// still reading and nothing counted stale; this start's ID is written before it, so that the next
+    /// start can tell whether another came between. Otherwise the next start resyncs.
     ///
     /// The rule the caller keeps: stop after the server's last put. A put after the stop is counted
     /// stale and never applied, and if it comes after the clean stop is written, the next start opens
@@ -400,9 +428,19 @@ impl Writer {
         self.apply(&mut data);
         let level = !self.sweeping && self.shared.stale.load(Ordering::Acquire) == 0;
         if level {
-            let _ = schema::set_key(&self.connection, "clean_stop", "1");
+            let _ = schema::set_key(&self.connection, "start_id", &self.start_id)
+                .and_then(|()| schema::set_key(&self.connection, "clean_stop", "1"));
         }
         self.ended = true;
+    }
+
+    /// Has a WAL file that has passed its cap started again (`schema::restart_log`). When a reader stays in it for longer
+    /// than the wait, the next try is after the next tick, so that slow reads hold the writer up at most once a tick.
+    fn bound_wal(&mut self) {
+        let past = std::fs::metadata(&self.wal).is_ok_and(|file| file.len() > schema::JOURNAL_SIZE_LIMIT as u64);
+        if past && !self.wal_waits {
+            self.wal_waits = !schema::restart_log(&self.connection).unwrap_or(false);
+        }
     }
 
     /// One transaction over `data`; on failure or panic, every message is counted, its run listed, and
@@ -453,6 +491,7 @@ impl Writer {
             return;
         }
         self.memo.commit();
+        self.bound_wal();
         let mut status_written = false;
         for message in &messages {
             match message {
@@ -554,6 +593,8 @@ fn apply_event(
     Ok(())
 }
 
+/// A run as read from the store. An object whose name gives no range is passed over: no server wrote it, and the store
+/// path does not count it.
 fn apply_snapshot(transaction: &Transaction<'_>, memo: &mut Memo, snapshot: &RunSnapshot) -> rusqlite::Result<()> {
     let stamp = Stamp {
         seq: snapshot.read_seq,
@@ -576,10 +617,10 @@ fn apply_snapshot(transaction: &Transaction<'_>, memo: &mut Memo, snapshot: &Run
             put_report(transaction, memo, run_id, rank.rank, report, stamp)?;
         }
         for object in &rank.objects {
-            let last_step = match object.family {
-                ObjectFamily::Part => object.range.map(|(_, last)| last),
-                ObjectFamily::Scalars => None,
+            let Some((_, last)) = object.range else {
+                continue;
             };
+            let last_step = (object.family == ObjectFamily::Part).then_some(last);
             put_file(
                 transaction,
                 object.location.as_ref(),
@@ -626,12 +667,11 @@ fn put_manifest(
     }
     transaction
         .prepare_cached(
-            "INSERT INTO runs (run_id, project, name, run_id_source, world_size, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO runs (run_id, project, name, run_id_source, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (run_id) DO UPDATE SET
                  project = excluded.project,
                  name = excluded.name,
                  run_id_source = excluded.run_id_source,
-                 world_size = coalesce(world_size, excluded.world_size),
                  manifest_json = excluded.manifest_json",
         )?
         .execute(params![
@@ -639,15 +679,15 @@ fn put_manifest(
             string(manifest.get("project")),
             string(manifest.get("name")),
             string(manifest.get("run_id_source")),
-            integer(manifest.get("world_size")),
             document.text()
         ])?;
     Ok(())
 }
 
 /// The run's status and its ranks' entries, when its message comes later than the one held. An entry
-/// whose rank is not a number in the range of an `i32` (every rank the server takes is below 100,000) is
-/// left out, so one bad entry cannot fail a page of runs or ranks.
+/// whose rank is not a whole number from 0 to 99,999 (`MAX_RANKS`), which this server never writes, is left out, so one
+/// bad entry cannot fail a page of runs or ranks; of two entries of one rank the last stands. The run's last step is
+/// that of the entries kept, as the store path gives it.
 fn put_status(
     transaction: &Transaction<'_>,
     memo: &mut Memo,
@@ -660,16 +700,20 @@ fn put_status(
         return Ok(());
     }
     let written = integer(status.get("written_at_ms"));
-    let ranks = status.get("ranks").and_then(Json::as_array).unwrap_or(&[]);
-    let last_step = ranks
+    let ranks: BTreeMap<i32, &Json> = status
+        .get("ranks")
+        .and_then(Json::as_array)
+        .unwrap_or(&[])
         .iter()
-        .filter_map(|rank| rank.get("last_step").and_then(Json::as_exact_i64))
-        .max();
+        .filter_map(|entry| Some((i32::try_from(integer(entry.get("rank"))?).ok()?, entry)))
+        .filter(|(rank, _)| (0..MAX_RANKS).contains(rank))
+        .collect();
+    let last_step = ranks.values().filter_map(|entry| integer(entry.get("last_step"))).max();
     transaction
         .prepare_cached(
             "INSERT INTO runs (run_id, world_size, state, last_step, status_written_ms) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (run_id) DO UPDATE SET
-                 world_size = coalesce(excluded.world_size, world_size),
+                 world_size = excluded.world_size,
                  state = excluded.state,
                  last_step = excluded.last_step,
                  status_written_ms = excluded.status_written_ms",
@@ -688,14 +732,7 @@ fn put_status(
         "INSERT OR REPLACE INTO ranks (run_id, rank, state, severity, owner_attempt, last_step, end_state, host, status_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    for (at, entry) in ranks.iter().enumerate() {
-        let Some(rank) = entry
-            .get("rank")
-            .and_then(Json::as_exact_i64)
-            .and_then(|rank| i32::try_from(rank).ok())
-        else {
-            continue;
-        };
+    for (rank, entry) in ranks {
         statement.execute(params![
             run_id,
             rank,
@@ -703,9 +740,9 @@ fn put_status(
             string(entry.get("severity")),
             integer(entry.get("attempt")),
             integer(entry.get("last_step")),
-            as_text(entry.get("end_state")),
+            as_text(entry.get("ended")),
             string(entry.get("host")),
-            document.entry_text("ranks", at).unwrap_or_else(|| entry.text())
+            entry.text()
         ])?;
     }
     Ok(())

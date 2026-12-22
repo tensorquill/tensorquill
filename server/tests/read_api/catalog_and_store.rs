@@ -49,7 +49,7 @@ async fn two_runs(dir: &FsPath, storage: &Storage) {
             &json!({
             "schema_version": 1, "run_id": run, "written_at_ms": written, "summary": "active", "world_size": 2,
             "ranks": [{"rank": 0, "state": "active", "severity": null, "attempt": 1, "last_step": 9, "host": "node-1"},
-                      {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 7, "end_state": {"code": "x"}}]}),
+                      {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 7, "ended": {"state": "closed", "outcome": "raised", "exception": "x"}}]}),
         );
         for rank in 0..2 {
             put(
@@ -415,7 +415,7 @@ async fn text_of(address: SocketAddr, path: &str) -> String {
     body.to_string()
 }
 
-/// A store whose reads wait for a gate to open: a catalog built over it stays `building` until then.
+/// A store whose reads of the runs wait for a gate to open: a catalog built over it stays `building` until then.
 #[derive(Debug)]
 struct Gated {
     inner: Arc<dyn ObjectStore>,
@@ -468,7 +468,9 @@ impl ObjectStore for Gated {
     {
         let mut open = self.open.clone();
         Box::pin(async move {
-            let _ = open.wait_for(|open| *open).await;
+            if location.as_ref().starts_with("runs/") {
+                let _ = open.wait_for(|open| *open).await;
+            }
             self.inner.get_opts(location, options).await
         })
     }
@@ -830,6 +832,111 @@ async fn odd_stores_give_the_same_bytes_on_both_paths() {
     catalog.stop().await;
 }
 
+/// What only a store edited by hand holds gives the same bytes on both paths: a status entry with no rank or one that
+/// names a rank a second time, the folder of a rank no run can have, whether its status names the rank or not, a
+/// Parquet object whose name gives no range, an empty run folder. Until Dec 22, 2026 the catalog counted each of the
+/// first three, and answered `200` for the last where the store answers `404`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    std::fs::write(store_dir.join("store.json"), br#"{"store_id": "0123abcd"}"#).unwrap();
+    let status = |run: &str, ranks: Value| {
+        put(
+            &store_dir,
+            &format!("runs/{run}/watchdog.json"),
+            &json!({"written_at_ms": 5, "summary": "finished", "ranks": ranks}),
+        );
+    };
+    let object = |relative: &str| {
+        let path = store_dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    };
+    status("no-rank", json!([{"rank": 0, "last_step": 5}, {"last_step": 99}]));
+    status(
+        "rank-twice",
+        json!([{"rank": 0, "last_step": 99}, {"rank": 0, "last_step": 5}]),
+    );
+    status("ranks-no-run-has", json!([{"rank": 0, "last_step": 5}]));
+    status(
+        "ranks-named",
+        json!([{"rank": -1, "last_step": 99}, {"rank": 0, "last_step": 5}, {"rank": 100_000, "last_step": 99}]),
+    );
+    for run in ["ranks-no-run-has", "ranks-named"] {
+        for rank in [-1, 100_000] {
+            put(
+                &store_dir,
+                &format!("runs/{run}/rank={rank}/incidents.json"),
+                &json!({"attempt": 1, "last_step": 9, "incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
+            );
+        }
+    }
+    status("no-range", json!([]));
+    object("runs/no-range/rank=3/attempt=1/part-x.parquet");
+    object("runs/no-range/rank=4/attempt=1/scalars-1.parquet");
+    std::fs::create_dir_all(store_dir.join("runs/empty")).unwrap();
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(local.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&store_dir))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let indexed =
+        listen(Api::new(config(), local.clone(), "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader()))))
+            .await;
+    let plain = listen(Api::new(config(), local.clone(), "".into())).await;
+    let mut differ = Vec::new();
+    for run in [
+        "no-rank",
+        "rank-twice",
+        "ranks-no-run-has",
+        "ranks-named",
+        "no-range",
+        "empty",
+    ] {
+        for path in ["", "/ranks", "/incidents"].map(|below| format!("/v1/runs/{run}{below}")) {
+            let (from_catalog, from_store) = (
+                raw_status_body(indexed, &path).await,
+                raw_status_body(plain, &path).await,
+            );
+            if from_catalog != from_store {
+                differ.push(format!("{path}: catalog {from_catalog:?}, store {from_store:?}"));
+            }
+        }
+    }
+    let (from_catalog, from_store) = (get(indexed, "/v1/runs").await, get(plain, "/v1/runs").await);
+    catalog.stop().await;
+    assert!(differ.is_empty(), "{differ:#?}");
+    assert_eq!(from_catalog, from_store);
+    let brief: Vec<Value> = from_store.1["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| json!([run["run_id"], run["ranks"], run["last_step"], run["incidents"]]))
+        .collect();
+    assert_eq!(
+        json!(brief),
+        json!([
+            ["no-range", 0, null, {}],
+            ["no-rank", 1, 5, {}],
+            ["rank-twice", 1, 5, {}],
+            ["ranks-named", 1, 5, {}],
+            ["ranks-no-run-has", 1, 5, {}],
+            ["empty", 0, null, {}],
+        ])
+    );
+}
+
 /// Round six, item 10: what a store holds that cannot be read as what a route needs gives the same bytes
 /// on both paths, and never a 500: a truncated watchdog.json, a broken incidents.json, a part that is not
 /// Parquet, a part and a run folder that are symbolic links.
@@ -955,8 +1062,9 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
 
 /// Round eight, finding 6 (round seven's finding 8 undone for this one case): a store that holds runs and
 /// refuses every one's status answers the listing `503 store_unavailable` from the store, which cannot
-/// be told from a store with none otherwise. The catalog lists what it indexed: the runs it read before
-/// they were refused (their own routes then refused), none when it was built after.
+/// be told from a store with none otherwise. A catalog that read the runs before they were refused lists
+/// them (their own routes then refused); one built after knows it is behind and gives the store's answer
+/// (until Dec 22, 2026 it answered `200` with no runs).
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_refuses_every_runs_status_is_unavailable_from_the_store() {
@@ -1010,7 +1118,7 @@ async fn a_store_that_refuses_every_runs_status_is_unavailable_from_the_store() 
             .await;
     assert_eq!(
         raw_status_body(indexed_after, "/v1/runs").await,
-        (200, r#"{"runs":[]}"#.to_string())
+        raw_status_body(plain, "/v1/runs").await
     );
     before.stop().await;
     after.stop().await;

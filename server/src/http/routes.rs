@@ -439,7 +439,6 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
                         Ok((prepared.cost(), prepared))
                     },
                     |prepared, _| async move {
-                        let charge = SortCharge::new(&api.budget);
                         let body = reader
                             .series_prepared(
                                 run_id,
@@ -447,11 +446,10 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
                                 series,
                                 api.held(run_id, rank),
                                 prepared,
-                                charge.hold(api.budget.cap),
+                                SortCharge::new(&api.budget).hold(api.budget.cap),
                             )
-                            .await;
-                        drop(charge);
-                        Ok(Answer::json(body?))
+                            .await?;
+                        Ok(Answer::json(body))
                     },
                 )
                 .await

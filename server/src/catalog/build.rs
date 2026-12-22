@@ -19,10 +19,15 @@ use crate::read::Json;
 
 use super::events::{now_ms, Message, Shared};
 use crate::storage::{RankObject, Storage};
+use crate::watchdog::MAX_RANKS;
 
 /// Bound on cached `watchdog.json` documents held across runs while `sweep` sorts newest-first.
 /// Above this byte budget, `sweep` keeps only `(run_id, written_at_ms)` and re-reads the status when streaming that run.
 const SWEEP_STATUS_CACHE_BYTES: usize = 16 * 1024 * 1024;
+
+/// The largest document a build reads: what the judge's intake takes, and room for the `attempt_order` it stores a
+/// report with (`judge::with_attempt_order`, 42 bytes at the most).
+const DOCUMENT_CAP: u64 = crate::judge::BODY_CAP as u64 + 1024;
 
 /// A JSON document as stored, kept once in its own member order (`read::Json`) so the catalog neither
 /// double-parses nor holds two DOM trees in memory.
@@ -49,24 +54,29 @@ impl Doc {
     }
 }
 
-/// The document at `relative` under the store's root, read whole up to `BODY_CAP`; none when there is
+/// The document at `relative` under the store's root, read whole up to [`DOCUMENT_CAP`]; none when there is
 /// none, it exceeds the cap, or it is not JSON.
 async fn read_doc(storage: &Storage, relative: &[&str]) -> Result<Option<(Doc, usize)>, crate::storage::Error> {
     let (store, root) = storage.object_store();
     let path = relative.iter().fold(root, |path, part| path.join(*part));
     match store.get(&path).await {
         Ok(response) => {
-            if response.meta.size > crate::judge::BODY_CAP as u64 {
+            if response.meta.size > DOCUMENT_CAP {
                 crate::say_err!(
-                    "tensorquill-server: the catalog skipped {path} ({} bytes, over {} limit)",
-                    response.meta.size,
-                    crate::judge::BODY_CAP
+                    "tensorquill-server: the catalog skipped {path} ({} bytes, over {DOCUMENT_CAP} limit)",
+                    response.meta.size
                 );
                 return Ok(None);
             }
             let bytes = response.bytes().await?;
             let len = bytes.len();
-            Ok(Doc::parse(&bytes).map(|doc| (doc, len)))
+            let doc = Doc::parse(&bytes);
+            if doc.is_none() {
+                crate::say_err!(
+                    "tensorquill-server: the catalog cannot read {path}, which is not JSON: taken as absent"
+                );
+            }
+            Ok(doc.map(|doc| (doc, len)))
         }
         Err(object_store::Error::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.into()),
@@ -180,11 +190,8 @@ pub(crate) async fn sweep(storage: Storage, sender: mpsc::Sender<Message>, share
         }
     }
     statuses.sort_by(|a, b| (b.written, &a.run).cmp(&(a.written, &b.run)));
-    if sender
-        .send(Message::Listed(statuses.iter().map(|s| s.run.clone()).collect()))
-        .await
-        .is_err()
-    {
+    let listed = statuses.iter().map(|s| &s.run).chain(&failed).cloned().collect();
+    if sender.send(Message::Listed(listed)).await.is_err() {
         return;
     }
     for entry in statuses {
@@ -225,7 +232,8 @@ pub(crate) async fn sweep(storage: Storage, sender: mpsc::Sender<Message>, share
     let _ = sender.send(Message::Done { full, drops_through }).await;
 }
 
-/// One run's objects, its status already read.
+/// One run's objects, its status already read. A folder of a rank no run can have is passed over, as the store path
+/// passes over it.
 async fn read_run(
     storage: &Storage,
     shared: &Shared,
@@ -241,6 +249,9 @@ async fn read_run(
         .map(|(doc, _)| doc);
     let mut ranks = Vec::new();
     for rank in storage.list_ranks(run_id).await? {
+        if !(0..MAX_RANKS).contains(&rank) {
+            continue;
+        }
         ranks.push(RankSnapshot {
             rank,
             report: read_doc(storage, &["runs", run_id, &format!("rank={rank}"), "incidents.json"])

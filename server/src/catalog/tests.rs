@@ -237,8 +237,14 @@ struct Flaky {
     fail_puts: AtomicBool,
     /// Every get fails.
     fail_gets: AtomicBool,
+    /// Every get of a status waits.
+    hold_statuses: AtomicBool,
     /// A put of a key that ends so fails.
     fail_suffix: Mutex<Option<String>>,
+    /// A get of a key that ends so fails.
+    fail_get: Mutex<Option<&'static str>>,
+    /// A get of a key that ends so waits.
+    hold_get: Mutex<Option<&'static str>>,
 }
 
 impl Flaky {
@@ -248,7 +254,10 @@ impl Flaky {
             reads: AtomicUsize::new(0),
             fail_puts: AtomicBool::new(false),
             fail_gets: AtomicBool::new(false),
+            hold_statuses: AtomicBool::new(false),
             fail_suffix: Mutex::new(None),
+            fail_get: Mutex::new(None),
+            hold_get: Mutex::new(None),
         })
     }
 
@@ -291,8 +300,19 @@ impl ObjectStore for Flaky {
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> object_store::Result<GetResult> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.fail_gets.load(Ordering::SeqCst) {
+        let names = |suffix: &Mutex<Option<&str>>| {
+            suffix
+                .lock()
+                .unwrap()
+                .is_some_and(|end| location.as_ref().ends_with(end))
+        };
+        if self.fail_gets.load(Ordering::SeqCst) || names(&self.fail_get) {
             return Err(Self::refused());
+        }
+        while (location.as_ref().ends_with("watchdog.json") && self.hold_statuses.load(Ordering::SeqCst))
+            || names(&self.hold_get)
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         self.inner.get_opts(location, options).await
     }
@@ -405,6 +425,249 @@ async fn a_transaction_that_keeps_failing_is_tried_once_a_tick_and_the_store_is_
     assert!(reads >= 6, "it was tried at least once: {reads} reads");
     assert!(catalog.status().stale > 0, "still behind");
     catalog.stop().await;
+}
+
+/// A resync reads every run's status before it lists the runs it will read again: until then, too, a run the
+/// file holds from the last server is not answered from the file, which may be behind the store. Until Dec 22,
+/// 2026 it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_servers_rows() {
+    let status = |written: i64, summary: &str| json!({"written_at_ms": written, "summary": summary, "ranks": []});
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    let tick = std::time::Duration::from_secs(60);
+    let (first, plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+    fed.write_status("r", &status(1, "active")).await.unwrap();
+    let state = |catalog: &super::Catalog| catalog.reader().run("r").unwrap().and_then(|run| run.summary.state);
+    tokio::task::block_in_place(|| wait("the status", &|| state(&first).is_some()));
+    first.halt().await;
+    plain.write_status("r", &status(2, "finished")).await.unwrap();
+    store.hold_statuses.store(true, Ordering::SeqCst);
+    let (second, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+    assert_eq!(second.action(), super::StartAction::Resync);
+    let building = second.reader().is_building("r").unwrap();
+    store.hold_statuses.store(false, Ordering::SeqCst);
+    assert!(building, "answered from the file, which says {:?}", state(&second));
+    tokio::task::block_in_place(|| wait("resynced", &|| ready(&second)));
+    assert!(!second.reader().is_building("r").unwrap());
+    assert_eq!(state(&second).as_deref(), Some("finished"));
+    assert_eq!(second.status().stale, 0);
+    second.stop().await;
+}
+
+/// A build lists the runs only once it has read every run's status: until then a run that an event has named is not
+/// answered from the file, which holds that event's part of it and nothing stored before. Until Dec 22, 2026 it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_that_has_listed_nothing_yet_does_not_answer_for_a_run_an_event_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    Storage::new(store.clone(), Path::from("root"))
+        .write_incidents(
+            "r",
+            0,
+            &json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
+        )
+        .await
+        .unwrap();
+    store.hold_statuses.store(true, Ordering::SeqCst);
+    let (catalog, _plain, fed) = start(dir.path(), store.clone(), std::time::Duration::from_secs(60)).await;
+    assert!(matches!(catalog.action(), super::StartAction::Build(_)));
+    let reader = catalog.reader();
+    fed.write_part("r", 0, 7, &[steps(0..2)], 0, 1).await.unwrap();
+    tokio::task::block_in_place(|| wait("the part's run", &|| reader.run("r").unwrap().is_some()));
+    let building = reader.is_building("r").unwrap();
+    let held = reader.run("r").unwrap().unwrap().summary.incidents_by_class;
+    store.hold_statuses.store(false, Ordering::SeqCst);
+    assert!(building, "answered from the file, which holds the incidents {held:?}");
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    assert!(!reader.is_building("r").unwrap());
+    assert_eq!(
+        reader.run("r").unwrap().unwrap().summary.incidents_by_class["critical"],
+        1
+    );
+    catalog.stop().await;
+}
+
+/// A run whose status the store refuses while a start reads every run, at a first build as after a crash, is not
+/// answered from the file until it has been read, at the next tick: an event gives it a row there that holds that
+/// event's part of it alone. Until Dec 22, 2026 that row was the answer until the start had read every other run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_does_not_answer_from_the_file_for_a_run_whose_status_was_refused() {
+    let mut answered = Vec::new();
+    for crashed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Flaky::new();
+        let tick = std::time::Duration::from_millis(500);
+        if crashed {
+            let (first, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+            tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+            first.halt().await;
+        }
+        let plain = Storage::new(store.clone(), Path::from("root"));
+        let report = json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]});
+        plain.write_incidents("r", 0, &report).await.unwrap();
+        for run in ["r", "other"] {
+            plain.write_status(run, &json!({"written_at_ms": 1})).await.unwrap();
+        }
+        *store.fail_get.lock().unwrap() = Some("runs/r/watchdog.json");
+        *store.hold_get.lock().unwrap() = Some("runs/other/run.json");
+        let (catalog, _plain, fed) = start(dir.path(), store.clone(), tick).await;
+        assert_eq!(catalog.action() == super::StartAction::Resync, crashed);
+        let listed = || !catalog.shared.unlisted.load(Ordering::SeqCst);
+        tokio::task::block_in_place(|| wait("listed", &listed));
+        *store.fail_get.lock().unwrap() = None;
+        fed.write_part("r", 0, 7, &[steps(0..2)], 0, 1).await.unwrap();
+        let reader = catalog.reader();
+        let incidents = || reader.run("r").unwrap().map(|run| run.summary.incidents_by_class);
+        tokio::task::block_in_place(|| wait("the part's run", &|| incidents().is_some()));
+        if !reader.is_building("r").unwrap() {
+            answered.push((catalog.action(), incidents().unwrap()));
+        }
+        *store.hold_get.lock().unwrap() = None;
+        tokio::task::block_in_place(|| wait("read again", &|| ready(&catalog) && catalog.status().stale == 0));
+        assert!(!reader.is_building("r").unwrap());
+        assert_eq!(incidents().unwrap()["critical"], 1);
+        catalog.stop().await;
+    }
+    assert!(
+        answered.is_empty(),
+        "answered from the file, which holds the incidents {answered:?}"
+    );
+}
+
+/// A start that reads every run again ends with what the store holds and nothing else: what was taken out of the
+/// store since (a run, a rank's report, a rank) is gone from the catalog too. Until Dec 22, 2026 each stayed as the
+/// last server had left it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resync_leaves_nothing_the_store_no_longer_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    let tick = std::time::Duration::from_secs(60);
+    let (first, _plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+    let report = json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]});
+    let part = fed.write_part("r", 1, 7, &[steps(0..2)], 0, 1).await.unwrap();
+    fed.write_incidents("r", 0, &report).await.unwrap();
+    fed.write_status("r", &json!({"written_at_ms": 1, "ranks": []}))
+        .await
+        .unwrap();
+    fed.write_incidents("gone", 0, &report).await.unwrap();
+    let reader = first.reader();
+    tokio::task::block_in_place(|| {
+        wait("the last event", &|| {
+            reader
+                .run("gone")
+                .unwrap()
+                .is_some_and(|run| !run.summary.incidents_by_class.is_empty())
+        })
+    });
+    assert_eq!(reader.run("r").unwrap().unwrap().summary.ranks, 2);
+    first.halt().await;
+    for taken in [
+        "root/runs/r/rank=0/incidents.json",
+        part.as_ref(),
+        "root/runs/gone/rank=0/incidents.json",
+    ] {
+        store.inner.delete(&Path::from(taken)).await.unwrap();
+    }
+    let (second, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+    assert_eq!(second.action(), super::StartAction::Resync);
+    tokio::task::block_in_place(|| wait("resynced", &|| ready(&second)));
+    let reader = second.reader();
+    let left = reader.run("r").unwrap().unwrap().summary;
+    assert_eq!((left.ranks, left.incidents_by_class.len()), (0, 0), "{left:?}");
+    assert!(reader.run("gone").unwrap().is_none());
+    second.stop().await;
+}
+
+/// A build reads the largest report the judge's intake takes: stored, it is longer than the body was, by the
+/// `attempt_order` the intake adds. Until Dec 22, 2026 a build left out a report in the last bytes below the intake's
+/// cap, and the run read as one with no incident.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_reads_the_largest_report_the_intake_takes() {
+    use crate::judge::{read_report, with_attempt_order, BODY_CAP};
+    let mut body =
+        br#"{"schema_version":1,"source":"tensorquill-server","run_id":"r","rank":0,"attempt":1,"last_step":9,
+        "incidents":[{"kind":"non_finite","class":"critical","step":3}],"not_checked":[],"kind_checks":{},"pad":""#
+            .to_vec();
+    body.resize(BODY_CAP - 2, b'x');
+    body.extend_from_slice(b"\"}");
+    assert_eq!(body.len(), BODY_CAP);
+    read_report(&body, "r", 0).expect("the intake takes it");
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let stored = with_attempt_order(body, "numeric_then_first_seen");
+    Storage::new(store.clone(), Path::from("root"))
+        .write_incidents_text("r", 0, stored.into())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (catalog, _plain, _fed) = start(dir.path(), store, std::time::Duration::from_secs(60)).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let run = catalog.reader().run("r").unwrap().unwrap();
+    assert_eq!(json!(run.summary.incidents_by_class), json!({"critical": 1}));
+    catalog.stop().await;
+}
+
+/// The catalog's WAL file stays within its cap and one transaction while reads of the catalog overlap without a gap,
+/// here two transactions that each begin before the other ends. SQLite starts its log again only at a moment when no
+/// reader is in it: until Dec 22, 2026 nothing made one, and the file grew by all that was written (measured with four
+/// clients asking for `/v1/runs` without a pause: 305 MiB in 32 s beside a catalog of 1.3 MiB).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wal_stays_within_its_cap_while_reads_overlap_without_a_gap() {
+    const MIB: usize = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let (catalog, _plain, fed) = start(dir.path(), store, std::time::Duration::from_secs(60)).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let file = dir.path().join("c.sqlite3");
+    let done = Arc::new(AtomicBool::new(false));
+    let reads = std::thread::spawn({
+        let (file, done) = (file.clone(), Arc::clone(&done));
+        move || {
+            let readers = [(); 2].map(|()| super::schema::open_reader(&file).unwrap());
+            let begin = |at: usize| {
+                readers[at % 2].execute_batch("BEGIN").unwrap();
+                let runs = readers[at % 2].query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0));
+                runs.unwrap();
+            };
+            begin(0);
+            for at in 1.. {
+                begin(at);
+                readers[(at + 1) % 2].execute_batch("COMMIT").unwrap();
+                if done.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    });
+    let reader = catalog.reader();
+    let mut most = 0;
+    for step in 0..40 {
+        let entry = json!({"kind": "non_finite", "class": "critical", "step": step, "pad": "x".repeat(2 * MIB)});
+        fed.write_incidents("r", 0, &json!({"last_step": step, "incidents": [entry]}))
+            .await
+            .unwrap();
+        tokio::task::block_in_place(|| {
+            wait("the report", &|| {
+                let page = reader.ranks_page("r", 0, None).unwrap();
+                let report = page.and_then(|page| page.ranks.into_iter().next()?.report);
+                report.is_some_and(|report| report.last_step == Some(step))
+            })
+        });
+        most = most.max(std::fs::metadata(dir.path().join("c.sqlite3-wal")).unwrap().len());
+    }
+    done.store(true, Ordering::SeqCst);
+    reads.join().unwrap();
+    catalog.stop().await;
+    let cap = super::schema::JOURNAL_SIZE_LIMIT as u64;
+    assert!(
+        most <= cap + 8 * MIB as u64,
+        "the WAL file held {} MiB, its cap is {} MiB",
+        most / MIB as u64,
+        cap / MIB as u64
+    );
 }
 
 /// The stop takes what follows it in the same handful, and a sweep's `Done` there ends the sweep, so

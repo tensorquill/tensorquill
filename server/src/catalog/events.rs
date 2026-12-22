@@ -67,7 +67,8 @@ pub(crate) enum Message {
     /// An event, with its place in the order of everything the catalog applies (`seq`, taken when it
     /// was offered, after its put returned) and the wall time then, kept only as data.
     Event { event: CatalogEvent, seq: u64, at_ms: i64 },
-    /// The runs a build or resync will read, so readers say `building` for them until each is applied.
+    /// The runs a build or resync will read, and those whose status it could not (`Failed` follows), so readers say
+    /// `building` for them until each is applied.
     Listed(Vec<String>),
     /// One run as read from the store, with the drop count it covers.
     Run(Box<super::build::RunSnapshot>),
@@ -123,6 +124,8 @@ pub(crate) struct Shared {
     pub built_at_ms: AtomicI64,
     /// Run ID to (drops not applied, the number of the last). The empty ID is the store's listing.
     pub stale_runs: Mutex<BTreeMap<String, (u64, u64)>>,
+    /// The start's build or resync has not listed the runs yet, so any row may be behind the store.
+    pub unlisted: AtomicBool,
     /// Runs listed by a build or resync and not applied yet.
     pub pending: Mutex<std::collections::BTreeSet<String>>,
 }

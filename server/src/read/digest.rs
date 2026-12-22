@@ -297,23 +297,33 @@ impl StoreReader {
     /// of each kind): none when there is none or it is not JSON, which a summary reads as absent, as the
     /// catalog does.
     async fn digest(&self, location: &Path, keys: &'static [&'static str]) -> Result<Option<Json>, ReadError> {
-        Ok(self
-            .read_document(location, move |reader| {
-                let mut deserializer = serde_json::Deserializer::from_reader(reader);
-                let value = serde::de::DeserializeSeed::deserialize(Digest(keys), &mut deserializer)?;
-                deserializer.end()?;
-                Ok(value)
-            })
-            .await?
-            .and_then(Result::ok))
+        self.read_document(location, move |reader| {
+            let mut deserializer = serde_json::Deserializer::from_reader(reader);
+            let value = serde::de::DeserializeSeed::deserialize(Digest(keys), &mut deserializer)?;
+            deserializer.end()?;
+            Ok(value)
+        })
+        .await
+        .map(|read| self.absent_if_unreadable(read))
     }
 
     /// A document read whole into a tree (a run's `run.json`, which a run's detail gives as it is).
     async fn document(&self, location: &Path) -> Result<Option<Json>, ReadError> {
-        Ok(self
-            .read_document(location, |reader| serde_json::from_reader(reader))
-            .await?
-            .and_then(Result::ok))
+        self.read_document(location, |reader| serde_json::from_reader(reader))
+            .await
+            .map(|read| self.absent_if_unreadable(read))
+    }
+
+    /// A summary's document: one that is not JSON is taken as absent, and the log names it.
+    fn absent_if_unreadable(&self, read: Option<Result<Json, ReadError>>) -> Option<Json> {
+        match read? {
+            Ok(document) => Some(document),
+            Err(error) => {
+                let cause = error.cause.unwrap_or(error.message);
+                self.say_once(format!("{cause}; the read API's summaries take it as absent"));
+                None
+            }
+        }
     }
 
     /// A run's `watchdog.json`, to the keys a summary reads.

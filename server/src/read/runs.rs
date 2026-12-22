@@ -24,7 +24,8 @@ use super::query::possible_run_id;
 use super::seams::{Page, RunsQuery};
 use super::{StoreReader, FAN_OUT, LISTED_RANKS};
 
-/// Each rank's entry of a status's `ranks`, by rank.
+/// Each rank's entry of a status's `ranks`, by rank. An entry of a rank no run can have is passed over, as its folder is
+/// (`StoreReader::run_folders`).
 fn status_ranks(status: Option<&Json>) -> BTreeMap<i32, &Json> {
     status
         .and_then(|status| status.get("ranks"))
@@ -32,6 +33,7 @@ fn status_ranks(status: Option<&Json>) -> BTreeMap<i32, &Json> {
         .unwrap_or(&[])
         .iter()
         .filter_map(|entry| Some((i32::try_from(strict_integer(entry.get("rank")?)?).ok()?, entry)))
+        .filter(|(rank, _)| (0..MAX_RANKS).contains(rank))
         .collect()
 }
 
@@ -111,9 +113,46 @@ fn rank_summary(rank: i32, entry: Option<&Json>, report: Option<&Json>) -> RankS
         severity: string_of(entry, "severity"),
         owner_attempt: integer_of(entry, "attempt"),
         last_step: integer_of(entry, "last_step"),
-        end_state: text_of(entry, "end_state"),
+        end_state: text_of(entry, "ended"),
         host: string_of(entry, "host"),
         report: report.map(|report| report_summary(report, rank)),
+    }
+}
+
+/// What a run's summary takes of its status: its state, its time, the highest last step of its ranks and the ranks it
+/// names, held as the ranges they make. A listing keeps one of these for each run of the store until it cuts to its
+/// page, so nothing here grows with a run's ranks. Until Dec 22, 2026 it kept every rank's whole entry: 102 MiB for a
+/// page of one run, over 200 runs of 512 ranks.
+struct StatusLine {
+    state: Option<String>,
+    written_ms: Option<i64>,
+    last_step: Option<i64>,
+    ranks: Vec<(i32, i32)>,
+}
+
+impl StatusLine {
+    fn of(status: Option<&Json>) -> Self {
+        let entries = status_ranks(status);
+        let mut ranks: Vec<(i32, i32)> = Vec::new();
+        for rank in entries.keys() {
+            match ranks.last_mut() {
+                Some((_, last)) if *last + 1 == *rank => *last = *rank,
+                _ => ranks.push((*rank, *rank)),
+            }
+        }
+        Self {
+            state: string_of(status, "summary"),
+            written_ms: integer_of(status, "written_at_ms"),
+            last_step: entries
+                .values()
+                .filter_map(|entry| integer_of(Some(entry), "last_step"))
+                .max(),
+            ranks,
+        }
+    }
+
+    fn ranks(&self) -> BTreeSet<i32> {
+        self.ranks.iter().flat_map(|(first, last)| *first..=*last).collect()
     }
 }
 
@@ -121,7 +160,7 @@ fn rank_summary(rank: i32, entry: Option<&Json>, report: Option<&Json>) -> RankS
 fn run_summary(
     run_id: &str,
     manifest: Option<&Json>,
-    status: Option<&Json>,
+    status: StatusLine,
     ranks: usize,
     reports: &[(i32, Json)],
 ) -> RunSummary {
@@ -152,13 +191,10 @@ fn run_summary(
         run_id: run_id.to_string(),
         project: string_of(manifest, "project"),
         name: string_of(manifest, "name"),
-        state: string_of(status, "summary"),
-        last_step: status_ranks(status)
-            .values()
-            .filter_map(|entry| integer_of(Some(entry), "last_step"))
-            .max(),
+        state: status.state,
+        last_step: status.last_step,
         ranks: ranks as u64,
-        status_written_ms: integer_of(status, "written_at_ms"),
+        status_written_ms: status.written_ms,
         incidents_by_class,
         first_incident: first.map(|first| FirstIncident {
             rank: first.rank,
@@ -168,29 +204,27 @@ fn run_summary(
     }
 }
 
-/// A run as a listing reads it: its ID, its status and its manifest's digests.
-type ListedRun = (String, Option<Json>, Option<Json>);
+/// A run as a listing reads it: its ID, what it keeps of its status, and its manifest's digest.
+type ListedRun = (String, StatusLine, Option<Json>);
 
-/// The runs a listing read, those the store refused to give left out (each cause logged), as the catalog
-/// leaves out a run its build could not read; the store's error when it refused every one, so that a store
-/// that holds runs and gives none of them is not read as a store with none.
-fn left_out_if_refused<T>(read: Vec<Result<T, ReadError>>) -> Result<Vec<T>, ReadError> {
+/// The runs a listing read, those the store refused to give left out (each cause logged, the first kept in
+/// `refused`), as the catalog leaves out a run its build could not read.
+fn left_out_if_refused<T>(
+    read: Vec<Result<T, ReadError>>,
+    refused: &mut Option<ReadError>,
+) -> Result<Vec<T>, ReadError> {
     let mut kept = Vec::with_capacity(read.len());
-    let mut first: Option<ReadError> = None;
     for one in read {
         match one {
             Ok(one) => kept.push(one),
             Err(error) if error.code == "store_unavailable" => {
                 crate::say_err!("tensorquill-server: the read API leaves a run out of a listing: {error}");
-                first.get_or_insert(error);
+                refused.get_or_insert(error);
             }
             Err(error) => return Err(error),
         }
     }
-    match first {
-        Some(error) if kept.is_empty() => Err(error),
-        _ => Ok(kept),
-    }
+    Ok(kept)
 }
 
 /// A run's place in the listing: newest status first, a run with no status after every run with one, then
@@ -233,13 +267,12 @@ impl StoreReader {
     /// A run's ranks, as the catalog counts them (its `ranks`, `reports` and `files`): those its status
     /// lists, and those whose folder holds an `incidents.json`, a part or a `scalars-*` object. A folder
     /// holding only `attempts.json` (or nothing the catalog keeps) is not a rank of the run.
-    async fn ranks_of(&self, run_id: &str, status: Option<&Json>) -> Result<Option<BTreeSet<i32>>, ReadError> {
+    async fn ranks_of(&self, run_id: &str, status: &StatusLine) -> Result<Option<BTreeSet<i32>>, ReadError> {
         let Some(folders) = self.run_folders(run_id).await? else {
             return Ok(None);
         };
-        let listed = status_ranks(status);
-        let mut ranks: BTreeSet<i32> = listed.keys().copied().collect();
-        let unlisted: Vec<i32> = folders.into_iter().filter(|rank| !listed.contains_key(rank)).collect();
+        let mut ranks = status.ranks();
+        let unlisted: Vec<i32> = folders.into_iter().filter(|rank| !ranks.contains(rank)).collect();
         let held: Vec<(i32, bool)> = futures::stream::iter(unlisted)
             .map(|rank| async move {
                 let dir = self.rank_dir(run_id, rank);
@@ -288,7 +321,10 @@ impl StoreReader {
     /// `GET /v1/runs` from the store: one delimited listing of `runs/` and every run's `watchdog.json`
     /// (its `run.json` when it has no status or a project is asked for); then, for the page's runs, a
     /// delimited listing of the run's folder and each rank's `incidents.json`. Every run folder is listed,
-    /// as the catalog lists every run it holds an object of.
+    /// as the catalog lists every run it holds an object of. A run the store refuses to give is left out and
+    /// the page filled from the runs after it; when it refuses every run of the listing, that is its error, so
+    /// that it is not read as a store with none. A page after another is never that: a page that names a next one
+    /// gave a run.
     pub async fn runs_page(&self, query: &RunsQuery) -> Result<Page, ReadError> {
         let after = query.cursor()?;
         let ids = self.run_ids().await?;
@@ -300,68 +336,76 @@ impl StoreReader {
                 } else {
                     None
                 };
-                Ok::<_, ReadError>((run_id, status, manifest))
+                Ok::<_, ReadError>((run_id, StatusLine::of(status.as_ref()), manifest))
             })
             .buffer_unordered(DIGESTS_AT_ONCE)
             .collect()
             .await;
-        let mut runs = left_out_if_refused(read)?;
+        let mut refused: Option<ReadError> = None;
+        let mut runs = left_out_if_refused(read, &mut refused)?;
+        if let (true, Some(error)) = (runs.is_empty(), refused.take()) {
+            return Err(error);
+        }
         runs.retain(|(_, status, manifest)| {
             query
                 .state
                 .as_deref()
-                .is_none_or(|wanted| string_of(status.as_ref(), "summary").as_deref() == Some(wanted))
+                .is_none_or(|wanted| status.state.as_deref() == Some(wanted))
                 && query
                     .project
                     .as_deref()
                     .is_none_or(|wanted| string_of(manifest.as_ref(), "project").as_deref() == Some(wanted))
         });
-        let key = |(run_id, status, _): &(String, Option<Json>, Option<Json>)| {
-            listing_key(integer_of(status.as_ref(), "written_at_ms"), run_id)
-        };
+        let key = |(run_id, status, _): &ListedRun| listing_key(status.written_ms, run_id);
         runs.sort_by_cached_key(key);
         if let Some(after) = &after {
             let after = listing_key(after.status_written_ms, &after.run_id);
             runs.retain(|run| key(run) > after);
         }
-        let more = runs.len() > query.limit;
-        runs.truncate(query.limit);
-        let next_page_token = match (more, runs.last()) {
-            (true, Some((run_id, status, _))) => Some(query.token(&RunsCursor {
-                status_written_ms: integer_of(status.as_ref(), "written_at_ms"),
-                run_id: run_id.clone(),
-            })),
-            _ => None,
-        };
-        let items: Vec<Result<Json, ReadError>> = futures::stream::iter(runs)
-            .map(|(run_id, status, manifest)| async move {
-                let manifest = match manifest {
-                    Some(manifest) => Some(manifest),
-                    None => self.manifest_digest(&run_id).await?,
-                };
-                let ranks = self.ranks_of(&run_id, status.as_ref()).await?.unwrap_or_default();
-                let reports = self.reports(&run_id, ranks.iter().copied()).await?;
-                Ok::<_, ReadError>(run_json(&run_summary(
-                    &run_id,
-                    manifest.as_ref(),
-                    status.as_ref(),
-                    ranks.len(),
-                    &reports,
-                )))
-            })
-            .buffered(DIGESTS_AT_ONCE)
-            .collect()
-            .await;
-        Ok(Page {
-            items: left_out_if_refused(items)?,
-            next_page_token,
-        })
+        let mut runs = runs.into_iter();
+        let mut items: Vec<Json> = Vec::new();
+        let mut next_page_token = None;
+        while items.len() < query.limit && runs.len() > 0 {
+            let some: Vec<ListedRun> = runs.by_ref().take(query.limit - items.len()).collect();
+            let last = some.last().filter(|_| runs.len() > 0);
+            next_page_token = last.map(|(run_id, status, _)| {
+                query.token(&RunsCursor {
+                    status_written_ms: status.written_ms,
+                    run_id: run_id.clone(),
+                })
+            });
+            let read: Vec<Result<Json, ReadError>> = futures::stream::iter(some)
+                .map(|(run_id, status, manifest)| async move {
+                    let manifest = match manifest {
+                        Some(manifest) => Some(manifest),
+                        None => self.manifest_digest(&run_id).await?,
+                    };
+                    let ranks = self.ranks_of(&run_id, &status).await?.unwrap_or_default();
+                    let reports = self.reports(&run_id, ranks.iter().copied()).await?;
+                    Ok::<_, ReadError>(run_json(&run_summary(
+                        &run_id,
+                        manifest.as_ref(),
+                        status,
+                        ranks.len(),
+                        &reports,
+                    )))
+                })
+                .buffered(DIGESTS_AT_ONCE)
+                .collect()
+                .await;
+            items.extend(left_out_if_refused(read, &mut refused)?);
+        }
+        match refused {
+            Some(error) if items.is_empty() && after.is_none() => Err(error),
+            _ => Ok(Page { items, next_page_token }),
+        }
     }
 
     /// `GET /v1/runs/{run_id}` from the store; none for a run the store does not hold.
     pub async fn run_detail(&self, run_id: &str) -> Result<Option<RunDetail>, ReadError> {
         let status = self.status(run_id).await?;
-        let Some(ranks) = self.ranks_of(run_id, status.as_ref()).await? else {
+        let line = StatusLine::of(status.as_ref());
+        let Some(ranks) = self.ranks_of(run_id, &line).await? else {
             return Ok(None);
         };
         let manifest = self.manifest(run_id).await?;
@@ -375,7 +419,7 @@ impl StoreReader {
             .collect();
         let omitted = ranks.len().saturating_sub(listed.len());
         Ok(Some(RunDetail {
-            summary: run_summary(run_id, manifest.as_ref(), status.as_ref(), ranks.len(), &reports),
+            summary: run_summary(run_id, manifest.as_ref(), line, ranks.len(), &reports),
             run_id_source: string_of(manifest.as_ref(), "run_id_source"),
             world_size: integer_of(status.as_ref(), "world_size")
                 .or_else(|| integer_of(manifest.as_ref(), "world_size")),
@@ -393,7 +437,8 @@ impl StoreReader {
         after: Option<i32>,
     ) -> Result<Option<RanksPage>, ReadError> {
         let status = self.status(run_id).await?;
-        let Some(ranks) = self.ranks_of(run_id, status.as_ref()).await? else {
+        let line = StatusLine::of(status.as_ref());
+        let Some(ranks) = self.ranks_of(run_id, &line).await? else {
             return Ok(None);
         };
         let entries = status_ranks(status.as_ref());
@@ -415,8 +460,8 @@ impl StoreReader {
 
     /// `GET .../incidents` from the store; none for a run the store does not hold.
     pub async fn rank_incidents(&self, run_id: &str) -> Result<Option<Vec<RankIncident>>, ReadError> {
-        let status = self.status(run_id).await?;
-        let Some(ranks) = self.ranks_of(run_id, status.as_ref()).await? else {
+        let status = StatusLine::of(self.status(run_id).await?.as_ref());
+        let Some(ranks) = self.ranks_of(run_id, &status).await? else {
             return Ok(None);
         };
         let mut incidents: Vec<RankIncident> = self

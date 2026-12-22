@@ -1,7 +1,7 @@
-//! Section 3.1's buckets (Q8): every point of a series when there are no more than `limit`, otherwise each bucket's
-//! first, last, lowest and highest point (`downsample`, `point_number`), and [`Bucketer`], a pass of a series that
-//! puts the training points in the series' order, with the scalar-only points merged in, into those buckets as
-//! they come, holding no more than the buckets need.
+//! Section 3.1's buckets (Q8): every point of a series when there are no more than `limit`, otherwise its first and
+//! last points and each bucket's lowest, highest and first non-finite one (`downsample`, `point_number`), and
+//! [`Bucketer`], a pass of a series that puts the training points in the series' order, with the scalar-only points
+//! merged in, into those buckets as they come, holding no more than the buckets need.
 //!
 //! It uses the scalar feed of its sibling `scalars`, `Json` of `json` and the series' key of `series`.
 

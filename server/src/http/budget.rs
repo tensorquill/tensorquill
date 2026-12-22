@@ -175,32 +175,29 @@ impl Budget {
 
 /// What a series holds to sort points (`read::SortHold`), charged to the overdraft lane while it is held:
 /// each new most is overdrawn at once, without waiting (as `Grant::overdraw`), and all of it is given back
-/// when this is dropped, after the series is built or when its request is dropped first; a charge made
-/// after that (the series' thread still running) is not taken.
+/// when the hold is dropped, which the series' thread does when it ends, whether its request still waits or not.
 pub(super) struct SortCharge {
     budget: Arc<Budget>,
-    charged: Arc<std::sync::Mutex<(usize, bool)>>,
+    charged: std::sync::Mutex<usize>,
 }
 
 impl SortCharge {
     pub(super) fn new(budget: &Arc<Budget>) -> Self {
         Self {
             budget: Arc::clone(budget),
-            charged: Arc::new(std::sync::Mutex::new((0, false))),
+            charged: std::sync::Mutex::new(0),
         }
     }
 
-    pub(super) fn hold(&self, cap: usize) -> crate::read::SortHold {
-        let budget = Arc::clone(&self.budget);
-        let charged = Arc::clone(&self.charged);
+    pub(super) fn hold(self, cap: usize) -> crate::read::SortHold {
         crate::read::SortHold {
             cap,
             charge: Arc::new(move |most| {
-                let mut state = budget.lock();
-                let mut charged = charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !charged.1 && most > charged.0 {
-                    state.over += most - charged.0;
-                    charged.0 = most;
+                let mut state = self.budget.lock();
+                let mut charged = self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if most > *charged {
+                    state.over += most - *charged;
+                    *charged = most;
                 }
             }),
         }
@@ -210,11 +207,11 @@ impl SortCharge {
 impl Drop for SortCharge {
     fn drop(&mut self) {
         let mut state = self.budget.lock();
-        let mut charged = self.charged.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        charged.1 = true;
-        let back = std::mem::take(&mut charged.0);
+        let back = *self
+            .charged
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.over = state.over.saturating_sub(back);
-        drop(charged);
         drop(state);
         if back > 0 {
             self.budget

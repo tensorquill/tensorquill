@@ -85,7 +85,8 @@ fn authorized(headers: &HeaderMap, token: &JudgeToken) -> bool {
 
 /// A request on one of the intake's paths answered (one-engine contract I1 to I7): `204` with no body once the intake
 /// took it, or the error. Every answer to a `PUT` closes its connection (the module's "The judge's intake"); a body
-/// that was not read and is at most [`SMALL_BODY`] is read first, for at most a second.
+/// that was not read and is at most [`SMALL_BODY`] is read first, for at most a second, and so is as much of one whose
+/// length is not declared (sent in chunks), unless its client waits to be told to send it (`Expect: 100-continue`).
 pub(super) async fn judge_request(
     api: &Api,
     request: &Parts,
@@ -102,7 +103,8 @@ pub(super) async fn judge_request(
             .headers
             .get(header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
-        if declared.is_some_and(|length| length <= SMALL_BODY) {
+        let waits = request.headers.contains_key(header::EXPECT);
+        if declared.map_or(!waits, |length| length <= SMALL_BODY) {
             let _ = tokio::time::timeout(
                 Duration::from_secs(1),
                 read_judge_body(api, rest, declared.map(|length| length as u64), SMALL_BODY, shared),
@@ -242,6 +244,10 @@ fn refused(refusal: crate::judge::Refusal) -> ReadError {
     ReadError::new(refusal.status, refusal.code, refusal.message)
 }
 
+/// A judge's request checked, its body read, and what it gives taken by the intake. The intake's call runs on a task of
+/// its own, which holds the one body's place until it ends: a client that goes away does not cut it between the store,
+/// the catalog and the run state. Until Dec 22, 2026 the call was dropped with its connection, and a report could be in
+/// the store and never in the catalog.
 async fn judge_answer(
     api: &Api,
     request: &Parts,
@@ -287,7 +293,7 @@ async fn judge_answer(
         _ = closing.wait_for(|closing| *closing) => return Err(stopping()),
         permit = tokio::time::timeout(waited, Arc::clone(&judge.bodies).acquire_owned()) => permit,
     };
-    let _one = permit
+    let one = permit
         .map_err(|_| {
             let mut error = ReadError::new(
                 503,
@@ -302,15 +308,21 @@ async fn judge_answer(
         })?
         .map_err(ReadError::internal)?;
     let text = read_judge_body(api, body.take().unwrap_or_default(), declared, BODY_CAP, shared).await?;
-    match (target, rank) {
-        (JudgeTarget::Report(run_id, _), Some(rank)) => judge.intake.put_report(&run_id, rank, text).await,
-        (target, _) => {
-            let value: serde_json::Value = serde_json::from_slice(&text)
-                .map_err(|error| ReadError::new(400, "bad_request", format!("the body is not JSON: {error}")))?;
-            drop(text);
-            let (JudgeTarget::CrossRank(run_id) | JudgeTarget::Report(run_id, _)) = target;
-            judge.intake.put_cross_rank(&run_id, value).await
+    let intake = Arc::clone(&judge.intake);
+    tokio::spawn(async move {
+        let _one = one;
+        match (target, rank) {
+            (JudgeTarget::Report(run_id, _), Some(rank)) => intake.put_report(&run_id, rank, text).await,
+            (target, _) => {
+                let value: serde_json::Value = serde_json::from_slice(&text)
+                    .map_err(|error| ReadError::new(400, "bad_request", format!("the body is not JSON: {error}")))?;
+                drop(text);
+                let (JudgeTarget::CrossRank(run_id) | JudgeTarget::Report(run_id, _)) = target;
+                intake.put_cross_rank(&run_id, value).await
+            }
         }
-    }
-    .map_err(refused)
+        .map_err(refused)
+    })
+    .await
+    .map_err(ReadError::internal)?
 }

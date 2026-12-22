@@ -10,6 +10,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::http::Uri;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -44,8 +45,9 @@ const NOT_HEALTH: u8 = 2;
 
 const HEALTH: u8 = 3;
 
-/// The start of every request `refuse` answers as health.
-const HEALTH_REQUEST: &[u8] = b"GET /healthz";
+/// How every request that `refuse` answers as health starts; one whose target names the server (RFC 9112, section
+/// 3.2.2) is known for health's only once its line is whole.
+const HEALTH_REQUESTS: [&[u8]; 4] = [b"GET /healthz", b"HEAD /healthz", b"GET http://", b"HEAD http://"];
 
 /// The listener with a cap on open connections. A connection past it is answered by a small task of its
 /// own: its request head is read (at most 16 KiB, for at most 300 ms), the answer written (`/healthz`'s
@@ -60,6 +62,16 @@ pub(super) struct Limited {
     pub(super) refusing: Arc<std::sync::Mutex<Vec<Refusal>>>,
     pub(super) timeouts: Timeouts,
     pub(super) api: Arc<Api>,
+}
+
+/// Whether a request's first line asks for `/healthz`, with `GET` or `HEAD` and by the target's path, as the routes
+/// read it.
+fn asks_health(line: &[u8]) -> bool {
+    let mut words = line.split(|byte| *byte == b' ');
+    let (Some(b"GET" | b"HEAD"), Some(target), Some(_)) = (words.next(), words.next(), words.next()) else {
+        return false;
+    };
+    Uri::try_from(target).is_ok_and(|target| target.path() == "/healthz")
 }
 
 /// What a connection past the cap is told when it asks for anything but `/healthz`.
@@ -90,7 +102,7 @@ fn raw_answer(status: &str, content_type: &str, body: &[u8], retry: bool) -> Vec
 }
 
 /// Answers a connection past the cap: its head read, `/healthz` answered as health always is (section
-/// 6.3) and any other request `503 busy`, its write side shut.
+/// 6.3) and any other request `503 busy`, to `HEAD` without the body, its write side shut.
 async fn refuse(mut stream: TcpStream, api: Arc<Api>, health: Arc<std::sync::atomic::AtomicU8>) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let mut seen = Vec::new();
@@ -101,8 +113,9 @@ async fn refuse(mut stream: TcpStream, api: Arc<Api>, health: Arc<std::sync::ato
                 Ok(0) | Err(_) => break,
                 Ok(read) => {
                     seen.extend_from_slice(&buf[..read]);
-                    let shared = seen.len().min(HEALTH_REQUEST.len());
-                    let maybe = seen[..shared] == HEALTH_REQUEST[..shared];
+                    let maybe = HEALTH_REQUESTS
+                        .iter()
+                        .any(|start| seen.iter().zip(*start).all(|(sent, wanted)| sent == wanted));
                     health.store(
                         if maybe { MAYBE_HEALTH } else { NOT_HEALTH },
                         std::sync::atomic::Ordering::Relaxed,
@@ -116,12 +129,11 @@ async fn refuse(mut stream: TcpStream, api: Arc<Api>, health: Arc<std::sync::ato
     })
     .await;
     let line = seen.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let health_asked = line.starts_with(b"GET /healthz ") || line.starts_with(b"GET /healthz?");
+    let health_asked = asks_health(line);
     if health_asked {
         health.store(HEALTH, std::sync::atomic::Ordering::Relaxed);
     }
-    let health = health_asked;
-    let answer = if health {
+    let mut answer = if health_asked {
         match health_answer(&api).await {
             Ok(answer) => raw_answer(
                 "200 OK",
@@ -139,6 +151,10 @@ async fn refuse(mut stream: TcpStream, api: Arc<Api>, health: Arc<std::sync::ato
     } else {
         refusal()
     };
+    if line.starts_with(b"HEAD ") {
+        let head = answer.windows(4).position(|at| at == b"\r\n\r\n");
+        answer.truncate(head.map_or(answer.len(), |at| at + 4));
+    }
     let _ = tokio::time::timeout(REFUSAL_READ, async {
         let _ = stream.write_all(&answer).await;
         let _ = stream.shutdown().await;

@@ -49,8 +49,9 @@
 //! most `busy_after`, longer while shares come back, then `503 busy` having built nothing), and the estimate is
 //! made again. The invariant (`Holding`, a debug assertion): a request waits for the budget holding neither a share
 //! nor a permit, and a permit's holder never waits for the budget, so no two requests can each hold what the other
-//! waits for. A read that finds it holds more than its estimate (a row wider than its footer said) overdraws the
-//! overdraft lane without waiting. When the body is built the share is shrunk to it and travels with it until the
+//! waits for. A request dropped while its work runs on a thread leaves both to that work (`Working`). A read that
+//! finds it holds more than its estimate (a row wider than its footer said) overdraws the overdraft lane without
+//! waiting. When the body is built the share is shrunk to it and travels with it until the
 //! connection has taken it. A summary (a listing, a run, its ranks, its incidents) reserves nothing: it reads each
 //! document as a stream into a digest of the keys it needs, a few at once, under its permit. `/v1/status` reserves
 //! nothing either: on a server started with `--records` it holds the folder reader's totals and at most
@@ -118,11 +119,12 @@
 //! inside it) and is `400`; one of which nothing comes for [`JUDGE_BODY_IDLE`] (5 s), or that is not whole within
 //! [`JUDGE_BODY_WHOLE`] (60 s), is `408`; and one still being read when the read API stops is `503 stopping` at
 //! once, so a stop is not held up by it. One body is read and handled at a time; a second call waits for it at most
-//! `busy_after` (2 s), then `503 busy`, so while a body stalls the others are refused until its 5 s run out. The
+//! `busy_after` (2 s), then `503 busy`, so while a body stalls the others are refused until its 5 s run out. Once a
+//! body is whole its call is carried to its end, whether its client waits for the answer or not. The
 //! answer to every `PUT` on the two paths closes its connection (`Connection: close`): a body's bytes are not request
 //! heads, and the connection's count of heads would otherwise take them for one. A refused `PUT` whose body was not
-//! read and is at most [`SMALL_BODY`] is read (for at most a second) before the answer, so that its client reads the
-//! answer rather than a reset.
+//! read and is at most [`SMALL_BODY`], declared or sent in chunks, is read (for at most a second) before the answer, so
+//! that its client reads the answer rather than a reset.
 //!
 //! What a report costs, measured with a 64 MiB report of 2,164,789 one-line incidents (debug build, Apple M1 Pro,
 //! macOS, Nov 30, 2026, the process's RSS): the intake itself reads the text as a stream and keeps no tree of it
@@ -140,7 +142,8 @@
 //! Content-Security-Policy in place of the bare `frame-ancestors 'none'` one. Without it those paths are `404` as
 //! before.
 //!
-//! The stack is axum 0.8.9 with `http1` and `tokio` only (D9): one fallback handler routes every request
+//! The stack is axum 0.8.9 with `http1` and `tokio` only (D9), and HTTP/1.1 is all it speaks: a client that starts
+//! HTTP/2 without TLS is closed with no answer (`connection.rs`). One fallback handler routes every request
 //! by its path, the query string is read with `url::form_urlencoded` and JSON is written by serde_json (`read::Json`).
 //! A request hyper cannot parse at all is answered by hyper itself, without the JSON error or the framing
 //! headers.
@@ -158,7 +161,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::time::Instant;
 
 use crate::judge::{JudgeIntake, JudgeToken};
-use crate::read::{Held, HeldRows, Index, NoIndex, ReadError, StoreReader};
+use crate::read::{Held, HeldRows, Index, NoIndex, ReadError, StoreReader, GIVEN};
 
 mod answer;
 mod budget;
@@ -384,6 +387,37 @@ impl Holding {
     }
 }
 
+/// What a read holds while it works: its permit and its share of the budget. A request dropped while pieces of its
+/// work run on the blocking pool (its client reset the connection) leaves both to them: each piece holds `left`
+/// until it ends (`read::GIVEN`), and the last one gives them back. So the work in progress is never more than
+/// `max_reads` allows, whatever its clients do. Until Dec 22, 2026 both went back with the request while its work ran
+/// on: 240 resets left every thread of the pool waiting for file reads that need one, and no read, `/healthz`
+/// included, was answered until a restart.
+#[derive(Default)]
+struct Working {
+    permit: Option<OwnedSemaphorePermit>,
+    grant: Option<Grant>,
+    left: Arc<std::sync::Mutex<(Option<OwnedSemaphorePermit>, Option<Grant>)>>,
+}
+
+impl Working {
+    /// `work`, what it puts on the blocking pool holding `left`.
+    fn on<F: Future>(&self, work: F) -> impl Future<Output = F::Output> {
+        GIVEN.scope(self.left.clone(), work)
+    }
+
+    fn grant(&mut self) -> &mut Grant {
+        self.grant.as_mut().expect("a read takes its share before it builds")
+    }
+}
+
+impl Drop for Working {
+    fn drop(&mut self) {
+        let mut left = self.left.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *left = (self.permit.take(), self.grant.take());
+    }
+}
+
 impl Api {
     /// The read API over `store` at `root`, answering from the store alone (section 2.6) and with
     /// `held: null` (section 4) until [`Api::with_index`] and [`Api::with_held`] are given.
@@ -481,29 +515,32 @@ impl Api {
     {
         let until = Instant::now() + self.config.busy_after;
         let mut holding = Holding::default();
-        let mut permit = self.permit(until).await?;
+        let mut working = Working::default();
+        working.permit = Some(self.permit(until).await?);
         holding.took(false, true);
-        let (need, mut prepared) = estimate().await?;
-        let mut grant = match self.budget.try_take(need) {
-            Some(grant) => grant,
+        let (need, mut prepared) = working.on(estimate()).await?;
+        match self.budget.try_take(need) {
+            Some(grant) => working.grant = Some(grant),
             None => {
                 drop(prepared);
-                drop(permit);
+                working.permit = None;
                 holding.gave_back(false, true);
                 holding.before_waiting_for_budget();
-                let mut grant = self.budget.take(need, until, self.config.busy_after).await?;
+                working.grant = Some(self.budget.take(need, until, self.config.busy_after).await?);
                 holding.took(true, false);
-                permit = self.permit(until.max(Instant::now() + self.config.busy_after)).await?;
+                working.permit = Some(self.permit(until.max(Instant::now() + self.config.busy_after)).await?);
                 holding.took(false, true);
-                let (again, ready) = estimate().await?;
+                let (again, ready) = working.on(estimate()).await?;
+                let grant = working.grant();
                 if again > grant.bytes() {
                     grant.overdraw(again - grant.bytes());
                 }
                 prepared = ready;
-                grant
             }
-        };
-        let mut answer = build(prepared, &mut grant).await?;
+        }
+        let building = build(prepared, working.grant());
+        let mut answer = working.on(building).await?;
+        let mut grant = working.grant.take().expect("taken before it was built");
         let size = answer.body.len();
         if answer.stream.is_some() {
             answer.budget = Some(grant);
@@ -517,7 +554,6 @@ impl Api {
         } else {
             drop(grant);
         }
-        drop(permit);
         Ok(answer)
     }
 }
@@ -590,17 +626,23 @@ pub fn start(listener: std::net::TcpListener, api: Arc<Api>) -> std::io::Result<
 
 impl HttpServer {
     /// Stops taking connections, lets the requests in progress finish for at most the grace
-    /// (`HttpConfig::shutdown_grace`), then drops every connection that is left and the runtime. True when
-    /// every connection ended within the grace.
+    /// (`HttpConfig::shutdown_grace`), then drops every connection that is left and the runtime. A judge's call the
+    /// intake has begun is waited for as well, its client gone or not. True when all ended within the grace.
     pub async fn stop(mut self) -> bool {
         self.api.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let ended = match self.served.take() {
-            Some(served) => tokio::time::timeout(self.grace, served).await.is_ok(),
-            None => true,
+        let (served, api) = (self.served.take(), Arc::clone(&self.api));
+        let all = async move {
+            if let Some(served) = served {
+                let _ = served.await;
+            }
+            if let Some(judge) = &api.judge {
+                let _ = judge.bodies.acquire().await;
+            }
         };
+        let ended = tokio::time::timeout(self.grace, all).await.is_ok();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }

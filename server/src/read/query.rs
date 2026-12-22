@@ -33,10 +33,11 @@ impl Query {
         let mut seen = BTreeSet::new();
         for (key, _) in &self.pairs {
             if !allowed.contains(&key.as_str()) {
-                return Err(ReadError::bad_parameter(
-                    key,
-                    format!("not a parameter of this path (it takes {})", allowed.join(", ")),
-                ));
+                let why = match allowed {
+                    [] => "not a parameter of this path, which takes none".to_string(),
+                    _ => format!("not a parameter of this path (it takes {})", allowed.join(", ")),
+                };
+                return Err(ReadError::bad_parameter(key, why));
             }
             if !seen.insert(key.as_str()) {
                 return Err(ReadError::bad_parameter(key, "given more than once"));
