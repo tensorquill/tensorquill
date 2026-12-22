@@ -3,6 +3,7 @@
 //! answer its sender has not read, a newer one replacing it, so a flood of keep-alives read by no one does not grow.
 
 use serde_json::json;
+use tensorquill_server::ingest::decode_put;
 use tensorquill_server::server::{serve_limited, Keepalive, Limits, ReceiveBudget};
 
 use super::*;
@@ -268,4 +269,30 @@ async fn a_buffered_batch_is_charged_its_whole_flight_body() {
     // The charge goes with the rows once they are stored.
     assert_eq!(put.finish().await.last().unwrap()["end_byte_offset"], 10 * BATCHES + 10);
     assert_eq!(server.ingest.buffered_bytes(), 0);
+}
+
+/// The rows a message gives the rank's buffer keep nothing of the message around its body. Until Dec 22, 2026 they
+/// kept the whole message, uncharged, when its body lay on a 64-byte boundary: 60 batches of one row, whose metadata
+/// was padded with 1 MiB of spaces so that it did, held 42,799,532 bytes and were charged 122,460.
+#[test]
+fn a_decoded_batch_keeps_nothing_of_the_message_around_its_body() {
+    let rows = proved(&batch(0, 0..3), 0, 9);
+    let mut messages = arrow_flight::utils::batches_to_flight_data(&rows.schema(), [&rows]).unwrap();
+    messages[0].flight_descriptor = Some(FlightDescriptor::new_path(vec![
+        "runs".into(),
+        RUN.into(),
+        "rank=0".into(),
+    ]));
+    messages[1].app_metadata = v3_metadata(RUN, 0, 0, 9, 3).to_string().into();
+    let body = std::mem::take(&mut messages[1].data_body);
+    let mut message = vec![b' '; 64 + body.len()];
+    let start = message.as_ptr().align_offset(64);
+    message[start..start + body.len()].copy_from_slice(&body);
+    let message = bytes::Bytes::from(message);
+    messages[1].data_body = message.slice(start..start + body.len());
+    assert_eq!(messages[1].data_body.as_ptr() as usize % 64, 0);
+
+    let decoded = decode_put(messages).unwrap();
+    assert_eq!(decoded[0].step_rows[0].1, rows);
+    assert!(message.is_unique(), "the rows keep the message their body came in");
 }

@@ -1407,10 +1407,10 @@ fn put_result(reply: &serde_json::Value) -> PutResult {
 }
 
 /// The bytes the batch keeps in memory: each allocation its columns point into, whole and once, and the columns' own
-/// arrays. The columns of a decoded batch point into one Flight body, which they keep whole, also the bytes of it that
-/// no column names, so neither the rows' own bytes (`get_slice_memory_size`, charged until Dec 22, 2026: 60 batches
-/// padded by 32 MiB each held 2,005 MiB for 14,040 bytes of the quota) nor `get_array_memory_size` alone (the body once
-/// a column) is what it holds.
+/// arrays. The columns of a decoded batch point into one Flight body (`Decoder::decode` gives it an allocation of its
+/// own), which they keep whole, also the bytes of it that no column names, so neither the rows' own bytes
+/// (`get_slice_memory_size`, charged until Dec 22, 2026: 60 batches padded by 32 MiB each held 2,005 MiB for 14,040
+/// bytes of the quota) nor `get_array_memory_size` alone (the body once a column) is what it holds.
 fn batch_bytes(batch: &RecordBatch) -> usize {
     fn allocations(data: &ArrayData, held: &mut HashMap<usize, usize>) {
         let nulls = data.nulls().map(|nulls| nulls.buffer());

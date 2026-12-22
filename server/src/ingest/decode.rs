@@ -4,10 +4,12 @@
 //! and [`decode_put`], a whole `DoPut` decoded to the batches the stream would take, for the fuzz target and tests. It
 //! may use the parent's stream key and metadata check and the rows' ([`rows`](super::rows)); nothing here holds a rank or touches the store.
 
+use arrow::buffer::Buffer;
 use arrow::record_batch::RecordBatch;
 use arrow_flight::decode::{DecodedFlightData, DecodedPayload, FlightDataDecoder};
 use arrow_flight::error::FlightError;
 use arrow_flight::FlightData;
+use bytes::Bytes;
 use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
@@ -55,7 +57,13 @@ impl Decoder {
 
     /// `data` decoded, or the status the stream ends with: `INVALID_ARGUMENT` for a dictionary batch, or the
     /// decoder's own error (`stream_error`: `MALFORMED_BATCH` for a record batch Arrow refuses).
-    pub(super) fn decode(&mut self, data: FlightData) -> Result<DecodedFlightData, Status> {
+    ///
+    /// The body is copied off its message first, into an aligned allocation of its own, which the columns then point
+    /// into. arrow-flight 60.2.0 copies a body only when it does not lie on a 64-byte boundary (`src/decode.rs:327`);
+    /// columns pointing into one that does would keep the whole message, its metadata and header too, and
+    /// `batch_bytes` sees the body alone.
+    pub(super) fn decode(&mut self, mut data: FlightData) -> Result<DecodedFlightData, Status> {
+        data.data_body = Bytes::from_owner(Buffer::from(&data.data_body[..]));
         if self.feed.unbounded_send(Ok(data)).is_err() {
             return Err(Status::internal("the stream's decoder has ended"));
         }
