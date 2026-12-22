@@ -173,7 +173,8 @@
 //! still from then on. The rank reads `capture_stopped`, with no severity and no progress
 //! incident, while its beats are fresh or after its stream closed cleanly; it is never `finished`.
 //! Beats that stop with the stream open are `unresponsive`, and a dropped stream with no beat since
-//! is `reconnecting`, then `lost`, as for any rank. The stop and its reason are in the rank's entry
+//! is `reconnecting`, then `lost`, as for any rank; a stream that opens again after a restart waits
+//! for its beats from the restart. The stop and its reason are in the rank's entry
 //! in every state, survive a restart, and go only when a newer attempt owns the rank. A run whose
 //! ranks are all stopped or finished reads `capture_stopped`; with another rank active, `degraded`.
 //!

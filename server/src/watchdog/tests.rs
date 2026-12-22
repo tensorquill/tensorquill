@@ -2677,6 +2677,47 @@ fn w2_a_stopped_capture_is_its_own_state_in_every_stream_state_and_over_a_restar
     assert!(entry.get("capture_stopped").is_none());
 }
 
+/// A stopped capture's heartbeats are counted stale from the restart, as every rank's are: when its stream opens again
+/// before its next beat it is not unresponsive for a beat that was old at the stop, but 30 s after the restart it is.
+/// Until Dec 22, 2026 it was at once. So for one with no beat at all (its end came on its stream), whose file is sent
+/// again.
+#[test]
+fn a_stopped_captures_beats_are_not_counted_stale_from_before_a_restart() {
+    let t0 = Instant::now();
+    for beats in [true, false] {
+        let dog = Watchdog::new(config(60));
+        dog.stream_opened(&key(0), t0);
+        dog.batch(&key(0), 1, Some(9), Some(1), t0);
+        if beats {
+            dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, 1));
+            dog.capture_stopped(&key(0), "sink_error", at(t0, 1));
+        } else {
+            let end = RankEnd::capture_stopped("sink_error", Some(9));
+            dog.stream_closed(&key(0), StreamClose::Clean(Some(end)), at(t0, 1));
+        }
+        assert_eq!(states(&dog, at(t0, 29)), ["capture_stopped"]);
+        let again = if beats {
+            restarted(&dog.statuses(at(t0, 29), false)["run"], 60, at(t0, 29))
+        } else {
+            dog
+        };
+        assert_eq!(rank_field(&again, at(t0, 29), "severity"), Value::Null);
+        again.stream_opened(&key(0), at(t0, 30));
+        for second in [30, 34, 59] {
+            assert_eq!(
+                states(&again, at(t0, second)),
+                ["capture_stopped"],
+                "beats {beats}, {second} s"
+            );
+        }
+        let entry = &again.statuses(at(t0, 61), true)["run"]["ranks"][0];
+        assert_eq!(
+            (&entry["state"], &entry["severity"]),
+            (&json!("unresponsive"), &json!("warning"))
+        );
+    }
+}
+
 #[test]
 fn w2_a_stopped_capture_beside_an_active_rank_is_degraded_with_no_progress_incident() {
     let t0 = Instant::now();

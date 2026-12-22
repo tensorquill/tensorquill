@@ -457,13 +457,19 @@ impl Progress {
             };
         }
         if self.capture_stopped.is_some() {
-            let beating = self
-                .heartbeat_age(now)
-                .is_some_and(|age| age <= self.stale_after(config));
+            let stale = self.stale_after(config);
+            let beating = self.heartbeat_age(now).is_some_and(|age| age <= stale);
             match self.stream {
                 Stream::Finished => return RankState::CaptureStopped,
                 _ if beating => return RankState::CaptureStopped,
-                Stream::Open => return RankState::Unresponsive,
+                Stream::Open => {
+                    let heard = self.from(self.last_heartbeat.unwrap_or(self.created));
+                    return if now.saturating_duration_since(heard).as_secs_f64() <= stale {
+                        RankState::CaptureStopped
+                    } else {
+                        RankState::Unresponsive
+                    };
+                }
                 Stream::Dropped => {}
             }
         }
