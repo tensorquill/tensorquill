@@ -390,6 +390,17 @@ fn a_file_of_step_and_scalar_only_records_is_one_batch() {
 }
 
 #[test]
+fn a_batch_of_one_line_keeps_no_room_for_more_lines() {
+    let batch = convert_lines([&b"{\"run_id\":\"r\",\"step\":0}"[..]], "r")
+        .unwrap()
+        .batch;
+    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+        let kept = column.get_buffer_memory_size();
+        assert!(kept < 1024, "{} keeps {kept} bytes for one row", field.name());
+    }
+}
+
+#[test]
 fn lines_all_skipped_still_move_the_offset() {
     let data = b"{\"run_id\":\"other\",\"step\":0}\nnot json\n   \n{\"run_id\":\"r\",\"st";
     let chunk = convert_chunk(data, "r", 50, 1 << 20).unwrap();

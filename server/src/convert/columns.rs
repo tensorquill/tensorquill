@@ -120,7 +120,7 @@ impl<V> MapColumn<V> {
     fn new(values: V) -> Self {
         Self {
             offsets: vec![0],
-            keys: StringBuilder::new(),
+            keys: StringBuilder::with_capacity(0, 0),
             values,
             valid: Vec::new(),
         }
@@ -298,6 +298,9 @@ pub(crate) struct Columns {
 }
 
 impl Columns {
+    /// Every builder starts empty and grows with its rows. Arrow's own start is room for 1,024 values, some 330 KiB for
+    /// the columns together, which the batch keeps, and is charged to the ingest quota for, until it is stored: a live
+    /// rank's batch is often one line.
     pub(crate) fn new() -> Self {
         let struct_values = |data_type: DataType| {
             let DataType::Struct(fields) = data_type else {
@@ -307,8 +310,8 @@ impl Columns {
                 .iter()
                 .map(|field| -> Box<dyn ArrayBuilder> {
                     match field.data_type() {
-                        DataType::Int64 => Box::new(Int64Builder::new()),
-                        _ => Box::new(Float64Builder::new()),
+                        DataType::Int64 => Box::new(Int64Builder::with_capacity(0)),
+                        _ => Box::new(Float64Builder::with_capacity(0)),
                     }
                 })
                 .collect();
@@ -320,33 +323,36 @@ impl Columns {
         };
         Self {
             schema_version: Vec::new(),
-            run_id: StringBuilder::new(),
+            run_id: StringBuilder::with_capacity(0, 0),
             rank: Vec::new(),
             attempt: Vec::new(),
             step: Vec::new(),
-            floats: std::array::from_fn(|_| Float64Builder::new()),
-            lr: ListBuilder::new(Float64Builder::new()),
-            weights_unchanged: ListBuilder::new(StringBuilder::new()),
-            step_skipped: BooleanBuilder::new(),
-            float_maps: std::array::from_fn(|_| MapColumn::new(Float64Builder::new())),
-            moe_top_k: MapColumn::new(Int32Builder::new()),
-            moe_counts: MapColumn::new(ListBuilder::new(Int64Builder::new())),
-            replica_spread: MapColumn::new(ListBuilder::new(Float64Builder::new())),
+            floats: std::array::from_fn(|_| Float64Builder::with_capacity(0)),
+            lr: ListBuilder::with_capacity(Float64Builder::with_capacity(0), 0),
+            weights_unchanged: ListBuilder::with_capacity(StringBuilder::with_capacity(0, 0), 0),
+            step_skipped: BooleanBuilder::with_capacity(0),
+            float_maps: std::array::from_fn(|_| MapColumn::new(Float64Builder::with_capacity(0))),
+            moe_top_k: MapColumn::new(Int32Builder::with_capacity(0)),
+            moe_counts: MapColumn::new(ListBuilder::with_capacity(Int64Builder::with_capacity(0), 0)),
+            replica_spread: MapColumn::new(ListBuilder::with_capacity(Float64Builder::with_capacity(0), 0)),
             layers: MapColumn::new(()),
             layer_fields: struct_values(layer_type()),
             moe_stats: MapColumn::new(()),
             moe_fields: struct_values(moe_type()),
-            probe_json: StringBuilder::new(),
-            probe_maps: MapColumn::new(ListBuilder::new(ListBuilder::new(Float32Builder::new()))),
+            probe_json: StringBuilder::with_capacity(0, 0),
+            probe_maps: MapColumn::new(ListBuilder::with_capacity(
+                ListBuilder::with_capacity(Float32Builder::with_capacity(0), 0),
+                0,
+            )),
             probe_histograms: MapColumn::new(()),
-            histogram_lo: Float64Builder::new(),
-            histogram_hi: Float64Builder::new(),
-            histogram_counts: ListBuilder::new(Int64Builder::new()),
-            histogram_nonfinite: Int64Builder::new(),
-            texts: std::array::from_fn(|_| StringBuilder::new()),
-            seq: Int64Builder::new(),
-            record_version: Int32Builder::new(),
-            extra_json: StringBuilder::new(),
+            histogram_lo: Float64Builder::with_capacity(0),
+            histogram_hi: Float64Builder::with_capacity(0),
+            histogram_counts: ListBuilder::with_capacity(Int64Builder::with_capacity(0), 0),
+            histogram_nonfinite: Int64Builder::with_capacity(0),
+            texts: std::array::from_fn(|_| StringBuilder::with_capacity(0, 0)),
+            seq: Int64Builder::with_capacity(0),
+            record_version: Int32Builder::with_capacity(0),
+            extra_json: StringBuilder::with_capacity(0, 0),
             held: [0; 36],
         }
     }
