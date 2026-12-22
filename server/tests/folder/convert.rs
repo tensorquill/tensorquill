@@ -390,13 +390,24 @@ fn a_file_of_step_and_scalar_only_records_is_one_batch() {
 }
 
 #[test]
-fn a_batch_of_one_line_keeps_no_room_for_more_lines() {
-    let batch = convert_lines([&b"{\"run_id\":\"r\",\"step\":0}"[..]], "r")
-        .unwrap()
-        .batch;
-    for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
-        let kept = column.get_buffer_memory_size();
-        assert!(kept < 1024, "{} keeps {kept} bytes for one row", field.name());
+fn a_batch_keeps_the_bytes_of_its_rows_and_no_more() {
+    for case in of_kind("conversion") {
+        let line = line_bytes(&case);
+        for lines in [1, 500] {
+            let lines = std::iter::repeat_n(line.as_slice(), lines);
+            let batch = convert_lines(lines, case["run_id"].as_str().unwrap()).unwrap().batch;
+            for (field, column) in batch.schema().fields().iter().zip(batch.columns()) {
+                let kept = column.get_buffer_memory_size();
+                let rows = column.to_data().get_slice_memory_size().unwrap();
+                assert!(
+                    kept <= rows,
+                    "{}: {} keeps {kept} bytes for {} rows of {rows} bytes",
+                    case["name"],
+                    field.name(),
+                    batch.num_rows()
+                );
+            }
+        }
     }
 }
 
