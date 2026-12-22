@@ -512,6 +512,50 @@ async fn what_is_written_where_a_link_leads_is_read() {
     task.await.unwrap().unwrap();
 }
 
+/// What the read API shows of the reader (`Progress::summary`) is of the file there now: a rank whose file was
+/// replaced is behind until the new one has been read, and a file that is gone has no bytes present.
+#[tokio::test]
+async fn progress_is_of_the_file_there_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-now.rank0.jsonl");
+    write_records(&path, "fr-now", 0..3);
+    let progress = Progress::default();
+    let mut f = Follower::new(
+        RankKey {
+            run_id: "fr-now".into(),
+            rank: 0,
+        },
+        records_name("fr-now.rank0.jsonl").unwrap(),
+        dir.path().to_path_buf(),
+        Arc::new(StandIn::default()),
+        Arc::new(Memory::default()),
+        shared(),
+        read_config(1),
+        progress.clone(),
+        None,
+    );
+    let now = || {
+        let summary = progress.summary(50);
+        (summary.caught_up, summary.behind.len(), summary.bytes_present)
+    };
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    let new = dir.path().join("new.tmp");
+    write_records(&new, "fr-now", 10..14);
+    std::fs::rename(&new, &path).unwrap();
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (0, 1, size(&path)), "one line of the four in its place read");
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    let away = dir.path().join("away.tmp");
+    std::fs::rename(&path, &away).unwrap();
+    assert_eq!(f.pass().await.unwrap(), Step::Vanished);
+    assert_eq!(progress.summary(50).bytes_present, 0, "the file is gone");
+    std::fs::rename(&away, &path).unwrap();
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+}
+
 /// Review finding 4: a last line with no newline is searched once, and a look with nothing new reads nothing; a
 /// line longer than the cap is left out and counted once its newline comes, and never held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -979,6 +979,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.progress.rank(&self.key, &self.name.file, |rank| {
             rank.bytes_read = 0;
             rank.bytes_stored = 0;
+            rank.caught_up = false;
             rank.ended = None;
         });
     }
@@ -1413,8 +1414,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                         format!("cannot be read ({why}); looked for again"),
                     );
                 }
-                self.progress
-                    .rank(&self.key, &self.name.file, |rank| rank.present = false);
+                self.progress.rank(&self.key, &self.name.file, |rank| {
+                    rank.present = false;
+                    rank.bytes_present = 0;
+                });
                 return Ok(Step::Vanished);
             }
         };
