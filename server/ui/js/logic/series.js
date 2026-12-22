@@ -1,4 +1,4 @@
-import { finite, formatNumber, formatStep } from "./words.js";
+import { finite, formatNumber, formatStep, trimZeros } from "./words.js";
 import { kindWords, PACKED_KINDS } from "./kinds.js";
 import { locate } from "./incidents.js";
 
@@ -107,14 +107,35 @@ export function seriesFor(incident, stepRow) {
   return { none: "No series is stored for this kind." };
 }
 
+// Eight characters of a label take the 50 pixels that a narrow page's gutter leaves beside the chart; a longer one is cut off at its
+// first digits.
+const fits = (label) => label.length <= 8;
+
+// Each line's own number, told from the next line's. uPlot steps an axis by 1, 2, 2.5 or 5 times a power of ten.
 export function tickLabels(splits) {
-  const finiteSplits = splits.filter((value) => finite(value));
-  if (finiteSplits.length < 2) return splits.map((value) => formatNumber(value));
-  const spacing = Math.abs(finiteSplits[1] - finiteSplits[0]);
-  const largest = Math.max(...finiteSplits.map((value) => Math.abs(value)));
-  if (largest >= 1e5 || (largest > 0 && largest < 1e-3)) return splits.map((value) => formatNumber(value));
-  const decimals = spacing > 0 ? Math.min(8, Math.max(0, Math.ceil(-Math.log10(spacing) - 1e-9))) : 0;
-  return splits.map((value) => (finite(value) ? (decimals === 0 && Math.abs(value) >= 1000 ? formatStep(value) : value.toFixed(decimals)) : ""));
+  if (splits.length < 2) return splits.map((value) => formatNumber(value));
+  const spacing = Math.abs(splits[1] - splits[0]).toExponential(1);
+  const decimals = (spacing.includes(".0e") ? 0 : 1) - Number(spacing.split("e")[1]);
+  const labels = lineNumbers(splits, decimals);
+  if (labels.every(fits)) return labels;
+  // The lines stand too close for that: the roundest has its number, and the others how far they are from it, as …+5e5 and …-5e5.
+  const round = labels.reduce((best, label, at) => (label.length < labels[best].length ? at : best), 0);
+  const away = lineNumbers(splits.map((_, at) => (at - round) * Number(spacing)), decimals);
+  return away.map((label, at) => (at === round ? labels[at] : "…" + (at > round ? "+" : "") + label));
+}
+
+// `values` to their `decimals`-th decimal: all in one plain form where that fits, else each in its shorter form, 4.001e10 or 0.0012.
+function lineNumbers(values, decimals) {
+  const fixed = (value) => value.toFixed(Math.max(0, decimals));
+  const plain = values.map((value) => (decimals <= 0 && Math.abs(value) >= 1000 ? formatStep(value) : fixed(value)));
+  if (plain.every(fits) && values.some((value) => Math.abs(value) >= 1e-3)) return plain;
+  return values.map((value) => {
+    const size = Number(value.toExponential().split("e")[1]);
+    const [mantissa, exponent] = value.toExponential(Math.max(0, decimals + size)).split("e");
+    const power = trimZeros(mantissa) + "e" + Number(exponent);
+    // From 1e21 on toFixed writes a power itself.
+    return size < 9 && trimZeros(fixed(value)).length <= power.length ? trimZeros(fixed(value)) : power;
+  });
 }
 
 export function seriesQuery(spec, range) {

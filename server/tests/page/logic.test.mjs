@@ -584,6 +584,28 @@ export const tests = {
     equal(L.tickLabels([5]), ["5"]);
   },
 
+  "each line of the y axis is labelled with the number it stands at"() {
+    // The lines uPlot 1.6.32 draws for a loss of 1.52 to 1.68, memory of 9.98e9 to 10.02e9 and of 40.00e9 to 40.05e9 bytes, a learning
+    // rate of 2.990e-4 to 2.995e-4, and others. A number longer than the axis has room for would be cut off at its first digits.
+    const cases = [
+      [[1.525, 1.55, 1.575, 1.6], ["1.525", "1.550", "1.575", "1.600"]],
+      [[0, 2.5, 5, 7.5, 10], ["0.0", "2.5", "5.0", "7.5", "10.0"]],
+      [[9.98e9, 9.99e9, 1e10, 1.001e10], ["9.98e9", "9.99e9", "1e10", "1.001e10"]],
+      [[4e10, 4.001e10, 4.002e10, 4.005e10], ["4e10", "4.001e10", "4.002e10", "4.005e10"]],
+      [[0, 2.5e9, 5e9], ["0", "2.5e9", "5e9"]],
+      [[0.000299, 0.0002991, 0.0002992, 0.0003], ["2.99e-4", "2.991e-4", "2.992e-4", "3e-4"]],
+      [[-0.0005, -0.00025, 0, 0.00025], ["-5e-4", "-2.5e-4", "0", "2.5e-4"]],
+      [[0, 5e6, 1e7, 1.5e7], ["0", "5e6", "1e7", "1.5e7"]],
+      [[1e30, 1.5e30, 2e30], ["1e30", "1.5e30", "2e30"]],
+      // Memory that moves by 2 MB at 40 GB, and a weight norm that moves by the last bit of a float32.
+      [[40123000000, 40123500000, 40124000000, 40124500000], ["4.0123e10", "…+5e5", "…+1e6", "…+1.5e6"]],
+      [[0.299999995, 0.3, 0.300000005, 0.30000001], ["…-5e-9", "0.3", "…+5e-9", "…+1e-8"]],
+      [[100000, 100000.5, 100001], ["100000.0", "100000.5", "100001.0"]],
+      [[100000, 200000], ["100,000", "200,000"]],
+    ];
+    for (const [splits, labels] of cases) equal(L.tickLabels(splits), labels);
+  },
+
   "a band over more than 90% of the run is not drawn"() {
     equal(L.bandDrawn({ first: 0, last: 89 }, { first: 0, last: 99 }), true);
     equal(L.bandDrawn({ first: 0, last: 90 }, { first: 0, last: 99 }), false);
