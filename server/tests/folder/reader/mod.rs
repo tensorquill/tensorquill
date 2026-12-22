@@ -165,6 +165,8 @@ struct StandIn {
     refuse_all: Arc<std::sync::atomic::AtomicBool>,
     /// So many ends are refused before one is taken, as while the store does not answer.
     refuse_ends: AtomicUsize,
+    /// So many beats are refused before one is taken.
+    refuse_beats: AtomicUsize,
     /// The puts and the flushes asked for.
     puts: Arc<AtomicUsize>,
     flushes: Arc<AtomicUsize>,
@@ -295,6 +297,11 @@ impl FolderSink for StandIn {
     }
 
     async fn beat(&self, key: &RankKey, bytes: &[u8]) -> Result<bool, String> {
+        let left = self.refuse_beats.load(Ordering::SeqCst);
+        if left > 0 {
+            self.refuse_beats.store(left - 1, Ordering::SeqCst);
+            return Err("the store does not answer".to_string());
+        }
         let body: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
         self.events.lock().unwrap().push(Event::Beat(key.clone(), body));
         Ok(true)

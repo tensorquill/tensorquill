@@ -308,6 +308,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     /// The last end said was not taken: it is said again at the next poll.
     end_owed: bool,
     said_beat: Option<Vec<u8>>,
+    /// The last beat was not taken: it is handed on again at the next poll.
+    beat_owed: bool,
     said_liveness: Option<Option<String>>,
     said_lines: Option<(u64, u64)>,
     vanished: bool,
@@ -830,6 +832,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             said_end: None,
             end_owed: false,
             said_beat: None,
+            beat_owed: false,
             said_liveness: None,
             said_lines: None,
             vanished: false,
@@ -1260,6 +1263,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// The liveness and the beat the last look gives, handed on when they changed.
     async fn hand_on_beat(&mut self) {
         let Some(found) = self.last_look.clone() else { return };
+        self.beat_owed = false;
         let accepted = match &found.beat {
             Small::Bytes(bytes) => crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).is_some(),
             _ => false,
@@ -1297,7 +1301,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
         match self.sink.beat(&self.key, bytes).await {
             Ok(_) => self.said_beat = Some(bytes.clone()),
-            Err(error) => self.say("beat", format!("a beat could not be handed on ({error})")),
+            Err(error) => {
+                self.beat_owed = true;
+                self.say(
+                    "beat",
+                    format!("a beat could not be handed on ({error}); it is handed on again"),
+                )
+            }
         }
     }
 
@@ -2097,7 +2107,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Whether the follower has something of its own to come back for at the next poll.
     fn busy(&self) -> bool {
         let look_owed = self.looked_at.is_none() && self.looking.is_none();
-        let owed = look_owed || self.end_owed;
+        let owed = look_owed || self.end_owed || self.beat_owed;
         !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || owed
     }
 

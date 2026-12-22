@@ -442,23 +442,15 @@ async fn an_end_that_took_another_s_place_at_the_same_size_is_said() {
     assert_eq!(sink.steps(), vec![0, 1, 2]);
 }
 
-/// An end that ingest cannot take (its attempt's place could not be stored) is handed on again, though nothing in the
-/// folder changes any more, which is all a reader with nothing else to do waits for.
-#[tokio::test]
-async fn an_end_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("fr-end.rank0.jsonl");
-    write_records(&path, "fr-end", 0..3);
-    end_marker(&path, "closed", size(&path));
-    let sink = Arc::new(StandIn::default());
-    sink.refuse_ends.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+/// A running follower of `fr-end`'s file in `folder`, in which no change is ever told it.
+fn follower_told_no_change(folder: &Path, sink: &Arc<StandIn>) -> tokio::task::JoinHandle<()> {
     let f = Follower::new(
         RankKey {
             run_id: "fr-end".into(),
             rank: 0,
         },
         records_name("fr-end.rank0.jsonl").unwrap(),
-        dir.path().to_path_buf(),
+        folder.to_path_buf(),
         sink.clone(),
         Arc::new(Memory::default()),
         shared(),
@@ -469,14 +461,46 @@ async fn an_end_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_fo
         Progress::default(),
         None,
     );
-    let (_changes, listing) = tokio::sync::watch::channel(0);
-    let run = tokio::spawn(f.with_changes(listing).run());
+    tokio::spawn(async move {
+        let (_changes, listing) = tokio::sync::watch::channel(0);
+        f.with_changes(listing).run().await;
+    })
+}
+
+/// An end that ingest cannot take (its attempt's place could not be stored) is handed on again, though nothing in the
+/// folder changes any more, which is all a reader with nothing else to do waits for.
+#[tokio::test]
+async fn an_end_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    end_marker(&path, "closed", size(&path));
+    let sink = Arc::new(StandIn::default());
+    sink.refuse_ends.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+    let run = follower_told_no_change(dir.path(), &sink);
     let said = || {
         sink.events()
             .iter()
             .any(|e| matches!(e, Event::End(_, Some(_), Some(1))))
     };
     wait_for("the end is taken", Duration::from_secs(10), said).await;
+    run.abort();
+}
+
+/// A beat that ingest cannot take is handed on again, as an end is: the process may be killed before it writes another.
+#[tokio::test]
+async fn a_beat_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    beat_file(&path, 1, 7, json!({}));
+    let sink = Arc::new(StandIn::default());
+    sink.refuse_beats.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+    let run = follower_told_no_change(dir.path(), &sink);
+    wait_for("the beat is taken", Duration::from_secs(10), || {
+        !sink.beats().is_empty()
+    })
+    .await;
     run.abort();
 }
 

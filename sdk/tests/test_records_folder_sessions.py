@@ -244,6 +244,31 @@ def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_ha
         f"its end {end})"
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_an_end_the_store_refused_is_handed_on_once_it_takes_writes(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "shut.rank0.jsonl"
+    path.write_text(lines("shut", range(5)))
+    size = path.stat().st_size
+    beat(folder, "shut", attempt=1, n=3)
+    end_marker(folder, "shut", size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "shut")["state"] == "finished" and records(server)["bytes_stored"] == size)
+        rank_folder = store / "runs" / "shut" / "rank=0"
+        rank_folder.chmod(0o555)  # the second session's place in the rank's order cannot be stored
+        try:
+            beat(folder, "shut", attempt=2, n=1)
+            end_marker(folder, "shut", size, attempt=2, outcome="raised", exception="RuntimeError")
+            assert until(lambda: "its end could not be handed on" in server.said()), server.said()
+        finally:
+            rank_folder.chmod(0o755)
+        until(lambda: rank_of(store, "shut")["attempt"] == 2 and rank_of(store, "shut")["state"] == "finished", 20)
+        rank = rank_of(store, "shut")
+    assert (rank["attempt"], rank["state"], (rank.get("ended") or {}).get("exception")) == (2, "finished", "RuntimeError"), \
+        f"20 s after the store took writes again the rank reads attempt {rank['attempt']}, {rank['state']}; {server.said()}"
+
+
 # --- A last write cut short -----------------------------------------------------------------------------------------------
 
 
