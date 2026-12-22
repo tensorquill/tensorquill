@@ -239,6 +239,32 @@ export const tests = {
     }
   }),
 
+  "the ages of the ranks view do not jump back when it is drawn again from the last read": onOpenPage(async (page) => {
+    const all = Array.from({ length: 1001 }, (_, rank) => ({ rank, attempt: 1, state: "active", last_step: 9 }));
+    // A read `seconds` after the page was opened, of ranks that each took a step a second before.
+    const serve = () => page.serve((path) => path.includes("/ranks?")
+      ? (path.includes("page_token=") ? { ranks: all.slice(1000) } : { ranks: all.slice(0, 1000), next_page_token: "more" })
+      : { summary: "active", run_state: { state: "healthy", reasons: [] }, incidents: [], written_at_ms: Date.now(),
+        ranks: all.map((rank) => ({ ...rank, seconds_since_progress: 1 })) });
+    for (const what of ["more ranks are shown", "the server stops answering"]) {
+      let opened;
+      const age = () => Array.from(opened.main.querySelectorAll(".rank-row")[1].children).pop().textContent;
+      const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+      serve();
+      await at(0, async () => { opened = await page.open({ view: "ranks", run: "ages" }, { polls: false }); });
+      await at(600, () => opened.shell.refresh());
+      equal(age(), "1 s ago", "at a read that found the same");
+      await at(605, async () => {
+        if (what === "more ranks are shown") await opened.main.querySelector(".more").listeners.click[0]();
+        else {
+          page.serve(() => { throw new TypeError("no answer"); });
+          await opened.shell.refresh();
+        }
+      });
+      equal(age(), "6 s ago", what);
+    }
+  }),
+
   "the open ranks view is drawn again when only what it notes of a rank changed": onOpenPage(async (page) => {
     const state = () => opened.text(".rank-state");
     page.serve(runAnswers("noted"));

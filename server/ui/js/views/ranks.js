@@ -46,6 +46,7 @@ export async function render(target, route, ctx, again) {
   const model = { ...listed, status, old: statusOld(route.run, status) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
+    lastDrawn.model.status = status;
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
     return;
@@ -74,13 +75,14 @@ export function draw(target, model, route, stale) {
   const known = lastKnown(stale, Date.now());
   const { status, old } = model;
   const past = unwatched(status, old);
-  const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
   const live = known.live(!past && anyLive(model));
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
   const drawList = () => {
-    const ranks = model.ranks;
+    // The status of the last read, which may have found the same and drawn only the ages again.
+    const { ranks, status } = model;
+    const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
     headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token))));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
