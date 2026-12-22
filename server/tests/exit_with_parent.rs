@@ -297,9 +297,11 @@ fn status(store: &Path) -> Option<serde_json::Value> {
 
 /// A terminal that is closed, or an ssh session that ends, sends SIGHUP: a server started bare in it stops as at
 /// SIGTERM. Until Dec 22, 2026 the signal ended the process where it stood, with the rows it held not stored and its
-/// runs' statuses left at `active`.
+/// runs' statuses left at `active`. The server is given SIGHUP at its default action, as a shell in a terminal starts
+/// it, also when the tests themselves run with it ignored, under `nohup` say.
 #[test]
 fn a_server_whose_terminal_is_closed_stops_as_at_sigterm() {
+    use std::os::unix::process::CommandExt;
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         let dir = tempfile::Builder::new()
             .prefix("ewp-")
@@ -307,7 +309,15 @@ fn a_server_whose_terminal_is_closed_stops_as_at_sigterm() {
             .unwrap();
         records(&dir.path().join("records"));
         let store = dir.path().join("store");
-        let mut server = Server::start(dir.path(), "600", |_| {});
+        let mut server = Server::start(dir.path(), "600", |command| {
+            // SAFETY: `signal` is async-signal-safe, and the closure does nothing else between the fork and the exec.
+            unsafe {
+                command.pre_exec(|| {
+                    libc::signal(libc::SIGHUP, libc::SIG_DFL);
+                    Ok(())
+                });
+            }
+        });
         wait_for("took the rows", &server, || {
             status(&store).is_some_and(|status| status["ranks"][0]["last_step"] == STEPS as i64 - 1)
         });
