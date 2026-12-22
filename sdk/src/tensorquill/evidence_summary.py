@@ -1578,6 +1578,12 @@ def _source_lines(evidence: Mapping[str, Any]) -> list[str]:
     if (said := _ev_status._clock_reason(status.get("status_clock") if isinstance(status.get("status_clock"), dict) else None)):
         lines.append(f"{said['detail'][0].upper()}{said['detail'][1:]}.")
     lines += _not_stored_lines(status)
+    raised = status.get("closed_by_exception")
+    if isinstance(raised, Mapping):
+        many, ranks = raised["sessions"] != 1, raised.get("rank_ranges")
+        whose = f" of rank{'s' if many else ''} {ranks}" if ranks else ""
+        lines.append(f"Run end: the session{'s' if many else ''}{whose} {'were' if many else 'was'} closed by an exception"
+                     f" ({', '.join(raised['exceptions'])}).")
     detection = evidence.get("detection")
     if detection:
         reason = detection["reason"]

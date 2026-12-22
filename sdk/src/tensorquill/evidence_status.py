@@ -1248,6 +1248,21 @@ def _lines_not_stored_said(entries: Any, *, ranges: bool) -> dict[str, Any]:
     return said
 
 
+def _closed_by_exception_said(entries: Any, *, ranges: bool) -> dict[str, Any]:
+    """`{"closed_by_exception": {"sessions", "exceptions", "rank_ranges"?}}` for a `watchdog` block: the ranks whose session
+    the status says an exception closed (`ended`, outcome `raised`), with the exceptions' names, "unknown" for one that gives
+    none; nothing when there is none. Such a rank reads `finished` all the same."""
+    raised = {}
+    for entry in entries if isinstance(entries, list) else ():
+        end = entry.get("ended") if isinstance(entry, Mapping) else None
+        if isinstance(end, Mapping) and end.get("state") == "closed" and end.get("outcome") == "raised" and type(entry.get("rank")) is int:
+            raised[entry["rank"]] = str(end.get("exception") or "unknown")
+    if not raised:
+        return {}
+    return {"closed_by_exception": {"sessions": len(raised), "exceptions": sorted(set(raised.values())),
+                                    **({"rank_ranges": _ev_common._rank_ranges(sorted(raised), 8)} if ranges else {})}}
+
+
 def _dropped_rows_said(status: Mapping[str, Any] | None) -> dict[str, Any]:
     """`{"dropped_rows": ...}` for the all-ranks view's `watchdog` block, or nothing when no rank
     dropped a row, so such a run's block is as before (L22). The rows the server dropped because
@@ -1268,7 +1283,8 @@ def _dropped_rows_said(status: Mapping[str, Any] | None) -> dict[str, Any]:
     the ranks as ranges, and the page's sentence (`rows_not_newer_note`). Never added to the rows
     dropped.
 
-    And `lines_skipped` and `lines_left_out` for the lines of a records folder (`_lines_not_stored_said`)."""
+    And `lines_skipped` and `lines_left_out` for the lines of a records folder (`_lines_not_stored_said`), and
+    `closed_by_exception` for the sessions an exception closed (`_closed_by_exception_said`)."""
     from .runs_not_stored import dropped_rows, refused_batches
 
     said: dict[str, Any] = {}
@@ -1286,7 +1302,7 @@ def _dropped_rows_said(status: Mapping[str, Any] | None) -> dict[str, Any]:
     not_newer = _rows_not_newer(entries) if isinstance(entries, list) else None
     if not_newer is not None:
         said["rows_not_newer"] = _rows_not_newer_said(not_newer, ranges=True)
-    return {**said, **_lines_not_stored_said(entries, ranges=True)}
+    return {**said, **_lines_not_stored_said(entries, ranges=True), **_closed_by_exception_said(entries, ranges=True)}
 
 
 def _rank_dropped_rows_said(status: Mapping[str, Any] | None, rank: Any) -> dict[str, Any]:
@@ -1296,8 +1312,8 @@ def _rank_dropped_rows_said(status: Mapping[str, Any] | None, rank: Any) -> dict
     bound, as in the all-ranks view (`_dropped_rows_said`). And `{"refused_batches": ...}` beside
     it for the batches the server refused whole from this rank, on the same terms as there, and
     `{"rows_not_newer": ...}` for this rank's rows not stored because their step was not newer
-    (WAVE_AE_CONTRACT.md, section 6), and its lines of a records folder (`_lines_not_stored_said`), without
-    ranges."""
+    (WAVE_AE_CONTRACT.md, section 6), and its lines of a records folder (`_lines_not_stored_said`) and its
+    session closed by an exception (`_closed_by_exception_said`), without ranges."""
     from .runs_not_stored import dropped_rows, refused_batches
 
     entries = status.get("ranks") if isinstance(status, Mapping) else None
@@ -1316,7 +1332,7 @@ def _rank_dropped_rows_said(status: Mapping[str, Any] | None, rank: Any) -> dict
     not_newer = _rows_not_newer(own["ranks"])
     if not_newer is not None:
         said["rows_not_newer"] = _rows_not_newer_said(not_newer, ranges=False)
-    return {**said, **_lines_not_stored_said(own["ranks"], ranges=False)}
+    return {**said, **_lines_not_stored_said(own["ranks"], ranges=False), **_closed_by_exception_said(own["ranks"], ranges=False)}
 
 
 EARLIER_ATTEMPT = "earlier_attempt"
