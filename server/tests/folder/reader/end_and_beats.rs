@@ -548,6 +548,60 @@ async fn a_beat_waits_in_a_backlog_for_the_first_row_of_its_session_alone() {
     }
 }
 
+/// A reader that only a change in the folder wakes comes back by itself after it met a last line with no newline: the
+/// lines before it stored and no look in flight, it was waiting for nothing else, and the rank stayed behind with its end
+/// not handed on until the folder changed again. For a file read for the first time, and for one written again in the
+/// place of one that was read to its end (`replaced`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rank_whose_last_line_is_torn_is_caught_up_and_its_end_handed_on() {
+    for replaced in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        let lines = |steps: std::ops::Range<i64>| -> String { steps.map(|s| records_line("fr-end", 1, s)).collect() };
+        // Read a line a pass, so the look beside the file started at the first pass is long back at the last.
+        let torn = lines(0..400) + "{\"schema_version\":1,";
+        if replaced {
+            std::fs::write(&path, lines(1000..1003)).unwrap();
+        } else {
+            std::fs::write(&path, &torn).unwrap();
+        }
+        end_marker(&path, "closed", torn.len() as u64);
+        let (sink, progress) = (Arc::new(StandIn::default()), Progress::default());
+        let f = Follower::new(
+            RankKey {
+                run_id: "fr-end".into(),
+                rank: 0,
+            },
+            records_name("fr-end.rank0.jsonl").unwrap(),
+            dir.path().to_path_buf(),
+            sink.clone(),
+            Arc::new(Memory::default()),
+            shared(),
+            ReadConfig {
+                poll: Duration::from_secs(2),
+                ..read_config(1)
+            },
+            progress.clone(),
+            None,
+        );
+        let (changes, listing) = tokio::sync::watch::channel(0);
+        let run = tokio::spawn(f.with_changes(listing).run());
+        let caught_up = || progress.summary(1).caught_up == 1;
+        if replaced {
+            wait_for("the first file is read", Duration::from_secs(20), caught_up).await;
+            let new = dir.path().join("new.tmp");
+            std::fs::write(&new, &torn).unwrap();
+            std::fs::rename(&new, &path).unwrap();
+            changes.send(1).unwrap();
+        }
+        let ends = || sink.events().iter().any(|e| matches!(e, Event::End(_, Some(_), _)));
+        let what = format!("caught up, and the end handed on (replaced: {replaced})");
+        wait_for(&what, Duration::from_secs(20), || caught_up() && ends()).await;
+        assert!(sink.steps().ends_with(&(0..400).collect::<Vec<_>>()));
+        run.abort();
+    }
+}
+
 #[tokio::test]
 async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_changes() {
     let dir = tempfile::tempdir().unwrap();

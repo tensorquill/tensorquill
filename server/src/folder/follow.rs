@@ -86,9 +86,10 @@
 //!
 //! **Parked.** A follower made by [`crate::folder::run`] is woken by the folder's listing when its records file or a
 //! file beside it changes, and otherwise does nothing at all: no file is opened, no call made and no timer set until
-//! then, but for what it waits for itself (a batch not acknowledged, a look beside the file, a refusal being halved,
-//! a wait on ingest, a failure to retry). While it waits on ingest it passes once a poll, so the end, the beat and
-//! the liveness are still handed on, and puts nothing before the wait is over. The comparison of the bytes before the offset is so made only for a rank whose files change.
+//! then, but for what it waits for itself (a batch not acknowledged, a look beside the file, a tail it just met, a
+//! refusal being halved, a wait on ingest, a failure to retry). While it waits on ingest it passes once a poll, so the
+//! end, the beat and the liveness are still handed on, and puts nothing before the wait is over. The comparison of the
+//! bytes before the offset is so made only for a rank whose files change.
 //!
 //! **The gzip form** (`<run_id>.rank<N>.jsonl.gz`, lane GZ, `super::gz`). The offset counts the file's own
 //! (compressed) bytes and is always a member's start: a pass reads whole members from it (until `batch_lines` lines
@@ -315,6 +316,9 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     beat_owed: bool,
     said_liveness: Option<Option<String>>,
     said_lines: Option<(u64, u64)>,
+    /// The last pass met a tail that is not complete: the next one, at the next poll, says what a file read to its end
+    /// is owed (caught up, the end, the beat).
+    tail_met: bool,
     vanished: bool,
     said: HashSet<String>,
     changes: Option<watch::Receiver<u64>>,
@@ -839,6 +843,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             beat_owed: false,
             said_liveness: None,
             said_lines: None,
+            tail_met: false,
             vanished: false,
             said: HashSet::new(),
             changes: None,
@@ -1399,6 +1404,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if *self.stop.borrow() {
             return Err(STOPPED.to_string());
         }
+        self.tail_met = false;
         if self.wait.is_some_and(|wait| Instant::now() < wait.due) {
             self.while_waiting().await;
             return Ok(Step::IngestWaits);
@@ -1505,7 +1511,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 self.progress
                     .rank(&self.key, &self.name.file, |rank| rank.caught_up = false);
             }
-            return self.read_and_send(file, sig).await;
+            let step = self.read_and_send(file, sig).await?;
+            self.tail_met = step == Step::CaughtUp;
+            return Ok(step);
         }
         let first = !std::mem::replace(&mut self.caught_up_once, true);
         self.progress
@@ -2115,8 +2123,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// The follower is woken by `changes` (a new value each time the folder's listing shows its records file or a
     /// file beside it changed) and otherwise parks: with nothing of its own to wait for (no batch unacknowledged, no
-    /// look beside the file in flight, no refusal being halved, no failure to retry) it makes no call, opens no file
-    /// and sets no timer until the listing shows a change or the stop comes.
+    /// look beside the file in flight, no tail just met, no refusal being halved, no failure to retry) it makes no call,
+    /// opens no file and sets no timer until the listing shows a change or the stop comes.
     pub fn with_changes(mut self, changes: watch::Receiver<u64>) -> Self {
         self.changes = Some(changes);
         self
@@ -2125,7 +2133,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Whether the follower has something of its own to come back for at the next poll.
     fn busy(&self) -> bool {
         let look_owed = self.looked_at.is_none() && self.looking.is_none();
-        let owed = look_owed || self.end_owed || self.beat_owed;
+        let owed = look_owed || self.end_owed || self.beat_owed || self.tail_met;
         !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || owed
     }
 

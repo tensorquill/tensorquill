@@ -272,16 +272,24 @@ def test_an_end_the_store_refused_is_handed_on_once_it_takes_writes(tmp_path):
 # --- A last write cut short -----------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("how", ["plain_cut", "gzip_cut", "gzip_damaged"])
-def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_them(tmp_path, how):
+def write(path, steps, attempt=1):
+    """`steps` of run `r` as the SDK writes them, ten a write (a gzip member each in that form)."""
+    from tensorquill import sink
+
+    out = sink.JsonlSink(path)
+    for at in range(steps.start, steps.stop, 10):
+        out.write([json.loads(text) for text in lines("r", range(at, at + 10), attempt=attempt).splitlines()])
+    out.close()
+
+
+@pytest.mark.parametrize("how, written", [("plain_cut", 100), ("gzip_cut", 100), ("gzip_damaged", 100), ("gzip_cut", 510)],
+                         ids=["plain_cut", "gzip_cut", "gzip_damaged", "gzip_cut_after_a_full_batch"])
+def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_them(tmp_path, how, written):
     from tensorquill import evidence, sink
 
     folder, store = tmp_path / "rec", tmp_path / "store"
     path = folder / ("r.rank0.jsonl" + ("" if how == "plain_cut" else ".gz"))
-    out = sink.JsonlSink(path)
-    for at in range(0, 100, 10):
-        out.write([json.loads(text) for text in lines("r", range(at, at + 10)).splitlines()])
-    out.close()
+    write(path, range(written))
     if how == "gzip_damaged":
         data = bytearray(path.read_bytes())
         data[-6] ^= 1
@@ -291,11 +299,11 @@ def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_t
         sink.JsonlSink(path).close()  # the job started again, and ended before its first step
     sink.write_end_marker(path, run_id="r", rank=0, attempt=1)
     with Server(store, tmp_path / "state", records=folder) as server:
-        assert until(lambda: rank_of(store, "r")["state"] == "finished" and records(server)["bytes_stored"] > 0)
-        until(lambda: rank_of(store, "r").get("lines_skipped"), 10)
-        skipped, steps, read = rank_of(store, "r").get("lines_skipped"), len(stored(store, "r")), records(server)
-    assert (steps, evidence.build_evidence(path)["lines_left_out"]) == (99 if how == "plain_cut" else 90, 1)
-    assert skipped == 1, f"{steps} of 100 steps stored, the rank finished, and lines_skipped {skipped}"
+        until(lambda: rank_of(store, "r")["state"] == "finished" and rank_of(store, "r").get("lines_skipped"), 15)
+        rank, steps, read = rank_of(store, "r"), len(stored(store, "r")), records(server)
+    assert (steps, evidence.build_evidence(path)["lines_left_out"]) == (written - (1 if how == "plain_cut" else 10), 1)
+    assert (rank["state"], rank.get("lines_skipped")) == ("finished", 1), \
+        f"{steps} of {written} steps stored, the rank {rank['state']}, and lines_skipped {rank.get('lines_skipped')}"
     assert (read["bytes_stored"], read["behind"]) == (read["bytes_present"], [])
 
 
