@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 use super::let_go::refusals;
 use super::{
-    BeatClock, Progress, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT, HEARTBEAT_MIN_STALE,
-    HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
+    BeatClock, Progress, StoredRank, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT,
+    HEARTBEAT_MIN_STALE, HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
 };
 use crate::storage::AttemptOrder;
 
@@ -708,6 +708,32 @@ impl Progress {
     /// A rank as a restarted server takes it up, from its entry in a status (`entry`) and its
     /// `carry`. See the module notes for the rules. `None` when a field is missing or not a
     /// plausible number.
+    /// A rank as the store alone shows it, its stream gone since `since` ([`Watchdog::take_up_stored`]): its last
+    /// stored step is no progress this server saw (`stored_only`), and a stored part says the rank has trained.
+    ///
+    /// [`Watchdog::take_up_stored`]: super::Watchdog::take_up_stored
+    pub(super) fn stored(stored: StoredRank, since: Instant, config: &WatchdogConfig) -> Self {
+        let mut progress = Self::new(since);
+        progress.stream = Stream::Dropped;
+        if let Some((attempt, last_step)) = stored.newest {
+            progress.attempt = attempt;
+            progress.last_step = last_step;
+            progress.stored_only = last_step.is_some();
+            progress.stepped = true;
+        }
+        if stored.order.on_disk {
+            progress.order = stored.order;
+            progress.order_loaded = true;
+            if let Some(newest) = progress.order.newest().filter(|newest| *newest != progress.attempt) {
+                progress.take_attempt(newest, since, config.start_limit);
+            }
+        }
+        let window = Duration::try_from_secs_f64(progress.window(config)).unwrap_or(Duration::MAX);
+        progress.restarted = Some(since);
+        progress.fresh = Some((later(since, window), RankState::Lost));
+        progress
+    }
+
     pub(super) fn restored(
         run_id: &str,
         entry: &Value,

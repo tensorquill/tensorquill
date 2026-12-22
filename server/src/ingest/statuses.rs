@@ -13,9 +13,9 @@ use futures::StreamExt;
 
 #[cfg(test)]
 use super::injected;
-use super::{behind, reported, Ingest, Remembered, RESTORE_CONCURRENCY};
+use super::{behind, reported, Ingest, Key, Remembered, RESTORE_CONCURRENCY};
 use crate::lock::locked;
-use crate::watchdog::{RankReport, DEFAULT_WATCHDOG_INTERVAL};
+use crate::watchdog::{rank_taken, RankReport, StoredRank, DEFAULT_WATCHDOG_INTERVAL};
 
 impl Ingest {
     /// The progress status of every run, as the server sees it now.
@@ -45,8 +45,12 @@ impl Ingest {
     /// `watchdog.json` it wrote last, before this server serves any stream (see `watchdog`
     /// for what is carried and the rules). One listing of `runs/` and one small read per run,
     /// 32 at a time; finished and abandoned runs are left as they are. A run whose status
-    /// cannot be used is logged and watched afresh when its ranks connect. Returns the number
-    /// of runs taken up; an error means the store could not be listed.
+    /// cannot be used is logged and watched afresh when its ranks connect. What a server killed
+    /// before its next status had not written is read from the store too: the ranks of an unfinished
+    /// run its status does not name, unless it names as many as the run has, and every rank of a
+    /// run with no status (with the status file on), one listing of each such run and two reads a
+    /// rank. Returns the number of runs taken up from a status; an error means the store could not
+    /// be listed.
     pub async fn restore_watchdog(&self) -> Result<usize, crate::storage::Error> {
         let runs = self.storage.list_runs().await?;
         let documents: Vec<_> = futures::stream::iter(runs)
@@ -61,6 +65,7 @@ impl Ingest {
         let mut restored = 0;
         let mut taken_up = Vec::new();
         let mut settled = Vec::new();
+        let mut unseen = Vec::new();
         for (run_id, status) in documents {
             if let Ok(Some(_)) = &status {
                 locked(&self.statused).insert(run_id.clone());
@@ -69,7 +74,14 @@ impl Ingest {
                 Ok(Some(status)) => match self.watchdog.restore(&run_id, &status, now) {
                     Ok(true) => {
                         restored += 1;
-                        taken_up.extend(self.watchdog.rank_keys(&run_id));
+                        let named = self.watchdog.rank_keys(&run_id);
+                        if status["world_size"]
+                            .as_u64()
+                            .is_none_or(|size| (named.len() as u64) < size)
+                        {
+                            unseen.push(run_id);
+                        }
+                        taken_up.extend(named);
                     }
                     Ok(false) => {
                         if let Some(remembered) = Remembered::of(&status) {
@@ -84,7 +96,8 @@ impl Ingest {
                         crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {reason}")
                     }
                 },
-                Ok(None) => {}
+                Ok(None) if self.config.watchdog_interval.is_zero() => {}
+                Ok(None) => unseen.push(run_id),
                 Err(error) => {
                     crate::say_err!("tensorquill-server: cannot read the watchdog status of {run_id}: {error}")
                 }
@@ -113,7 +126,75 @@ impl Ingest {
                 ),
             }
         }
+        let held = self.watchdog.run_ids();
+        for (run_id, ranks) in self.stored_ranks(unseen).await {
+            match ranks {
+                Ok(ranks) if held.contains(&run_id) || self.watchdog.given_up(&ranks).is_none() => self
+                    .watchdog
+                    .take_up_stored(&run_id, ranks, Duration::ZERO, Instant::now()),
+                Ok(_) => {}
+                Err(error) => {
+                    crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {error}")
+                }
+            }
+        }
         Ok(restored)
+    }
+
+    /// What the store holds of each rank of `runs` the watchdog does not hold: its order of attempts and its newest
+    /// part, 32 reads at a time. A run is an error when a read of it failed.
+    async fn stored_ranks(
+        &self,
+        runs: Vec<String>,
+    ) -> BTreeMap<String, Result<Vec<StoredRank>, crate::storage::Error>> {
+        let listed: Vec<_> = futures::stream::iter(runs)
+            .map(|run_id| async move { (self.storage.list_ranks(&run_id).await, run_id) })
+            .buffer_unordered(RESTORE_CONCURRENCY)
+            .collect()
+            .await;
+        let mut found = BTreeMap::new();
+        let mut unseen: Vec<Key> = Vec::new();
+        for (ranks, run_id) in listed {
+            let ranks = ranks.map(|ranks| {
+                let keys = ranks.into_iter().map(|rank| (run_id.clone(), rank));
+                unseen.extend(keys.filter(|key| rank_taken(i64::from(key.1)) && !self.watchdog.holds(key)));
+                Vec::new()
+            });
+            found.insert(run_id, ranks);
+        }
+        let read: Vec<_> = futures::stream::iter(unseen)
+            .map(|key| async move { (self.stored_rank(&key).await, key.0) })
+            .buffer_unordered(RESTORE_CONCURRENCY)
+            .collect()
+            .await;
+        for (rank, run_id) in read {
+            match (rank, found.get_mut(&run_id)) {
+                (Ok(Some(rank)), Some(Ok(ranks))) => ranks.push(rank),
+                (Err(error), _) => {
+                    found.insert(run_id, Err(error));
+                }
+                _ => {}
+            }
+        }
+        found
+    }
+
+    /// What the store holds of one rank, none for a folder with no part and no order of attempts.
+    async fn stored_rank(&self, key: &Key) -> Result<Option<StoredRank>, crate::storage::Error> {
+        if let Some(parts) = self.storage.newest_part(&key.0, key.1).await? {
+            let (attempt, last_step) = parts.newest;
+            return Ok(Some(StoredRank {
+                rank: key.1,
+                order: parts.order,
+                newest: Some((attempt, (last_step != i64::MAX).then_some(last_step))),
+            }));
+        }
+        let order = self.storage.read_attempts(&key.0, key.1).await?;
+        Ok(order.map(|order| StoredRank {
+            rank: key.1,
+            order,
+            newest: None,
+        }))
     }
 
     /// Writes `runs/<run_id>/watchdog.json` for each run whose status changed since it was last

@@ -112,6 +112,12 @@
 //!   already been quiet, and a stalled run reads healthy for the window.
 //! - A run is abandoned when it has no open stream and every rank has been disconnected or
 //!   finished for `abandon`: it is not restored and its status is no longer refreshed.
+//! - A rank first seen after the last status was written (the server was killed before the next)
+//!   is in no status, and its folder is in the store: it is taken up from its order of attempts
+//!   and its newest part ([`Watchdog::take_up_stored`]), with its last stored step, as a rank whose
+//!   stream went with the process and with a fresh window as every other. So is a run that has no
+//!   status at all, unless its newest attempt was first seen `abandon` ago or longer: a run that
+//!   old, as one kept by a server with the status file off, is left alone.
 //!
 //! A status without `restart` (an older server's) is not restored, and the run is watched
 //! afresh when a rank connects.
@@ -346,7 +352,8 @@ pub const OTHER_PHASES: &str = "(other phases)";
 /// The longest reason a capture-stopped heartbeat keeps, as `phase`.
 const CAPTURE_REASON_CHARS: usize = 40;
 
-/// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, never ordered by).
+/// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, and to tell how old a run with no
+/// status is; never ordered by).
 fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -529,6 +536,15 @@ struct BeatClock {
 
 type Key = (String, i32);
 
+/// What the store holds of a rank no status names ([`Watchdog::take_up_stored`]).
+#[derive(Clone, Debug)]
+pub struct StoredRank {
+    pub rank: i32,
+    pub order: AttemptOrder,
+    /// The attempt of its newest part and the last step the part's name gives, none with no part stored.
+    pub newest: Option<(i64, Option<i64>)>,
+}
+
 /// Progress of every rank that has connected, shared by the stream tasks and the writer.
 pub struct Watchdog {
     config: WatchdogConfig,
@@ -604,6 +620,35 @@ impl Watchdog {
             ranks.entry(key).or_insert(progress);
         }
         Ok(true)
+    }
+
+    /// How long ago the newest attempt of a run's `stored` ranks was first seen, when that is `abandon` or longer:
+    /// a run nobody would be watching any more. Ranks stored before the order of attempts was kept say no time, and
+    /// are taken as that old.
+    pub fn given_up(&self, stored: &[StoredRank]) -> Option<Duration> {
+        let newest = stored
+            .iter()
+            .flat_map(|rank| &rank.order.entries)
+            .map(|entry| entry.first_seen_ms)
+            .max()
+            .filter(|seen| *seen > 0);
+        let age = newest.map_or(self.config.abandon, |seen| {
+            Duration::from_millis(u64::try_from(epoch_ms().saturating_sub(seen)).unwrap_or(0))
+        });
+        (!self.config.abandon.is_zero() && age >= self.config.abandon).then_some(age)
+    }
+
+    /// Takes up ranks of `run_id` no status names from what is stored of them (see the module notes on a restart).
+    /// `quiet` is how long they have been gone: zero for a server that starts again, which gives them the fresh
+    /// window of a restart from `now`. A rank that has already connected is left alone.
+    pub fn take_up_stored(&self, run_id: &str, stored: Vec<StoredRank>, quiet: Duration, now: Instant) {
+        let since = ago(now, quiet.as_secs_f64());
+        let mut ranks = locked(&self.ranks);
+        for rank in stored {
+            ranks
+                .entry((run_id.to_string(), rank.rank))
+                .or_insert_with(|| Progress::stored(rank, since, &self.config));
+        }
     }
 
     fn with<R>(&self, key: &Key, now: Instant, f: impl FnOnce(&mut Progress) -> R) -> R {

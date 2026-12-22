@@ -1,0 +1,146 @@
+//! What a server killed between two status passes had learned, after a restart on its store: a rank and a run first
+//! seen since the last status. A server is killed here by dropping it: nothing of it is written after that, and no
+//! status pass runs on a clock, only when a test asks.
+
+use super::*;
+
+/// The defaults (a status file, the silence floor of 300 s), each row stored at once, with the judge's intake on.
+fn by_hand() -> IngestConfig {
+    IngestConfig {
+        flush_steps: 1,
+        flush_interval: Duration::from_secs(3600),
+        judge_intake: true,
+        ..IngestConfig::default()
+    }
+}
+
+/// Steps 0 to 4 of `rank` of a job of `world_size` ranks, stored.
+async fn give(ingest: &Arc<Ingest>, run: &str, rank: i32, world_size: i32) {
+    let mut metadata: Value = serde_json::from_str(&fmeta(run, rank, &(0..5), 50)).unwrap();
+    metadata["world_size"] = json!(world_size);
+    let mut rows = ingest.folder_rows(run, rank).unwrap();
+    rows.put(batch_of(run, rank, ATTEMPT, 0..5), metadata.to_string().as_bytes())
+        .await
+        .unwrap();
+    rows.close().await.unwrap();
+}
+
+/// The run's status as a pass writes it now.
+async fn written(server: &Server, root: &Path, run: &str) -> Value {
+    server.ingest.write_watchdog().await;
+    serde_json::from_str(&status_text(root, run)).unwrap()
+}
+
+fn has_status(root: &Path, run: &str) -> bool {
+    root.join("runs").join(run).join("watchdog.json").exists()
+}
+
+/// The attempts of the run's rank 0 first seen `hours` ago, as the store says it.
+fn first_seen(root: &Path, run: &str, hours: i64) {
+    let path = root.join("runs").join(run).join("rank=0/attempts.json");
+    let mut document: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for attempt in document["attempts"].as_array_mut().unwrap() {
+        attempt["first_seen_ms"] = json!(attempt["first_seen_ms"].as_i64().unwrap() - hours * 3_600_000);
+    }
+    std::fs::write(path, document.to_string()).unwrap();
+}
+
+/// A rank that connected after the last status, its rows stored, is not a rank that never connected: the restart
+/// finds it in the store, at its attempt and its last stored step, its stream gone with the server as every other
+/// rank's is.
+#[tokio::test]
+async fn a_rank_first_seen_after_the_last_status_is_taken_up_after_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-second-rank");
+    let config = || IngestConfig {
+        silent_floor: Duration::from_millis(50),
+        ..by_hand()
+    };
+    let first = start(dir.path(), config()).await;
+    give(&first.ingest, run, 0, 2).await;
+    until("rank 1 to be missing", || {
+        first.ingest.watchdog_statuses()[run]["missing_ranks"] == json!([1])
+    })
+    .await;
+    assert_eq!(ranks_named(&written(&first, dir.path(), run).await.to_string()), [0]);
+    give(&first.ingest, run, 1, 2).await;
+    drop(first);
+
+    let again = start(dir.path(), config()).await;
+    assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(status["missing_ranks"], json!([]), "rank 1 has five rows stored");
+    assert_eq!(ranks_named(&status.to_string()), [0, 1]);
+    let rank = &status["ranks"][1];
+    assert_eq!(
+        (&rank["attempt"], &rank["last_step"], &rank["stream"]),
+        (&json!(ATTEMPT), &json!(4), &json!("dropped")),
+        "{rank}"
+    );
+}
+
+/// A run whose first rows were stored after the last pass has no status to take it up from: the restart takes it up
+/// from its ranks' folders, so its sender has the usual window to come back and the run is watched if it does not.
+#[tokio::test]
+async fn a_run_first_seen_after_the_last_status_is_watched_after_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-new-run");
+    let first = start(dir.path(), by_hand()).await;
+    give(&first.ingest, run, 0, 1).await;
+    drop(first);
+    assert!(!has_status(dir.path(), run));
+
+    let again = start(dir.path(), by_hand()).await;
+    assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 0, "no status was read");
+    again.ingest.write_watchdog().await;
+    assert!(has_status(dir.path(), run), "nobody watches the run");
+    let status = written(&again, dir.path(), run).await;
+    let rank = &status["ranks"][0];
+    assert_eq!(
+        (&rank["state"], &rank["attempt"], &rank["last_step"]),
+        (&json!("reconnecting"), &json!(ATTEMPT), &json!(4)),
+        "{rank}"
+    );
+
+    // Its sender comes back and ends: the rank is judged as any rank taken up again.
+    finish_rank(&again, run, 0, ATTEMPT).await;
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(
+        (&status["summary"], &status["ranks"][0]["last_step"]),
+        (&json!("finished"), &json!(4)),
+        "{status}"
+    );
+}
+
+/// A rank that had only beaten when the server was killed has an order of attempts in the store and no rows: it is
+/// taken up as a rank before its first step, and is not a rank that never connected.
+#[tokio::test]
+async fn a_rank_that_had_only_beaten_is_taken_up_after_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-before-rows");
+    let first = start(dir.path(), by_hand()).await;
+    heartbeat(&first.address, run, 0, ATTEMPT).await;
+    drop(first);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    let rank = written(&again, dir.path(), run).await["ranks"][0].clone();
+    assert_eq!(
+        (&rank["state"], &rank["attempt"], &rank["last_step"]),
+        (&json!("reconnecting"), &json!(ATTEMPT), &Value::Null),
+        "{rank}"
+    );
+}
+
+/// A run with no status whose newest attempt was first seen longer ago than a run is watched for (`abandon`), as one
+/// kept by a server with the status file off, is not taken up at a start: nothing would call it stopped now.
+#[tokio::test]
+async fn an_old_run_with_no_status_is_left_alone_at_a_start() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "old-without-status");
+    let first = start(dir.path(), by_hand()).await;
+    give(&first.ingest, run, 0, 1).await;
+    drop(first);
+    first_seen(dir.path(), run, 100);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    again.ingest.write_watchdog().await;
+    assert!(!has_status(dir.path(), run), "{}", status_text(dir.path(), run));
+}
