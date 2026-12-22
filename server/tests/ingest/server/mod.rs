@@ -482,11 +482,17 @@ mod store {
         /// Whole-object reads in progress, and the most at once.
         pub gets_in_flight: AtomicUsize,
         pub max_gets_in_flight: AtomicUsize,
+        /// Listings of one folder (`list_with_delimiter`) in progress, and the most at once.
+        pub lists_in_flight: AtomicUsize,
+        pub max_lists_in_flight: AtomicUsize,
         /// Reads and writes of a rank's `attempts.json` (contract 1), kept apart from the counts and
         /// knobs above, which are about parts, statuses and reports: the order is written once per
         /// new attempt and read once per rank a server takes up.
         pub order_gets: AtomicUsize,
         pub order_puts: AtomicUsize,
+        /// Reads of an `attempts.json` in progress, and the most at once.
+        pub order_gets_in_flight: AtomicUsize,
+        pub max_order_gets_in_flight: AtomicUsize,
         /// Reads of a run's `watchdog.json`, also counted in `gets`: a server reads it once per run to
         /// take up the cross-rank fields it carries (lane Z3, Nov 20, 2026; with the judge's intake since Nov 30).
         pub status_gets: AtomicUsize,
@@ -671,7 +677,10 @@ mod store {
                 }
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_gets.fetch_add(1, Ordering::SeqCst);
+                    let now = self.knobs.order_gets_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                    self.knobs.max_order_gets_in_flight.fetch_max(now, Ordering::SeqCst);
                     self.wait().await;
+                    self.knobs.order_gets_in_flight.fetch_sub(1, Ordering::SeqCst);
                     return self.inner.get_opts(location, options).await;
                 }
                 if location.as_ref().ends_with("watchdog.json") {
@@ -732,7 +741,10 @@ mod store {
         {
             async move {
                 self.knobs.lists.fetch_add(1, Ordering::SeqCst);
+                let now = self.knobs.lists_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+                self.knobs.max_lists_in_flight.fetch_max(now, Ordering::SeqCst);
                 self.wait().await;
+                self.knobs.lists_in_flight.fetch_sub(1, Ordering::SeqCst);
                 let mut listed = self.inner.list_with_delimiter(prefix).await?;
                 let hidden = self.knobs.hidden.lock().unwrap().clone();
                 listed
