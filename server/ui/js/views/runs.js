@@ -153,7 +153,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
     target.replaceChildren(...view, rounding);
     return;
   }
-  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows))));
+  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows, Boolean(moreToken)))));
   const table = h("table", { class: "runs" },
     h("thead", null, h("tr", null,
       h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "State")),

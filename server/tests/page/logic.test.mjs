@@ -796,6 +796,10 @@ export const tests = {
     equal(L.runsSentence([{ partial: true }, { partial: true }, {}]), "No run is known to need a look, but of 3 runs 2 are not judged whole.");
     equal(L.runsSentence([{ look: true }, { partial: true }, { unread: true }]), "1 of 3 runs needs a look; 1 is not judged whole and 1 is not read yet.");
     equal(L.runsSentence([{ live: true }, {}]), "No run needs a look. 2 runs, 1 live.");
+    // While the listing has a further page the sentence covers the runs listed, and says that there are more.
+    equal(L.runsSentence([{ live: true }, {}], true), "None of the 2 runs listed needs a look, 1 live; the store holds more runs.");
+    equal(L.runsSentence([{ partial: true }, {}], true), "No run is known to need a look, but of the 2 runs listed 1 is not judged whole; the store holds more runs.");
+    equal(L.runsSentence([{ look: true }, { unread: true }], true), "1 of the 2 runs listed needs a look; 1 is not read yet; the store holds more runs.");
   },
 
   "the read line never says live while reads fail"() {
