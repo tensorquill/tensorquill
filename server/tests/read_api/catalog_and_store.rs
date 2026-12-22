@@ -955,8 +955,9 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
 
 /// Round eight, finding 6 (round seven's finding 8 undone for this one case): a store that holds runs and
 /// refuses every one's status answers the listing `503 store_unavailable` from the store, which cannot
-/// be told from a store with none otherwise. The catalog lists what it indexed: the runs it read before
-/// they were refused (their own routes then refused), none when it was built after.
+/// be told from a store with none otherwise. A catalog that read the runs before they were refused lists
+/// them (their own routes then refused); one built after knows it is behind and gives the store's answer
+/// (until Dec 22, 2026 it answered `200` with no runs).
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_that_refuses_every_runs_status_is_unavailable_from_the_store() {
@@ -1010,7 +1011,7 @@ async fn a_store_that_refuses_every_runs_status_is_unavailable_from_the_store() 
             .await;
     assert_eq!(
         raw_status_body(indexed_after, "/v1/runs").await,
-        (200, r#"{"runs":[]}"#.to_string())
+        raw_status_body(plain, "/v1/runs").await
     );
     before.stop().await;
     after.stop().await;

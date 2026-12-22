@@ -16,10 +16,11 @@ use super::seams::{Index, Page, RunsQuery};
 use super::{blocking, StoreReader};
 
 /// The catalog (lane AN-1) behind [`Index`]. Every catalog read blocks, so each runs on the blocking pool
-/// of the read API's runtime. `GET /v1/runs` is the catalog's only while it is level (`ready`); a run
-/// is the catalog's unless it is being built or resynced (`CatalogReader::is_building`), or the catalog
-/// holds no such run (a run stored before its `run.json` or `watchdog.json`), and is then answered from
-/// the store. A busy catalog is `503 busy`, not a fall back to the store (section 2.5).
+/// of the read API's runtime. `GET /v1/runs` is the catalog's only while it is level (`ready`, with no
+/// message counted stale); a run is the catalog's unless it is being built or resynced or a message was not
+/// applied (`CatalogReader::is_building`), or the catalog holds no such run (a run stored before its
+/// `run.json` or `watchdog.json`), and is then answered from the store. A busy catalog is `503 busy`, not a
+/// fall back to the store (section 2.5).
 pub struct CatalogIndex {
     reader: CatalogReader,
 }
@@ -65,7 +66,8 @@ impl CatalogIndex {
 impl Index for CatalogIndex {
     fn runs_page<'a>(&'a self, query: &'a RunsQuery) -> BoxFuture<'a, Result<Option<Page>, ReadError>> {
         async move {
-            if self.reader.status().state != CatalogState::Ready {
+            let status = self.reader.status();
+            if status.state != CatalogState::Ready || status.stale > 0 {
                 return Ok(None);
             }
             let asked = crate::catalog::read::RunsQuery {
