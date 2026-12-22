@@ -158,7 +158,7 @@ impl Ingest {
     /// News of `key`, a rank of a settled run this server remembers letting go of, brings the run back before
     /// it is applied: every rank the remembered status names is taken up again ([`Watchdog::take_up`]), as a
     /// resume when `how` says the news is of a newer attempt than the rank last showed (or of none known),
-    /// the rank whose news it is then watched afresh as on the base, and in their settled states, that rank
+    /// the clocks of the rank whose news it is started at that news, and in their settled states, that rank
     /// with them, when it is of the same attempt. The run's memory goes: it is held again, and remembered
     /// anew when it is let go of again. Nothing for a run not remembered.
     ///
@@ -188,8 +188,8 @@ impl Ingest {
         };
         match serde_json::from_str::<serde_json::Value>(&remembered.status) {
             Ok(status) => {
-                let except = resume.then_some(key.1);
-                self.watchdog.take_up(&key.0, &status, resume, except, Instant::now());
+                let resumed = resume.then_some(key.1);
+                self.watchdog.take_up(&key.0, &status, resume, resumed, Instant::now());
             }
             Err(error) => crate::say_err!(
                 "tensorquill-server: the remembered status of {} cannot be read: {error}",
@@ -237,10 +237,10 @@ impl Ingest {
     /// Nov 30, 2026), its report, the batch hashes, the manifest, the watchdog's clocks, and rebuilt every run's status
     /// at every pass. A run is let go of as a restart lets it go: a restarted server does not take
     /// up a finished or abandoned run either, and a rank of it that comes back is taken as after a
-    /// restart (its watermark read from the store, the watchdog watching it afresh; until Nov 30,
-    /// 2026 also the server's own detectors rebuilt from the store). What that loses is the same as after a restart: a finished
-    /// rank whose job starts again is not seen as reopened, and the run's ranks that do not come
-    /// back are not in its new status.
+    /// restart (its watermark read from the store; until Nov 30, 2026 also the server's own detectors rebuilt
+    /// from the store), its run's ranks as the status remembered here has them (`come_back`). Once the memory
+    /// has forgotten the run, what is lost is that status: a finished rank whose job starts again is not seen as
+    /// reopened, and the run's ranks that do not come back are not in its new status.
     ///
     /// `as_written`: what the pass just wrote of each run it may let go of (`write_watchdog`), none with the
     /// status file off.

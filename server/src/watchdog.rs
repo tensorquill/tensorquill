@@ -1290,11 +1290,13 @@ impl Watchdog {
     /// training step), not the `lost` it last read. Otherwise the news is of the same attempt, and every
     /// rank keeps its settled state: no fresh window and no clock started again, the server having run all
     /// along. A finished rank reads `finished` either way, with its end. A rank whose entry cannot be read
-    /// is left out, as a restart leaves out what it cannot read. `except`, on a resume, is the rank whose news
-    /// brings the run back: it is watched afresh from that news, as on the base, its fresh record made in the
-    /// same change of the ranks as the others' (round 5 of lane FR-4), so no status pass sees the run
-    /// without it. Nothing here is awaited: `Ingest::come_back` calls it under its memory's lock.
-    pub fn take_up(&self, run_id: &str, status: &Value, resume: bool, except: Option<i32>, now: Instant) {
+    /// is left out, as a restart leaves out what it cannot read. `resumed`, on a resume, is the rank whose news
+    /// brings the run back: it is taken up as the others are, with its end, its last step and its counts, and its
+    /// clocks start at that news, whatever the time since the run was let go of. What the news then says of it is
+    /// applied as to a rank held all along (until Dec 22, 2026 it was watched afresh: a finished rank read
+    /// `starting` with no last step until a row of its own came, also after news of an earlier attempt). Nothing
+    /// here is awaited: `Ingest::come_back` calls it under its memory's lock.
+    pub fn take_up(&self, run_id: &str, status: &Value, resume: bool, resumed: Option<i32>, now: Instant) {
         let world_size = status["world_size"]
             .as_i64()
             .filter(|size| world_size_used(*size))
@@ -1315,16 +1317,6 @@ impl Watchdog {
             if held.contains_key(&key) {
                 continue;
             }
-            if except == Some(rank) {
-                let mut fresh = Progress::new(now);
-                if let Some(order) = locked(&self.pending_orders).remove(&key) {
-                    fresh.attempt = order.newest().unwrap_or(0);
-                    fresh.order = order;
-                    fresh.order_loaded = true;
-                }
-                held.insert(key, fresh);
-                continue;
-            }
             let Some(carry) = carries.get(&i64::from(rank)) else {
                 continue;
             };
@@ -1334,6 +1326,11 @@ impl Watchdog {
             if !resume {
                 progress.restarted = None;
                 progress.fresh = None;
+            } else if resumed == Some(rank) {
+                progress.restarted = Some(now);
+                if progress.stream == Stream::Dropped {
+                    progress.last_change = now;
+                }
             }
             if let Some(order) = locked(&self.pending_orders).remove(&key) {
                 progress.order = order;

@@ -566,6 +566,7 @@ mod lane_aa3_support;
 
 mod after_a_kill;
 mod beat_file;
+mod earlier_attempts;
 mod end_message;
 mod folder_entries;
 mod runs_let_go;

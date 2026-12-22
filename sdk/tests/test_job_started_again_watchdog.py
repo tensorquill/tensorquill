@@ -1,7 +1,10 @@
 """What the status of a run says after its job was started again under the same run ID, with the real server: a late stream of
-the earlier attempt."""
+the earlier attempt, and a finished run's file sent again after a restart of the server."""
+
+import json
 
 from _held_stream import Sender, Server, needs_server, until
+from tensorquill.flight import send_file
 
 pytestmark = needs_server
 
@@ -27,3 +30,25 @@ def test_an_earlier_attempts_stream_leaves_a_finished_rank_finished(tmp_path):
         status = server.status("again")
         rank = status["ranks"][0]
         assert (rank["state"], rank["attempt"], rank["last_step"], status["incidents"]) == ("finished", 200, 8, [])
+
+
+def test_a_finished_runs_file_sent_again_after_a_restart_still_shows_its_last_step(tmp_path):
+    records = tmp_path / "file.rank0.jsonl"
+    with records.open("w") as lines:
+        for step in range(20):
+            record = {"schema_version": 1, "run_id": "file", "rank": 0, "attempt": 1000, "step": step, "ts": float(step), "grad_norm": 1.0}
+            lines.write(json.dumps(record) + "\n")
+
+    def shown(server):
+        status = server.status("file")
+        rank = status["ranks"][0]
+        return status["server_running"], rank["state"], rank["last_step"]
+
+    with Server(tmp_path, *QUICK) as server:
+        assert send_file(str(records), server.endpoint, "file", 0, timeout=20)
+        assert until(lambda: shown(server) == (True, "finished", 19)), shown(server)
+    before = server.status("file")["written_at_ms"]
+    with Server(tmp_path, *QUICK) as server:
+        assert send_file(str(records), server.endpoint, "file", 0, timeout=20)
+        assert until(lambda: server.status("file")["written_at_ms"] > before and shown(server)[:2] == (True, "finished")), shown(server)
+        assert shown(server) == (True, "finished", 19), "the store holds steps 0 to 19, and the status said so before the restart"
