@@ -591,6 +591,20 @@ export const tests = {
     equal(asked[0] + ", " + names().length + " rows", "./v1/runs?limit=200, 200 rows", "listed again");
   }),
 
+  "a listing that answers with fewer runs than it is asked for is read as far as the runs page shows it, and no further": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 4 }, (_, n) => ({ run_id: "few-" + n, state: "active", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path.replace(/limit=\d+/, "limit=1")) : runAnswers(path.split("/")[3])(path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + asked.splice(0).filter((path) => path.startsWith("./v1/runs?")).length + " read, " + text(".more");
+    equal(said(), "1 rows, 1 read, Show 100 more", "opened");
+    await shell.refresh();
+    equal(said(), "1 rows, 1 read, Show 100 more", "read again");
+    await main.querySelector(".more").listeners.click[0]();
+    equal(said(), "2 rows, 1 read, Show 100 more", "after the press");
+    await shell.refresh();
+    equal(said(), "2 rows, 2 read, Show 100 more", "read again after the press");
+  }),
+
   "a part of the incident view whose read failed is read again until the server answers it": onOpenPage(async (page) => {
     const spike = { rank: 0, kind: "grad_spike", class: "observation", step: 4, sentence: "Gradient norm spike at step 4." };
     const routed = { rank: 0, kind: "routing_entropy_collapse", class: "anomaly", step: 4, router: "g", n_experts: 2, baseline: 0.9, share: 0.3 };

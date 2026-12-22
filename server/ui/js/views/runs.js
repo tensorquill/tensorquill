@@ -24,15 +24,14 @@ function runsPath(limit, token) {
 // to the front and is in neither.
 async function listRuns() {
   const listing = { runs: [], later: [], token: null };
-  let left = PAGE + pages.more;
+  const held = () => listing.runs.length + listing.later.length;
   do {
-    const answer = await read(runsPath(left, listing.token));
+    const answer = await read(runsPath(PAGE + pages.more - held(), listing.token));
     const runs = Array.isArray(answer.runs) ? answer.runs : [];
     if (listing.token) listing.later.push(...runs);
     else listing.runs = runs;
     listing.token = answer.next_page_token || null;
-    left = PAGE + pages.more - listing.runs.length - listing.later.length;
-  } while (listing.token && left > 0);
+  } while (listing.token && held() < pages.runs.length);
   return listing;
 }
 
