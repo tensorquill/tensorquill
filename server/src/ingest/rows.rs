@@ -64,6 +64,8 @@ impl Ingest {
     /// file. Taking the stream's own claim covers what wave AG's rule did (a sender that read a refusal saved its end,
     /// and its next stream's first batch claims to begin there) and RS10's restart rule; a claim is not checked against
     /// what other streams were told. A claim that is not below E is not taken (S is 0).
+    /// What the stream was told and claimed of one file says nothing of another it goes on with: that file's first batch,
+    /// refused, is named from 0.
     ///
     /// One exception reads what other streams of the rank were told, and it holds a sender back and never moves it: when
     /// another stream sending the same source (`source_id`) was
@@ -97,8 +99,14 @@ impl Ingest {
         if self.flush(key, &mut buffer).await.is_err() {
             return;
         }
-        let told = ack.tally.told.load(Ordering::SeqCst);
-        let claimed = ack.tally.claimed.load(Ordering::SeqCst);
+        let mut owed = buffer.owed.iter().filter(|owed| owed.ack.same_channel(ack));
+        let (told, claimed) = match owed.any(|owed| owed.is_of_another_file(source)) {
+            true => (-1, 0),
+            false => (
+                ack.tally.told.load(Ordering::SeqCst),
+                ack.tally.claimed.load(Ordering::SeqCst),
+            ),
+        };
         let (held, start) = if told >= 0 {
             (told, told)
         } else if (0..end_byte_offset).contains(&claimed) {

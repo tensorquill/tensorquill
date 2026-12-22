@@ -24,6 +24,7 @@ mod round3;
 mod round4;
 mod round6;
 mod row_comparison;
+mod second_source;
 mod shared_cases;
 mod streams;
 mod support;
