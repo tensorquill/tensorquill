@@ -23,7 +23,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const model = { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status };
-  const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step]) : null;
+  const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown]) && again) {
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));

@@ -178,4 +178,15 @@ export const tests = {
       });
     }
   }),
+
+  "the open ranks view is drawn again when only what it notes of a rank changed": onOpenPage(async (page) => {
+    const state = () => opened.text(".rank-state");
+    page.serve(runAnswers("noted"));
+    const opened = await page.open({ view: "ranks", run: "noted" }, { polls: false });
+    equal(state(), "Live");
+    // The rank's beat file cannot be read any more: its state and its last step stay.
+    page.serve(runAnswers("noted", { entry: { liveness: "not_checked", liveness_reason: "no beat file" } }));
+    await opened.shell.refresh();
+    equal(state(), "Live, liveness not checked");
+  }),
 };
