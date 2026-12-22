@@ -3,22 +3,16 @@ use super::*;
 #[test]
 fn what_a_series_holds_to_sort_is_in_the_overdraft_lane_while_held_and_given_back_once() {
     let budget = Arc::new(Budget::new(100));
-    let charge = SortCharge::new(&budget);
-    let hold = charge.hold(100);
+    let hold = SortCharge::new(&budget).hold(100);
     (hold.charge)(30);
     assert_eq!(budget.lock().over, 30);
     (hold.charge)(10);
     assert_eq!(budget.lock().over, 30, "a smaller most charges nothing more");
     (hold.charge)(60);
     assert_eq!(budget.lock().over, 60);
-    drop(charge);
+    drop(hold);
     assert_eq!(budget.lock().over, 0);
-    (hold.charge)(80);
-    assert_eq!(
-        budget.lock().over,
-        0,
-        "a charge after the request is dropped is not taken"
-    );
+    assert_eq!(budget.released_bytes(), 60);
 }
 
 /// The address `--http-listen` binds is a host the read API answers: 127.0.0.2 is taken by `check_loopback`, and

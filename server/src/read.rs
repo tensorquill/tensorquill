@@ -200,9 +200,22 @@ impl StoreReader {
     }
 }
 
-/// Runs `work` on the blocking pool of the runtime the read is on (the read API's own).
+tokio::task_local! {
+    /// What the read in progress was given to run (`http::Working`): each piece of its work on the blocking pool
+    /// holds this until that piece ends, since a piece that has begun runs on when the request is dropped.
+    pub(crate) static GIVEN: Arc<dyn std::any::Any + Send + Sync>;
+}
+
+/// Runs `work` on the blocking pool of the runtime the read is on (the read API's own), holding what the read was
+/// given ([`GIVEN`]) until it ends; work that `work` itself puts there holds it too.
 async fn blocking<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Result<T, ReadError> {
-    tokio::task::spawn_blocking(work).await.map_err(ReadError::internal)
+    let given = GIVEN.try_with(Arc::clone).ok();
+    tokio::task::spawn_blocking(move || match given {
+        Some(given) => GIVEN.sync_scope(given, work),
+        None => work(),
+    })
+    .await
+    .map_err(ReadError::internal)
 }
 
 #[cfg(test)]

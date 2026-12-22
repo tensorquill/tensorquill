@@ -439,5 +439,6 @@ mod connections;
 mod pages;
 mod planning;
 mod reports_and_health;
+mod reset_clients;
 mod series;
 mod start_and_stop;
