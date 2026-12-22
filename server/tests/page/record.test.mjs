@@ -1,5 +1,5 @@
-// The incident's record as the incident view draws it: nothing of it is left out without a word. The raw record under it holds the
-// same as JSON.
+// The incident's record as the incident view draws it: nothing of it is left out without a word, an attempt is not rounded and a
+// parameter keeps the name the model gives it. The raw record under it holds the same as JSON.
 
 import { installFakeDom } from "./fake-dom.mjs";
 
@@ -43,5 +43,30 @@ export const tests = {
     };
     equal(drawn(20), [20, []]);
     equal(drawn(25), [20, ["and 5 more"]]);
+  },
+
+  "an attempt in the incident's record is its own number and the time it began, wherever it stands"() {
+    const [one, two] = [1766383200123, 1766386800123];
+    const words = (attempt) => attempt + ", started " + new Date(attempt).toLocaleString();
+    equal(field({ kind: "frozen_weights_changed", attempt: one }, "Attempt").textContent, words(one));
+    equal(field({ kind: "frozen_weights_changed", attempt: 7 }, "Attempt").textContent, "7", "an attempt that is no time");
+    const changes = [{ step: 10, attempt: two, previous_attempt: one, matched_step: 1200 }];
+    equal(texts(field({ kind: "resume_data_mismatch", changes }, "Changes"), "td"), ["10", words(two), words(one), "1,200"]);
+    const attempts = field({ kind: "loss_weighting_mismatch", attempts: { 0: one, 1: two } }, "Attempts");
+    equal(Array.from(attempts.children[0].children, (node) => node.textContent), ["0", words(one), "1", words(two)]);
+  },
+
+  "a parameter, a module and a number type that are keys of the incident's record keep their names"() {
+    const name = "model.layers.0.self_attn.q_proj.weight";
+    for (const [key, label] of [["evidence", "Evidence"], ["parameters", "Parameters"], ["classed_at", "Classed at"]]) {
+      for (const own of [name, "lm_head"]) {
+        const inner = field({ kind: "frozen_weights_changed", [key]: { [own]: { max_abs_diff: 0.5 } } }, label).children[0];
+        equal(inner.children[0].textContent, own, key);
+        equal(inner.children[1].textContent, "Max abs diff0.5", "the fields of " + key);
+      }
+    }
+    equal(field({ kind: "stalled_weights", weight_dtypes: { bfloat16: 2 } }, "Weight dtypes").textContent, "bfloat162");
+    equal(field({ kind: "replica_activation_mismatch", numbers: { "blocks.mlp_out": { 0: { abs_max: 2 } } } }, "Numbers").children[0].children[0].textContent, "blocks.mlp_out");
+    equal(field({ kind: "stalled_weights", optimizer: { held_count: 3 } }, "Optimizer").textContent, "Held count3", "an object of fields");
   },
 };

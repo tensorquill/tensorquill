@@ -1,4 +1,4 @@
-import { joinWords, plural } from "./words.js";
+import { formatNumber, joinWords, plural } from "./words.js";
 
 export const CLASSES = ["invariant", "anomaly", "observation"];
 
@@ -129,6 +129,19 @@ const FIELD_WORDS = { grad_norm: "Gradient norm", grad_norms: "Gradient norms", 
 
 export function fieldLabel(key) {
   return FIELD_WORDS[key] || words(key);
+}
+
+// The objects of a record whose keys are names of the run (parameters, modules, number types), each shown as it is.
+const KEYED_BY_NAME = ["blocks", "classed_at", "evidence", "experts", "gradients", "layers", "modules", "numbers", "parameters", "routers", "weight_dtypes"];
+
+export function entryLabel(field, key) {
+  return KEYED_BY_NAME.includes(field) ? key : fieldLabel(key);
+}
+
+// A number of a record as its field reads. An attempt is an ID, the time in milliseconds at which it began, so it is never rounded.
+export function recordNumber(field, value) {
+  if (!/(^|_)attempts?$/.test(field)) return formatNumber(value);
+  return value + (value > 1e11 ? ", started " + new Date(value).toLocaleString() : "");
 }
 
 const RECORD_LABELS = {

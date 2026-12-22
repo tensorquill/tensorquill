@@ -1,7 +1,7 @@
 export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText } from "./logic/words.js";
 export {
-  CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, fieldLabel, KIND_CLASS, KIND_WORDS,
-  kindWords, PROVEN_LABELS, provenLabel, recordLabel,
+  CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
+  kindWords, PROVEN_LABELS, provenLabel, recordLabel, recordNumber,
 } from "./logic/kinds.js";
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";

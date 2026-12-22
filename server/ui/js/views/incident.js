@@ -1,8 +1,8 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
+  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -310,22 +310,22 @@ export function fieldsPart(incident, ranks) {
   for (const [key, value] of Object.entries(record)) {
     if (key === "batch" && text) continue;
     if (LEFT_OUT.has(key) || (key === "proven" && provenLabel(incident))) continue;
-    list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0)));
+    list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0, key)));
   }
   const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show the raw record"),
     h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 
-function valueOf(value, depth) {
+function valueOf(value, depth, field) {
   if (value === null || value === undefined) return h("span", { class: "soft" }, "none");
-  if (typeof value === "number") return h("span", { class: "num" }, formatNumber(value));
+  if (typeof value === "number") return h("span", { class: "num" }, recordNumber(field, value));
   if (typeof value === "boolean") return value ? "yes" : "no";
   if (typeof value === "string") return h("span", { class: /[._]/.test(value) && !/\s/.test(value) ? "code" : null }, value);
   if (Array.isArray(value)) {
     if (!value.length) return h("span", { class: "soft" }, "none");
     if (value.every((item) => item === null || typeof item !== "object")) {
-      const shown = value.slice(0, LIST_CAP).map((item) => (typeof item === "number" ? formatNumber(item) : String(item)));
+      const shown = value.slice(0, LIST_CAP).map((item) => (typeof item === "number" ? recordNumber(field, item) : String(item)));
       return h("span", { class: value.some((item) => typeof item === "string") ? "code" : "num" }, shown.join(", "),
         value.length > LIST_CAP ? h("span", { class: "list-more" }, " and " + plural(value.length - LIST_CAP, "more", "more")) : null);
     }
@@ -334,7 +334,10 @@ function valueOf(value, depth) {
   if (typeof value === "object" && depth < 2 && !Array.isArray(value)) {
     const inner = h("dl", { class: "fields" });
     const entries = Object.entries(value);
-    for (const [key, item] of entries.slice(0, LIST_CAP)) inner.append(h("dt", null, fieldLabel(key)), h("dd", null, valueOf(item, depth + 1)));
+    for (const [key, item] of entries.slice(0, LIST_CAP)) {
+      // The value under a rank's number is of what the object holds for each rank.
+      inner.append(h("dt", null, breakable(entryLabel(field, key))), h("dd", null, valueOf(item, depth + 1, /^\d+$/.test(key) ? field : key)));
+    }
     return [inner, leftOut(moreText(entries.length, LIST_CAP, "more", "more"))];
   }
   return h("span", { class: "code" }, JSON.stringify(value));
@@ -347,15 +350,15 @@ function leftOut(text) {
 function objectTable(rows) {
   const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
   const columns = fields.slice(0, LIST_CAP);
-  const cell = (value) => {
-    if (typeof value === "number") return h("td", { class: "num-cell" }, formatNumber(value));
+  const cell = (value, column) => {
+    if (typeof value === "number") return h("td", { class: "num-cell" }, recordNumber(column, value));
     if (value === null || value === undefined) return h("td", null, "");
     if (typeof value === "object") return h("td", { class: "code" }, JSON.stringify(value));
     return h("td", { class: "code" }, String(value));
   };
   const table = h("table", { class: "plain" },
     h("thead", null, h("tr", null, columns.map((column) => h("th", { scope: "col" }, fieldLabel(column))))),
-    h("tbody", null, rows.slice(0, LIST_CAP).map((row) => h("tr", null, columns.map((column) => cell(row[column]))))));
+    h("tbody", null, rows.slice(0, LIST_CAP).map((row) => h("tr", null, columns.map((column) => cell(row[column], column))))));
   return h("div", { class: "object-table" }, table,
     leftOut(moreText(rows.length, LIST_CAP, "more row", "more rows")), leftOut(moreText(fields.length, LIST_CAP, "more column", "more columns")));
 }
