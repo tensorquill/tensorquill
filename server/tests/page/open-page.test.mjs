@@ -273,4 +273,18 @@ export const tests = {
     await ranks.shell.refresh();
     equal(ranks.text(".headline"), "2 of 4 ranks finished; ranks 1, 3 never connected.");
   }),
+
+  "an end by an exception is said on the run page and beside the rank's state": onOpenPage(async (page) => {
+    page.serve(runAnswers("raised", { state: "finished" }));
+    const { shell, text } = await page.open({ view: "run", run: "raised" }, { polls: false });
+    const lead = text(".verdict");
+    equal(text(".under-verdict"), "", "with no end to say");
+    // The status that names the end can follow the one that says finished.
+    page.serve(runAnswers("raised", { state: "finished", entry: { ended: { state: "closed", outcome: "raised", exception: "RuntimeError" } } }));
+    await shell.refresh();
+    equal(text(".under-verdict"), "The session of rank 0 was closed by an exception (RuntimeError).");
+    equal(text(".verdict"), lead, "such an end is no verdict");
+    const ranks = await page.open({ view: "ranks", run: "raised" }, { polls: false });
+    equal(ranks.text(".rank-state"), "Finished, closed by an exception (RuntimeError)");
+  }),
 };

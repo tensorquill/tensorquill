@@ -1,7 +1,7 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
-  incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, rankText, ribbonCaptionText, routeHash, serverLines,
+  incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankText, ribbonCaptionText, routeHash, serverLines,
   stepText, verdictLines, judgeHint, lastKnown, readsAgain, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
@@ -81,7 +81,7 @@ export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
-    readsAgain(data.summary.state, data.status), notStoredLines(data.status)];
+    readsAgain(data.summary.state, data.status), raisedLines(data.status), notStoredLines(data.status)];
 }
 
 function build(data, route, live, known, expanded) {
@@ -95,7 +95,7 @@ function build(data, route, live, known, expanded) {
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
   const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped) }),
-    ...notStoredLines(data.status)];
+    ...raisedLines(data.status), ...notStoredLines(data.status)];
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));

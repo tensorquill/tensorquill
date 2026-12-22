@@ -1209,4 +1209,16 @@ export const tests = {
     const silent = { kind: "rank_silent", step: 9, ranks: [{ rank: 0, last_step: 5, state: "silent" }], missing_ranks: [4], missing_ranks_omitted: 1 };
     equal(L.incidentSentence(silent), "Rank silent at step 9: rank 0 stopped at step 5 (silent); ranks 4 and 1 more never connected.");
   },
+
+  "the sessions that an exception closed are said once, with their ranks and the exceptions"() {
+    const rank = (n, exception) => ({ rank: n, ended: { state: "closed", outcome: "raised", ...(exception ? { exception } : {}) } });
+    const closed = { rank: 9, ended: { state: "closed", outcome: "closed" } };
+    equal(L.raisedLines({ ranks: [closed, { rank: 1, ended: { state: "capture_stopped", reason: "disk" } }, { rank: 2 }] }), []);
+    equal(L.raisedLines(null), []);
+    equal(L.raisedLines({ ranks: [rank(3), closed] }), ["The session of rank 3 was closed by an exception."]);
+    equal(L.raisedLines({ ranks: [rank(0, "ValueError"), rank(1, "RuntimeError"), rank(2, "ValueError"), closed] }),
+      ["The sessions of ranks 0, 1, 2 were closed by an exception (RuntimeError, ValueError)."]);
+    equal(L.raisedLines({ ranks: ["E", "D", "C", "B", "A"].map((name, n) => rank(n, name)) }), ["The sessions of ranks 0, 1, 2, 3, 4 were closed by an exception (A, B, C and 2 more)."]);
+    equal([L.rankNotes(rank(3)), L.rankNotes(rank(0, "KeyError")), L.rankNotes(closed)], [["closed by an exception"], ["closed by an exception (KeyError)"], []]);
+  },
 };

@@ -47,7 +47,24 @@ export function rankNotes(watched) {
   const notes = [];
   if (watched && watched.liveness === "not_checked") notes.push("liveness not checked");
   if (watched && watched.ended && watched.ended.state && watched.ended.state !== "closed") notes.push(String(watched.ended.state).replace(/_/g, " "));
+  if (watched && raised(watched)) notes.push(raisedWords([watched]));
   return notes;
+}
+
+function raised(rank) {
+  return Boolean(rank.ended) && rank.ended.state === "closed" && rank.ended.outcome === "raised";
+}
+
+function raisedWords(ranks) {
+  const names = [...new Set(ranks.map((rank) => rank.ended.exception).filter(Boolean).map(String))].sort();
+  return "closed by an exception" + (names.length ? " (" + names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + plural(names.length - 3, "more", "more") : "") + ")" : "");
+}
+
+// Such a run reads finished, as one whose sessions closed by themselves: how it ended is said beside that.
+export function raisedLines(status) {
+  const ranks = (status && Array.isArray(status.ranks) ? status.ranks : []).filter(raised);
+  if (!ranks.length) return [];
+  return ["The " + (ranks.length === 1 ? "session" : "sessions") + " of " + rankList(ranks.map((rank) => rank.rank)) + (ranks.length === 1 ? " was " : " were ") + raisedWords(ranks) + "."];
 }
 
 // What the server counts in the ranks' entries of what it got and did not store: a count only, from which no state follows.
