@@ -363,4 +363,34 @@ export const tests = {
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the server answers again; the open page still says " + JSON.stringify(text(".headline")));
     check(!shell.shown().live, "a run that is over and read is read again");
   }),
+
+  "a run last read before the others keeps its own age when the server stops answering": onOpenPage(async (page) => {
+    let broken = [];
+    let down = false;
+    const row = (run) => ({ run_id: run, state: "active", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} });
+    page.serve((path) => {
+      if (down) throw new TypeError("no answer");
+      const run = path.split("/")[3];
+      if (path.startsWith("./v1/runs?")) return { runs: [row("aged-clear"), row("aged-look")] };
+      return broken.includes(run) ? BUSY : runAnswers(run, run === "aged-look" ? { incidents: [NAN], runState: "unhealthy" } : {})(path);
+    });
+    let opened;
+    const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+    const notes = () => opened.text(".failed-read");
+    const marks = () => Array.from(opened.main.querySelectorAll(".mark-cell"), (cell) => cell.querySelector("svg").getAttribute("aria-label")).sort().join(" | ");
+    const note = (age) => "The latest read failed (./v1/runs/aged-look answered 503); shown as last known, read " + age + ". | " +
+      "The latest read failed (./v1/runs/aged-clear answered 503); shown as last known, read " + age + ".";
+    await at(0, async () => { opened = await page.open({ view: "runs" }, { polls: false }); });
+    broken = ["aged-clear", "aged-look"];
+    await at(300, () => opened.shell.refresh());
+    equal(notes(), note("5 min ago"), "while the listing answers");
+    down = true;
+    await at(305, () => opened.shell.refresh());
+    await at(306, () => opened.shell.tick());
+    equal(notes(), note("5 min ago"), "a second after the server stopped answering");
+    check(opened.text(".headline").startsWith("Last known, read 6 s ago: "), opened.text(".headline"));
+    await at(361, () => opened.shell.tick());
+    equal(notes(), note("6 min ago"), "a minute after");
+    equal(marks(), "Last known, read 5 min ago: Judged, nothing fired; the latest read failed | Last known, read 5 min ago: Needs a look", "the marks");
+  }),
 };

@@ -28,18 +28,20 @@ export function markLastKnown(target) {
     for (const child of node.children) {
       const inLive = live || child.hasAttribute("aria-live");
       const own = Array.from(child.childNodes).filter((sub) => sub.nodeType === 3).map((sub) => sub.textContent).join("");
-      if (!inLive && isLastKnownText(own)) child.setAttribute("data-last-known", "");
+      if (!inLive && isLastKnownText(own) && !child.hasAttribute("data-last-known")) child.setAttribute("data-last-known", "");
       walk(child, inLive);
     }
   };
   walk(target, false);
 }
 
+// `data-last-known` holds when the element's text was read, where that is not the view's last good read.
 export function retimeLastKnownIn(target, lastGood, now) {
   for (const element of target.querySelectorAll("[data-last-known]")) {
+    const read = Number(element.getAttribute("data-last-known")) || lastGood;
     for (const text of Array.from(element.childNodes)) {
       if (text.nodeType === 3) {
-        const next = retimeLastKnown(text.textContent, lastGood, now);
+        const next = retimeLastKnown(text.textContent, read, now);
         if (next !== text.textContent) text.textContent = next;
       }
     }

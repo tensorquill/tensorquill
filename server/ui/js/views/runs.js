@@ -207,7 +207,7 @@ function rowElement(row, known) {
     if (counts[cls] > 0) countCell.append(h("span", { title: SHAPE_WORDS[cls] }, markShape(known, cls, SHAPE_WORDS[cls]), formatStep(counts[cls])));
   }
   if (!countCell.childElementCount) countCell.append(h("span", { class: "soft" }, view.counts));
-  const failure = view.note ? h("span", { class: "sub failed-read" }, view.note) : null;
+  const failure = view.note ? h("span", { class: "sub failed-read", "data-last-known": row.kept.at }, view.note) : null;
   return h("tr", null,
     h("td", { class: "mark-cell" }, markShape(known, view.mark, view.words)),
     h("td", { class: "run-cell" },

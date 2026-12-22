@@ -50,7 +50,8 @@ export function rowView(options) {
   }
   if (known.stale) {
     mark = known.mark(mark);
-    words = known.lead(words);
+    if (!failed) words = known.lead(words);
+    else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
   return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null ? standing.judged : first - 1, first, last, incidents,
     live: known.live(Boolean(options.live)) };
