@@ -12,6 +12,17 @@ fn a_key_named_twice_keeps_its_first_place_and_its_last_value() {
     assert!(matches!(&big, Json::Obj(members) if members.len() == 20 && members[3].0 == "k3"));
 }
 
+/// A parameter a path does not take is refused with what the path takes, in a whole sentence also where it takes none.
+#[test]
+fn a_parameter_of_another_path_is_refused_with_what_the_path_takes() {
+    let refusal = |allowed: &[&str]| Query::parse(Some("x=1")).only(allowed).unwrap_err().message;
+    assert_eq!(refusal(&[]), "x: not a parameter of this path, which takes none");
+    assert_eq!(
+        refusal(&["limit", "page_token"]),
+        "x: not a parameter of this path (it takes limit, page_token)"
+    );
+}
+
 /// A part ingest writes is counted from its footer: `grad_norm` with a null among its rows, and none
 /// when a row group crosses the range's end or the attempt's cutoff, or the kind is not a column.
 #[tokio::test]
