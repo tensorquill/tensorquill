@@ -20,7 +20,11 @@ def run(mode, case):
     trainer, callback = build_trainer(case, capture=mode == "on")
     assert isinstance(trainer.model, PeftModel)
     assert trainer.args.device.type == "cpu" and trainer.args.world_size == 1
-    if case not in ("first", "restarted"):
+    if case == "broken-sink":
+        def fail_write(self, records):
+            raise OSError("write refused")
+        tq.JsonlSink.write = fail_write
+    elif case not in ("first", "restarted"):
         trainer.train_dataset = trainer.train_dataset.select(range(10))
     filtering = trainer.args.logging_nan_inf_filter
     faults = {"nan": (3, float("nan")), "positive-inf": (6, float("inf")), "negative-inf": (7, -float("inf"))}

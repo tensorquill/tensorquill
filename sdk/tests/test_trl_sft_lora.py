@@ -266,3 +266,67 @@ def test_trl_backward_loss(tmp_path, case, request):
             assert hit["training_loss"] == loss and hit["gradients"] == hit["layers"] == []
             assert hit["batch"]["batch_hash"] == steps[step]["data"]["batch_hash"]
             assert "step_skipped" not in hit and "step_skipped" not in steps[step]
+
+
+@pytest.mark.parametrize("layout", ["packed", "padding-free"])
+def test_trl_reply_endings(layout):
+    _dependencies()
+    from datasets import Dataset
+    from trl.data_utils import pack_dataset
+    from trl.trainer.sft_trainer import DataCollatorForLanguageModeling
+    from tensorquill.reply_endings import ReplyEndings, reply_ending_counts
+
+    spec = ReplyEndings(2, reply_start=[4], require=True, pad_token_id=0)
+    collate = DataCollatorForLanguageModeling(pad_token_id=0, padding_free=layout == "padding-free")
+    for masked in (False, True):
+        first = [3, 8, 16, 4, 6, 7, 2]
+        second = [3, 8, 17, 4, 6, 2]
+        examples = [
+            {"input_ids": first, "labels": [-100] * 4 + [6, 7, 2]},
+            {"input_ids": second, "labels": [-100] * 4 + [6, -100 if masked else 2]},
+        ]
+        if layout == "packed":
+            examples = list(pack_dataset(Dataset.from_list(examples), seq_length=13, strategy="bfd"))
+            assert examples[0]["seq_lengths"] == [7, 6]
+        batch = collate(examples)
+        assert batch["input_ids"].tolist() == [first + second]
+        assert "seq_lengths" not in batch and "attention_mask" not in batch
+        assert batch["position_ids"].tolist() == [list(range(7)) + list(range(6))]
+        assert batch["labels"][0, [0, 7]].tolist() == [-100, -100]
+        for key in ("cu_seq_lens_q", "cu_seq_lens_k"):
+            assert batch[key].tolist() == [0, 7] + [13] * 14
+        result = reply_ending_counts(batch, spec)
+        assert result["unavailable"] is None
+        counts = result["counts"]
+        assert counts["replies"] == counts["eligible"] == 2
+        assert (counts["supervised"], counts["masked"]) == ((1, 1) if masked else (2, 0))
+        assert counts["missing"] == counts["truncated"] == counts["unknown"] == 0
+        assert batch["labels"].ne(-100).sum() == (4 if masked else 5)
+
+
+def test_trl_sink_failure_preserves_training(tmp_path):
+    _dependencies()
+    on = _trace(tmp_path / "on", "on", "broken-sink")
+    marker = read_end_marker(tmp_path / "on" / RECORDS)
+    assert marker["state"] == "capture_stopped" and marker["reason"] == "sink_error"
+    assert not (tmp_path / "on" / RECORDS).with_suffix(".end.json").exists()
+    assert on["steps"] == list(range(7))
+    off = _trace(tmp_path / "off", "off", "first")
+    _same(on["weights"], off["weights"])
+
+
+def test_tensorquill_import_without_sft_packages(tmp_path):
+    source = """
+import sys
+class Block:
+    def find_spec(self, name, *args):
+        if name in ("trl", "peft", "datasets"):
+            raise AssertionError("unexpected optional import: " + name)
+sys.meta_path.insert(0, Block())
+import tensorquill
+print(tensorquill.__file__)
+"""
+    result = subprocess.run([sys.executable, "-B", "-S", "-c", source], cwd=tmp_path, capture_output=True,
+                            text=True, env=dict(os.environ, PYTHONPATH=str(SDK / "src")))
+    assert result.returncode == 0, result.stderr
+    assert Path(result.stdout.strip()).resolve() == SDK / "src/tensorquill/__init__.py"
