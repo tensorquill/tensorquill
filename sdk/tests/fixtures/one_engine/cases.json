@@ -1409,7 +1409,7 @@
    "rules": [
     "I6"
    ],
-   "why": "Each key missing, unknown or of the wrong shape is 400 naming it; a run with no stored part is 404.",
+   "why": "Each key missing or of the wrong shape is 400 naming it, and one the server does not read is no fault; a run with no stored part is 404.",
    "server": {
     "token": "ok"
    },
@@ -1434,8 +1434,7 @@
       "extra": 1
      },
      "expect": {
-      "status": 400,
-      "names": "extra"
+      "status": 204
      }
     },
     {
