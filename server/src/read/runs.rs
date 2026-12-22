@@ -207,26 +207,24 @@ fn run_summary(
 /// A run as a listing reads it: its ID, what it keeps of its status, and its manifest's digest.
 type ListedRun = (String, StatusLine, Option<Json>);
 
-/// The runs a listing read, those the store refused to give left out (each cause logged), as the catalog
-/// leaves out a run its build could not read; the store's error when it refused every one, so that a store
-/// that holds runs and gives none of them is not read as a store with none.
-fn left_out_if_refused<T>(read: Vec<Result<T, ReadError>>) -> Result<Vec<T>, ReadError> {
+/// The runs a listing read, those the store refused to give left out (each cause logged, the first kept in
+/// `refused`), as the catalog leaves out a run its build could not read.
+fn left_out_if_refused<T>(
+    read: Vec<Result<T, ReadError>>,
+    refused: &mut Option<ReadError>,
+) -> Result<Vec<T>, ReadError> {
     let mut kept = Vec::with_capacity(read.len());
-    let mut first: Option<ReadError> = None;
     for one in read {
         match one {
             Ok(one) => kept.push(one),
             Err(error) if error.code == "store_unavailable" => {
                 crate::say_err!("tensorquill-server: the read API leaves a run out of a listing: {error}");
-                first.get_or_insert(error);
+                refused.get_or_insert(error);
             }
             Err(error) => return Err(error),
         }
     }
-    match first {
-        Some(error) if kept.is_empty() => Err(error),
-        _ => Ok(kept),
-    }
+    Ok(kept)
 }
 
 /// A run's place in the listing: newest status first, a run with no status after every run with one, then
@@ -323,7 +321,9 @@ impl StoreReader {
     /// `GET /v1/runs` from the store: one delimited listing of `runs/` and every run's `watchdog.json`
     /// (its `run.json` when it has no status or a project is asked for); then, for the page's runs, a
     /// delimited listing of the run's folder and each rank's `incidents.json`. Every run folder is listed,
-    /// as the catalog lists every run it holds an object of.
+    /// as the catalog lists every run it holds an object of. A run the store refuses to give is left out and
+    /// the page filled from the runs after it; when the store gives none of its runs, that is its error, so
+    /// that it is not read as a store with none.
     pub async fn runs_page(&self, query: &RunsQuery) -> Result<Page, ReadError> {
         let after = query.cursor()?;
         let ids = self.run_ids().await?;
@@ -340,7 +340,9 @@ impl StoreReader {
             .buffer_unordered(DIGESTS_AT_ONCE)
             .collect()
             .await;
-        let mut runs = left_out_if_refused(read)?;
+        let mut refused: Option<ReadError> = None;
+        let mut runs = left_out_if_refused(read, &mut refused)?;
+        let given = runs.len();
         runs.retain(|(_, status, manifest)| {
             query
                 .state
@@ -357,38 +359,44 @@ impl StoreReader {
             let after = listing_key(after.status_written_ms, &after.run_id);
             runs.retain(|run| key(run) > after);
         }
-        let more = runs.len() > query.limit;
-        runs.truncate(query.limit);
-        let next_page_token = match (more, runs.last()) {
-            (true, Some((run_id, status, _))) => Some(query.token(&RunsCursor {
-                status_written_ms: status.written_ms,
-                run_id: run_id.clone(),
-            })),
-            _ => None,
-        };
-        let items: Vec<Result<Json, ReadError>> = futures::stream::iter(runs)
-            .map(|(run_id, status, manifest)| async move {
-                let manifest = match manifest {
-                    Some(manifest) => Some(manifest),
-                    None => self.manifest_digest(&run_id).await?,
-                };
-                let ranks = self.ranks_of(&run_id, &status).await?.unwrap_or_default();
-                let reports = self.reports(&run_id, ranks.iter().copied()).await?;
-                Ok::<_, ReadError>(run_json(&run_summary(
-                    &run_id,
-                    manifest.as_ref(),
-                    status,
-                    ranks.len(),
-                    &reports,
-                )))
-            })
-            .buffered(DIGESTS_AT_ONCE)
-            .collect()
-            .await;
-        Ok(Page {
-            items: left_out_if_refused(items)?,
-            next_page_token,
-        })
+        let others = runs.len() < given;
+        let mut runs = runs.into_iter();
+        let mut items: Vec<Json> = Vec::new();
+        let mut next_page_token = None;
+        while items.len() < query.limit && runs.len() > 0 {
+            let some: Vec<ListedRun> = runs.by_ref().take(query.limit - items.len()).collect();
+            let last = some.last().filter(|_| runs.len() > 0);
+            next_page_token = last.map(|(run_id, status, _)| {
+                query.token(&RunsCursor {
+                    status_written_ms: status.written_ms,
+                    run_id: run_id.clone(),
+                })
+            });
+            let read: Vec<Result<Json, ReadError>> = futures::stream::iter(some)
+                .map(|(run_id, status, manifest)| async move {
+                    let manifest = match manifest {
+                        Some(manifest) => Some(manifest),
+                        None => self.manifest_digest(&run_id).await?,
+                    };
+                    let ranks = self.ranks_of(&run_id, &status).await?.unwrap_or_default();
+                    let reports = self.reports(&run_id, ranks.iter().copied()).await?;
+                    Ok::<_, ReadError>(run_json(&run_summary(
+                        &run_id,
+                        manifest.as_ref(),
+                        status,
+                        ranks.len(),
+                        &reports,
+                    )))
+                })
+                .buffered(DIGESTS_AT_ONCE)
+                .collect()
+                .await;
+            items.extend(left_out_if_refused(read, &mut refused)?);
+        }
+        match refused {
+            Some(error) if items.is_empty() && !others => Err(error),
+            _ => Ok(Page { items, next_page_token }),
+        }
     }
 
     /// `GET /v1/runs/{run_id}` from the store; none for a run the store does not hold.

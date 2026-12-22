@@ -93,6 +93,87 @@ async fn a_foreign_part_name_is_passed_over_and_an_unreadable_part_fails_only_it
     );
 }
 
+/// Five runs, `run0` the newest, the reports of those in `refused` of a mode the server cannot read.
+#[cfg(unix)]
+fn five_runs(store: &Store, refused: &[usize]) {
+    use std::os::unix::fs::PermissionsExt;
+    for run in 0..5 {
+        let status = format!(
+            r#"{{"written_at_ms": {}, "summary": "{}", "ranks": [{{"rank": 0, "last_step": 9}}]}}"#,
+            1000 - run,
+            if run == 2 { "stalled" } else { "finished" }
+        );
+        put_bytes(
+            store.dir.path(),
+            &format!("runs/run{run}/watchdog.json"),
+            status.as_bytes(),
+        );
+        let report = format!("runs/run{run}/rank=0/incidents.json");
+        put_bytes(
+            store.dir.path(),
+            &report,
+            br#"{"attempt": 1, "last_step": 9, "incidents": []}"#,
+        );
+        if refused.contains(&run) {
+            std::fs::set_permissions(store.dir.path().join(report), std::fs::Permissions::from_mode(0o000)).unwrap();
+        }
+    }
+}
+
+/// The run IDs of each page of a walk of `/v1/runs` by `limit`, and the status that ended it.
+#[cfg(unix)]
+async fn walk(address: SocketAddr, limit: usize) -> (Vec<Vec<String>>, u16) {
+    let mut pages = Vec::new();
+    let mut token = String::new();
+    loop {
+        let (status, body) = get_closed(address, &format!("/v1/runs?limit={limit}{token}")).await;
+        if status != 200 {
+            return (pages, status);
+        }
+        let page: Value = serde_json::from_str(&body).unwrap();
+        let ids = page["runs"].as_array().unwrap().iter();
+        pages.push(ids.map(|run| run["run_id"].as_str().unwrap().to_string()).collect());
+        match page.get("next_page_token").and_then(Value::as_str) {
+            Some(next) if pages.len() < 10 => token = format!("&page_token={next}"),
+            _ => return (pages, status),
+        }
+    }
+}
+
+/// With no catalog, a walk of pages of any size lists every run that can be read, each page filled from the runs after
+/// one whose report the store refuses. Until Dec 22, 2026 a page that held refused runs alone was `503` at every try,
+/// with no token for the runs after it; so was a listing of one state whose only run was refused.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn pages_of_every_size_go_past_a_run_that_cannot_be_read() {
+    let store = bare_store();
+    five_runs(&store, &[2, 4]);
+    let address = listen(&store).await;
+    for (limit, wanted) in [
+        (1, vec![vec!["run0"], vec!["run1"], vec!["run3"], vec![]]),
+        (2, vec![vec!["run0", "run1"], vec!["run3"]]),
+        (3, vec![vec!["run0", "run1", "run3"], vec![]]),
+        (100, vec![vec!["run0", "run1", "run3"]]),
+    ] {
+        let (pages, status) = walk(address, limit).await;
+        assert_eq!((json!(pages), status), (json!(wanted), 200), "pages of {limit}");
+    }
+    let (status, body) = get_closed(address, "/v1/runs?state=stalled").await;
+    assert_eq!((status, body.as_str()), (200, r#"{"runs":[]}"#));
+}
+
+/// A store that holds runs and gives none of them is not read as a store with none, whatever the page's size.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_that_gives_none_of_its_runs_is_unavailable_at_every_page_size() {
+    let store = bare_store();
+    five_runs(&store, &[0, 1, 2, 3, 4]);
+    let address = listen(&store).await;
+    for limit in [1, 2, 100] {
+        assert_eq!(walk(address, limit).await, (vec![], 503), "pages of {limit}");
+    }
+}
+
 /// Item 6: an ID no run can have is run_not_found before the store is asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_run_id_no_run_can_have_is_not_found() {
