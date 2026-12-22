@@ -1300,9 +1300,7 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
             )),
         });
     }
-    let mut keep = vec![true; batch.num_rows()];
-    let mut reasons: Vec<Option<&'static str>> = vec![None; batch.num_rows()];
-    let mut dropped = Vec::new();
+    let mut keys = Vec::with_capacity(KEY_COLUMNS.len());
     for (name, wanted) in &KEY_COLUMNS {
         let Some(column) = batch.column_by_name(name) else {
             if *name == "attempt" {
@@ -1322,6 +1320,12 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
                 )),
             });
         }
+        keys.push((name, column));
+    }
+    let mut keep = vec![true; batch.num_rows()];
+    let mut reasons: Vec<Option<&'static str>> = vec![None; batch.num_rows()];
+    let mut dropped = Vec::new();
+    for (name, column) in keys {
         if column.null_count() == 0 {
             continue;
         }

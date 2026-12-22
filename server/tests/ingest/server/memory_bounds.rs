@@ -300,6 +300,29 @@ fn a_decoded_batch_keeps_nothing_of_the_message_around_its_body() {
     assert!(message.is_unique(), "the rows keep the message their body came in");
 }
 
+/// A batch of no key column is refused before the server takes memory for the rows it declares: a column of Arrow's null
+/// type has no buffers, so a message of a few hundred bytes may declare any number of them. Until Dec 22, 2026 the
+/// decode took 17 bytes for each first, and an input of 15,035 bytes found by fuzzing, of 2^37 + 4 rows, asked for
+/// 128 GiB; the live server refused such a batch earlier, for its missing proof columns. Here the rows are 2^20.
+#[test]
+fn a_batch_that_lacks_a_key_column_is_refused_before_memory_is_taken_for_its_rows() {
+    const ROWS: usize = 1 << 20;
+    let nulls = arrow::array::new_null_array(&DataType::Null, ROWS);
+    let empty = Schema::new(vec![Field::new("note", DataType::Null, true)]);
+    let batch = RecordBatch::try_new(Arc::new(empty), vec![nulls]).unwrap();
+    let mut messages = arrow_flight::utils::batches_to_flight_data(&batch.schema(), [&batch]).unwrap();
+    messages[0].flight_descriptor = Some(FlightDescriptor::new_path(vec![
+        "runs".into(),
+        RUN.into(),
+        "rank=0".into(),
+    ]));
+    messages[1].app_metadata = v3_metadata(RUN, 0, 0, 9, ROWS).to_string().into();
+    let (refused, most) = thread_memory::most_held(|| decode_put(messages));
+    let refused = refused.unwrap_err();
+    assert_eq!(refused.message(), "column `run_id` is missing; the batch is refused");
+    assert!(most < 1 << 20, "{most} bytes taken for {ROWS} rows declared");
+}
+
 /// The rows of a batch that belong to another attempt keep nothing of the rows stored already: here one small row after
 /// one of 8 MiB. Until Dec 22, 2026 each was a slice of the batch, so the small row kept all of it, charged 305 bytes.
 #[tokio::test]
