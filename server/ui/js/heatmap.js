@@ -223,7 +223,7 @@ export function routerHeatmap(part, options) {
     try {
       answer = await read(apiPath("runs", run, "ranks", rank, "router") + "?" + routerQuery(spec.router, { from: range.first, to: range.last + 1, points }));
     } catch (error) {
-      if (mine !== seq || !ctx.current()) return;
+      if (mine !== seq || !ctx.current()) return null;
       matrix = null;
       geometry = null;
       legend.replaceChildren();
@@ -232,9 +232,9 @@ export function routerHeatmap(part, options) {
       holder.replaceChildren(h("div", { class: "error" }, h("p", null, h("span", { class: "code" }, error.path || "the router's counts"),
         " " + (error.status ? "answered " + error.status + (error.code ? " (" + error.code + ")" : "") : "did not answer") + "."),
         error.message ? h("p", { class: "soft" }, error.message) : null));
-      return;
+      return error;
     }
-    if (mine !== seq || !ctx.current()) return;
+    if (mine !== seq || !ctx.current()) return null;
     matrix = answer;
     if (!holder.contains(canvas)) holder.replaceChildren(canvas);
     canvas.hidden = !Number.isFinite(matrix && matrix.experts);
@@ -244,6 +244,7 @@ export function routerHeatmap(part, options) {
     hover.textContent = HEATMAP_HINT;
     paint();
     words();
+    return null;
   }
 
   return {

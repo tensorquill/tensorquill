@@ -5,6 +5,12 @@ export function retryDelay(failures, poll) {
   return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));
 }
 
+// When a read of one part of a view is made again after it failed; never when the server refused the read itself (a 4xx, as for
+// a column that no part of the rank has), since it refuses the same read each time.
+export function partRetryDelay(error, failures, poll) {
+  return error.status >= 400 && error.status < 500 ? null : retryDelay(failures, poll);
+}
+
 export function troubleText(options) {
   const { path, status, wait, lastGoodClock } = options;
   const what = path ? path + (status ? " answered " + status : " had no answer") : "a read failed";

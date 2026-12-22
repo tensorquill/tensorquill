@@ -438,15 +438,17 @@ export const tests = {
     const realFetch = globalThis.fetch;
     globalThis.fetch = async (path, init) => (String(path).includes("columns=scalars")
       ? { ok: false, status: 503, json: async () => ({ error: { code: "busy", message: "busy" } }) } : realFetch(path, init));
+    const releases = [];
     try {
       const target = element("div");
       const keys = L.incidentKeys(server.bodies["./v1/runs/r/incidents"].incidents);
-      await incidentView.render(target, { view: "incident", run: "r", key: keys[0] }, STAND_IN_CTX, false);
+      await incidentView.render(target, { view: "incident", run: "r", key: keys[0] }, { ...STAND_IN_CTX, onTeardown: (release) => releases.push(release) }, false);
       const said = () => target.querySelector(".at-step").textContent;
       for (let at = 0; at < 200 && said().startsWith("Reading"); at += 1) await new Promise((resolve) => setTimeout(resolve, 5));
       check(!/holds no scalar|gives no training record/.test(said()), "a failed read said as a fact about the run: " + said());
       check(said().includes("could not be read") && said().includes("answered 503"), said());
     } finally {
+      for (const release of releases) release();
       globalThis.fetch = realFetch;
     }
   },

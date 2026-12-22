@@ -428,4 +428,62 @@ export const tests = {
     }
     check(!wrong.length, "the server answers again and the rows cannot be asked for: " + wrong.join("; "));
   }),
+
+  "a part of the incident view whose read failed is read again until the server answers it": onOpenPage(async (page) => {
+    const spike = { rank: 0, kind: "grad_spike", class: "observation", step: 4, sentence: "Gradient norm spike at step 4." };
+    const routed = { rank: 0, kind: "routing_entropy_collapse", class: "anomaly", step: 4, router: "g", n_experts: 2, baseline: 0.9, share: 0.3 };
+    const matrix = { router: "g", experts: 2, from_step: 0, to_step: 10, width: 10, downsampled: false, of: 10, left_out: 0, first_left_out: null,
+      columns: [{ first: 0, last: 9, steps: 10, no_tokens: 0, tokens: [5, 5], low: [0.5, 0.5], high: [0.5, 0.5] }] };
+    for (const [run, incident, parts] of [
+      // The norm before clipping is what spiked, which only the step's record says: the chart follows it once it is read.
+      ["parts-spike", spike, [["/series", ".chart", /points are in the table/], ["/rows?columns=", ".at-step", /^Scalar.*loss2$/], ["/rows?columns=", ".label", /before clipping/]]],
+      ["parts-router", routed, [["/router", ".heatmap-summary", /^Router g: 2 experts/], ["/series", ".chart", /points are in the table/]]],
+    ]) {
+      const answers = runAnswers(run, { state: "finished", incidents: [incident] });
+      let busy = true;
+      const asked = page.serve((path) => {
+        const part = path.includes("/router") || path.includes("/series") || path.includes("/rows?columns=");
+        if (part && busy) return BUSY;
+        if (path.includes("/router")) return matrix;
+        return path.includes("/rows?columns=") ? { rows: [{ rank: 0, attempt: 1, step: 4, scalars: { loss: 2 }, clip_grad_norm: 9 }] } : answers(path);
+      });
+      const { shell, main, text } = await page.open({ view: "incident", run, key: L.incidentKey(incident) });
+      const view = main.querySelector(".headline");
+      check(/answered 503/.test(text(".error") + text(".at-step")), "the refused reads were not said");
+      check(!shell.shown().live, "the run is over");
+      busy = false;
+      for (const [read, place, said] of parts) {
+        await page.until(() => said.test(text(place)), () => "the server answers again; after " + asked.filter((path) => path.includes(read)).length + " reads of " + read +
+          " the page still says " + JSON.stringify(text(place) + text(".error")));
+      }
+      check(!/503/.test(main.textContent), "a failed read is still said: " + main.textContent);
+      check(main.querySelector(".headline") === view, "the view was built again");
+    }
+  }),
+
+  "a part of the incident view is not read again once the view is left, while the tab is hidden, or when the server refuses the read itself": onOpenPage(async (page) => {
+    const incident = { rank: 0, kind: "grad_spike", class: "observation", step: 4, parameters: [{ name: "w" }], sentence: "Gradient norm spike at step 4." };
+    const refused = { status: 400, body: { error: { code: "unknown_column", message: "no part of this rank has a column \"scalars\"" } } };
+    const asked = page.serve((path) => path.includes("/series") ? BUSY : path.includes("/rows?columns=") ? refused
+      : runAnswers(path.split("/")[3], { state: "finished", incidents: [incident] })(path));
+    const reads = (run, read) => asked.filter((path) => path.includes("/" + run + "/") && path.includes(read)).length;
+    const again = (run, count) => page.until(() => reads(run, "/series") >= count, () => reads(run, "/series") + " reads of the series of " + run);
+    const { shell } = await page.open({ view: "incident", run: "parts-left", key: L.incidentKey(incident) });
+    await again("parts-left", 4);
+    equal(reads("parts-left", "/rows?columns="), 1, "reads of a column that no part has");
+    await shell.show({ view: "incident", run: "parts-next", key: L.incidentKey(incident) });
+    const before = reads("parts-left", "/series");
+    await again("parts-next", 4);
+    equal(reads("parts-left", "/series"), before, "reads for a view that was left");
+    document.visibilityState = "hidden";
+    try {
+      const hidden = reads("parts-next", "/series");
+      await page.open({ view: "incident", run: "parts-hidden", key: L.incidentKey(incident) });
+      await new Promise((resolve) => setTimeout(resolve, 60000));
+      check(reads("parts-next", "/series") <= hidden + 1 && reads("parts-hidden", "/series") === 1, "read while hidden");
+    } finally {
+      document.visibilityState = "visible";
+    }
+    await again("parts-hidden", 2);
+  }),
 };
