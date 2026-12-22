@@ -723,6 +723,36 @@ impl Progress {
         self.last_change = stale_at;
     }
 
+    /// Leaves the `stopped` time that ended `now` out of every clock of the rank ([`Watchdog::running`]): each start
+    /// is as long before `now` as it was before the stop, and none is after `now`. The end of a fresh window moves on
+    /// by as much. When the pauses measured ended is kept: only their order is read.
+    ///
+    /// [`Watchdog::running`]: super::Watchdog::running
+    pub(super) fn leave_out(&mut self, stopped: Duration, now: Instant) {
+        let start = |at: &mut Instant| *at = later(*at, stopped).min(now);
+        let end = |at: &mut Instant| *at = later(*at, stopped);
+        let starts = [
+            Some(&mut self.phase_since),
+            Some(&mut self.work_moved),
+            Some(&mut self.created),
+            Some(&mut self.last_progress),
+            Some(&mut self.last_change),
+            self.last_heartbeat.as_mut(),
+            self.restarted.as_mut(),
+            self.attempt_since.as_mut(),
+            self.capture_stopped.as_mut().map(|(_, since, _)| since),
+            self.held.as_mut().map(|(_, since)| since),
+            self.beat_file.as_mut().map(|clock| &mut clock.seen_at),
+        ];
+        starts.into_iter().flatten().for_each(start);
+        self.fresh.iter_mut().for_each(|(until, _)| end(until));
+        if let Some(before) = &mut self.before_open {
+            start(&mut before.last_change);
+            before.held.iter_mut().for_each(|(_, since)| start(since));
+            before.fresh.iter_mut().for_each(|(until, _)| end(until));
+        }
+    }
+
     /// What a restarted server needs of this rank beyond what its entry in `ranks` says (see
     /// the module notes). Seconds are before `now`, which is the status's `written_at_ms`.
     pub(super) fn carry(&self, rank: i32, now: Instant) -> Value {

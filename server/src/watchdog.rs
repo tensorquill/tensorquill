@@ -131,6 +131,14 @@
 //! A status without `restart` (an older server's) is not restored, and the run is watched
 //! afresh when a rank connects.
 //!
+//! The same holds for a server that was stopped and let go on, as a paused container or virtual machine
+//! or a process sent SIGSTOP is: what its senders sent meanwhile waits in the sockets, and the first look
+//! after it comes before that is read. A server says every second that it runs ([`Watchdog::running`]); once
+//! nothing said so for more than [`NOT_RUNNING`], the time since is left out of every clock of every rank, the
+//! ones the status shows too, before the next event or look is taken (since Dec 22, 2026; until then the first
+//! status called every healthy rank stopped, and critical after a long stop). A rank that was silent stays so,
+//! as long as it had been.
+//!
 //! # A job started again: which attempt owns a rank
 //!
 //! Each heartbeat names the session's attempt (from Nov 17, 2026; `attempt_seen`), and each
@@ -278,7 +286,7 @@
 //! only when not zero. None of these keys is written for a rank whose rows come over a stream.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -342,6 +350,11 @@ pub const DEFAULT_ABANDON: Duration = Duration::from_secs(72 * 3600);
 /// the configured critical time, so a slow rank still gets a warning first.
 const CRITICAL_THRESHOLDS: f64 = 3.0;
 pub const DEFAULT_WATCHDOG_INTERVAL: Duration = Duration::from_secs(10);
+/// How often a server says that it runs ([`Watchdog::running`]).
+pub const RUNNING_EVERY: Duration = Duration::from_secs(1);
+/// A server that has not said that it runs for longer than this was not running. Well over [`RUNNING_EVERY`], so that a
+/// busy machine's late timer is not taken for a stop.
+pub const NOT_RUNNING: Duration = Duration::from_secs(5);
 /// The phase a rank is in until it says otherwise.
 pub const TRAIN: &str = "train";
 /// A heartbeat is stale after this many of its own intervals, and never sooner than `HEARTBEAT_MIN_STALE`.
@@ -597,6 +610,9 @@ pub struct Watchdog {
     /// next event changes it again; the status is written from it again at every pass.
     pending_orders: Mutex<HashMap<Key, AttemptOrder>>,
     status_turns: Mutex<HashMap<String, StatusTurn>>,
+    /// When the server last said that it runs ([`Watchdog::running`]), none until it first does. Locked after `ranks`,
+    /// never before.
+    ran: Mutex<Option<Instant>>,
 }
 
 /// Whose turn it is to write a run's status ([`Watchdog::status_turn`]), and when the one written last was made. Held
@@ -611,7 +627,34 @@ impl Watchdog {
             ranks: Mutex::new(HashMap::new()),
             pending_orders: Mutex::new(HashMap::new()),
             status_turns: Mutex::new(HashMap::new()),
+            ran: Mutex::new(None),
         }
+    }
+
+    /// The server runs at `now`: said every [`RUNNING_EVERY`] by a task that does nothing else
+    /// (`Ingest::spawn_watchdog`), so that a longer time without it is one the server was stopped for.
+    pub fn running(&self, now: Instant) {
+        let _ranks = self.ranks_at(now);
+        let mut ran = locked(&self.ran);
+        *ran = (*ran).max(Some(now));
+    }
+
+    /// The table of ranks for an event or a look at `now`: the time the server was not running until then, if it was
+    /// not, is left out of every clock first (see the module notes on a restart).
+    fn ranks_at(&self, now: Instant) -> MutexGuard<'_, HashMap<Key, Progress>> {
+        let mut ranks = locked(&self.ranks);
+        let mut ran = locked(&self.ran);
+        if let Some(last) = *ran {
+            let stopped = now.saturating_duration_since(last);
+            if stopped > NOT_RUNNING {
+                for progress in ranks.values_mut() {
+                    progress.leave_out(stopped, now);
+                }
+                *ran = Some(now);
+            }
+        }
+        drop(ran);
+        ranks
     }
 
     /// The run's turn to be written, kept until the run is let go of.
@@ -671,7 +714,7 @@ impl Watchdog {
         if restored.is_empty() {
             return Ok(false);
         }
-        let mut ranks = locked(&self.ranks);
+        let mut ranks = self.ranks_at(now);
         for (key, progress) in restored {
             ranks.entry(key).or_insert(progress);
         }
@@ -699,7 +742,7 @@ impl Watchdog {
     /// window of a restart from `now`. A rank that has already connected is left alone.
     pub fn take_up_stored(&self, run_id: &str, stored: Vec<StoredRank>, quiet: Duration, now: Instant) {
         let since = ago(now, quiet.as_secs_f64());
-        let mut ranks = locked(&self.ranks);
+        let mut ranks = self.ranks_at(now);
         for rank in stored {
             ranks
                 .entry((run_id.to_string(), rank.rank))
@@ -708,7 +751,7 @@ impl Watchdog {
     }
 
     fn with<R>(&self, key: &Key, now: Instant, f: impl FnOnce(&mut Progress) -> R) -> R {
-        let mut ranks = locked(&self.ranks);
+        let mut ranks = self.ranks_at(now);
         f(ranks.entry(key.clone()).or_insert_with(|| {
             let mut progress = Progress::new(now);
             if let Some(order) = locked(&self.pending_orders).remove(key) {
@@ -890,7 +933,7 @@ impl Watchdog {
     /// every few seconds).
     pub fn load_order(&self, key: &Key, order: AttemptOrder, now: Instant) {
         let window = self.config.start_limit;
-        let mut ranks = locked(&self.ranks);
+        let mut ranks = self.ranks_at(now);
         let Some(p) = ranks.get_mut(key) else {
             locked(&self.pending_orders).insert(key.clone(), order);
             return;
@@ -1291,7 +1334,7 @@ impl Watchdog {
         now: Instant,
         as_written: Option<&HashMap<String, String>>,
     ) -> HashMap<String, Option<Value>> {
-        let mut ranks = locked(&self.ranks);
+        let mut ranks = self.ranks_at(now);
         for ((run, _), progress) in ranks.iter_mut() {
             if runs.contains(run) {
                 progress.settle(now, &self.config);
@@ -1364,7 +1407,7 @@ impl Watchdog {
             }
         }
         let window = self.config.start_limit;
-        let mut held = locked(&self.ranks);
+        let mut held = self.ranks_at(now);
         for entry in status["ranks"].as_array().map_or(&[][..], Vec::as_slice) {
             let Some(rank) = entry["rank"].as_i64().and_then(|rank| i32::try_from(rank).ok()) else {
                 continue;
@@ -1491,7 +1534,7 @@ impl Watchdog {
     /// Every rank held, or every one of one run, copied under the progress lock: all a status pass does while it
     /// holds it, with a folder's rank whose beat went stale by `now` dropped first (`Progress::settle`).
     fn snapshot(&self, now: Instant, of: Option<&str>) -> Vec<(Key, Progress)> {
-        locked(&self.ranks)
+        self.ranks_at(now)
             .iter_mut()
             .filter(|((run_id, _), _)| of.is_none_or(|of| of == run_id))
             .map(|(key, progress)| {
@@ -1575,6 +1618,8 @@ mod capture_stopped_tests;
 mod earlier_attempt_tests;
 #[cfg(test)]
 mod far_window_tests;
+#[cfg(test)]
+mod frozen_server_tests;
 #[cfg(test)]
 mod missing_rank_lookup_tests;
 #[cfg(test)]

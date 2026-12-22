@@ -17,7 +17,7 @@ use super::injected;
 use super::{behind, reported, Ingest, Key, Remembered, RESTORE_CONCURRENCY};
 use crate::lock::locked;
 use crate::storage::AttemptEntry;
-use crate::watchdog::{rank_taken, RankReport, StoredRank, DEFAULT_WATCHDOG_INTERVAL};
+use crate::watchdog::{rank_taken, RankReport, StoredRank, DEFAULT_WATCHDOG_INTERVAL, RUNNING_EVERY};
 
 impl Ingest {
     /// The progress status of every run, as the server sees it now.
@@ -388,8 +388,19 @@ impl Ingest {
     /// Runs `write_watchdog` every `watchdog_interval` until `stop`, which lets a write in
     /// progress finish, so no live status can land after the stopped one. With an interval of
     /// zero no file is written: every `DEFAULT_WATCHDOG_INTERVAL` the runs settled in memory are
-    /// let go of (`evict_settled`), and nothing else.
+    /// let go of (`evict_settled`), and nothing else. Beside it, for as long as the ingest is held, a task of its own
+    /// tells the watchdog that the server runs ([`Watchdog::running`]).
+    ///
+    /// [`Watchdog::running`]: crate::watchdog::Watchdog::running
     pub fn spawn_watchdog(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let running = Arc::downgrade(self);
+        tokio::spawn(async move {
+            while let Some(ingest) = running.upgrade() {
+                ingest.watchdog.running(Instant::now());
+                drop(ingest);
+                tokio::time::sleep(RUNNING_EVERY).await;
+            }
+        });
         let ingest = self.clone();
         let mut stopping = self.stopping.subscribe();
         tokio::spawn(async move {
