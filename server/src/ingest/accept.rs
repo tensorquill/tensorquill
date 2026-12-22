@@ -33,6 +33,24 @@ impl Owed {
     }
 }
 
+/// The refusal of a batch of which no row can be stored, with no attempt known to record them under. It is marked as the
+/// rows' own (`rows_refused`), but for a folder's the first time a file meets it: its reader leaves out the lines of a
+/// marked refusal and waits at any other, and while it waits it hands on the rank's beat, whose attempt the lines are
+/// then dropped and counted under. Met again, nothing beside the file says whose they are. The file is remembered as one
+/// of which 0 bytes were told (`RankBuffer::told_by_source`), which holds back no refusal.
+fn rows_of_no_attempt(buffer: &mut RankBuffer, source: Option<&str>, ack: &AckSender) -> Status {
+    let status = Status::invalid_argument(
+        "no row of this batch can be stored and no attempt is known to record them under: the batch names no \
+         sender_attempt and the rank has none yet; the batch is refused",
+    );
+    let source = source.unwrap_or_default();
+    if ack.idle_release && !buffer.told_by_source.iter().any(|(of, _)| of == source) {
+        buffer.note_told(source, 0);
+        return status;
+    }
+    rows_refused(Refused { column: None, status })
+}
+
 impl Ingest {
     pub(super) async fn accept(
         &self,
@@ -117,13 +135,7 @@ impl Ingest {
                 .or_else(|| self.watchdog.owner(key));
             if known.is_none() && !dropped_rows.is_empty() {
                 proving::abandon(&mut buffer);
-                return Err(rows_refused(Refused {
-                    column: None,
-                    status: Status::invalid_argument(
-                        "no row of this batch can be stored and no attempt is known to record them under: the batch \
-                         names no sender_attempt and the rank has none yet; the batch is refused",
-                    ),
-                }));
+                return Err(rows_of_no_attempt(&mut buffer, metadata.source_id.as_deref(), ack));
             }
             let attempt = known.unwrap_or(0);
             match self
