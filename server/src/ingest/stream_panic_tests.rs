@@ -268,13 +268,7 @@ async fn a_panic_inside_accept_ends_the_call_drops_what_was_held_and_the_rows_se
     let run = "ar4_panic_accept";
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path()).await;
-    let mut put = open(&server.address, run).await;
-    put.send(messages(run, 0..3, 0, 10).await);
-    let deadline = tokio::time::Instant::now() + BOUND;
-    while server.ingest.buffered_bytes() == 0 {
-        assert!(tokio::time::Instant::now() < deadline, "the first batch was never held");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let (mut put, _) = holding(&server, run).await;
     injected::arm(run, Point::Accept);
     put.send(messages(run, 3..6, 10, 20).await);
     let (first, after, seen) = after_the_panic(&mut put, &server.ingest, run).await;
@@ -308,13 +302,7 @@ async fn another_open_stream_of_the_rank_is_ended_after_the_panic_and_nothing_it
     let run = "ar4_panic_other";
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path()).await;
-    let mut other = open(&server.address, run).await;
-    other.send(messages(run, 0..3, 0, 10).await);
-    let deadline = tokio::time::Instant::now() + BOUND;
-    while server.ingest.buffered_bytes() == 0 {
-        assert!(tokio::time::Instant::now() < deadline, "the first batch was never held");
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let (mut other, _) = holding(&server, run).await;
     let mut put = open(&server.address, run).await;
     injected::arm(run, Point::Accept);
     put.send(messages(run, 3..6, 10, 20).await);
