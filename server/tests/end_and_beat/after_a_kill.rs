@@ -27,6 +27,21 @@ async fn give(ingest: &Arc<Ingest>, run: &str, rank: i32, world_size: i32) {
     rows.close().await.unwrap();
 }
 
+/// Steps 5 to 7 of `rank` from the job started again with `world_size` ranks, stored, on a stream that then ends.
+async fn started_again(server: &Server, run: &str, rank: i32, world_size: i32) {
+    let mut metadata: Value = serde_json::from_str(&meta_of(run, rank, &(5..8), 80, RESUMED, None)).unwrap();
+    metadata["world_size"] = json!(world_size);
+    let rows = msgs_of(
+        run,
+        rank,
+        batch_of(run, rank, RESUMED, 5..8),
+        &metadata.to_string(),
+        true,
+    );
+    let (_, ended) = put(&server.address, rows).await;
+    assert!(ended.is_none(), "{ended:?}");
+}
+
 /// The run's status as a pass writes it now.
 async fn written(server: &Server, root: &Path, run: &str) -> Value {
     server.ingest.write_watchdog().await;
@@ -82,6 +97,82 @@ async fn a_rank_first_seen_after_the_last_status_is_taken_up_after_a_kill() {
         (&json!(ATTEMPT), &json!(4), &json!("dropped")),
         "{rank}"
     );
+}
+
+/// A job started again with more ranks than its last status counts: that status names every rank of the smaller job,
+/// and the ranks new to the run, their rows stored, are taken up all the same, not listed as never connected once a
+/// rank that is back says how many there are.
+#[tokio::test]
+async fn ranks_a_job_was_started_again_with_are_taken_up_after_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-more-ranks");
+    let config = || IngestConfig {
+        silent_floor: Duration::from_millis(1),
+        ..by_hand()
+    };
+    let first = start(dir.path(), config()).await;
+    for rank in 0..2 {
+        give(&first.ingest, run, rank, 2).await;
+    }
+    assert_eq!(ranks_named(&written(&first, dir.path(), run).await.to_string()), [0, 1]);
+    for rank in 0..4 {
+        started_again(&first, run, rank, 4).await;
+    }
+    drop(first);
+
+    let again = start(dir.path(), config()).await;
+    assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(
+        ranks_named(&status.to_string()),
+        [0, 1, 2, 3],
+        "ranks 2 and 3 have rows stored"
+    );
+    let rank = &status["ranks"][3];
+    assert_eq!(
+        (&rank["attempt"], &rank["last_step"], &rank["stream"]),
+        (&json!(RESUMED), &json!(7), &json!("dropped")),
+        "{rank}"
+    );
+    started_again(&again, run, 0, 4).await;
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(
+        (&status["world_size"], &status["missing_ranks"]),
+        (&json!(4), &json!([])),
+        "{status}"
+    );
+}
+
+/// A finished job of four ranks started again with two, on a server that no longer remembers the run: its status names
+/// the two, and a restart does not take up the other two, whose rows are of the job that finished, as ranks that
+/// were lost.
+#[tokio::test]
+async fn ranks_a_job_was_started_again_without_are_left_alone_at_a_start() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "started-again-with-fewer");
+    let first = start(dir.path(), by_hand()).await;
+    for rank in 0..4 {
+        finish_rank(&first, run, rank, ATTEMPT).await;
+    }
+    assert_eq!(written(&first, dir.path(), run).await["summary"], "finished");
+    drop(first);
+    let forgetful = IngestConfig {
+        let_go_runs: 0,
+        ..by_hand()
+    };
+    let second = start(dir.path(), forgetful).await;
+    assert_eq!(second.ingest.restore_watchdog().await.unwrap(), 0);
+    for rank in 0..2 {
+        started_again(&second, run, rank, 2).await;
+    }
+    assert_eq!(
+        ranks_named(&written(&second, dir.path(), run).await.to_string()),
+        [0, 1]
+    );
+    drop(second);
+
+    let again = start(dir.path(), by_hand()).await;
+    assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(ranks_named(&status.to_string()), [0, 1], "{status}");
 }
 
 /// A run whose first rows were stored after the last pass has no status to take it up from: the restart takes it up

@@ -353,7 +353,7 @@ pub const OTHER_PHASES: &str = "(other phases)";
 const CAPTURE_REASON_CHARS: usize = 40;
 
 /// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, and to tell how old a run with no
-/// status is; never ordered by).
+/// status is and whether a rank was first seen since a status was written; attempts are never ordered by it).
 fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

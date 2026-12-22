@@ -16,6 +16,7 @@ use futures::StreamExt;
 use super::injected;
 use super::{behind, reported, Ingest, Key, Remembered, RESTORE_CONCURRENCY};
 use crate::lock::locked;
+use crate::storage::AttemptEntry;
 use crate::watchdog::{rank_taken, RankReport, StoredRank, DEFAULT_WATCHDOG_INTERVAL};
 
 impl Ingest {
@@ -48,10 +49,12 @@ impl Ingest {
     /// 32 at a time; finished and abandoned runs are left as they are. A run whose status
     /// cannot be used is logged and watched afresh when its ranks connect. What a server killed
     /// before its next status had not written is read from the store too: the ranks of an unfinished
-    /// run its status does not name, unless it names as many as the run has, and every rank of a
-    /// run with no status (with the status file on), one listing of each such run and two reads a
-    /// rank. Returns the number of runs taken up from a status; an error means the store could not
-    /// be listed.
+    /// run its status does not name, and every rank of a run with no status (with the status file
+    /// on), one listing of each such run and two reads a rank. A rank past the `world_size` of the
+    /// status is taken up only when the store first saw an attempt of it since that status was
+    /// written, as when the job was started again with more ranks; an older one is of a larger job
+    /// before this one, and is left alone. Returns the number of runs taken up from a status; an
+    /// error means the store could not be listed.
     pub async fn restore_watchdog(&self) -> Result<usize, crate::storage::Error> {
         let runs = self.storage.list_runs().await?;
         let documents: Vec<_> = futures::stream::iter(runs)
@@ -67,6 +70,7 @@ impl Ingest {
         let mut taken_up = Vec::new();
         let mut settled = Vec::new();
         let mut unseen = Vec::new();
+        let mut last = HashMap::new();
         for (run_id, status) in documents {
             if let Ok(Some(_)) = &status {
                 locked(&self.statused).insert(run_id.clone());
@@ -75,14 +79,11 @@ impl Ingest {
                 Ok(Some(status)) => match self.watchdog.restore(&run_id, &status, now) {
                     Ok(true) => {
                         restored += 1;
-                        let named = self.watchdog.rank_keys(&run_id);
-                        if status["world_size"]
-                            .as_u64()
-                            .is_none_or(|size| (named.len() as u64) < size)
-                        {
-                            unseen.push(run_id);
-                        }
-                        taken_up.extend(named);
+                        taken_up.extend(self.watchdog.rank_keys(&run_id));
+                        let world_size = status["world_size"].as_i64().unwrap_or(i64::MAX);
+                        let written_at = status["written_at_ms"].as_i64().unwrap_or(0);
+                        last.insert(run_id.clone(), (world_size, written_at));
+                        unseen.push(run_id);
                     }
                     Ok(false) => {
                         if let Some(remembered) = Remembered::of(&status) {
@@ -127,17 +128,22 @@ impl Ingest {
                 ),
             }
         }
-        let held = self.watchdog.run_ids();
         for (run_id, ranks) in self.stored_ranks(unseen).await {
-            match ranks {
-                Ok(ranks) if held.contains(&run_id) || self.watchdog.given_up(&ranks).is_none() => self
-                    .watchdog
-                    .take_up_stored(&run_id, ranks, Duration::ZERO, Instant::now()),
-                Ok(_) => {}
+            let mut ranks = match ranks {
+                Ok(ranks) => ranks,
                 Err(error) => {
-                    crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {error}")
+                    crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {error}");
+                    continue;
                 }
+            };
+            if let Some((world_size, written_at)) = last.get(&run_id) {
+                let since = |entry: &AttemptEntry| entry.first_seen_ms >= *written_at;
+                ranks.retain(|rank| i64::from(rank.rank) < *world_size || rank.order.entries.iter().any(since));
+            } else if self.watchdog.given_up(&ranks).is_some() {
+                continue;
             }
+            self.watchdog
+                .take_up_stored(&run_id, ranks, Duration::ZERO, Instant::now());
         }
         Ok(restored)
     }
