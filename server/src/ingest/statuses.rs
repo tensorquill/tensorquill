@@ -1,9 +1,10 @@
 //! The watchdog's statuses as ingest writes them: every run's status as the server sees it now with its cross-rank data
 //! ([`Ingest::watchdog_statuses`]), the runs a stopped server left unfinished taken up again at a start
 //! ([`Ingest::restore_watchdog`]), each changed status written to the store ([`Ingest::write_watchdog`], rewritten when
-//! older than `status_refresh`, [`status_refresh_due`]) by a timed task ([`Ingest::spawn_watchdog`]), and the last
-//! write before the server stops ([`Ingest::write_watchdog_stopped`]). It may use the parent's types and methods, the
-//! memory of the runs let go of ([`let_go`](super::let_go)) and the watchdog's.
+//! older than `status_refresh`, [`status_refresh_due`]) by a timed task ([`Ingest::spawn_watchdog`]), one run's status
+//! written before a caller is told that what it gave is kept (`Ingest::status_written`), and the last write before the
+//! server stops ([`Ingest::write_watchdog_stopped`]). It may use the parent's types and methods, the memory of the runs
+//! let go of ([`let_go`](super::let_go)) and the watchdog's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
@@ -210,9 +211,10 @@ impl Ingest {
                 self.intake_loaded(&run_id).await;
             }
         }
-        let statuses = self.watchdog.statuses(Instant::now(), true);
+        let made = Instant::now();
+        let statuses = self.watchdog.statuses(made, true);
         let idle = self.idle_runs(&statuses);
-        let written = self.write_statuses(self.with_data(statuses), &idle).await;
+        let written = self.write_statuses(self.with_data(statuses), &idle, made).await;
         self.evict_settled(Some(&written));
     }
 
@@ -228,80 +230,69 @@ impl Ingest {
         }
         let mut stopped = self.with_data(stopped);
         stopped.retain(|run_id, _| live.get(run_id).is_none_or(|status| status["summary"] != "finished"));
-        self.write_statuses(stopped, &std::collections::HashSet::new()).await;
+        self.write_statuses(stopped, &std::collections::HashSet::new(), now)
+            .await;
     }
 
-    /// Writes each status that changed (`write_watchdog`). Returns, for the runs of `idle` whose status is now
-    /// on the store as given (written, or unchanged since it was), what of it the watchdog made
-    /// ([`crate::watchdog::status_key`]): what letting the run go is decided against.
+    /// Returns once the run's status on the store has everything told of the run before this call: written now, not
+    /// at the next pass, so that what a caller is then told is kept outlives a server that is killed. Callers that
+    /// come together share a write. Nothing to wait for with the status file off, for a run no rank of which is held
+    /// (its last status has been written), and once the server is stopping (its last statuses follow). False when the
+    /// store refused: said on stderr, and written by the next pass that can.
+    pub(super) async fn status_written(&self, run_id: &str) -> bool {
+        if self.config.watchdog_interval.is_zero() || self.watchdog.rank_keys(run_id).is_empty() {
+            return true;
+        }
+        let told = Instant::now();
+        let turn = self.watchdog.status_turn(run_id);
+        let mut last = turn.lock().await;
+        if last.is_some_and(|made| made > told) {
+            return true;
+        }
+        if self.config.judge_intake && !self.intake_loaded(run_id).await {
+            return false;
+        }
+        let made = Instant::now();
+        let status = self.watchdog.status_of(run_id, made);
+        if *self.stopping.borrow() {
+            return true;
+        }
+        for (run_id, status) in self.with_data(status.into_iter().collect()) {
+            if let Err(error) = self.write_status_made(&run_id, status, made).await {
+                crate::say_err!("tensorquill-server: cannot write the watchdog status of {run_id}: {error}");
+                return false;
+            }
+        }
+        *last = Some(made);
+        true
+    }
+
+    /// Writes each status that changed (`write_watchdog`), as it was at `made`, each in its run's turn
+    /// ([`crate::watchdog::StatusTurn`]): one made before the status the store has by then is left out. Returns, for
+    /// the runs of `idle` whose status is now on the store as given (written, or unchanged since it was), what of it
+    /// the watchdog made ([`crate::watchdog::status_key`]): what letting the run go is decided against.
     async fn write_statuses(
         &self,
         statuses: std::collections::BTreeMap<String, serde_json::Value>,
         idle: &std::collections::HashSet<String>,
+        made: Instant,
     ) -> HashMap<String, String> {
         let mut as_written = HashMap::new();
-        let now = Instant::now();
-        let all_reports = locked(&self.reports).clone();
-        let stored = locked(&self.stored).clone();
-        for (run_id, mut status) in statuses {
+        for (run_id, status) in statuses {
             if self.config.judge_intake && !locked(&self.intake).contains_key(&run_id) {
                 continue;
             }
-            let replica_version = status
-                .as_object_mut()
-                .and_then(|status| status.remove("replica_version"))
-                .unwrap_or_default();
-            status["refresh_seconds"] = serde_json::json!(self.config.status_refresh.as_secs_f64());
-            let reports: std::collections::BTreeMap<i32, RankReport> = all_reports
-                .iter()
-                .filter(|((run, _), _)| *run == run_id)
-                .map(|(key, report)| {
-                    let behind = stored.get(key).is_some_and(|stored| {
-                        behind(reported(report), stored.newest)
-                            && stored
-                                .behind_since
-                                .is_none_or(|since| now.saturating_duration_since(since) >= self.config.report_grace)
-                    });
-                    (
-                        key.1,
-                        RankReport {
-                            behind,
-                            ..report.clone()
-                        },
-                    )
-                })
-                .collect();
-            status["run_state"] = crate::watchdog::run_state_with_intake(&status, &reports, self.config.judge_intake);
-            let watched = crate::watchdog::status_key(&status);
-            let signature = serde_json::json!({
-                "watched": watched,
-                "duplicates": status["duplicate_batches"],
-                "compared": status["ranks_compared"],
-                "replica": replica_version,
-                "run_state": status["run_state"],
-            })
-            .to_string();
-            let fresh = locked(&self.written).get(&run_id).is_some_and(|(written, at)| {
-                *written == signature
-                    && (status["summary"] == "finished"
-                        || status["abandoned"] == true
-                        || !status_refresh_due(now.saturating_duration_since(*at), self.config.status_refresh))
-            });
-            if fresh {
-                self.note_settled(&run_id, &status, now);
-                if idle.contains(&run_id) {
-                    as_written.insert(run_id, watched);
-                }
+            let turn = self.watchdog.status_turn(&run_id);
+            let mut last = turn.lock().await;
+            if last.is_some_and(|last| last > made) {
                 continue;
             }
-            let started = Instant::now();
-            match self.storage.write_status(&run_id, &status).await {
-                Ok(()) => {
-                    self.note_settled(&run_id, &status, started);
+            match self.write_status_made(&run_id, status, made).await {
+                Ok(watched) => {
+                    *last = Some(made);
                     if idle.contains(&run_id) {
-                        as_written.insert(run_id.clone(), watched);
+                        as_written.insert(run_id, watched);
                     }
-                    locked(&self.written).insert(run_id, (signature, started));
                 }
                 Err(error) => {
                     crate::say_err!("tensorquill-server: cannot write the watchdog status of {run_id}: {error}")
@@ -309,6 +300,63 @@ impl Ingest {
             }
         }
         as_written
+    }
+
+    /// Writes one run's status, made at `made`, unless what the store has says the same and is not due to be
+    /// refreshed. Returns what of it the watchdog made ([`crate::watchdog::status_key`]). The caller holds the run's
+    /// turn.
+    async fn write_status_made(
+        &self,
+        run_id: &str,
+        mut status: serde_json::Value,
+        made: Instant,
+    ) -> Result<String, crate::storage::Error> {
+        let replica_version = status
+            .as_object_mut()
+            .and_then(|status| status.remove("replica_version"))
+            .unwrap_or_default();
+        status["refresh_seconds"] = serde_json::json!(self.config.status_refresh.as_secs_f64());
+        let mut reports: BTreeMap<i32, RankReport> = locked(&self.reports)
+            .iter()
+            .filter(|((run, _), _)| run == run_id)
+            .map(|((_, rank), report)| (*rank, report.clone()))
+            .collect();
+        {
+            let stored = locked(&self.stored);
+            for (rank, report) in &mut reports {
+                report.behind = stored.get(&(run_id.to_string(), *rank)).is_some_and(|stored| {
+                    behind(reported(report), stored.newest)
+                        && stored
+                            .behind_since
+                            .is_none_or(|since| made.saturating_duration_since(since) >= self.config.report_grace)
+                });
+            }
+        }
+        status["run_state"] = crate::watchdog::run_state_with_intake(&status, &reports, self.config.judge_intake);
+        let watched = crate::watchdog::status_key(&status);
+        let signature = serde_json::json!({
+            "watched": watched,
+            "duplicates": status["duplicate_batches"],
+            "compared": status["ranks_compared"],
+            "replica": replica_version,
+            "run_state": status["run_state"],
+        })
+        .to_string();
+        let fresh = locked(&self.written).get(run_id).is_some_and(|(written, at)| {
+            *written == signature
+                && (status["summary"] == "finished"
+                    || status["abandoned"] == true
+                    || !status_refresh_due(made.saturating_duration_since(*at), self.config.status_refresh))
+        });
+        if fresh {
+            self.note_settled(run_id, &status, made);
+            return Ok(watched);
+        }
+        let started = Instant::now();
+        self.storage.write_status(run_id, &status).await?;
+        self.note_settled(run_id, &status, started);
+        locked(&self.written).insert(run_id.to_string(), (signature, started));
+        Ok(watched)
     }
 
     /// Runs `write_watchdog` every `watchdog_interval` until `stop`, which lets a write in

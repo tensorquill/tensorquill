@@ -24,7 +24,7 @@ pub struct RankReport {
     pub attempt: i64,
     pub last_step: Option<i64>,
     /// Set by the caller: the report stops before the newest part stored for the rank, and has
-    /// for longer than a moment (see `Ingest::write_statuses`).
+    /// for longer than a moment (see `Ingest::write_status_made`).
     pub behind: bool,
 }
 

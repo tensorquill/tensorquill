@@ -90,6 +90,10 @@ fn ahead_of_store(attempt: i64, last_step: Option<i64>, parts: &StoredParts) -> 
 
 fn store_refusal(error: impl std::fmt::Display) -> Refusal {
     crate::say_err!("tensorquill-server: the judge's intake cannot use the store: {error}");
+    store_unavailable()
+}
+
+fn store_unavailable() -> Refusal {
     Refusal::new(
         503,
         "store_unavailable",
@@ -212,8 +216,9 @@ impl Ingest {
             .map(|facts| (facts.attempt, facts.last_step.unwrap_or(i64::MIN))))
     }
 
-    /// I6: the run's cross-rank object (checked), held and written into every status of the run from its next
-    /// write. A run with no part stored is `404`.
+    /// I6: the run's cross-rank object (checked), held and written into every status of the run, the first of them
+    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the object is
+    /// held, and written by the next pass that can. A run with no part stored is `404`.
     async fn take_cross_rank(&self, run_id: &str, object: Value) -> Result<(), Refusal> {
         if let Some(refusal) = self.intake_refusal() {
             return Err(refusal);
@@ -249,11 +254,7 @@ impl Ingest {
                 "tensorquill-server: the judge's cross-rank object of {run_id} is not held: the run's status is not read: {}",
                 error.message()
             );
-            return Err(Refusal::new(
-                503,
-                "store_unavailable",
-                "the store refused the request; the server's log has the cause",
-            ));
+            return Err(store_unavailable());
         }
         let version = self.next_intake_version();
         self.told(&key, Comeback::Same, || {
@@ -262,6 +263,9 @@ impl Ingest {
             }
             locked(&self.intake).entry(run_id.to_string()).or_default().cross_rank = Some((version, object));
         });
+        if !self.status_written(run_id).await {
+            return Err(store_unavailable());
+        }
         Ok(())
     }
 

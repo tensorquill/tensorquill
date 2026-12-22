@@ -1,6 +1,8 @@
 //! What a server killed between two status passes had learned, after a restart on its store: a rank and a run first
-//! seen since the last status. A server is killed here by dropping it: nothing of it is written after that, and no
-//! status pass runs on a clock, only when a test asks.
+//! seen since the last status, and a cross-rank object the judge was told is taken. A server is killed here by
+//! dropping it: nothing of it is written after that, and no status pass runs on a clock, only when a test asks.
+
+use tensorquill_server::judge::JudgeIntake;
 
 use super::*;
 
@@ -33,6 +35,10 @@ async fn written(server: &Server, root: &Path, run: &str) -> Value {
 
 fn has_status(root: &Path, run: &str) -> bool {
     root.join("runs").join(run).join("watchdog.json").exists()
+}
+
+fn duplicates() -> Value {
+    json!({"duplicate_batches": {"severity": "critical", "ranks": [0, 1]}, "ranks_compared": [0, 1], "replica": null})
 }
 
 /// The attempts of the run's rank 0 first seen `hours` ago, as the store says it.
@@ -143,4 +149,25 @@ async fn an_old_run_with_no_status_is_left_alone_at_a_start() {
     again.ingest.restore_watchdog().await.unwrap();
     again.ingest.write_watchdog().await;
     assert!(!has_status(dir.path(), run), "{}", status_text(dir.path(), run));
+}
+
+/// The judge is told its cross-rank object is taken once the run's status with it is on the store, so a kill before
+/// the next pass does not lose it.
+#[tokio::test]
+async fn a_cross_rank_object_answered_as_taken_outlives_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-cross-rank");
+    let first = start(dir.path(), by_hand()).await;
+    give(&first.ingest, run, 0, 1).await;
+    written(&first, dir.path(), run).await;
+    first.ingest.put_cross_rank(run, duplicates()).await.unwrap();
+    drop(first);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(
+        status["duplicate_batches"],
+        duplicates()["duplicate_batches"],
+        "the status after the restart holds no duplicate_batches"
+    );
 }

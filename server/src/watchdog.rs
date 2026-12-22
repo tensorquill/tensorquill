@@ -267,7 +267,7 @@
 //! only when not zero. None of these keys is written for a rank whose rows come over a stream.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -558,7 +558,13 @@ pub struct Watchdog {
     /// every run. A panic inside an event leaves at most that rank's record half changed, until its
     /// next event changes it again; the status is written from it again at every pass.
     pending_orders: Mutex<HashMap<Key, AttemptOrder>>,
+    status_turns: Mutex<HashMap<String, StatusTurn>>,
 }
+
+/// Whose turn it is to write a run's status ([`Watchdog::status_turn`]), and when the one written last was made. Held
+/// over the write: a status is written by the timed pass and before a caller is told that what it gave is kept, and
+/// two writes of one file land in no order of their own, so without it an older status could end up over a newer one.
+pub type StatusTurn = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
 impl Watchdog {
     pub fn new(config: WatchdogConfig) -> Self {
@@ -566,7 +572,16 @@ impl Watchdog {
             config,
             ranks: Mutex::new(HashMap::new()),
             pending_orders: Mutex::new(HashMap::new()),
+            status_turns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The run's turn to be written, kept until the run is let go of.
+    pub fn status_turn(&self, run_id: &str) -> StatusTurn {
+        locked(&self.status_turns)
+            .entry(run_id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Takes up the ranks of `run_id` from a status this server (or an earlier one) wrote, as
@@ -1220,6 +1235,7 @@ impl Watchdog {
         if !evicted.is_empty() {
             ranks.retain(|(run, _), _| !evicted.contains_key(run));
             locked(&self.pending_orders).retain(|(run, _), _| !evicted.contains_key(run));
+            locked(&self.status_turns).retain(|run, _| !evicted.contains_key(run));
         }
         evicted
     }
@@ -1333,8 +1349,14 @@ impl Watchdog {
         let written_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
-        let held = self.snapshot(now);
+        let held = self.snapshot(now, None);
         self.statuses_of(&held, now, written_at_ms, running)
+    }
+
+    /// The live status of one run by its run ID, none when no rank of it is held.
+    pub fn status_of(&self, run_id: &str, now: Instant) -> Option<(String, Value)> {
+        let held = self.snapshot(now, Some(run_id));
+        self.statuses_of(&held, now, epoch_ms(), true).pop_first()
     }
 
     /// The live statuses and the stopped ones (`running` false) of the same look at the ranks, for the last
@@ -1345,7 +1367,7 @@ impl Watchdog {
         let written_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
-        let held = self.snapshot(now);
+        let held = self.snapshot(now, None);
         (
             self.statuses_of(&held, now, written_at_ms, true),
             self.statuses_of(&held, now, written_at_ms, false),
@@ -1375,11 +1397,12 @@ impl Watchdog {
             .collect()
     }
 
-    /// Every rank held, copied under the progress lock: all a status pass does while it holds it, with
-    /// a folder's rank whose beat went stale by `now` dropped first (`Progress::settle`).
-    fn snapshot(&self, now: Instant) -> Vec<(Key, Progress)> {
+    /// Every rank held, or every one of one run, copied under the progress lock: all a status pass does while it
+    /// holds it, with a folder's rank whose beat went stale by `now` dropped first (`Progress::settle`).
+    fn snapshot(&self, now: Instant, of: Option<&str>) -> Vec<(Key, Progress)> {
         locked(&self.ranks)
             .iter_mut()
+            .filter(|((run_id, _), _)| of.is_none_or(|of| of == run_id))
             .map(|(key, progress)| {
                 progress.settle(now, &self.config);
                 (key.clone(), progress.clone())
