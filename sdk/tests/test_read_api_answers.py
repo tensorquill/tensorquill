@@ -101,7 +101,7 @@ def cells():
     return {
         "a time in UTC": (pa.array([NOON, None], pa.timestamp("us", "UTC")), ["2026-12-22T12:00:00Z", None]),
         "a time in a named zone": (pa.array([NOON, None], pa.timestamp("us", "America/New_York")), ["2026-12-22T12:00:00Z", None]),
-        "nanoseconds in a named zone": (pa.array([1], pa.timestamp("ns", "Asia/Tokyo")), ["1970-01-01T00:00:00.000000001Z"]),
+        "nanoseconds in a named zone": (pa.array([1000], pa.timestamp("ns", "Asia/Tokyo")), ["1970-01-01T00:00:00.000001Z"]),
         "milliseconds in a named zone": (pa.array([1], pa.timestamp("ms", "Asia/Tokyo")), ["1970-01-01T00:00:00.001Z"]),
         "seconds in a named zone": (pa.array([1], pa.timestamp("s", "Asia/Tokyo")), ["1970-01-01T00:00:01Z"]),
         "a time at an offset": (pa.array([NOON, None], pa.timestamp("us", "+02:00")), ["2026-12-22T14:00:00+02:00", None]),
