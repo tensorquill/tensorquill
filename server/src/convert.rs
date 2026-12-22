@@ -15,7 +15,8 @@
 //!   `schema_version` no Int32 holds or is not an integer; and a row too large for one column of a batch
 //!   (Arrow's 32-bit offsets; see `convert_lines`).
 //! - **Sent for the server to count**: a `schema_version` the package does not read keeps it as the row's,
-//!   and the server drops and counts it under `unsupported_schema_version` (RS10).
+//!   and the server drops and counts it under `unsupported_schema_version` (RS10). With no attempt known to count
+//!   it under, the server refuses it, and the folder reader leaves the line out and counts it.
 //! - **Moved** (`Converted::moved`): the keys whose value travels in `extra_json` because its column
 //!   refuses it by its size or by Arrow, as the sender's `moved` count names them.
 //!

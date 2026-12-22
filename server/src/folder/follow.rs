@@ -55,9 +55,10 @@
 //! Progress, and tries again with one put of one line after a wait on the clock that starts at 1 s and doubles to
 //! 30 s, each wait drawn at random between half of it and all of it, apart for each rank. The first row taken ends
 //! the wait, and the rank reads on at full speed, so once ingest takes rows again it is caught up within one wait
-//! (at most 30 s) and the reading after it. No real line reaches the typed refusal today: the converter leaves out
-//! what ingest would refuse for content before it is sent, so the typed path guards against a converter and an
-//! ingest that disagree.
+//! (at most 30 s) and the reading after it. One kind of real line reaches the typed refusal: one of a
+//! `schema_version` ingest does not read, when no attempt is known to count it under. The converter leaves out what
+//! else ingest would refuse for content before it is sent, so for any other line the typed path guards against a
+//! converter and an ingest that disagree.
 //!
 //! **What waits, and on what.** Reading bytes holds one of the reader's I/O threads ([`Shared::io`]), never a
 //! conversion permit; converting holds a conversion permit ([`Shared::conversion`]), never an I/O thread; each
