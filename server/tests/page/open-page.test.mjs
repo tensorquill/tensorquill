@@ -16,6 +16,15 @@ function equal(actual, expected, what) {
 const NOW = Date.UTC(2026, 11, 22, 6, 0, 0);
 const NAN = { rank: 0, kind: "non_finite", class: "invariant", step: 3, sentence: "NaN at step 3 in the total gradient norm." };
 
+// GET /v1/runs as the server answers it from `rows()`: at most 1,000 runs, those after the token, and the token of the next.
+function listingOf(rows, path) {
+  const query = new URLSearchParams(path.split("?")[1]);
+  const from = Number(query.get("page_token") || 0);
+  const to = from + Number(query.get("limit"));
+  if (to - from > 1000) return { status: 400, body: { error: { code: "bad_parameter", message: "limit is out of range: give 1 to 1000" } } };
+  return { runs: rows().slice(from, to).map((run) => ({ ...run })), next_page_token: to < rows().length ? String(to) : null };
+}
+
 export const tests = {
   async "a test of the open page leaves the process its own fetch and timers, also when it throws"() {
     const real = [globalThis.fetch, globalThis.setTimeout];
@@ -476,6 +485,81 @@ export const tests = {
       equal(rows() + text(".more"), String(size + 2), "the last rows, and no more to ask for");
     }
     check(!wrong.length, "the server answers again and the rows cannot be asked for: " + wrong.join("; "));
+  }),
+
+  "the runs that \"Show 100 more\" added are listed again with the others, so that none of them stays live once its server was killed": onOpenPage(async (page) => {
+    let written = NOW;
+    const row = (name) => ({ run_id: "relisted-" + name, state: "active", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} });
+    let runs = Array.from({ length: 150 }, (_, n) => row(n));
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path)
+      : runAnswers(path.split("/")[3], { status: { server_running: true, refresh_seconds: 30, written_at_ms: written } })(path));
+    let opened;
+    const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+    const names = () => Array.from(opened.main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent);
+    await at(1, async () => {
+      opened = await page.open({ view: "runs" }, { polls: false });
+      await opened.main.querySelector(".more").listeners.click[0]();
+    });
+    equal(opened.text(".headline") + opened.text(".more"), "No run needs a look. 150 runs, 150 live.", "150 runs that go on");
+    runs = runs.map((run) => ({ ...run, state: "unknown" }));
+    asked.length = 0;
+    await at(3600, () => opened.shell.refresh());
+    equal(opened.text(".headline"), "No run is known to need a look, but of 150 runs 150 are not judged whole.", "an hour after their server was killed");
+    equal(opened.main.querySelectorAll(".live-dot").length, 0, "live dots");
+    equal(asked.filter((path) => path.startsWith("./v1/runs?")).join(" "), "./v1/runs?limit=200", "the listing is one answer, which misses no run that moves up meanwhile");
+    // Runs that start later: what is shown stays the newest 200, each run once.
+    written = NOW + 3600 * 1000;
+    runs = [row("new"), ...runs];
+    await at(3605, () => opened.shell.refresh());
+    equal(new Set(names()).size + " of " + names().length + opened.text(".more"), "151 of 151", "with a run that started");
+    runs = [...Array.from({ length: 60 }, (_, n) => row("new-" + n)), ...runs];
+    await at(3610, () => opened.shell.refresh());
+    equal(new Set(names()).size + " of " + names().length + ", " + opened.text(".more"), "200 of 200, Show 100 more", "with 60 more");
+    check(names().includes("relisted-new-59") && !names().includes("relisted-149"), "the runs shown are not the newest");
+    // Opened anew, the page lists the first runs again.
+    await at(3615, async () => { opened = await page.open({ view: "runs" }, { polls: false }); });
+    equal(names().length, 100, "runs listed as opened anew");
+  }),
+
+  "runs that \"Show 100 more\" asked for stay when they come while the list is read again, and are not added to a page opened anew": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 1150 }, (_, n) => ({ run_id: "asked-late-" + n, state: "finished", last_step: 9, ranks: 1, status_written_ms: 2000 - n, incidents: {} }));
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path) : runAnswers(path.split("/")[3], { state: "finished" })(path));
+    const answer = globalThis.fetch;
+    let held = null;
+    // The listings asked for from here on are answered by `held`'s calls, in any order.
+    globalThis.fetch = async (path, options) => {
+      if (held && path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
+      return answer(path, options);
+    };
+    const opened = await page.open({ view: "runs" }, { polls: false });
+    const rows = () => opened.main.querySelectorAll(".run-cell").length;
+    const press = () => opened.main.querySelector(".more").listeners.click[0]();
+    held = [];
+    const refreshed = opened.shell.refresh();
+    const pressed = press();
+    const [poll, more] = held;
+    held = null;
+    more();
+    await pressed;
+    equal(rows(), 200, "rows once the press was answered");
+    poll();
+    await refreshed;
+    equal(rows(), 200, "rows once the list that was asked for before it was answered");
+    held = [];
+    const left = press();
+    const [late] = held;
+    held = null;
+    await opened.shell.show({ view: "runs" });
+    late();
+    await left;
+    await opened.shell.refresh();
+    equal(rows(), 100, "rows of a page opened anew before the press was answered");
+    // One answer lists 1,000 runs at most.
+    for (let n = 0; n < 10; n += 1) await press();
+    equal(rows(), 1100, "rows after ten presses");
+    asked.length = 0;
+    await opened.shell.refresh();
+    equal(rows() + ", " + asked.filter((path) => path.startsWith("./v1/runs?")).join(" "), "1100, ./v1/runs?limit=1000 ./v1/runs?limit=100&page_token=1000", "listed again");
   }),
 
   "a part of the incident view whose read failed is read again until the server answers it": onOpenPage(async (page) => {
