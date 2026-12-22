@@ -56,7 +56,7 @@ function goesOn(runs, again) {
     const { summary, status } = details.get(run.run_id) || {};
     return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again);
   });
-  return each.includes(true);
+  return !runs.length || each.includes(true);
 }
 
 function readDetails(runs) {

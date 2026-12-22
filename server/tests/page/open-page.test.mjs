@@ -341,4 +341,15 @@ export const tests = {
       wanted(true, "opened anew");
     }
   }),
+
+  "a run that starts appears on the runs page that says a run appears here": onOpenPage(async (page) => {
+    let runs = [];
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs } : runAnswers("first")(path));
+    const { main, text } = await page.open({ view: "runs" });
+    check(main.textContent.includes("A run appears here once its records reach the server."), main.textContent);
+    const line = text(".freshness");
+    runs = [{ run_id: "first", state: "active", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }];
+    await page.until(() => text(".run-cell").includes("first"), () => "the server lists a run; the open page still says " + JSON.stringify(text(".headline")));
+    check(line.includes("read again every 5 s while this tab shows"), "before: " + line);
+  }),
 };
