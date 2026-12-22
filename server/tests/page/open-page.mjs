@@ -1,0 +1,85 @@
+// The page opened in its own shell on a route, against a stand-in read API, for tests of what an open page does as the
+// server's answers change. `onOpenPage(body)` makes a test of `body(page)`. While it runs, fetch answers from the test
+// and the page's timers go 200 times as fast (its 5 s poll takes 25 ms); after it, also when it throws, every view it
+// opened is left and both are what they were, since the suites share one process and one document. The views keep what
+// they read of a run for the life of the process, so a test gives its runs IDs of its own.
+
+import { element, installFakeDom } from "./fake-dom.mjs";
+
+installFakeDom();
+const { makeShell } = await import("../../ui/js/shell.js");
+const views = await import("../../ui/js/views/index.js");
+
+const FASTER = 200;
+
+export const BUSY = { status: 503, body: { error: { code: "busy", message: "every read permit is taken" } } };
+export const NONE = { status: 404, body: { error: { code: "not_found", message: "none" } } };
+
+// `page.serve(answer)`: `answer(path)` gives the body of a GET, or { status, body } for a refusal; every path asked is
+// added to the list returned. `page.open(route, { polls: false })` opens a route, here with no timer of its own.
+// `page.until(test, what)` waits for `test()`, and fails with `what()` when it has not come true in 10 s of real time,
+// 2,000 s of the page's.
+export function onOpenPage(body) {
+  return async () => {
+    const real = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout };
+    const opened = [];
+    const page = {
+      serve(answer) {
+        const asked = [];
+        globalThis.fetch = async (path) => {
+          asked.push(String(path));
+          const got = answer(String(path));
+          const refused = typeof got.status === "number" && got.body !== undefined;
+          const text = JSON.stringify(refused ? got.body : got);
+          return { ok: !refused, status: refused ? got.status : 200, json: async () => JSON.parse(text) };
+        };
+        return asked;
+      },
+      async open(route, options) {
+        const main = element("main");
+        const polls = !options || options.polls !== false;
+        const shell = makeShell({ main, crumbs: element("ol"), forRoute: views.forRoute, visible: () => polls });
+        opened.push(shell);
+        await shell.show(route);
+        return { main, shell, text: (selector) => Array.from(main.querySelectorAll(selector), (node) => node.textContent).join(" | ") };
+      },
+      async until(test, what) {
+        for (let at = 0; at < 2000; at += 1) {
+          if (test()) return;
+          await new Promise((resolve) => real.setTimeout(resolve, 5));
+        }
+        throw new Error(what());
+      },
+    };
+    globalThis.setTimeout = (call, ms, ...rest) => real.setTimeout(call, (ms || 0) / FASTER, ...rest);
+    try {
+      await body(page);
+    } finally {
+      for (const shell of opened) shell.leave();
+      Object.assign(globalThis, real);
+    }
+  };
+}
+
+// The answers of one judged run, as the read API gives them. `entry`, `status` and `summary` lay keys over each rank's
+// entry of the status, the status and the run's summary.
+export function runAnswers(run, options = {}) {
+  const { state = "active", last = 9, ranks = [0], attempt = 1, judged = last, incidents = [], runState = "healthy", reasons = [] } = options;
+  const rankState = state === "finished" ? "finished" : "active";
+  const report = judged === null ? null : { attempt, last_step: judged };
+  const entries = ranks.map((rank) => ({ rank, attempt, state: rankState, last_step: last, ...options.entry }));
+  const listed = entries.map((entry) => ({ rank: entry.rank, attempt, state: entry.state, last_step: last, report }));
+  const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, written_at_ms: Date.now(), ...options.status };
+  const checks = { non_finite: { value: "checked" }, grad_spike: { value: "checked" } };
+  return (path) => {
+    const at = path.replace("./v1/runs/" + run, "");
+    if (at === "") return { run_id: run, state, last_step: last, world_size: null, ranks: listed, ...options.summary };
+    if (at === "/status") return status;
+    if (at === "/incidents") return { incidents };
+    if (at.startsWith("/ranks?")) return { ranks: listed };
+    if (at.endsWith("/report")) return { rank: Number(at.split("/")[2]), ...report, incidents, not_checked: [], kind_checks: checks };
+    if (at.includes("/rows")) return { rows: [{ step: 0, attempt, scalars: {} }], stored_through: { attempt, step: last } };
+    if (at.includes("/series")) return { points: [[0, 1], [last, 1]], downsampled: false, of: 2 };
+    return NONE;
+  };
+}
