@@ -343,3 +343,63 @@ async fn a_late_beat_of_a_larger_jobs_rank_leaves_the_smaller_one_active_after_a
     assert_eq!(judged(&server, run), json!(["active", 1, [0]]));
     owner.fail(run).await;
 }
+
+/// The end marker an earlier attempt's process writes when it closes after its job was started again, read from a records
+/// folder once the run has settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_marker_of_an_earlier_attempt_leaves_a_run_as_it_settled() {
+    for settled in ["finished", "abandoned"] {
+        for way in WAYS {
+            let (dir, run) = (tempfile::tempdir().unwrap(), "earlier-end");
+            let config = IngestConfig {
+                abandon_after: Duration::from_millis(300),
+                ..config_of(way)
+            };
+            let mut server = start(dir.path(), config.clone()).await;
+            let ingest = &server.ingest;
+            let closed = RankEnd::closed("closed", None);
+            for (attempt, steps) in [(ATTEMPT, 0..5), (RESUMED, 5..8)] {
+                let mut rows = ingest.folder_rows(run, 0).unwrap();
+                let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+                rows.put(batch_of(run, 0, attempt, steps), metadata.as_bytes())
+                    .await
+                    .unwrap();
+                rows.close().await.unwrap();
+            }
+            let mut beat = beat_of(run, 0, RESUMED, 1);
+            beat.interval_seconds = 0.05;
+            assert!(ingest.folder_beat(run, 0, &beat).await.unwrap());
+            if settled == "finished" {
+                let end = Some(closed.clone());
+                assert!(ingest.folder_end(run, 0, end, Some(RESUMED)).await.unwrap());
+            }
+            until(settled, || {
+                let status = &ingest.watchdog_statuses()[run];
+                status["summary"] == settled || (status["abandoned"] == true && status["ranks"][0]["state"] == "lost")
+            })
+            .await;
+            ingest.write_watchdog().await;
+            assert_eq!(ingest.watchdog_statuses().contains_key(run), way != "let go of");
+            if way == "found after a restart" {
+                drop(server);
+                server = start(dir.path(), config).await;
+                assert_eq!(server.ingest.restore_watchdog().await.unwrap(), 0);
+            }
+            let written = || {
+                let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+                json!([status["summary"], status["abandoned"], shown(&status["ranks"][0])])
+            };
+            let before = written();
+            let expected = if settled == "finished" {
+                json!(["finished", RESUMED, 7, "closed"])
+            } else {
+                json!(["lost", RESUMED, 7, null])
+            };
+            assert_eq!(before[2], expected, "{settled}, {way}");
+            let taken = server.ingest.folder_end(run, 0, Some(closed), Some(ATTEMPT)).await;
+            assert!(!taken.unwrap(), "{settled}, {way}");
+            server.ingest.write_watchdog().await;
+            assert_eq!(written(), before, "{settled}, {way}");
+        }
+    }
+}

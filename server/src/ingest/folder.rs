@@ -61,7 +61,8 @@ impl Ingest {
     /// `attempt` is the attempt the marker or notice names: placed in the rank's order as a beat's is
     /// (refused with `UNAVAILABLE` when that cannot be stored), then a claim, so an end of an attempt placed
     /// before the owner is not taken (`false`). `false` too for a look that shows nothing new about a rank
-    /// of a run this server let go of (`nothing_new`), which changes nothing.
+    /// of a run this server let go of (`nothing_new`), an end of an attempt placed before the one the rank settled
+    /// with among them (`older_than_settled`), which changes nothing.
     pub async fn folder_end(
         &self,
         run_id: &str,
@@ -72,6 +73,11 @@ impl Ingest {
         let key = folder_key(run_id, rank)?;
         let how = end.as_ref().and(attempt).map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
+        if let (Some(_), Some(attempt)) = (&end, attempt) {
+            if self.older_than_settled(&key, attempt).await? {
+                return Ok(false);
+            }
+        }
         if self
             .nothing_new(&key, how, |rank| rank.end_unchanged(end.as_ref(), attempt))
             .await?

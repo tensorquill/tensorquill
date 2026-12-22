@@ -100,8 +100,8 @@ impl Ingest {
             })
     }
 
-    /// Whether a beat naming `attempt` is of an attempt older than the one a rank of a settled run let go of
-    /// settled with: one the store's order of the rank (`attempts.json`) places before it. Such a beat is nothing
+    /// Whether a folder's beat or end naming `attempt` is of an attempt older than the one a rank of a settled run let
+    /// go of settled with: one the store's order of the rank (`attempts.json`) places before it. Such news is nothing
     /// new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1), and
     /// taking it as news brought the run back as a resume, the rank starting again. An attempt the order does
     /// not hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a
