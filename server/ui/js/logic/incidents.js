@@ -105,6 +105,50 @@ function impreciseBatchKey(incident) {
   return ownsBatch(incident) && ![b.rank, b.attempt, b.step].every(Number.isSafeInteger);
 }
 
+const BATCH_FIELDS = ["rank", "attempt", "step", "step_skipped", "microbatches", "train_batches", "batch_hash", "incomplete", "references"];
+const WITHHELD = ["unreadable_evidence", "phase_unknown", "non_training_notes", "no_batch_notes"];
+const COVERAGE = [...WITHHELD, "invalid_evidence", "microbatches_unknown", "count_mismatch", "hash_unavailable",
+  "references_unavailable", "references_partial", "references_limited"];
+
+function referenceText(value) {
+  return typeof value === "string" && value.length > 0 && Array.from(value).length <= 128 && !/[\ud800-\udfff]/u.test(value);
+}
+
+function displayableReference(entry) {
+  const ref = entry?.ref;
+  if (!ref || Object.keys(entry).length !== 2) return false;
+  const key = Array.isArray(ref.indices) ? "indices" : "ids";
+  const ids = ref[key];
+  if (!Array.isArray(ids) || !ids.length || ids.length > 128 ||
+      !ids.every((id) => Number.isInteger(id) || (key === "ids" && referenceText(id)))) return false;
+  return Object.entries(ref).every(([name, value]) => {
+    if (name === key) return true;
+    if (name === key + "_truncated") return Number.isInteger(value) && value > ids.length;
+    if (name === "shard" || name === "dataset_revision") {
+      return referenceText(value) || (name === "shard" && Number.isInteger(value));
+    }
+    return (name === "batch_index" || name === "offset") && Number.isInteger(value);
+  });
+}
+
+// The raw panel also prints this object. Refuse unrecognized payloads and identity
+// that the report itself says was withheld. Never infer a replacement from a row.
+function displayableBatch(b) {
+  if (Object.keys(b).length !== BATCH_FIELDS.length || !BATCH_FIELDS.every((k) => Object.hasOwn(b, k))) return false;
+  const { references, incomplete, microbatches, train_batches, batch_hash, step_skipped } = b;
+  if (![microbatches, train_batches].every((n) => n === null || (Number.isInteger(n) && n >= 0)) ||
+      (step_skipped !== null && typeof step_skipped !== "boolean") ||
+      (batch_hash !== null && !(typeof batch_hash === "string" && /^(?:v[23]:)?[0-9a-f]{16}$/i.test(batch_hash))) ||
+      !Array.isArray(incomplete) || !incomplete.every((reason) => COVERAGE.includes(reason)) ||
+      !Array.isArray(references) || references.length > 16) return false;
+  if ((batch_hash || references.length) && (!train_batches || (microbatches !== null && train_batches > microbatches) ||
+      incomplete.some((reason) => WITHHELD.includes(reason)))) return false;
+  if ((batch_hash && incomplete.includes("hash_unavailable")) ||
+      (references.length && incomplete.includes("references_unavailable"))) return false;
+  return references.every((entry, i) => Number.isInteger(entry?.mb) && entry.mb >= 0 && entry.mb < train_batches &&
+    (!i || entry.mb > references[i - 1].mb) && displayableReference(entry));
+}
+
 // Both views use the incident's own batch, even if the rank has since restarted.
 // The rows fetched for charts may now describe a different attempt.
 export function batchDisplay(incident, ranks) {
@@ -125,7 +169,7 @@ export function batchDisplay(incident, ranks) {
   if (impreciseBatchKey(incident)) {
     return { record: rest, text: "Batch attribution unavailable because of numeric precision." + coverage };
   }
-  if (!ownsBatch(incident) || !Array.isArray(b.references) || !Array.isArray(b.incomplete)) {
+  if (!ownsBatch(incident) || !displayableBatch(b)) {
     return { record: rest, text: "Batch attribution unavailable in this report." + coverage };
   }
   // JSON numbers have already been read as doubles. Never print a rounded ID, even in the raw panel.

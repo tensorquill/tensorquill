@@ -24,6 +24,24 @@ function data(entry = {}) {
 }
 
 export const tests = {
+  "a malformed or contradictory batch cannot expose sample content in the record panel"() {
+    const references = [{ mb: 0, ref: { text: "secret" } }];
+    for (const bad of [
+      { rank: 0, attempt: 101, step: 10, references, incomplete: [] },
+      { ...batch, references },
+      { ...batch, references: [{ mb: 0, ref: { indices: [1], text: "secret" } }] },
+      { ...batch, incomplete: ["non_training_notes"] },
+      { ...batch, microbatches: 0, incomplete: ["count_mismatch"] },
+    ]) {
+      const item = { ...incident, batch: bad };
+      const display = L.batchDisplay(item, data().ranks);
+      assert.match(display.text, /Batch attribution unavailable/);
+      assert.ok(!display.references && !("batch" in display.record));
+      const shown = detail.fieldsPart(item, data().ranks).textContent;
+      assert.doesNotMatch(shown, /secret|onerror|f68fa927b529f60f/);
+    }
+  },
+
   "a stop after rollback cannot make the previous attempt’s batch look current"() {
     const capture_stopped = { reason: "sink_error", step: 7 };
     const current = data({ attempt: 77, last_step: 7, capture_stopped });
@@ -71,7 +89,8 @@ export const tests = {
       assert.ok(stopped.includes(batch.batch_hash));
       assert.match(batchText({ ...one, batch: { ...one.batch, batch_hash: null } }, data().ranks), /Incomplete/);
     }
-    const subset = { ...batch, train_batches: 2, incomplete: ["count_mismatch", "references_partial"] };
+    const subset = { ...batch, train_batches: 2, references: [batch.references[0], { ...batch.references[1], mb: 1 }],
+      incomplete: ["count_mismatch", "references_partial"] };
     assert.match(batchText({ ...incident, batch: subset }, data().ranks), /Hash of noted subset only/);
     assert.equal(batchText({ ...incident, kind: "activation_drift" }, data().ranks), null);
   },
