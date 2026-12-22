@@ -607,6 +607,94 @@ async fn a_union_column_is_refused_and_timed_flushes_go_on() {
     }
 }
 
+/// A batch with an extra column of a type `parquet` 60.2.0 cannot write is refused as a union column is, naming the
+/// column, plain or nested, and nothing of it is kept: the rank's next rows are stored and the quota holds nothing.
+/// The types are a month, day and nanosecond interval ("not yet implemented", `arrow/arrow_writer/mod.rs:2023`), a
+/// struct of no fields (`arrow/schema/mod.rs:915`), a decimal of a negative scale (`schema/types.rs:542`) and a fixed
+/// size binary of no bytes (a panic, `arrow/arrow_writer/mod.rs:2197`). Until Dec 22, 2026 such a batch was kept, and
+/// since no part could ever hold it, every later batch of the rank was refused with `UNAVAILABLE` until the server was
+/// started again and its bytes stayed out of the quota; the last panicked each flush instead.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_column_parquet_cannot_write_is_refused_naming_it_and_the_rank_s_next_rows_are_stored() {
+    use arrow::array::{
+        Array, ArrayRef, Decimal128Array, FixedSizeBinaryArray, IntervalMonthDayNanoArray, ListArray, StructArray,
+    };
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{Field, Fields, IntervalMonthDayNano, Schema};
+    use arrow::record_batch::RecordBatch;
+    let count = 3;
+    let intervals: ArrayRef = Arc::new(IntervalMonthDayNanoArray::from(vec![
+        IntervalMonthDayNano::new(1, 2, 3);
+        count
+    ]));
+    let empty: ArrayRef = Arc::new(StructArray::new_empty_fields(count, None));
+    let listed = ListArray::new(
+        Arc::new(Field::new("item", intervals.data_type().clone(), true)),
+        OffsetBuffer::from_lengths(vec![1; count]),
+        intervals.clone(),
+        None,
+    );
+    let nested = StructArray::new(
+        Fields::from(vec![Field::new("inner", empty.data_type().clone(), true)]),
+        vec![empty.clone()],
+        None,
+    );
+    let decimals = Decimal128Array::from(vec![7; count])
+        .with_precision_and_scale(10, -2)
+        .unwrap();
+    let columns: [(&str, ArrayRef); 6] = [
+        ("interval", intervals),
+        ("empty_struct", empty),
+        ("list_of_intervals", Arc::new(listed)),
+        ("struct_of_empty_struct", Arc::new(nested)),
+        ("negative_scale", Arc::new(decimals)),
+        ("no_bytes", Arc::new(FixedSizeBinaryArray::new_null(0, count))),
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), stored_at_once()).await;
+    for (name, column) in columns {
+        let run = format!("unwritable_{name}");
+        let run = run.as_str();
+        let rows = proved(&batch(&steps(run, 0..3)), 0, 30);
+        let mut fields = rows.schema().fields().to_vec();
+        fields.push(Arc::new(Field::new(name, column.data_type().clone(), true)));
+        let mut columns = rows.columns().to_vec();
+        columns.push(column);
+        let unwritable = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let metadata = v3_metadata(run, 0, 0, 30, count).to_string();
+        // The encoder's own schema message first, which Flight's decoder takes in the middle of a stream.
+        let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
+            .build(futures::stream::iter([Ok(unwritable)]))
+            .try_collect()
+            .await
+            .unwrap();
+        let mut put = open(&server.address, run).await;
+        put.send(
+            encoded
+                .into_iter()
+                .map(|mut message| {
+                    message.app_metadata = metadata.clone().into();
+                    message
+                })
+                .collect(),
+        );
+        let refused = put.reply(BOUND).await;
+        let mut again = open(&server.address, run).await;
+        again.send(messages(run, &steps(run, 0..3), 0, 30).await);
+        let next = again.reply(BOUND).await;
+        let held = server.ingest.buffered_bytes();
+        let seen = format!("{name}: {refused:?}; the rank's next rows: {next:?}; {held} bytes held");
+        let Reply::Error(status) = &refused else {
+            panic!("{seen}")
+        };
+        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{seen}");
+        assert!(status.message().contains(&format!("column `{name}`")), "{seen}");
+        assert!(matches!(next, Reply::Ack(30)), "{seen}");
+        assert_eq!(held, 0, "{seen}");
+        assert_eq!(parts(dir.path(), run), vec![(0, 2)], "{seen}");
+    }
+}
+
 // --- protocol 4's JSON-text columns (Dec 6, 2026) --------------------------------------------------------------------
 
 /// A batch with protocol 4's `layers_json` or `moe_stats_json` is refused with `INVALID_ARGUMENT`, naming the column

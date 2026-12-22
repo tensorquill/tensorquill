@@ -96,9 +96,10 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
 use arrow::compute::filter_record_batch;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field, IntervalUnit, Schema};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::{FlightDescriptor, PutResult};
+use parquet::arrow::ArrowSchemaConverter;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -1108,19 +1109,38 @@ pub(super) fn check_unique_fields(batch: &RecordBatch) -> Result<(), Status> {
     }
 }
 
+/// What `column` is or holds, at any depth, that `parquet` 60.2.0 cannot write, if anything: a union (a panic,
+/// `arrow/schema/mod.rs:967`), a month, day and nanosecond interval (`arrow/arrow_writer/mod.rs:2023`), a fixed size
+/// binary of no bytes (a panic, `arrow/arrow_writer/mod.rs:2197`), or a type its schema converter refuses (a struct of
+/// no fields, a decimal of a negative scale). Rows of such a column would be held and never stored: no part takes them,
+/// and every later batch of the rank waits behind them.
+fn unstorable_type(column: &Arc<Field>) -> Option<String> {
+    let schema = Schema::new(vec![Arc::clone(column)]);
+    for field in schema.flattened_fields() {
+        let what = match field.data_type() {
+            DataType::Union(..) => "a union",
+            DataType::Interval(IntervalUnit::MonthDayNano) => "an interval of months, days and nanoseconds",
+            DataType::FixedSizeBinary(0) => "a fixed size binary of no bytes",
+            _ => continue,
+        };
+        return Some(what.to_string());
+    }
+    let refused = ArrowSchemaConverter::new().convert(&schema).err()?;
+    Some(format!("a type refused by the Parquet writer ({refused})"))
+}
+
 fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, DroppedRows), Refused> {
     check_unique_fields(&batch).map_err(|status| Refused { column: None, status })?;
     let schema = batch.schema();
-    if let Some(column) = schema.fields().iter().find(|column| {
-        arrow::datatypes::Schema::new(vec![Arc::clone(column)])
-            .flattened_fields()
-            .iter()
-            .any(|field| matches!(field.data_type(), DataType::Union(..)))
-    }) {
+    if let Some((column, why)) = schema
+        .fields()
+        .iter()
+        .find_map(|column| Some((column, unstorable_type(column)?)))
+    {
         return Err(Refused {
             column: None,
             status: Status::invalid_argument(format!(
-                "column `{}` is or holds a union, which Parquet cannot store; the batch is refused",
+                "column `{}` is or holds {why}, which Parquet cannot store; the batch is refused",
                 column.name()
             )),
         });
