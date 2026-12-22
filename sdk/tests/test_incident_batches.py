@@ -476,15 +476,10 @@ def test_large_references_in_a_lagging_report_are_omitted_whole(tmp_path):
     assert any("rank.last_report.incidents[0].batch.references" in note for note in result["truncated"])
 
 
-def test_a_413_sheds_attribution_before_any_original_incident(tmp_path, monkeypatch):
+def send_report_with_limit(tmp_path, monkeypatch, report, limit):
     from types import SimpleNamespace
     from tensorquill import judge
 
-    report = judge.report_from_evidence(tq.build_evidence([row(10, **BAD)]), attempt=101, last_step=10, steps=1)
-    bare = copy.deepcopy(report)
-    del hit(bare)["batch"]
-    limit = len(judge.report_body(bare))
-    assert len(judge.report_body(report)) > limit
     sent = []
     worker = judge.Judge(tmp_path, "127.0.0.1:1", "unused", statuses=False)
 
@@ -497,6 +492,18 @@ def test_a_413_sheds_attribution_before_any_original_incident(tmp_path, monkeypa
     state = SimpleNamespace(pending=True)
     worker._report("batch", 0, tmp_path, state)
     assert not state.pending
+    return sent
+
+
+def test_a_413_sheds_attribution_before_any_original_incident(tmp_path, monkeypatch):
+    from tensorquill import judge
+
+    report = judge.report_from_evidence(tq.build_evidence([row(10, **BAD)]), attempt=101, last_step=10, steps=1)
+    bare = copy.deepcopy(report)
+    del hit(bare)["batch"]
+    limit = len(judge.report_body(bare))
+    assert len(judge.report_body(report)) > limit
+    sent = send_report_with_limit(tmp_path, monkeypatch, report, limit)
     assert "batch" in hit(sent[0])
     assert sent[-1] == json.loads(judge.report_body(bare))
 
@@ -639,7 +646,6 @@ def test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step(tmp_path):
 
 
 def test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit(tmp_path, monkeypatch):
-    from types import SimpleNamespace
     from tensorquill import judge
 
     r = four()
@@ -648,18 +654,8 @@ def test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit(t
     limited = copy.deepcopy(report)
     hit(limited)["batch"].update(references=[], incomplete=["references_unavailable", "references_limited"])
     limit = len(judge.report_body(limited))
-    sent = []
-    worker = judge.Judge(tmp_path, "127.0.0.1:1", "unused", statuses=False)
-
-    def put(path, body):
-        sent.append(json.loads(body))
-        return (413 if len(body) > limit else 204), "", ""
-
-    monkeypatch.setattr(worker, "report", lambda folder, state: report)
-    monkeypatch.setattr(worker, "put", put)
-    state = SimpleNamespace(pending=True)
-    worker._report("batch", 0, tmp_path, state)
-    assert not state.pending and len(sent) == 2
+    sent = send_report_with_limit(tmp_path, monkeypatch, report, limit)
+    assert len(sent) == 2
     assert sent[1] == json.loads(judge.report_body(limited))
     assert len(hit(report)["batch"]["references"]) == 4
 
