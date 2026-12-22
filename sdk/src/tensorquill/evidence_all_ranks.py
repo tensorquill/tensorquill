@@ -199,7 +199,7 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
 
 
 def _without_scalars(incident: Mapping[str, Any]) -> dict[str, Any]:
-    """The logged values around an incident are each rank's own data and differ by construction."""
+    """Scalar context and the batch are rank-local. Neither is a measured difference in the incident."""
     return {k: v for k, v in incident.items() if k != "scalars" and
             not (k == "batch" and incident.get("kind") in _ev_common._BATCH_KINDS)}
 

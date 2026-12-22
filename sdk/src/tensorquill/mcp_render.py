@@ -28,7 +28,8 @@ from .evidence_common import NO_PEER_WORDS
 from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
 from .evidence_all_ranks import all_ranks_kinds
 from .evidence_kinds import incident_class
-from .evidence_summary import incident_summary, _all_ranks_summary
+from .evidence_summary import incident_summary
+from . import evidence_summary as _ev_summary
 from .evidence_checks import kinds_by_value
 from .mcp_source import ToolError, _ranges
 
@@ -132,16 +133,22 @@ def _proven(incident: Mapping[str, Any], meaning: bool = False) -> dict[str, Any
     return {"proven": value, **({"proven_meaning": PROVEN_WORDS[value]} if meaning else {})}
 
 
-def _selected_batch(entry, rank):
+def _select_batch(entry, rank, target, answer):
+    """Use the requested member's attribution even when another rank supplies the numbers."""
     incident = entry["incident"]
     group = entry.get("group")
-    if not group:
-        return incident.get("batch")
-    if rank is None:
-        rank = group.get("incident_rank")
-    if rank in group.get("ranks", ()):
-        return _ev_common._member_batches(incident, group).get(rank)
-    return None
+    batch = incident.get("batch")
+    if group:
+        representative = group.get("incident_rank")
+        member = representative if rank is None else rank
+        batch = _ev_common._member_batches(incident, group).get(member) if member in group.get("ranks", ()) else None
+        if member != representative and member in group.get("ranks", ()):
+            answer["note"] = f"Measurements are from rank {representative}. Batch attribution is for rank {member}."
+    if batch is None:
+        target.pop("batch", None)
+        answer["note"] = " ".join(filter(None, (answer.get("note"), _ev_common._BATCH_UNAVAILABLE)))
+    else:
+        target["batch"] = batch
 
 
 def _brief(entry: Mapping[str, Any], rank: int | None = None) -> dict[str, Any]:
@@ -153,11 +160,7 @@ def _brief(entry: Mapping[str, Any], rank: int | None = None) -> dict[str, Any]:
         "where": _where(incident),
     }
     if incident.get("kind") in _ev_common._BATCH_KINDS:
-        batch = _selected_batch(entry, rank)
-        if batch is None:
-            out["note"] = _ev_common._BATCH_UNAVAILABLE
-        else:
-            out["batch"] = batch
+        _select_batch(entry, rank, out, out)
     if incident.get("kind") == "loss_weighting_mismatch":
         out.update({key: incident[key] for key in ("objective", "observed", "expected", "tolerance") if key in incident})
     if "training_loss" in incident:
@@ -210,7 +213,7 @@ def _summary(evidence: Mapping[str, Any], rank: int | None = None) -> str | None
     (held by test_mcp_answers.py), so an error here is a fault of the summary and reaches `call_tool`'s failure
     path, which names it, instead of an answer that silently lacks the summary."""
     if rank is not None and evidence.get("view") == _ev_common.ALL_RANKS_VIEW:
-        return _all_ranks_summary(evidence, batch_rank=rank)
+        return _ev_summary._all_ranks_summary(evidence, batch_rank=rank)
     return incident_summary(evidence)
 
 

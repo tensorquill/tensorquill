@@ -357,6 +357,16 @@ def test_batch_readers_agree(tmp_path, monkeypatch, capsys):
     assert "batch" not in mcp.get_incident(source, {"rank": 2, "id": item["id"]})["incident"]
     assert mcp.get_incident(source, {"id": item["id"]})["incident"]["batch"]["rank"] == 0
 
+    # The measured numbers still belong to the representative, even for a peer's batch.
+    group = view["incident_groups"][0]
+    group["incident"]["step_skipped"] = group["incident"]["batch"]["step_skipped"] = True
+    group["numbers_differ"] = True
+    source = mcp.Source(ev.write_evidence(view, tmp_path / "skipped.evidence.json"))
+    for tool in (mcp.list_incidents, mcp.get_all_ranks_status):
+        [peer] = tool(source, {"rank": 1})["incidents"]
+        assert peer["step_skipped"] and peer["batch"]["step_skipped"] is False
+        assert "rank 0" in peer["note"] and "rank 1" in peer["note"]
+
 
 def test_a_legacy_report_never_borrows_the_group_representatives_batch(tmp_path):
     view = paired(tmp_path / "paired")

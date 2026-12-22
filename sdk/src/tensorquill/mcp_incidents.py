@@ -26,7 +26,7 @@ from .mcp_render import (
     _entries,
     _proven,
     _brief,
-    _selected_batch,
+    _select_batch,
     _not_checked,
     _kinds,
     _summary,
@@ -294,12 +294,7 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
         answer["ranks"] = {"on_ranks": "the run as a whole"}
     if incident.get("kind") in _ev_common._BATCH_KINDS:
         incident = dict(incident)
-        batch = _selected_batch(entry, rank)
-        if batch is None:
-            incident.pop("batch", None)
-            answer["note"] = _ev_common._BATCH_UNAVAILABLE
-        else:
-            incident["batch"] = batch
+        _select_batch(entry, rank, incident, answer)
         own = rank if rank is not None else (group or {}).get("incident_rank", opened["source"].get("rank"))
         state = opened["evidence"].get("run_state")
         if isinstance(state, dict):
