@@ -3,7 +3,7 @@ import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { livenessLead } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
-  earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, unreportedRanks, upToDate,
+  earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
@@ -42,7 +42,7 @@ export function runStanding(options) {
   const look = incidents.length > 0 || runState === "unhealthy" || stopped !== null;
   const behind = reported > 0 && !unreported.length && judged !== null && judged < last;
   let why = "";
-  if (!reported) why = "no judge has reported";
+  if (!reported) why = earlierReports(ranks).length ? "no current report" : "no judge has reported";
   else if (unreported.length) why = plural(unreported.length, "rank has", "ranks have") + " no current report";
   else if (omitted) why = plural(omitted, "rank was", "ranks were") + " not read (the summary lists the first " + formatStep(ranks.length) + ")";
   else if (readingWhy(options.reading)) why = readingWhy(options.reading);
@@ -82,7 +82,21 @@ export function verdictLines(options) {
       " of an earlier attempt), so nothing here says whether the run is healthy."
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
-  if (!standing.reported) detector = noJudge;
+  if (!standing.reported && (options.ranks || []).some(reportMatchesAttempt)) {
+    const stopped = options.ranks.filter(reportMatchesAttempt).map((rank) => rank.rank);
+    const earlier = [];
+    const missing = [];
+    for (const rank of options.ranks) {
+      if (reportMatchesAttempt(rank)) continue;
+      if (rank.entry && typeof rank.report?.last_step === "number" && rank.report.attempt !== (rank.entry.attempt ?? 0)) {
+        earlier.push(rank.rank);
+      } else missing.push(rank.rank);
+    }
+    detector = "Capture stopped on " + rankList(stopped) + ". No rank has a current report from the judge. Later coverage is unknown.";
+    if (earlier.length) detector += " " + capital(rankList(earlier)) + (earlier.length === 1 ? " has a report" : " have reports") +
+      " of an earlier attempt.";
+    if (missing.length) detector += " No matching report for " + rankList(missing) + ".";
+  } else if (!standing.reported) detector = noJudge;
   else if (detected.length) {
     detector = withClause(verdictSentence({ incidents: detected, parts, first, last }));
     if (standing.unreported.length) detector += " " + capital(plural(standing.unreported.length, "rank has", "ranks have")) +
@@ -145,6 +159,7 @@ export function judgedFact(options) {
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!(ranks || []).some(hasCurrentReport)) {
+    if ((ranks || []).some(reportMatchesAttempt)) return "unknown after capture stopped";
     return earlierReports(ranks).length ? "not judged: no rank has a current report" : "not judged: no judge has reported";
   }
   const unreported = unreportedRanks(ranks);
@@ -160,7 +175,10 @@ export function judgedFact(options) {
 
 export function incidentsNote(options) {
   const judged = (options.ranks || []).some(hasCurrentReport);
-  if (!options.count && !judged && earlierReports(options.ranks).length) return "None reported for the ranks' latest attempts.";
+  if (!judged && earlierReports(options.ranks).length) {
+    if ((options.ranks || []).some(reportMatchesAttempt)) return "Capture stopped. Later updates are unknown.";
+    return options.count ? "No current judge report is available." : "None reported for the ranks' latest attempts.";
+  }
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!options.count && judged && omitted) return "None in the steps judged on the ranks read; " + omittedWords(omitted) + ".";
   if (!options.count) return judged ? "None in the steps judged." : "None reported: no judge has looked at this run.";

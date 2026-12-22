@@ -1,7 +1,7 @@
 import { formatStep, joinWords, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classOf } from "./kinds.js";
 import { incidentSpan } from "./incidents.js";
-import { earlierReports, hasCurrentReport, omittedWords, unreportedRanks } from "./reports.js";
+import { earlierReports, hasCurrentReport, omittedWords, reportMatchesAttempt, unreportedRanks } from "./reports.js";
 
 export function niceTicks(first, last, count) {
   if (!(last > first) || count < 1) return [first];
@@ -68,7 +68,9 @@ export function ribbonCaptionText(options) {
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   const unreported = unreportedRanks(ranks);
   let text;
-  if (!(ranks || []).some(hasCurrentReport)) text = earlierReports(ranks).length
+  if (!(ranks || []).some(hasCurrentReport)) text = (ranks || []).some(reportMatchesAttempt)
+    ? "Capture stopped. No current report covers the dashed outline."
+    : earlierReports(ranks).length
     ? "No step judged for the ranks' latest attempts (the dashed outline)." : "No step judged yet (the dashed outline).";
   else if (unreported.length) text = "No step is judged for every rank: " + rankList(unreported) + " " + (unreported.length === 1 ? "has" : "have") +
     " no current report (the dashed outline).";

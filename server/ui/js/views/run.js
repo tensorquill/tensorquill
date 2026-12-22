@@ -1,6 +1,6 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKeys, incidentsNote, incidentSentence,
+  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, plural, provenLabel, rankText, ribbonCaptionText, routeHash, serverLines,
   stepText, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
@@ -10,6 +10,7 @@ import { breakable, capital, drawFreshness, failed, freshness, loading, markLast
 
 const FIRST_ROWS = 10;
 const opened = new Set();
+const disclosureKeys = new WeakMap();
 
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, title: route.run }]);
@@ -51,7 +52,11 @@ function follow(target, route, ctx) {
 export function draw(target, data, route, stale) {
   const known = lastKnown(stale, Date.now());
   const live = known.live(isLive(data.summary.state));
-  target.replaceChildren(...build(data, route, live, known));
+  const expanded = new Set();
+  for (const fold of target.querySelectorAll("details.related")) {
+    if (fold.open) expanded.add(disclosureKeys.get(fold));
+  }
+  target.replaceChildren(...build(data, route, live, known, expanded));
   if (typeof data.readAt === "number") {
     for (const line of target.querySelectorAll(".freshness")) {
       line.setAttribute("data-read-ms", String(data.readAt));
@@ -78,7 +83,7 @@ export function signature(data) {
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading];
 }
 
-function build(data, route, live, known) {
+function build(data, route, live, known, expanded) {
   const parts = checkedParts(data.reports, data.incidents, data.status);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null)];
   const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
@@ -92,7 +97,7 @@ function build(data, route, live, known) {
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),
     h("p", { class: "ribbon-caption", "aria-live": "polite" })));
-  out.push(incidentsPart(data, route, known));
+  out.push(incidentsPart(data, route, known, expanded));
   if (data.hasJudge) out.push(checkedPart(parts, data, known));
   out.push(factsPart(data, route, known, parts));
   return out;
@@ -115,7 +120,7 @@ export function ribbonCaption(target, data, known) {
   return caption;
 }
 
-function incidentsPart(data, route, known) {
+function incidentsPart(data, route, known, expanded) {
   const section = h("section", { class: "part", "aria-labelledby": "incidents-head" },
     h("h2", { id: "incidents-head" }, "Incidents", h("span", { class: "count" }, formatStep(data.incidents.length))));
   const note = known.fact(incidentsNote({ ranks: data.ranks, count: data.incidents.length, omitted: data.summary.ranks_omitted }));
@@ -123,15 +128,31 @@ function incidentsPart(data, route, known) {
   if (!data.incidents.length) return section;
   const list = h("ol", { class: "rows" });
   const key = route.run;
-  const shown = opened.has(key) ? data.incidents.length : Math.min(FIRST_ROWS, data.incidents.length);
-  const keys = incidentKeys(data.incidents);
-  data.incidents.slice(0, shown).forEach((incident, index) => list.append(incidentRow(incident, keys[index], route.run, known, data.ranks)));
+  const rows = incidentRows(key, data.incidents);
+  let shown = opened.has(key) ? rows.length : Math.min(FIRST_ROWS, rows.length);
+  if (expanded.size) rows.forEach((row, index) => {
+    if (expanded.has(row.key)) shown = Math.max(shown, index + 1);
+  });
+  const append = (row) => {
+    const member = (item) => incidentRow(item, incidentKey(item), key, known, data.ranks);
+    const lead = member(row.members[0]);
+    if (row.label) {
+      const details = h("details", { class: "related" }, h("summary", null, row.label),
+        h("ol", { class: "rows" }, row.members.slice(1).map(member)));
+      disclosureKeys.set(details, row.key);
+      details.open = expanded.has(row.key);
+      lead.append(details);
+    }
+    list.append(lead);
+  };
+  rows.slice(0, shown).forEach(append);
   section.append(list);
-  if (shown < data.incidents.length && !known.stale) {
-    const more = h("button", { type: "button", class: "more" }, "Show " + formatStep(data.incidents.length - shown) + " more");
+  if (shown < rows.length && !known.stale) {
+    const remaining = rows.slice(shown).reduce((total, row) => total + row.members.length, 0);
+    const more = h("button", { type: "button", class: "more" }, "Show " + formatStep(remaining) + " more");
     on(more, "click", () => {
       opened.add(key);
-      data.incidents.slice(shown).forEach((incident, at) => list.append(incidentRow(incident, keys[shown + at], route.run, known, data.ranks)));
+      rows.slice(shown).forEach(append);
       more.remove();
       const next = list.children[shown] && list.children[shown].querySelector("a");
       if (next) next.focus();

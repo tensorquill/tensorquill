@@ -35,7 +35,7 @@ function ribbonSvg(width, options) {
   const notches = notchMarks(options.notches || [], layout, first, last).map((notch) => Object.assign(notch, { words: say(notch.words) }));
   const height = layout.height + AXIS;
   const label = "The run's steps " + formatStep(first) + " to " + formatStep(last) + ", with " +
-    plural(incidents.length, "incident", "incidents") + (layout.open ? "; steps " + formatStep(layout.open.first) + " on are not judged yet" : "") +
+    plural(incidents.length, "incident", "incidents") + (layout.open ? "; dashed outline over " + stepText(layout.open.first, layout.open.last) : "") +
     notchLabel(notches.length) + ". The list of incidents below says each.";
   const svg = s("svg", { class: "ribbon" + (emphasis !== null && emphasis !== undefined ? " has-emphasis" : ""), width, height,
     viewBox: "0 0 " + width + " " + height, role: "group", "aria-label": label });
@@ -63,7 +63,7 @@ function ribbonSvg(width, options) {
   }
   if (layout.open) {
     svg.append(s("rect", { class: "open", x: layout.open.x + 0.5, y: 2.5, width: Math.max(1, layout.open.w - 1), height: layout.height - 5 },
-      s("title", null, "Not judged yet: " + stepText(layout.open.first, layout.open.last))));
+      s("title", null, stepText(layout.open.first, layout.open.last))));
   }
   const tell = (element, words) => {
     if (!caption) return;

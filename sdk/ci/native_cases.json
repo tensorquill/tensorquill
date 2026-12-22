@@ -1438,6 +1438,14 @@
     "batch coverage names skips, stops, lag, missing reports and missing identities",
     "the incident list and record show the same partial batch and sample IDs are only text",
     "a stop after rollback cannot make the previous attempt’s batch look current",
-    "a malformed or contradictory batch cannot expose sample content in the record panel"
+    "a malformed or contradictory batch cannot expose sample content in the record panel",
+    "a stopped rank keeps the report from its own attempt",
+    "late findings keep the affected update and the most severe lead",
+    "a rollback and a peer retain separate incident links",
+    "only a shared update and full batch hash group findings",
+    "grouped run text stays text",
+    "a collapsed group keeps partial evidence and stopped and missing ranks visible",
+    "replay and refresh preserve the same members and disclosure",
+    "each grouped finding opens its original record"
   ]
 }
