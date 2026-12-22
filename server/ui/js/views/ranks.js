@@ -1,6 +1,6 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { ago, formatStep, isLive, lastKnown, rankColumns, rankMark, rankNotes, ranksSentence, routeHash, stateWords } from "../logic.js";
+import { ago, formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, routeHash, stateWords } from "../logic.js";
 import { capital, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -39,11 +39,13 @@ export function draw(target, model, route, stale) {
   const { status } = model;
   const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
   const written = status && typeof status.written_at_ms === "number" ? status.written_at_ms : null;
-  const live = known.live(model.ranks.some((rank) => isLive((statusRanks.get(rank.rank) || rank).state)));
+  const live = known.live(knownRanks(model.ranks, status).some((rank) => isLive(rank.state)));
+  const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
   const drawList = () => {
     const ranks = model.ranks;
+    headline.textContent = known.lead(ranksHeadline(ranks, status, Boolean(model.token)));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
     const hosts = heads.includes("Host");
@@ -56,7 +58,7 @@ export function draw(target, model, route, stale) {
   drawList();
   const view = [
     freshness(null, live, "", stale),
-    h("h1", { class: "headline" }, known.lead(ranksSentence(model.ranks.map((rank) => Object.assign({}, rank, { state: (statusRanks.get(rank.rank) || rank).state }))))),
+    headline,
     h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
     list,
     hostNote,

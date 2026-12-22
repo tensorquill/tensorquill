@@ -1006,6 +1006,13 @@ export const tests = {
       "1 of 3 ranks is live, 1 finished; rank 2 is silent at step 3.");
     equal(L.ranksSentence([rank(0, "capture_stopped", 9)]), "Rank 0's capture stopped at step 9.");
     equal(L.ranksSentence([]), "No rank of this run has been seen yet.");
+    // While the listing has a further page and nothing names the ranks on it, the sentence covers the ranks listed.
+    equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)], true), "All of the 2 ranks listed are live; the run holds more ranks.");
+    equal(L.ranksSentence([rank(0, "active", 9), rank(1, "lost", 3)], true),
+      "1 of the 2 ranks listed is live; rank 1 was lost at step 3; the run holds more ranks.");
+    const status = { ranks: [rank(0, "active", 9), rank(1, "silent", 3)] };
+    equal(L.ranksHeadline([rank(0, "finished", 9)], status, true), "1 of 2 ranks is live; rank 1 is silent at step 3.");
+    equal(L.ranksHeadline([rank(0, "finished", 9)], null, true), "All of the 1 rank listed finished; the run holds more ranks.");
   },
 
   "what was checked is split in three from every rank's report"() {

@@ -90,18 +90,32 @@ function lowerFirst(text) {
   return /^(All|Its) /.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
-export function ranksSentence(ranks) {
+export function knownRanks(listed, status) {
+  const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
+  const ranks = listed.map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
+  for (const rank of listed) watched.delete(rank.rank);
+  return [...ranks, ...watched.values()];
+}
+
+export function ranksHeadline(listed, status, more) {
+  const ranks = knownRanks(listed, status);
+  return ranksSentence(ranks, more && ranks.length === listed.length);
+}
+
+export function ranksSentence(ranks, more) {
   const total = ranks.length;
   if (total === 0) return "No rank of this run has been seen yet.";
+  const counted = more ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
+  const all = more ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
   const count = (states) => ranks.filter((rank) => states.includes(rank.state)).length;
   const live = count(LIVE_STATES);
   const finished = count(["finished"]);
   const parts = [];
-  if (finished === total) parts.push(total === 1 ? "Its one rank finished" : "All " + formatStep(total) + " ranks finished");
-  else if (live === total) parts.push(total === 1 ? "Its one rank is live" : "All " + formatStep(total) + " ranks are live");
+  if (finished === total) parts.push(all + " finished");
+  else if (live === total) parts.push(all + (total === 1 ? " is live" : " are live"));
   else {
-    if (live > 0) parts.push(formatStep(live) + " of " + plural(total, "rank", "ranks") + (live === 1 ? " is live" : " are live"));
-    if (finished > 0) parts.push((live > 0 ? "" : formatStep(finished) + " of " + plural(total, "rank", "ranks") + " ") +
+    if (live > 0) parts.push(formatStep(live) + " of " + counted + (live === 1 ? " is live" : " are live"));
+    if (finished > 0) parts.push((live > 0 ? "" : formatStep(finished) + " of " + counted + " ") +
       (live > 0 ? formatStep(finished) + " finished" : "finished"));
   }
   const troubled = ranks.filter((rank) => ATTENTION_STATES.includes(rank.state));
@@ -115,5 +129,5 @@ export function ranksSentence(ranks) {
   if (others > 0 && parts.length === 0 && named.length === 0) parts.push(plural(others, "rank is", "ranks are") + " in no state the server names");
   let sentence = parts.join(", ");
   if (named.length) sentence = sentence ? sentence + "; " + joinWords(named) : capital(joinWords(named));
-  return sentence + ".";
+  return sentence + (more ? "; the run holds more ranks." : ".");
 }
