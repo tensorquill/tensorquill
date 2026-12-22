@@ -146,6 +146,11 @@ function expertExtremes(matrix, expert) {
 export function heatmapSummary(matrix, spec, layout) {
   const router = spec.router;
   if (!matrix || !finite(matrix.experts) || !Array.isArray(matrix.columns)) {
+    if (matrix && matrix.left_out > 0) {
+      return ["The store holds counts of router " + router + " in these steps on this rank, and none of them could be drawn: " +
+        plural(matrix.left_out, "step's counts", "steps' counts") + " are null or empty, or hold a count that is null or negative, the first at step " +
+        formatStep(matrix.first_left_out) + "."];
+    }
     const byLayer = /^layer-\d+$/.test(router);
     return ["The store holds no counts of router " + router + " in these steps on this rank" +
       (byLayer ? "; the report names it by its layer's place, which is not a name the capture stores." : ".")];

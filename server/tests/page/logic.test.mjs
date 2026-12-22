@@ -565,6 +565,10 @@ export const tests = {
     if (text.includes("Fewest tokens")) throw new Error("the fewest is the named expert, said once");
     const none = L.heatmapSummary({ experts: null, columns: [] }, { router: "layer-03", named: [] }).join(" ");
     if (!none.includes("no counts of router layer-03") || !none.includes("by its layer's place")) throw new Error(none);
+    // As the server answers for a router whose list of counts was empty, or held a null, at each of five steps.
+    const unread = { router: "g", experts: null, from_step: null, to_step: null, width: null, columns: [], of: 0, left_out: 5, first_left_out: 3 };
+    equal(L.heatmapSummary(unread, { router: "g", named: [] }), ["The store holds counts of router g in these steps on this rank, and none of them could be drawn: " +
+      "5 steps' counts are null or empty, or hold a count that is null or negative, the first at step 3."]);
     equal(L.heatmapCellText(matrix, 1, 2), "Expert 3, steps 10 to 19: lowest 0% and highest 25% of a step's tokens; 25% over the column (an even share is 25%).");
     equal(L.heatmapCellText(matrix, 2, 0), "Expert 1, steps 20 to 29: no counts stored.");
     equal(L.heatmapCellText(matrix, 3, 0), "Expert 1, steps 30 to 39: no token routed.");
