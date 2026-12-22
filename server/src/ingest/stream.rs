@@ -161,6 +161,7 @@ impl Ingest {
             if key.is_none() {
                 if let Some(descriptor) = &message.inner.flight_descriptor {
                     let parsed = parse_descriptor(descriptor)?;
+                    self.own_folder(&parsed.0)?;
                     self.told(&parsed, Comeback::Unknown, || {
                         self.watchdog.stream_opened(&parsed, Instant::now())
                     });
@@ -261,6 +262,7 @@ impl Ingest {
         app_metadata: &[u8],
         ack: &AckSender,
     ) -> Result<(bool, Option<RankEnd>), Status> {
+        self.own_folder(&key.0)?;
         let mut metadata = batch_metadata(key, app_metadata)?;
         check_unique_fields(&batch)?;
         if let Some(keepalive) = keepalive_of(&batch, &metadata) {

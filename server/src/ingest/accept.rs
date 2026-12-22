@@ -590,8 +590,10 @@ impl Ingest {
     /// rows that `claim`'s process sent, just before it. A new place is written to `attempts.json`
     /// before anything of it is taken: when the write fails, nothing is placed and the caller is
     /// refused with `UNAVAILABLE`, which its sender retries (decided Nov 19, 2026). The order the
-    /// server acknowledged is then always the one a restarted server reads.
+    /// server acknowledged is then always the one a restarted server reads. A run whose folder is another run's is
+    /// refused first (a folder's beat or end marker comes here with nothing before it).
     pub(super) async fn place(&self, key: &Key, claim: Option<i64>, rows: &[i64]) -> Result<(), Status> {
+        self.own_folder(&key.0)?;
         let lock = locked(&self.order_locks).entry(key.clone()).or_default().clone();
         let _held = lock.lock().await;
         self.load_order(key).await?;

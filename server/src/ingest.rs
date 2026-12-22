@@ -802,6 +802,14 @@ impl Ingest {
         self.store_id.get_or_try_init(|| self.storage.store_id()).await.cloned()
     }
 
+    /// Refuses the run `run_id` with `INVALID_ARGUMENT` when its folder in the store is another run's, whose ID differs
+    /// only in the case of a letter ([`Storage::own_folder`]).
+    fn own_folder(&self, run_id: &str) -> Result<(), Status> {
+        self.storage
+            .own_folder(run_id)
+            .map_err(|taken| Status::invalid_argument(taken.to_string()))
+    }
+
     /// Every message read from a `DoPut` stream's transport since the server started: a stream reads at most one
     /// message ahead of the batch it is taking (`run_stream`), so a slow store holds back the sender (lane S2).
     pub fn messages_received(&self) -> u64 {

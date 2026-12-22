@@ -23,8 +23,9 @@ pub const MANIFEST_FILE: &str = "run.json";
 impl Storage {
     /// Replaces `runs/<run_id>/watchdog.json`, the run's progress status. One `PUT`: a reader
     /// sees the old document or the new one, never a mixture, on local disk (`object_store`
-    /// writes a temporary file and renames it), S3 and GCS alike.
+    /// writes a temporary file and renames it), S3 and GCS alike. Never another run's ([`Storage::own_folder`]).
     pub async fn write_status(&self, run_id: &str, document: &serde_json::Value) -> Result<(), Error> {
+        self.own_folder(run_id)?;
         let path = self.status_path(run_id);
         let bytes = Bytes::from(serde_json::to_vec_pretty(document)?);
         self.store.put(&path, PutPayload::from(bytes.clone())).await?;

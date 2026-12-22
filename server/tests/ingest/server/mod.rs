@@ -649,12 +649,15 @@ mod store {
             Self: 'async_trait,
         {
             async move {
+                // In capitals too: a server asks by them whether the store folds case.
+                if location.as_ref().eq_ignore_ascii_case("store.json") {
+                    if !options.head {
+                        self.knobs.store_id_gets.fetch_add(1, Ordering::SeqCst);
+                    }
+                    return self.inner.get_opts(location, options).await;
+                }
                 if options.head {
                     self.knobs.heads.fetch_add(1, Ordering::SeqCst);
-                }
-                if location.as_ref() == "store.json" {
-                    self.knobs.store_id_gets.fetch_add(1, Ordering::SeqCst);
-                    return self.inner.get_opts(location, options).await;
                 }
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_gets.fetch_add(1, Ordering::SeqCst);
@@ -788,6 +791,7 @@ mod review6_store;
 mod round3_store;
 mod round5_store;
 mod round6_store;
+mod run_id_case;
 mod store_writes;
 mod streams;
 mod watchdog;
