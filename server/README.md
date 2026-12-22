@@ -69,9 +69,10 @@ others in `missing_ranks_omitted`. The ranks a run is expected to have follow th
 newest attempt declares: a job started again with fewer ranks is judged by its own, and the ranks of
 the larger job before it are left out of the status. They are still judged, and the run can read
 `stalled`, when the job was started again on one rank and its files are read only after that:
-separate processes that each say a world of one leave the same files. So are they when the server
-saw only heartbeats of the larger job, before its first step, and reads its rows after the smaller
-one began.
+separate processes that each say a world of one leave the same files. So can they be in two more
+cases: the larger job, or its newest attempt, had sent only heartbeats when the smaller one took its
+place, or the server was started again after the smaller job had logged scalars and before its first
+step.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
