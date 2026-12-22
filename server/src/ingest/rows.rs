@@ -279,7 +279,7 @@ fn split_scalar_rows(batch: RecordBatch) -> Result<(RecordBatch, Option<RecordBa
             column: Some(SEQ_COLUMN),
             status: Status::invalid_argument(format!(
                 "column `{SEQ_COLUMN}` is {}, not {}; the batch is refused",
-                column.data_type(),
+                crate::proof::shortened(&column.data_type().to_string()),
                 DataType::Int64
             )),
         });

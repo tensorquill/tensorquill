@@ -1393,7 +1393,7 @@ fn batch_metadata(key: &Key, app_metadata: &[u8]) -> Result<BatchMetadata, Statu
     let metadata: BatchMetadata = serde_json::from_slice(app_metadata).map_err(|error| {
         match integer_over(app_metadata, "world_size", crate::watchdog::world_size_taken) {
             Some(world_size) => world_refused(world_size),
-            None => Status::invalid_argument(format!("bad app_metadata: {error}")),
+            None => Status::invalid_argument(format!("bad app_metadata: {}", shortened(&error.to_string()))),
         }
     })?;
     if !SCHEMA_VERSIONS.contains(&metadata.schema_version) {

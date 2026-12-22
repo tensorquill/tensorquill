@@ -294,7 +294,10 @@ impl FlightService for IngestService {
                 rank < i64::from(crate::watchdog::MAX_RANKS)
             }) {
                 Some(rank) => Status::invalid_argument(over_the_limit(rank, "the heartbeat is not taken")),
-                None => Status::invalid_argument(format!("bad heartbeat: {error}")),
+                None => Status::invalid_argument(format!(
+                    "bad heartbeat: {}",
+                    crate::proof::shortened(&error.to_string())
+                )),
             }
         })?;
         if !crate::read::possible_run_id(&beat.run_id) || beat.rank < 0 {
