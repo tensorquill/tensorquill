@@ -1175,7 +1175,8 @@ def _build_evidence(
         **({"watchdog": {**{k: status[k] for k in (
             "summary", "written_at_ms", "world_size", "pauses", "recommended_silent_seconds",
             "silent_floor_seconds", "critical_seconds",
-        ) if k in status}, **_ev_status._clock_said(status)}} if status else {}),
+        ) if k in status}, **_ev_status._rank_dropped_rows_said(status, ranks[0] if ranks else rank),
+                         **_ev_status._clock_said(status)}} if status else {}),
     }
     if unread_from is not None:
         for kind in unread_from.get("kinds") or ():

@@ -55,7 +55,7 @@ def _status_stamp(status: Mapping[str, Any] | None, status_age: float | None) ->
 _STATUS_SHOWN = ("world_size", "silent_floor_seconds", "critical_seconds")
 
 _RANK_SAID = ("dropped_rows", "dropped_row_keys", "refused_batches", "refused_batch_keys", "rows_not_newer",
-              "late_steps_confirmed")
+              "late_steps_confirmed", "lines_skipped", "lines_left_out", "scalars_not_newer", "ended")
 
 
 def _not_stored_stamp(status: Mapping[str, Any] | None) -> tuple[Any, ...]:
