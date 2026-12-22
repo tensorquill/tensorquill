@@ -41,6 +41,13 @@ export function firstStepRank(ranks) {
   return numbers.length ? Math.min(...numbers) : null;
 }
 
+// The step a run's stored steps begin at: the lowest that a rank read so far begins at, by the first rows read (`starts`) and by the
+// attempts read of each rank.
+export function firstStored(starts, attempts) {
+  const steps = [...starts.map((row) => row?.step), ...attempts.map((rank) => rank.segments[0]?.first)].filter((step) => typeof step === "number");
+  return steps.length ? Math.min(...steps) : 0;
+}
+
 export function judgeHint(ranks) {
   if ((ranks || []).some(reportMatchesAttempt)) return null;
   if (earlierReports(ranks).length) return { command: false, text: "The judge has not yet reported on the ranks' latest attempts." };

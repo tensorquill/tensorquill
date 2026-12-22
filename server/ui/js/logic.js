@@ -10,12 +10,12 @@ export {
   readsAgain, STATE_WORDS, stateWords,
 } from "./logic/ranks.js";
 export {
-  batchDisplay, capSentence, findIncident, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
+  batchDisplay, capSentence, findIncident, firstStepRanks, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
   locationText, mergeIncidents, noScalarSentence, rankText, scalarRows, SENTENCE_CAP, stoppedRanks,
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";
 export {
-  earlierReports, earlierWords, firstStepRank, hasCurrentReport, joinRanks, judgedThrough, judgeHint, readingSentence, readingWhy,
+  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, joinRanks, judgedThrough, judgeHint, readingSentence, readingWhy,
   reportMatches, reportsReadNote, unreportedRanks,
 } from "./logic/reports.js";
 export {

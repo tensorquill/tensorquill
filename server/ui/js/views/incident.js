@@ -73,7 +73,7 @@ export async function render(target, route, ctx, again) {
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
   let data;
   try {
-    data = await loadRun(route.run, { reports: false });
+    data = await loadRun(route.run, { reports: false, incident: route.key });
   } catch (error) {
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);

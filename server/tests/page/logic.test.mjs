@@ -908,6 +908,15 @@ export const tests = {
     equal(L.firstStepRank([]), null);
   },
 
+  "a run begins at the lowest first step of the ranks read"() {
+    const ranks = [{ rank: 3 }, { rank: 1 }, { rank: 2 }];
+    equal(L.firstStepRanks(ranks, [{ rank: 3, step: 4 }, { rank: 0, step: 5 }], { ranks: [{ rank: 5 }, { rank: 6 }] }), [1, 3, 5]);
+    equal(L.firstStepRanks(ranks, [{ rank: 1, step: 4 }], null), [1], "a rank is asked once");
+    equal(L.firstStepRanks([], [{ rank: 1, step: 4 }], null), []);
+    const attempts = [{ rank: 0, segments: [] }, { rank: 1, segments: [{ attempt: 1, first: 5, replaced: null }, { attempt: 2, first: 40, replaced: null }] }];
+    equal([L.firstStored([{ step: 60 }, null], []), L.firstStored([{ step: 60 }], attempts), L.firstStored([null], [])], [60, 5, 0]);
+  },
+
   "every verdict form says when the judge is behind"() {
     const parts = { fired: [], clear: ["a"], notChecked: [] };
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [] };

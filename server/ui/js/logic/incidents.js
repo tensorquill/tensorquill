@@ -1,6 +1,6 @@
 import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
-import { currentWeighting, reportMatchesAttempt } from "./reports.js";
+import { currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
 import { neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -265,6 +265,14 @@ export function mergeIncidents(rankIncidents, status, reports) {
 function rankNumbers(list) {
   if (!Array.isArray(list)) return [];
   return list.map((item) => (item && typeof item === "object" ? item.rank : item)).filter((value) => typeof value === "number" && Number.isFinite(value));
+}
+
+// The ranks whose first stored rows tell where a run begins, as far as a view that does not read every rank can: the lowest numbered,
+// that of the run's first incident and that of the incident shown.
+export function firstStepRanks(ranks, incidents, shown) {
+  const of = (incident) => rankNumbers([incident?.rank, ...rankNumbers(incident?.group), ...rankNumbers(incident?.ranks)])[0];
+  const lowest = firstStepRank(ranks);
+  return lowest === null ? [] : [...new Set([lowest, of(incidents[0]), of(shown)])].filter((rank) => rank !== undefined);
 }
 
 function addressKey(incident) {

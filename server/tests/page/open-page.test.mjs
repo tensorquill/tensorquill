@@ -612,4 +612,49 @@ export const tests = {
     await shell.refresh();
     equal(text(".verdict"), "Rank 1 was silent at step 3 and is reconnecting; 1 of 2 ranks is live.");
   }),
+
+  "a run is shown from the first step that any of its ranks stores": onOpenPage(async (page) => {
+    // Rank 0's records begin at step 60, rank 1's at step 0 and rank 2's at step 40; rank 1 has the run's first incident.
+    const begins = { 0: 60, 1: 0, 2: 40 };
+    const nan = { ...NAN, rank: 1, step: 10, sentence: "NaN at step 10 in the total gradient norm." };
+    const late = { ...NAN, rank: 2, step: 50, sentence: "NaN at step 50 in the total gradient norm." };
+    const store = (run, options) => {
+      const answers = runAnswers(run, { state: "finished", ranks: [0, 1, 2], last: 99, ...options });
+      return page.serve((path) => {
+        const rank = path.match(/\/ranks\/(\d)\/rows/);
+        return rank ? { rows: [{ step: begins[rank[1]], attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : answers(path);
+      });
+    };
+    const stored = (main) => {
+      const facts = Array.from(main.querySelector(".facts").children, (node) => node.textContent);
+      return facts[facts.indexOf("Steps stored") + 1];
+    };
+    const ribbon = (main) => main.querySelector(".ribbon").getAttribute("aria-label").split(",")[0];
+    store("begins-clear");
+    const clear = await page.open({ view: "run", run: "begins-clear" }, { polls: false });
+    equal(clear.text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 99.");
+    equal(stored(clear.main), "steps 0 to 99");
+    store("begins-nan", { incidents: [nan, late], runState: "unhealthy" });
+    const run = await page.open({ view: "run", run: "begins-nan" }, { polls: false });
+    equal(run.text(".verdict"), "Unhealthy: 2 invariants broken, the first at step 10.");
+    equal([stored(run.main), ribbon(run.main)].join(" | "), "steps 0 to 99 | The run's steps 0 to 99");
+    // The incident page reads the first rows of the lowest rank, of the first incident's and of its own incident's.
+    const last = { ...nan, step: 70 };
+    for (const [incident, incidents] of [[nan, [nan, late]], [late, [nan, late]], [last, [late, last]]]) {
+      const asked = store("begins-nan", { incidents, runState: "unhealthy" });
+      const { main } = await page.open({ view: "incident", run: "begins-nan", key: L.incidentKey(incident) }, { polls: false });
+      equal(ribbon(main), "The run's steps 0 to 99", "the incident of step " + incident.step);
+      check(asked.some((path) => path.includes("/ranks/" + incident.rank + "/series?") && path.includes("from_step=0&")), "the chart's read: " + asked.join(" "));
+    }
+    // A rank whose first row cannot be read leaves the run where the others begin.
+    const answers = runAnswers("begins-busy", { state: "finished", ranks: [0, 1, 2], last: 99, incidents: [nan], runState: "unhealthy" });
+    page.serve((path) => (path.includes("/ranks/1/rows") ? BUSY : path.includes("/rows") ? { rows: [{ step: 60, attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : answers(path)));
+    equal(stored((await page.open({ view: "run", run: "begins-busy" }, { polls: false })).main), "steps 60 to 99", "rank 1 cannot be read");
+    // The small ribbon of the runs list draws the incident at its step too, a tenth of 160 in.
+    const listed = runAnswers("begins-list", { state: "finished", ranks: [0, 1, 2], last: 99, incidents: [nan], runState: "unhealthy" });
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "begins-list", state: "finished", last_step: 99, ranks: 3, status_written_ms: 1, incidents: { invariant: 1 } }] }
+      : path.includes("/rows") ? { rows: [{ step: begins[path.match(/ranks\/(\d)/)[1]], attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : listed(path));
+    const { main } = await page.open({ view: "runs" }, { polls: false });
+    equal(Number(main.querySelector(".mini-ribbon").querySelector(".span-invariant").getAttribute("x")), 16, "the runs list");
+  }),
 };

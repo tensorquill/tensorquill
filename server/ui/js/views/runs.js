@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
   runsCounts, runsReadNote, runsSentence, sortRuns,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -82,11 +82,11 @@ async function readRun(run) {
     read(apiPath("runs", id, "status"), { missing: true }),
     read(apiPath("runs", id, "incidents"), { missing: true }),
   ]);
+  const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
+    (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
   let first = 0;
   try {
-    const lowest = firstStepRank(Array.isArray(summary.ranks) ? summary.ranks : []);
-    const rows = lowest === null ? null : await read(apiPath("runs", id, "ranks", lowest, "rows") + "?page_size=1", { missing: true });
-    if (rows && Array.isArray(rows.rows) && rows.rows.length) first = rows.rows[0].step;
+    first = firstStored(await firstRows(id, summary.ranks, incidents), []);
   } catch (error) {
     first = 0;
   }
@@ -95,8 +95,7 @@ async function readRun(run) {
     last: run.last_step,
     summary,
     status,
-    incidents: mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
-      (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank }))),
+    incidents,
     first,
     at: Date.now(),
     failed: null,
