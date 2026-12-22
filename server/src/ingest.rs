@@ -703,6 +703,9 @@ fn behind(at: (i64, i64), newest: (i64, i64)) -> bool {
     at.0 != newest.0 || at.1 < newest.1
 }
 
+/// A rank and the bytes of the quota its rows known of senders gone take (`Ingest::gone`).
+type GoneRows = (std::sync::Weak<tokio::sync::Mutex<RankBuffer>>, usize);
+
 pub struct Ingest {
     storage: Storage,
     config: IngestConfig,
@@ -714,6 +717,9 @@ pub struct Ingest {
     /// Set by `stop`: the timed flush and the status writer end after the round they are in.
     stopping: tokio::sync::watch::Sender<bool>,
     buffers: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<RankBuffer>>>>,
+    /// The ranks that hold rows known of senders gone, with the bytes of the quota they take, the one noted longest ago
+    /// first ([`Ingest::note_gone`]). Taken with a rank's buffer held, so whoever holds it only tries a rank's lock.
+    gone: Mutex<Vec<GoneRows>>,
     watchdog: Watchdog,
     /// What was last written per run and when, so an unchanged status is not written again
     /// until `status_refresh` has passed.
@@ -820,6 +826,7 @@ impl Ingest {
             closed: AtomicBool::new(false),
             stopping: tokio::sync::watch::Sender::new(false),
             buffers: Mutex::new(HashMap::new()),
+            gone: Mutex::new(Vec::new()),
             store_id: tokio::sync::OnceCell::new(),
         })
     }
@@ -962,49 +969,102 @@ impl Ingest {
             .collect()
     }
 
+    /// Takes `more` out of the quota when at most `most` of it is taken, the rows known of senders gone given up for it
+    /// when that makes the room (`forget_gone`); whether it did.
+    fn take_room(&self, more: usize, most: usize, mut own: Option<&mut proving::Proofs>) -> bool {
+        while let Err(used) = self.used.try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            (used <= most).then_some(used + more)
+        }) {
+            if !self.forget_gone(used - most, own.as_deref_mut()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Notes what of the quota the rank `key` holds for rows of senders gone (`proving::Proofs::note_gone`): called once
+    /// every row of the rank is stored, by a flush or as a stream ends.
+    fn note_gone(&self, key: &Key, buffer: &mut RankBuffer) {
+        let bytes = buffer.proofs.note_gone(&buffer.owed);
+        let Some(rank) = locked(&self.buffers).get(key).map(Arc::downgrade) else {
+            return;
+        };
+        let mut gone = locked(&self.gone);
+        gone.retain(|(held, _)| held.strong_count() > 0 && !held.ptr_eq(&rank));
+        if bytes > 0 {
+            gone.push((rank, bytes));
+        }
+    }
+
+    /// Gives the quota back what the rows known of senders gone are charged, the ranks noted longest ago first and `own`,
+    /// the caller's, last, until `short` bytes are; whether any were. When all of them together would not do, none is
+    /// forgotten: a batch refused all the same would then be counted when it comes again. A rank in use is passed over,
+    /// never waited for.
+    fn forget_gone(&self, short: usize, own: Option<&mut proving::Proofs>) -> bool {
+        let mut gone = locked(&self.gone);
+        if gone.iter().map(|(_, bytes)| bytes).sum::<usize>() < short {
+            return false;
+        }
+        let mut given = 0;
+        gone.retain(|(rank, _)| {
+            if given >= short {
+                return true;
+            }
+            let Some(rank) = rank.upgrade() else { return false };
+            let Ok(mut buffer) = rank.try_lock() else { return true };
+            given += buffer.proofs.forget_gone();
+            false
+        });
+        if let (Some(own), true) = (own, given < short) {
+            given += own.forget_gone();
+        }
+        given > 0
+    }
+
     /// Whether a stream may read the message after the batch it is taking: when the quota has room for the batch, a
     /// message of `bytes`, which is then charged to it but for what its rows already are, and for a message of that
     /// size after it, charged once read (lane S2).
     fn room_ahead(&self, bytes: usize, tally: &StreamTally) -> bool {
         let mut in_hand = locked(&tally.in_hand);
         let owed = bytes.saturating_sub(in_hand.rows);
-        let quota = self.config.quota_bytes;
-        let room = self.used.try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-            (used + owed + bytes <= quota).then_some(used + owed)
-        });
-        if room.is_ok() {
+        let most = self.config.quota_bytes.checked_sub(owed + bytes);
+        let room = most.is_some_and(|most| self.take_room(owed, most, None));
+        if room {
             in_hand.charge = Reservation {
                 used: Some(self.used.clone()),
                 bytes: owed,
             };
         }
-        room.is_ok()
+        room
     }
 
     /// Takes the batch's bytes out of the quota, owned by the [`Reservation`] given back, or none when there is
     /// no room. A batch larger than the whole quota is let in when nothing else is buffered, so it cannot wait forever.
     fn reserve(&self, bytes: usize) -> Option<Reservation> {
-        self.reserve_out_of(&mut Reservation::default(), bytes)
+        self.reserve_out_of(&mut Reservation::default(), bytes, None)
     }
 
     /// [`Ingest::reserve`] for rows of the batch the stream of `tally` is taking, out of what the quota holds for that
-    /// batch first ([`InHand`]), so that a batch let in is never refused for its own charge.
-    fn reserve_rows(&self, bytes: usize, tally: &StreamTally) -> Option<Reservation> {
+    /// batch first ([`InHand`]), so that a batch let in is never refused for its own charge. `own` is the rank's.
+    fn reserve_rows(&self, bytes: usize, tally: &StreamTally, own: &mut proving::Proofs) -> Option<Reservation> {
         let mut in_hand = locked(&tally.in_hand);
-        let reserved = self.reserve_out_of(&mut in_hand.charge, bytes)?;
+        let reserved = self.reserve_out_of(&mut in_hand.charge, bytes, Some(own))?;
         in_hand.rows += bytes;
         Some(reserved)
     }
 
     /// Takes `bytes` out of `held`, a charge of this quota, and what it lacks out of the quota.
-    fn reserve_out_of(&self, held: &mut Reservation, bytes: usize) -> Option<Reservation> {
-        let quota = self.config.quota_bytes;
+    fn reserve_out_of(
+        &self,
+        held: &mut Reservation,
+        bytes: usize,
+        own: Option<&mut proving::Proofs>,
+    ) -> Option<Reservation> {
         let more = bytes.saturating_sub(held.bytes);
-        self.used
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-                (used == held.bytes || used + more <= quota).then_some(used + more)
-            })
-            .ok()?;
+        let most = held.bytes.max(self.config.quota_bytes.saturating_sub(more));
+        if !self.take_room(more, most, own) {
+            return None;
+        }
         held.bytes -= bytes - more;
         Some(Reservation {
             used: Some(self.used.clone()),

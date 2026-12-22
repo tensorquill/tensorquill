@@ -2,6 +2,8 @@
 //! batch it is taking, so a slow store still holds the sender back; and a stream holds at most one keep-alive
 //! answer its sender has not read, a newer one replacing it, so a flood of keep-alives read by no one does not grow.
 
+use std::sync::atomic::Ordering;
+
 use serde_json::json;
 use tensorquill_server::ingest::decode_put;
 use tensorquill_server::proof::{hex, sha256};
@@ -351,5 +353,147 @@ async fn sources_named_by_batches_of_no_row_are_not_remembered_without_a_bound()
             kept < 8,
             "{kept} bytes kept for each batch (a new source each: {new_source_each})"
         );
+    }
+}
+
+/// A server with no timed flush of its own, whose buffers are all due at each `flush_due`, under a quota of `quota`.
+async fn flushed_by_hand(quota: usize) -> TestServer {
+    let config = IngestConfig {
+        quota_bytes: quota,
+        flush_interval: Duration::ZERO,
+        ..manual()
+    };
+    let ingest = Ingest::new(Storage::new(TestStore::new(), "".into()), config);
+    serve_ingest(ingest, None).await
+}
+
+fn rank_status(server: &TestServer, rank: i32) -> serde_json::Value {
+    let statuses = server.ingest.watchdog_statuses();
+    let ranks = statuses[RUN]["ranks"].as_array().unwrap();
+    ranks.iter().find(|entry| entry["rank"] == rank).cloned().unwrap()
+}
+
+/// `rows` rows of `rank` taken by the server, whose sender is gone before any is stored or acknowledged: it runs in a
+/// runtime of its own, whose end closes the connection with the stream not ended, as a killed process's does.
+async fn sent_by_one_gone(server: &TestServer, rank: i32, rows: i64) {
+    let sender = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = server.address.clone();
+    let sending = sender.spawn(async move {
+        let mut put = open_at(&address, RUN, rank, None).await;
+        put.send(batch(rank, 0..rows), 10 * rows).await;
+        put
+    });
+    let _put = sending.await.unwrap();
+    until_within("the rows held", SLOW_BOUND, || server.ingest.held(RUN, rank).is_some()).await;
+    let ended = server.ingest.stream_errors();
+    sender.shutdown_background();
+    until_within("the sender gone", SLOW_BOUND, || server.ingest.stream_errors() > ended).await;
+}
+
+/// The answer to one row of `rank`, newer than any before it, of about `bytes` bytes and on a stream of its own.
+async fn one_wide_row(server: &TestServer, rank: i32, bytes: usize) -> Result<i64, Code> {
+    let mut put = open(server, rank).await;
+    let step = 1000 + server.ingest.messages_received() as i64;
+    put.at = 10 * step;
+    let wide = batch_with(rank, [step], &format!("{{\"pad\":\"{}\"}}", "x".repeat(bytes)));
+    put.send(wide, 10 * step + 10).await;
+    drop(std::mem::replace(&mut put.messages, mpsc::unbounded_channel().0));
+    put.ack().await.map(|end| end - 10 * step)
+}
+
+/// The rows of senders that went before they were told their rows are stored are known by their hashes, for when they
+/// come again, and charged to the quota; they give way to a live rank's rows, the longest known first and no more than
+/// needed. Until Dec 22, 2026 their charge stayed until the run was let go of, 72 hours and more, so in the end every
+/// rank was refused with nothing waiting to be stored.
+#[tokio::test]
+async fn rows_stored_for_senders_gone_give_way_to_a_live_rank() {
+    let server = flushed_by_hand(1 << 20).await;
+    for rank in 1..=25 {
+        sent_by_one_gone(&server, rank, 450).await;
+        server.ingest.flush_due().await;
+        assert_eq!(server.ingest.held(RUN, rank), None);
+    }
+    let left = server.ingest.buffered_bytes();
+    assert_eq!(left, 25 * 450 * 89, "the rows known by their hashes");
+    let answer = one_wide_row(&server, 0, 200_000).await;
+    assert_eq!(
+        answer,
+        Ok(10),
+        "nothing waits to be stored, {left} bytes of 1 MiB charged"
+    );
+    let left = server.ingest.buffered_bytes();
+    assert!(
+        left > 25 * 450 * 89 / 2,
+        "{left} bytes left: more was forgotten than the row needed"
+    );
+    // The ranks that were stored last are known still: their rows sent again are not counted.
+    let mut again = open(&server, 25).await;
+    again.send(batch(25, 0..450), 4500).await;
+    assert_eq!(again.ack().await, Ok(4500));
+    assert!(rank_status(&server, 25).get("rows_not_newer").is_none());
+}
+
+/// A batch larger than the whole quota is let in when no row waits to be stored, also beside the rows known of a sender
+/// gone, of another rank or of its own, and when they were stored while it went (the slow store).
+#[tokio::test]
+async fn a_batch_larger_than_the_quota_is_let_in_beside_rows_stored_for_a_sender_gone() {
+    for (rank, slow) in [(1, false), (0, false), (1, true)] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            quota_bytes: 1 << 20,
+            flush_interval: Duration::ZERO,
+            flush_steps: if slow { 1 } else { usize::MAX },
+            ..manual()
+        };
+        let server = serve_ingest(Ingest::new(Storage::new(store.clone(), "".into()), config), None).await;
+        store.knobs.delay_ms.store(if slow { 200 } else { 0 }, Ordering::SeqCst);
+        sent_by_one_gone(&server, rank, 5).await;
+        store.knobs.delay_ms.store(0, Ordering::SeqCst);
+        server.ingest.flush_due().await;
+        let left = server.ingest.buffered_bytes();
+        assert_eq!(left, 5 * 89, "rank {rank}, a slow store: {slow}");
+        let answer = one_wide_row(&server, 0, 3 << 19).await;
+        assert_eq!(answer, Ok(10), "rank {rank}, a slow store: {slow}");
+    }
+}
+
+/// A batch the quota refuses all the same takes nothing from what the server knows of rows sent again, neither when
+/// the stored rows of senders gone would not make its room nor when a sender's rows still wait to be stored.
+#[tokio::test]
+async fn a_batch_refused_for_the_quota_forgets_no_row_that_comes_again() {
+    const WIDE: usize = 200_000;
+    // What the rows waiting and the wide row are charged, by a server with room for both.
+    let (waiting, wide) = {
+        let server = flushed_by_hand(1 << 30).await;
+        sent_by_one_gone(&server, 1, 450).await;
+        let waiting = server.ingest.buffered_bytes();
+        let mut put = open(&server, 2).await;
+        put.send(batch_with(2, [0], &"x".repeat(WIDE)), 10).await;
+        until_within("the row held", SLOW_BOUND, || server.ingest.held(RUN, 2).is_some()).await;
+        (waiting, server.ingest.buffered_bytes() - waiting - 89)
+    };
+    for stored in [false, true] {
+        // One byte too few beside the rows that wait; far too few beside the rows of another that wait.
+        let server = flushed_by_hand(if stored { 2 * wide } else { waiting + wide - 1 }).await;
+        sent_by_one_gone(&server, 1, 450).await;
+        let mut holder = open(&server, 3).await;
+        if stored {
+            server.ingest.flush_due().await;
+            holder.send(batch_with(3, [0], &"x".repeat(WIDE * 3 / 2)), 10).await;
+            until_within("the holder's row", SLOW_BOUND, || server.ingest.held(RUN, 3).is_some()).await;
+        }
+        let mut put = open(&server, 2).await;
+        put.send(batch_with(2, [0], &"x".repeat(WIDE)), 10).await;
+        assert_eq!(put.ack().await, Err(Code::ResourceExhausted), "stored: {stored}");
+        holder.finish().await;
+        let mut again = open(&server, 1).await;
+        again.send(batch(1, 0..450), 4500).await;
+        assert_eq!(again.finish().await, [4500]);
+        let entry = rank_status(&server, 1);
+        assert!(entry.get("rows_not_newer").is_none(), "stored: {stored}: {entry}");
     }
 }

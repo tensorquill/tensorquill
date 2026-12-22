@@ -422,11 +422,11 @@ impl Ingest {
                 self.flush(key, buffer).await?;
             }
             let bytes = batch_bytes(&batch);
-            let reserved = match self.reserve_rows(bytes, tally) {
+            let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
                 Some(reserved) => reserved,
                 None => {
                     self.flush(key, buffer).await?;
-                    self.reserve_rows(bytes, tally)
+                    self.reserve_rows(bytes, tally, &mut buffer.proofs)
                         .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
                 }
             };
@@ -530,11 +530,11 @@ impl Ingest {
             self.flush(key, buffer).await?;
         }
         let bytes = batch_bytes(&batch);
-        let reserved = match self.reserve_rows(bytes, tally) {
+        let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
             Some(reserved) => reserved,
             None => {
                 self.flush(key, buffer).await?;
-                self.reserve_rows(bytes, tally)
+                self.reserve_rows(bytes, tally, &mut buffer.proofs)
                     .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
             }
         };

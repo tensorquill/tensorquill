@@ -97,8 +97,9 @@
 //! which settles them) and counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken,
 //! charged to the quota once read, and read only when the quota has room for that batch, charged before the read, and
 //! for a message of its size (`Ingest::room_ahead`); and per row received and not acknowledged, kept or counted not
-//! newer or dropped, its source, place and hash (`Proofs`'s `unacknowledged`, not charged to the quota), let go of by
-//! the acknowledgement that reaches it, at most [`UNACKNOWLEDGED_MAX`] rows a rank (about 712 KiB).
+//! newer or dropped, its source, place and hash (`Proofs`'s `unacknowledged`, charged to the quota), let go of by
+//! the acknowledgement that reaches it, or once the sender is gone and the quota needs the room, at most
+//! [`unacknowledged_limit`] rows a rank.
 //!
 //! Cost: a batch of new rows above the watermark reads nothing more from the store than before; it costs the
 //! tiling check (one sort of its units) and one walk of its kept rows' places to make their receipts and to put each
@@ -133,7 +134,7 @@ use arrow::record_batch::RecordBatch;
 use object_store::path::Path;
 use tonic::Status;
 
-use super::{BatchMetadata, Ingest, Key, RankBuffer, Refused, Reservation};
+use super::{BatchMetadata, Ingest, Key, Owed, RankBuffer, Refused, Reservation};
 use crate::ledger::{Additions, Appended, FileEntry, FileKind, Finding, FindingKind, Ledger, Writer};
 use crate::proof::{self, Compared, Place, Verdict, Verdicts};
 use crate::storage::{name_seqs, name_steps, Created, ObjectFamily, Outcome, PartProofs};
@@ -670,12 +671,15 @@ pub(super) struct Proofs {
     /// acknowledgement to a stream lets go of the rows that end at or before the offset told of that stream and of its
     /// last source (`Proofs::acknowledged_up_to`); a row sent again after it is counted again (`sdk/README.md`, "Rows
     /// that were not newer"). A stream that ends with every batch it sent acknowledged has none left ([`forget`]); the
-    /// rows of one that ends before stay until an acknowledgement of their source reaches them, or the bound
-    /// ([`UNACKNOWLEDGED_MAX`]) forgets them. A panic's reset, a restart and a run let go of (its rank buffers dropped)
+    /// rows of one that ends before stay until an acknowledgement of their source reaches them, the bound
+    /// ([`unacknowledged_limit`]) forgets them, or a batch of any rank needs their room in the quota
+    /// ([`Proofs::forget_gone`]). A panic's reset, a restart and a run let go of (its rank buffers dropped)
     /// forget them all. Every row forgotten is one whose sending again is counted: over, never under.
     unacknowledged: Received,
     /// The bytes taken from the quota (`Ingest::used`) for `unacknowledged`.
     unacknowledged_charged: Reservation,
+    /// The streams of `unacknowledged` that are gone and of which every row is stored ([`Proofs::note_gone`]).
+    gone: HashSet<u64>,
 }
 
 /// Rows received, by source and place (`[start, end, line]`): each one's hash, whether it was kept, and the stream
@@ -897,6 +901,33 @@ impl Proofs {
         } else {
             self.unacknowledged_charged.give_back(held - now);
         }
+    }
+
+    /// Notes, with every row of the rank stored, which streams of `unacknowledged` are gone: all but those of `open` and
+    /// the one whose batch is being taken. Returns the bytes their rows are charged.
+    pub(super) fn note_gone(&mut self, open: &[Owed]) -> usize {
+        let taking = stream_of(self);
+        self.gone.clear();
+        let mut rows = 0;
+        for (_, _, stream) in self.unacknowledged.values() {
+            if *stream != taking && !open.iter().any(|owed| owed.ack.id == *stream) {
+                self.gone.insert(*stream);
+                rows += 1;
+            }
+        }
+        rows * UNACKNOWLEDGED_ENTRY_BYTES
+    }
+
+    /// Forgets the rows of the streams that are gone and gives their charge back to the quota: how many bytes. They are
+    /// stored; one of them that comes again is counted as a row not newer.
+    pub(super) fn forget_gone(&mut self) -> usize {
+        let gone = std::mem::take(&mut self.gone);
+        let held = self.unacknowledged.len();
+        self.unacknowledged.retain(|_, (_, _, stream)| !gone.contains(stream));
+        self.unacknowledged.shrink_to_fit();
+        let bytes = (held - self.unacknowledged.len()) * UNACKNOWLEDGED_ENTRY_BYTES;
+        self.unacknowledged_charged.give_back(bytes);
+        bytes
     }
 
     #[cfg(test)]

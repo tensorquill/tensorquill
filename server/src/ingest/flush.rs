@@ -113,6 +113,7 @@ impl Ingest {
         let idle = buffer.batches.is_empty() && buffer.scalars.batches.is_empty();
         owed.retain(|stream| !(stream.ack.idle_release && stream.offset.is_none() && idle));
         buffer.owed = owed;
+        self.note_gone(key, buffer);
         Ok(())
     }
 

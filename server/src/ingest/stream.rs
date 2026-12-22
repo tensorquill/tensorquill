@@ -134,6 +134,9 @@ impl Ingest {
             buffer.owed.remove(at);
         }
         proving::forget(&mut buffer, ack.id);
+        if buffer.batches.is_empty() && buffer.scalars.batches.is_empty() {
+            self.note_gone(key, &mut buffer);
+        }
     }
 
     pub(super) async fn run_stream(
