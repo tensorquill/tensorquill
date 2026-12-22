@@ -119,7 +119,8 @@
 //! inside it) and is `400`; one of which nothing comes for [`JUDGE_BODY_IDLE`] (5 s), or that is not whole within
 //! [`JUDGE_BODY_WHOLE`] (60 s), is `408`; and one still being read when the read API stops is `503 stopping` at
 //! once, so a stop is not held up by it. One body is read and handled at a time; a second call waits for it at most
-//! `busy_after` (2 s), then `503 busy`, so while a body stalls the others are refused until its 5 s run out. The
+//! `busy_after` (2 s), then `503 busy`, so while a body stalls the others are refused until its 5 s run out. Once a
+//! body is whole its call is carried to its end, whether its client waits for the answer or not. The
 //! answer to every `PUT` on the two paths closes its connection (`Connection: close`): a body's bytes are not request
 //! heads, and the connection's count of heads would otherwise take them for one. A refused `PUT` whose body was not
 //! read and is at most [`SMALL_BODY`] is read (for at most a second) before the answer, so that its client reads the
@@ -625,17 +626,23 @@ pub fn start(listener: std::net::TcpListener, api: Arc<Api>) -> std::io::Result<
 
 impl HttpServer {
     /// Stops taking connections, lets the requests in progress finish for at most the grace
-    /// (`HttpConfig::shutdown_grace`), then drops every connection that is left and the runtime. True when
-    /// every connection ended within the grace.
+    /// (`HttpConfig::shutdown_grace`), then drops every connection that is left and the runtime. A judge's call the
+    /// intake has begun is waited for as well, its client gone or not. True when all ended within the grace.
     pub async fn stop(mut self) -> bool {
         self.api.closing.send_replace(true);
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());
         }
-        let ended = match self.served.take() {
-            Some(served) => tokio::time::timeout(self.grace, served).await.is_ok(),
-            None => true,
+        let (served, api) = (self.served.take(), Arc::clone(&self.api));
+        let all = async move {
+            if let Some(served) = served {
+                let _ = served.await;
+            }
+            if let Some(judge) = &api.judge {
+                let _ = judge.bodies.acquire().await;
+            }
         };
+        let ended = tokio::time::timeout(self.grace, all).await.is_ok();
         if let Some(runtime) = self.runtime.take() {
             runtime.shutdown_background();
         }

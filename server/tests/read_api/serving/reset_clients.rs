@@ -1,11 +1,13 @@
 //! Clients that reset their connection while a read works for them. The read's thread cannot be stopped, so what the
 //! read was given (its place among `HttpConfig::max_reads`, its share of the bodies' budget) stays with it until it
-//! ends. The store here holds every read of a part's rows until the test opens it, so a read stays where it is.
+//! ends. The store here holds every read of a part's rows until the test opens it, so a read stays where it is. And a
+//! judge whose connection is reset once the intake has its report: the call is carried through.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use arrow::array::{Float64Builder, Int64Builder, ListBuilder, MapBuilder, StringBuilder};
 use object_store::GetRange;
+use tensorquill_server::judge::{JudgeIntake, JudgeToken, Refusal};
 
 use super::*;
 
@@ -239,4 +241,102 @@ async fn healthz_answers_after_thirty_clients_reset_their_series_reads() {
         Some(200),
         "after 30 resets, {reading} series reads in progress under max_reads 1"
     );
+}
+
+/// An intake whose calls wait until it is `open`: how many have begun, how many have ended.
+#[derive(Default)]
+struct Held {
+    open: AtomicBool,
+    begun: AtomicUsize,
+    ended: AtomicUsize,
+}
+
+impl Held {
+    async fn take(&self) -> Result<(), Refusal> {
+        self.begun.fetch_add(1, Ordering::SeqCst);
+        while !self.open.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        self.ended.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+impl JudgeIntake for Held {
+    fn put_report<'a>(&'a self, _: &'a str, _: i32, _: Vec<u8>) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(self.take())
+    }
+
+    fn put_cross_rank<'a>(&'a self, _: &'a str, _: Value) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(self.take())
+    }
+}
+
+/// A call the intake has begun is carried to its end though its client has reset the connection, and a stop of the
+/// read API waits for it: what it stores is then in the store, in the catalog and in the run state, or in none of
+/// them. Until Dec 22, 2026 it was dropped wherever it stood, with the connection. One connection is allowed, so the
+/// answer to the next one shows that the first is gone.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_of_the_judges_that_has_begun_is_carried_through_when_its_client_resets() {
+    const TOKEN: &str = "judge-token-0123456789abcdef0123456789";
+    let mut dropped = Vec::new();
+    for path in ["/v1/judge/runs/r/ranks/0/report", "/v1/judge/runs/r/cross-rank"] {
+        for stopped in [false, true] {
+            let store = store();
+            let intake = Arc::new(Held::default());
+            let config = HttpConfig {
+                store_id: Some("0123".into()),
+                max_connections: 1,
+                shutdown_grace: Duration::from_secs(20),
+                ..HttpConfig::default()
+            };
+            let listener = http::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+            let address = listener.local_addr().unwrap();
+            let token = JudgeToken::new(TOKEN).unwrap();
+            let api = Api::new(config, store.store.clone(), "".into()).with_judge(intake.clone(), token);
+            let server = http::start(listener, Arc::new(api)).unwrap();
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let request = format!(
+                "PUT {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 2\r\n\r\n{{}}"
+            );
+            stream.write_all(request.as_bytes()).await.unwrap();
+            let until = Instant::now() + Duration::from_secs(20);
+            while intake.begun.load(Ordering::SeqCst) == 0 {
+                assert!(Instant::now() < until, "{path}: never begun");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            #[allow(deprecated)]
+            stream.set_linger(Some(Duration::ZERO)).unwrap();
+            drop(stream);
+            while get(address, "/v1/status", Duration::from_secs(5))
+                .await
+                .map(|(status, _)| status)
+                != Some(200)
+            {
+                assert!(Instant::now() < until, "{path}: the reset connection is still open");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            let ended = if stopped {
+                let stopping = tokio::spawn(server.stop());
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                intake.open.store(true, Ordering::SeqCst);
+                stopping.await.unwrap() && intake.ended.load(Ordering::SeqCst) == 1
+            } else {
+                intake.open.store(true, Ordering::SeqCst);
+                let until = Instant::now() + Duration::from_secs(5);
+                while intake.ended.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                server.stop().await;
+                intake.ended.load(Ordering::SeqCst) == 1
+            };
+            if !ended {
+                dropped.push(format!(
+                    "{path}, the read API {}",
+                    if stopped { "stopping" } else { "running" }
+                ));
+            }
+        }
+    }
+    assert!(dropped.is_empty(), "begun and never ended: {dropped:#?}");
 }
