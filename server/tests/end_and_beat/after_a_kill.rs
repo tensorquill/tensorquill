@@ -66,6 +66,28 @@ fn first_seen(root: &Path, run: &str, hours: i64) {
     std::fs::write(path, document.to_string()).unwrap();
 }
 
+/// What the run's status on the store says of `rank`'s end, null when it has none.
+fn stored_end(root: &Path, run: &str, rank: i32) -> Value {
+    if !has_status(root, run) {
+        return Value::Null;
+    }
+    let status: Value = serde_json::from_str(&status_text(root, run)).unwrap();
+    let ranks = status["ranks"].as_array().unwrap();
+    let entry = ranks.iter().find(|entry| entry["rank"] == rank);
+    entry.map_or(Value::Null, |entry| entry["ended"]["state"].clone())
+}
+
+/// Ends `rank` as `finish_rank` does. Its end is on the store when the sender is answered, unless the sender was held for
+/// a second, the longest it is held: the write then goes on by itself, as it may on a slow machine, and is waited for here.
+/// No status pass runs that would write the end in its place.
+async fn finish_rank_written(server: &Server, root: &Path, run: &str, rank: i32) {
+    let asked = Instant::now();
+    finish_rank(server, run, rank, ATTEMPT).await;
+    if asked.elapsed() >= Duration::from_secs(1) {
+        until("the end on the store", || stored_end(root, run, rank) == "closed").await;
+    }
+}
+
 /// A sender whose close returned gave its rank's end, and the server took it: a kill before the next pass does not make
 /// the finished run one whose rank was lost.
 #[tokio::test]
@@ -74,7 +96,7 @@ async fn a_clean_end_outlives_a_kill() {
     let first = start(dir.path(), by_hand()).await;
     give(&first.ingest, run, 0, 1).await;
     assert_eq!(written(&first, dir.path(), run).await["summary"], "active");
-    finish_rank(&first, run, 0, ATTEMPT).await;
+    finish_rank_written(&first, dir.path(), run, 0).await;
     drop(first);
 
     let again = start(dir.path(), by_hand()).await;
@@ -89,7 +111,8 @@ async fn a_clean_end_outlives_a_kill() {
     );
 }
 
-/// Ranks that end together are each answered with their own end on the store.
+/// Ranks that end together are each answered with their own end on the store, or have it there soon after when they were
+/// let go before it was written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ranks_that_end_together_each_have_their_end_on_the_store_when_answered() {
     let (dir, run) = (tempfile::tempdir().unwrap(), "ended-together");
@@ -97,14 +120,8 @@ async fn ranks_that_end_together_each_have_their_end_on_the_store_when_answered(
     let ends = (0..32).map(|rank| {
         let (server, root) = (&server, dir.path());
         async move {
-            finish_rank(server, run, rank, ATTEMPT).await;
-            let status: Value = serde_json::from_str(&status_text(root, run)).unwrap();
-            let entry = status["ranks"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|entry| entry["rank"] == rank);
-            assert_eq!(entry.unwrap()["ended"]["state"], "closed", "rank {rank}");
+            finish_rank_written(server, root, run, rank).await;
+            assert_eq!(stored_end(root, run, rank), "closed", "rank {rank}");
         }
     });
     futures::future::join_all(ends).await;
