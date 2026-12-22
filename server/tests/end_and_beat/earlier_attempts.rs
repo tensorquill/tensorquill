@@ -439,3 +439,40 @@ async fn the_newest_attempts_last_step_is_shown_whichever_rows_end_the_first_bat
         assert_eq!(read(&again), expected, "after a restart: {earlier_last}");
     }
 }
+
+/// A line of a records file whose version the server does not read is dropped and counted, and the attempt it names does
+/// not take the rank: the session whose lines are stored goes on moving the last step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folders_row_that_is_not_stored_gives_its_attempt_no_place() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "unread-version");
+    let server = start(dir.path(), config()).await;
+    let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+    let unread = {
+        let batch = batch_of(run, 0, RESUMED, 3..4);
+        let mut columns = batch.columns().to_vec();
+        columns[batch.schema().index_of("schema_version").unwrap()] =
+            Arc::new(arrow::array::Int32Array::from(vec![99]));
+        RecordBatch::try_new(batch.schema(), columns).unwrap()
+    };
+    for (batch, steps) in [
+        (batch_of(run, 0, ATTEMPT, 0..3), 0..3),
+        (unread, 3..4),
+        (batch_of(run, 0, ATTEMPT, 4..6), 4..6),
+    ] {
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        rows.put(batch, metadata.as_bytes()).await.unwrap();
+    }
+    rows.close().await.unwrap();
+    assert_eq!(stored_steps(dir.path(), run), [0, 1, 2, 4, 5]);
+    let rank = entry(&server, run);
+    assert_eq!(
+        json!([
+            rank["attempt"],
+            rank["last_step"],
+            rank["superseded_rows"],
+            rank["dropped_row_keys"]
+        ]),
+        json!([ATTEMPT, 5, null, {"unsupported_schema_version": 1}]),
+        "{rank}"
+    );
+}
