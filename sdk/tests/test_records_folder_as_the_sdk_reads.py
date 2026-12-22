@@ -3,6 +3,7 @@ or one another tool wrote or a person changed. Where the SDK reads the same file
 import hashlib
 import json
 import os
+import struct
 
 import pytest
 
@@ -136,3 +137,27 @@ def test_a_records_file_that_cannot_be_opened_is_shown_with_why(tmp_path):
             (folder / f"{run}.rank0.jsonl").chmod(0o644)
         until(lambda: not behind() and stored(store, "never_opened"), 30)
         assert (behind(), stored(store, "never_opened")) == ({}, [0, 1, 2])
+
+
+# --- The gzip form ----------------------------------------------------------------------------------------------------
+
+
+def test_a_gzip_header_s_extra_field_is_passed_over_as_the_sdk_passes_over_it(tmp_path):
+    """What an extra field holds says nothing of where the member's data starts, and only in the sink's own header does it
+    say the member's length."""
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    length = struct.pack("<I", 20)
+    extras = {"the_field_s_length_one_more": b"TQ\x05\x00" + length, "another_field_past_the_end": b"AB\xff\x00" + length,
+              "one_byte": b"T", "another_length_after_a_field": b"AB\x00\x00TQ\x04\x00" + length}
+    for run, extra in extras.items():
+        first = sink.gzip_member(lines(run, range(3)).encode())
+        first = first[:10] + struct.pack("<H", len(extra)) + extra + first[20:]
+        path = folder / f"{run}.rank0.jsonl.gz"
+        path.write_bytes(first + sink.gzip_member(lines(run, range(3, 5)).encode()))
+        assert sink.read_records(path) == (lines(run, range(5)).encode(), 0)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == len(extras))
+        until(lambda: all(len(stored(store, run)) == 5 for run in extras), 30)
+        found = {run: (stored(store, run), rank_of(store, run).get("lines_skipped", 0)) for run in extras}
+    assert found == {run: ([0, 1, 2, 3, 4], 0) for run in extras}
