@@ -480,6 +480,17 @@ def wire_safe(value: Any) -> Any:
     return wire_safe(str(value))
 
 
+def _drop_batch_references(incidents: list[Any]) -> bool:
+    """Limit only the reference lists, keeping coordinates, counts and the hash."""
+    changed = False
+    for item in incidents:
+        if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
+            if isinstance(batch := item.get("batch"), dict) and batch.get("references"):
+                item["batch"] = _ev_common._without_batch_references(batch)
+                changed = True
+    return changed
+
+
 def _drop_batches(incidents: list[Any]) -> bool:
     """Remove optional attribution from copies of the incident dictionaries."""
     changed = False
@@ -505,10 +516,7 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
             return dict(made), body, 0
         incidents = [dict(i) if isinstance(i, dict) else i for i in incidents]
         made = {**made, "incidents": incidents}
-        for item in incidents:
-            if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
-                if isinstance(batch := item.get("batch"), dict) and batch.get("references"):
-                    item["batch"] = _ev_common._without_batch_references(batch)
+        _drop_batch_references(incidents)
         if len(body := report_body(made)) <= cap:
             return made, body, 0
         _drop_batches(incidents)
@@ -1784,13 +1792,17 @@ class Judge:
                           f"omitted {omitted} incidents so the server can store it")
         status, code, message = self.put(path, body)
         if status == 413 and isinstance(made.get("incidents"), list):
-            # The receiver may impose a lower cap. Try the original incidents intact
-            # before applying the existing size policy to that original payload.
-            original = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
-            if _drop_batches(original):
-                made = {**made, "incidents": original}
-                body = report_body(made)
-                status, code, message = self.put(path, body)
+            # A receiver can impose a lower cap. Try the same reductions in order.
+            copies = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
+            made = {**made, "incidents": copies}
+            for reduce_size in (_drop_batch_references, _drop_batches):
+                if reduce_size(copies):
+                    smaller = report_body(made)
+                    if len(smaller) < len(body):
+                        body = smaller
+                        status, code, message = self.put(path, body)
+                        if status != 413:
+                            break
         if status == 413:
             if omitted == 0 and isinstance(made.get("incidents"), list) and made["incidents"]:
                 target_cap = max(len(body) // 2, 4096)

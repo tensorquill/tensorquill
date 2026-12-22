@@ -617,3 +617,29 @@ def test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step(tmp_path):
         assert "its step not readable from the stop notice" in detail["note"]
         assert "the file's last stored step is 7" in detail["note"]
         assert detail["incident"]["batch"]["rank"] == 1
+
+
+def test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from tensorquill import judge
+
+    r = four()
+    r["data"]["microbatches"] = [{"mb": i, "ref": {"ids": ["a" * 120] * 128}} for i in range(4)]
+    report = judge.report_from_evidence(tq.build_evidence([dict(r, **BAD)]), attempt=101, last_step=10, steps=1)
+    limited = copy.deepcopy(report)
+    hit(limited)["batch"].update(references=[], incomplete=["references_unavailable", "references_limited"])
+    limit = len(judge.report_body(limited))
+    sent = []
+    worker = judge.Judge(tmp_path, "127.0.0.1:1", "unused", statuses=False)
+
+    def put(path, body):
+        sent.append(json.loads(body))
+        return (413 if len(body) > limit else 204), "", ""
+
+    monkeypatch.setattr(worker, "report", lambda folder, state: report)
+    monkeypatch.setattr(worker, "put", put)
+    state = SimpleNamespace(pending=True)
+    worker._report("batch", 0, tmp_path, state)
+    assert not state.pending and len(sent) == 2
+    assert sent[1] == json.loads(judge.report_body(limited))
+    assert len(hit(report)["batch"]["references"]) == 4
