@@ -370,7 +370,17 @@ def test_trl_sink_failure_preserves_training(tmp_path):
 
 def test_tensorquill_import_without_sft_packages(tmp_path):
     source = """
+import importlib.util
 import sys
+import warnings
+
+# The plain CPU jobs omit NumPy. Allow only PyTorch's own missing-NumPy warning.
+if sys.argv[1] == "without-numpy":
+    sys.modules["numpy"] = None
+if importlib.util.find_spec("numpy") is None:
+    warnings.filterwarnings("always", message="^Failed to initialize NumPy:",
+                            category=UserWarning, module="^torch[.]_subclasses[.]functional_tensor$")
+
 class Block:
     def find_spec(self, name, *args):
         if name in ("trl", "peft", "datasets"):
@@ -380,7 +390,8 @@ import tensorquill
 assert callable(tensorquill.init)
 print(tensorquill.__file__)
 """
-    result = subprocess.run([sys.executable, "-B", "-W", "error", "-c", source], cwd=tmp_path, capture_output=True,
-                            text=True, env=dict(os.environ, PYTHONPATH=str(SDK / "src")))
-    assert result.returncode == 0, result.stderr
-    assert Path(result.stdout.strip()).resolve() == SDK / "src/tensorquill/__init__.py"
+    for mode in ("default", "without-numpy"):
+        result = subprocess.run([sys.executable, "-B", "-W", "error", "-c", source, mode], cwd=tmp_path,
+                                capture_output=True, text=True, env=dict(os.environ, PYTHONPATH=str(SDK / "src")))
+        assert result.returncode == 0, result.stderr
+        assert Path(result.stdout.strip()).resolve() == SDK / "src/tensorquill/__init__.py"
