@@ -1614,8 +1614,8 @@ impl Ingest {
     }
 
     /// Records the rows of a batch that could not be stored (`drop_unstorable_rows`): each counted `dropped`, and, for a
-    /// version 3 batch, a finding `dropped` with its place, its hash and the key it lacked, in the ledger of its
-    /// attempt (its own when it names one, else `attempt`, the batch's).
+    /// version 3 batch, a finding `dropped` with its place, its hash and the key it lacked, in the ledger of `attempt`,
+    /// the batch's, whatever attempt the row names.
     pub(super) async fn record_dropped(
         &self,
         key: &Key,
@@ -2026,7 +2026,9 @@ impl Ingest {
 
     /// Checks the line counts a version 3 batch gives the gzip members its rows are in against those the first batch
     /// that named each member gave (decided Dec 5, 2026), and keeps the new ones (in memory and in the attempt's next
-    /// entry, `member_lines`). A count that differs is the sentence to refuse the batch with, naming `source_lines`.
+    /// entry, `member_lines`). A count that differs is the sentence to refuse the batch with, naming `source_lines`. The
+    /// count goes under the row's attempt, for a dropped row under `attempt`, the batch's, as its finding does
+    /// (`record_dropped`, called before this).
     pub(super) async fn check_members(
         &self,
         key: &Key,
@@ -2050,13 +2052,18 @@ impl Ingest {
                 continue;
             };
             let of = attempts
-                .filter(|attempts| attempts.is_valid(row))
+                .filter(|attempts| attempts.is_valid(row) && !dropped.contains(&place.triple()))
                 .map_or(attempt, |attempts| attempts.value(row));
             if !seen.insert((of, place.start, place.end)) {
                 continue;
             }
             let held = self.attempt_proof(key, of, proofs).await?;
             let member = (source.clone(), place.start, place.end);
+        let staged = proofs.staged.iter().filter_map(|(_, found)| match found {
+            Staged::Finding(finding) if finding.kind == FindingKind::Dropped => finding.place,
+            _ => None,
+        });
+        let dropped: HashSet<[i64; 3]> = staged.collect();
             match held.members.get(&member) {
                 Some(&count) if count != place.lines => {
                     return Ok(Err(format!(

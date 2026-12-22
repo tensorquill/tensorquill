@@ -334,6 +334,68 @@ async fn a_dropped_row_goes_under_the_rank_s_attempt_and_with_none_known_the_bat
         .exists());
 }
 
+/// A dropped row may name any attempt, and no ledger is opened under it, whether the row is a line of a plain file or of
+/// a gzip member: the member's count of lines goes where the row's finding does, under the batch's attempt. Until
+/// Dec 22, 2026 the count went under the attempt the row named: a folder of it that held one ledger entry and no row.
+#[tokio::test]
+async fn a_dropped_row_of_a_gzip_member_opens_no_ledger_under_the_attempt_it_names() {
+    use arrow::array::{ArrayRef, Int32Array, Int64Array};
+    use std::sync::Arc;
+    const NAMED: i64 = 77;
+    let source = Source::plain((0..4).map(|n| step(n, 0.5)).collect());
+    let member = |line: i32, start: i64, end: i64, lines: i32| {
+        Some(Place {
+            start,
+            end,
+            line,
+            lines,
+        })
+    };
+    // Lines 0 to 2 are one member and line 3 the first of two of another, or each is a line of a plain file.
+    let of_members = [
+        member(0, 0, 60, 3),
+        member(1, 0, 60, 3),
+        member(2, 0, 60, 3),
+        member(0, 60, 90, 2),
+    ];
+    for (places, end, skipped) in [
+        (
+            [0, 1, 2, 3].map(|line| Some(source.place(line))),
+            source.starts[4],
+            json!([]),
+        ),
+        (of_members, 90, json!([[60, 90, 1]])),
+    ] {
+        let mut rows = source.rows(0..4);
+        for (row, place) in rows.iter_mut().zip(places) {
+            row.place = place;
+        }
+        let whole = batch(&rows);
+        let mut columns: Vec<ArrayRef> = whole.columns().to_vec();
+        // The last two rows are of a version the server does not read, and name an attempt of their own.
+        columns[0] = Arc::new(Int32Array::from(vec![2, 2, 9, 9]));
+        columns[3] = Arc::new(Int64Array::from(vec![ATTEMPT, ATTEMPT, NAMED, NAMED]));
+        let sent = arrow::record_batch::RecordBatch::try_new(whole.schema(), columns).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let server = lane_aa3_support::start(dir.path()).await;
+        let mut put = open(&server, true).await;
+        put.send_meta(sent, &v3_metadata(0, end, &source.source_id(), skipped))
+            .await;
+        let reply = put.reply().await.unwrap();
+        assert_eq!((verdicts(&reply)[0], dropped(&reply)), (2, 2), "{reply}");
+        assert!(
+            !attempt_dir(dir.path(), NAMED).exists(),
+            "a folder of attempt {NAMED}, which only dropped rows name: {:?}",
+            ledger_entries(dir.path(), NAMED)
+        );
+        if end == 90 {
+            let entries = ledger_entries(dir.path(), ATTEMPT);
+            let counts = &entries.last().unwrap()["member_lines"][&source.source_id()];
+            assert_eq!(counts, &json!([[0, 60, 3], [60, 90, 2]]), "{entries:?}");
+        }
+    }
+}
+
 /// An unreadable object met at an attempt's first use (after a restart: its ledger lists it nowhere) is a finding
 /// `unproven` naming it, with no key, recorded once; new rows of the attempt are stored, and lines only that object
 /// could hold are unproven (decided Dec 5, 2026).
