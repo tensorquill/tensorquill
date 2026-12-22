@@ -28,6 +28,7 @@ from .evidence_common import NO_PEER_WORDS
 from .evidence_status import capture_stopped_words, _stop_reason, judged_to_stop_words, read_watchdog
 from .evidence_all_ranks import all_ranks_kinds
 from .evidence_kinds import incident_class
+from . import evidence_kinds as _ev_kinds
 from .evidence_summary import incident_summary
 from . import evidence_summary as _ev_summary
 from .evidence_checks import kinds_by_value
@@ -65,7 +66,7 @@ def _where(incident: Mapping[str, Any]) -> dict[str, Any]:
     activation mismatch the group of ranks compared and the blocks whose outputs differ, and for a
     routing entropy collapse of more than one router every router besides the first.
     At most `WHERE_NAMES` of each, with the count when there are more."""
-    where: dict[str, Any] = {}
+    where: dict[str, Any] = _ev_kinds._packed_where(incident)
     if isinstance(loss := incident.get("training_loss"), Mapping):
         where["training_loss"] = loss.get("name")
     for key in ("layer", "router"):

@@ -296,6 +296,23 @@ def test_packed_readers_keep_the_affected_note(tmp_path):
     source = mcp_server.Source(target)
     detail = mcp_server.get_incident(source, {"id": POSITION + "@0"})
     assert detail["incident"] == hits(result)[POSITION]
+    from tensorquill import compare
+
+    later = tq.build_evidence([record(tmp_path, note(range(5)))])
+    later["incidents"][0].update(attempt=202, step=4)
+    compared = compare.compare_incidents([{"evidence": e, "read_from": {}} for e in (result, later)], ["A", "B"])
+    [entry] = compared["entries"]
+    assert entry["kind"] == POSITION and entry["in"] == ["A", "B"]
+    assert entry["first_step"] == {"A": 0, "B": 4}
+    assert entry["where"]["A"]["train_mb"] == 1 and entry["where"]["B"]["train_mb"] == 0
+    assert entry["where"]["B"]["attempt"] == 202
+    [listed] = mcp_server.list_incidents(source, {})["incidents"]
+    assert listed["where"]["mb"] == listed["where"]["train_mb"] == 1
+    assert listed["where"]["attempt"] == row["attempt"]
+    for kind in (POSITION, FIRST, PAD):
+        incident = dict(hits(result)[POSITION], kind=kind)
+        assert compare.incident_identity(incident) == compare.incident_identity(
+            dict(incident, rank=7, attempt=202, step=4, mb=3, train_mb=2, violations=1))
     folder = tmp_path / "packed" / "rank=0"
     part = folder / f"attempt={row['attempt']}"
     part.mkdir(parents=True)

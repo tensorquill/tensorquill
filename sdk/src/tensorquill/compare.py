@@ -95,6 +95,7 @@ from . import runs_rows as _runs_rows
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError
 from .evidence_rank import judged_rank, rank_conflict
+from . import evidence_kinds as _ev_kinds
 from .sink import is_records_path, read_records
 
 COMPARE_VIEW = "compare"
@@ -1103,7 +1104,12 @@ def incident_identity(incident: Mapping[str, Any]) -> str:
     if incident.get("kind") in RUN_LEVEL_KINDS:
         return json.dumps([incident["kind"], _run_level_parts(incident)], sort_keys=True, default=str)
     kind, _, parts = json.loads(_incident_identity(incident))
-    if kind == "moe_imbalance" and isinstance(parts, list):
+    if kind == "packed_position_mismatch":
+        # The policy names the violated rule. Each run has its own note and totals.
+        parts = incident.get("position_policy")
+    elif kind in ("packed_first_token_supervised", "packed_padding_supervised"):
+        parts = []
+    elif kind == "moe_imbalance" and isinstance(parts, list):
         parts = parts[:2]
     elif kind == "starved_experts" and isinstance(parts, list):
         parts = sorted({json.dumps(part[:2]) for part in parts if isinstance(part, list)})
@@ -1143,7 +1149,7 @@ def incident_where(incident: Mapping[str, Any]) -> dict[str, Any]:
     from the ranks' observations the group of ranks compared. At most eight
     names of each list, with the count beyond."""
     kind = incident.get("kind")
-    where: dict[str, Any] = {}
+    where: dict[str, Any] = _ev_kinds._packed_where(incident)
     for key in ("layer", "router"):
         if incident.get(key) is not None:
             where[key] = incident[key]
@@ -1610,6 +1616,9 @@ def _value(value: Any) -> str:
 
 def _where_text(where: Mapping[str, Any]) -> str:
     parts = []
+    if "train_mb" in where:
+        parts.extend(f"{label} {where[key]}" for key, label in (("rank", "rank"), ("attempt", "attempt"),
+                     ("train_mb", "training microbatch"), ("mb", "note")) if key in where)
     if "layer" in where or "router" in where:
         parts.append(" ".join(str(x) for x in (f"layer {where['layer']}" if "layer" in where else None,
                                                f"router {where['router']}" if "router" in where else None) if x))

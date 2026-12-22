@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
-from .data_checks import DATA_STALL_STEPS
+from .data_checks import DATA_STALL_STEPS, _PACKED_KINDS
 from . import evidence_frozen as _ev_frozen
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
@@ -76,6 +76,14 @@ INCIDENT_CLASSES: dict[str, str] = {
     "routing_entropy_collapse": "anomaly",
     "replica_activation_mismatch": "invariant",
 }
+
+
+def _packed_where(incident):
+    """The first affected note, kept separate from the identity of the fault across runs."""
+    if incident.get("kind") not in _PACKED_KINDS.values():
+        return {}
+    return {key: incident[key] for key in ("rank", "attempt", "mb", "train_mb")
+            if type(incident.get(key)) is int and incident[key] >= 0}
 
 
 def incident_class(kind: Any) -> str | None:
