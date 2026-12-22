@@ -173,6 +173,13 @@ export function serverLines(options) {
   return lines;
 }
 
+// The run's last step comes with its status. Before the first one the page knows what the store holds of the lowest rank alone.
+export function storedFact(options) {
+  const { first, last, lastStep, storedRank } = options;
+  if (typeof lastStep === "number") return stepText(first, last);
+  return storedRank === null ? "none known" : stepText(first, last) + " on rank " + storedRank + "; the run's last step is not known";
+}
+
 export function judgedFact(options) {
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;

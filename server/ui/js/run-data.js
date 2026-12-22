@@ -20,8 +20,9 @@ export async function loadRun(runId, options) {
   const ranks = joinRanks(Array.isArray(summary.ranks) ? summary.ranks : [], status);
   const lowest = firstStepRank(ranks);
   const firstRow = lowest === null ? null : await read(apiPath("runs", runId, "ranks", lowest, "rows") + "?page_size=1", { missing: true });
-  const firstStep = firstRow && Array.isArray(firstRow.rows) && firstRow.rows.length ? firstRow.rows[0].step : 0;
-  const lastStep = typeof summary.last_step === "number" ? summary.last_step : firstStep;
+  const stored = Boolean(firstRow && Array.isArray(firstRow.rows) && firstRow.rows.length);
+  const firstStep = stored ? firstRow.rows[0].step : 0;
+  const lastStep = typeof summary.last_step === "number" ? summary.last_step : (stored && firstRow.stored_through?.step) || firstStep;
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     ranks.map((rank) => ({ ...rank.report, rank: rank.rank })));
@@ -34,6 +35,7 @@ export async function loadRun(runId, options) {
     incidents,
     first: Math.min(firstStep, lastStep),
     last: lastStep,
+    storedRank: stored ? lowest : null,
     judged,
     hasJudge: judgedRanks.length > 0,
     withReports,

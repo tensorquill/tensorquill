@@ -2,7 +2,7 @@ import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankText, ribbonCaptionText, routeHash, serverLines,
-  stepText, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  stepText, storedFact, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -79,7 +79,7 @@ export function stale(target, info) {
 
 export function signature(data) {
   const state = data.status && data.status.run_state;
-  return [data.summary.state, data.first, data.last, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
+  return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
     data.readsOn, raisedLines(data.status), notStoredLines(data.status)];
 }
@@ -239,7 +239,7 @@ function factsPart(data, route, known, parts) {
     ["Ranks", h("span", null, formatStep(data.ranks.length + (summary.ranks_omitted || 0)) + ", ", h("a", { href: routeHash({ view: "ranks", run: route.run }) }, "each rank's state"))],
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + new Date(started).toLocaleString() + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
-    ["Steps stored", stepText(data.first, data.last)],
+    ["Steps stored", storedFact({ first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],
     ["Judged through", known.fact(judgedFact({ parts, ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
   ];
   if (summary.project) facts.push(["Project", h("span", { class: "code" }, String(summary.project))]);

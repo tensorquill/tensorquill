@@ -579,4 +579,24 @@ export const tests = {
     busy = false;
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
   }),
+
+  "the page of a run with no status yet does not call its first stored step its last": onOpenPage(async (page) => {
+    // With no watchdog.json the read API gives no last step of the run, and only a rank's rows tell how far the store goes.
+    const answers = runAnswers("young", { state: null, judged: null });
+    let rows = NONE;
+    page.serve((path) => path.includes("/rows") ? rows : answers(path));
+    const { main, shell } = await page.open({ view: "run", run: "young" }, { polls: false });
+    const stored = () => {
+      const facts = Array.from(main.querySelector(".facts").children, (node) => node.textContent);
+      return facts[facts.indexOf("Steps stored") + 1];
+    };
+    equal(stored(), "none known", "the store gives no row");
+    rows = { rows: [{ step: 0, attempt: 1 }], stored_through: { attempt: 1, step: 0 } };
+    await shell.refresh();
+    equal(stored(), "step 0 on rank 0; the run's last step is not known", "the store holds step 0");
+    rows = { rows: [{ step: 7, attempt: 1 }], stored_through: { attempt: 1, step: 599 } };
+    await shell.refresh();
+    equal(stored(), "steps 7 to 599 on rank 0; the run's last step is not known", "the store holds steps 7 to 599");
+    check(main.querySelector(".ribbon").getAttribute("aria-label").startsWith("The run's steps 7 to 599, "), main.querySelector(".ribbon").getAttribute("aria-label"));
+  }),
 };
