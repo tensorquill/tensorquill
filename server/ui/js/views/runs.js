@@ -2,40 +2,63 @@ import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
   checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
-  runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
+  retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
+import { POLL_MS } from "../shell.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
+// The most runs that one answer lists.
+const MOST = 1000;
 const details = new Map();
-let pages = { runs: [], token: null };
+// The runs shown, the token of those that follow them, and how many "Show 100 more" asked for beside the first page.
+let pages = { runs: [], token: null, more: 0 };
+
+function runsPath(limit, token) {
+  return apiPath("runs") + "?limit=" + Math.min(MOST, limit) + (token ? "&page_token=" + encodeURIComponent(token) : "");
+}
+
+// As many runs as are shown, listed again in one answer where it holds them all: a run whose status is written between two answers moves
+// to the front and is in neither.
+async function listRuns() {
+  const listing = { runs: [], later: [], token: null };
+  const held = () => listing.runs.length + listing.later.length;
+  do {
+    const answer = await read(runsPath(PAGE + pages.more - held(), listing.token));
+    const runs = Array.isArray(answer.runs) ? answer.runs : [];
+    if (listing.token) listing.later.push(...runs);
+    else listing.runs = runs;
+    listing.token = answer.next_page_token || null;
+  } while (listing.token && held() < pages.runs.length);
+  return listing;
+}
 
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs" }]);
   if (!again) {
     if (!target.childElementCount) loading(target, "Reading the runs ...");
-    pages = { runs: [], token: null };
+    pages = { runs: [], token: null, more: 0 };
   }
   let listing;
   try {
-    listing = await read(apiPath("runs") + "?limit=" + PAGE);
+    listing = await listRuns();
   } catch (error) {
     if (ctx.current() && !again) failed(target, "The runs could not be read.", error);
     ctx.failedRead(error);
     return;
   }
   if (!ctx.current()) return;
-  const runs = Array.isArray(listing.runs) ? listing.runs : [];
+  const runs = listing.runs;
   const known = new Set(runs.map((run) => run.run_id));
-  const kept = again && pages.more;
+  const kept = again ? pages.more : 0;
   pages = {
-    runs: runs.concat(kept ? pages.runs.filter((run) => !known.has(run.run_id)) : []),
-    token: kept ? pages.token : listing.next_page_token || null,
+    runs: runs.concat(listing.later.filter((run) => !known.has(run.run_id))),
+    token: listing.token,
     more: kept,
   };
-  await fill(target, ctx, again, runs);
+  await fill(target, ctx, again, pages.runs);
 }
 
 async function fill(target, ctx, again, listed) {
@@ -45,7 +68,7 @@ async function fill(target, ctx, again, listed) {
     pages.readsOn = goesOn(runs, again);
     draw(target, ctx, runs, null);
   }
-  await readDetails(runs);
+  await readDetails(runs, again);
   if (!ctx.current()) return;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
@@ -73,15 +96,23 @@ function goesOn(runs, again) {
   return !runs.length || each.includes(true);
 }
 
-function readDetails(runs) {
+// Whether a run whose latest read failed has waited as long as the shell waits after a failed read of its own.
+function waited(run) {
+  const { failed } = details.get(run.run_id) || {};
+  return !failed || Date.now() - failed.at >= retryDelay(failed.tries, POLL_MS);
+}
+
+function readDetails(runs, again) {
   const tasks = runs
+    .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
       return !kept || kept.failed || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
     })
     .map((run) => () => readRun(run).catch((error) => {
       const before = details.get(run.run_id) || {};
-      details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now() } }));
+      const tries = again && before.failed ? before.failed.tries + 1 : 1;
+      details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
     }));
   return limited(tasks, 3);
 }
@@ -205,9 +236,13 @@ export function draw(target, ctx, runs, stale, reads, token) {
       more.disabled = true;
       more.textContent = "Reading more runs ...";
       try {
-        const next = await read(apiPath("runs") + "?limit=" + PAGE + "&page_token=" + encodeURIComponent(pages.token));
-        pages = { runs: pages.runs.concat(Array.isArray(next.runs) ? next.runs : []), token: next.next_page_token || null, more: true };
-        await fill(target, ctx, false, Array.isArray(next.runs) ? next.runs : []);
+        const next = await read(runsPath(PAGE, pages.token));
+        if (!ctx.current()) return;
+        // A press on the button drawn before this one can have added them.
+        const shown = new Set(pages.runs.map((run) => run.run_id));
+        const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
+        pages = { runs: pages.runs.concat(added), token: next.next_page_token || null, more: pages.more + (added.length ? PAGE : 0) };
+        await fill(target, ctx, false, added);
       } catch (error) {
         more.textContent = moreFailedText("runs", error);
         more.disabled = false;
