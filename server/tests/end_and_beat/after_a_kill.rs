@@ -66,6 +66,50 @@ fn first_seen(root: &Path, run: &str, hours: i64) {
     std::fs::write(path, document.to_string()).unwrap();
 }
 
+/// A sender whose close returned gave its rank's end, and the server took it: a kill before the next pass does not make
+/// the finished run one whose rank was lost.
+#[tokio::test]
+async fn a_clean_end_outlives_a_kill() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "killed-after-the-end");
+    let first = start(dir.path(), by_hand()).await;
+    give(&first.ingest, run, 0, 1).await;
+    assert_eq!(written(&first, dir.path(), run).await["summary"], "active");
+    finish_rank(&first, run, 0, ATTEMPT).await;
+    drop(first);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    again.ingest.write_watchdog().await;
+    let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+    let rank = &status["ranks"][0];
+    assert_eq!(
+        (&rank["state"], &rank["ended"]["state"]),
+        (&json!("finished"), &json!("closed")),
+        "after the restart"
+    );
+}
+
+/// Ranks that end together are each answered with their own end on the store.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ranks_that_end_together_each_have_their_end_on_the_store_when_answered() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "ended-together");
+    let server = start(dir.path(), by_hand()).await;
+    let ends = (0..32).map(|rank| {
+        let (server, root) = (&server, dir.path());
+        async move {
+            finish_rank(server, run, rank, ATTEMPT).await;
+            let status: Value = serde_json::from_str(&status_text(root, run)).unwrap();
+            let entry = status["ranks"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|entry| entry["rank"] == rank);
+            assert_eq!(entry.unwrap()["ended"]["state"], "closed", "rank {rank}");
+        }
+    });
+    futures::future::join_all(ends).await;
+}
+
 /// A rank that connected after the last status, its rows stored, is not a rank that never connected: the restart
 /// finds it in the store, at its attempt and its last stored step, its stream gone with the server as every other
 /// rank's is.

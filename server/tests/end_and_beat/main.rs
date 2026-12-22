@@ -36,6 +36,7 @@ use futures::{StreamExt, TryStreamExt};
 use lane_aa3_support::proved;
 use object_store::local::LocalFileSystem;
 use object_store::throttle::{ThrottleConfig, ThrottledStore};
+use object_store::ObjectStore;
 use serde_json::{json, Value};
 use tensorquill_server::ingest::{read_beat_file, Held};
 use tensorquill_server::ingest::{Ingest, IngestConfig};
@@ -229,7 +230,10 @@ fn config() -> IngestConfig {
 }
 
 async fn start(root: &Path, config: IngestConfig) -> Server {
-    let store = Arc::new(LocalFileSystem::new_with_prefix(root).unwrap());
+    start_over(Arc::new(LocalFileSystem::new_with_prefix(root).unwrap()), config).await
+}
+
+async fn start_over(store: Arc<dyn ObjectStore>, config: IngestConfig) -> Server {
     let ingest = Ingest::new(Storage::new(store, "".into()), config);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
