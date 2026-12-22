@@ -266,6 +266,31 @@ async fn a_late_batch_of_an_earlier_attempt_does_not_change_the_world_size() {
     owner.fail(run).await;
 }
 
+/// The killed job had only beaten when the one started after it claimed the rank by a beat of its own: the killed job's
+/// first rows, sent late, say its size while the newer job has said none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_first_batch_of_an_earlier_attempt_does_not_say_the_world_size() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "late-first-size");
+    let server = start(dir.path(), config()).await;
+    for attempt in [ATTEMPT, RESUMED] {
+        heartbeat(&server.address, run, 0, attempt).await;
+    }
+    let messages = |attempt, steps: std::ops::Range<i64>, world_size| {
+        let (end, rows) = (10 * steps.end, batch_of(run, 0, attempt, steps.clone()));
+        msgs_of(run, 0, rows, &sized(run, 0, &steps, end, attempt, world_size), true)
+    };
+    let said = || {
+        let status = server.ingest.watchdog_statuses()[run].clone();
+        json!([status["ranks"][0]["attempt"], status["world_size"]])
+    };
+    let earlier = open_stream(&server.address, messages(ATTEMPT, 0..3, 8), 1).await;
+    assert_eq!(said(), json!([RESUMED, null]), "attempt {ATTEMPT} said 8");
+    let owner = open_stream(&server.address, messages(RESUMED, 3..6, 1), 1).await;
+    assert_eq!(said(), json!([RESUMED, 1]));
+    earlier.fail(run).await;
+    owner.fail(run).await;
+}
+
 /// Steps 0 and 1 of three ranks of attempt `ATTEMPT`, whose job has three, their streams then dropped.
 async fn killed_job_of_three(server: &Server, run: &str) {
     for rank in 0..3 {

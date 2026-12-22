@@ -152,6 +152,7 @@ impl Ingest {
             }
         }
         let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());
+        let world_size = world_size.filter(|_| sender.is_none() || sender == owner);
         let mut taken = Taken::default();
         if let Err(status) = self
             .take_pieces(
