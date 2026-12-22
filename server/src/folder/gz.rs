@@ -5,9 +5,9 @@
 //!
 //! - A member starts at the file's start or where the one before it ended, and is complete when its deflate data
 //!   ends where its header's `TQ` length says (the SDK's members carry one: an extra field, RFC 1952 section
-//!   2.3.1.1, of 4 bytes, the member's whole length) or, for a member with none (a `gzip` tool's), where the
-//!   deflate data ends; and its trailer's CRC-32 and length match the text (and its header's CRC-16, when it has
-//!   one). A text longer than
+//!   2.3.1.1, of 4 bytes, the member's whole length) or, for a member without the SDK's fixed header (a `gzip`
+//!   tool's), where the deflate data ends, any other extra field passed over unread, as zlib does; and its
+//!   trailer's CRC-32 and length match the text (and its header's CRC-16, when it has one). A text longer than
 //!   [`MEMBER_MOST_BYTES`] (256 MiB, the converter's largest batch) is not complete, and no more than that is
 //!   ever held. A complete member whose text does not end in a newline is read with one added.
 //! - A member that is not complete is cut when a complete member with the SDK's header starts after it: the bytes
@@ -109,7 +109,7 @@ fn header_at<R: Read + Seek>(file: &mut R, at: u64, size: u64) -> std::io::Resul
     if head[..3] != [0x1f, 0x8b, 0x08] || head[3] & 0xE0 != 0 {
         return Ok(Header::Bad);
     }
-    let (flags, mut pos, mut declared) = (head[3], 10usize, None);
+    let (flags, mut pos) = (head[3], 10usize);
     if flags & 0x04 != 0 {
         if head.len() < pos + 2 {
             return Ok(short_or_bad);
@@ -118,23 +118,6 @@ fn header_at<R: Read + Seek>(file: &mut R, at: u64, size: u64) -> std::io::Resul
         pos += 2;
         if head.len() < pos + xlen {
             return Ok(short_or_bad);
-        }
-        let extra = &head[pos..pos + xlen];
-        let mut i = 0;
-        while i + 4 <= xlen {
-            let length = u16::from_le_bytes([extra[i + 2], extra[i + 3]]) as usize;
-            if i + 4 + length > xlen {
-                return Ok(Header::Bad);
-            }
-            if &extra[i..i + 2] == b"TQ" && length == 4 {
-                declared = Some(u32::from_le_bytes([
-                    extra[i + 4],
-                    extra[i + 5],
-                    extra[i + 6],
-                    extra[i + 7],
-                ]));
-            }
-            i += 4 + length;
         }
         pos += xlen;
     }
@@ -157,6 +140,8 @@ fn header_at<R: Read + Seek>(file: &mut R, at: u64, size: u64) -> std::io::Resul
         }
         pos += 2;
     }
+    let ours = head[..4] == TQ_MAGIC && head.get(10..16) == Some(&TQ_EXTRA[..]);
+    let declared = ours.then(|| u32::from_le_bytes([head[16], head[17], head[18], head[19]]));
     if declared.is_some_and(|length| (length as usize) < pos + 10) {
         return Ok(Header::Bad);
     }

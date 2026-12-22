@@ -84,7 +84,8 @@
 //! **Failures.** A panic inside a put is caught and said. Every failure of the sink (an unmarked refusal, a busy
 //! ingest, rows that fail, a panic) is the wait of "Refused lines": said in Progress while it lasts, one line tried
 //! after 1 s doubling to 30 s, nothing left out. A failure of the reader's own (a file or an offset that cannot be
-//! read) is said once and tried again after a pause that doubles from 100 ms up to 30 s.
+//! read) is said once and tried again after a pause that doubles from 100 ms up to 30 s. A file that is there and
+//! cannot be opened is said in Progress too, until it can be.
 //!
 //! **Parked.** A follower made by [`crate::folder::run`] is woken by the folder's listing when its records file or a
 //! file beside it changes, and otherwise does nothing at all: no file is opened, no call made and no timer set until
@@ -112,6 +113,7 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
 use arrow::record_batch::RecordBatch;
+use aws_lc_rs::digest::{Context, SHA256};
 use futures::FutureExt;
 use serde_json::{json, Value};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
@@ -119,7 +121,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use super::beside::{look, FolderEnd, Look, Small};
 use super::gz;
 use super::names::{RecordsName, MANIFEST_SUFFIX};
-use super::offset::{self, read_full, Fingerprint, Identity, Offsets, Resume, Saved, OFFSET_VERSION};
+use super::offset::{self, read_full, Fingerprint, Identity, Offsets, Saved, OFFSET_VERSION};
 use super::sink::{FolderSink, RankKey, RankRows, SinkError};
 use super::{is_racy, Progress, StampFn};
 use crate::convert::{convert_chunk, Chunk};
@@ -324,6 +326,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     /// is owed (caught up, the end, the beat).
     tail_met: bool,
     vanished: bool,
+    /// Progress says that the file is there and cannot be opened.
+    unreadable: bool,
     said: HashSet<String>,
     changes: Option<watch::Receiver<u64>>,
 }
@@ -374,7 +378,8 @@ fn file_id(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 /// Opens the records file for this pass: `O_NONBLOCK`, and a regular file by its handle's `fstat`, or why not.
-fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File, FileSig), String> {
+fn open_records(path: &std::path::Path, stamp: StampFn) -> std::io::Result<(std::fs::File, FileSig)> {
+    let not_regular = || std::io::Error::other("it is not a regular file");
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -384,13 +389,13 @@ fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File
     }
     if let Ok(found) = std::fs::symlink_metadata(path) {
         if !found.is_file() && !found.file_type().is_symlink() {
-            return Err("it is not a regular file".to_string());
+            return Err(not_regular());
         }
     }
-    let file = options.open(path).map_err(|error| error.to_string())?;
-    let found = file.metadata().map_err(|error| error.to_string())?;
+    let file = options.open(path)?;
+    let found = file.metadata()?;
     if !found.is_file() {
-        return Err("it is not a regular file".to_string());
+        return Err(not_regular());
     }
     Ok((file, file_sig(&found, stamp)))
 }
@@ -435,8 +440,8 @@ fn read_range(file: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<V
     Ok(data)
 }
 
-/// Feeds `[from, to)` of `file` to `fingerprint`, a block at a time, nothing kept.
-fn feed_range(file: &mut std::fs::File, from: u64, to: u64, fingerprint: &mut Fingerprint) -> std::io::Result<()> {
+/// Gives `[from, to)` of `file` to `feed` a block at a time, nothing kept.
+fn feed_range(file: &mut std::fs::File, from: u64, to: u64, mut feed: impl FnMut(&[u8])) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::Start(from))?;
     let mut block = vec![0u8; 1024 * 1024];
@@ -447,7 +452,7 @@ fn feed_range(file: &mut std::fs::File, from: u64, to: u64, fingerprint: &mut Fi
         if got == 0 {
             break;
         }
-        fingerprint.feed(&block[..got]);
+        feed(&block[..got]);
         at += got as u64;
     }
     Ok(())
@@ -515,7 +520,7 @@ fn read_from(
         }
         Some(at) if at + 1 - offset <= max_line => Ok(Read::Lines(read_range(file, offset, at + 1)?)),
         Some(at) => {
-            feed_range(file, offset, at + 1, &mut fingerprint)?;
+            feed_range(file, offset, at + 1, |block| fingerprint.feed(block))?;
             Ok(Read::Oversize(at + 1, fingerprint))
         }
     }
@@ -850,6 +855,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             said_lines: None,
             tail_met: false,
             vanished: false,
+            unreadable: false,
             said: HashSet::new(),
             changes: None,
         }
@@ -901,6 +907,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             .rank(&self.key, &self.name.file, |rank| rank.problem = problem);
     }
 
+    /// Says in Progress why the file, which is there, cannot be opened, and takes that back once it can be or is gone.
+    fn note_unreadable(&mut self, why: Option<String>) {
+        if why.is_some() || self.unreadable {
+            self.unreadable = why.is_some();
+            self.note(why);
+        }
+    }
+
     /// A blocking file operation on one of the reader's I/O threads, raced against the stop.
     fn blocking<T: Send + 'static>(
         &self,
@@ -909,8 +923,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         blocking(self.stop.clone(), self.shared.io.clone(), work)
     }
 
-    /// Reads the saved offset (or keeps the one last stored) and where to read from.
-    async fn start(&mut self) -> Result<(), String> {
+    /// Reads the saved offset (or keeps the one last stored) and where to read from. A file that cannot be opened now is
+    /// not begun, so that it is read on from its offset once it can be: why it cannot.
+    async fn start(&mut self) -> Result<Option<std::io::Error>, String> {
         let saved = match &self.stored {
             Some((_, saved)) => Some(saved.clone()),
             None => match self.offsets.read(&self.name.file).await {
@@ -926,11 +941,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         };
         let (path, stamp) = (self.path.clone(), self.config.stamp);
         let resume = self
-            .blocking(move || match open_records(&path, stamp) {
-                Ok((mut file, _)) => offset::resume_on(&mut file, saved.as_ref()),
-                Err(_) => Resume::start(),
+            .blocking(move || {
+                open_records(&path, stamp).map(|(mut file, _)| offset::resume_on(&mut file, saved.as_ref()))
             })
             .await?;
+        let resume = match resume {
+            Ok(resume) => resume,
+            Err(error) => return Ok(Some(error)),
+        };
         if let Some(why) = &resume.not_taken {
             self.say("resume", format!("read again from its start: {why}"));
         }
@@ -965,7 +983,23 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if resume.lines_skipped > 0 || resume.lines_left_out > 0 {
             self.say_lines(resume.lines_skipped, resume.lines_left_out).await;
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The file cannot be opened: said once, and in Progress while it is there (see `Self::note_unreadable`).
+    fn cannot_open(&mut self, error: &std::io::Error) -> Step {
+        let why = format!("cannot be read ({error}); looked for again");
+        let gone = error.kind() == std::io::ErrorKind::NotFound;
+        self.note_unreadable((!gone).then(|| why.clone()));
+        if !self.vanished {
+            self.vanished = true;
+            self.say(&format!("vanished-{}", self.epoch), why);
+        }
+        self.progress.rank(&self.key, &self.name.file, |rank| {
+            rank.present = false;
+            rank.bytes_present = 0;
+        });
+        Step::Vanished
     }
 
     async fn say_lines(&mut self, skipped: u64, left_out: u64) {
@@ -1063,7 +1097,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// The records file's `source_id` (lane S2, `proof.rs`): the hex SHA-256 of its first unit, its first line with
-    /// its newline (plain) or its first member's bytes (gzip), read once per epoch.
+    /// its newline (plain) or its first member's bytes (gzip), read once per epoch, a block at a time: a first line may
+    /// be one longer than `max_line_bytes`, left out and never held.
     /// `whole` for a gzip form whose members are all there: a first one that is cut is a unit too.
     async fn source_id(&mut self, whole: bool) -> Result<String, String> {
         if let Some((epoch, source)) = &self.source {
@@ -1083,7 +1118,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     find_newline(&mut file, 0, size)?.map(|at| at + 1)
                 };
                 let Some(end) = end else { return Ok(None) };
-                Ok(Some(hex(&sha256(&read_range(&mut file, 0, end)?))))
+                let mut hash = Context::new(&SHA256);
+                feed_range(&mut file, 0, end, |block| hash.update(block))?;
+                Ok(Some(hex(hash
+                    .finish()
+                    .as_ref()
+                    .try_into()
+                    .expect("a SHA-256 is 32 bytes"))))
             })
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?
@@ -1441,7 +1482,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Ok(Step::IngestWaits);
         }
         if !self.started {
-            self.start().await?;
+            if let Some(error) = self.start().await? {
+                self.harvest_look();
+                return Ok(self.cannot_open(&error));
+            }
         }
         self.take_acks().await;
         if !self.started {
@@ -1453,22 +1497,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let opened = self.blocking(move || open_records(&path, stamp)).await?;
         let (file, sig) = match opened {
             Ok(opened) => opened,
-            Err(why) => {
-                if !self.vanished {
-                    self.vanished = true;
-                    self.say(
-                        &format!("vanished-{}", self.epoch),
-                        format!("cannot be read ({why}); looked for again"),
-                    );
-                }
-                self.progress.rank(&self.key, &self.name.file, |rank| {
-                    rank.present = false;
-                    rank.bytes_present = 0;
-                });
-                return Ok(Step::Vanished);
-            }
+            Err(error) => return Ok(self.cannot_open(&error)),
         };
         let came_back = std::mem::take(&mut self.vanished);
+        self.note_unreadable(None);
         self.progress.rank(&self.key, &self.name.file, |rank| {
             rank.present = true;
             rank.bytes_present = sig.len;
@@ -1822,7 +1854,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     gz::MEMBER_MOST_BYTES,
                 )?;
                 if read.end > offset {
-                    feed_range(&mut file, offset, read.end, &mut fingerprint)?;
+                    feed_range(&mut file, offset, read.end, |block| fingerprint.feed(block))?;
                     return Ok((read, fingerprint, None));
                 }
                 let searched = offset::fingerprint_of(&mut file, size)?;

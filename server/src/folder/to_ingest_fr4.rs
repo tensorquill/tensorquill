@@ -78,21 +78,6 @@ impl RankRows for Fr4Rows {
     }
 }
 
-/// The end the folder reader gives (`beside::read_end`) as FR-4's `RankEnd`.
-fn rank_end(end: &Value) -> Option<RankEnd> {
-    match end.get("state")?.as_str()? {
-        "closed" => Some(RankEnd::closed(
-            end.get("outcome").and_then(Value::as_str).unwrap_or("closed"),
-            end.get("exception").and_then(Value::as_str),
-        )),
-        "capture_stopped" => Some(RankEnd::capture_stopped(
-            end.get("reason").and_then(Value::as_str).unwrap_or("unknown"),
-            end.get("step").and_then(Value::as_i64),
-        )),
-        _ => None,
-    }
-}
-
 impl FolderSink for Fr4Sink {
     type Rows = Fr4Rows;
 
@@ -115,7 +100,7 @@ impl FolderSink for Fr4Sink {
     }
 
     async fn end(&self, key: &RankKey, end: Option<&Value>, attempt: Option<i64>) -> Result<bool, String> {
-        let end = end.and_then(rank_end);
+        let end = end.and_then(RankEnd::from_end_message);
         self.ingest
             .folder_end(&key.run_id, key.rank, end, attempt)
             .await

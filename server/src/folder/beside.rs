@@ -8,7 +8,10 @@
 //!   "records_bytes"}`) whose `records_bytes` is the file's size is the end `{"state": "capture_stopped",
 //!   "reason", "step"}`; another size is no notice (`folder_stop_notice_of_another_size_is_no_end`). Found with a
 //!   marker, the notice is the end: less than the run may be, never more
-//!   (`folder_stop_notice_and_marker_reads_capture_stopped`).
+//!   (`folder_stop_notice_and_marker_reads_capture_stopped`). `step` is null only where the notice's is, for a stop
+//!   before any step; a notice whose step is missing or is no whole number of 0 or more gives an end without the key.
+//! - Both are read as Python's `json` reads them (`convert::json`), so `NaN`, a number past every float or half of a
+//!   surrogate pair in a file another tool wrote is no reason not to see its end.
 //! - Either end is the object the stream's end batch carries as `rank_end` (section 9: "the folder and the
 //!   stream say the same thing").
 //! - **The beat file** (`<stem>.beat.json`): a beat is a change of its `(attempt, beat)` seen at a look, timed
@@ -24,6 +27,7 @@ use std::path::Path;
 use serde_json::{json, Value};
 
 use super::names::{beside, RecordsName, BEAT_SUFFIX, END_SUFFIX, STOP_SUFFIX};
+use crate::convert::json as python;
 
 /// The end marker's `marker` (`sink.END_MARKER`).
 pub const END_MARKER: &str = "tensorquill_run_end";
@@ -33,7 +37,8 @@ pub const STOP_MARKER: &str = "tensorquill_capture_stopped";
 pub const BEAT_MARKER: &str = "tensorquill_beat";
 /// The longest reason or phase word kept, as ingest keeps a heartbeat's.
 const WORD_CHARS: usize = 40;
-/// The largest file beside a records file that is read; any larger is no marker, notice or beat.
+/// The largest file beside a records file that is read; any larger is no marker, notice or beat (the SDK's
+/// `sink.read_end_marker` reads one of any size).
 pub const MAX_BESIDE_BYTES: u64 = 64 * 1024;
 
 /// What a small file beside the records file holds, read without ever waiting on it.
@@ -116,16 +121,28 @@ fn kind_of(found: &std::fs::Metadata) -> String {
     }
 }
 
-/// A JSON object from a small file beside the records file; none when it is missing, too large, not a regular
-/// file, or not an object.
+/// The nulls, whole numbers and texts of a JSON object from a small file beside the records file (no other value is of
+/// a marker's or a notice's keys; half of a surrogate pair in a text is replaced), read as the SDK reads it: UTF-8, then
+/// `json.loads`. None when it is missing, too large, not a regular file, or not an object.
 fn read_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
     let Small::Bytes(bytes) = read_small(path) else {
         return None;
     };
-    match serde_json::from_slice(&bytes).ok()? {
-        Value::Object(object) => Some(object),
-        _ => None,
-    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    let python::Value::Object(entries) = python::parse(text.as_bytes(), false)? else {
+        return None;
+    };
+    let words = |text: &python::Text| String::from_utf8_lossy(text.bytes()).into_owned();
+    let kept = entries.iter().filter_map(|(key, value)| {
+        let value = match value {
+            python::Value::Null => Value::Null,
+            python::Value::Int(whole) => json!(whole),
+            python::Value::Str(text) => json!(words(text)),
+            _ => return None,
+        };
+        Some((words(key), value))
+    });
+    Some(kept.collect())
 }
 
 /// A whole number the document holds at `key` (a bool is none).
@@ -158,12 +175,14 @@ pub struct FolderEnd {
 pub fn read_end(folder: &Path, name: &RecordsName, size: u64) -> Option<FolderEnd> {
     if let Some(notice) = read_object(&folder.join(beside(name, STOP_SUFFIX))) {
         if notice.get("marker").and_then(Value::as_str) == Some(STOP_MARKER) && records_bytes(&notice) == Some(size) {
-            let step = whole(&notice, "step").filter(|step| *step >= 0);
-            let end = json!({
+            let mut end = json!({
                 "state": "capture_stopped",
                 "reason": word(notice.get("reason")).unwrap_or_else(|| "unknown".to_string()),
-                "step": step,
             });
+            let step = notice.get("step");
+            if let Some(step) = step.filter(|step| step.is_null() || step.as_i64().is_some_and(|step| step >= 0)) {
+                end["step"] = step.clone();
+            }
             return Some(FolderEnd {
                 end,
                 attempt: whole(&notice, "attempt"),
