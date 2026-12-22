@@ -442,6 +442,39 @@ async fn a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_serv
     second.stop().await;
 }
 
+/// A build lists the runs only once it has read every run's status: until then a run that an event has named is not
+/// answered from the file, which holds that event's part of it and nothing stored before. Until Dec 22, 2026 it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_that_has_listed_nothing_yet_does_not_answer_for_a_run_an_event_named() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    Storage::new(store.clone(), Path::from("root"))
+        .write_incidents(
+            "r",
+            0,
+            &json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
+        )
+        .await
+        .unwrap();
+    store.hold_statuses.store(true, Ordering::SeqCst);
+    let (catalog, _plain, fed) = start(dir.path(), store.clone(), std::time::Duration::from_secs(60)).await;
+    assert!(matches!(catalog.action(), super::StartAction::Build(_)));
+    let reader = catalog.reader();
+    fed.write_part("r", 0, 7, &[steps(0..2)], 0, 1).await.unwrap();
+    tokio::task::block_in_place(|| wait("the part's run", &|| reader.run("r").unwrap().is_some()));
+    let building = reader.is_building("r").unwrap();
+    let held = reader.run("r").unwrap().unwrap().summary.incidents_by_class;
+    store.hold_statuses.store(false, Ordering::SeqCst);
+    assert!(building, "answered from the file, which holds the incidents {held:?}");
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    assert!(!reader.is_building("r").unwrap());
+    assert_eq!(
+        reader.run("r").unwrap().unwrap().summary.incidents_by_class["critical"],
+        1
+    );
+    catalog.stop().await;
+}
+
 /// A start that reads every run again ends with what the store holds and nothing else: what was taken out of the
 /// store since (a run, a rank's report, a rank) is gone from the catalog too. Until Dec 22, 2026 each stayed as the
 /// last server had left it.

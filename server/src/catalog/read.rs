@@ -328,7 +328,7 @@ impl CatalogReader {
 
     /// Whether `run_id` is not built yet, so a read of it is answered from the store and says
     /// `catalog: "building"` (section 1.5): a run a build or resync has listed and not applied, any run
-    /// until a start's resync has listed them or while a message was not applied, or, while the catalog is building, any run it does not hold yet.
+    /// until a start's build or resync has listed them or while a message was not applied, or, while the catalog is building, any run it does not hold yet.
     /// A message is not applied when the file cannot be written (a full disk, another program's lock),
     /// and those about other runs then wait behind it, counted nowhere until their turn fails too.
     pub fn is_building(&self, run_id: &str) -> Result<bool, ReadError> {

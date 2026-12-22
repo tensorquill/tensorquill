@@ -197,8 +197,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         ended: false,
     };
     match action {
-        StartAction::Build(_) => writer.start_sweep(Sweep::All),
-        StartAction::Resync => {
+        StartAction::Build(_) | StartAction::Resync => {
             writer.shared.unlisted.store(true, Ordering::Release);
             writer.start_sweep(Sweep::All);
         }
