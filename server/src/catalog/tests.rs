@@ -241,6 +241,10 @@ struct Flaky {
     hold_statuses: AtomicBool,
     /// A put of a key that ends so fails.
     fail_suffix: Mutex<Option<String>>,
+    /// A get of a key that ends so fails.
+    fail_get: Mutex<Option<&'static str>>,
+    /// A get of a key that ends so waits.
+    hold_get: Mutex<Option<&'static str>>,
 }
 
 impl Flaky {
@@ -252,6 +256,8 @@ impl Flaky {
             fail_gets: AtomicBool::new(false),
             hold_statuses: AtomicBool::new(false),
             fail_suffix: Mutex::new(None),
+            fail_get: Mutex::new(None),
+            hold_get: Mutex::new(None),
         })
     }
 
@@ -294,10 +300,18 @@ impl ObjectStore for Flaky {
 
     async fn get_opts(&self, location: &Path, options: GetOptions) -> object_store::Result<GetResult> {
         self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.fail_gets.load(Ordering::SeqCst) {
+        let names = |suffix: &Mutex<Option<&str>>| {
+            suffix
+                .lock()
+                .unwrap()
+                .is_some_and(|end| location.as_ref().ends_with(end))
+        };
+        if self.fail_gets.load(Ordering::SeqCst) || names(&self.fail_get) {
             return Err(Self::refused());
         }
-        while location.as_ref().ends_with("watchdog.json") && self.hold_statuses.load(Ordering::SeqCst) {
+        while (location.as_ref().ends_with("watchdog.json") && self.hold_statuses.load(Ordering::SeqCst))
+            || names(&self.hold_get)
+        {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         self.inner.get_opts(location, options).await
@@ -473,6 +487,53 @@ async fn a_build_that_has_listed_nothing_yet_does_not_answer_for_a_run_an_event_
         1
     );
     catalog.stop().await;
+}
+
+/// A run whose status the store refuses while a start reads every run, at a first build as after a crash, is not
+/// answered from the file until it has been read, at the next tick: an event gives it a row there that holds that
+/// event's part of it alone. Until Dec 22, 2026 that row was the answer until the start had read every other run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_does_not_answer_from_the_file_for_a_run_whose_status_was_refused() {
+    let mut answered = Vec::new();
+    for crashed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Flaky::new();
+        let tick = std::time::Duration::from_millis(500);
+        if crashed {
+            let (first, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+            tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+            first.halt().await;
+        }
+        let plain = Storage::new(store.clone(), Path::from("root"));
+        let report = json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]});
+        plain.write_incidents("r", 0, &report).await.unwrap();
+        for run in ["r", "other"] {
+            plain.write_status(run, &json!({"written_at_ms": 1})).await.unwrap();
+        }
+        *store.fail_get.lock().unwrap() = Some("runs/r/watchdog.json");
+        *store.hold_get.lock().unwrap() = Some("runs/other/run.json");
+        let (catalog, _plain, fed) = start(dir.path(), store.clone(), tick).await;
+        assert_eq!(catalog.action() == super::StartAction::Resync, crashed);
+        let listed = || !catalog.shared.unlisted.load(Ordering::SeqCst);
+        tokio::task::block_in_place(|| wait("listed", &listed));
+        *store.fail_get.lock().unwrap() = None;
+        fed.write_part("r", 0, 7, &[steps(0..2)], 0, 1).await.unwrap();
+        let reader = catalog.reader();
+        let incidents = || reader.run("r").unwrap().map(|run| run.summary.incidents_by_class);
+        tokio::task::block_in_place(|| wait("the part's run", &|| incidents().is_some()));
+        if !reader.is_building("r").unwrap() {
+            answered.push((catalog.action(), incidents().unwrap()));
+        }
+        *store.hold_get.lock().unwrap() = None;
+        tokio::task::block_in_place(|| wait("read again", &|| ready(&catalog) && catalog.status().stale == 0));
+        assert!(!reader.is_building("r").unwrap());
+        assert_eq!(incidents().unwrap()["critical"], 1);
+        catalog.stop().await;
+    }
+    assert!(
+        answered.is_empty(),
+        "answered from the file, which holds the incidents {answered:?}"
+    );
 }
 
 /// A start that reads every run again ends with what the store holds and nothing else: what was taken out of the

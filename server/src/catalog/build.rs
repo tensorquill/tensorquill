@@ -184,11 +184,8 @@ pub(crate) async fn sweep(storage: Storage, sender: mpsc::Sender<Message>, share
         }
     }
     statuses.sort_by(|a, b| (b.written, &a.run).cmp(&(a.written, &b.run)));
-    if sender
-        .send(Message::Listed(statuses.iter().map(|s| s.run.clone()).collect()))
-        .await
-        .is_err()
-    {
+    let listed = statuses.iter().map(|s| &s.run).chain(&failed).cloned().collect();
+    if sender.send(Message::Listed(listed)).await.is_err() {
         return;
     }
     for entry in statuses {

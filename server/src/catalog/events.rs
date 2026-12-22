@@ -67,7 +67,8 @@ pub(crate) enum Message {
     /// An event, with its place in the order of everything the catalog applies (`seq`, taken when it
     /// was offered, after its put returned) and the wall time then, kept only as data.
     Event { event: CatalogEvent, seq: u64, at_ms: i64 },
-    /// The runs a build or resync will read, so readers say `building` for them until each is applied.
+    /// The runs a build or resync will read, and those whose status it could not (`Failed` follows), so readers say
+    /// `building` for them until each is applied.
     Listed(Vec<String>),
     /// One run as read from the store, with the drop count it covers.
     Run(Box<super::build::RunSnapshot>),
