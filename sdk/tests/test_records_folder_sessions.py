@@ -51,6 +51,34 @@ def test_ranks_with_no_file_are_missing_from_a_folder_whose_manifest_names_more(
         f"run_state {found['run_state']}"
 
 
+def test_the_manifest_of_a_session_started_after_a_killed_one_is_stored_with_its_rows(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "resumed.rank0.jsonl"
+
+    def manifest(lr):
+        aside = folder / "aside"
+        aside.write_text(json.dumps({"manifest_version": 1, "run_id": "resumed", "project": "p", "config": {"lr": lr}}))
+        os.replace(aside, folder / "resumed.run.json")
+
+    def kept():
+        return get(server, "/v1/runs/resumed")[1]["manifest"]["config"]["lr"]
+
+    manifest(0.1)
+    path.write_text(lines("resumed", range(5), attempt=1000))
+    beat(folder, "resumed", attempt=1000)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: len(stored(store, "resumed")) == 5 and kept() == 0.1)
+        manifest(0.5)
+        beat(folder, "resumed", attempt=2000)
+        with path.open("a") as out:
+            out.write(lines("resumed", range(5), attempt=2000))
+        assert until(lambda: len(stored(store, "resumed")) == 10)
+        until(lambda: kept() == 0.5, 10)
+        lr = kept()
+    assert lr == 0.5, f"both sessions' rows are stored, and the run's manifest still says lr {lr}"
+
+
 # --- Which session is the later one ------------------------------------------------------------------------------------
 
 

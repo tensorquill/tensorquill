@@ -1070,9 +1070,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// What the run's manifest gives a batch, as a sender's batches have it: the job's world size on every rank's, by
     /// which the watchdog names the ranks that left no file in the folder, and the manifest itself on the first batch
-    /// of rank 0's rows. One `stat` a batch, and the file read again when that shows it changed.
+    /// of rank 0's rows. One `stat` a batch, and the file read again when that shows it changed: a session started after
+    /// one that was killed (no end, so the rows stay open) writes its manifest anew before its first record, and the new
+    /// one goes with that record's batch.
     async fn add_manifest(&mut self, metadata: &mut Value) {
-        let first = std::mem::take(&mut self.rows_fresh) && self.key.rank == 0;
+        let first = std::mem::take(&mut self.rows_fresh);
         let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", self.key.run_id));
         let (stamp, seen) = (self.config.stamp, self.manifest.as_ref().map(|(sig, _)| *sig));
         let found = self
@@ -1086,7 +1088,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 .as_ref()
                 .and_then(|manifest| world_size_of(manifest, &self.key.run_id));
             self.manifest = Some((sig, world_size));
-            if let Some(manifest) = manifest.filter(|_| first).and_then(manifest_to_send) {
+            if let Some(manifest) = manifest.filter(|_| self.key.rank == 0).and_then(manifest_to_send) {
                 metadata["run_manifest"] = manifest;
             }
         }

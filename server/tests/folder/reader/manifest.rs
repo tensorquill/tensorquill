@@ -52,3 +52,39 @@ async fn each_batch_names_the_world_size_of_the_run_s_manifest() {
         }
     }
 }
+
+/// A killed session leaves the rank's rows open. The manifest its successor writes before its first record goes with
+/// that record's batch, once, on rank 0's rows alone; the world size it names is on every rank's from there.
+#[tokio::test]
+async fn a_manifest_written_again_goes_with_the_next_rows_of_rank_0() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = json!({"run_id": "fr-again", "world_size": 2, "config": {"lr": 0.1}});
+    let second = json!({"run_id": "fr-again", "world_size": 3, "config": {"lr": 0.5}});
+    write_manifest(dir.path(), "fr-again", first.clone());
+    let mut read = Vec::new();
+    for rank in [0, 1] {
+        let path = dir.path().join(format!("fr-again.rank{rank}.jsonl"));
+        std::fs::write(&path, line_of("fr-again", rank, 1, 0)).unwrap();
+        let sink = Arc::new(StandIn::default());
+        let mut f = follower_of(dir.path(), "fr-again", rank, sink.clone());
+        catch_up(&mut f).await;
+        append(&path, &line_of("fr-again", rank, 1, 1));
+        catch_up(&mut f).await;
+        read.push((rank, path, sink, f));
+    }
+    write_manifest(dir.path(), "fr-again", second.clone());
+    for (rank, path, sink, f) in &mut read {
+        for step in 0..2 {
+            append(path, &line_of("fr-again", *rank, 2, step));
+            catch_up(f).await;
+        }
+        let of = |key: &str| -> Vec<Value> { sink.batches().iter().map(|batch| batch[key].clone()).collect() };
+        let sent = match rank {
+            0 => vec![first.clone(), Value::Null, second.clone(), Value::Null],
+            _ => vec![Value::Null; 4],
+        };
+        assert_eq!(of("run_manifest"), sent, "rank {rank}");
+        assert_eq!(of("world_size"), [2, 2, 3, 3].map(Value::from), "rank {rank}");
+        assert_eq!(sink.events().iter().filter(|e| matches!(e, Event::Open(_))).count(), 1);
+    }
+}
