@@ -125,7 +125,7 @@ export function kindWords(kind) {
   return KIND_WORDS[kind] || words(kind || "incident");
 }
 
-const FIELD_WORDS = { grad_norm: "Gradient norm", grad_norms: "Gradient norms", n_experts: "Experts", update_rms: "Update RMS" };
+const FIELD_WORDS = { grad_norm: "Gradient norm", grad_norms: "Gradient norms", n_experts: "Experts", update_rms: "Update RMS", written_at_ms: "Written at" };
 
 export function fieldLabel(key) {
   return FIELD_WORDS[key] || words(key);
@@ -140,6 +140,7 @@ export function entryLabel(field, key) {
 
 // A number of a record as its field reads. An attempt is an ID, the time in milliseconds at which it began, so it is never rounded.
 export function recordNumber(field, value) {
+  if (field === "written_at_ms") return new Date(value).toLocaleString();
   if (!/(^|_)attempts?$/.test(field)) return formatNumber(value);
   return value + (value > 1e11 ? ", started " + new Date(value).toLocaleString() : "");
 }

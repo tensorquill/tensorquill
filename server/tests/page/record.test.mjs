@@ -56,6 +56,11 @@ export const tests = {
     equal(Array.from(attempts.children[0].children, (node) => node.textContent), ["0", words(one), "1", words(two)]);
   },
 
+  "the record of a rank that stopped says when the server wrote it"() {
+    const drawn = Array.from(record({ kind: "rank_silent", written_at_ms: 1766383200123 }).children, (node) => node.textContent);
+    equal(drawn.slice(-2), ["Written at", new Date(1766383200123).toLocaleString()]);
+  },
+
   "a parameter, a module and a number type that are keys of the incident's record keep their names"() {
     const name = "model.layers.0.self_attn.q_proj.weight";
     for (const [key, label] of [["evidence", "Evidence"], ["parameters", "Parameters"], ["classed_at", "Classed at"]]) {
