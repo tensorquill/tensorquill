@@ -19,6 +19,7 @@ COUNTS = {
                      "Not stored: at most 1 row (step 1)."),
     "refused_batches": ({"refused_batches": 1, "refused_batch_keys": {"step": 1}}, "Not stored: 2 batches of ranks 0-1 (step 2).",
                         "Not stored: 1 batch (step 1)."),
+    "scalars_not_newer": ({"scalars_not_newer": 6}, "Not stored: 12 scalar-only records of ranks 0-1.", "Not stored: 6 scalar-only records."),
 }
 
 

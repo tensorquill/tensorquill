@@ -218,6 +218,8 @@ export const tests = {
         "A row sent again is counted again, so 50 is not a number of steps lost."],
       [{ dropped_rows: 5, dropped_row_keys: { step: 5 } }, "The server received and did not store at most 10 rows of ranks 0, 1: a null step. A row sent again is counted again."],
       [{ refused_batches: 1, refused_batch_keys: { step: 1 } }, "The server refused and did not store 2 batches of rows of ranks 0, 1: a key column is missing or of another type (step)."],
+      [{ scalars_not_newer: 6 }, "The server received and did not store 12 scalar-only records of ranks 0, 1: the seq was not above one already kept for the attempt. " +
+        "A record sent again is counted again, so 12 is not a number of records lost."],
     ]) {
       const run = "not-stored-" + Object.keys(entry)[0];
       page.serve(runAnswers(run, { ranks: [0, 1] }));

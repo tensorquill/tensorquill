@@ -85,6 +85,8 @@ const NOT_STORED = [
     const keys = keysOf(held, "refused_batch_keys");
     return "a key column is missing or of another type" + (keys.length ? " (" + keys.join(", ") + ")" : "") + ".";
   }],
+  ["scalars_not_newer", "received and did not store", ["scalar-only record", "scalar-only records"], (held, count) =>
+    "the seq was not above one already kept for the attempt. A record sent again is counted again, so " + formatStep(count) + " is not a number of records lost."],
 ];
 
 function counted(ranks, key) {

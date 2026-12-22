@@ -1176,6 +1176,11 @@ export const tests = {
     equal(said({ dropped_rows: 1, refused_batches: 1 }), [
       "The server received and did not store at most 1 row of rank 0: a null key. A row sent again is counted again.",
       "The server refused and did not store 1 batch of rows of rank 0: a key column is missing or of another type."]);
+    equal(said({ rows_not_newer: 2, scalars_not_newer: 1 }, { scalars_not_newer: null }), [
+      "The server received and did not store 2 rows of rank 0: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 2 is not a number of steps lost.",
+      "The server received and did not store 1 scalar-only record of rank 0: the seq was not above one already kept for the attempt. " +
+        "A record sent again is counted again, so 1 is not a number of records lost."]);
   },
 
   "the scalars of a step are the training row's, else the report's, and one with no number says what it is"() {

@@ -1541,7 +1541,8 @@ def _class_line(incidents: Iterable[Mapping[str, Any]]) -> str | None:
 
 _NOT_STORED = (("lines_skipped", "lines", "line", "lines"), ("lines_left_out", "lines", "line", "lines"),
                ("rows_not_newer", "rows", "row", "rows"), ("dropped_rows", "rows", "row", "rows"),
-               ("refused_batches", "batches", "batch", "batches"))
+               ("refused_batches", "batches", "batch", "batches"),
+               ("scalars_not_newer", "records", "scalar-only record", "scalar-only records"))
 
 
 def _not_stored_lines(watchdog: Mapping[str, Any]) -> list[str]:
