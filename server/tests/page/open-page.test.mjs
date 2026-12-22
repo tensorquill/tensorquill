@@ -93,8 +93,8 @@ export const tests = {
     // rank 1 with its report of the killed job, rank 2, which no judge reported on, with none.
     const older = (rank, report) => ({ rank, attempt: null, state: null, last_step: null, report });
     const left = [older(1, { attempt: 1, last_step: 4 }), older(2, null)];
-    const serve = (run, options) => {
-      const answers = runAnswers(run, { state: "finished", attempt: 2, ...options, status: { world_size: 1 }, summary: { world_size: 1 } });
+    const serve = (run, options, more) => {
+      const answers = runAnswers(run, { state: "finished", attempt: 2, ...options, status: { world_size: 1 }, summary: { world_size: 1, ...more } });
       page.serve((path) => {
         if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] };
         if (path.endsWith("/ranks/2/report")) return NONE;
@@ -103,6 +103,13 @@ export const tests = {
       });
     };
     const said = {};
+    for (const view of ["run", "runs"]) {
+      // The killed job had 500 ranks more than the summary lists.
+      serve("resized-wide", {}, { ranks_omitted: 500 });
+      const { text } = await page.open({ view, run: "resized-wide" }, { polls: false });
+      equal(text(view === "run" ? ".verdict" : ".headline"), view === "run" ? "Nothing fired in 2 kinds checked over steps 0 to 9." : "No run needs a look. 1 run, 0 live.",
+        view + " view, with ranks left out of the summary");
+    }
     for (const view of ["run", "runs", "ranks"]) {
       serve("resized", {});
       const { shell, text } = await page.open({ view, run: "resized" }, { polls: false });
@@ -283,6 +290,18 @@ export const tests = {
     page.serve(runAnswers("noted", { entry: { liveness: "not_checked", liveness_reason: "no beat file" } }));
     await opened.shell.refresh();
     equal(state(), "Live, liveness not checked");
+    // Rank 1 is listed and has no status yet: whether it is one of the run is told by the world size alone.
+    const sized = (world_size) => page.serve((path) => {
+      const body = runAnswers("noted", { status: { world_size } })(path);
+      return path.includes("/ranks?") ? { ranks: [...body.ranks, { rank: 1, attempt: null, state: null, last_step: null, report: null }] } : body;
+    });
+    const all = () => opened.text(".headline") + " " + state();
+    sized(1);
+    await opened.shell.refresh();
+    equal(all(), "Its one rank is live. Live | Unknown, not of the run's newest job");
+    sized(2);
+    await opened.shell.refresh();
+    equal(all(), "1 of 2 ranks is live. Live | Unknown");
   }),
 
   "the open run view says how many lines and rows the server did not store, of which ranks and why": onOpenPage(async (page) => {
@@ -657,6 +676,59 @@ export const tests = {
     asked.length = 0;
     await shell.refresh();
     equal(asked[0] + ", " + names().length + " rows", "./v1/runs?limit=200, 200 rows", "listed again");
+  }),
+
+  "runs that \"Show 100 more\" asked for are listed at the next poll when they had moved to the front of the list before the press": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 250 }, (_, n) => ({ run_id: "moved-up-" + n, state: "active", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    // Every status was written again after the listing, so the token names no run any more.
+    page.serve((path) => path.includes("page_token=") ? { runs: [] } : path.startsWith("./v1/runs?") ? listingOf(() => runs, path) : runAnswers(path.split("/")[3])(path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const rows = () => main.querySelectorAll(".run-cell").length;
+    await main.querySelector(".more").listeners.click[0]();
+    equal(rows(), 100, "rows after a press that was answered with no run");
+    for (const poll of ["the next poll", "the one after"]) {
+      await shell.refresh();
+      equal(rows() + " rows, " + text(".more"), "200 rows, Show 100 more", poll);
+    }
+  }),
+
+  "runs that \"Show 100 more\" added while a poll reads the runs it listed stay when that poll is drawn, and none is live whose server was killed": onOpenPage(async (page) => {
+    for (const [name, state, said] of [["goes-on-", "active", "No run needs a look. 150 runs, 150 live."],
+      ["killed-", "unknown", "No run is known to need a look, but of 150 runs 150 are not judged whole."]]) {
+      const written = state === "active" ? NOW + 3600 * 1000 : NOW;
+      const runs = Array.from({ length: 150 }, (_, n) => ({ run_id: name + n, state, last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }));
+      const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path)
+        : runAnswers(path.split("/")[3], { status: { server_running: true, refresh_seconds: 60, written_at_ms: written } })(path));
+      const answer = globalThis.fetch;
+      let held = null;
+      globalThis.fetch = async (path, options) => {
+        if (held && path === "./v1/runs/" + name + "0") await new Promise((resolve) => held.push(resolve));
+        return answer(path, options);
+      };
+      let opened;
+      const drawn = (rows, what) => {
+        const cells = Array.from(opened.main.querySelectorAll(".run-cell"));
+        equal(cells.length + " rows, " + cells.filter((cell) => cell.querySelector(".live-dot")).length + " live", rows + " rows, " + (state === "active" ? rows : 0) + " live", name + " " + what);
+      };
+      await atFixedClock(NOW + 3600 * 1000, async () => { opened = await page.open({ view: "runs" }, { polls: false }); });
+      drawn(100, "as opened");
+      // A minute later the poll reads each run again, and so does the press.
+      await atFixedClock(NOW + 3661 * 1000, async () => {
+        held = [];
+        const polled = opened.shell.refresh();
+        await page.until(() => held.length === 1, () => "the poll does not read the runs again");
+        const pressed = opened.main.querySelector(".more").listeners.click[0]();
+        await page.until(() => asked.includes("./v1/runs/" + name + "149/ranks/0/report"), () => "the added runs are not read");
+        drawn(150, "once the press was answered");
+        held[0]();
+        await polled;
+        drawn(150, "once the poll is drawn");
+        held[1]();
+        await pressed;
+        drawn(150, "once the added runs are read");
+        equal(opened.text(".headline") + opened.text(".more"), said);
+      });
+    }
   }),
 
   "a listing that answers with fewer runs than it is asked for is read as far as the runs page shows it, and no further": onOpenPage(async (page) => {

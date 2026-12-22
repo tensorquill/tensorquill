@@ -286,10 +286,11 @@ async fn a_refusal_s_sentence_holds_the_beginning_alone_of_a_long_name_or_type()
     for (sent, says, recorded) in [
         (replaced(&rows, "step", wide.clone()), "column `step` is Struct(", ROWS),
         (
-            replaced(&rows, "source_start", wide),
+            replaced(&rows, "source_start", wide.clone()),
             "column `source_start` is Struct(",
             0,
         ),
+        (replaced(&rows, "seq", wide), "column `seq` is Struct(", ROWS),
         (beside(&[&long], DataType::Struct(twice)), "field `nnnn", 0),
         (
             beside(&[&long], DataType::Interval(IntervalUnit::MonthDayNano)),

@@ -377,6 +377,176 @@ fn ranks_past_a_world_size_that_says_nothing_of_them_are_still_judged() {
     );
 }
 
+/// When the sessions of a job killed and started again ten minutes later began, by rank: an attempt's number is the time
+/// its session began, in Unix milliseconds, and the ranks of one job begin within a few milliseconds, in any order.
+const FIRST: [i64; 4] = [
+    1_797_900_000_000,
+    1_797_900_000_003,
+    1_797_900_000_001,
+    1_797_900_000_002,
+];
+const SECOND: [i64; 4] = [
+    1_797_900_600_000,
+    1_797_900_600_002,
+    1_797_900_599_997,
+    1_797_900_599_999,
+];
+/// An hour after the second: when the files of both were read.
+const READ: i64 = 1_797_904_200_000;
+
+/// The files of a job of four, killed, and of the job started again under its run ID, whose first `again` ranks closed,
+/// all read at 1 s, rank by rank in `ranks`. The folder holds one run manifest, the newer job's, so every rank's batches
+/// say its `world`.
+fn read_after_both(t0: Instant, ranks: [i32; 4], world: i32, again: i32) -> Watchdog {
+    let dog = Watchdog::new(config());
+    for (place, rank) in (0i64..).zip(ranks) {
+        let seen = READ + 10 * place;
+        let of = usize::try_from(rank).unwrap();
+        steps(&dog, rank, FIRST[of], seen, Some(world), at(t0, 1));
+        dog.stream_ended(&key(rank), false, at(t0, 1));
+        if rank < again {
+            steps(&dog, rank, SECOND[of], seen + 1, Some(world), at(t0, 1));
+            dog.stream_ended(&key(rank), true, at(t0, 2));
+        }
+    }
+    dog
+}
+
+/// The old ranks past the newer job's size say that size themselves then, which does not cover them.
+#[test]
+fn a_smaller_job_read_only_after_both_have_ended_is_judged_by_its_own_world_size() {
+    let t0 = Instant::now();
+    for (world, own) in [(2, json!([0, 1])), (1, json!([0]))] {
+        for ranks in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let dog = read_after_both(t0, ranks, world, world);
+            let found = status(&dog, at(t0, 1000));
+            assert_eq!(
+                read(&found),
+                json!(["finished", world, own, []]),
+                "ranks read in the order {ranks:?}"
+            );
+            assert_eq!(found["incidents"], json!([]));
+        }
+    }
+    let dog = read_after_both(t0, [0, 1, 2, 3], 2, 1);
+    assert_eq!(
+        read(&status(&dog, at(t0, 1000))),
+        json!(["stalled", 2, [0, 1], []]),
+        "rank 1 left no record of the newer job, which waits for it"
+    );
+}
+
+/// The server is started again while the smaller job trains, and has read the order of attempts of every rank: it hears of
+/// an old rank by its beat file, or by its file sent again; or it was stopped when it had read only the old rows, so its
+/// last status names the old ranks, with the newer job's size.
+#[test]
+fn a_rank_of_the_larger_job_heard_of_after_a_restart_is_still_left_out() {
+    let t0 = Instant::now();
+    let dog = read_after_both(t0, [0, 1, 2, 3], 2, 0);
+    let old_rows = status(&dog, at(t0, 2));
+    assert_eq!(read(&old_rows)[2], json!([0, 1, 2, 3]));
+    for (rank, attempt) in (0..2).zip(SECOND) {
+        steps(&dog, rank, attempt, READ + 5, Some(2), at(t0, 3));
+    }
+    let training = status(&dog, at(t0, 4));
+    assert_eq!(read(&training), json!(["active", 2, [0, 1], []]));
+    let started_again = |from: &Value| {
+        let again = Watchdog::new(config());
+        assert_eq!(again.restore(RUN, from, at(t0, 5)), Ok(true));
+        for rank in 0..4 {
+            again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 5));
+        }
+        again
+    };
+
+    let again = started_again(&training);
+    assert!(again.attempt_seen(&key(3), FIRST[3], at(t0, 5)));
+    assert_eq!(read(&status(&again, at(t0, 6))), json!(["active", 2, [0, 1], []]));
+    again.stream_opened(&key(3), at(t0, 6));
+    again.batch(&key(3), FIRST[3], None, Some(2), at(t0, 6));
+    again.stream_ended(&key(3), false, at(t0, 7));
+    assert_eq!(read(&status(&again, at(t0, 8))), json!(["active", 2, [0, 1], []]));
+
+    let again = started_again(&old_rows);
+    for (rank, attempt) in (0..2).zip(SECOND) {
+        again.stream_opened(&key(rank), at(t0, 5));
+        again.batch(&key(rank), attempt, Some(19), Some(2), at(t0, 6));
+    }
+    assert_eq!(read(&status(&again, at(t0, 8))), json!(["active", 2, [0, 1], []]));
+}
+
+/// The finished run, let go of or found so at a start, when the file of a rank only the larger job had is sent again: the
+/// orders of the ranks its status names have not been read then.
+#[test]
+fn an_old_ranks_file_sent_again_leaves_the_finished_smaller_job_finished() {
+    let t0 = Instant::now();
+    let dog = read_after_both(t0, [0, 1, 2, 3], 2, 2);
+    let mut settled = status(&dog, at(t0, 3));
+    assert_eq!(read(&settled), json!(["finished", 2, [0, 1], []]));
+    settled["written_at_ms"] = json!(READ + 1_000);
+    let again = Watchdog::new(config());
+    again.take_up(RUN, &settled, true, Some(3), at(t0, 400));
+    again.load_order(&key(3), dog.order(&key(3)), at(t0, 400));
+    again.stream_opened(&key(3), at(t0, 400));
+    again.batch(&key(3), FIRST[3], None, Some(2), at(t0, 400));
+    again.stream_ended(&key(3), false, at(t0, 401));
+    assert_eq!(read(&status(&again, at(t0, 1000))), json!(["finished", 2, [0, 1], []]));
+}
+
+/// The server watched the larger job and had not read the last lines of its ranks 2 and 3 when it was killed, or was itself
+/// stopped then. They are read once the folder holds the smaller job's run manifest, so their batch says its size.
+#[test]
+fn the_last_rows_of_a_rank_of_the_larger_job_do_not_take_back_the_size_it_said() {
+    let t0 = Instant::now();
+    let killed = Watchdog::new(config());
+    for (rank, attempt) in (0..4).zip(FIRST) {
+        steps(&killed, rank, attempt, attempt + 2_000, Some(4), at(t0, 1));
+        killed.stream_ended(&key(rank), false, at(t0, 10));
+    }
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &status(&killed, at(t0, 11)), at(t0, 12)), Ok(true));
+    for rank in 0..4 {
+        again.load_order(&key(rank), killed.order(&key(rank)), at(t0, 12));
+    }
+    for (dog, stopped) in [(killed, false), (again, true)] {
+        for (rank, attempt) in (0..4).zip(FIRST).skip(2) {
+            dog.batch(&key(rank), attempt, Some(14), Some(2), at(t0, 13));
+        }
+        for (rank, attempt) in (0..2).zip(SECOND) {
+            steps(&dog, rank, attempt, attempt + 2_000, Some(2), at(t0, 14));
+        }
+        assert_eq!(
+            read(&status(&dog, at(t0, 15))),
+            json!(["active", 2, [0, 1], []]),
+            "the server was stopped in between: {stopped}"
+        );
+    }
+}
+
+/// Processes that share no process group each say a world of one. All of them started again, their files read after both
+/// sessions, and one of them started again while the server watched the others go on: every one is still judged.
+#[test]
+fn processes_that_each_say_a_world_of_one_are_all_judged_after_they_are_started_again() {
+    let t0 = Instant::now();
+    let dog = read_after_both(t0, [0, 1, 2, 3], 1, 4);
+    assert_eq!(
+        read(&status(&dog, at(t0, 1000))),
+        json!(["finished", 1, [0, 1, 2, 3], []])
+    );
+
+    let dog = Watchdog::new(config());
+    for (rank, attempt) in (0..4).zip(FIRST) {
+        steps(&dog, rank, attempt, attempt + 2_000, Some(1), at(t0, 1));
+    }
+    steps(&dog, 0, SECOND[0], SECOND[0] + 2_000, Some(1), at(t0, 600));
+    dog.stream_ended(&key(3), false, at(t0, 601));
+    assert_eq!(
+        read(&status(&dog, at(t0, 602))),
+        json!(["degraded", 1, [0, 1, 2, 3], []]),
+        "rank 0 alone was started again, and rank 3 has died"
+    );
+}
+
 /// The status, written at 20,000 ms, of the smaller job after the larger one: while it trains, or with both its ranks
 /// closed.
 fn smaller_job(t0: Instant, closed: bool) -> Value {

@@ -210,7 +210,7 @@ pub struct IngestConfig {
     pub silent_floor: Duration,
     /// A rank's threshold is at least this many times its own recent time between batches.
     pub silent_factor: f64,
-    /// A rank quiet for longer than this is `critical`, not a `warning`.
+    /// When a stopped rank is `critical`, not a `warning` (see `WatchdogConfig::critical`).
     pub critical: Duration,
     /// A pause with no sign of work is a suspected hang after this long.
     pub pause_limit: Duration,
@@ -1393,7 +1393,7 @@ fn batch_metadata(key: &Key, app_metadata: &[u8]) -> Result<BatchMetadata, Statu
     let metadata: BatchMetadata = serde_json::from_slice(app_metadata).map_err(|error| {
         match integer_over(app_metadata, "world_size", crate::watchdog::world_size_taken) {
             Some(world_size) => world_refused(world_size),
-            None => Status::invalid_argument(format!("bad app_metadata: {error}")),
+            None => Status::invalid_argument(format!("bad app_metadata: {}", shortened(&error.to_string()))),
         }
     })?;
     if !SCHEMA_VERSIONS.contains(&metadata.schema_version) {

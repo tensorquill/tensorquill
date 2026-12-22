@@ -11,7 +11,7 @@ pytest.importorskip("pyarrow.flight")
 import pyarrow as pa  # noqa: E402
 import pyarrow.flight as fl  # noqa: E402
 
-from _held_stream import Server, needs_server, rows  # noqa: E402
+from _held_stream import Server, heartbeat, needs_server, rows  # noqa: E402
 from conftest import ProofSource  # noqa: E402
 from tensorquill import flight  # noqa: E402
 
@@ -63,3 +63,13 @@ def test_a_key_column_of_a_wide_type_is_refused_as_invalid_naming_it(tmp_path, f
     with Server(tmp_path) as server:
         told = refusal(server.endpoint, batch, meta)
     assert "invalid argument" in told and "column `step` is Struct(" in told, f"a struct of {fields} fields: told {told[:200]!r}"
+
+
+def test_metadata_and_a_heartbeat_that_hold_a_long_text_for_a_number_are_refused_as_invalid(tmp_path):
+    batch, meta = sent(3, 1000)
+    with Server(tmp_path) as server:
+        told = refusal(server.endpoint, batch, {**meta, "rank": "x" * 20_000})
+        with pytest.raises((pa.ArrowException, fl.FlightError)) as beat:
+            heartbeat(server.endpoint, "r", rank="x" * 20_000)
+    assert "invalid argument" in told and "bad app_metadata" in told, told[:200]
+    assert "invalid argument" in str(beat.value) and "bad heartbeat" in str(beat.value), str(beat.value)[:200]

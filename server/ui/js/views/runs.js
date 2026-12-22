@@ -62,7 +62,7 @@ export async function render(target, route, ctx, again) {
 }
 
 async function fill(target, ctx, again, listed) {
-  const runs = pages.runs;
+  let runs = pages.runs;
   if (!again) {
     lookAt(listed);
     pages.readsOn = goesOn(runs, again);
@@ -70,6 +70,7 @@ async function fill(target, ctx, again, listed) {
   }
   await readDetails(runs, again);
   if (!ctx.current()) return;
+  runs = pages.runs;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
   const rows = runs.map((run) => rowOf(run, null, details));
@@ -151,6 +152,8 @@ async function readRun(run) {
 }
 
 function rowOf(run, stale, reads) {
+  // Listed by a poll or a press whose own reads are not done yet.
+  if (run.old === undefined) lookAt([run]);
   const kept = reads.get(run.run_id);
   const state = stateNow(run.state, kept && kept.status, run.old);
   const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(state), old: run.old });
@@ -235,13 +238,14 @@ export function draw(target, ctx, runs, stale, reads, token) {
     on(more, "click", async () => {
       more.disabled = true;
       more.textContent = "Reading more runs ...";
+      const asked = pages.more + PAGE;
       try {
         const next = await read(runsPath(PAGE, pages.token));
         if (!ctx.current()) return;
         // A press on the button drawn before this one can have added them.
         const shown = new Set(pages.runs.map((run) => run.run_id));
         const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
-        pages = { runs: pages.runs.concat(added), token: next.next_page_token || null, more: pages.more + (added.length ? PAGE : 0) };
+        pages = { runs: pages.runs.concat(added), token: next.next_page_token || null, more: Math.max(pages.more, asked) };
         await fill(target, ctx, false, added);
       } catch (error) {
         more.textContent = moreFailedText("runs", error);

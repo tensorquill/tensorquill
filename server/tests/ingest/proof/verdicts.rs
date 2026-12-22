@@ -271,10 +271,12 @@ async fn a_batch_whose_findings_were_written_while_it_was_taken_is_told_their_en
     // Five lines of one step: the first waits in the buffer, the four others differ from it.
     let source = Source::plain((0..5).map(|n| step(0, f64::from(n))).collect());
     let mut put = open(&server, true).await;
-    for (from, to) in [(0, 1), (1, 5)] {
-        put.send_meta(wide(&source.rows(from..to), 300_000), &source.metadata(from, to, &[]))
-            .await;
-    }
+    put.send_meta(wide(&source.rows(0..1), 300_000), &source.metadata(0, 1, &[]))
+        .await;
+    // Sent at once, the second may be read ahead on a slow machine, and its bytes leave the first no room.
+    wait_held(&server).await;
+    put.send_meta(wide(&source.rows(1..5), 300_000), &source.metadata(1, 5, &[]))
+        .await;
     let first = put.reply().await.unwrap();
     assert_eq!(
         verdicts(&first),
