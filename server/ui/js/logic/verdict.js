@@ -3,7 +3,7 @@ import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { livenessLead } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
-  earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, unreportedRanks, upToDate,
+  earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
@@ -76,7 +76,9 @@ export function verdictLines(options) {
   const clause = standing.behind ? "; steps " + formatStep(standing.judged + 1) + " to " + formatStep(last) + " not judged yet." : null;
   const withClause = (sentence) => (clause ? sentence.replace(/[.]$/, "") + clause : sentence);
   const stored = earlierReports(options.ranks);
-  const noJudge = stored.length
+  const noJudge = (options.ranks || []).some(reportMatchesAttempt)
+    ? "Capture stopped. No rank has a current report from the judge. Later coverage is unknown."
+    : stored.length
     ? "No rank has a current report from the judge (" + rankList(stored) + " " + (stored.length === 1 ? "has a report" : "have reports") +
       " of an earlier attempt), so nothing here says whether the run is healthy."
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
@@ -157,7 +159,10 @@ export function judgedFact(options) {
 
 export function incidentsNote(options) {
   const judged = (options.ranks || []).some(hasCurrentReport);
-  if (!options.count && !judged && earlierReports(options.ranks).length) return "None reported for the ranks' latest attempts.";
+  if (!judged && earlierReports(options.ranks).length) {
+    if ((options.ranks || []).some(reportMatchesAttempt)) return "Capture stopped. Later updates are unknown.";
+    return options.count ? "No current judge report is available." : "None reported for the ranks' latest attempts.";
+  }
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!options.count && judged && omitted) return "None in the steps judged on the ranks read; " + omittedWords(omitted) + ".";
   if (!options.count) return judged ? "None in the steps judged." : "None reported: no judge has looked at this run.";

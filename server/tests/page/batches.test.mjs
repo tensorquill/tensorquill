@@ -24,6 +24,21 @@ function data(entry = {}) {
 }
 
 export const tests = {
+  "a stopped rank keeps the report from its own attempt"() {
+    const target = element("div");
+    const stopped = { state: "capture_stopped", capture_stopped: { step: 12, reason: "sink_error" } };
+    const current = data(stopped);
+    run.draw(target, current, { view: "run", run: "r" }, null);
+    assert.match(target.textContent, /capture stopped.*step 12.*sink_error/);
+    assert.doesNotMatch(target.textContent, /earlier attempt|no judge has looked|has not yet reported|No step judged|Not judged yet/);
+    assert.match(target.textContent, /no current report/i);
+    assert.equal(L.hasCurrentReport(current.ranks[0]), false);
+
+    run.draw(target, data({ ...stopped, attempt: 77 }), { view: "run", run: "r" }, null);
+    assert.match(target.textContent, /earlier attempt/);
+    assert.doesNotMatch(target.textContent, /no judge has looked/);
+  },
+
   "a malformed or contradictory batch cannot expose sample content in the record panel"() {
     const references = [{ mb: 0, ref: { text: "secret" } }];
     for (const bad of [

@@ -43,6 +43,7 @@ export function firstStepRank(ranks) {
 
 export function judgeHint(ranks) {
   if ((ranks || []).some(hasCurrentReport)) return null;
+  if ((ranks || []).some(reportMatchesAttempt)) return null;
   if (earlierReports(ranks).length) return { command: false, text: "The judge has not yet reported on the ranks' latest attempts." };
   return { command: true, text: "Start the server with its judge, with the flags this one was given" };
 }
