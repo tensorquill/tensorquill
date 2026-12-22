@@ -328,8 +328,12 @@ then `503 busy` with a `Retry-After`. The API serves at most 128 connections; on
 30 s is closed. A connection must send a request's head within 10 s of starting it, and one idle for
 5 s between requests is closed.
 
-**Errors.** Anything the store holds that cannot be read is `503 store_unavailable`, never 500. A
-listing leaves out a run it cannot read.
+**Errors.** What the store holds for the path asked and cannot be read is `503 store_unavailable`,
+never 500: a run's status, a rank's report, the parts of a series or of a page of rows. The answers that
+sum such documents up (the lists of runs, ranks and incidents, and a run's own) take one that is not JSON
+as absent and answer `200`, and the server's log names the file; so it does an `attempts.json` that
+cannot be read, whose attempts are then taken in numeric order. A listing leaves out a run whose files the
+store refuses to give, and is `503` when it is refused every run.
 
 ## The page
 

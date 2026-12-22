@@ -24,7 +24,8 @@
 //! `"nan"`, `"inf"` and `"-inf"` (section 3.1), and a 32-bit float through `serialize_f32`, which
 //! serde_json writes in its own shortest form.
 
-use std::sync::Arc;
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
 
 use arrow::array::{Array, ArrayRef, AsArray};
 use arrow::datatypes::DataType;
@@ -34,6 +35,7 @@ use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 
+use crate::lock::locked;
 use crate::storage::STORE_FILE;
 
 mod bodies;
@@ -137,11 +139,27 @@ fn under_a_file(error: &object_store::Error) -> bool {
 pub struct StoreReader {
     store: Arc<dyn ObjectStore>,
     root: Path,
+    /// What the log was told of documents that cannot be read (`say_once`).
+    said: Arc<Mutex<HashSet<String>>>,
 }
 
 impl StoreReader {
     pub fn new(store: Arc<dyn ObjectStore>, root: Path) -> Self {
-        Self { store, root }
+        Self {
+            store,
+            root,
+            said: Arc::default(),
+        }
+    }
+
+    /// Says in the log that a document cannot be read and what is taken instead: once for each cause, since a page that
+    /// is open reads the same documents every 5 s.
+    fn say_once(&self, line: String) {
+        let mut said = locked(&self.said);
+        if !said.contains(&line) {
+            crate::say_err!("tensorquill-server: {line}");
+            said.insert(line);
+        }
     }
 
     /// `/healthz`'s question to the store: its `store.json`, which every store a server has started on

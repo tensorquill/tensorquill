@@ -70,7 +70,13 @@ async fn read_doc(storage: &Storage, relative: &[&str]) -> Result<Option<(Doc, u
             }
             let bytes = response.bytes().await?;
             let len = bytes.len();
-            Ok(Doc::parse(&bytes).map(|doc| (doc, len)))
+            let doc = Doc::parse(&bytes);
+            if doc.is_none() {
+                crate::say_err!(
+                    "tensorquill-server: the catalog cannot read {path}, which is not JSON: taken as absent"
+                );
+            }
+            Ok(doc.map(|doc| (doc, len)))
         }
         Err(object_store::Error::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.into()),
