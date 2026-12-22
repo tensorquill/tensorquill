@@ -132,6 +132,8 @@ impl Memo {
 /// The writer's state between handfuls.
 struct Writer {
     connection: Connection,
+    /// The catalog's `-wal` file.
+    wal: PathBuf,
     shared: Arc<Shared>,
     sender: mpsc::Sender<Message>,
     storage: Storage,
@@ -144,6 +146,8 @@ struct Writer {
     /// A sweep or a transaction failed since the last tick: the runs it listed wait for the next tick,
     /// so a failure that repeats is tried once a tick, not again at once.
     wait_for_tick: bool,
+    /// A reader stayed in the WAL file past the wait since the last tick (`bound_wal`).
+    wal_waits: bool,
     /// Told to stop: no sweep is started any more.
     stopping: bool,
     /// The thread was told to stop or halt.
@@ -174,8 +178,11 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         }
     };
     let action = opened.action;
+    let mut wal = path.into_os_string();
+    wal.push("-wal");
     let mut writer = Writer {
         connection,
+        wal: wal.into(),
         shared,
         sender,
         storage,
@@ -185,6 +192,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         start_id,
         sweeping: false,
         wait_for_tick: false,
+        wal_waits: false,
         stopping: false,
         ended: false,
     };
@@ -375,6 +383,7 @@ impl Writer {
             }
             Message::Tick => {
                 self.wait_for_tick = false;
+                self.wal_waits = false;
                 self.resync_stale();
             }
             Message::Halt => self.ended = true,
@@ -425,6 +434,15 @@ impl Writer {
         self.ended = true;
     }
 
+    /// Has a WAL file that has passed its cap started again (`schema::restart_log`). When a reader stays in it for longer
+    /// than the wait, the next try is after the next tick, so that slow reads hold the writer up at most once a tick.
+    fn bound_wal(&mut self) {
+        let past = std::fs::metadata(&self.wal).is_ok_and(|file| file.len() > schema::JOURNAL_SIZE_LIMIT as u64);
+        if past && !self.wal_waits {
+            self.wal_waits = !schema::restart_log(&self.connection).unwrap_or(false);
+        }
+    }
+
     /// One transaction over `data`; on failure or panic, every message is counted, its run listed, and
     /// the next resync waits for the tick.
     fn apply(&mut self, data: &mut Vec<Message>) {
@@ -473,6 +491,7 @@ impl Writer {
             return;
         }
         self.memo.commit();
+        self.bound_wal();
         let mut status_written = false;
         for message in &messages {
             match message {

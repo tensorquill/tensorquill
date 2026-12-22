@@ -110,8 +110,10 @@ pub const TABLE_NAMES: [&str; 7] = [
 /// SQLite's busy timeout on every connection (section 1.3).
 pub(crate) const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// The cap on the WAL file's size after a checkpoint, 64 MiB. SQLite's own passive checkpoints are left
-/// to run (every 1,000 pages by default); the server schedules no truncating checkpoint of its own.
+/// The cap on the WAL file's size, 64 MiB: SQLite cuts the file to it when its log starts again from the beginning.
+/// SQLite's own passive checkpoints are left to run (every 1,000 pages by default), but the log starts again only at a
+/// moment when no reader is in it, which readers that overlap without a gap never leave: past the cap the writer makes
+/// that moment ([`restart_log`]).
 pub(crate) const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
 
 /// What a server finds in the catalog's file at start: the inputs of section 1.5's table.
@@ -379,6 +381,16 @@ pub(crate) fn read_facts(
     facts.clean_stop =
         key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
     Ok(facts)
+}
+
+/// Copies the whole log into the database, then waits, for at most the busy timeout, until the readers in the log have
+/// left it, so that the next commit starts it again from the beginning. No read waits for this: one that begins
+/// meanwhile reads the database, and not the log, once all of it is copied (`walTryBeginRead` in `sqlite3.c`). False
+/// when a reader stayed in the log for longer.
+pub(crate) fn restart_log(connection: &Connection) -> rusqlite::Result<bool> {
+    connection.query_row("PRAGMA wal_checkpoint(RESTART)", [], |row| {
+        Ok(row.get::<_, i64>(0)? == 0)
+    })
 }
 
 /// Writes the catalog's mark into a new file's header, before WAL journaling is turned on, so the mark

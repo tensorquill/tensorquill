@@ -515,6 +515,67 @@ async fn a_build_reads_the_largest_report_the_intake_takes() {
     catalog.stop().await;
 }
 
+/// The catalog's WAL file stays within its cap and one transaction while reads of the catalog overlap without a gap,
+/// here two transactions that each begin before the other ends. SQLite starts its log again only at a moment when no
+/// reader is in it: until Dec 22, 2026 nothing made one, and the file grew by all that was written (measured with four
+/// clients asking for `/v1/runs` without a pause: 313 MB in 32 s beside a catalog of 1.3 MB).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_wal_stays_within_its_cap_while_reads_overlap_without_a_gap() {
+    const MIB: usize = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let (catalog, _plain, fed) = start(dir.path(), store, std::time::Duration::from_secs(60)).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let file = dir.path().join("c.sqlite3");
+    let done = Arc::new(AtomicBool::new(false));
+    let reads = std::thread::spawn({
+        let (file, done) = (file.clone(), Arc::clone(&done));
+        move || {
+            let readers = [(); 2].map(|()| super::schema::open_reader(&file).unwrap());
+            let begin = |at: usize| {
+                readers[at % 2].execute_batch("BEGIN").unwrap();
+                let runs = readers[at % 2].query_row("SELECT count(*) FROM runs", [], |row| row.get::<_, i64>(0));
+                runs.unwrap();
+            };
+            begin(0);
+            for at in 1.. {
+                begin(at);
+                readers[(at + 1) % 2].execute_batch("COMMIT").unwrap();
+                if done.load(Ordering::SeqCst) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    });
+    let reader = catalog.reader();
+    let mut most = 0;
+    for step in 0..40 {
+        let entry = json!({"kind": "non_finite", "class": "critical", "step": step, "pad": "x".repeat(2 * MIB)});
+        fed.write_incidents("r", 0, &json!({"last_step": step, "incidents": [entry]}))
+            .await
+            .unwrap();
+        tokio::task::block_in_place(|| {
+            wait("the report", &|| {
+                let page = reader.ranks_page("r", 0, None).unwrap();
+                let report = page.and_then(|page| page.ranks.into_iter().next()?.report);
+                report.is_some_and(|report| report.last_step == Some(step))
+            })
+        });
+        most = most.max(std::fs::metadata(dir.path().join("c.sqlite3-wal")).unwrap().len());
+    }
+    done.store(true, Ordering::SeqCst);
+    reads.join().unwrap();
+    catalog.stop().await;
+    let cap = super::schema::JOURNAL_SIZE_LIMIT as u64;
+    assert!(
+        most <= cap + 8 * MIB as u64,
+        "the WAL file held {} MiB, its cap is {} MiB",
+        most / MIB as u64,
+        cap / MIB as u64
+    );
+}
+
 /// The stop takes what follows it in the same handful, and a sweep's `Done` there ends the sweep, so
 /// the clean stop is written; an offer after the stop finds the channel closed and is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
