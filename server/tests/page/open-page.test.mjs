@@ -599,4 +599,17 @@ export const tests = {
     equal(stored(), "steps 7 to 599 on rank 0; the run's last step is not known", "the store holds steps 7 to 599");
     check(main.querySelector(".ribbon").getAttribute("aria-label").startsWith("The run's steps 7 to 599, "), main.querySelector(".ribbon").getAttribute("aria-label"));
   }),
+
+  "a rank that was stopped when its stream dropped is still named on the run page while it reconnects": onOpenPage(async (page) => {
+    const answers = (state, more) => runAnswers("held", { state: "degraded", ranks: [0, 1], runState: "unknown",
+      reasons: [{ code: "status_summary", state: "unknown", detail: "the server's status says \"degraded\"" }],
+      status: { incidents: [{ kind: "rank_silent", class: "observation", severity: "warning", step: 9, ranks: [{ rank: 1, state, last_step: 3 }] }],
+        ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9, severity: null }, { rank: 1, attempt: 1, state, last_step: 3, severity: "warning", ...more }] } });
+    page.serve(answers("silent"));
+    const { shell, text } = await page.open({ view: "run", run: "held" }, { polls: false });
+    equal(text(".verdict"), "Rank 1 is silent at step 3; 1 of 2 ranks is live.");
+    page.serve(answers("reconnecting", { stopped_as: "silent" }));
+    await shell.refresh();
+    equal(text(".verdict"), "Rank 1 was silent at step 3 and is reconnecting; 1 of 2 ranks is live.");
+  }),
 };

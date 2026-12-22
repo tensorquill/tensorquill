@@ -111,14 +111,19 @@ export function rankColumns(ranks) {
   return ["Rank", "State", "Last step", "Attempt", ...(hosts ? ["Host"] : []), "Last heard"];
 }
 
-const STOPPED_STATES = ["lost", "silent", "unresponsive"];
+// As the server counts them (`is_stopped` in watchdog/run_state.rs): a reconnecting rank has a severity only when it was stopped
+// before its stream dropped.
+function isStopped(rank) {
+  return ["lost", "silent", "unresponsive"].includes(rank.state) || (rank.state === "reconnecting" && ["warning", "critical"].includes(rank.severity));
+}
 
-function troubleWords(ranks, states) {
-  const troubled = ranks.filter((rank) => states.includes(rank.state));
+function stoppedWords(ranks) {
+  const troubled = ranks.filter(isStopped);
   const named = troubled.slice(0, 3).map((rank) => {
     const at = typeof rank.last_step === "number" ? " at step " + formatStep(rank.last_step) : "";
-    const verb = rank.state === "lost" ? " was lost" : rank.state === "capture_stopped" ? "'s capture stopped" : " is " + stateWords(rank.state);
-    return "rank " + rank.rank + verb + at;
+    const held = rank.state === "reconnecting" && rank.stopped_as;
+    const verb = rank.state === "lost" ? " was lost" : held ? " was " + stateWords(held) : " is " + stateWords(rank.state);
+    return "rank " + rank.rank + verb + at + (held ? " and is reconnecting" : "");
   });
   if (troubled.length > 3) named.push(plural(troubled.length - 3, "more", "more"));
   return named;
@@ -152,7 +157,7 @@ export function livenessLead(status, ranks) {
   const incidents = status && Array.isArray(status.incidents) ? status.incidents : [];
   const stall = incidents.find((incident) => incident && incident.kind === "job_stalled");
   const stalled = Boolean(stall) || (status && status.summary === "stalled");
-  const named = troubleWords(ranks || [], STOPPED_STATES);
+  const named = stoppedWords(ranks || []);
   if (!stalled && !named.length) return null;
   const steps = (ranks || []).map((rank) => rank.last_step).filter((step) => typeof step === "number");
   const step = stall && typeof stall.step === "number" ? stall.step : steps.length ? Math.max(...steps) : null;

@@ -647,6 +647,11 @@ export const tests = {
     equal(L.livenessLead({ summary: "stalled", incidents: [] }, [rank(0, "active", 9), rank(1, "active", 9)]),
       "Stalled at step 9: all 2 ranks are live.");
     equal(L.livenessLead({ summary: "active", incidents: [] }, [rank(0, "active", 9), rank(1, "reconnecting", 9)]), null);
+    // One that was stopped when its stream dropped keeps its severity, and the server counts it as stopped still.
+    const held = (stopped) => ({ ...rank(1, "reconnecting", 3), severity: "critical", ...stopped });
+    equal(L.livenessLead({ summary: "degraded", incidents: [] }, [rank(0, "active", 9), held({ stopped_as: "unresponsive" })]),
+      "Rank 1 was unresponsive at step 3 and is reconnecting; 1 of 2 ranks is live.");
+    equal(L.livenessLead({ summary: "degraded", incidents: [] }, [rank(0, "active", 9), held()]), "Rank 1 is reconnecting at step 3; 1 of 2 ranks is live.");
     equal(L.livenessLead({ summary: "finished", incidents: [] }, [rank(0, "finished", 9)]), null);
     equal(L.livenessLead(null, []), null);
   },
