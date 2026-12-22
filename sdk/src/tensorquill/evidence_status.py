@@ -766,7 +766,8 @@ def run_state_line(evidence: Mapping[str, Any]) -> str | None:
     deciding += [r["detail"] for r in found.get("reasons") or ()
                  if r.get("code") in ("clocks_disagree", "status_rewritten", "capture_stopped") and r.get("state") != state]
     fresh = freshness_text(evidence.get("freshness"))
-    return f"Run state: {state}" + (f" ({'; '.join(deciding)})" if deciding else "") + (f"; {fresh}" if fresh else "")
+    line = f"Run state: {state}" + (f" ({'; '.join(deciding)})" if deciding else "") + (f"; {fresh}" if fresh else "")
+    return _ev_common.one_line(line)
 
 
 FRESHNESS_WHY = ("records_newer", "thresholds_changed", "nothing_judged")

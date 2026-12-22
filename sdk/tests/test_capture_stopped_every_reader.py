@@ -793,3 +793,9 @@ def test_a_single_rank_cli_shows_the_stop_alongside_an_unhealthy_incident(tmp_pa
     out = _command(monkeypatch, capsys, str(run), "--rank", "1", "-o", str(tmp_path / "rank.json"))
     assert "Run state: unhealthy" in out and "NaN or Inf at step 5" in out
     assert "capture stopped" in out and "rank 1: sink_error, after committing step 7" in out
+    status = run / "watchdog.json"
+    saved = json.loads(status.read_text())
+    saved["ranks"][1]["capture_stopped"]["reason"] = "failure\n\x1b[31m\u202e"
+    status.write_text(json.dumps(saved))
+    out = _command(monkeypatch, capsys, str(run), "--rank", "1", "-o", str(tmp_path / "rank.json"))
+    assert r"failure\n\x1b[31m\u202e" in out and "\x1b" not in out
