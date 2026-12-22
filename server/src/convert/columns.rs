@@ -299,8 +299,7 @@ pub(crate) struct Columns {
 
 impl Columns {
     /// Every builder starts empty and grows with its rows. Arrow's own start is room for 1,024 values, some 330 KiB for
-    /// the columns together, which the batch keeps, and is charged to the ingest quota for, until it is stored: a live
-    /// rank's batch is often one line.
+    /// the columns together, and a live rank's batch is often one line.
     pub(crate) fn new() -> Self {
         let struct_values = |data_type: DataType| {
             let DataType::Struct(fields) = data_type else {
@@ -456,6 +455,8 @@ impl Columns {
         self.extra_json.append_option(row.extra_json.as_deref());
     }
 
+    /// The batch, each column cut to its rows: a builder doubles its room as it grows, and the batch would keep the
+    /// spare room, and be charged to the ingest quota for it, until it is stored.
     pub(crate) fn finish(mut self) -> Result<RecordBatch, ArrowError> {
         let [ts, grad_norm, clip_grad_norm, weight_norm, grad_scale, data_wait, step_time] =
             self.floats.map(|mut builder| Arc::new(builder.finish()) as ArrayRef);
@@ -483,7 +484,7 @@ impl Columns {
             )?);
             finish_struct_map(self.probe_histograms, values, histogram_type())?
         };
-        let columns: Vec<ArrayRef> = vec![
+        let mut columns: Vec<ArrayRef> = vec![
             Arc::new(arrow::array::Int32Array::from(self.schema_version)),
             Arc::new(self.run_id.finish()),
             Arc::new(arrow::array::Int32Array::from(self.rank)),
@@ -518,6 +519,7 @@ impl Columns {
             Arc::new(self.record_version.finish()),
             Arc::new(self.extra_json.finish()),
         ];
+        columns.iter_mut().for_each(arrow::array::Array::shrink_to_fit);
         RecordBatch::try_new(schema(), columns)
     }
 }
