@@ -42,7 +42,7 @@ export function runStanding(options) {
   const look = incidents.length > 0 || runState === "unhealthy" || stopped !== null;
   const behind = reported > 0 && !unreported.length && judged !== null && judged < last;
   let why = "";
-  if (!reported) why = "no judge has reported";
+  if (!reported) why = earlierReports(ranks).length ? "no current report" : "no judge has reported";
   else if (unreported.length) why = plural(unreported.length, "rank has", "ranks have") + " no current report";
   else if (omitted) why = plural(omitted, "rank was", "ranks were") + " not read (the summary lists the first " + formatStep(ranks.length) + ")";
   else if (readingWhy(options.reading)) why = readingWhy(options.reading);
@@ -82,6 +82,7 @@ export function verdictLines(options) {
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
   if (!standing.reported && (options.ranks || []).some(reportMatchesAttempt)) {
+    const stopped = options.ranks.filter(reportMatchesAttempt).map((rank) => rank.rank);
     const earlier = [];
     const missing = [];
     for (const rank of options.ranks) {
@@ -90,7 +91,7 @@ export function verdictLines(options) {
         earlier.push(rank.rank);
       } else missing.push(rank.rank);
     }
-    detector = "Capture stopped. No rank has a current report from the judge. Later coverage is unknown.";
+    detector = "Capture stopped on " + rankList(stopped) + ". No rank has a current report from the judge. Later coverage is unknown.";
     if (earlier.length) detector += " " + capital(rankList(earlier)) + (earlier.length === 1 ? " has a report" : " have reports") +
       " of an earlier attempt.";
     if (missing.length) detector += " No matching report for " + rankList(missing) + ".";
@@ -158,6 +159,7 @@ export function judgedFact(options) {
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!(ranks || []).some(hasCurrentReport)) {
+    if ((ranks || []).some(reportMatchesAttempt)) return "unknown after capture stopped";
     return earlierReports(ranks).length ? "not judged: no rank has a current report" : "not judged: no judge has reported";
   }
   const unreported = unreportedRanks(ranks);
