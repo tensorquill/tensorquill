@@ -160,7 +160,7 @@ impl StoreReader {
     /// read but `attempts.json`.
     pub(super) async fn rank_view(&self, run_id: &str, rank: i32) -> Result<RankView, ReadError> {
         let dir = self.rank_dir(run_id, rank);
-        let objects = self.list_all(&dir).await?;
+        let objects = self.list_rank(&dir).await?;
         let mut parts = Vec::new();
         let mut scalars = Vec::new();
         let mut attempts_file = false;

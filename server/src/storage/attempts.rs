@@ -5,13 +5,12 @@
 //! It uses `Storage` (its store and root) and the name tests of the parent and its siblings; serde_json for the file.
 
 use bytes::Bytes;
-use futures::TryStreamExt;
 use object_store::path::Path;
 use object_store::{ObjectStoreExt, PutPayload};
 
 use crate::catalog::events::CatalogEvent;
 
-use super::{attempt_of, is_part, is_scalars, Error, Storage, StoredPart};
+use super::{attempt_of, is_part, is_scalars, list_rank, Error, Storage, StoredPart};
 
 /// The file beside a rank's parts that keeps the order of its attempts (contract 1, decided Nov 19,
 /// 2026): `runs/<run_id>/rank=<rank>/attempts.json`.
@@ -244,7 +243,7 @@ impl Storage {
     /// `rank_parts` and `max_step` read (D8).
     pub async fn attempts_with_rows(&self, run_id: &str, rank: i32) -> Result<Vec<i64>, Error> {
         let dir = self.rank_dir(run_id, rank);
-        let objects: Vec<_> = self.store.list(Some(&dir)).try_collect().await?;
+        let objects = list_rank(self.store.as_ref(), &dir).await?;
         let mut attempts: Vec<i64> = objects
             .iter()
             .filter(|object| is_part(&object.location) || is_scalars(&object.location))

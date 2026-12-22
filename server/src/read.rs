@@ -209,6 +209,14 @@ impl StoreReader {
         }
     }
 
+    /// A rank's objects without its attempts' ledger entries (`storage::list_rank`).
+    async fn list_rank(&self, dir: &Path) -> Result<Vec<ObjectMeta>, ReadError> {
+        match crate::storage::list_rank(self.store.as_ref(), dir).await {
+            Err(error) if under_a_file(&error) => Ok(Vec::new()),
+            listed => listed.map_err(|error| ReadError::store(format!("listing {dir}: {error}"))),
+        }
+    }
+
     async fn list_all(&self, prefix: &Path) -> Result<Vec<ObjectMeta>, ReadError> {
         match self.store.list(Some(prefix)).try_collect().await {
             Err(error) if under_a_file(&error) => Ok(Vec::new()),

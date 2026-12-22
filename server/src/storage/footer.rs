@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures::future::BoxFuture;
-use futures::{FutureExt, TryFutureExt, TryStreamExt};
+use futures::{FutureExt, TryFutureExt};
 use object_store::path::Path;
 use object_store::{GetOptions, GetRange, ObjectStore, ObjectStoreExt};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -22,6 +22,7 @@ use parquet::errors::ParquetError;
 use parquet::file::metadata::ParquetMetaDataReader;
 use parquet::file::statistics::Statistics;
 
+use super::listing::list_attempt;
 use super::names::{is_part, is_scalars, name_max_step, name_seqs};
 use super::{Error, Storage, SEQ};
 
@@ -137,7 +138,7 @@ impl Storage {
     /// no statistics for the step column is read for its step column.
     pub async fn max_step(&self, run_id: &str, rank: i32, attempt: i64) -> Result<Option<i64>, Error> {
         let dir = self.attempt_dir(run_id, rank, attempt);
-        let objects: Vec<_> = self.store.list(Some(&dir)).try_collect().await?;
+        let objects = list_attempt(self.store.as_ref(), &dir).await?;
         let mut named: Vec<(Option<i64>, Path, u64)> = objects
             .into_iter()
             .filter(|object| is_part(&object.location))
@@ -166,7 +167,7 @@ impl Storage {
     /// unreadable: such an object, whose name gives no range, adds nothing.
     pub async fn max_seq(&self, run_id: &str, rank: i32, attempt: i64) -> Result<Option<i64>, Error> {
         let dir = self.attempt_dir(run_id, rank, attempt);
-        let objects: Vec<_> = self.store.list(Some(&dir)).try_collect().await?;
+        let objects = list_attempt(self.store.as_ref(), &dir).await?;
         let mut max = None;
         for object in objects.into_iter().filter(|object| is_scalars(&object.location)) {
             let held = match name_seqs(&object.location) {

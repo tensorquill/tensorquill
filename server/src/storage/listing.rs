@@ -7,10 +7,12 @@
 
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
-use futures::TryStreamExt;
+use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::{ObjectMeta, ObjectStoreExt};
+use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+
+use crate::ledger::LEDGER_FOLDER;
 
 use super::attempts::{distinct_attempts, AttemptOrder};
 use super::names::{attempt_of, is_part, is_scalars, name_min_step, name_seqs, name_steps};
@@ -64,6 +66,37 @@ pub struct RankObject {
     pub range: Option<(i64, i64)>,
 }
 
+/// How many folders of a rank are listed at once: on an object store each is a request of its own.
+const FOLDERS_AT_ONCE: usize = 8;
+
+/// Every object under a rank's folder `dir` but its attempts' ledger entries (`attempt=<a>/ledger/`), which are about
+/// as many as its parts and which no caller takes: the rank's folder listed alone, then each folder in it by
+/// [`list_attempt`].
+pub(crate) async fn list_rank(store: &dyn ObjectStore, dir: &Path) -> Result<Vec<ObjectMeta>, object_store::Error> {
+    let listed = store.list_with_delimiter(Some(dir)).await?;
+    let below: Vec<Vec<ObjectMeta>> = futures::stream::iter(listed.common_prefixes)
+        .map(|folder| async move { list_attempt(store, &folder).await })
+        .buffered(FOLDERS_AT_ONCE)
+        .try_collect()
+        .await?;
+    let mut objects = listed.objects;
+    objects.extend(below.into_iter().flatten());
+    Ok(objects)
+}
+
+/// Every object under an attempt's folder `dir` but those of its `ledger/`: the folder listed alone, then any other
+/// folder in it whole.
+pub(super) async fn list_attempt(store: &dyn ObjectStore, dir: &Path) -> Result<Vec<ObjectMeta>, object_store::Error> {
+    let listed = store.list_with_delimiter(Some(dir)).await?;
+    let mut objects = listed.objects;
+    for folder in listed.common_prefixes {
+        if folder.filename() != Some(LEDGER_FOLDER) {
+            objects.extend(store.list(Some(&folder)).try_collect::<Vec<_>>().await?);
+        }
+    }
+    Ok(objects)
+}
+
 impl Storage {
     /// The run IDs under `runs/`: one delimiter listing (a request per 1,000 runs on S3), not
     /// a walk of every part.
@@ -91,10 +124,10 @@ impl Storage {
         Ok(ranks)
     }
 
-    /// The parts and scalars objects of a rank, from one listing of its folder, each with what its name says, in key order; no object is read. For the catalog's `files` table.
+    /// The parts and scalars objects of a rank, from one listing of its folder ([`list_rank`]), each with what its name says, in key order; no object is read. For the catalog's `files` table.
     pub async fn rank_objects(&self, run_id: &str, rank: i32) -> Result<Vec<RankObject>, Error> {
         let dir = self.rank_dir(run_id, rank);
-        let objects: Vec<_> = self.store.list(Some(&dir)).try_collect().await?;
+        let objects = list_rank(self.store.as_ref(), &dir).await?;
         let mut found: Vec<RankObject> = objects
             .into_iter()
             .filter_map(|object| {
@@ -180,7 +213,7 @@ impl Storage {
     /// Every part of a rank, unordered.
     pub(super) async fn list_parts(&self, run_id: &str, rank: i32) -> Result<Vec<StoredPart>, Error> {
         let dir = self.rank_dir(run_id, rank);
-        let objects: Vec<_> = self.store.list(Some(&dir)).try_collect().await?;
+        let objects = list_rank(self.store.as_ref(), &dir).await?;
         let parts: Vec<StoredPart> = objects
             .into_iter()
             .filter(|object| is_part(&object.location))
