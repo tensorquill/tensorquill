@@ -101,13 +101,15 @@ def settle(note, resolved):
 
 def _positions(counts, positions, shape, row, spans, policy, device):
     if policy is None:
-        return _gap(counts, "packed_policy_unknown")
+        _gap(counts, "packed_policy_unknown")
     if positions is None:
         return _gap(counts, "packed_positions_missing")
     if not isinstance(positions, torch.Tensor) or positions.shape != shape or positions.dtype not in _INTEGER:
         return _gap(counts, "packed_positions_invalid")
     if positions.device.type != "cpu" and positions.device != device:
         return _gap(counts, "packed_capture_unavailable")
+    if policy is None or spans is None:
+        return
     for start, end in zip(spans, spans[1:]):
         base = start if policy == "reset" else spans[0]
         expected = torch.arange(start - base, end - base, device=positions.device)
@@ -132,8 +134,10 @@ def _eligibility(batch, shape, row, caller, ignore_index, device):
     if ref.device.type != "cpu" and ref.device != device:
         return None, "packed_capture_unavailable"
     if mask is not None and (not isinstance(mask, torch.Tensor) or mask.shape != ref.shape
-                             or mask.device != ref.device or mask.is_complex()):
+                             or mask.is_complex()):
         return None, "packed_targets_invalid"
+    if mask is not None and mask.device != ref.device:
+        return None, "packed_capture_unavailable"
     # Slot zero now predicts physical column one, for either convention.
     start = 0 if caller else 1
     kept = labels[row, start:].long() != ignore_index if labels is not None else mask[row, start:] == 1
@@ -164,8 +168,11 @@ def _padding(counts, attention, shape, row, spans, columns):
         _gap(counts, "packed_padding_unknown")
         return terminal
     if (not isinstance(attention, torch.Tensor) or attention.shape != shape
-            or attention.dtype not in (*_INTEGER, torch.bool) or attention.device != columns.device):
+            or attention.dtype not in (*_INTEGER, torch.bool)):
         _gap(counts, "packed_attention_invalid")
+        return terminal
+    if attention.device != columns.device:
+        _gap(counts, "packed_capture_unavailable")
         return terminal
     occupancy = attention[row]
     real = occupancy != 0
@@ -189,8 +196,7 @@ def _targets(result, batch, shape, row, spans, caller, ignore_index, device, fro
             raise
         targets, error = None, "packed_capture_unavailable"
     if error:
-        if spans is not None:
-            _gap(first, error)
+        _gap(first, error)
         _gap(padding, error)
     elif spans is not None:
         starts = torch.zeros_like(targets[0])
@@ -245,12 +251,12 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device, fro
                     result["source"] = source
                 else:
                     result["source"] = "both"
-                try:
-                    _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
-                except Exception as exc:
-                    if from_signal(exc):
-                        raise
-                    _gap(result["position"], "packed_capture_unavailable")
+            try:
+                _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
+            except Exception as exc:
+                if from_signal(exc):
+                    raise
+                _gap(result["position"], "packed_capture_unavailable")
             try:
                 _targets(result, batch, ids.shape, row, spans, caller, ignore_index, device, from_signal)
             except Exception as exc:

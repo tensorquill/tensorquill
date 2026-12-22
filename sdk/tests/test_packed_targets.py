@@ -536,3 +536,38 @@ def test_batch_capture_preserves_job_signal_exceptions():
     [row] = sink.records
     assert row["data"]["batches"] == row["data"]["train_batches"] == 1
     assert row["data"]["packed"][0]["mb"] == 0
+
+
+def test_missing_inputs_report_independent_gaps(tmp_path):
+    item = note(packed={}, labels=None)
+    del item["batch"]["position_ids"]
+    [saved] = record(tmp_path, item)["data"]["packed"]
+    assert saved["position"]["reasons"] == ["packed_layout_missing", "packed_policy_unknown",
+                                              "packed_positions_missing"]
+    assert saved["first_token"]["reasons"] == ["packed_layout_missing", "packed_targets_missing"]
+    assert saved["padding"]["reasons"] == ["packed_targets_missing", "packed_padding_unknown"]
+
+
+def test_unsafe_devices_leave_only_the_dependent_comparisons_unavailable(tmp_path):
+    for key in ("loss_mask", "attention_mask"):
+        item = dict(note(), input_tokens=5)
+        item["batch"][key] = torch.ones(1, 5, device="meta", dtype=torch.long)
+        [saved] = record(tmp_path, item)["data"]["packed"]
+        assert saved["padding"]["reasons"] == ["packed_capture_unavailable"]
+        assert saved["first_token"]["reasons"] == (["packed_capture_unavailable"] if key == "loss_mask" else [])
+        assert saved["position"]["checked"] == 5
+
+
+def test_unread_note_ownership_and_gap_summaries(tmp_path):
+    from tensorquill import evidence as ev
+    from tensorquill.flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
+
+    row = record(tmp_path, note(range(5)), note(packed=None))
+    bad = dict(row)
+    bad[COLUMNS_NOT_READ] = ColumnsNotRead(extra_json="invalid")
+    result = tq.build_evidence([bad])
+    assert not hits(result) and not gaps(result)
+    assert all(result["kind_checks"][kind]["value"] == "unavailable" for kind in (POSITION, FIRST, PAD))
+    summary = ev.incident_summary(tq.build_evidence([row]))
+    for kind in (POSITION, FIRST, PAD):
+        assert f"Not checked (packed_note_missing, {kind})" in summary

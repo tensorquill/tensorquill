@@ -1175,6 +1175,14 @@ def _batch_lines(incident, group=None, rank=None):
     return lines
 
 
+def _check_label(item):
+    code = item.get("check")
+    kinds = item.get("kinds")
+    if isinstance(code, str) and code.startswith("packed_") and isinstance(kinds, list) and len(kinds) == 1:
+        return f"{code}, {kinds[0]}"
+    return code
+
+
 def incident_summary(evidence: Mapping[str, Any]) -> str:
     """Human- and agent-readable summary matching the bake-off's text document format.
 
@@ -1240,7 +1248,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     checked = _ev_checks.checked_line(evidence)
     notes = [checked] if checked else []
     notes += [
-        f"Not checked ({item['check']}): {item['reason']}"
+        f"Not checked ({_check_label(item)}): {item['reason']}"
         for item in evidence.get("not_checked", ())
         if item["check"] != "resume_lr"
     ]
@@ -1482,11 +1490,11 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
     if checked:
         lines.append(checked)
     lines += [
-        f"Not checked ({item['check']}): {item['reason']}"
+        f"Not checked ({_check_label(item)}): {item['reason']}"
         for item in evidence.get("not_checked", ())
         if item["check"] != "resume_lr"
     ]
-    lines += [f"Not checked {_ev_all_ranks._on_ranks(ranks)} ({item.get('check')}): {item.get('reason')}"
+    lines += [f"Not checked {_ev_all_ranks._on_ranks(ranks)} ({_check_label(item)}): {item.get('reason')}"
               for item, ranks in rank_not_checked(evidence) if item.get("check") != "resume_lr"]
     lines += _weighting_lines(evidence)
     lines += _later_losses(evidence)

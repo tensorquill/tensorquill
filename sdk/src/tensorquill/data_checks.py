@@ -1613,7 +1613,7 @@ class PackedTargets:
             if not isinstance(data, Mapping) or "packed" not in data:
                 continue
             unread = record.get(COLUMNS_NOT_READ)
-            if isinstance(unread, ColumnsNotRead) and "data_json" in unread:
+            if isinstance(unread, ColumnsNotRead) and ("data_json" in unread or "extra_json" in unread):
                 continue
             compared = set()
             for note in self._notes(record, data):
