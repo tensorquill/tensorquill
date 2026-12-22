@@ -71,7 +71,8 @@ export function runAnswers(run, options = {}) {
   const entries = ranks.map((rank) => ({ rank, attempt, state: rankState, last_step: last, ...options.entry }));
   const listed = entries.map((entry) => ({ rank: entry.rank, attempt: known ? attempt : null, state: known ? entry.state : null,
     last_step: known ? last : null, report }));
-  const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, written_at_ms: Date.now(), ...options.status };
+  const compared = report && { replica: { covers: Object.fromEntries(ranks.map((rank) => [rank, [attempt, judged]])) } };
+  const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, written_at_ms: Date.now(), ...compared, ...options.status };
   const checks = { non_finite: { value: "checked" }, grad_spike: { value: "checked" } };
   return (path) => {
     const at = path.replace("./v1/runs/" + run, "");

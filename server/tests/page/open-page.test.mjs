@@ -312,6 +312,25 @@ export const tests = {
     }
   }),
 
+  "an open page reads a run that has finished on until the judge's first comparison of its ranks is in": onOpenPage(async (page) => {
+    const twice = { kind: "duplicate_batches", class: "invariant", step: 7, ranks: [0, 1], sentence: "Ranks 0 and 1 drew the same batch at step 7." };
+    const news = { run: [".verdict", /^Unhealthy: /], runs: [".headline", /^1 of 1 run needs a look/], incident: [".ribbon", /same batch/] };
+    for (const view of Object.keys(news)) {
+      const run = "compared-late-" + view;
+      const seen = view === "incident" ? [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }] : [];
+      // Every report is in, and the server wrote its status before the judge gave the comparison, which follows them.
+      let judge = { incidents: seen, status: { replica: undefined } };
+      const listed = () => ({ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: judge.status ? 1 : 2, incidents: {} });
+      page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [listed()] } : runAnswers(run, { state: "finished", ranks: [0, 1], ...judge })(path));
+      const { shell, text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+      judge = { incidents: [...seen, twice], runState: "unhealthy" };
+      const [place, said] = news[view];
+      await page.until(() => said.test(text(place)), () => "the judge has compared the ranks since the run finished, and they drew one batch twice; the open " + view +
+        " view still shows " + JSON.stringify(text(place)));
+      await page.until(() => !shell.shown().live, () => view + " view still reads a run that is judged whole");
+    }
+  }),
+
   "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
     const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
     for (const view of ["run", "runs", "incident"]) {

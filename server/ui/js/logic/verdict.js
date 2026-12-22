@@ -78,7 +78,7 @@ export function judgeOwes(ranks, status) {
   const unknown = reasonsOf(status).find((entry) => entry.code === "ranks_unknown");
   if (unknown && stored.some((rank) => hasCurrentReport(rank) && (unknown.ranks || []).includes(rank.rank))) return true;
   const covers = status?.replica?.covers;
-  return Boolean(covers) && stored.some(({ rank, report }) => String(covers[rank]) !== [report.attempt ?? 0, report.last_step].join());
+  return stored.some(({ rank, report }) => String(covers?.[rank]) !== [report.attempt ?? 0, report.last_step].join());
 }
 
 export const JUDGE_WAIT_MS = 10 * 60 * 1000;
