@@ -1206,6 +1206,44 @@ fn a_rank_whose_heartbeats_had_stopped_stays_unresponsive_after_its_window() {
     assert_eq!(status["ranks"][0]["severity"], "critical");
 }
 
+/// However many restarts fall inside its window: the status each server writes there says `reconnecting`, and until
+/// Dec 22, 2026 the next one read a rank that had never been frozen from it, `lost` after the window.
+#[test]
+fn a_frozen_rank_stays_unresponsive_when_the_server_is_restarted_again_inside_its_window() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(9), Some(1), at(t0, 1));
+    dog.heartbeat(&key(0), "train", 15.0, Some(10), None, at(t0, 5));
+    let mut status = dog.statuses(at(t0, 200), false)["run"].clone();
+    assert_eq!(status["ranks"][0]["state"], "unresponsive");
+    for restarts in 1..=3u64 {
+        let now = at(t0, 200 + 10 * restarts);
+        let server = restarted(&status, 60, now);
+        assert_eq!(states(&server, at(now, 59)), ["reconnecting"], "{restarts} restarts");
+        let after = &server.statuses(at(now, 61), true)["run"];
+        assert_eq!(
+            (&after["ranks"][0]["state"], &after["incidents"][0]["assessment"]),
+            (&json!("unresponsive"), &json!("suspected_hang")),
+            "{restarts} restarts"
+        );
+        status = server.statuses(at(now, 9), false)["run"].clone();
+        assert_eq!(status["ranks"][0]["state"], "reconnecting");
+    }
+    let now = at(t0, 300);
+    let back = restarted(&status, 60, now);
+    back.stream_opened(&key(0), at(now, 1));
+    back.heartbeat(&key(0), "train", 15.0, Some(11), None, at(now, 2));
+    let status = back.statuses(at(now, 3), false)["run"].clone();
+    assert_eq!(status["ranks"][0]["state"], "active");
+    let later = restarted(&status, 60, at(now, 4));
+    assert_eq!(
+        states(&later, at(now, 70)),
+        ["lost"],
+        "it came back, and was not frozen at the last stop"
+    );
+}
+
 #[test]
 fn the_time_to_the_first_batch_sets_the_cadence_and_the_critical_point_scales() {
     let t0 = Instant::now();

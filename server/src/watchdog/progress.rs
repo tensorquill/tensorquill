@@ -758,6 +758,9 @@ impl Progress {
         if let Some(clock) = &self.beat_file {
             carry["beat"] = json!([clock.last.0, clock.last.1]);
         }
+        if self.fresh.is_some_and(|(_, was)| was == RankState::Unresponsive) {
+            carry["before_restart"] = json!(RankState::Unresponsive.as_str());
+        }
         if !self.refused_at.is_empty() {
             carry["refused_at"] = json!(self.refused_at);
         }
@@ -920,7 +923,8 @@ impl Progress {
                 }
             } else if progress.stream != Stream::Finished {
                 let window = Duration::try_from_secs_f64(progress.window(config)).unwrap_or(Duration::MAX);
-                let was = if state == "unresponsive" {
+                let frozen = RankState::Unresponsive.as_str();
+                let was = if state == frozen || carry["before_restart"] == frozen {
                     RankState::Unresponsive
                 } else {
                     RankState::Lost

@@ -110,7 +110,8 @@
 //!   its process went on and has only to reconnect and send its next batch. Inside the window
 //!   a rank whose sender has not come back is `reconnecting`. After it, it is `lost`, or
 //!   `unresponsive` if it was that (its heartbeats had stopped: a frozen process cannot
-//!   reconnect, and is not a lost connection); a rank that never stepped is critical
+//!   reconnect, and is not a lost connection), also when the server is restarted again inside
+//!   the window; a rank that never stepped is critical
 //!   `--critical-seconds` after the window, as one called silent before its first step is. A
 //!   sender that comes back is judged from the restart: `active` or `starting` until its window
 //!   has passed with no progress, then `silent`, and critical as any rank is. The clocks the
@@ -468,7 +469,8 @@ pub struct Progress {
     /// After a restart, until the rank's stream opens again: when its fresh window ends, and the
     /// verdict it had then. Inside the window a rank with no stream is `reconnecting`; after it,
     /// one that was `unresponsive` stays so (a frozen process cannot reconnect, and is not a lost
-    /// connection), and any other is judged as a dropped stream is.
+    /// connection), and any other is judged as a dropped stream is. Its entry reads `reconnecting` until then, so the
+    /// carry says it for a server restarted again inside the window (`before_restart`).
     fresh: Option<(Instant, RankState)>,
     /// A new attempt of the job, seen in the process's heartbeats, that has stored no batch yet:
     /// since when. Until its first batch the rank is judged as one before its first step (the
