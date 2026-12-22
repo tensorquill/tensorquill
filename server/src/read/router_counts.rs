@@ -262,11 +262,8 @@ fn significant(value: f64) -> f64 {
 fn entry(batch: &RecordBatch, row: usize, router: &str) -> Option<Entry> {
     let map = batch.column_by_name("moe_counts")?.as_map_opt()?;
     let at = map_entry(map, row, router)?;
-    let values = map.values();
-    let list: ArrayRef = match values.data_type() {
-        DataType::List(_) if !values.is_null(at) => values.as_list::<i32>().value(at),
-        DataType::LargeList(_) if !values.is_null(at) => values.as_list::<i64>().value(at),
-        _ => return Some(Entry::Unreadable),
+    let Some(list) = list_values(map.values().as_ref(), at) else {
+        return Some(Entry::Unreadable);
     };
     let counts: Option<Vec<i64>> = (0..list.len())
         .map(|expert| integer(list.as_ref(), expert).filter(|count| *count >= 0))

@@ -164,6 +164,32 @@ def test_a_gradient_norm_of_any_number_type_is_a_point_of_its_series(server, kin
         f"the rows read {[row['grad_norm'] for row in rows]}, the series has {series['of']} points"
 
 
+@pytest.mark.parametrize("layout", ["list_", "large_list", "fixed_size_list", "list_view", "large_list_view"])
+def test_a_list_of_any_layout_is_read_by_its_series_and_its_router(server, layout):
+    """Until Dec 22, 2026 a learning rate or a router's counts sent as a list view or as lists of one fixed length were in the rows
+    and gave no point and no column."""
+    import pyarrow as pa
+
+    def lists(of, length):
+        return pa.list_(of, length) if layout == "fixed_size_list" else getattr(pa, layout)(of)
+
+    lr = pa.array([[0.5], None, [0.25]], lists(pa.float64(), 1))
+    counts = pa.array([[("m", [1, 3])], [("m", None)], [("m", [2, 2])]], pa.map_(pa.string(), lists(pa.int64(), 2)))
+
+    def change(batch):
+        for name, column in (("lr", lr), ("moe_counts", counts)):
+            batch = batch.set_column(batch.schema.get_field_index(name), name, column)
+        return batch
+
+    rank = f"/v1/runs/{layout}/ranks/0"
+    put(server.endpoint, layout, 0, range(3), change=change)
+    rows = until(lambda: get(server, f"{rank}/rows?columns=lr,moe_counts")[1]["rows"])
+    assert [(row["lr"], row["moe_counts"]) for row in rows] == [([0.5], {"m": [1, 3]}), (None, {"m": None}), ([0.25], {"m": [2, 2]})]
+    points, router = get(server, f"{rank}/series?kind=lr")[1]["points"], get(server, f"{rank}/router?name=m")[1]
+    assert (points, router["left_out"], [column and column["tokens"] for column in router["columns"]]) == \
+        ([[0, 0.5], [2, 0.25]], 1, [[1, 3], None, [2, 2]])
+
+
 def test_a_routers_counts_of_another_integer_type_are_drawn(server):
     """Until Dec 22, 2026 a step whose counts were 32-bit integers without a sign was left out of the router's answer."""
     import pyarrow as pa

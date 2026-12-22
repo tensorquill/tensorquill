@@ -1,7 +1,7 @@
 //! What a row's cells hold, read from a decoded Parquet batch: a number, an integer or a string at a row
-//! (`number`, `integer`, `text`), a map's entry (`map_entry`), a number written as JSON text by the capture
-//! (`json_number`), [`Cell`], a cell written by serde_json, and the values a series reads of a logged scalar, a
-//! map of structs and an attention module (`scalar_value`, `struct_entry`, `attention_value`).
+//! (`number`, `integer`, `text`), a list's values (`list_values`), a map's entry (`map_entry`), a number written as
+//! JSON text by the capture (`json_number`), [`Cell`], a cell written by serde_json, and the values a series reads of
+//! a logged scalar, a map of structs and an attention module (`scalar_value`, `struct_entry`, `attention_value`).
 //!
 //! It uses arrow's arrays and serde's serializer, and `Json` of its sibling `json`; nothing of the store.
 
@@ -69,6 +69,21 @@ pub(super) fn text(array: &dyn Array, row: usize) -> Option<&str> {
         DataType::Utf8 => Some(array.as_string::<i32>().value(row)),
         DataType::LargeUtf8 => Some(array.as_string::<i64>().value(row)),
         DataType::Utf8View => Some(array.as_string_view().value(row)),
+        _ => None,
+    }
+}
+
+/// The values of the list at `row`, in any of Arrow's layouts of a list; none for a null or another type.
+pub(super) fn list_values(array: &dyn Array, row: usize) -> Option<ArrayRef> {
+    if row >= array.len() || array.is_null(row) {
+        return None;
+    }
+    match array.data_type() {
+        DataType::List(_) => Some(array.as_list::<i32>().value(row)),
+        DataType::LargeList(_) => Some(array.as_list::<i64>().value(row)),
+        DataType::FixedSizeList(_, _) => Some(array.as_fixed_size_list().value(row)),
+        DataType::ListView(_) => Some(array.as_list_view::<i32>().value(row)),
+        DataType::LargeListView(_) => Some(array.as_list_view::<i64>().value(row)),
         _ => None,
     }
 }

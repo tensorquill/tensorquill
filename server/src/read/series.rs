@@ -19,7 +19,9 @@ use parquet::file::metadata::ParquetMetaDataReader;
 use crate::storage::{FooterSuffixFetch, FOOTER_PREFETCH_BYTES};
 
 use super::buckets::{downsample, point_number, Bucketer};
-use super::cells::{attention_value, integer, json_number, map_entry, number, scalar_value, struct_entry, text};
+use super::cells::{
+    attention_value, integer, json_number, list_values, map_entry, number, scalar_value, struct_entry, text,
+};
 use super::error::ReadError;
 use super::hold::{SeriesPrepared, SortHold, KEEP_BYTES, POINT_BYTES, RESERVE_FLOOR_BYTES, SMALL_PART};
 use super::json::Json;
@@ -153,18 +155,7 @@ impl Kind {
         let column = |name: &str| batch.column_by_name(name).map(|array| array.as_ref());
         let number = match self {
             Kind::Column(name) => number(column(name)?, row),
-            Kind::Lr => {
-                let lr = column("lr")?;
-                if lr.is_null(row) {
-                    return None;
-                }
-                let groups = match lr.data_type() {
-                    DataType::List(_) => lr.as_list::<i32>().value(row),
-                    DataType::LargeList(_) => lr.as_list::<i64>().value(row),
-                    _ => return None,
-                };
-                number(groups.as_ref(), 0)
-            }
+            Kind::Lr => number(list_values(column("lr")?, row)?.as_ref(), 0),
             Kind::Param(name, key) => {
                 let map = column(name)?.as_map_opt()?;
                 let at = map_entry(map, row, key)?;

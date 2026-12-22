@@ -27,8 +27,7 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use arrow::array::{Array, ArrayRef, AsArray};
-use arrow::datatypes::DataType;
+use arrow::array::{Array, AsArray};
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
@@ -70,7 +69,7 @@ pub use seams::{Held, HeldRows, Index, NoIndex, Page, RunsQuery};
 pub use series::{Kind, SeriesQuery};
 pub use stream::{DocumentStream, STREAM_COST};
 
-use cells::{integer, map_entry};
+use cells::{integer, list_values, map_entry};
 use hold::RESERVE_FLOOR_BYTES;
 use rank_view::{RankObject, RankView};
 use rows::{decode, in_range, meets};
