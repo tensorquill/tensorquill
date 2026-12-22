@@ -591,6 +591,20 @@ export const tests = {
     equal(asked[0] + ", " + names().length + " rows", "./v1/runs?limit=200, 200 rows", "listed again");
   }),
 
+  "runs that \"Show 100 more\" asked for are listed at the next poll when they had moved to the front of the list before the press": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 250 }, (_, n) => ({ run_id: "moved-up-" + n, state: "active", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    // Every status was written again after the listing, so the token names no run any more.
+    page.serve((path) => path.includes("page_token=") ? { runs: [] } : path.startsWith("./v1/runs?") ? listingOf(() => runs, path) : runAnswers(path.split("/")[3])(path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const rows = () => main.querySelectorAll(".run-cell").length;
+    await main.querySelector(".more").listeners.click[0]();
+    equal(rows(), 100, "rows after a press that was answered with no run");
+    for (const poll of ["the next poll", "the one after"]) {
+      await shell.refresh();
+      equal(rows() + " rows, " + text(".more"), "200 rows, Show 100 more", poll);
+    }
+  }),
+
   "a listing that answers with fewer runs than it is asked for is read as far as the runs page shows it, and no further": onOpenPage(async (page) => {
     const runs = Array.from({ length: 4 }, (_, n) => ({ run_id: "few-" + n, state: "active", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
     const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path.replace(/limit=\d+/, "limit=1")) : runAnswers(path.split("/")[3])(path));
