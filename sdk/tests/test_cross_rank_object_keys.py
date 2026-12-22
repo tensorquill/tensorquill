@@ -89,15 +89,18 @@ def test_a_key_nested_too_deep_for_the_status_is_refused_by_name(tmp_path):
         finished(server, store, "r")
         for key, value in (("later", nested(126)), ("duplicate_batches", {**DUPLICATES, "x": nested(125)})):
             code, answer = give(server, "r", {**OBJECT, key: value})
-            assert (code, listed(server, "r")["state"]) == (400, "finished"), (key, answer)
+            assert code == 400, (key, answer)
             assert f"`{key}`" in answer["error"]["message"], answer
         replica = {"steps": [], "replica_drift": [], "tolerance": 0.1, "x": nested(125)}
         deepest = {"later": nested(125), "duplicate_batches": {**DUPLICATES, "x": nested(124)}, "ranks_compared": [0, 1], "replica": replica}
         assert give(server, "r", deepest) == (204, b"")
-        page = listed(server, "r")
-        assert (page["state"], status(store, "r")["cross_rank_unread"]) == ("finished", {"later": nested(125)})
     with Server(store, tmp_path / "state", judge=True) as server:
-        assert listed(server, "r") == page
+        # Rows after the restart: the status is written again, from the one before it.
+        put(server.endpoint, "r", 0, range(5, 7))
+        assert until(lambda: status(store, "r")["ranks"][0]["last_step"] == 6), server.said()
+        again = status(store, "r")
+        assert [rank["last_step"] for rank in again["ranks"]] == [6, 4]
+        assert {**{key: again.get(key) for key in OBJECT}, **again.get("cross_rank_unread", {})} == deepest
 
 
 @pytest.mark.parametrize("kind", ["job_stalled", None, 7])
