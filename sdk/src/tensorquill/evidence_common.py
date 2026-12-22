@@ -18,6 +18,7 @@ from array import array
 from typing import Any, Container, Iterable, Mapping
 
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead, _encodable
+from .identity import is_scalar_record
 from . import evidence_system as _ev_system
 
 
@@ -326,6 +327,11 @@ def _batch_references(data: Mapping[str, Any], trained: int, reasons: set[str]) 
         else:
             refs[mb] = _sample_reference(entry["ref"], reasons) if "ref" in entry else None
     return [{"mb": mb, "ref": ref} for mb, ref in sorted(refs.items()) if ref is not None]
+
+
+def _batch_fields(record: Mapping[str, Any]) -> dict[str, Any]:
+    """Direct detector calls may include scalar observations. They never identify an update."""
+    return {} if is_scalar_record(record) else {"batch": _incident_batch(record)}
 
 
 def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:

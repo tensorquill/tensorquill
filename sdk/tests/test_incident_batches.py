@@ -549,3 +549,37 @@ def test_a_malformed_phase_cannot_suppress_the_incident_or_authorize_a_batch():
         batch = incident["batch"]
         assert batch["batch_hash"] is None and batch["references"] == []
         assert batch["incomplete"] == ["invalid_evidence", "hash_unavailable", "references_unavailable"]
+
+
+@pytest.mark.parametrize("plant", ["total", "parameter", "activation", "update"])
+def test_direct_spike_calls_never_take_identity_from_scalar_records(plant):
+    step = 101 if plant == "update" else 10
+    records = [row(i) for i in range(step + 1)]
+    detect = tq.detect_grad_spikes
+    if plant == "total":
+        records[step]["grad_norm"] = 6.
+    elif plant == "parameter":
+        records = excursion()
+    elif plant == "activation":
+        for r in records:
+            r["layers"] = {"a": {"std": 1., "abs_max": 12. if r["step"] == step else 2., "zero_frac": 0.}}
+        detect = tq.detect_activation_anomalies
+    else:
+        for r in records:
+            r["update_rms"] = {"w": 22. if r["step"] == step else 1.}
+        detect = tq.detect_update_spikes
+
+    def finding():
+        result = detect(records)
+        return result[0] if plant == "activation" else result
+
+    original = finding()
+    assert original.pop("batch")["step"] == step
+    records[step].update(schema_version=2, record="scalars", seq=4)
+    # Direct calls historically accept arbitrary observations. Preserve the original numbers.
+    assert finding() == original
+    assert not tq.build_evidence(records)["incidents"]
+    if plant == "parameter":
+        records[step].update(schema_version=1)
+        records[-1].update(schema_version=2, record="scalars", seq=8)
+        assert finding()["batch"]["batch_hash"] == "v2:3a7a1b66b1ea160a"

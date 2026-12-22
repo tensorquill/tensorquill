@@ -139,7 +139,7 @@ class _ActivationAnomalies:
         if kind not in self.found:
             self.found[kind] = {"kind": kind, "step": int(record["step"]), "modules": hits[:20], "affected": len(hits)}
             if kind == "activation_spike":
-                self.found[kind]["batch"] = _ev_common._incident_batch(record)
+                self.found[kind].update(_ev_common._batch_fields(record))
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         history, rows, baselines = self.history, self.rows, self.baselines

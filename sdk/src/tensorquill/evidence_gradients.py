@@ -135,7 +135,7 @@ class _GradSpikes:
                         "ratio": total / baseline,
                         **_ev_common.robust_score(total, totals[-window:]),
                         "parameters": _spiking_parameters(record, per_param, factor, window),
-                        "batch": _ev_common._incident_batch(record),
+                        **_ev_common._batch_fields(record),
                     }
             self.totals.append(total)
             self.total_count += 1
@@ -166,10 +166,10 @@ class _GradSpikes:
                             # A skipped step can extend an excursion indefinitely. Share one snapshot
                             # across parameters that start on the same record.
                             if batch is None:
-                                batch = _ev_common._incident_batch(record)
+                                batch = _ev_common._batch_fields(record)
                             self.pending.add(name)
                             own.start = {
-                                "batch": batch,
+                                "batch_fields": batch,
                                 "step": step, "total": total, "total_baseline": baseline,
                                 "total_window": totals[-(window + 1):-1],
                                 "parameter": {"name": name, "grad_norm": norm, "baseline": usual,
@@ -200,7 +200,7 @@ class _GradSpikes:
                     "parameters": parameters[:10],
                     "trigger": "parameter",
                     "sustained": sustain,
-                    "batch": starts[0]["batch"],
+                    **starts[0]["batch_fields"],
                 }
             for name in tuple(self.pending):
                 own = baselines[name]
@@ -422,7 +422,7 @@ class _UpdateSpikes:
                                 "baseline": baseline, "threshold": threshold, **({"flat_history": True} if flat else {}),
                                 "grad_norm": now,
                                 "grad_norm_before": then, "grad_rise": rise, "parameters": moved[:10],
-                                "batch": _ev_common._incident_batch(record),
+                                **_ev_common._batch_fields(record),
                                 **({"lr": lr} if lr is not None else {}),
                                 **({"lr_before": lr_before} if lr_before is not None else {}),
                             }
