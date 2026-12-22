@@ -271,19 +271,28 @@ def _batch_digest(value):
 def _member_batches(incident, group, rank):
     """Use the evidence's rank for one report and each member's rank for a group."""
     step = incident.get("step")
+    if group is None:
+        batch = _saved_batch(incident.get("batch"), rank, step)
+        return {rank: batch} if batch is not None else {}
+    if group.get("step") != step:
+        return {}
+    ranks = {number for number in group["ranks"] if type(number) is int}
     batches = {}
-    if group is not None:
-        rank = group.get("incident_rank")
-        if group.get("step") != step:
-            return {}
-        members = group.get("batches_by_rank")
-        for entry in members if isinstance(members, list) else ():
-            number = entry.get("rank") if isinstance(entry, dict) else None
-            if number in group["ranks"] and _saved_batch(entry, number, step) is not None:
-                batches[number] = entry
-    first = _saved_batch(incident.get("batch"), rank, step)
-    if first is not None and (group is None or rank in group["ranks"]):
-        batches[rank] = first
+
+    def consider(number, entry):
+        if type(number) is not int or number not in ranks:
+            return
+        batch = _saved_batch(entry, number, step)
+        # The representative normally appears twice. Disagreement has no winner.
+        batches[number] = batch if number not in batches or batches[number] == batch else None
+
+    if "batch" in incident:
+        consider(group.get("incident_rank"), incident["batch"])
+    members = group.get("batches_by_rank")
+    if isinstance(members, list):
+        for entry in members:
+            if isinstance(entry, dict):
+                consider(entry.get("rank"), entry)
     return batches
 
 

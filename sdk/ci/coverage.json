@@ -13897,7 +13897,8 @@
       "tests/test_incident_batches.py::test_direct_spike_calls_never_take_identity_from_scalar_records[update]",
       "tests/test_incident_batches.py::test_truncation_markers_must_match_the_retained_identity_and_note_total",
       "tests/test_incident_batches.py::test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step",
-      "tests/test_incident_batches.py::test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit"
+      "tests/test_incident_batches.py::test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit",
+      "tests/test_incident_batches.py::test_conflicting_saved_batches_withhold_only_the_ambiguous_rank"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

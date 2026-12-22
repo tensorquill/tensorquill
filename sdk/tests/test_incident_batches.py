@@ -657,3 +657,20 @@ def test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit(t
     assert not state.pending and len(sent) == 2
     assert sent[1] == json.loads(judge.report_body(limited))
     assert len(hit(report)["batch"]["references"]) == 4
+
+
+def test_conflicting_saved_batches_withhold_only_the_ambiguous_rank(tmp_path):
+    view = paired(tmp_path / "ranks")
+    [group] = view["incident_groups"]
+    own, peer = group["batches_by_rank"]
+    for n, conflict in enumerate((dict(peer, attempt=77), dict(peer, batch_hash=own["batch_hash"]))):
+        for order, candidates in enumerate(([peer, conflict], [conflict, peer])):
+            group["batches_by_rank"] = [own, *candidates]
+            path = ev.write_evidence(view, tmp_path / f"ambiguous{n}{order}.evidence.json")
+            source = mcp.Source(path)
+            [listed] = mcp.list_incidents(source, {"rank": 1})["incidents"]
+            answer = mcp.get_incident(source, {"rank": 1, "id": listed["id"]})
+            assert "batch" not in listed and "batch" not in answer["incident"]
+            assert "Batch attribution unavailable" in answer["note"]
+            assert peer["batch_hash"] not in ev.incident_summary(view)
+            assert mcp.get_incident(source, {"rank": 0, "id": listed["id"]})["incident"]["batch"] == own
