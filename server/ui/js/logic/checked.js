@@ -113,6 +113,7 @@ export function checkedParts(reports, incidents, status) {
   const firedKinds = new Map();
   for (const incident of incidents) if (!firedKinds.has(incident.kind)) firedKinds.set(incident.kind, classOf(incident));
   const kinds = new Map();
+  const covered = new Set();
   const lossGaps = new Set();
   const laterLosses = [];
   let outdated = false;
@@ -131,6 +132,7 @@ export function checkedParts(reports, incidents, status) {
     if (!weighting || report.loss_weighting?.compared) describe(report.loss_weighting, "Rank " + rank + " loss weighting, ");
     const checks = report.kind_checks && typeof report.kind_checks === "object" ? report.kind_checks : {};
     for (const [kind, check] of Object.entries(checks)) {
+      covered.add(kind);
       if (kind === mismatch && weighting && check?.check === "loss_weighting_participants") {
         note(kind, rank, weighting.check.value, reasonOf(weighting.check));
         continue;
@@ -164,8 +166,13 @@ export function checkedParts(reports, incidents, status) {
       if (!report?.kind_checks?.[kind]) note(kind, report?.rank ?? at, "unknown", "Packed checks are absent from a rank report.");
     });
   }
-  if (kinds.has(mismatch)) reports.forEach((report, at) => {
-    if (report && !report.kind_checks?.[mismatch]) note(mismatch, report.rank ?? at, "unknown", "The report predates the loss weighting check.");
+  // A report that lacks a kind which another rank's covers is of a judge from before the kind.
+  const older = new Set();
+  for (const kind of covered) if (!PACKED_KINDS.includes(kind)) reports.forEach((report, at) => {
+    const rank = report?.rank ?? at;
+    if (!report || kinds.get(kind).values.has(rank)) return;
+    note(kind, rank, "unknown", kind === mismatch ? "The report predates the loss weighting check." : "The report does not cover this kind.");
+    older.add(rank);
   });
   for (const kind of firedKinds.keys()) if (!kinds.has(kind)) kinds.set(kind, { kind, values: new Map() });
   const fired = [];
@@ -198,6 +205,8 @@ export function checkedParts(reports, incidents, status) {
   const missing = [];
   if (outdated) missing.push("The report predates the training loss verdict.");
   if (packedGaps.size) missing.push("Packed checks have incomplete evidence.");
+  if (older.size) missing.push("The " + (older.size === 1 ? "report of " : "reports of ") + rankList([...older].sort((a, b) => a - b)) +
+    (older.size === 1 ? " does" : " do") + " not cover every kind that the others do: an older judge wrote " + (older.size === 1 ? "it." : "them."));
   return { fired: fired.sort(byName), clear: clear.sort(byName), notChecked: notChecked.sort(byName),
     ...(details.length ? { weighting: details } : {}),
     ...(missing.length ? { outdated: missing.join(" ") } : {}) };

@@ -657,4 +657,17 @@ export const tests = {
     const { main } = await page.open({ view: "runs" }, { polls: false });
     equal(Number(main.querySelector(".mini-ribbon").querySelector(".span-invariant").getAttribute("x")), 16, "the runs list");
   }),
+
+  "a kind that one rank's report does not cover is not checked and clear for the run": onOpenPage(async (page) => {
+    const answers = runAnswers("uncovered", { state: "finished", ranks: [0, 1, 2],
+      report: (rank) => (rank === 1 ? { kind_checks: { grad_spike: { value: "checked" } } } : {}) });
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "uncovered", state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] } : answers(path));
+    const why = "The report of rank 1 does not cover every kind that the others do: an older judge wrote it.";
+    const { main, text } = await page.open({ view: "run", run: "uncovered" }, { polls: false });
+    const lists = Array.from(main.querySelector(".checked-lists").children, (list) => Array.from(list.querySelectorAll("li"), (item) => item.textContent).join(" | "));
+    equal(lists.join(" / "), " / grad_spike / The report does not cover this kind.non_finite (rank 1)", "fired, clear and not checked");
+    equal(text(".verdict"), why);
+    const list = await page.open({ view: "runs" }, { polls: false });
+    equal(list.text(".headline") + " " + list.text(".counts"), "No run is known to need a look, but of 1 run 1 is not judged whole. " + why);
+  }),
 };
