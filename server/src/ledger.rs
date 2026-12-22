@@ -1182,7 +1182,7 @@ impl Ledger {
 
     /// A stored part or scalars object as an entry lists it when it is taken from the store (`adopted`): its rows
     /// and whether it has `record_sha256` from its footer, its first and last key from its name (or, for a name that
-    /// gives none, from its key column).
+    /// gives none, from its key column). An error of a read is given with its cause, which [`is_unreadable`] judges.
     async fn describe(&self, meta: &ObjectMeta) -> Result<FileEntry, Error> {
         let location = &meta.location;
         let key = location.filename().unwrap_or_default().to_string();
@@ -1199,8 +1199,7 @@ impl Ledger {
                 path: location,
                 size: meta.size,
             })
-            .await
-            .map_err(|error| format!("{location} cannot be read for the ledger: {error}"))?;
+            .await?;
         let rows = metadata.file_metadata().num_rows().max(0) as u64;
         let hashed = leaf_index(metadata.file_metadata().schema_descr(), RECORD_SHA256).is_some();
         let (first, last) = match named {

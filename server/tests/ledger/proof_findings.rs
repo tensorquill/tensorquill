@@ -265,6 +265,42 @@ async fn an_unreadable_object_is_named_and_passed_over_at_open_and_by_orphans() 
     assert_eq!(unreadable, vec!["part-00000000-00000004.parquet".to_string()]);
 }
 
+/// One read of a good part's footer that times out is the store's failure, an error, and never makes the part one that
+/// cannot be read, neither when an attempt with no entry is opened nor when `orphans` looks at a part that no entry
+/// lists; asked again, the part is described. Until Dec 22, 2026 the error's cause was lost on its way (its text alone was
+/// kept), so both answered well with the good part named unreadable, and its rows sent again were unproven until the
+/// server was started again.
+#[tokio::test]
+async fn a_footer_read_that_times_out_is_the_stores_failure_and_not_an_unreadable_part() {
+    let double = Double::memory();
+    let storage = storage(double.clone());
+    let time_out_once = || double.knobs.gets_time_out.store(1, std::sync::atomic::Ordering::SeqCst);
+    let part = |first: i64| crate::support::proof_batch(1, &[first, first + 1], None, 1);
+    storage.write_part("r", 0, 1, &[part(0)], 0, 1).await.unwrap();
+    time_out_once();
+    let opened = Ledger::open(&storage, "r", 0, 1, writer()).await;
+    let said = opened.map(|ledger| ledger.state().unreadable.clone());
+    let error = said
+        .expect_err("the parts called unreadable after one timeout")
+        .to_string();
+    assert!(error.contains("operation timed out"), "{error}");
+    let mut ledger = Ledger::open(&storage, "r", 0, 1, writer()).await.unwrap();
+    assert_eq!(ledger.state().adopt.len(), 1);
+    ledger.append(Additions::default()).await.unwrap();
+
+    storage.write_part("r", 0, 1, &[part(2)], 2, 3).await.unwrap();
+    time_out_once();
+    let error = ledger
+        .orphans_and_unreadable()
+        .await
+        .expect_err("the orphans, and the parts called unreadable, after one timeout")
+        .to_string();
+    assert!(error.contains("operation timed out"), "{error}");
+    let (orphans, unreadable) = ledger.orphans_and_unreadable().await.unwrap();
+    assert_eq!(orphans.len(), 1);
+    assert_eq!(unreadable, Vec::<String>::new());
+}
+
 /// A gzip member's lines received across a checkpoint (300 entries between its first line and its last) join into its
 /// range once each is in, and the line receipts and the member's count go, read back after an open.
 #[tokio::test]

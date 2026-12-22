@@ -8,6 +8,7 @@
 //! Apple M1 Pro, Dec 5, 2026. Tests only.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ use futures::{FutureExt, TryStreamExt};
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
 use object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, ObjectStoreExt,
+    CopyOptions, GetOptions, GetRange, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, ObjectStoreExt,
     PutMultipartOptions, PutOptions, PutPayload, PutResult,
 };
 use serde_json::Value;
@@ -46,6 +47,8 @@ struct Faults {
     failing_after: Mutex<HashMap<String, (usize, Fault)>>,
     /// The fault every whole get of a path meets while it is set.
     failing: Mutex<HashMap<String, Fault>>,
+    /// The next this-many reads of an object's end (its footer) time out.
+    footers_to_fail: AtomicUsize,
 }
 
 impl std::fmt::Display for Faults {
@@ -93,6 +96,20 @@ impl ObjectStore for Faults {
         Self: 'c,
     {
         async move {
+            if matches!(options.range, Some(GetRange::Suffix(_)))
+                && self
+                    .footers_to_fail
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                    .is_ok()
+            {
+                return Err(object_store::Error::Generic {
+                    store: "Faults",
+                    source: Box::new(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        "the footer's read timed out (the double)",
+                    )),
+                });
+            }
             if !options.head && options.range.is_none() {
                 *self.whole_gets.lock().unwrap().entry(location.to_string()).or_default() += 1;
                 let count = self.whole_gets.lock().unwrap()[&location.to_string()];
@@ -437,4 +454,36 @@ async fn a_store_that_fails_the_read_at_a_differs_keeps_the_rows_and_records_not
         (found[0]["kind"].clone(), found[0]["step"].clone()),
         (serde_json::json!("conflict"), serde_json::json!(2))
     );
+}
+
+/// One read of a good part's footer that times out while the server takes the attempt up is UNAVAILABLE and tried again,
+/// and leaves no mark on the part: its rows, sent again after it, are found stored. The part is one no ledger entry
+/// lists, as a server killed between the part and its entry leaves it, so its footer is read at the attempt's first
+/// use. Until Dec 22, 2026 the part was called unreadable, and its rows were unproven until the server was started again,
+/// with a finding each in the ledger for good.
+#[tokio::test]
+async fn rows_sent_again_are_found_stored_after_their_parts_footer_timed_out_once() {
+    let source = Source::plain((0..12).map(|n| step(n, 0.5)).collect());
+    for fail in [0, 1] {
+        let store = Arc::new(Faults::default());
+        let first = start(store.clone()).await;
+        assert_eq!(told(&sent(&first, &source, 0, 5).await), [5, 0, 0, 0, 0, 0]);
+        drop(first);
+        Storage::new(store.clone(), "".into())
+            .write_part(RUN, 0, ATTEMPT, &[batch(&source.rows(5..10))], 5, 9)
+            .await
+            .unwrap();
+        let srv = start(store.clone()).await;
+        store.footers_to_fail.store(fail, Ordering::SeqCst);
+        // Refused while the store fails, the sender sends the same again.
+        let mut newer = sent(&srv, &source, 10, 12).await;
+        if let Err(status) = &newer {
+            assert_eq!(status.code(), tonic::Code::Unavailable, "{status:?}");
+            newer = sent(&srv, &source, 10, 12).await;
+        }
+        assert_eq!(told(&newer), [2, 0, 0, 0, 0, 0], "{fail} timeouts");
+        let reply = sent(&srv, &source, 5, 10).await;
+        assert_eq!(told(&reply), [0, 5, 0, 0, 0, 0], "{fail} timeouts: {reply:?}");
+        assert_eq!(found(&store).await, Vec::<Value>::new(), "{fail} timeouts");
+    }
 }

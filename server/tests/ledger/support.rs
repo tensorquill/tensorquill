@@ -48,6 +48,8 @@ pub struct Knobs {
     /// Reads of objects (whole or ranges, not a `head`) and the bytes they returned.
     pub gets: AtomicUsize,
     pub got_bytes: AtomicU64,
+    /// The next this-many reads of objects (as `gets` counts them) fail as a request that timed out does.
+    pub gets_time_out: AtomicUsize,
 }
 
 #[derive(Debug)]
@@ -224,6 +226,18 @@ impl ObjectStore for Double {
         async move {
             // A `head` is a `get_opts` too, with no body: not a read of the object's bytes.
             let head = options.head;
+            if !head
+                && self
+                    .knobs
+                    .gets_time_out
+                    .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| left.checked_sub(1))
+                    .is_ok()
+            {
+                return Err(object_store::Error::Generic {
+                    store: "S3",
+                    source: Box::new(std::io::Error::new(std::io::ErrorKind::TimedOut, "operation timed out")),
+                });
+            }
             let result = self.inner.get_opts(location, options).await;
             if let (Ok(got), false) = (&result, head) {
                 self.knobs.gets.fetch_add(1, Ordering::SeqCst);
