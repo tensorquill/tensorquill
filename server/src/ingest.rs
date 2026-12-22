@@ -94,7 +94,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
+use arrow::array::{Array, ArrayData, BooleanArray, Int32Array, Int64Array};
 use arrow::compute::filter_record_batch;
 use arrow::datatypes::{DataType, Field, IntervalUnit, Schema};
 use arrow::record_batch::RecordBatch;
@@ -1406,17 +1406,28 @@ fn put_result(reply: &serde_json::Value) -> PutResult {
     }
 }
 
-/// The bytes the batch's rows occupy. Not `get_array_memory_size`: the columns of a decoded
-/// batch share one message buffer, and that would count the whole buffer once per column.
-fn batch_bytes(batch: &RecordBatch) -> Result<usize, Status> {
-    let mut bytes = 0;
-    for column in batch.columns() {
-        bytes += column
-            .to_data()
-            .get_slice_memory_size()
-            .map_err(|error| Status::internal(error.to_string()))?;
+/// The bytes the batch keeps in memory: each allocation its columns point into, whole and once, and the columns' own
+/// arrays. The columns of a decoded batch point into one Flight body, which they keep whole, also the bytes of it that
+/// no column names, so neither the rows' own bytes (`get_slice_memory_size`, charged until Dec 22, 2026: 60 batches
+/// padded by 32 MiB each held 2,005 MiB for 14,040 bytes of the quota) nor `get_array_memory_size` alone (the body once
+/// a column) is what it holds.
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    fn allocations(data: &ArrayData, held: &mut HashMap<usize, usize>) {
+        let nulls = data.nulls().map(|nulls| nulls.buffer());
+        for buffer in data.buffers().iter().chain(nulls) {
+            held.insert(buffer.data_ptr().as_ptr() as usize, buffer.capacity());
+        }
+        for child in data.child_data() {
+            allocations(child, held);
+        }
     }
-    Ok(bytes)
+    let mut held = HashMap::new();
+    let mut arrays = 0;
+    for column in batch.columns() {
+        allocations(&column.to_data(), &mut held);
+        arrays += column.get_array_memory_size() - column.get_buffer_memory_size();
+    }
+    arrays + held.values().sum::<usize>()
 }
 
 /// Test only (lane AR-4): a panic injected into a stream's task at a chosen point, to show its

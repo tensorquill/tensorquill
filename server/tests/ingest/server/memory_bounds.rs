@@ -6,6 +6,7 @@ use serde_json::json;
 use tensorquill_server::server::{serve_limited, Keepalive, Limits, ReceiveBudget};
 
 use super::*;
+use crate::thread_memory;
 
 fn keepalive(k: i64) -> String {
     format!("{{\"schema_version\":3,\"run_id\":\"{RUN}\",\"rank\":0,\"end_byte_offset\":0,\"keepalive\":{k}}}")
@@ -218,4 +219,53 @@ async fn a_batch_the_quota_holds_already_is_taken_though_the_quota_is_full() {
     for put in &mut puts {
         assert_eq!(put.ack().await, 10);
     }
+}
+
+/// A batch waiting in the buffer is charged what it keeps in memory: its whole Flight body, also the bytes of it that
+/// no column names. Until Dec 22, 2026 only the columns' own bytes were charged, so a sender whose bodies are padded
+/// had the server hold any amount under any quota.
+#[tokio::test]
+async fn a_buffered_batch_is_charged_its_whole_flight_body() {
+    const PAD: usize = 1 << 20;
+    const BATCHES: i64 = 8;
+    let server = start_on(TestStore::new(), manual(), None).await;
+    let first = proved(&batch(0, 0..1), 0, 10);
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, first.schema()).await;
+    // The first batch leaves the client and the connection with the memory they keep; the others are measured.
+    let mut before = (0, 0);
+    for step in 0..=BATCHES {
+        let (start, end) = (10 * step, 10 * step + 10);
+        let rows = proved(&batch(0, step..step + 1), start, end);
+        let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
+            .build(futures::stream::iter([Ok(rows)]))
+            .try_collect()
+            .await
+            .unwrap();
+        let mut message = encoded.into_iter().nth(1).unwrap();
+        let mut body = message.data_body.to_vec();
+        body.resize(body.len() + PAD, 0x5a);
+        message.data_body = body.into();
+        message.app_metadata = v3_metadata(RUN, 0, start, end, 1).to_string().into();
+        put.push(message);
+        until_within("the batch in the buffer", SLOW_BOUND, || {
+            server.ingest.held(RUN, 0).is_some_and(|held| held.last_step == step)
+        })
+        .await;
+        if step == 0 {
+            before = (thread_memory::held(), server.ingest.buffered_bytes() as isize);
+        }
+    }
+    let held = thread_memory::held() - before.0;
+    let charged = server.ingest.buffered_bytes() as isize - before.1;
+    assert!(
+        held > BATCHES as isize * PAD as isize,
+        "{held} bytes held: the bodies are not in memory"
+    );
+    assert!(
+        (charged - held).abs() * 10 < held,
+        "{BATCHES} batches hold {held} bytes and are charged {charged}"
+    );
+    // The charge goes with the rows once they are stored.
+    assert_eq!(put.finish().await.last().unwrap()["end_byte_offset"], 10 * BATCHES + 10);
+    assert_eq!(server.ingest.buffered_bytes(), 0);
 }

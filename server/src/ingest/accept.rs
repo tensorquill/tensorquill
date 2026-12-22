@@ -421,7 +421,7 @@ impl Ingest {
             {
                 self.flush(key, buffer).await?;
             }
-            let bytes = batch_bytes(&batch)?;
+            let bytes = batch_bytes(&batch);
             let reserved = match self.reserve_rows(bytes, tally) {
                 Some(reserved) => reserved,
                 None => {
@@ -529,7 +529,7 @@ impl Ingest {
         {
             self.flush(key, buffer).await?;
         }
-        let bytes = batch_bytes(&batch)?;
+        let bytes = batch_bytes(&batch);
         let reserved = match self.reserve_rows(bytes, tally) {
             Some(reserved) => reserved,
             None => {

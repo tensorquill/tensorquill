@@ -112,13 +112,14 @@ async fn a_refused_stream_is_told_its_status_while_more_batches_are_in_flight() 
 #[tokio::test]
 async fn a_full_quota_writes_the_ranks_own_buffer_before_refusing() {
     let dir = tempfile::tempdir().unwrap();
-    let arrow_bytes: usize = proved(&batch(0, 0..50), 0, 1)
-        .columns()
-        .iter()
-        .map(|c| c.to_data().get_slice_memory_size().unwrap())
-        .sum();
-    let unack_bytes = 50 * (std::mem::size_of::<((std::sync::Arc<str>, [i64; 3]), ([u8; 32], bool, u64))>() + 1);
-    let one = arrow_bytes + unack_bytes;
+    // What one of the batches is charged, held by a server of its own.
+    let one = {
+        let alone = start_on(TestStore::new(), manual(), None).await;
+        let mut put = open(&alone, 0).await;
+        put.send(batch(0, 0..50), 1).await;
+        until("the batch held", || alone.ingest.held(RUN, 0).is_some()).await;
+        alone.ingest.buffered_bytes()
+    };
     let config = IngestConfig {
         quota_bytes: one * 5 / 2,
         ..manual()

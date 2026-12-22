@@ -305,10 +305,9 @@ pub(super) struct HeldJudgement {
 }
 
 /// What `holding`, rows of one batch, keeps in memory: each row's judgement, and the copy they share.
-fn held_bytes(holding: &[HeldJudgement]) -> Result<usize, Status> {
+fn held_bytes(holding: &[HeldJudgement]) -> usize {
     let copy = holding.iter().find_map(|held| held.row.as_ref());
-    let copied = copy.map_or(Ok(0), |(rows, _)| super::batch_bytes(rows))?;
-    Ok(std::mem::size_of_val(holding) + copied)
+    std::mem::size_of_val(holding) + copy.map_or(0, |(rows, _)| super::batch_bytes(rows))
 }
 
 /// What waits with a part or scalars object in the buffer: its batches, its rows' receipts, and
@@ -2070,7 +2069,7 @@ impl Ingest {
         if holding.is_empty() {
             return Ok(());
         }
-        let reserved = self.reserve(held_bytes(&holding)?);
+        let reserved = self.reserve(held_bytes(&holding));
         let charged = reserved.is_some();
         if let Some(reserved) = reserved {
             holding[0].charge = reserved;
