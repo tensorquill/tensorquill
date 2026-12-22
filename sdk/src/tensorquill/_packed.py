@@ -231,7 +231,9 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device, fro
     result = dict(mb=mb, train_mb=train_mb, source="unknown", position_policy=None,
                   padding_side=None, alignment="model", position=_counts(), first_token=_counts(), padding=_counts())
     try:
-        ids = batch.get("input_ids", batch.get("tokens"))
+        ids = batch.get("input_ids")
+        if not isinstance(ids, torch.Tensor):
+            ids = batch.get("tokens")
         rows, width = ids.shape
         if not rows or not width:
             raise ValueError

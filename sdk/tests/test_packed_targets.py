@@ -374,6 +374,17 @@ def test_phase_rank_and_attempt_are_local(tmp_path):
 
 
 def test_unavailable_inputs_do_not_override_other_comparisons(tmp_path):
+    class NoFallback(dict):
+        def get(self, key, default=None):
+            if key == "tokens":
+                raise AssertionError("fallback is unnecessary")
+            return super().get(key, default)
+
+    direct, fallback = note(range(5)), note(range(5))
+    direct["batch"] = NoFallback(direct["batch"])
+    fallback["batch"].update(input_ids=None, tokens=fallback["batch"]["input_ids"])
+    for saved in record(tmp_path, direct, fallback)["data"]["packed"]:
+        assert saved["position"] == dict(checked=5, violations=2, reasons=[])
     wrong = note(labels=[7, 8, 9, 10, 2])
     wrong["batch"]["position_ids"] = torch.ones(1, 5)
     mask = note(loss_mask=[1, 1, 1, 2, 1])
