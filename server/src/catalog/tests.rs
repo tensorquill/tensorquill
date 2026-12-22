@@ -487,6 +487,34 @@ async fn a_resync_leaves_nothing_the_store_no_longer_holds() {
     second.stop().await;
 }
 
+/// A build reads the largest report the judge's intake takes: stored, it is longer than the body was, by the
+/// `attempt_order` the intake adds. Until Dec 22, 2026 a build left out a report in the last bytes below the intake's
+/// cap, and the run read as one with no incident.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_build_reads_the_largest_report_the_intake_takes() {
+    use crate::judge::{read_report, with_attempt_order, BODY_CAP};
+    let mut body =
+        br#"{"schema_version":1,"source":"tensorquill-server","run_id":"r","rank":0,"attempt":1,"last_step":9,
+        "incidents":[{"kind":"non_finite","class":"critical","step":3}],"not_checked":[],"kind_checks":{},"pad":""#
+            .to_vec();
+    body.resize(BODY_CAP - 2, b'x');
+    body.extend_from_slice(b"\"}");
+    assert_eq!(body.len(), BODY_CAP);
+    read_report(&body, "r", 0).expect("the intake takes it");
+    let store: Arc<dyn ObjectStore> = Arc::new(InMemory::new());
+    let stored = with_attempt_order(body, "numeric_then_first_seen");
+    Storage::new(store.clone(), Path::from("root"))
+        .write_incidents_text("r", 0, stored.into())
+        .await
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let (catalog, _plain, _fed) = start(dir.path(), store, std::time::Duration::from_secs(60)).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let run = catalog.reader().run("r").unwrap().unwrap();
+    assert_eq!(json!(run.summary.incidents_by_class), json!({"critical": 1}));
+    catalog.stop().await;
+}
+
 /// The stop takes what follows it in the same handful, and a sweep's `Done` there ends the sweep, so
 /// the clean stop is written; an offer after the stop finds the channel closed and is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

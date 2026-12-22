@@ -24,6 +24,10 @@ use crate::storage::{RankObject, Storage};
 /// Above this byte budget, `sweep` keeps only `(run_id, written_at_ms)` and re-reads the status when streaming that run.
 const SWEEP_STATUS_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
+/// The largest document a build reads: what the judge's intake takes, and room for the `attempt_order` it stores a
+/// report with (`judge::with_attempt_order`, 43 bytes at the most).
+const DOCUMENT_CAP: u64 = crate::judge::BODY_CAP as u64 + 1024;
+
 /// A JSON document as stored, kept once in its own member order (`read::Json`) so the catalog neither
 /// double-parses nor holds two DOM trees in memory.
 #[derive(Clone, Debug)]
@@ -49,18 +53,17 @@ impl Doc {
     }
 }
 
-/// The document at `relative` under the store's root, read whole up to `BODY_CAP`; none when there is
+/// The document at `relative` under the store's root, read whole up to [`DOCUMENT_CAP`]; none when there is
 /// none, it exceeds the cap, or it is not JSON.
 async fn read_doc(storage: &Storage, relative: &[&str]) -> Result<Option<(Doc, usize)>, crate::storage::Error> {
     let (store, root) = storage.object_store();
     let path = relative.iter().fold(root, |path, part| path.join(*part));
     match store.get(&path).await {
         Ok(response) => {
-            if response.meta.size > crate::judge::BODY_CAP as u64 {
+            if response.meta.size > DOCUMENT_CAP {
                 crate::say_err!(
-                    "tensorquill-server: the catalog skipped {path} ({} bytes, over {} limit)",
-                    response.meta.size,
-                    crate::judge::BODY_CAP
+                    "tensorquill-server: the catalog skipped {path} ({} bytes, over {DOCUMENT_CAP} limit)",
+                    response.meta.size
                 );
                 return Ok(None);
             }
