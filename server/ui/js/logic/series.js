@@ -1,6 +1,5 @@
-import { PACKED_KINDS } from "./kinds.js";
 import { finite, formatNumber, formatStep } from "./words.js";
-import { kindWords } from "./kinds.js";
+import { kindWords, PACKED_KINDS } from "./kinds.js";
 import { locate } from "./incidents.js";
 
 const NOT_A_SERIES = {

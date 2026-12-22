@@ -46,7 +46,8 @@ export function runStanding(options) {
   else if (unreported.length) why = plural(unreported.length, "rank has", "ranks have") + " no current report";
   else if (omitted) why = plural(omitted, "rank was", "ranks were") + " not read (the summary lists the first " + formatStep(ranks.length) + ")";
   else if (readingWhy(options.reading)) why = readingWhy(options.reading);
-  else if (options.parts?.outdated) why = options.parts.outdated;
+  else if (options.parts?.outdated) why = options.parts.outdated +
+    (behind ? " Steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet." : "");
   else if (behind) why = "steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
   else if (runState !== "healthy") {
     const own = reasonsOf(status).find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
@@ -94,7 +95,7 @@ export function verdictLines(options) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
   } else if (parts?.outdated) {
-    detector = parts.outdated;
+    detector = withClause(parts.outdated);
   } else if (readingWhy(options.reading)) {
     detector = withClause(readingSentence({ first, last: standing.behind ? standing.judged : last, reading: options.reading }));
   } else {
@@ -141,7 +142,6 @@ export function serverLines(options) {
 }
 
 export function judgedFact(options) {
-  if (options.parts?.outdated) return options.parts.outdated;
   const { ranks, judged, last } = options;
   const omitted = typeof options.omitted === "number" && options.omitted > 0 ? options.omitted : 0;
   if (!(ranks || []).some(hasCurrentReport)) {
@@ -152,6 +152,9 @@ export function judgedFact(options) {
   if (judged === null) return "unknown";
   const behind = last - judged;
   if (omitted) return "step " + formatStep(judged) + " on the ranks read; " + omittedWords(omitted);
+  if (options.parts?.outdated) {
+    return options.parts.outdated + (behind > 0 ? " Judged through step " + formatStep(judged) + "." : "");
+  }
   return "step " + formatStep(judged) + (behind > 0 ? ", " + plural(behind, "step", "steps") + " behind the last stored" : ", up to date");
 }
 

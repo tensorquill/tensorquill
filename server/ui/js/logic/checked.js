@@ -159,7 +159,7 @@ export function checkedParts(reports, incidents, status) {
     }
   });
   for (const kind of PACKED_KINDS) {
-    if (!kinds.has(kind)) continue;
+    if (!kinds.has(kind) && !reports.some(report => Array.isArray(report?.checked) || report?.kind_checks?.reply_terminator_masked)) continue;
     reports.forEach((report, at) => {
       if (!report?.kind_checks?.[kind]) note(kind, report?.rank ?? at, "unknown", "Packed checks are absent from a rank report.");
     });

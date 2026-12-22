@@ -56,6 +56,14 @@ function degraded(checks) {
 export const tests = {
   "packed checks keep independent gaps beside findings"() {
     const kinds = ["packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"];
+    const old = { rank: 0, checked: ["reply_terminator_masked"],
+      kind_checks: { reply_terminator_masked: { value: "checked" } } };
+    const historical = L.checkedParts([old], []);
+    equal(historical.notChecked.map(entry => entry.kind).sort(), [...kinds].sort());
+    check(historical.outdated, "a legacy report cannot prove complete packed coverage");
+    const rank = { rank: 0, attempt: 1, last_step: 4, report: { attempt: 1, last_step: 2 } };
+    const lag = L.runStanding({ parts: historical, incidents: [], ranks: [rank], status: { run_state: { state: "healthy" } }, last: 4 });
+    check(lag.partial && lag.why.includes("3 to 4") && lag.why.includes("Packed"), "show incomplete coverage and lag");
     const codes = ["note_missing", "identity_invalid", "layout_missing", "layout_untrusted", "layout_invalid",
       "policy_unknown", "positions_missing", "positions_invalid", "targets_missing", "targets_invalid",
       "target_conflict", "padding_unknown", "attention_invalid", "padding_conflict", "capture_unavailable", "record_invalid"];
