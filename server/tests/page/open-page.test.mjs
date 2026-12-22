@@ -120,4 +120,24 @@ export const tests = {
       }
     }
   }),
+
+  "the open runs list is drawn again when only a run's status or its reports changed": onOpenPage(async (page) => {
+    let written = 1000;
+    let answers = runAnswers("redrawn", { judged: 5 });
+    page.serve((path) => path.startsWith("./v1/runs?")
+      ? { runs: [{ run_id: "redrawn", state: "active", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }] } : answers(path));
+    const { text } = await page.open({ view: "runs" });
+    const headline = (wanted, what) => page.until(() => text(".headline") === wanted, () => what + ", the list still says " + JSON.stringify(text(".headline") + " / " + text(".counts")));
+    equal(text(".counts"), "steps 6 to 9 not judged yet");
+    // The judge catches up with a run that stores no further step.
+    answers = runAnswers("redrawn");
+    written += 1000;
+    await headline("No run needs a look. 1 run, 1 live.", "the judge has judged every step");
+    // The rank's process is started again: a new attempt with nothing stored, so no current report.
+    answers = runAnswers("redrawn", { runState: "unknown", reasons: [{ code: "ranks_unknown", state: "unknown", detail: "1 rank without a current report", ranks: [0] }],
+      entry: { attempt: 2, last_step: null, attempt_without_steps: true, state: "starting" } });
+    written += 1000;
+    await headline("No run is known to need a look, but of 1 run 1 is not judged whole.", "the rank has no current report");
+    equal(text(".counts"), "no current report");
+  }),
 };

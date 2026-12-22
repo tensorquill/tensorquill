@@ -39,8 +39,8 @@ async function fill(target, ctx, again) {
   if (!again) draw(target, ctx, runs, null);
   await readDetails(runs);
   if (!ctx.current()) return;
-  const shown = runs.map((run) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, details.get(run.run_id) &&
-    details.get(run.run_id).incidents, pages.token]);
+  const shown = runs.map((run) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, rowOf(run, null, details).view,
+    goesOn(run, details), pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures]) || !again) draw(target, ctx, runs, null);
   ctx.read(runs.some((run) => goesOn(run, details)));
