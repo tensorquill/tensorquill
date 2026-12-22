@@ -102,7 +102,7 @@ pub(super) fn json_number(value: &serde_json::Value) -> Option<f64> {
 /// A map cell's entries with string keys, each key with its value's index: a key named twice once, its last value at
 /// its first place, as Python's `dict` takes the pairs. Looking the keys up adds 6 ms to the 16 ms that writing a page of
 /// 16 MiB of maps takes (300 keys a row, an optimized build on Apple silicon, Dec 22, 2026).
-fn entries<'a>(keys: &'a dyn Array, range: std::ops::Range<usize>) -> Vec<(&'a str, usize)> {
+fn entries(keys: &dyn Array, range: std::ops::Range<usize>) -> Vec<(&str, usize)> {
     let mut entries: Vec<(&str, usize)> = Vec::with_capacity(range.len());
     let mut places: HashMap<&str, usize> = HashMap::with_capacity(range.len());
     for at in range {
