@@ -394,6 +394,8 @@ async fn a_last_member_not_whole_when_the_rank_ends_is_one_line_skipped() {
         std::fs::write(&path, [before, last].concat()).unwrap();
         let mut f = follower(&folder, file, ingest_on(&store), &store);
         assert_eq!(catch_up(&mut f).await, Step::CaughtUp, "{what}");
+        f.look_now().await;
+        assert_eq!(f.pass().await.unwrap(), Step::CaughtUp, "{what}: no end is said yet");
         assert_eq!(f.read_to(), before.len() as u64, "{what}: it waits");
         to_the_end(&mut f, &path).await;
         let offsets = OffsetStore::local(&store).unwrap();
