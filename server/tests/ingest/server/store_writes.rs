@@ -405,7 +405,7 @@ async fn write_unfinished_runs(store: &Arc<TestStore>, runs: usize) {
 }
 
 #[tokio::test]
-async fn restoring_many_runs_is_one_listing_and_concurrent_small_reads() {
+async fn restoring_many_runs_is_one_listing_and_one_a_run_and_concurrent_small_reads() {
     use std::sync::atomic::Ordering;
     let store = TestStore::new();
     write_unfinished_runs(&store, 160).await;
@@ -417,8 +417,8 @@ async fn restoring_many_runs_is_one_listing_and_concurrent_small_reads() {
     let took = started.elapsed();
     assert_eq!(
         store.knobs.lists.load(Ordering::SeqCst),
-        1,
-        "one delimiter listing of runs/"
+        1 + 160,
+        "one delimiter listing of runs/, and one of each unfinished run's folder, for ranks its status does not name"
     );
     assert_eq!(
         store.knobs.gets.load(Ordering::SeqCst),
@@ -428,7 +428,7 @@ async fn restoring_many_runs_is_one_listing_and_concurrent_small_reads() {
     // And one small read per rank taken up, of its `attempts.json` (contract 1): none of these
     // ranks has one, so none is listed now; that waits for the rank's first beat or batch.
     assert_eq!(store.knobs.order_gets.load(Ordering::SeqCst), 160 * 8);
-    // 160 + 1,280 reads of 25 ms one after another would take 36 s; 32 at a time, about 1.1 s.
+    // 160 listings and 160 + 1,280 reads of 25 ms one after another would take 40 s; 32 at a time, about 1.3 s.
     assert!(took < Duration::from_millis(3000), "{took:?}");
     assert_eq!(ingest.watchdog_statuses().len(), 160);
 }

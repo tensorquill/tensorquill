@@ -130,6 +130,15 @@ impl Ingest {
         self.intake_version.fetch_add(1, Ordering::SeqCst) + 1
     }
 
+    /// Refuses a run whose stored parts are another run's, whose ID differs only in the case of a letter, as its rows
+    /// are refused ([`crate::storage::Storage::own_folder`]). Asked only of a run with a part stored: asked of any
+    /// other it would make the folder this run's.
+    fn stored_as_named(&self, run_id: &str) -> Result<(), Refusal> {
+        self.storage
+            .own_folder(run_id)
+            .map_err(|taken| Refusal::bad(taken.to_string()))
+    }
+
     /// I3 to I5, I7: `report`, the judge's text, read and checked, stored as the rank's `incidents.json` with
     /// `attempt_order` added, and held for the run state when the watchdog holds the rank. A run ID no run can
     /// have (`read::possible_run_id`, the rule a stream's run ID is taken by: its characters, and no longer
@@ -155,6 +164,7 @@ impl Ingest {
             .await
             .map_err(store_refusal)?
             .ok_or_else(no_part)?;
+        self.stored_as_named(&key.0)?;
         let (listed, order) = (parts.newest, &parts.order);
         let (attempt, last_step) = (facts.attempt, facts.last_step);
         if let Some(refusal) = ahead_of_store(attempt, last_step, &parts) {
@@ -265,6 +275,7 @@ impl Ingest {
             }
         }
         let rank = with_part.ok_or_else(no_part)?;
+        self.stored_as_named(run_id)?;
         let key = folder_key(run_id, rank).map_err(|_| no_part())?;
         if let Err(error) = self.recall(&key).await {
             crate::say_err!(

@@ -16,6 +16,8 @@ use object_store::{
 
 use super::*;
 
+use tensorquill_server::judge::JudgeIntake;
+
 const OTHER: &str = "RUN-A";
 
 /// A store in memory that folds the case of its names as such a disk does: a name asked for in another case is the one
@@ -257,6 +259,60 @@ async fn refused_beside_the_first(store: Arc<dyn ObjectStore>) {
         stored.sort_unstable();
         assert_eq!(stored, (0..steps.end).collect::<Vec<_>>());
     }
+}
+
+/// Rank 0's report at step 2, as the judge gives it for `run`.
+fn report_of(run: &str) -> Vec<u8> {
+    serde_json::json!({
+        "schema_version": 1, "source": "tensorquill-server", "engine": "python", "run_id": run, "rank": 0,
+        "attempt": 0, "last_step": 2, "incidents": [], "not_checked": [], "kind_checks": {},
+    })
+    .to_string()
+    .into_bytes()
+}
+
+/// What the judge gives for such a run is refused as its rows are, and leaves the first run's report and status as they
+/// were. Until Dec 22, 2026 its report was stored over the first run's, and its cross-rank object was answered `503` at
+/// each call, with a status of it that no pass could write.
+#[tokio::test]
+async fn what_the_judge_gives_for_such_a_run_is_refused_and_leaves_the_first_as_it_was() {
+    let store: Arc<dyn ObjectStore> = Arc::new(Folding::default());
+    let config = IngestConfig {
+        flush_steps: 1,
+        judge_intake: true,
+        ..manual()
+    };
+    let server = start_on(store.clone(), config, None).await;
+    server.ingest.store_id().await.unwrap();
+    let compared = serde_json::json!({"duplicate_batches": null, "ranks_compared": [0], "replica": null});
+
+    // With nothing stored of either there is no such run, and the call does not make the folder this run's.
+    let absent = server.ingest.put_report(OTHER, 0, report_of(OTHER)).await.unwrap_err();
+    assert_eq!(absent.status, 404, "{absent:?}");
+    let absent = server.ingest.put_cross_rank(OTHER, compared.clone()).await.unwrap_err();
+    assert_eq!(absent.status, 404, "{absent:?}");
+
+    send(&server, RUN, 0..3).await.unwrap();
+    server.ingest.put_report(RUN, 0, report_of(RUN)).await.unwrap();
+    server.ingest.put_cross_rank(RUN, compared.clone()).await.unwrap();
+    let sent = send(&server, OTHER, 7..9).await.unwrap_err();
+    let report = server.ingest.put_report(OTHER, 0, report_of(OTHER)).await;
+    let cross_rank = server.ingest.put_cross_rank(OTHER, compared).await;
+    for (what, answer) in [("report", report), ("cross-rank object", cross_rank)] {
+        let refusal = answer.expect_err(what);
+        assert_eq!(
+            (refusal.status, refusal.code),
+            (400, "bad_request"),
+            "{what}: {refusal:?}"
+        );
+        assert_eq!(format!("InvalidArgument: {}", refusal.message), sent, "{what}");
+    }
+    let stored = store
+        .get(&StorePath::from(format!("runs/{RUN}/rank=0/incidents.json")))
+        .await;
+    let stored: serde_json::Value = serde_json::from_slice(&stored.unwrap().bytes().await.unwrap()).unwrap();
+    assert_eq!(stored["run_id"], RUN);
+    assert_eq!(server.ingest.watchdog_statuses().into_keys().collect::<Vec<_>>(), [RUN]);
 }
 
 /// Two streams that open at once, each the first of its run: one is taken, whichever it is, and the other refused.
