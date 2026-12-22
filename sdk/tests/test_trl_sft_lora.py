@@ -147,6 +147,7 @@ def _check_checkpoint(folder, step, weights):
     from safetensors.torch import load_file
 
     checkpoint = folder / f"checkpoint-{step}"
+    assert not (checkpoint / "tensorquill-progress.json").exists()
     assert json.loads((checkpoint / "trainer_state.json").read_text())["global_step"] == step
     assert (checkpoint / "rng_state.pth").stat().st_size > 0
     assert (checkpoint / "adapter_config.json").is_file()
@@ -188,6 +189,7 @@ def test_trl_lora_training_and_resume(tmp_path):
     steps = _steps(rows)
     assert [r["step"] for r in steps] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
     assert {r["run_id"] for r in rows} == {"trl-sft-lora"}
+    assert not any({"save", "more_saves"}.intersection(r.get("checkpoint", {})) for r in rows)
     a, b = steps[0]["attempt"], steps[6]["attempt"]
     assert a != b and [r["attempt"] for r in steps] == [a] * 6 + [b] * 3
     assert [(r["step"], r["checkpoint"]["load"]["folder"]) for r in steps
