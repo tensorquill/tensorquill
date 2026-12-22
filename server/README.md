@@ -148,7 +148,8 @@ afresh. After a restart of the server every unfinished rank gets a fresh window.
 
 **The end of a rank.** At its own close a sender sends the rank's end on an empty last batch. The
 end counts once the stream has ended without error and its rows are stored, and the server writes
-it in the rank's entry as `ended`. A closed end reads `finished`; a capture stopped reads
+it in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`.
+A closed end reads `finished`; a capture stopped reads
 `capture_stopped` with its reason and step. A stream that closed cleanly with no end the server can
 read is a dropped stream: `reconnecting` and then `lost`. `ended` is cleared when a stream of the
 rank opens again or a newer attempt owns the rank, and is kept over a restart.
@@ -353,7 +354,7 @@ with an address of its own:
   heatmap of the router's tokens per expert comes first. The page also shows the scalars logged
   at the incident step, its fields and its raw record.
 - **Ranks** (`#/runs/<id>/ranks`): each rank's state, its last step against the furthest rank, its
-  attempt, host and when it was last heard from.
+  attempt and when it was last heard from.
 
 A class is told by a shape as well as a colour. The page reads again every 5 s while a run is live
 and its tab shows. Light and dark themes follow the system, or the button in the top bar.

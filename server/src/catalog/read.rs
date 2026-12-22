@@ -154,6 +154,7 @@ pub struct RankSummary {
     pub severity: Option<String>,
     pub owner_attempt: Option<i64>,
     pub last_step: Option<i64>,
+    /// How the rank ended: the `ended` of its entry of the status, as JSON text; none while it has no end.
     pub end_state: Option<String>,
     pub host: Option<String>,
     pub report: Option<ReportSummary>,

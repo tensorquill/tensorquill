@@ -113,7 +113,7 @@ fn rank_summary(rank: i32, entry: Option<&Json>, report: Option<&Json>) -> RankS
         severity: string_of(entry, "severity"),
         owner_attempt: integer_of(entry, "attempt"),
         last_step: integer_of(entry, "last_step"),
-        end_state: text_of(entry, "end_state"),
+        end_state: text_of(entry, "ended"),
         host: string_of(entry, "host"),
         report: report.map(|report| report_summary(report, rank)),
     }

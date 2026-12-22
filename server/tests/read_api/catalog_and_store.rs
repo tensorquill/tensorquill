@@ -49,7 +49,7 @@ async fn two_runs(dir: &FsPath, storage: &Storage) {
             &json!({
             "schema_version": 1, "run_id": run, "written_at_ms": written, "summary": "active", "world_size": 2,
             "ranks": [{"rank": 0, "state": "active", "severity": null, "attempt": 1, "last_step": 9, "host": "node-1"},
-                      {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 7, "end_state": {"code": "x"}}]}),
+                      {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 7, "ended": {"state": "closed", "outcome": "raised", "exception": "x"}}]}),
         );
         for rank in 0..2 {
             put(

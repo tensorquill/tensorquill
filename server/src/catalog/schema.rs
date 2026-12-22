@@ -5,7 +5,9 @@
 //! Schema 3 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
 //! `files.family` is `part` or `scalars`, and `runs.world_size` is what the run's status names, null when it
 //! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
-//! 2026) it was the first manifest's until a status named one, whatever later manifests said. Schema 1
+//! 2026) it was the first manifest's until a status named one, whatever later manifests said.
+//! `ranks.end_state` is the rank's `ended` in the status, as JSON text; schema 2 took it from a key that no
+//! server writes, so it was null for every rank. Schema 1
 //! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
 //! schema 2 opening its file (the same name then) kept those and served, but a server of schema 1 opening a
 //! file of schema 2 could not apply a part's event ("no such table: attempts"), measured that day, so the

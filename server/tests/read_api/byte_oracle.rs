@@ -55,7 +55,7 @@ const MANIFEST: &str = r#"{"run_id": "oracle", "project": "p", "name": "first", 
 const STATUS: &str = r#"{"schema_version": 1, "run_id": "oracle", "written_at_ms": 2000, "summary": "active",
   "world_size": 2, "zeta": {"b": 2, "a": 1}, "summary": "stalled",
   "ranks": [
-    {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 3, "end_state": {"code": "x\ty"}},
+    {"rank": 1, "state": "silent", "severity": "warning", "attempt": 1, "last_step": 3, "ended": {"state": "closed", "outcome": "raised", "exception": "x\ty"}},
     {"rank": 0, "state": "active", "severity": null, "attempt": 2, "last_step": 13, "host": "n\u00e9ode-1",
      "big": 18446744073709551615, "f": 1e21, "g": 5e-5}
   ],

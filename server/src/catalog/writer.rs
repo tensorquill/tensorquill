@@ -740,7 +740,7 @@ fn put_status(
             string(entry.get("severity")),
             integer(entry.get("attempt")),
             integer(entry.get("last_step")),
-            as_text(entry.get("end_state")),
+            as_text(entry.get("ended")),
             string(entry.get("host")),
             entry.text()
         ])?;
