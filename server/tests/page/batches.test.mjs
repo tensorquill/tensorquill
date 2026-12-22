@@ -32,6 +32,8 @@ export const tests = {
     assert.match(target.textContent, /capture stopped.*step 12.*sink_error/);
     assert.doesNotMatch(target.textContent, /earlier attempt|no judge has looked|has not yet reported|No step judged|Not judged yet/);
     assert.match(target.textContent, /no current report/i);
+    assert.match(target.querySelector(".ribbon").getAttribute("aria-label"), /dashed outline.*steps 0 to 12/i);
+    assert.match(target.querySelector(".open title").textContent, /steps 0 to 12/i);
     assert.equal(L.hasCurrentReport(current.ranks[0]), false);
     current.ranks.push({ rank: 1, report: null });
     run.draw(target, current, { view: "run", run: "r" }, null);
