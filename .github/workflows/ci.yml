@@ -633,7 +633,7 @@ jobs:
         run: |
           python -c "import pyarrow.flight, accelerate; from transformers import Trainer"
           test "$("$TENSORQUILL_SERVER_BIN" protocol)" = "$(python -c 'from tensorquill.judge import PROTOCOL; print(PROTOCOL)')"
-          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_integration_twins.py tests/test_framework_harnesses.py tests/test_quantized_adamw_lora.py tests/test_reply_terminator_trl_collator.py tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record
+          python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra -o junit_family=xunit1 --junitxml="$CASES_REPORT" tests/test_integration_twins.py tests/test_framework_harnesses.py tests/test_quantized_adamw_lora.py tests/test_reply_terminator_trl_collator.py tests/test_trl_sft_lora.py tests/test_batch_loss_mask.py::test_real_trl_sft_trainer_detects_shifted_empty_microbatch_long_answer_and_padding_only tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_baseline_reaches_the_store_as_a_scalar_only_record
           python -c "$CASES_CHECK"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() }}

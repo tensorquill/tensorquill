@@ -1,5 +1,6 @@
 {
   "cpu": [
+    "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
     "tests/test_capture_interrupted_step.py::test_a_call_from_another_thread_inside_the_step_ends_exception_handler_waits_for_the_take_back[close]",
     "tests/test_capture_interrupted_step.py::test_a_call_from_another_thread_inside_the_step_ends_exception_handler_waits_for_the_take_back[flush]",
     "tests/test_capture_interrupted_step.py::test_a_close_and_a_flush_from_other_threads_in_one_step_end_are_made_as_the_close[close-then-flush]",
@@ -1048,6 +1049,18 @@
     "tests/test_weight_ties.py::test_peft_registered_ties_and_computed_weights"
   ],
   "frameworks": [
+    "tests/test_trl_sft_lora.py::test_published_trl_recipe",
+    "tests/test_trl_sft_lora.py::test_trl_lora_training_and_resume",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[clean]",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[nan]",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[positive-inf]",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[negative-inf]",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[combined]",
+    "tests/test_trl_sft_lora.py::test_trl_backward_loss[eval-nan]",
+    "tests/test_trl_sft_lora.py::test_trl_reply_endings[packed]",
+    "tests/test_trl_sft_lora.py::test_trl_reply_endings[padding-free]",
+    "tests/test_trl_sft_lora.py::test_trl_sink_failure_preserves_training",
+    "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
     "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
     "tests/test_integration_twins.py::test_accelerate_records_match_the_plain_loop",
     "tests/test_integration_twins.py::test_hugging_face_trainer_records_match_the_plain_loop",
