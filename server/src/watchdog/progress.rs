@@ -463,8 +463,7 @@ impl Progress {
                 Stream::Finished => return RankState::CaptureStopped,
                 _ if beating => return RankState::CaptureStopped,
                 Stream::Open => {
-                    let heard = self.from(self.last_heartbeat.unwrap_or(self.created));
-                    return if now.saturating_duration_since(heard).as_secs_f64() <= stale {
+                    return if self.stopped_capture_quiet(now) <= stale {
                         RankState::CaptureStopped
                     } else {
                         RankState::Unresponsive
@@ -563,6 +562,13 @@ impl Progress {
             .map(|at| now.saturating_duration_since(self.from(at)).as_secs_f64())
     }
 
+    /// Seconds a rank whose capture stopped has not been heard, none of them from before a restart: a rank that has
+    /// sent no heartbeat has that long from when it was first seen.
+    fn stopped_capture_quiet(&self, now: Instant) -> f64 {
+        let heard = self.from(self.last_heartbeat.unwrap_or(self.created));
+        now.saturating_duration_since(heard).as_secs_f64()
+    }
+
     /// Three heartbeat intervals, and at least 30 seconds (or half the silence floor, if that is
     /// shorter, so a short floor is not held up by a long grace).
     fn stale_after(&self, config: &WatchdogConfig) -> f64 {
@@ -579,8 +585,12 @@ impl Progress {
     /// until then: the time is the pause's own ([`pause_quiet`](Self::pause_quiet)), or since its last heartbeat when
     /// those stopped first, so a pause that hangs is a warning first and critical as long after that as a hung step
     /// is (decided Dec 22, 2026; until then it was counted from the last step before the pause, and critical at once).
+    /// One whose capture stopped stores no more steps and is well while it is heard: the time is since it last was.
     pub(super) fn quiet_seconds(&self, state: RankState, now: Instant, config: &WatchdogConfig) -> f64 {
         let stopped = matches!(state, RankState::Silent | RankState::Unresponsive);
+        if self.stream == Stream::Open && stopped && self.capture_stopped.is_some() {
+            return self.stopped_capture_quiet(now);
+        }
         let since = match self.stream {
             Stream::Dropped => self.held.map_or(self.last_change, |(_, since)| since),
             Stream::Open if stopped && self.no_batch() => {

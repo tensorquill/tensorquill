@@ -1355,6 +1355,23 @@ fn a_pause_that_hangs_is_a_warning_first_and_critical_as_late_as_a_hung_step() {
     );
 }
 
+/// A rank whose capture stopped stores no more steps, by design, and is well while its heartbeats come: once they stop,
+/// it is a warning first and critical as long after the last of them as a hung step is, however long ago that step was.
+#[test]
+fn a_rank_that_dies_long_after_its_capture_stopped_is_a_warning_first() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(9), Some(1), t0);
+    dog.capture_stopped(&key(0), "sink_error", t0);
+    let found = first_severity_and_critical(&dog, t0, 1, |second| {
+        if second <= 1000 {
+            dog.heartbeat(&key(0), "train", 5.0, Some(second as i64), None, at(t0, second));
+        }
+    });
+    assert_eq!(found, ((1031, "unresponsive".to_string(), "warning".to_string()), 1181));
+}
+
 /// The same before the rank's first stored batch, once its counter has shown a training step.
 #[test]
 fn a_pause_that_hangs_before_the_first_batch_is_a_warning_first() {
