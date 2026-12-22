@@ -480,6 +480,16 @@ def wire_safe(value: Any) -> Any:
     return wire_safe(str(value))
 
 
+def _drop_batches(incidents: list[Any]) -> bool:
+    """Remove optional attribution from copies of the incident dictionaries."""
+    changed = False
+    for item in incidents:
+        if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS and "batch" in item:
+            del item["batch"]
+            changed = True
+    return changed
+
+
 def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], bytes, int]:
     """`made`, trimmed so its JSON body fits inside `cap` bytes: keeps at least one incident per `(kind, class)`
     (preserving every fired failure kind and severity class), then as many earliest incidents as fit, recording
@@ -501,9 +511,7 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
                     item["batch"] = _ev_common._without_batch_references(batch)
         if len(body := report_body(made)) <= cap:
             return made, body, 0
-        for item in incidents:
-            if isinstance(item, dict) and item.get("kind") in _ev_common._BATCH_KINDS:
-                item.pop("batch", None)
+        _drop_batches(incidents)
     total = len(incidents)
     seen: set[tuple[Any, Any]] = set()
     essential_idx: list[int] = []
@@ -1775,6 +1783,14 @@ class Judge:
                 self._say(("report_cap", run, rank), f"{where}: its report exceeded {INTAKE_CAP} bytes; "
                           f"omitted {omitted} incidents so the server can store it")
         status, code, message = self.put(path, body)
+        if status == 413 and isinstance(made.get("incidents"), list):
+            # The receiver may impose a lower cap. Try the original incidents intact
+            # before applying the existing size policy to that original payload.
+            original = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
+            if _drop_batches(original):
+                made = {**made, "incidents": original}
+                body = report_body(made)
+                status, code, message = self.put(path, body)
         if status == 413:
             if omitted == 0 and isinstance(made.get("incidents"), list) and made["incidents"]:
                 target_cap = max(len(body) // 2, 4096)

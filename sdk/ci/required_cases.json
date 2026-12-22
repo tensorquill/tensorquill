@@ -903,7 +903,8 @@
     "tests/test_incident_batches.py::test_a_later_writing_can_continue_the_previous_steps_gradient_excursion",
     "tests/test_incident_batches.py::test_incident_detail_limits_stop_coverage_to_the_selected_rank",
     "tests/test_incident_batches.py::test_large_references_in_a_lagging_report_are_omitted_whole",
-    "tests/test_data_progress.py::test_a_sampler_that_refuses_restoration_is_only_wrapped_once"
+    "tests/test_data_progress.py::test_a_sampler_that_refuses_restoration_is_only_wrapped_once",
+    "tests/test_incident_batches.py::test_a_413_sheds_attribution_before_any_original_incident"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
