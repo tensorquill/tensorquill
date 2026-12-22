@@ -1101,7 +1101,8 @@ impl Ledger {
     }
 
     /// Entry `n` and its size in bytes, checked: JSON of this version, the number of its name, and for a checkpoint a
-    /// `prev` before it.
+    /// `prev` before it. No size is refused: `append` writes an entry of any size, and one refused here would keep the
+    /// attempt from every later open.
     async fn read_entry(&self, n: u64) -> Result<(Entry, u64), Error> {
         let path = self.entry_path(n);
         let said = |error: &dyn std::fmt::Display| format!("ledger entry {path} cannot be read: {error}");
@@ -1111,14 +1112,6 @@ impl Ledger {
             )
             .into());
         };
-        if bytes.len() > crate::judge::BODY_CAP {
-            return Err(format!(
-                "ledger entry {path} is {} bytes, over the {} byte limit",
-                bytes.len(),
-                crate::judge::BODY_CAP
-            )
-            .into());
-        }
         let entry: Entry = match serde_json::from_slice(&bytes) {
             Ok(entry) => entry,
             Err(error) => {
