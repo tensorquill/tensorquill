@@ -551,7 +551,7 @@ async fn a_build_reads_the_largest_report_the_intake_takes() {
 /// The catalog's WAL file stays within its cap and one transaction while reads of the catalog overlap without a gap,
 /// here two transactions that each begin before the other ends. SQLite starts its log again only at a moment when no
 /// reader is in it: until Dec 22, 2026 nothing made one, and the file grew by all that was written (measured with four
-/// clients asking for `/v1/runs` without a pause: 313 MB in 32 s beside a catalog of 1.3 MB).
+/// clients asking for `/v1/runs` without a pause: 305 MiB in 32 s beside a catalog of 1.3 MiB).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_wal_stays_within_its_cap_while_reads_overlap_without_a_gap() {
     const MIB: usize = 1024 * 1024;

@@ -26,7 +26,7 @@ use crate::watchdog::MAX_RANKS;
 const SWEEP_STATUS_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 /// The largest document a build reads: what the judge's intake takes, and room for the `attempt_order` it stores a
-/// report with (`judge::with_attempt_order`, 43 bytes at the most).
+/// report with (`judge::with_attempt_order`, 42 bytes at the most).
 const DOCUMENT_CAP: u64 = crate::judge::BODY_CAP as u64 + 1024;
 
 /// A JSON document as stored, kept once in its own member order (`read::Json`) so the catalog neither
