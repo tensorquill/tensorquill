@@ -1,7 +1,8 @@
 //! Clients that reset their connection while a read works for them. The read's thread cannot be stopped, so what the
 //! read was given (its place among `HttpConfig::max_reads`, its share of the bodies' budget) stays with it until it
 //! ends. The store here holds every read of a part's rows until the test opens it, so a read stays where it is. And a
-//! judge whose connection is reset once the intake has its report: the call is carried through.
+//! judge whose connection is reset once the intake has its report: the call is carried through. And the reset the
+//! server itself would send, by closing on a body it did not read: a refused call's client reads the answer instead.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -339,4 +340,73 @@ async fn a_call_of_the_judges_that_has_begun_is_carried_through_when_its_client_
         }
     }
     assert!(dropped.is_empty(), "begun and never ended: {dropped:#?}");
+}
+
+/// A judge's call refused before its body is read is answered to a client that sends the body whole before it reads,
+/// whether the body's length is declared or it comes in chunks. Until Dec 22, 2026 only a declared one was read first:
+/// a chunked one was left unread, and closing the connection on it reset the client (900 KB with a wrong token:
+/// Python's `http.client` met a broken pipe in 150 of 150 tries and never saw the `401`). A client that waits to be
+/// told to send its body is not told so, whatever the body's length: it gets the refusal at once.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_call_of_the_judges_is_answered_though_its_body_comes_first() {
+    let store = store();
+    let listener = http::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let address = listener.local_addr().unwrap();
+    let token = JudgeToken::new("judge-token-0123456789abcdef0123456789").unwrap();
+    let api = Api::new(quick(), store.store.clone(), "".into()).with_judge(Arc::new(Held::default()), token);
+    let server = http::start(listener, Arc::new(api)).unwrap();
+    let body = vec![b'y'; 900_000];
+    let chunks = body.chunks(8192).flat_map(|chunk| {
+        let mut sent = format!("{:x}\r\n", chunk.len()).into_bytes();
+        sent.extend(chunk);
+        sent.extend(b"\r\n");
+        sent
+    });
+    let bodies = [
+        (format!("Content-Length: {}", body.len()), body.clone()),
+        (
+            "Transfer-Encoding: chunked".to_string(),
+            chunks.chain(*b"0\r\n\r\n").collect(),
+        ),
+    ];
+    let mut seen = std::collections::BTreeMap::new();
+    for (framing, body) in &bodies {
+        let mut request = format!(
+            "PUT /v1/judge/runs/r/ranks/0/report HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\n{framing}\r\n\r\n"
+        )
+        .into_bytes();
+        request.extend(body);
+        for _ in 0..20 {
+            let mut stream = TcpStream::connect(address).await.unwrap();
+            let outcome = async {
+                stream.write_all(&request).await?;
+                let mut answer = Vec::new();
+                stream.read_to_end(&mut answer).await?;
+                Ok::<_, std::io::Error>(
+                    String::from_utf8_lossy(&answer)
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            };
+            let outcome = match tokio::time::timeout(Duration::from_secs(20), outcome).await {
+                Ok(Ok(line)) => line,
+                Ok(Err(error)) => error.kind().to_string(),
+                Err(_) => "no end within 20 s".to_string(),
+            };
+            *seen.entry((framing.as_str(), outcome)).or_insert(0) += 1;
+        }
+    }
+    let waits = "PUT /v1/judge/runs/r/ranks/0/report HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer wrong\r\n\
+                 Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n\r\n";
+    let (status, _) = raw(address, waits).await;
+    server.stop().await;
+    assert_eq!(status, 401, "a client that waits before it sends its body");
+    let answered = "HTTP/1.1 401 Unauthorized".to_string();
+    let expected = bodies
+        .iter()
+        .map(|(framing, _)| ((framing.as_str(), answered.clone()), 20))
+        .collect();
+    assert_eq!(seen, expected, "what 20 clients of each kind met");
 }

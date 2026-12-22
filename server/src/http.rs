@@ -123,8 +123,8 @@
 //! body is whole its call is carried to its end, whether its client waits for the answer or not. The
 //! answer to every `PUT` on the two paths closes its connection (`Connection: close`): a body's bytes are not request
 //! heads, and the connection's count of heads would otherwise take them for one. A refused `PUT` whose body was not
-//! read and is at most [`SMALL_BODY`] is read (for at most a second) before the answer, so that its client reads the
-//! answer rather than a reset.
+//! read and is at most [`SMALL_BODY`], declared or sent in chunks, is read (for at most a second) before the answer, so
+//! that its client reads the answer rather than a reset.
 //!
 //! What a report costs, measured with a 64 MiB report of 2,164,789 one-line incidents (debug build, Apple M1 Pro,
 //! macOS, Nov 30, 2026, the process's RSS): the intake itself reads the text as a stream and keeps no tree of it

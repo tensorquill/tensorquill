@@ -85,7 +85,8 @@ fn authorized(headers: &HeaderMap, token: &JudgeToken) -> bool {
 
 /// A request on one of the intake's paths answered (one-engine contract I1 to I7): `204` with no body once the intake
 /// took it, or the error. Every answer to a `PUT` closes its connection (the module's "The judge's intake"); a body
-/// that was not read and is at most [`SMALL_BODY`] is read first, for at most a second.
+/// that was not read and is at most [`SMALL_BODY`] is read first, for at most a second, and so is as much of one whose
+/// length is not declared (sent in chunks), unless its client waits to be told to send it (`Expect: 100-continue`).
 pub(super) async fn judge_request(
     api: &Api,
     request: &Parts,
@@ -102,7 +103,8 @@ pub(super) async fn judge_request(
             .headers
             .get(header::CONTENT_LENGTH)
             .and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
-        if declared.is_some_and(|length| length <= SMALL_BODY) {
+        let waits = request.headers.contains_key(header::EXPECT);
+        if declared.map_or(!waits, |length| length <= SMALL_BODY) {
             let _ = tokio::time::timeout(
                 Duration::from_secs(1),
                 read_judge_body(api, rest, declared.map(|length| length as u64), SMALL_BODY, shared),
