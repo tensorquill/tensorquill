@@ -15,7 +15,10 @@ use arrow_flight::PutResult;
 use tokio::sync::mpsc;
 use tonic::Status;
 
-use super::{batch_metadata, folder_key, AckSender, Comeback, Heartbeat, Ingest, Key, StreamTally, NEXT_ACK};
+use super::{
+    batch_metadata, decoded_rows, folder_key, refuse_other_ranks, AckSender, Comeback, DecodedRows, Heartbeat, Ingest,
+    Key, StreamTally, NEXT_ACK,
+};
 use crate::ledger::{Ledger, Writer};
 use crate::watchdog::{FolderBeat, RankEnd};
 
@@ -61,7 +64,8 @@ impl Ingest {
     /// `attempt` is the attempt the marker or notice names: placed in the rank's order as a beat's is
     /// (refused with `UNAVAILABLE` when that cannot be stored), then a claim, so an end of an attempt placed
     /// before the owner is not taken (`false`). `false` too for a look that shows nothing new about a rank
-    /// of a run this server let go of (`nothing_new`), which changes nothing.
+    /// of a run this server let go of (`nothing_new`), an end of an attempt placed before the one the rank settled
+    /// with among them (`older_than_settled`), which changes nothing.
     pub async fn folder_end(
         &self,
         run_id: &str,
@@ -72,6 +76,11 @@ impl Ingest {
         let key = folder_key(run_id, rank)?;
         let how = end.as_ref().and(attempt).map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
+        if let (Some(_), Some(attempt)) = (&end, attempt) {
+            if self.older_than_settled(&key, attempt).await? {
+                return Ok(false);
+            }
+        }
         if self
             .nothing_new(&key, how, |rank| rank.end_unchanged(end.as_ref(), attempt))
             .await?
@@ -187,7 +196,7 @@ pub struct FolderRows {
     ack: AckSender,
     acks: mpsc::UnboundedReceiver<Result<PutResult, Status>>,
     named: bool,
-    /// The attempts the rows put so far name.
+    /// The attempts the rows kept so far name.
     seen: Vec<i64>,
     /// Where in the file the first batch put begins.
     began: Option<i64>,
@@ -216,12 +225,27 @@ impl FolderRows {
     /// number, the session's start on the host's clock, says the opposite after that clock was set back, so a lower one
     /// is placed as the claim of a stream's `sender_attempt` is. Where the newest attempt known has no row before it in
     /// this file (its rows came from another file or a stream, or its beat was read ahead of the file), the number
-    /// decides, as it does for a sender that names none.
+    /// decides, as it does for a sender that names none. Rows that `decoded_rows` drops or refuses place nothing, nor does
+    /// a batch with a row of another run or rank, as in a stream.
     async fn place_in_file_order(&mut self, batch: &RecordBatch, source_id: Option<&str>) -> Result<(), Status> {
-        let attempts = batch
+        let named = batch
             .column_by_name("attempt")
             .and_then(|column| column.as_any().downcast_ref::<Int64Array>());
-        for attempt in attempts.into_iter().flatten().flatten() {
+        let mut named = named.into_iter().flatten().flatten();
+        if named.all(|attempt| self.seen.contains(&attempt)) {
+            return Ok(());
+        }
+        let Ok(DecodedRows {
+            pieces,
+            scalar_pieces,
+            attempts,
+            ..
+        }) = decoded_rows(batch.clone())
+        else {
+            return Ok(());
+        };
+        refuse_other_ranks(&self.key, pieces.iter().chain(&scalar_pieces).map(|(_, rows)| rows))?;
+        for attempt in attempts {
             if self.seen.contains(&attempt) {
                 continue;
             }

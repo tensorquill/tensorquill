@@ -15,9 +15,9 @@ use tonic::Status;
 #[cfg(test)]
 use super::injected;
 use super::{
-    after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refused_at,
-    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer, Refused,
-    StreamTally, Taken, SOURCES_KEPT,
+    after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refuse_other_ranks,
+    refused_at, rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed,
+    RankBuffer, Refused, StreamTally, Taken, SOURCES_KEPT,
 };
 use crate::lock::locked;
 use crate::storage::{AttemptOrder, ObjectFamily};
@@ -102,6 +102,7 @@ impl Ingest {
                 }
             }
         };
+        refuse_other_ranks(key, pieces.iter().chain(&scalar_pieces).map(|(_, rows)| rows))?;
         self.place(key, sender, &attempts).await?;
         let buffer = self.buffer(key);
         let mut buffer = self.hold(&buffer).await;
@@ -163,7 +164,8 @@ impl Ingest {
                 }
             }
         }
-        let owner = self.watchdog.owner(key);
+        let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());
+        let world_size = world_size.filter(|_| sender.is_none() || sender == owner);
         let mut taken = Taken::default();
         if let Err(status) = self
             .take_pieces(
@@ -412,7 +414,7 @@ impl Ingest {
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Part, buffer).await?;
         let sent = batch.clone();
-        let (batch, first, last, discarded, discarded_rows) = keep_new_rows(key, batch, watermark)?;
+        let (batch, first, last, discarded, discarded_rows) = keep_new_rows(batch, watermark)?;
         let open = buffer.attempt == attempt && !buffer.batches.is_empty();
         let base = if open { buffer.part_base } else { watermark };
         let mut late = std::collections::BTreeSet::new();
@@ -522,7 +524,7 @@ impl Ingest {
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Scalars, buffer).await?;
         let sent = batch.clone();
-        let (batch, first, last, _, discarded_rows) = keep_new_seqs(key, batch, watermark)?;
+        let (batch, first, last, _, discarded_rows) = keep_new_seqs(batch, watermark)?;
         if batch.num_rows() == 0 {
             let (holding, not_newer) = self
                 .judge(

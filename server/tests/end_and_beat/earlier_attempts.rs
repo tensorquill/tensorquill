@@ -266,6 +266,31 @@ async fn a_late_batch_of_an_earlier_attempt_does_not_change_the_world_size() {
     owner.fail(run).await;
 }
 
+/// The killed job had only beaten when the one started after it claimed the rank by a beat of its own: the killed job's
+/// first rows, sent late, say its size while the newer job has said none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_first_batch_of_an_earlier_attempt_does_not_say_the_world_size() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "late-first-size");
+    let server = start(dir.path(), config()).await;
+    for attempt in [ATTEMPT, RESUMED] {
+        heartbeat(&server.address, run, 0, attempt).await;
+    }
+    let messages = |attempt, steps: std::ops::Range<i64>, world_size| {
+        let (end, rows) = (10 * steps.end, batch_of(run, 0, attempt, steps.clone()));
+        msgs_of(run, 0, rows, &sized(run, 0, &steps, end, attempt, world_size), true)
+    };
+    let said = || {
+        let status = server.ingest.watchdog_statuses()[run].clone();
+        json!([status["ranks"][0]["attempt"], status["world_size"]])
+    };
+    let earlier = open_stream(&server.address, messages(ATTEMPT, 0..3, 8), 1).await;
+    assert_eq!(said(), json!([RESUMED, null]), "attempt {ATTEMPT} said 8");
+    let owner = open_stream(&server.address, messages(RESUMED, 3..6, 1), 1).await;
+    assert_eq!(said(), json!([RESUMED, 1]));
+    earlier.fail(run).await;
+    owner.fail(run).await;
+}
+
 /// Steps 0 and 1 of three ranks of attempt `ATTEMPT`, whose job has three, their streams then dropped.
 async fn killed_job_of_three(server: &Server, run: &str) {
     for rank in 0..3 {
@@ -342,4 +367,166 @@ async fn a_late_beat_of_a_larger_jobs_rank_leaves_the_smaller_one_active_after_a
     heartbeat(&server.address, run, 2, ATTEMPT).await;
     assert_eq!(judged(&server, run), json!(["active", 1, [0]]));
     owner.fail(run).await;
+}
+
+/// The end marker an earlier attempt's process writes when it closes after its job was started again, read from a records
+/// folder once the run has settled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_end_marker_of_an_earlier_attempt_leaves_a_run_as_it_settled() {
+    for settled in ["finished", "abandoned"] {
+        for way in WAYS {
+            let (dir, run) = (tempfile::tempdir().unwrap(), "earlier-end");
+            let config = IngestConfig {
+                abandon_after: Duration::from_millis(300),
+                ..config_of(way)
+            };
+            let mut server = start(dir.path(), config.clone()).await;
+            let ingest = &server.ingest;
+            let closed = RankEnd::closed("closed", None);
+            for (attempt, steps) in [(ATTEMPT, 0..5), (RESUMED, 5..8)] {
+                let mut rows = ingest.folder_rows(run, 0).unwrap();
+                let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+                rows.put(batch_of(run, 0, attempt, steps), metadata.as_bytes())
+                    .await
+                    .unwrap();
+                rows.close().await.unwrap();
+            }
+            let mut beat = beat_of(run, 0, RESUMED, 1);
+            beat.interval_seconds = 0.05;
+            assert!(ingest.folder_beat(run, 0, &beat).await.unwrap());
+            if settled == "finished" {
+                let end = Some(closed.clone());
+                assert!(ingest.folder_end(run, 0, end, Some(RESUMED)).await.unwrap());
+            }
+            until(settled, || {
+                let status = &ingest.watchdog_statuses()[run];
+                status["summary"] == settled || (status["abandoned"] == true && status["ranks"][0]["state"] == "lost")
+            })
+            .await;
+            ingest.write_watchdog().await;
+            assert_eq!(ingest.watchdog_statuses().contains_key(run), way != "let go of");
+            if way == "found after a restart" {
+                drop(server);
+                server = start(dir.path(), config).await;
+                assert_eq!(server.ingest.restore_watchdog().await.unwrap(), 0);
+            }
+            let written = || {
+                let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+                json!([status["summary"], status["abandoned"], shown(&status["ranks"][0])])
+            };
+            let before = written();
+            let expected = if settled == "finished" {
+                json!(["finished", RESUMED, 7, "closed"])
+            } else {
+                json!(["lost", RESUMED, 7, null])
+            };
+            assert_eq!(before[2], expected, "{settled}, {way}");
+            let taken = server.ingest.folder_end(run, 0, Some(closed), Some(ATTEMPT)).await;
+            assert!(!taken.unwrap(), "{settled}, {way}");
+            server.ingest.write_watchdog().await;
+            assert_eq!(written(), before, "{settled}, {way}");
+        }
+    }
+}
+
+/// Two sessions that wrote one records file at once: the first rows the server takes of the rank end with one of the
+/// earlier session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_newest_attempts_last_step_is_shown_whichever_rows_end_the_first_batch() {
+    for earlier_last in [true, false] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "interleaved");
+        let server = start(dir.path(), config()).await;
+        let mut pieces = vec![batch_of(run, 0, ATTEMPT, 0..3), batch_of(run, 0, RESUMED, 3..8)];
+        if earlier_last {
+            pieces.push(batch_of(run, 0, ATTEMPT, 8..9));
+        }
+        let batch = arrow::compute::concat_batches(&pieces[0].schema(), &pieces).unwrap();
+        let steps = 0..batch.num_rows() as i64;
+        let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        rows.put(batch, metadata.as_bytes()).await.unwrap();
+        rows.close().await.unwrap();
+        assert_eq!(stored_steps(dir.path(), run), steps.clone().collect::<Vec<_>>());
+        let read = |server: &Server| {
+            let rank = entry(server, run);
+            json!([rank["attempt"], rank["last_step"], rank["superseded_rows"]])
+        };
+        let expected = json!([RESUMED, 7, steps.end - 5]);
+        assert_eq!(
+            read(&server),
+            expected,
+            "a row of the earlier session last: {earlier_last}"
+        );
+        server.ingest.write_watchdog().await;
+        drop(server);
+        let again = start(dir.path(), config()).await;
+        assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+        assert_eq!(read(&again), expected, "after a restart: {earlier_last}");
+    }
+}
+
+/// A line of a records file whose version the server does not read is dropped and counted, and the attempt it names does
+/// not take the rank: the session whose lines are stored goes on moving the last step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folders_row_that_is_not_stored_gives_its_attempt_no_place() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "unread-version");
+    let server = start(dir.path(), config()).await;
+    let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+    let unread = {
+        let batch = batch_of(run, 0, RESUMED, 3..4);
+        let mut columns = batch.columns().to_vec();
+        columns[batch.schema().index_of("schema_version").unwrap()] =
+            Arc::new(arrow::array::Int32Array::from(vec![99]));
+        RecordBatch::try_new(batch.schema(), columns).unwrap()
+    };
+    for (batch, steps) in [
+        (batch_of(run, 0, ATTEMPT, 0..3), 0..3),
+        (unread, 3..4),
+        (batch_of(run, 0, ATTEMPT, 4..6), 4..6),
+    ] {
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        rows.put(batch, metadata.as_bytes()).await.unwrap();
+    }
+    rows.close().await.unwrap();
+    assert_eq!(stored_steps(dir.path(), run), [0, 1, 2, 4, 5]);
+    let rank = entry(&server, run);
+    assert_eq!(
+        json!([
+            rank["attempt"],
+            rank["last_step"],
+            rank["superseded_rows"],
+            rank["dropped_row_keys"]
+        ]),
+        json!([ATTEMPT, 5, null, {"unsupported_schema_version": 1}]),
+        "{rank}"
+    );
+}
+
+/// The same of a batch refused for a row of another run, which the folder's reader leaves out before it: the reader
+/// begins again from the offset acknowledged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folders_batch_refused_for_a_row_of_another_run_places_nothing() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "foreign-row");
+    let server = start(dir.path(), config()).await;
+    let foreign = [batch_of(run, 0, ATTEMPT, 3..4), batch_of("other", 0, RESUMED, 4..5)];
+    let foreign = arrow::compute::concat_batches(&foreign[0].schema(), &foreign).unwrap();
+    for (batch, steps, refused) in [
+        (batch_of(run, 0, ATTEMPT, 0..3), 0..3, false),
+        (foreign, 3..5, true),
+        (batch_of(run, 0, ATTEMPT, 3..6), 3..6, false),
+    ] {
+        let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        let put = rows.put(batch, metadata.as_bytes()).await;
+        let code = put.err().map(|status| status.code());
+        assert_eq!(code, refused.then_some(tonic::Code::InvalidArgument), "{steps:?}");
+        rows.close().await.unwrap();
+    }
+    assert_eq!(stored_steps(dir.path(), run), [0, 1, 2, 3, 4, 5]);
+    let rank = entry(&server, run);
+    assert_eq!(
+        json!([rank["attempt"], rank["last_step"], rank["superseded_rows"]]),
+        json!([ATTEMPT, 5, null]),
+        "{rank}"
+    );
 }

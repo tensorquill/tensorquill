@@ -1228,9 +1228,10 @@ impl Watchdog {
     /// when every row was one the server already had. A batch that holds the end of one attempt
     /// and the start of the next is one call, for the later attempt: one gap, as any batch.
     ///
-    /// `world_size` is what the batch says of its sender's job, and is the rank's when the sender owns the rank. A
-    /// late batch of an earlier attempt can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch
-    /// with none says the size only while no batch of the owner has said one.
+    /// `world_size` is what the batch says of its sender's job, and is the rank's when the sender owns the rank (none
+    /// from a sender that names another attempt, `Ingest::accept`). Rows of an earlier attempt whose sender names none
+    /// can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch with none says the size only while no
+    /// batch of the owner has said one.
     pub fn batch(&self, key: &Key, attempt: i64, new_last: Option<i64>, world_size: Option<i32>, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
