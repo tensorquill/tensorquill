@@ -125,7 +125,9 @@ struct Args {
     watchdog_seconds: f64,
     /// How long a failing request to S3 or GCS is retried before the stream is told the store is unavailable
     /// (the sender keeps its rows and tries again). Also bounds each wait for a failing store at SIGTERM:
-    /// a write in progress, then the last parts, then the stopped status.
+    /// a write in progress, then the last parts, then the stopped status. And how long /healthz waits for the store,
+    /// on local disk too, before it answers 503. With 0 it answers 503 now and then for a store that is well, since no
+    /// store answers in no time: give 1 or more to a server whose health is checked.
     #[arg(long, default_value_t = 30.0, value_parser = seconds)]
     store_retry_seconds: f64,
     /// Do not sync what is written to a store on local disk before its rows are acknowledged. By default every part,
@@ -1546,6 +1548,19 @@ mod tests {
                 timeout: Duration::from_millis(1500)
             })
         );
+    }
+
+    /// The help of `--store-retry-seconds` says that `/healthz` waits for the store as long, and what 0 does to it: with
+    /// 0 a store on local disk that was well read as `503 store_unavailable` in 6 of 300 requests (Dec 22, 2026).
+    #[test]
+    fn the_help_of_store_retry_seconds_says_what_zero_does_to_healthz() {
+        let command = Args::command();
+        let flag = command
+            .get_arguments()
+            .find(|flag| flag.get_id() == "store_retry_seconds")
+            .unwrap();
+        let help = flag.get_long_help().or(flag.get_help()).unwrap().to_string();
+        assert!(help.contains("/healthz") && help.contains("With 0"), "{help}");
     }
 
     #[test]
