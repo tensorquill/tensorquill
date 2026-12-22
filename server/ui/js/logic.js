@@ -28,7 +28,7 @@ export {
 } from "./logic/verdict.js";
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, partialReason } from "./logic/checked.js";
 export {
-  captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, retimeLastKnown,
+  captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, moreFailedText, retimeLastKnown,
   retryDelay, troubleText,
 } from "./logic/freshness.js";
 export { roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";

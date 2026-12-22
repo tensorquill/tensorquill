@@ -393,4 +393,39 @@ export const tests = {
     equal(notes(), note("6 min ago"), "a minute after");
     equal(marks(), "Last known, read 5 min ago: Judged, nothing fired; the latest read failed | Last known, read 5 min ago: Needs a look", "the marks");
   }),
+
+  "more runs and more ranks can be asked for again after a read of them failed": onOpenPage(async (page) => {
+    const wrong = [];
+    for (const [route, key, row, size, label] of [
+      [{ view: "runs" }, "runs", (n) => ({ run_id: "asked-" + n, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }), 100, "Show 100 more"],
+      [{ view: "ranks", run: "asked" }, "ranks", (n) => ({ rank: n, attempt: 1, state: "finished", last_step: 9 }), 1000, "Show more ranks"]]) {
+      const listed = (from, count, token) => ({ [key]: Array.from({ length: count }, (_, n) => row(from + n)), next_page_token: token });
+      let busy = true;
+      page.serve((path) => {
+        const token = (path.split("page_token=")[1] || "").split("&")[0];
+        if (token) return busy ? BUSY : token === "second" ? listed(size, 1, "third") : listed(size + 1, 1, null);
+        if (path.startsWith("./v1/runs?") || path.includes("/ranks?")) return listed(0, size, "second");
+        return runAnswers(path.split("/")[3], { state: "finished" })(path);
+      });
+      const { main, text } = await page.open(route, { polls: false });
+      const rows = () => main.querySelectorAll(route.view === "runs" ? ".run-cell" : ".rank-state").length;
+      const press = async () => {
+        const button = main.querySelector(".more");
+        if (!button.disabled) await button.listeners.click[0]();
+      };
+      await press();
+      const said = text(".more");
+      busy = false;
+      await press();
+      if (rows() !== size + 1) {
+        wrong.push(route.view + " page: the button says " + JSON.stringify(said) + ", disabled " + main.querySelector(".more").disabled);
+        continue;
+      }
+      equal(said, "Reading more " + key + " failed (./v1/" + (key === "runs" ? "runs?limit=100" : "runs/asked/ranks?limit=1000") + "&page_token=second answered 503). Try again");
+      equal(text(".more"), label, "once the read was answered");
+      await press();
+      equal(rows() + text(".more"), String(size + 2), "the last rows, and no more to ask for");
+    }
+    check(!wrong.length, "the server answers again and the rows cannot be asked for: " + wrong.join("; "));
+  }),
 };

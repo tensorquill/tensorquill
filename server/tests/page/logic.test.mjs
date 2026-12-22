@@ -1020,6 +1020,7 @@ export const tests = {
       ["Last known, read 5 s ago: Nothing fired.", "unknown", "unknown", "anomaly", false]);
     equal(L.troubleText({ path: "./v1/runs", status: 503, wait: 10000, lastGoodClock: "8:00:00 PM" }),
       "The server did not answer (./v1/runs answered 503); trying again in 10 s. What is shown is from before: the last good read was at 8:00:00 PM.");
+    equal(L.moreFailedText("runs", { path: "./v1/runs", status: 0 }), "Reading more runs failed (./v1/runs had no answer). Try again");
   },
 
   "runs that need a look come first, then live ones, then the newest"() {

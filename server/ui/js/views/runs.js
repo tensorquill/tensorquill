@@ -1,6 +1,6 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
@@ -188,7 +188,8 @@ export function draw(target, ctx, runs, stale, reads, token) {
         pages = { runs: pages.runs.concat(Array.isArray(next.runs) ? next.runs : []), token: next.next_page_token || null, more: true };
         await fill(target, ctx, false);
       } catch (error) {
-        more.textContent = "Reading more runs failed: " + (error.path || "") + " " + (error.status || "");
+        more.textContent = moreFailedText("runs", error);
+        more.disabled = false;
       }
     });
     view.push(more);

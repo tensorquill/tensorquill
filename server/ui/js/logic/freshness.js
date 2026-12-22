@@ -12,6 +12,11 @@ export function troubleText(options) {
   return "The server did not answer (" + what + "); trying again in " + Math.round(wait / 1000) + " s. What is shown is from before: " + last + ".";
 }
 
+// What the button for more of a list says once a read of them failed: it can be pressed again.
+export function moreFailedText(what, error) {
+  return "Reading more " + what + " failed (" + (error.path || "the read") + (error.status ? " answered " + error.status : " had no answer") + "). Try again";
+}
+
 export function drawTroubleText(options) {
   const { error, wait, lastGoodClock, kept } = options;
   const why = error && error.message ? String(error.message) : String(error);

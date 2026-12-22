@@ -1,6 +1,6 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { formatStep, isLive, knownRanks, lastKnown, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
+import { formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
 import { capital, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -81,16 +81,18 @@ export function draw(target, model, route, stale) {
     const more = h("button", { type: "button", class: "more" }, "Show more ranks");
     on(more, "click", async () => {
       more.disabled = true;
+      more.textContent = "Reading more ranks ...";
       try {
         const next = await read(apiPath("runs", route.run, "ranks") + "?limit=" + PAGE + "&page_token=" + encodeURIComponent(model.token));
         model.ranks = model.ranks.concat(Array.isArray(next.ranks) ? next.ranks : []);
         model.token = next.next_page_token || null;
         drawList();
         if (!model.token) more.remove();
-        more.disabled = false;
+        more.textContent = "Show more ranks";
       } catch (error) {
-        more.textContent = "Reading more ranks failed: " + (error.path || "") + " " + (error.status || "");
+        more.textContent = moreFailedText("ranks", error);
       }
+      more.disabled = false;
     });
     view.push(more);
   }
