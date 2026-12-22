@@ -9,10 +9,15 @@ export function joinRanks(ranks, status) {
 }
 
 export function hasCurrentReport(rank) {
+  return reportMatchesAttempt(rank) && rank.entry?.capture_stopped == null;
+}
+
+// A stop limits coverage even if the report belongs to the current attempt.
+export function reportMatchesAttempt(rank) {
   if (!(rank && rank.report && typeof rank.report.last_step === "number" && Number.isFinite(rank.report.last_step))) return false;
   if (rank.entry === null) return false;
   const entry = rank.entry || null;
-  if (entry && (entry.attempt_without_steps === true || (entry.capture_stopped !== undefined && entry.capture_stopped !== null))) return false;
+  if (entry?.attempt_without_steps === true) return false;
   const expected = entry ? (typeof entry.attempt === "number" ? entry.attempt : 0) : rank.attempt;
   const attempt = rank.report.attempt;
   if (typeof expected === "number" || typeof attempt === "number") return expected === attempt;

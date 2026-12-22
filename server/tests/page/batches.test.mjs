@@ -24,6 +24,22 @@ function data(entry = {}) {
 }
 
 export const tests = {
+  "a stop after rollback cannot make the previous attempt’s batch look current"() {
+    const capture_stopped = { reason: "sink_error", step: 7 };
+    const current = data({ attempt: 77, last_step: 7, capture_stopped });
+    const target = element("div");
+    run.draw(target, current, { view: "run", run: "r" }, null);
+    const record = detail.fieldsPart(incident, current.ranks);
+    for (const text of [target.querySelector(".incident-row").textContent, record.querySelector(".fields").textContent]) {
+      assert.match(text, /attempt 101/);
+      assert.match(text, /earlier report/);
+      assert.match(text, /attempt 77/);
+      assert.match(text, /capture stopped.*step 7.*sink_error/);
+    }
+    assert.doesNotMatch(batchText(incident, data({ capture_stopped: { step: 12 } }).ranks), /earlier report/);
+    assert.match(batchText(incident, data({ last_step: 15, capture_stopped: { step: 15 } }).ranks), /earlier report/);
+  },
+
   "the incident list and record show the same partial batch and sample IDs are only text"() {
     const target = element("div");
     const current = data();

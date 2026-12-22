@@ -1,6 +1,6 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords } from "./kinds.js";
-import { currentWeighting, hasCurrentReport } from "./reports.js";
+import { currentWeighting, reportMatchesAttempt } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -112,12 +112,14 @@ export function batchDisplay(incident, ranks) {
   const rank = ranks?.find((r) => r.rank === incident.rank);
   const stop = rank?.entry?.capture_stopped;
   let coverage = "";
+  if (!reportMatchesAttempt(rank) || rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) {
+    coverage = " This may be an earlier report. Current coverage is unknown.";
+  }
   if (stop) {
     const at = Number.isSafeInteger(stop.step) ? " after step " + stop.step : "";
-    coverage = " Rank " + rank.rank + " capture stopped" + at + (stop.reason ? " (" + stop.reason + ")" : "") +
+    const attempt = Number.isSafeInteger(rank.entry.attempt) ? " in attempt " + rank.entry.attempt : "";
+    coverage += " Rank " + rank.rank + " capture stopped" + attempt + at + (stop.reason ? " (" + stop.reason + ")" : "") +
       ". Later updates are unknown.";
-  } else if (!hasCurrentReport(rank) || rank.report.last_step < Math.max(rank.last_step ?? 0, rank.entry?.last_step ?? 0)) {
-    coverage = " This may be an earlier report. Current coverage is unknown.";
   }
   const { batch: b, ...rest } = incident;
   if (impreciseBatchKey(incident)) {

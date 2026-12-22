@@ -1435,6 +1435,7 @@
     "what was checked is split in three from every rank's report",
     "a batch from a reused step cannot replace the selected attempt or show a rounded sample identifier",
     "batch coverage names skips, stops, lag, missing reports and missing identities",
-    "the incident list and record show the same partial batch and sample IDs are only text"
+    "the incident list and record show the same partial batch and sample IDs are only text",
+    "a stop after rollback cannot make the previous attempt’s batch look current"
   ]
 }
