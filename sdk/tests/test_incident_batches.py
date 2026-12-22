@@ -583,3 +583,19 @@ def test_direct_spike_calls_never_take_identity_from_scalar_records(plant):
         records[step].update(schema_version=1)
         records[-1].update(schema_version=2, record="scalars", seq=8)
         assert finding()["batch"]["batch_hash"] == "v2:3a7a1b66b1ea160a"
+
+
+def test_truncation_markers_must_match_the_retained_identity_and_note_total():
+    for bad in ({"ids": ["a"], "indices_truncated": 2}, {"indices": [1], "ids_truncated": 2},
+                {"ids": ["a"], "ids_truncated": 2, "indices_truncated": 2}, {"ids_truncated": 2}):
+        r = four()
+        r["data"]["microbatches"][0]["ref"] = bad
+        batch = batch_of(r)
+        assert batch["incomplete"] == ["invalid_evidence", "references_partial"]
+        assert batch["references"] == [{"mb": 0, "ref": {"indices": [40]}}]
+    for total in (False, None, "4", 0, 2, 4, 17, -1):
+        r = four()
+        r["data"]["microbatches_truncated"] = total
+        batch = batch_of(r)
+        assert "invalid_evidence" in batch["incomplete"]
+        assert batch["batch_hash"] == "v2:f68fa927b529f60f" and len(batch["references"]) == 2

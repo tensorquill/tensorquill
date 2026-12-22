@@ -270,6 +270,9 @@ def _sample_reference(ref: Any, reasons: set[str]) -> dict[str, Any] | None:
     if not isinstance(ref, dict) or ("ids" in ref and "indices" in ref):
         reasons.add("invalid_evidence")
         return None
+    if any(key + "_truncated" in ref and key not in ref for key in ("indices", "ids")):
+        reasons.add("invalid_evidence")
+        return None
     if "ids" not in ref and "indices" not in ref:
         return None
 
@@ -314,7 +317,11 @@ def _batch_references(data: Mapping[str, Any], trained: int, reasons: set[str]) 
         reasons.add("invalid_evidence")
         return []
     if "microbatches_truncated" in data:
-        reasons.add("references_limited")
+        total = data["microbatches_truncated"]
+        if type(total) is not int or total != trained or total <= 16 or len(entries) != 16:
+            reasons.add("invalid_evidence")
+        else:
+            reasons.add("references_limited")
     refs = {}
     for entry in entries:
         mb = entry.get("mb") if isinstance(entry, dict) else None
