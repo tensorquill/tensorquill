@@ -188,3 +188,27 @@ def test_the_end_of_the_session_a_file_holds_last_is_sent_though_its_number_is_l
         rank = rank_of(store, "r")
     assert (order(store, "r"), rank["attempt"], rank["last_step"], rank["state"]) == ([FIRST, SECOND], SECOND, 149, "finished"), \
         f"{rank['state']}, attempt {rank['attempt']}; the command said: {done.stdout.strip()}"
+
+
+# --- A session that ends within one look ---------------------------------------------------------------------------------
+
+
+def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_has_the_earlier_ones_size(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "again.rank0.jsonl"
+    path.write_text(lines("again", range(5)))
+    size = path.stat().st_size
+    beat(folder, "again", attempt=1, n=3)
+    end_marker(folder, "again", size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: rank_of(store, "again")["state"] == "finished")
+        beat(folder, "again", attempt=2, n=1)
+        (folder / "again.rank0.end.json").unlink()
+        end_marker(folder, "again", size, attempt=2, outcome="raised", exception="OutOfMemoryError")
+        until(lambda: rank_of(store, "again")["attempt"] == 2 and rank_of(store, "again")["state"] == "finished", 15)
+        rank = rank_of(store, "again")
+    end = rank.get("ended") or {}
+    assert (rank["attempt"], rank["state"], end.get("exception")) == (2, "finished", "OutOfMemoryError"), \
+        f"15 s after session 2 ended in OutOfMemoryError its rank reads {rank['state']} (attempt {rank['attempt']}, " \
+        f"its end {end})"

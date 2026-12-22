@@ -1417,11 +1417,16 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.sig = Some(sig);
         let file = file.expect("kept");
         if let Some(at) = self.ended {
-            let still = self
+            let end = self
                 .last_look
                 .as_ref()
-                .is_some_and(|found| found.size == Some(at) && found.end.is_some());
-            if sig.len == at && still {
+                .filter(|found| found.size == Some(at) && sig.len == at)
+                .and_then(|found| found.end.clone());
+            if let Some(end) = end {
+                // Said when it is another: a later session that wrote no record ends at the size the one before it did.
+                self.say_end(Some(&end)).await;
+                self.progress
+                    .rank(&self.key, &self.name.file, |rank| rank.ended = Some(end.end.clone()));
                 self.hand_on_beat().await;
                 return Ok(Step::Ended);
             }

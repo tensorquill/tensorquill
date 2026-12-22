@@ -342,6 +342,50 @@ async fn the_end_is_said_once_and_the_rows_close_once() {
     );
 }
 
+/// A session that fails before its first record leaves an end marker of the size the one before it had. When its
+/// writing, and the removal of the older marker, fall between two looks, the reader sees only that the end is another.
+#[tokio::test]
+async fn an_end_that_took_another_s_place_at_the_same_size_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    end_marker(&path, "closed", size(&path));
+    let sink = Arc::new(StandIn::default());
+    let mut f = follower(
+        dir.path(),
+        "fr-end",
+        sink.clone(),
+        Arc::new(Memory::default()),
+        500,
+        None,
+    );
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    let marker = dir.path().join("fr-end.rank0.end.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    document["attempt"] = json!(2);
+    document["outcome"] = json!("raised");
+    document["exception"] = json!("OutOfMemoryError");
+    write_beside(&marker, &document.to_string());
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    let ends: Vec<Event> = sink
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::End(..)))
+        .collect();
+    let raised = json!({"state": "closed", "outcome": "raised", "exception": "OutOfMemoryError"});
+    let closed = json!({"state": "closed", "outcome": "closed"});
+    let key = f.key.clone();
+    assert_eq!(
+        ends,
+        vec![
+            Event::End(key.clone(), Some(closed), Some(1)),
+            Event::End(key, Some(raised), Some(2))
+        ]
+    );
+    assert_eq!(sink.steps(), vec![0, 1, 2]);
+}
+
 #[tokio::test]
 async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_changes() {
     let dir = tempfile::tempdir().unwrap();
