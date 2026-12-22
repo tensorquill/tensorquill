@@ -636,12 +636,11 @@ fn put_manifest(
     }
     transaction
         .prepare_cached(
-            "INSERT INTO runs (run_id, project, name, run_id_source, world_size, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            "INSERT INTO runs (run_id, project, name, run_id_source, manifest_json) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (run_id) DO UPDATE SET
                  project = excluded.project,
                  name = excluded.name,
                  run_id_source = excluded.run_id_source,
-                 world_size = coalesce(world_size, excluded.world_size),
                  manifest_json = excluded.manifest_json",
         )?
         .execute(params![
@@ -649,7 +648,6 @@ fn put_manifest(
             string(manifest.get("project")),
             string(manifest.get("name")),
             string(manifest.get("run_id_source")),
-            integer(manifest.get("world_size")),
             document.text()
         ])?;
     Ok(())
@@ -679,7 +677,7 @@ fn put_status(
         .prepare_cached(
             "INSERT INTO runs (run_id, world_size, state, last_step, status_written_ms) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT (run_id) DO UPDATE SET
-                 world_size = coalesce(excluded.world_size, world_size),
+                 world_size = excluded.world_size,
                  state = excluded.state,
                  last_step = excluded.last_step,
                  status_written_ms = excluded.status_written_ms",

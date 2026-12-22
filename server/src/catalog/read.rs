@@ -19,6 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use super::events::{CatalogState, Shared};
 use super::schema;
 use crate::lock::locked;
+use crate::read::Json;
 
 /// How long a read waits for a connection before it is busy (section 2.5).
 pub const BUSY_AFTER: Duration = Duration::from_secs(2);
@@ -163,6 +164,7 @@ pub struct RankSummary {
 pub struct RunDetail {
     pub summary: RunSummary,
     pub run_id_source: Option<String>,
+    /// The status's, else the manifest's.
     pub world_size: Option<i64>,
     /// `run.json` as compact JSON.
     pub manifest_json: Option<String>,
@@ -399,9 +401,13 @@ impl CatalogReader {
             let Some(summary) = run_summary(transaction, run_id)? else {
                 return Ok(None);
             };
-            let (run_id_source, world_size, manifest_json) = transaction
+            let (run_id_source, status_world_size, manifest_json): (_, Option<i64>, Option<String>) = transaction
                 .prepare_cached("SELECT run_id_source, world_size, manifest_json FROM runs WHERE run_id = ?1")?
                 .query_row([run_id], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            let world_size = status_world_size.or_else(|| {
+                let manifest = Json::parse(manifest_json.as_deref()?.as_bytes())?;
+                manifest.get("world_size")?.as_exact_i64()
+            });
             let ranks = rank_summaries(transaction, run_id, None, RUN_RANKS_LISTED + 1)?;
             let total = summary.ranks;
             let listed: Vec<RankSummary> = ranks.into_iter().take(RUN_RANKS_LISTED).collect();

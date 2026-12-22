@@ -1,13 +1,16 @@
-//! Schema 2 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
+//! Schema 3 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
 //! and what a server does with the file it finds at start (section 1.5).
 //!
 //! Every column is derived from an object already in the store; none is the only copy of anything.
-//! Schema 2 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
-//! `files.family` is `part` or `scalars`. Schema 1 (until Dec 6, 2026) also held an `attempts` table and six
-//! `files` columns that nothing read; a server of schema 2 opening its file (the same name then) kept those and
-//! served, but a server of schema 1 opening a file of schema 2 could not apply a part's event ("no such table:
-//! attempts"), measured that day, so the number was raised. The columns `listed_in` and `retired_in` and
-//! the tables `manifests` and `snapshots` are 0.2.0's, which raises the number.
+//! Schema 3 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
+//! `files.family` is `part` or `scalars`, and `runs.world_size` is what the run's status names, null when it
+//! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
+//! 2026) it was the first manifest's until a status named one, whatever later manifests said. Schema 1
+//! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
+//! schema 2 opening its file (the same name then) kept those and served, but a server of schema 1 opening a
+//! file of schema 2 could not apply a part's event ("no such table: attempts"), measured that day, so the
+//! number was raised. The columns `listed_in` and `retired_in` and the tables `manifests` and `snapshots`
+//! are 0.2.0's, which raises the number.
 //!
 //! **A schema change, with no migration crate:** any change to a table or to what a column means
 //! raises [`SCHEMA`]. The number is in the file's name (`place::file_name`), so a new binary makes a
@@ -19,9 +22,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The catalog's schema number, held in `PRAGMA user_version` and in the file's name.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 
-/// The tables of schema 2.
+/// The tables of schema 3.
 pub(crate) const TABLES: &str = "
 CREATE TABLE catalog (
     key TEXT PRIMARY KEY NOT NULL,
@@ -93,7 +96,7 @@ CREATE TABLE kind_checks (
 );
 ";
 
-/// The table names of schema 2, in the order [`TABLES`] makes them.
+/// The table names of schema 3, in the order [`TABLES`] makes them.
 pub const TABLE_NAMES: [&str; 7] = [
     "catalog",
     "runs",
@@ -408,7 +411,7 @@ pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Resu
     })
 }
 
-/// Every table of the file dropped and schema 2 made, in one transaction, with the catalog's keys.
+/// Every table of the file dropped and schema 3 made, in one transaction, with the catalog's keys.
 pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str) -> rusqlite::Result<()> {
     let names: Vec<(String, String)> = {
         let mut statement = connection.prepare(

@@ -648,3 +648,43 @@ async fn a_catalog_under_the_store_root_is_refused_and_off_is_said() {
     fed.write_status("r", &status("r", 1, "active")).await.unwrap();
     assert_eq!(events.stale(), 0, "with the catalog off, nothing is offered or counted");
 }
+
+/// A run's world size is the one its status names, else its manifest's, each as last written, from the catalog as
+/// from the store. Until Dec 22, 2026 the catalog kept the first one a manifest named, and one an earlier status had
+/// named when a later one named none.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_world_size_is_the_statuss_else_the_manifests_as_last_written() {
+    let setup = setup().await;
+    let (catalog, fed) = setup.start().await;
+    built(&catalog).await;
+    let (store, root) = setup.storage.object_store();
+    let from_store = tensorquill_server::read::StoreReader::new(store, root);
+    let steps = [
+        (Some(2), None, Some(2)),
+        (Some(4), None, Some(4)),
+        (Some(4), Some(3), Some(3)),
+        (Some(8), Some(3), Some(3)),
+        (Some(8), None, Some(8)),
+        (None, None, None),
+    ];
+    for (at, (in_manifest, in_status, expected)) in steps.into_iter().enumerate() {
+        let written = 1_000 + at as i64;
+        let manifest = json!({"project": "p", "run_id": "r", "world_size": in_manifest});
+        fed.write_manifest("r", &manifest).await.unwrap();
+        let mut document = status("r", written, "active");
+        document["world_size"] = json!(in_status);
+        fed.write_status("r", &document).await.unwrap();
+        let reader = catalog.reader();
+        let held = || {
+            reader
+                .run("r")
+                .unwrap()
+                .filter(|run| run.summary.status_written_ms == Some(written))
+        };
+        until("the status", || held().is_some()).await;
+        let stored = from_store.run_detail("r").await.unwrap().unwrap();
+        assert_eq!(stored.world_size, expected, "the store, after write {at}");
+        assert_eq!(held().unwrap().world_size, expected, "the catalog, after write {at}");
+    }
+    catalog.stop().await;
+}

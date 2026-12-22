@@ -1,7 +1,8 @@
-"""The catalog answers what the store holds, on the real server, after a start of the server that wrote the store without this catalog."""
+"""The catalog answers what the store holds, on the real server: after a start of the server that wrote the store without this catalog,
+and for a run whose manifest was written again with another world size."""
 import pytest
 
-from _store_server import Server, catalog_ready, judge_put, listed, needs_server, put, report, stored, until
+from _store_server import Server, catalog_ready, get, judge_put, listed, needs_server, put, report, stored, until
 
 pytestmark = needs_server
 
@@ -32,3 +33,17 @@ def test_a_store_written_without_this_catalog_is_read_again_at_its_next_start(tm
         runs = listed(third)
     assert runs.get("missed", {}).get("incidents") == {"critical": 1}, \
         f"the catalog says ready and level, and lists only {sorted(runs)}: the run with a critical incident is missing"
+
+
+def test_a_manifest_written_again_changes_the_world_size_the_catalog_gives(tmp_path):
+    """Until Dec 22, 2026 the catalog kept the first manifest's world size beside the new manifest."""
+    store = tmp_path / "store"
+    with Server(store, tmp_path / "state") as server, Server(store, tmp_path / "viewer", viewer=True) as viewer:
+        assert catalog_ready(server)
+        for attempt, size in ((1, 2), (2, 4)):
+            put(server.endpoint, "elastic", 0, range(10), attempt=attempt,
+                metadata={"run_manifest": {"run_id": "elastic", "project": "p", "world_size": size}})
+            assert until(lambda: get(server, "/v1/runs/elastic")[1]["manifest"]["world_size"] == size)
+        with_catalog, from_store = (get(s, "/v1/runs/elastic")[1]["world_size"] for s in (server, viewer))
+    assert from_store == 4
+    assert with_catalog == 4, f"the catalog gives world_size {with_catalog} beside a manifest that says 4"

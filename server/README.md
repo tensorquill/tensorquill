@@ -408,7 +408,7 @@ logged) besides the read API's host and origin rules. Without the token a `PUT` 
 ## The catalog
 
 The read API answers what it can from the catalog, a small SQLite index of the store on this
-machine's own disk: `catalog-<store_id>-v2.sqlite3` in the state folder,
+machine's own disk: `catalog-<store_id>-v3.sqlite3` in the state folder,
 `$XDG_STATE_HOME/tensorquill/` or `~/.local/state/tensorquill/`. If that folder is on a network
 filesystem, the file goes in `$TMPDIR/tensorquill-<uid>/` instead; if neither is on a local disk,
 the server runs without the catalog and says so in one line at start. `--catalog PATH` names the
