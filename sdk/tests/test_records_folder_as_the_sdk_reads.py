@@ -4,7 +4,9 @@ import hashlib
 import json
 import os
 
-from _store_server import Server, get, lines, needs_server, rank_of, status, stored, until
+import pytest
+
+from _store_server import Server, end_marker, get, lines, needs_server, rank_of, status, stored, until
 from tensorquill import sink
 
 pytestmark = needs_server
@@ -103,3 +105,34 @@ def test_a_stop_notice_with_no_step_to_read_is_not_said_to_be_before_any_step(tm
             assert ("step" in rank["capture_stopped"], "step" in rank["ended"]) == (read, read), f"{run}: {rank}"
             why = next(reason["detail"] for reason in status(store, run)["run_state"]["reasons"] if reason["code"] == "capture_stopped")
             assert ("before committing any step" in why) == read == (run == "none_committed"), f"{run}: {why}"
+
+
+# --- A file it may not open -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root opens any file")
+def test_a_records_file_that_cannot_be_opened_is_shown_with_why(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    for run in ("never_opened", "read_before", "taken_away"):
+        path = folder / f"{run}.rank0.jsonl"
+        path.write_text(lines(run, range(3)))
+        end_marker(folder, run, path.stat().st_size)
+    (folder / "never_opened.rank0.jsonl").chmod(0)
+
+    def behind():
+        return {entry["run_id"]: entry["problem"] for entry in records(server)["behind"]}
+
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 2)
+        (folder / "read_before.rank0.jsonl").chmod(0)
+        (folder / "taken_away.rank0.jsonl").unlink()
+        assert until(lambda: server.said().count("cannot be read (") == 3)
+        until(lambda: len(behind()) == 2, 20)
+        found = behind()
+        assert set(found) == {"never_opened", "read_before"} and all(why and "Permission denied" in why for why in found.values()), \
+            f"behind {found}, listed {records(server)['listed_first']}"
+        for run in found:
+            (folder / f"{run}.rank0.jsonl").chmod(0o644)
+        until(lambda: not behind() and stored(store, "never_opened"), 30)
+        assert (behind(), stored(store, "never_opened")) == ({}, [0, 1, 2])

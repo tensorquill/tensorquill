@@ -84,7 +84,8 @@
 //! **Failures.** A panic inside a put is caught and said. Every failure of the sink (an unmarked refusal, a busy
 //! ingest, rows that fail, a panic) is the wait of "Refused lines": said in Progress while it lasts, one line tried
 //! after 1 s doubling to 30 s, nothing left out. A failure of the reader's own (a file or an offset that cannot be
-//! read) is said once and tried again after a pause that doubles from 100 ms up to 30 s.
+//! read) is said once and tried again after a pause that doubles from 100 ms up to 30 s. A file that is there and
+//! cannot be opened is said in Progress too, until it can be.
 //!
 //! **Parked.** A follower made by [`crate::folder::run`] is woken by the folder's listing when its records file or a
 //! file beside it changes, and otherwise does nothing at all: no file is opened, no call made and no timer set until
@@ -325,6 +326,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     /// is owed (caught up, the end, the beat).
     tail_met: bool,
     vanished: bool,
+    /// Progress says that the file is there and cannot be opened.
+    unreadable: bool,
     said: HashSet<String>,
     changes: Option<watch::Receiver<u64>>,
 }
@@ -375,7 +378,8 @@ fn file_id(_metadata: &std::fs::Metadata) -> Option<(u64, u64)> {
 }
 
 /// Opens the records file for this pass: `O_NONBLOCK`, and a regular file by its handle's `fstat`, or why not.
-fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File, FileSig), String> {
+fn open_records(path: &std::path::Path, stamp: StampFn) -> std::io::Result<(std::fs::File, FileSig)> {
+    let not_regular = || std::io::Error::other("it is not a regular file");
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -385,13 +389,13 @@ fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File
     }
     if let Ok(found) = std::fs::symlink_metadata(path) {
         if !found.is_file() && !found.file_type().is_symlink() {
-            return Err("it is not a regular file".to_string());
+            return Err(not_regular());
         }
     }
-    let file = options.open(path).map_err(|error| error.to_string())?;
-    let found = file.metadata().map_err(|error| error.to_string())?;
+    let file = options.open(path)?;
+    let found = file.metadata()?;
     if !found.is_file() {
-        return Err("it is not a regular file".to_string());
+        return Err(not_regular());
     }
     Ok((file, file_sig(&found, stamp)))
 }
@@ -851,6 +855,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             said_lines: None,
             tail_met: false,
             vanished: false,
+            unreadable: false,
             said: HashSet::new(),
             changes: None,
         }
@@ -900,6 +905,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     fn note(&self, problem: Option<String>) {
         self.progress
             .rank(&self.key, &self.name.file, |rank| rank.problem = problem);
+    }
+
+    /// Says in Progress why the file, which is there, cannot be opened, and takes that back once it can be or is gone.
+    fn note_unreadable(&mut self, why: Option<String>) {
+        if why.is_some() || self.unreadable {
+            self.unreadable = why.is_some();
+            self.note(why);
+        }
     }
 
     /// A blocking file operation on one of the reader's I/O threads, raced against the stop.
@@ -1461,13 +1474,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let opened = self.blocking(move || open_records(&path, stamp)).await?;
         let (file, sig) = match opened {
             Ok(opened) => opened,
-            Err(why) => {
+            Err(error) => {
+                let why = format!("cannot be read ({error}); looked for again");
+                let gone = error.kind() == std::io::ErrorKind::NotFound;
+                self.note_unreadable((!gone).then(|| why.clone()));
                 if !self.vanished {
                     self.vanished = true;
-                    self.say(
-                        &format!("vanished-{}", self.epoch),
-                        format!("cannot be read ({why}); looked for again"),
-                    );
+                    self.say(&format!("vanished-{}", self.epoch), why);
                 }
                 self.progress.rank(&self.key, &self.name.file, |rank| {
                     rank.present = false;
@@ -1477,6 +1490,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             }
         };
         let came_back = std::mem::take(&mut self.vanished);
+        self.note_unreadable(None);
         self.progress.rank(&self.key, &self.name.file, |rank| {
             rank.present = true;
             rank.bytes_present = sig.len;

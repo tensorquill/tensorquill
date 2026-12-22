@@ -178,7 +178,8 @@ pub struct RankProgress {
     pub ended: Option<serde_json::Value>,
     /// Why the rank's liveness is not judged, when it is not.
     pub liveness: Option<String>,
-    /// What holds the rank up or was passed over, while it lasts: a refusal, a busy ingest, a line left out.
+    /// What holds the rank up or was passed over, while it lasts: a file that cannot be opened, a refusal, a busy
+    /// ingest, a line left out.
     pub problem: Option<String>,
 }
 
