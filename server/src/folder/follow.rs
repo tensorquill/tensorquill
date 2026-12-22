@@ -299,7 +299,7 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     gzip: bool,
     /// The records file's `source_id` (lane S2, the record proof) and the epoch it was read in.
     source: Option<(u64, String)>,
-    /// The attempts of the rows put: each has its place in the rank's order.
+    /// The attempts of the rows, beats and ends handed on: each has its place in the rank's order.
     placed: HashSet<i64>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
@@ -969,6 +969,16 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
+    /// Something of `attempt` was handed on: rows, a beat or an end. With a new attempt, a finished run the server had let
+    /// go of (as at each restart) comes back with this rank watched afresh, so the counts said before are said again.
+    async fn attempt_told(&mut self, attempt: i64) {
+        if self.placed.insert(attempt) {
+            if let Some((skipped, left_out)) = self.said_lines.take_if(|said| *said != (0, 0)) {
+                self.say_lines(skipped, left_out).await;
+            }
+        }
+    }
+
     /// Reads the file again from byte 0, on new rows (see the module).
     async fn read_again(&mut self, why: &str) {
         self.say(&format!("again-{why}"), format!("read again from its start: {why}"));
@@ -1159,7 +1169,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             Err(error) => self.rows_failed(&error.to_string()),
             Ok(()) if with_rows => {
                 self.wait = None;
-                self.placed.extend(attempts.iter().flatten().flatten());
+                for attempt in attempts.iter().flatten().flatten() {
+                    self.attempt_told(attempt).await;
+                }
             }
             Ok(()) => {}
         }
@@ -1307,16 +1319,21 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if self.said_beat.as_ref() == Some(bytes) {
             return;
         }
+        let attempt =
+            crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
         if unread {
-            let attempt =
-                crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
             let placed = attempt.is_some_and(|attempt| self.placed.contains(&attempt));
             if !placed && (self.wait.is_none() || !self.names_first_attempt(attempt).await) {
                 return;
             }
         }
         match self.sink.beat(&self.key, bytes).await {
-            Ok(_) => self.said_beat = Some(bytes.clone()),
+            Ok(_) => {
+                self.said_beat = Some(bytes.clone());
+                if let Some(attempt) = attempt {
+                    self.attempt_told(attempt).await;
+                }
+            }
             Err(error) => {
                 self.beat_owed = true;
                 self.say(
@@ -1382,7 +1399,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let taken = self.sink.end(&self.key, value, attempt).await;
         self.end_owed = taken.is_err();
         match taken {
-            Ok(_) => self.said_end = Some(now),
+            Ok(_) => {
+                self.said_end = Some(now);
+                if let Some(attempt) = attempt {
+                    self.attempt_told(attempt).await;
+                }
+            }
             Err(error) => self.say(
                 "end",
                 format!("its end could not be handed on ({error}); it is said again"),

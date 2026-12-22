@@ -307,6 +307,32 @@ def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_t
     assert (read["bytes_stored"], read["behind"]) == (read["bytes_present"], [])
 
 
+@pytest.mark.parametrize("second", ["with_records", "failed_before_its_first"])
+def test_the_lines_lost_with_an_earlier_session_stay_counted_when_the_run_goes_on_after_a_restart(tmp_path, second):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = folder / "r.rank0.jsonl.gz"
+    write(path, range(50))
+    os.truncate(path, path.stat().st_size - 30)
+    beat(folder, "r", attempt=1)
+    end_marker(folder, "r", path.stat().st_size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and rank_of(store, "r").get("lines_skipped") == 1)
+        assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+        stop(server)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        (folder / "r.rank0.end.json").unlink()
+        beat(folder, "r", attempt=2)
+        if second == "with_records":
+            write(path, range(50, 80), attempt=2)
+        end_marker(folder, "r", path.stat().st_size, attempt=2, outcome="closed" if second == "with_records" else "raised")
+        assert until(lambda: (rank_of(store, "r")["attempt"], rank_of(store, "r")["state"]) == (2, "finished"))
+        until(lambda: rank_of(store, "r").get("lines_skipped"), 5)
+        rank, read = rank_of(store, "r"), records(server)
+    assert (rank.get("lines_skipped"), read["lines_skipped"]) == (1, 1), \
+        f"the rank's lines_skipped {rank.get('lines_skipped')} after its second session, /v1/status {read['lines_skipped']}"
+
+
 # --- A file cut or written again -------------------------------------------------------------------------------------------
 
 
