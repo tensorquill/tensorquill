@@ -16,12 +16,12 @@ function equal(actual, expected, what) {
 const NOW = Date.UTC(2026, 11, 22, 6, 0, 0);
 const NAN = { rank: 0, kind: "non_finite", class: "invariant", step: 3, sentence: "NaN at step 3 in the total gradient norm." };
 
-// GET /v1/runs as the server answers it from `rows()`: at most 1,000 runs, those after the token, and the token of the next.
+// GET /v1/runs as the server answers it from `rows()`: 1 to 1,000 runs, those after the token, and the token of the next.
 function listingOf(rows, path) {
   const query = new URLSearchParams(path.split("?")[1]);
   const from = Number(query.get("page_token") || 0);
   const to = from + Number(query.get("limit"));
-  if (to - from > 1000) return { status: 400, body: { error: { code: "bad_parameter", message: "limit is out of range: give 1 to 1000" } } };
+  if (!(to - from >= 1 && to - from <= 1000)) return { status: 400, body: { error: { code: "bad_parameter", message: "limit is out of range: give 1 to 1000" } } };
   return { runs: rows().slice(from, to).map((run) => ({ ...run })), next_page_token: to < rows().length ? String(to) : null };
 }
 
@@ -641,6 +641,58 @@ export const tests = {
         drawn(150, "once the added runs are read");
         equal(opened.text(".headline") + opened.text(".more"), said);
       });
+    }
+  }),
+
+  "\"Show 100 more\" pressed on two drawings of the list, between which a run started, leaves a list that is still read at each poll": onOpenPage(async (page) => {
+    const row = (name, written) => ({ run_id: "between-" + name, state: "active", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} });
+    let runs = Array.from({ length: 250 }, (_, n) => row(n, 1000 - n));
+    page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs, path) : runAnswers(path.split("/")[3])(path));
+    const answer = globalThis.fetch;
+    let held = [];
+    // The runs after a token are those of when they were asked for, and come once `held` is released.
+    globalThis.fetch = async (path, options) => {
+      const got = answer(path, options);
+      if (held && path.includes("page_token=")) await new Promise((resolve) => held.push(resolve));
+      return got;
+    };
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + text(".more") + text(".read-trouble");
+    const presses = [press()];
+    runs = [row("new", 2000), ...runs];
+    await shell.refresh();
+    presses.push(press());
+    equal(held.length, 2, "reads of the next runs");
+    for (const release of held.splice(0)) release();
+    held = null;
+    await Promise.all(presses);
+    equal(said(), "201 rows, Show 100 more", "both presses answered");
+    for (const poll of ["the next poll", "the one after"]) {
+      await shell.refresh();
+      equal(said(), "200 rows, Show 100 more", poll);
+    }
+  }),
+
+  "a press on \"Show 100 more\" that is answered with no run counts also where the runs shown fill whole answers of the listing": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 2150 }, (_, n) => ({ run_id: "whole-" + n, state: "active", last_step: 9, ranks: 1, status_written_ms: 3000 - n, incidents: {} }));
+    let moved = false;
+    page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) return runAnswers(path.split("/")[3])(path);
+      if (!moved) return listingOf(() => runs, path);
+      // Every status was written again after the listing, so its token names no run any more.
+      moved = false;
+      return { runs: [] };
+    });
+    const { main, shell } = await page.open({ view: "runs" }, { polls: false });
+    const rows = () => main.querySelectorAll(".run-cell").length;
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    for (const shown of [1000, 2000]) {
+      while (rows() < shown) await press();
+      moved = true;
+      await press();
+      await shell.refresh();
+      equal(rows(), shown + 100, "rows at the poll after the press with " + shown + " shown");
     }
   }),
 

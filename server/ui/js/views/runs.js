@@ -25,13 +25,14 @@ function runsPath(limit, token) {
 async function listRuns() {
   const listing = { runs: [], later: [], token: null };
   const held = () => listing.runs.length + listing.later.length;
+  let runs;
   do {
     const answer = await read(runsPath(PAGE + pages.more - held(), listing.token));
-    const runs = Array.isArray(answer.runs) ? answer.runs : [];
+    runs = Array.isArray(answer.runs) ? answer.runs : [];
     if (listing.token) listing.later.push(...runs);
     else listing.runs = runs;
     listing.token = answer.next_page_token || null;
-  } while (listing.token && held() < pages.runs.length);
+  } while (listing.token && held() < PAGE + pages.more && (runs.length === MOST || held() < pages.runs.length));
   return listing;
 }
 
