@@ -171,3 +171,32 @@ async fn a_cross_rank_object_answered_as_taken_outlives_a_kill() {
         "the status after the restart holds no duplicate_batches"
     );
 }
+
+/// A cross-rank object answered as taken is in the run's status also when the server held no status of the run: one
+/// killed before its first pass, and one so old that the start left it alone, which then reads abandoned.
+#[tokio::test]
+async fn a_cross_rank_object_of_a_run_with_no_status_is_in_the_status_written_for_it() {
+    for (run, hours) in [("cross-rank-new", 0), ("cross-rank-old", 100)] {
+        let dir = tempfile::tempdir().unwrap();
+        let first = start(dir.path(), by_hand()).await;
+        give(&first.ingest, run, 0, 1).await;
+        drop(first);
+        first_seen(dir.path(), run, hours);
+
+        let again = start(dir.path(), by_hand()).await;
+        again.ingest.restore_watchdog().await.unwrap();
+        again.ingest.put_cross_rank(run, duplicates()).await.unwrap();
+        again.ingest.write_watchdog().await;
+        assert!(
+            has_status(dir.path(), run),
+            "{run}: answered as taken, and the run has no status"
+        );
+        let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+        assert_eq!(
+            status["duplicate_batches"],
+            duplicates()["duplicate_batches"],
+            "{run}: answered as taken, and not in the run's status"
+        );
+        assert_eq!(status["abandoned"], json!(hours > 0), "{run}: {status}");
+    }
+}

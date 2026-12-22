@@ -28,8 +28,10 @@
 //! **Runs the server does not watch.** A report of a rank of a run let go of (finished, and settled past
 //! `evict_after`, or found finished at a start) is stored, and brings the run back as news of it does
 //! (`recall`, `told`), so its status is written again with the new report (a finished run let go of keeps
-//! its finished state). A run with no status this server knows of (the status file off) is stored and not
-//! held: nothing would read it.
+//! its finished state). A report of a run with no status this server knows of (the status file off) is stored and
+//! not held: nothing would read it. A cross-rank object is kept in no other file, so a run this server holds nothing
+//! of is taken up from what is stored of it and its status written with the object; with the status file off the
+//! object is kept nowhere.
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -261,6 +263,9 @@ impl Ingest {
                 error.message()
             );
             return Err(store_unavailable());
+        }
+        if self.watchdog.rank_keys(run_id).is_empty() && !self.remembered_let_go(&key) {
+            self.take_up_unwatched(run_id).await.map_err(store_refusal)?;
         }
         let version = self.next_intake_version();
         self.told(&key, Comeback::Same, || {

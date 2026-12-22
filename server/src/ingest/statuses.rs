@@ -142,6 +142,23 @@ impl Ingest {
         Ok(restored)
     }
 
+    /// Takes up a run this server neither holds nor remembers from what is stored of its ranks, for a status to be
+    /// written of it: as at a start, but a run given up by its age ([`Watchdog::given_up`]) is taken up too, gone for
+    /// as long, so that it reads abandoned and is let go of again. Nothing with the status file off.
+    ///
+    /// [`Watchdog::given_up`]: crate::watchdog::Watchdog::given_up
+    pub(super) async fn take_up_unwatched(&self, run_id: &str) -> Result<(), crate::storage::Error> {
+        if self.config.watchdog_interval.is_zero() {
+            return Ok(());
+        }
+        for (run_id, ranks) in self.stored_ranks(vec![run_id.to_string()]).await {
+            let ranks = ranks?;
+            let quiet = self.watchdog.given_up(&ranks).unwrap_or_default();
+            self.watchdog.take_up_stored(&run_id, ranks, quiet, Instant::now());
+        }
+        Ok(())
+    }
+
     /// What the store holds of each rank of `runs` the watchdog does not hold: its order of attempts and its newest
     /// part, 32 reads at a time. A run is an error when a read of it failed.
     async fn stored_ranks(
