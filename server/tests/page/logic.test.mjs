@@ -2,6 +2,7 @@
 // ribbon's layout, the order of runs and the sentences. Run by run.mjs; each test is a function that throws on a
 // failure.
 
+import { spawnSync } from "node:child_process";
 import * as L from "../../ui/js/logic.js";
 
 function equal(actual, expected, what) {
@@ -616,6 +617,16 @@ export const tests = {
     equal(L.niceTicks(0, 649, 5), [0, 200, 400, 600]);
     equal(L.niceTicks(0, 19, 4), [0, 5, 10, 15]);
     equal(L.niceTicks(7, 7, 4), [7]);
+    equal(L.niceTicks(0, 2, 7), [0, 1, 2], "a run of fewer steps than ticks fit");
+  },
+
+  "the ticks of a run of a few very large steps come to an end"() {
+    // In a process of its own with a small heap, since a loop without an end would take this one's memory.
+    const module = JSON.stringify(new URL("../../ui/js/logic.js", import.meta.url).href);
+    const code = "import(" + module + ").then((L) => console.log(JSON.stringify([1000, 2 ** 52, 2 ** 53].map((first) => L.niceTicks(first, first + 2, 8)))))";
+    const ran = spawnSync(process.execPath, ["--max-old-space-size=200", "-e", code], { timeout: 60000, encoding: "utf8" });
+    equal(ran.stdout.trim() || "no answer, ended by " + (ran.signal || "exit " + ran.status) + (/heap/i.test(ran.stderr) ? " at its heap limit" : ""),
+      JSON.stringify([[1000, 1001, 1002], [2 ** 52, 2 ** 52 + 1, 2 ** 52 + 2], [2 ** 53, 2 ** 53 + 2]]));
   },
 
   "the ribbon's spans sit at their steps between the same edges a chart uses"() {

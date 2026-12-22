@@ -5,12 +5,14 @@ import { earlierReports, hasCurrentReport, omittedWords, reportMatchesAttempt, u
 
 export function niceTicks(first, last, count) {
   if (!(last > first) || count < 1) return [first];
-  const raw = (last - first) / count;
+  const raw = Math.max(1, (last - first) / count);
   const power = Math.pow(10, Math.floor(Math.log10(raw)));
   const step = [1, 2, 5, 10].map((m) => m * power).find((size) => size >= raw) || 10 * power;
-  const ticks = [];
-  for (let at = Math.ceil(first / step) * step; at <= last; at += step) ticks.push(Math.round(at));
-  return ticks;
+  const start = Math.ceil(first / step) * step;
+  // From 2^53 on a tick's own number can round to the one before it.
+  const ticks = new Set();
+  for (let n = 0; start + n * step <= last; n += 1) ticks.add(start + n * step);
+  return [...ticks];
 }
 
 export function ribbonLayout(options) {
