@@ -202,6 +202,8 @@ def _drop_late(value: Any) -> None:
     if isinstance(value, dict):
         for key in ("rows_not_newer", "late_steps_confirmed"):
             value.pop(key, None)
+        if isinstance(value.get("summary"), str):
+            value["summary"] = "\n".join(line for line in value["summary"].splitlines() if "The server received" not in line)
         for item in value.values():
             _drop_late(item)
     elif isinstance(value, list):
