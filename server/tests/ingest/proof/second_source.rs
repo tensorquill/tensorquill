@@ -108,6 +108,46 @@ async fn a_refusal_after_both_files_were_told_is_named_from_the_second() {
     );
 }
 
+/// The first file again, after the second was told: a refusal is named from what this stream was told of the first,
+/// whether that was before the second was sent or with it, and not from what another stream was told of the same file.
+#[tokio::test]
+async fn a_refusal_of_the_first_file_after_the_second_was_told_is_named_from_the_first() {
+    for told_first in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = match told_first {
+            true => crate::lane_aa3_support::start(dir.path()).await,
+            false => crate::lane_aa3_support::start_with(dir.path(), held_config()).await,
+        };
+        let (one, two) = (file(0, 10), file(100, 10));
+        let mut put = client(&server.address).await;
+        for (source, lines) in [(&one, 6), (&two, 2)] {
+            put.send(source, 0, lines).await;
+            if told_first {
+                let told = put.next(Duration::from_secs(20)).await.unwrap().unwrap();
+                assert_eq!(told["end_byte_offset"].as_i64(), Some(source.starts[lines]));
+            }
+        }
+        if told_first {
+            let mut copy = client(&server.address).await;
+            copy.send(&one, 0, 7).await;
+            let told = copy.next(Duration::from_secs(20)).await.unwrap().unwrap();
+            assert_eq!(told["end_byte_offset"].as_i64(), Some(one.starts[7]));
+        }
+        put.send_untiled(&one, 6, 8).await;
+        let refusal = loop {
+            let reply = put.next(Duration::from_secs(20)).await.unwrap().unwrap();
+            if reply.get("refused").is_some() {
+                break reply;
+            }
+        };
+        assert_eq!(
+            named(&refusal),
+            [Some(one.starts[6]), Some(one.starts[6]), Some(one.starts[9])],
+            "told_first {told_first}: {refusal}"
+        );
+    }
+}
+
 /// The first batch of a second file refused, after the stream was told of the first: the server says nothing was told
 /// of the second.
 #[tokio::test]

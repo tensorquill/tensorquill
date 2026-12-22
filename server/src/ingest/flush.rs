@@ -104,6 +104,8 @@ impl Ingest {
                 if stream.ack.acknowledge(offset, put_result(&reply)) {
                     if last {
                         stream.ack.tally.told.fetch_max(offset, Ordering::SeqCst);
+                    } else if let Some(source) = &stream.source {
+                        buffer.note_told(&stream.ack.left(source), offset);
                     }
                     buffer
                         .proofs
