@@ -1,0 +1,285 @@
+//! Run IDs that differ only in the case of a letter, on a store that folds case (a local folder on macOS by default):
+//! `runs/run-a` and `runs/RUN-A` are one folder there, so the second run is refused before anything of it is taken, by
+//! name and with the reason. Until Dec 22, 2026 it was taken: its rows were stored in the first run's folder, judged
+//! against the first run's and answered as the first run's, and its status replaced the first run's.
+
+use std::collections::HashMap;
+
+use futures::future::BoxFuture;
+use futures::FutureExt;
+use object_store::memory::InMemory;
+use object_store::path::Path as StorePath;
+use object_store::{
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, PutMultipartOptions, PutOptions,
+    PutPayload, PutResult as StorePut,
+};
+
+use super::*;
+
+const OTHER: &str = "RUN-A";
+
+/// A store in memory that folds the case of its names as such a disk does: a name asked for in another case is the one
+/// first written.
+#[derive(Debug, Default)]
+struct Folding {
+    inner: InMemory,
+    /// Every folder and object by its path in lower case, as it was first written.
+    named: std::sync::Mutex<HashMap<String, StorePath>>,
+}
+
+impl std::fmt::Display for Folding {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Folding")
+    }
+}
+
+impl Folding {
+    fn found(&self, asked: &StorePath, write: bool) -> StorePath {
+        let mut named = self.named.lock().unwrap();
+        let mut found = StorePath::default();
+        for part in asked.parts() {
+            let path = found.join(part);
+            let lower = path.as_ref().to_ascii_lowercase();
+            found = match named.get(&lower) {
+                Some(first) => first.clone(),
+                None if write => named.entry(lower).or_insert(path).clone(),
+                None => path,
+            };
+        }
+        found
+    }
+}
+
+impl ObjectStore for Folding {
+    fn put_opts<'a, 'b, 'c>(
+        &'a self,
+        at: &'b StorePath,
+        payload: PutPayload,
+        opts: PutOptions,
+    ) -> BoxFuture<'c, object_store::Result<StorePut>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        async move { self.inner.put_opts(&self.found(at, true), payload, opts).await }.boxed()
+    }
+
+    fn put_multipart_opts<'a, 'b, 'c>(
+        &'a self,
+        at: &'b StorePath,
+        opts: PutMultipartOptions,
+    ) -> BoxFuture<'c, object_store::Result<Box<dyn MultipartUpload>>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        async move { self.inner.put_multipart_opts(&self.found(at, true), opts).await }.boxed()
+    }
+
+    fn get_opts<'a, 'b, 'c>(
+        &'a self,
+        at: &'b StorePath,
+        opts: GetOptions,
+    ) -> BoxFuture<'c, object_store::Result<GetResult>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        async move { self.inner.get_opts(&self.found(at, false), opts).await }.boxed()
+    }
+
+    fn delete_stream(
+        &self,
+        at: BoxStream<'static, object_store::Result<StorePath>>,
+    ) -> BoxStream<'static, object_store::Result<StorePath>> {
+        self.inner.delete_stream(at)
+    }
+
+    fn list(&self, prefix: Option<&StorePath>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
+        self.inner.list(prefix.map(|prefix| self.found(prefix, false)).as_ref())
+    }
+
+    fn list_with_delimiter<'a, 'b, 'c>(
+        &'a self,
+        prefix: Option<&'b StorePath>,
+    ) -> BoxFuture<'c, object_store::Result<ListResult>>
+    where
+        'a: 'c,
+        'b: 'c,
+        Self: 'c,
+    {
+        async move {
+            let prefix = prefix.map(|prefix| self.found(prefix, false));
+            self.inner.list_with_delimiter(prefix.as_ref()).await
+        }
+        .boxed()
+    }
+
+    fn copy_opts<'a, 'b, 'd, 'c>(
+        &'a self,
+        from: &'b StorePath,
+        to: &'d StorePath,
+        opts: CopyOptions,
+    ) -> BoxFuture<'c, object_store::Result<()>>
+    where
+        'a: 'c,
+        'b: 'c,
+        'd: 'c,
+        Self: 'c,
+    {
+        async move {
+            self.inner
+                .copy_opts(&self.found(from, false), &self.found(to, true), opts)
+                .await
+        }
+        .boxed()
+    }
+}
+
+/// Steps of rank 0 of `run`, with their proof columns, and the metadata they go with.
+fn rows_of(run: &str, steps: std::ops::Range<i64>) -> (RecordBatch, String) {
+    let (start, end) = (steps.start, steps.end);
+    let batch = batch(0, steps);
+    let mut columns = batch.columns().to_vec();
+    columns[1] = Arc::new(StringArray::from(vec![run; batch.num_rows()]));
+    let batch = RecordBatch::try_new(batch.schema(), columns).unwrap();
+    let metadata = v3_metadata(run, 0, start, end, batch.num_rows()).to_string();
+    (proved(&batch, start, end), metadata)
+}
+
+/// Sends steps of `run` on a stream of its own and ends it: `Ok` once they are stored, or the refusal.
+async fn send(server: &TestServer, run: &str, steps: std::ops::Range<i64>) -> Result<(), String> {
+    let (batch, metadata) = rows_of(run, steps);
+    let mut put = crate::lane_aa3_support::open(&server.address, run, 0, batch.schema()).await;
+    put.send_meta(batch, &metadata).await;
+    match tokio::time::timeout(SLOW_BOUND, put.reply()).await.expect("no reply") {
+        Ok(_) => Ok(()),
+        Err(status) => Err(format!("{:?}: {}", status.code(), status.message())),
+    }
+}
+
+async fn beat(server: &TestServer, run: &str) -> Result<(), String> {
+    let body = serde_json::json!({"run_id": run, "rank": 0, "phase": "train", "interval_seconds": 15.0}).to_string();
+    let mut answers = match client(server).await.do_action(Action::new("heartbeat", body)).await {
+        Ok(answers) => answers,
+        Err(error) => return Err(error.to_string()),
+    };
+    match answers.next().await {
+        Some(Err(error)) => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
+/// A server on `store` that stores every batch as it comes, the store's ID read first as the binary reads it before it
+/// listens.
+async fn started(store: Arc<dyn ObjectStore>) -> TestServer {
+    let config = IngestConfig {
+        flush_steps: 1,
+        ..manual()
+    };
+    let server = start_on(store, config, None).await;
+    server.ingest.store_id().await.unwrap();
+    server
+}
+
+/// The folders directly under `runs/`, as written.
+async fn run_folders(store: &Arc<dyn ObjectStore>) -> Vec<String> {
+    let listed = store.list_with_delimiter(Some(&StorePath::from("runs"))).await.unwrap();
+    listed
+        .common_prefixes
+        .iter()
+        .map(|folder| folder.filename().unwrap().to_string())
+        .collect()
+}
+
+#[tokio::test]
+async fn a_second_run_id_that_shares_the_firsts_folder_is_refused_and_leaves_the_first_as_it_was() {
+    refused_beside_the_first(Arc::new(Folding::default())).await;
+}
+
+/// The same on this machine's own disk, where it folds case (macOS by default, not Linux).
+#[tokio::test]
+async fn a_second_run_id_is_refused_on_a_local_disk_that_folds_case() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("Folds")).unwrap();
+    if !dir.path().join("fOLDS").exists() {
+        eprintln!("not run: this disk tells the cases of a letter apart");
+        return;
+    }
+    refused_beside_the_first(Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap())).await;
+}
+
+async fn refused_beside_the_first(store: Arc<dyn ObjectStore>) {
+    let storage = Storage::new(store.clone(), "".into());
+    // The first pass learns of `run-a` from its stream, the second, a server started again, from its folder.
+    for steps in [0..3, 3..6] {
+        let server = started(store.clone()).await;
+        if steps.start == 0 {
+            send(&server, RUN, steps.clone()).await.unwrap();
+        }
+        let refused = send(&server, OTHER, 7..9).await.expect_err("the second run was taken");
+        assert!(refused.starts_with("InvalidArgument"), "{refused}");
+        assert!(refused.contains(OTHER) && refused.contains(RUN), "{refused}");
+        let refused = beat(&server, OTHER).await.expect_err("the second run's beat was taken");
+        assert!(refused.contains(OTHER) && refused.contains(RUN), "{refused}");
+        let (batch, metadata) = rows_of(OTHER, 7..9);
+        let mut folder = server.ingest.folder_rows(OTHER, 0).unwrap();
+        let refused = folder
+            .put(batch, metadata.as_bytes())
+            .await
+            .expect_err("taken from a folder");
+        assert_eq!(refused.code(), Code::InvalidArgument);
+
+        // The first run goes on, and its status is its own.
+        send(&server, RUN, steps.clone()).await.unwrap();
+        beat(&server, RUN).await.unwrap();
+        server.ingest.write_watchdog().await;
+        // A folder's rank with no beat file is told to the watchdog with nothing asked of the store first; its run's
+        // status is not written over the first run's either.
+        server
+            .ingest
+            .folder_liveness(OTHER, 0, Some("no beat file"))
+            .await
+            .unwrap();
+        server.ingest.write_watchdog().await;
+        assert_eq!(run_folders(&store).await, [RUN]);
+        assert_eq!(storage.read_status(RUN).await.unwrap().unwrap()["run_id"], RUN);
+        let mut stored = Vec::new();
+        for part in storage.rank_parts(RUN, 0).await.unwrap() {
+            for rows in storage.read_part(&part.location).await.unwrap() {
+                let step = rows.column_by_name("step").unwrap();
+                stored.extend_from_slice(step.as_any().downcast_ref::<Int64Array>().unwrap().values());
+            }
+        }
+        stored.sort_unstable();
+        assert_eq!(stored, (0..steps.end).collect::<Vec<_>>());
+    }
+}
+
+/// Two streams that open at once, each the first of its run: one is taken, whichever it is, and the other refused.
+#[tokio::test]
+async fn of_two_such_runs_that_start_at_once_one_is_taken() {
+    let store = Arc::new(Folding::default());
+    let server = started(store.clone()).await;
+    let (one, two) = tokio::join!(send(&server, RUN, 0..3), send(&server, OTHER, 0..3));
+    let refused = [one, two].into_iter().filter_map(Result::err).collect::<Vec<_>>();
+    assert!(
+        refused.len() == 1 && refused[0].starts_with("InvalidArgument"),
+        "{refused:?}"
+    );
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await.len(), 1);
+}
+
+/// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
+#[tokio::test]
+async fn where_the_store_tells_cases_apart_both_runs_are_taken() {
+    let store = TestStore::new();
+    let server = started(store.clone()).await;
+    send(&server, RUN, 0..3).await.unwrap();
+    send(&server, OTHER, 0..3).await.unwrap();
+    beat(&server, OTHER).await.unwrap();
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER, RUN]);
+}

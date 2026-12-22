@@ -136,12 +136,17 @@ async fn open_at(address: &str, run_id: &str, rank: i32, token: Option<&str>) ->
 /// Opens a stream whose batches have `schema` and the five proof columns of batch metadata version 3 after it
 /// (`lane_aa3_support::proved`), which `Put::send_with_metadata` gives each batch.
 async fn open_with(address: &str, run_id: &str, rank: i32, token: Option<&str>, schema: Arc<Schema>) -> Put {
-    let schema = proved(&RecordBatch::new_empty(schema), 0, 0).schema();
     let channel = Channel::from_shared(address.to_string())
         .unwrap()
         .connect()
         .await
         .unwrap();
+    open_over(channel, run_id, rank, token, schema).await
+}
+
+/// [`open_with`] over the connection `channel`.
+async fn open_over(channel: Channel, run_id: &str, rank: i32, token: Option<&str>, schema: Arc<Schema>) -> Put {
+    let schema = proved(&RecordBatch::new_empty(schema), 0, 0).schema();
     let mut client = FlightClient::new(channel);
     if let Some(token) = token {
         client.add_header("authorization", &format!("Bearer {token}")).unwrap();
@@ -500,6 +505,8 @@ mod store {
         pub hold_parts: AtomicBool,
         /// How many writes of a `part-*` object have waited on `hold_parts`.
         pub held_parts: AtomicUsize,
+        /// While set, a write of a rank's `attempts.json` waits before it is stored.
+        pub hold_orders: AtomicBool,
         /// Writes given up before they ended: their future was dropped (a task aborted) while it waited.
         pub abandoned_puts: AtomicUsize,
     }
@@ -572,6 +579,9 @@ mod store {
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_puts.fetch_add(1, Ordering::SeqCst);
                     self.wait().await;
+                    while self.knobs.hold_orders.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
                     let fail = self
                         .knobs
                         .fail_order_puts
@@ -649,12 +659,15 @@ mod store {
             Self: 'async_trait,
         {
             async move {
+                // In capitals too: a server asks by them whether the store folds case.
+                if location.as_ref().eq_ignore_ascii_case("store.json") {
+                    if !options.head {
+                        self.knobs.store_id_gets.fetch_add(1, Ordering::SeqCst);
+                    }
+                    return self.inner.get_opts(location, options).await;
+                }
                 if options.head {
                     self.knobs.heads.fetch_add(1, Ordering::SeqCst);
-                }
-                if location.as_ref() == "store.json" {
-                    self.knobs.store_id_gets.fetch_add(1, Ordering::SeqCst);
-                    return self.inner.get_opts(location, options).await;
                 }
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_gets.fetch_add(1, Ordering::SeqCst);
@@ -788,6 +801,7 @@ mod review6_store;
 mod round3_store;
 mod round5_store;
 mod round6_store;
+mod run_id_case;
 mod store_writes;
 mod streams;
 mod watchdog;

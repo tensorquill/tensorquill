@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::decode::{DecodedFlightData, DecodedPayload};
 use arrow_flight::FlightData;
+use bytes::Bytes;
 use futures::StreamExt;
 use tonic::{Status, Streaming};
 
@@ -19,10 +20,46 @@ use tonic::{Status, Streaming};
 use super::injected;
 use super::{
     after_a_fault, batch_metadata, check_unique_fields, end_keys, keepalive_of, parse_descriptor, proving, put_result,
-    AckSender, Comeback, Decoder, Ingest, Key, OpenStream, Reservation, StreamTally, MANIFEST_MAX_BYTES,
+    AckSender, Comeback, Decoder, InHand, Ingest, Key, OpenStream, Reservation, StreamTally, MANIFEST_MAX_BYTES,
 };
 use crate::lock::locked;
 use crate::watchdog::{RankEnd, StreamClose};
+
+/// Gives back what the quota still holds for the batch in hand ([`InHand`]) when its take ends, however it ends.
+struct TakenWhole<'a>(&'a StreamTally);
+
+impl Drop for TakenWhole<'_> {
+    fn drop(&mut self) {
+        *locked(&self.0.in_hand) = InHand::default();
+    }
+}
+
+/// The most acknowledgements that wait on a stream's response before nothing more of the stream is read, and how long
+/// they may all wait before the stream is ended: it holds its last message's share of the receive budget meanwhile.
+const UNTAKEN_MOST: usize = 1024;
+const UNTAKEN_WAIT: Duration = Duration::from_secs(10);
+
+/// Waits while [`UNTAKEN_MOST`] acknowledgements of the stream wait to be sent: its sender reads none, so HTTP/2's
+/// window for them is full. An error when it takes none of them in [`UNTAKEN_WAIT`]. Until Dec 22, 2026 the stream was
+/// read on and an answer kept for every batch, 100,000 for as many store questions.
+async fn acknowledgements_taken(ack: &AckSender) -> Result<(), Status> {
+    let tally = &ack.tally;
+    let room = async {
+        while tally.untaken.load(Ordering::SeqCst) >= UNTAKEN_MOST {
+            tally.taken.notified().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = room => Ok(()),
+        () = ack.responses.closed() => Ok(()),
+        () = tokio::time::sleep(UNTAKEN_WAIT) => Err(Status::resource_exhausted(format!(
+            "{UNTAKEN_MOST} acknowledgements wait to be sent and the sender took none in {} s: read them while sending; \
+             what they cover is stored, and what follows is to be sent again",
+            UNTAKEN_WAIT.as_secs()
+        ))),
+    }
+}
 
 impl Ingest {
     /// A `DoPut` stream ended, with `status` (`None`: cleanly, once the request had ended). One line
@@ -124,6 +161,9 @@ impl Ingest {
             buffer.owed.remove(at);
         }
         proving::forget(&mut buffer, ack.id);
+        if buffer.batches.is_empty() && buffer.scalars.batches.is_empty() {
+            self.note_gone(key, &mut buffer);
+        }
     }
 
     pub(super) async fn run_stream(
@@ -141,6 +181,9 @@ impl Ingest {
         let mut queued_charge = Reservation::default();
         let mut ended = false;
         loop {
+            if !ended {
+                acknowledgements_taken(ack).await?;
+            }
             let message = match queued.take() {
                 Some(message) => {
                     queued_charge.release();
@@ -160,6 +203,7 @@ impl Ingest {
             if key.is_none() {
                 if let Some(descriptor) = &message.inner.flight_descriptor {
                     let parsed = parse_descriptor(descriptor)?;
+                    self.own_folder(&parsed.0)?;
                     self.told(&parsed, Comeback::Unknown, || {
                         self.watchdog.stream_opened(&parsed, Instant::now())
                     });
@@ -185,6 +229,7 @@ impl Ingest {
                 .ok_or_else(|| Status::invalid_argument("the first message needs a FlightDescriptor"))?;
             let inner = &message.inner;
             let allowance = inner.data_header.len() + inner.data_body.len() + inner.app_metadata.len();
+            let _in_hand = TakenWhole(tally);
             let mut armed = false;
             let take = self.take_batch(
                 key,
@@ -200,7 +245,7 @@ impl Ingest {
                     biased;
                     taken = &mut take => break taken?,
                     _ = tokio::time::sleep(Duration::from_millis(20)), if queued.is_none() && !ended && !armed => {
-                        armed = self.quota_room(allowance);
+                        armed = self.room_ahead(allowance, tally);
                     }
                     next = stream.next(), if queued.is_none() && !ended && armed => match next {
                         None => ended = true,
@@ -260,6 +305,7 @@ impl Ingest {
         app_metadata: &[u8],
         ack: &AckSender,
     ) -> Result<(bool, Option<RankEnd>), Status> {
+        self.own_folder(&key.0)?;
         let mut metadata = batch_metadata(key, app_metadata)?;
         check_unique_fields(&batch)?;
         if let Some(keepalive) = keepalive_of(&batch, &metadata) {
@@ -318,8 +364,8 @@ impl Ingest {
         ack.keepalive.offer(put_result(&reply));
     }
 
-    /// Writes `runs/<run_id>/run.json` when the manifest is new for this run or differs from
-    /// the one last written (a run started again under its run ID). The folder comes from the
+    /// Writes `runs/<run_id>/run.json`, the manifest's text as it was sent, when it is new for this run or differs
+    /// from the one last written (a run started again under its run ID). The folder comes from the
     /// stream's descriptor, never from the manifest. One that is not an object, names another
     /// run or is too large is left out with a line on stderr, and so is a failed write, which
     /// the next stream's first batch tries again.
@@ -347,20 +393,20 @@ impl Ingest {
             crate::say_err!("tensorquill-server: the run manifest sent for {run_id} names another run; not stored");
             return;
         }
-        let text = manifest.to_string();
-        if text.len() > MANIFEST_MAX_BYTES {
+        let compact = manifest.to_string().len();
+        if compact > MANIFEST_MAX_BYTES {
             crate::say_err!(
-                "tensorquill-server: the run manifest of {run_id} is {} bytes (limit {MANIFEST_MAX_BYTES}); not stored",
-                text.len()
+                "tensorquill-server: the run manifest of {run_id} is {compact} bytes (limit {MANIFEST_MAX_BYTES}); not stored"
             );
             return;
         }
-        if locked(&self.manifests).get(run_id) == Some(&text) {
+        if locked(&self.manifests).get(run_id).is_some_and(|last| last == raw_text) {
             return;
         }
-        match self.storage.write_manifest(run_id, &manifest).await {
+        let text = Bytes::copy_from_slice(raw_text.as_bytes());
+        match self.storage.write_manifest_text(run_id, text).await {
             Ok(()) => {
-                locked(&self.manifests).insert(run_id.to_string(), text);
+                locked(&self.manifests).insert(run_id.to_string(), raw_text.to_string());
             }
             Err(error) => crate::say_err!("tensorquill-server: cannot write the run manifest of {run_id}: {error}"),
         }

@@ -24,6 +24,7 @@ mod documents;
 mod footer;
 mod listing;
 mod names;
+mod run_names;
 mod staging;
 
 pub use attempts::{AttemptEntry, AttemptOrder, PlacedBy, ATTEMPTS_FILE};
@@ -33,6 +34,7 @@ pub(crate) use footer::{leaf_index, FooterSuffixFetch, ObjectFile, FOOTER_PREFET
 pub use listing::{ObjectFamily, RankObject, StoredPart, StoredParts};
 pub(crate) use names::{attempt_of, is_part, is_scalars, name_seqs, name_steps};
 pub use proofs::{PartProofs, ProofPlace, ProofRow, PLACE_COLUMNS, RECORD_SHA256};
+pub use run_names::RunIdTaken;
 pub use staging::{remove_staging, staged_object, StagingSwept};
 
 #[cfg(test)]
@@ -136,6 +138,8 @@ pub struct Storage {
     /// The catalog's events (`WAVE_AN_CONTRACT.md` section 1.4): one offered after each put has
     /// returned. None for a storage made without them, which sends nothing (every test).
     events: Option<CatalogEvents>,
+    /// Which run each folder belongs to, where the store folds case ([`Storage::own_folder`]).
+    run_names: Arc<tokio::sync::OnceCell<run_names::RunNames>>,
 }
 
 impl Storage {
@@ -144,6 +148,7 @@ impl Storage {
             store,
             root,
             events: None,
+            run_names: Arc::default(),
         }
     }
 
@@ -284,9 +289,11 @@ impl Storage {
     /// Until Nov 20, 2026 it wrote plainly and read back, and two servers starting at once could each
     /// read back their own ID and acknowledge two IDs for one store. A `store.json` that is not a store
     /// ID is an error, never replaced: replacing it would make every sender start its file again for
-    /// nothing.
+    /// nothing. Which run each folder belongs to is learned here too, where the store folds case
+    /// ([`Storage::own_folder`]).
     pub async fn store_id(&self) -> Result<String, Error> {
         let id = self.store_id_unoffered().await?;
+        self.load_run_names().await?;
         self.offer(|| CatalogEvent::StoreId { store_id: id.clone() });
         Ok(id)
     }

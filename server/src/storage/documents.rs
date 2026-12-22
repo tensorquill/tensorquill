@@ -23,8 +23,9 @@ pub const MANIFEST_FILE: &str = "run.json";
 impl Storage {
     /// Replaces `runs/<run_id>/watchdog.json`, the run's progress status. One `PUT`: a reader
     /// sees the old document or the new one, never a mixture, on local disk (`object_store`
-    /// writes a temporary file and renames it), S3 and GCS alike.
+    /// writes a temporary file and renames it), S3 and GCS alike. Never another run's ([`Storage::own_folder`]).
     pub async fn write_status(&self, run_id: &str, document: &serde_json::Value) -> Result<(), Error> {
+        self.own_folder(run_id)?;
         let path = self.status_path(run_id);
         let bytes = Bytes::from(serde_json::to_vec_pretty(document)?);
         self.store.put(&path, PutPayload::from(bytes.clone())).await?;
@@ -60,17 +61,23 @@ impl Storage {
         }
     }
 
-    /// Replaces `runs/<run_id>/run.json`, the run's manifest: its project, name and setup, as
-    /// rank 0's sender gave it.
-    pub async fn write_manifest(&self, run_id: &str, document: &serde_json::Value) -> Result<(), Error> {
+    /// Replaces `runs/<run_id>/run.json`, the run's manifest: its project, name and setup. `text` is stored as it is,
+    /// as rank 0's sender gave it (one JSON object, checked by the caller), so that a value this server's parser would
+    /// change, an integer past 64 bits, is read back as it was sent.
+    pub async fn write_manifest_text(&self, run_id: &str, text: Bytes) -> Result<(), Error> {
         let path = self.manifest_path(run_id);
-        let bytes = Bytes::from(serde_json::to_vec_pretty(document)?);
-        self.store.put(&path, PutPayload::from(bytes.clone())).await?;
+        self.store.put(&path, PutPayload::from(text.clone())).await?;
         self.offer(|| CatalogEvent::Manifest {
             run_id: run_id.to_string(),
-            document: bytes,
+            document: text,
         });
         Ok(())
+    }
+
+    /// [`Storage::write_manifest_text`] of `document`, written as pretty JSON; for tests and tools.
+    pub async fn write_manifest(&self, run_id: &str, document: &serde_json::Value) -> Result<(), Error> {
+        self.write_manifest_text(run_id, Bytes::from(serde_json::to_vec_pretty(document)?))
+            .await
     }
 
     fn manifest_path(&self, run_id: &str) -> Path {

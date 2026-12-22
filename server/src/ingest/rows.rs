@@ -103,8 +103,8 @@ impl Ingest {
             (told, told)
         } else if (0..end_byte_offset).contains(&claimed) {
             let held_past = source
-                .and_then(|source| buffer.told_by_source.get(source))
-                .is_some_and(|told| *told >= end_byte_offset);
+                .and_then(|source| buffer.told_by_source.iter().find(|(of, _)| of == source))
+                .is_some_and(|(_, told)| *told >= end_byte_offset);
             (0, if held_past { end_byte_offset } else { claimed })
         } else {
             (0, 0)
@@ -324,7 +324,8 @@ fn refuse_negative_steps(batch: &RecordBatch) -> Result<(), Status> {
 }
 
 /// Splits a batch into runs of consecutive rows with the same `attempt`. A batch from a
-/// sender that predates attempts has no such column and is attempt 0.
+/// sender that predates attempts has no such column and is attempt 0. Of a batch of several runs each is a copy, not a
+/// slice, which would keep the whole message in memory, and be charged for it, while the run waits in the buffer.
 fn split_by_attempt(batch: RecordBatch) -> Result<Vec<(i64, RecordBatch)>, Status> {
     let Some(column) = batch.column_by_name("attempt") else {
         return Ok(vec![(0, batch)]);
@@ -338,13 +339,20 @@ fn split_by_attempt(batch: RecordBatch) -> Result<Vec<(i64, RecordBatch)>, Statu
     if attempts.iter().any(|attempt| *attempt < 0) {
         return Err(Status::invalid_argument("column `attempt` holds a negative value"));
     }
+    let Some(first) = attempts.first().copied() else {
+        return Ok(Vec::new());
+    };
+    if attempts.iter().all(|attempt| *attempt == first) {
+        return Ok(vec![(first, batch)]);
+    }
     let mut runs = Vec::new();
     let mut start = 0;
-    for row in 1..=attempts.len() {
-        if row == attempts.len() || attempts[row] != attempts[start] {
-            runs.push((attempts[start], batch.slice(start, row - start)));
-            start = row;
-        }
+    for run in attempts.chunk_by(|one, next| one == next) {
+        let end = start + run.len();
+        let rows: Vec<usize> = (start..end).collect();
+        let copy = crate::proof::take_rows(&batch, &rows).map_err(Status::internal)?;
+        runs.push((run[0], copy));
+        start = end;
     }
     Ok(runs)
 }

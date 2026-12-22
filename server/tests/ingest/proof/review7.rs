@@ -107,7 +107,8 @@ impl ObjectStore for Hide {
         'b: 'c,
         Self: 'c,
     {
-        if options.head {
+        // Not the one a server asks once of `store.json` in capitals, to learn whether the store folds case.
+        if options.head && !location.as_ref().eq_ignore_ascii_case("store.json") {
             self.heads.fetch_add(1, Ordering::SeqCst);
         }
         self.inner.get_opts(location, options)

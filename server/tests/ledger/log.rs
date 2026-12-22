@@ -442,6 +442,39 @@ async fn the_listings_of_a_rank_do_not_take_ledger_entries() {
     assert_eq!(storage.rank_objects("r", 0).await.unwrap().len(), 1);
 }
 
+/// An entry past 64 MiB is read back as it was written: whatever `append` writes, the next open reads. A gzip copy of
+/// a records file of 200,000 lines, sent after the plain file, makes one of 70,992,370 bytes (a finding a row). Until
+/// Dec 22, 2026 an entry over 64 MiB was written and then refused at every open, so after a restart the attempt took no
+/// more rows. Here the entry's bytes are in the names of its sources, which are written and read faster than findings.
+#[tokio::test]
+async fn an_entry_past_64_mib_is_read_back_by_the_next_open() {
+    let double = Double::memory();
+    let storage = storage(double.clone());
+    let receipts: BTreeMap<String, Vec<[i64; 2]>> = (0..65)
+        .map(|n| (format!("{n:02}{}", "a".repeat(1 << 20)), vec![[n, n + 1]]))
+        .collect();
+    let additions = Additions {
+        receipts: receipts.clone(),
+        ..Additions::default()
+    };
+    open(&storage, "a").await.append(additions).await.unwrap();
+    let size = double
+        .head(&Path::from(format!("{LEDGER}/{:020}.json", 1)))
+        .await
+        .unwrap()
+        .size;
+    assert!(size > 64 << 20, "{size} bytes");
+    let again = Ledger::open(&storage, "r", 0, 1, writer("b")).await;
+    let again = again.unwrap_or_else(|error| panic!("the entry this ledger wrote is not read: {error}"));
+    assert!(again.state().receipts == receipts);
+    // And the ledger goes on from it.
+    let mut again = again;
+    assert!(matches!(
+        again.append(receipt("s", 0, 10)).await.unwrap(),
+        Appended::Written { n: 2, .. }
+    ));
+}
+
 /// An entry that is not this server's version is an error that names it, never read as empty.
 #[tokio::test]
 async fn an_entry_of_another_version_is_an_error() {

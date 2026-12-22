@@ -16,7 +16,8 @@ use tonic::Status;
 use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refused_at,
-    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer, Taken,
+    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer,
+    StreamTally, Taken,
 };
 use crate::lock::locked;
 use crate::storage::{AttemptOrder, ObjectFamily};
@@ -152,7 +153,16 @@ impl Ingest {
         let owner = self.watchdog.owner(key);
         let mut taken = Taken::default();
         if let Err(status) = self
-            .take_pieces(key, owner, pieces, scalar_pieces, &mut buffer, &mut taken, &checked)
+            .take_pieces(
+                key,
+                owner,
+                pieces,
+                scalar_pieces,
+                &mut buffer,
+                &mut taken,
+                &checked,
+                &ack.tally,
+            )
             .await
         {
             proving::abandon(&mut buffer);
@@ -252,7 +262,8 @@ impl Ingest {
 
     /// Takes a batch's pieces into the rank's buffer, its step rows' pieces and then its scalar-only
     /// rows' (`accept`), and keeps in `taken` what each piece taken was, so that a piece that cannot
-    /// be taken leaves the caller knowing what the pieces before it were.
+    /// be taken leaves the caller knowing what the pieces before it were and what of it was kept before it
+    /// failed (its repeated rows are judged after its new rows are in the buffer, and that can fail).
     #[allow(clippy::too_many_arguments)]
     async fn take_pieces(
         &self,
@@ -263,10 +274,13 @@ impl Ingest {
         buffer: &mut RankBuffer,
         taken: &mut Taken,
         checked: &proving::BatchProof,
+        tally: &StreamTally,
     ) -> Result<(), Status> {
         for (attempt, batch) in pieces {
-            let (kept, not_newer) = self.accept_attempt(key, attempt, batch, buffer, checked).await?;
-            taken.not_newer += not_newer;
+            let mut kept = None;
+            let judged = self
+                .accept_attempt(key, attempt, batch, buffer, checked, &mut kept, tally)
+                .await;
             taken.kept |= kept.is_some();
             if let Some((last, rows)) = kept {
                 taken.kept_attempt = Some(attempt);
@@ -276,14 +290,18 @@ impl Ingest {
                     taken.superseded += rows as u64;
                 }
             }
+            taken.not_newer += judged?;
         }
         for (attempt, batch) in scalar_pieces {
-            let (not_newer, kept) = self.accept_scalars(key, attempt, batch, buffer, checked).await?;
-            taken.scalars_not_newer += not_newer;
+            let mut kept = false;
+            let judged = self
+                .accept_scalars(key, attempt, batch, buffer, checked, &mut kept, tally)
+                .await;
             taken.kept |= kept;
             if kept {
                 taken.kept_attempt = Some(attempt);
             }
+            taken.scalars_not_newer += judged?;
         }
         Ok(())
     }
@@ -347,9 +365,9 @@ impl Ingest {
         self.load_watermark(key, attempt, family, buffer).await
     }
 
-    /// Buffers the new rows of a batch whose rows all belong to one attempt. Returns the last step
-    /// and the rows kept, if any, and how many rows were not kept because their step was not newer,
-    /// less those sent again (`Ingest::judge`).
+    /// Buffers the new rows of a batch whose rows all belong to one attempt, and gives in `kept` the last step and
+    /// the rows kept, if any, once they are in the buffer, whatever fails after it. Returns how many rows were not
+    /// kept because their step was not newer, less those sent again (`Ingest::judge`).
     ///
     /// Of those, the steps confirmed to have arrived out of order inside the buffered part (L30,
     /// contract section 6) are taken into `RankBuffer::late_steps`, to be counted when the part is
@@ -360,6 +378,7 @@ impl Ingest {
     /// part is open adds nothing; and one sent again after the part is stored is at or below the
     /// next part's base. They are taken only where the batch's rows are, after every flush that can
     /// fail, so a batch refused and sent again is not counted twice.
+    #[allow(clippy::too_many_arguments)]
     async fn accept_attempt(
         &self,
         key: &Key,
@@ -367,7 +386,9 @@ impl Ingest {
         batch: RecordBatch,
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
-    ) -> Result<(Option<(i64, usize)>, u64), Status> {
+        kept: &mut Option<(i64, usize)>,
+        tally: &StreamTally,
+    ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Part, buffer).await?;
         let sent = batch.clone();
         let (batch, first, last, discarded, discarded_rows) = keep_new_rows(key, batch, watermark)?;
@@ -400,12 +421,12 @@ impl Ingest {
             {
                 self.flush(key, buffer).await?;
             }
-            let bytes = batch_bytes(&batch)?;
-            let reserved = match self.reserve(bytes) {
+            let bytes = batch_bytes(&batch);
+            let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
                 Some(reserved) => reserved,
                 None => {
                     self.flush(key, buffer).await?;
-                    self.reserve(bytes)
+                    self.reserve_rows(bytes, tally, &mut buffer.proofs)
                         .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
                 }
             };
@@ -429,6 +450,7 @@ impl Ingest {
             buffer.proofs.reconcile_unacknowledged(&self.used);
             buffer.batches.push(batch);
             buffer.note_held();
+            *kept = Some((last, rows));
             let (holding, not_newer) = self
                 .judge(
                     key,
@@ -441,7 +463,7 @@ impl Ingest {
                 )
                 .await?;
             self.hold_judgements(key, ObjectFamily::Part, holding, buffer).await?;
-            return Ok((Some((last, rows)), not_newer));
+            return Ok(not_newer);
         }
         buffer.late_steps.append(&mut late);
         let (holding, not_newer) = self
@@ -456,15 +478,17 @@ impl Ingest {
             )
             .await?;
         self.hold_judgements(key, ObjectFamily::Part, holding, buffer).await?;
-        Ok((None, not_newer))
+        Ok(not_newer)
     }
 
     /// Buffers the new scalar-only rows of a batch whose rows all belong to one attempt
     /// (`WAVE_AL_CONTRACT.md` section 4.5), and returns how many were not kept because their `seq` was
-    /// not newer, less those sent again (`Ingest::judge`). They are kept apart from the step rows, so they never raise the step watermark (D8)
+    /// not newer, less those sent again (`Ingest::judge`); `kept` is set once any are in the buffer, whatever fails
+    /// after it. They are kept apart from the step rows, so they never raise the step watermark (D8)
     /// and are never progress. A row is deduplicated by `(run_id, rank, attempt, seq)`: one at or
     /// below the attempt's `seq` watermark, or not above the rows before it, is dropped, so a replay
     /// stores nothing twice.
+    #[allow(clippy::too_many_arguments)]
     async fn accept_scalars(
         &self,
         key: &Key,
@@ -472,7 +496,9 @@ impl Ingest {
         batch: RecordBatch,
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
-    ) -> Result<(u64, bool), Status> {
+        kept: &mut bool,
+        tally: &StreamTally,
+    ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Scalars, buffer).await?;
         let sent = batch.clone();
         let (batch, first, last, _, discarded_rows) = keep_new_seqs(key, batch, watermark)?;
@@ -490,7 +516,7 @@ impl Ingest {
                 .await?;
             self.hold_judgements(key, ObjectFamily::Scalars, holding, buffer)
                 .await?;
-            return Ok((not_newer, false));
+            return Ok(not_newer);
         }
         if buffer.scalars.sealed {
             self.flush(key, buffer).await?;
@@ -503,12 +529,12 @@ impl Ingest {
         {
             self.flush(key, buffer).await?;
         }
-        let bytes = batch_bytes(&batch)?;
-        let reserved = match self.reserve(bytes) {
+        let bytes = batch_bytes(&batch);
+        let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
             Some(reserved) => reserved,
             None => {
                 self.flush(key, buffer).await?;
-                self.reserve(bytes)
+                self.reserve_rows(bytes, tally, &mut buffer.proofs)
                     .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
             }
         };
@@ -533,6 +559,7 @@ impl Ingest {
         scalars.rows += batch.num_rows();
         scalars.bytes.absorb(reserved);
         scalars.batches.push(batch);
+        *kept = true;
         let (holding, not_newer) = self
             .judge(
                 key,
@@ -546,7 +573,7 @@ impl Ingest {
             .await?;
         self.hold_judgements(key, ObjectFamily::Scalars, holding, buffer)
             .await?;
-        Ok((not_newer, true))
+        Ok(not_newer)
     }
 
     /// Reads the rank's order from the store once since this server took it up: its
@@ -578,8 +605,10 @@ impl Ingest {
     /// rows that `claim`'s process sent, just before it. A new place is written to `attempts.json`
     /// before anything of it is taken: when the write fails, nothing is placed and the caller is
     /// refused with `UNAVAILABLE`, which its sender retries (decided Nov 19, 2026). The order the
-    /// server acknowledged is then always the one a restarted server reads.
+    /// server acknowledged is then always the one a restarted server reads. A run whose folder is another run's is
+    /// refused first (a folder's beat or end marker comes here with nothing before it).
     pub(super) async fn place(&self, key: &Key, claim: Option<i64>, rows: &[i64]) -> Result<(), Status> {
+        self.own_folder(&key.0)?;
         let lock = locked(&self.order_locks).entry(key.clone()).or_default().clone();
         let _held = lock.lock().await;
         self.load_order(key).await?;

@@ -106,3 +106,175 @@ async fn rows_held_before_a_typed_refusal_are_stored_so_a_reset_after_it_loses_n
     assert_eq!(next.flush().await.unwrap(), Some(70));
     assert_eq!(stored_steps(dir.path(), run), vec![0, 1, 2, 3, 4]);
 }
+
+/// Every Arrow type, in a column of its own and inside a list, a struct and a map, is refused by
+/// `drop_unstorable_rows` exactly when `parquet`'s writer cannot write it, by an error or by a panic: a type it cannot
+/// write would be kept and never stored, and a type it can write is a sender's to send. A change of `parquet` that
+/// moves the line fails here.
+#[test]
+fn a_column_is_refused_exactly_when_parquet_cannot_write_its_type() {
+    use arrow::array::{make_array, new_null_array, ArrayRef, FixedSizeListArray, ListArray, MapArray, StructArray};
+    use arrow::buffer::OffsetBuffer;
+    use arrow::datatypes::{Field, Fields, IntervalUnit, Schema, TimeUnit, UnionFields, UnionMode};
+
+    /// One row of `of`, not null: a nested type's with one child value each.
+    fn value(of: &DataType) -> ArrayRef {
+        match of {
+            DataType::Struct(fields) if fields.is_empty() => Arc::new(StructArray::new_empty_fields(1, None)),
+            DataType::Struct(fields) => {
+                let columns = fields.iter().map(|field| value(field.data_type())).collect();
+                Arc::new(StructArray::new(fields.clone(), columns, None))
+            }
+            DataType::List(item) => Arc::new(ListArray::new(
+                item.clone(),
+                OffsetBuffer::from_lengths([1]),
+                value(item.data_type()),
+                None,
+            )),
+            DataType::FixedSizeList(item, 1) => {
+                Arc::new(FixedSizeListArray::new(item.clone(), 1, value(item.data_type()), None))
+            }
+            DataType::Map(entries, sorted) => {
+                let held = value(entries.data_type());
+                let held = held.as_any().downcast_ref::<StructArray>().unwrap().clone();
+                Arc::new(MapArray::new(
+                    entries.clone(),
+                    OffsetBuffer::from_lengths([1]),
+                    held,
+                    None,
+                    *sorted,
+                ))
+            }
+            // A union has no null buffer, and a null array is only null.
+            DataType::Union(..) | DataType::Null => new_null_array(of, 1),
+            _ => {
+                let null = new_null_array(of, 1).to_data().into_builder().nulls(None);
+                make_array(null.build().unwrap())
+            }
+        }
+    }
+
+    let field = |name: &str, of: &DataType| Arc::new(Field::new(name, of.clone(), true));
+    let nothing = DataType::Struct(Fields::empty());
+    let mut leaves = vec![
+        DataType::Null,
+        DataType::Boolean,
+        DataType::Int8,
+        DataType::Int16,
+        DataType::Int32,
+        DataType::Int64,
+        DataType::UInt8,
+        DataType::UInt16,
+        DataType::UInt32,
+        DataType::UInt64,
+        DataType::Float16,
+        DataType::Float32,
+        DataType::Float64,
+        DataType::Date32,
+        DataType::Date64,
+        DataType::Time32(TimeUnit::Second),
+        DataType::Time32(TimeUnit::Millisecond),
+        DataType::Time64(TimeUnit::Microsecond),
+        DataType::Time64(TimeUnit::Nanosecond),
+        DataType::Interval(IntervalUnit::YearMonth),
+        DataType::Interval(IntervalUnit::DayTime),
+        DataType::Interval(IntervalUnit::MonthDayNano),
+        DataType::Binary,
+        DataType::LargeBinary,
+        DataType::BinaryView,
+        DataType::FixedSizeBinary(0),
+        DataType::FixedSizeBinary(3),
+        DataType::Utf8,
+        DataType::LargeUtf8,
+        DataType::Utf8View,
+        DataType::Decimal32(9, 2),
+        DataType::Decimal64(18, 0),
+        DataType::Decimal128(10, 2),
+        DataType::Decimal128(38, 10),
+        DataType::Decimal128(10, -2),
+        DataType::Decimal256(76, 10),
+        nothing,
+        DataType::Union(
+            UnionFields::try_new([0], [Field::new("i", DataType::Int64, true)]).unwrap(),
+            UnionMode::Dense,
+        ),
+    ];
+    for unit in [
+        TimeUnit::Second,
+        TimeUnit::Millisecond,
+        TimeUnit::Microsecond,
+        TimeUnit::Nanosecond,
+    ] {
+        leaves.push(DataType::Timestamp(unit, None));
+        leaves.push(DataType::Timestamp(unit, Some("UTC".into())));
+        leaves.push(DataType::Duration(unit));
+    }
+    let mut types = leaves.clone();
+    for leaf in &leaves {
+        types.push(DataType::List(field("item", leaf)));
+        types.push(DataType::FixedSizeList(field("item", leaf), 1));
+        types.push(DataType::Struct(Fields::from(vec![field("inner", leaf)])));
+        let entries = Fields::from(vec![
+            Arc::new(Field::new("key", DataType::Utf8, false)),
+            field("value", leaf),
+        ]);
+        let entries = Field::new("entries", DataType::Struct(entries), false);
+        types.push(DataType::Map(Arc::new(entries), false));
+    }
+
+    let row = serde_json::json!({"schema_version": 2, "run_id": "r", "rank": 0, "attempt": 1, "step": 1,
+                                 "ts": 1.0, "grad_norm": 1.0, "record_version": 1});
+    let keys = arrow::json::ReaderBuilder::new(super::test_support::schema())
+        .build(std::io::Cursor::new(row.to_string()))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let (mut wrong, mut refused) = (Vec::new(), 0);
+    for of in types {
+        let column = value(&of);
+        let schema = Arc::new(Schema::new(vec![field("x", &of)]));
+        let alone = RecordBatch::try_new(schema.clone(), vec![column.clone()]).unwrap();
+        let written = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut writer = parquet::arrow::ArrowWriter::try_new(Vec::new(), schema, None)?;
+            writer.write(&alone)?;
+            writer.close()
+        }));
+        let writable = matches!(written, Ok(Ok(_)));
+        let mut fields = keys.schema().fields().to_vec();
+        fields.push(field("x", &of));
+        let mut columns = keys.columns().to_vec();
+        columns.push(column);
+        let batch = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+        let taken = match drop_unstorable_rows(batch) {
+            Ok(_) => true,
+            Err(why) => {
+                assert_eq!(why.status.code(), tonic::Code::InvalidArgument, "{of}");
+                assert!(why.status.message().contains("column `x`"), "{of}: {:?}", why.status);
+                refused += 1;
+                false
+            }
+        };
+        if taken != writable {
+            wrong.push(format!("{of} (written: {writable}, taken: {taken})"));
+        }
+    }
+    assert_eq!(wrong, Vec::<String>::new());
+    assert!(refused > 0, "no type was refused");
+}
+
+/// Of the sources a rank's streams were told offsets of, those told last are kept, each with the highest it was told.
+#[test]
+fn the_source_told_longest_ago_is_forgotten_first() {
+    let mut buffer = RankBuffer::default();
+    for source in 0..SOURCES_KEPT {
+        buffer.note_told(&source.to_string(), 10);
+    }
+    buffer.note_told("0", 5);
+    buffer.note_told("another", 1);
+    let told = &buffer.told_by_source;
+    assert_eq!(told.len(), SOURCES_KEPT);
+    assert_eq!(told[0], ("2".to_string(), 10));
+    assert_eq!(told[SOURCES_KEPT - 2], ("0".to_string(), 10));
+    assert_eq!(told[SOURCES_KEPT - 1], ("another".to_string(), 1));
+}

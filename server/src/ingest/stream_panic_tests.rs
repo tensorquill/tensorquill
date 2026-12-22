@@ -446,3 +446,72 @@ async fn a_panic_in_a_flush_after_the_bytes_were_given_back_gives_none_back_twic
         "the quota holds what the other run took and no byte less"
     );
 }
+
+/// A server whose timed flush stores what has waited a tenth of a second, and its flusher.
+async fn start_timed(root: &Path) -> (Server, tokio::task::JoinHandle<()>) {
+    let config = IngestConfig {
+        flush_steps: 100_000,
+        flush_interval: Duration::from_millis(100),
+        ..IngestConfig::default()
+    };
+    let server = serve_in_process(root, config).await;
+    let flusher = server.ingest.spawn_flusher();
+    (server, flusher)
+}
+
+/// A panic while the timer stores one rank's rows ends that rank's flush alone: the rows of every other rank are
+/// still stored by the timer, for streams that stay open, and the rank's own rows, sent again, are stored once. Until
+/// Dec 22, 2026 the panic ended the flusher's task, which nothing starts again, so on the whole server rows waited for
+/// their stream's end or for `flush_steps` of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_in_a_timed_flush_ends_that_ranks_flush_and_the_timer_goes_on_for_the_others() {
+    let run = "timed_flush_panic";
+    let dir = tempfile::tempdir().unwrap();
+    let (server, flusher) = start_timed(dir.path()).await;
+    injected::arm(run, Point::Released);
+    let put = open(&server.address, run).await;
+    put.send(messages(run, 0..3, 0, 10).await);
+    // The part is created before the point the panic is injected at.
+    let deadline = tokio::time::Instant::now() + BOUND;
+    while parts(dir.path(), run).is_empty() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the timer never stored the first rows"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    for run in ["timed_flush_panic_other", run] {
+        let mut after = open(&server.address, run).await;
+        after.send(messages(run, 0..3, 0, 10).await);
+        let told = after.reply(BOUND).await;
+        assert!(
+            matches!(told, Reply::Ack(10)),
+            "{run}, its stream open and its rows held for the timer, was told {told:?}; the timed flush ended: {}",
+            flusher.is_finished()
+        );
+        assert_eq!(stored_steps(dir.path(), run), [0, 1, 2], "{run}");
+    }
+    flusher.abort();
+}
+
+/// A panic while one rank's rows are stored at the stop leaves the rows of every other rank stored, and the stop says
+/// the one rank's were not. Until Dec 22, 2026 the panic went through [`Ingest::shutdown`], which stored nothing more,
+/// and through `Ingest::stop`, which then wrote no last status.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panic_storing_one_rank_at_the_stop_leaves_the_others_stored() {
+    let run = "stop_flush_panic";
+    let others: Vec<String> = (0..8).map(|other| format!("{run}_{other}")).collect();
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path()).await;
+    let mut streams = vec![holding(&server, run).await.0];
+    for other in &others {
+        streams.push(holding(&server, other).await.0);
+    }
+    injected::arm(run, Point::Released);
+    let ingest = server.ingest.clone();
+    let stopped = tokio::spawn(async move { ingest.stop(std::iter::empty()).await }).await;
+    let stored: Vec<Vec<i64>> = others.iter().map(|other| stored_steps(dir.path(), other)).collect();
+    assert_eq!(stored, vec![vec![0, 1, 2]; others.len()], "the stop gave {stopped:?}");
+    let status = stopped.expect("the stop does not panic").unwrap_err();
+    assert!(status.message().contains(run), "{status:?}");
+}

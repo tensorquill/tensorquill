@@ -67,10 +67,10 @@
 //! The rows compared are of the types a stored row reads as (each side through one Parquet round trip, or read from
 //! its part); floats by their bits (a NaN equals itself, -0.0 is not 0.0), JSON text as text.
 //!
-//! A row held against the buffer keeps a copy of itself (one row) unless it is the same line as its twin (both hashed,
-//! the same hash and place, and the same values), so that, should its buffered twin meet another object under its
-//! name (`Differs`), it is compared with that object's row as a row in a part would be; one held as the same line as
-//! its twin is what its twin is against that object.
+//! A row held against the buffer keeps a copy of itself (one copy for a batch's rows, `Ingest::judge`) unless it is the
+//! same line as its twin (both hashed, the same hash and place, and the same values), so that, should its buffered twin
+//! meet another object under its name (`Differs`), it is compared with that object's row as a row in a part would be;
+//! one held as the same line as its twin is what its twin is against that object.
 //! An object that cannot be read is never read again (its rows unproven, and one finding `unproven` naming it, no
 //! key; a watermark its footer would give comes from the objects' names), and stalls nothing; what makes an object
 //! unreadable is decided by the error's kind (`ledger::is_unreadable`, Dec 5, 2026): bytes fetched that do not
@@ -93,13 +93,13 @@
 //! object, only while one batch's row comparisons run (`Ingest::judge`), released at its end (one object at a time:
 //! an object's rows are read once for each batch that replays them, never kept from one batch to the next); per row
 //! replayed against the buffer, its key, hashes and place, and, unless it is the same line as its twin, a copy of
-//! the row (one row), all of it
-//! charged to the ingest quota (`Ingest::hold_judgements`; a full quota stores the rank's rows, which settles them) and
-//! counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken, charged to the
-//! quota once read and read only when the quota has room for a message of that batch's size (`Ingest::run_stream`);
-//! and per row received and not acknowledged, kept or counted not newer or dropped, its source, place and hash
-//! (`Proofs`'s `unacknowledged`, not charged to the quota), let go of by the acknowledgement that reaches it, at most
-//! [`UNACKNOWLEDGED_MAX`] rows a rank (about 712 KiB).
+//! the row, all of it charged to the ingest quota (`Ingest::hold_judgements`; a full quota stores the rank's rows,
+//! which settles them) and counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken,
+//! charged to the quota once read, and read only when the quota has room for that batch, charged before the read, and
+//! for a message of its size (`Ingest::room_ahead`); and per row received and not acknowledged, kept or counted not
+//! newer or dropped, its source, place and hash (`Proofs`'s `unacknowledged`, charged to the quota), let go of by
+//! the acknowledgement that reaches it, or once the sender is gone and the quota needs the room, at most
+//! [`unacknowledged_limit`] rows a rank.
 //!
 //! Cost: a batch of new rows above the watermark reads nothing more from the store than before; it costs the
 //! tiling check (one sort of its units) and one walk of its kept rows' places to make their receipts and to put each
@@ -134,7 +134,7 @@ use arrow::record_batch::RecordBatch;
 use object_store::path::Path;
 use tonic::Status;
 
-use super::{BatchMetadata, Ingest, Key, RankBuffer, Refused, Reservation};
+use super::{BatchMetadata, Ingest, Key, Owed, RankBuffer, Refused, Reservation};
 use crate::ledger::{Additions, Appended, FileEntry, FileKind, Finding, FindingKind, Ledger, Writer};
 use crate::proof::{self, Compared, Place, Verdict, Verdicts};
 use crate::storage::{name_seqs, name_steps, Created, ObjectFamily, Outcome, PartProofs};
@@ -296,24 +296,19 @@ pub(super) struct HeldJudgement {
     stored: Option<[u8; 32]>,
     place: Option<Place>,
     source: Option<Arc<str>>,
-    /// The row sent, copied (one row, not a slice that would keep its batch's message), when it or the buffered row
-    /// has no hash: to compare it with another object's row, so that its verdict is the same whichever way round the
-    /// comparison runs (decided Dec 5, 2026).
-    row: Option<RecordBatch>,
+    /// The row sent, unless it is the same line as its twin: to compare it with another object's row, so that its
+    /// verdict is the same whichever way round the comparison runs (decided Dec 5, 2026). Its place in one copy of the
+    /// rows its batch had held (`Ingest::judge`), not a slice, which would keep the batch's message. Until Dec 22, 2026
+    /// each row was a batch of its own, whose arrays took most of its 3.4 KB and were not charged.
+    row: Option<(Arc<RecordBatch>, usize)>,
     /// The bytes taken from the quota for it (`Ingest::hold_judgements`), given back when it is settled or let go.
     charge: Reservation,
 }
 
-impl HeldJudgement {
-    /// What it holds in memory: itself and its copied row.
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<HeldJudgement>()
-            + self
-                .row
-                .as_ref()
-                .and_then(|row| super::batch_bytes(row).ok())
-                .unwrap_or(0)
-    }
+/// What `holding`, rows of one batch, keeps in memory: each row's judgement, and the copy they share.
+fn held_bytes(holding: &[HeldJudgement]) -> usize {
+    let copy = holding.iter().find_map(|held| held.row.as_ref());
+    std::mem::size_of_val(holding) + copy.map_or(0, |(rows, _)| super::batch_bytes(rows))
 }
 
 /// What waits with a part or scalars object in the buffer: its batches, its rows' receipts, and
@@ -603,6 +598,9 @@ pub(super) struct AttemptProof {
     unreadable: HashSet<Path>,
     /// The line count of each gzip member taken in part, by source and range, fixed by the first batch that named it.
     members: HashMap<(Arc<str>, i64, i64), i32>,
+    /// The lines received of each gzip member not received whole, by source and range: the `receipt_lines` of the ledger's
+    /// state and of `pending`, so that a line is looked up, and its member's lines counted, without a walk of them all.
+    lines: HashMap<String, HashMap<(i64, i64), HashSet<i64>>>,
     /// The files the attempt's ledger names, by name, with their family and key range: read once, at the first row
     /// about to be told gap or late (`Ingest::ask_named`, round 6).
     named: Option<Named>,
@@ -673,12 +671,15 @@ pub(super) struct Proofs {
     /// acknowledgement to a stream lets go of the rows that end at or before the offset told of that stream and of its
     /// last source (`Proofs::acknowledged_up_to`); a row sent again after it is counted again (`sdk/README.md`, "Rows
     /// that were not newer"). A stream that ends with every batch it sent acknowledged has none left ([`forget`]); the
-    /// rows of one that ends before stay until an acknowledgement of their source reaches them, or the bound
-    /// ([`UNACKNOWLEDGED_MAX`]) forgets them. A panic's reset, a restart and a run let go of (its rank buffers dropped)
+    /// rows of one that ends before stay until an acknowledgement of their source reaches them, the bound
+    /// ([`unacknowledged_limit`]) forgets them, or a batch of any rank needs their room in the quota
+    /// ([`Proofs::forget_gone`]). A panic's reset, a restart and a run let go of (its rank buffers dropped)
     /// forget them all. Every row forgotten is one whose sending again is counted: over, never under.
     unacknowledged: Received,
     /// The bytes taken from the quota (`Ingest::used`) for `unacknowledged`.
     unacknowledged_charged: Reservation,
+    /// The streams of `unacknowledged` that are gone and of which every row is stored ([`Proofs::note_gone`]).
+    gone: HashSet<u64>,
 }
 
 /// Rows received, by source and place (`[start, end, line]`): each one's hash, whether it was kept, and the stream
@@ -902,6 +903,33 @@ impl Proofs {
         }
     }
 
+    /// Notes, with every row of the rank stored, which streams of `unacknowledged` are gone: all but those of `open` and
+    /// the one whose batch is being taken. Returns the bytes their rows are charged.
+    pub(super) fn note_gone(&mut self, open: &[Owed]) -> usize {
+        let taking = stream_of(self);
+        self.gone.clear();
+        let mut rows = 0;
+        for (_, _, stream) in self.unacknowledged.values() {
+            if *stream != taking && !open.iter().any(|owed| owed.ack.id == *stream) {
+                self.gone.insert(*stream);
+                rows += 1;
+            }
+        }
+        rows * UNACKNOWLEDGED_ENTRY_BYTES
+    }
+
+    /// Forgets the rows of the streams that are gone and gives their charge back to the quota: how many bytes. They are
+    /// stored; one of them that comes again is counted as a row not newer.
+    pub(super) fn forget_gone(&mut self) -> usize {
+        let gone = std::mem::take(&mut self.gone);
+        let held = self.unacknowledged.len();
+        self.unacknowledged.retain(|_, (_, _, stream)| !gone.contains(stream));
+        self.unacknowledged.shrink_to_fit();
+        let bytes = (held - self.unacknowledged.len()) * UNACKNOWLEDGED_ENTRY_BYTES;
+        self.unacknowledged_charged.give_back(bytes);
+        bytes
+    }
+
     #[cfg(test)]
     fn keep(&mut self, location: &Path, proofs: PartProofs) -> Arc<Held> {
         keep_recent(&mut self.recent, location, proofs)
@@ -1012,10 +1040,11 @@ fn received(held: &AttemptProof, source: &str, place: Place) -> bool {
         .any(|ranges| proof::inside(ranges, place.start, place.end));
     ranged
         || (place.lines > 1
-            && [state.receipt_lines.get(source), held.pending.receipt_lines.get(source)]
-                .into_iter()
-                .flatten()
-                .any(|lines| lines.contains(&place.triple())))
+            && held
+                .lines
+                .get(source)
+                .and_then(|members| members.get(&(place.start, place.end)))
+                .is_some_and(|lines| lines.contains(&i64::from(place.line))))
 }
 
 /// Adds the receipt of `place` of `source` to the attempt's pending additions, unless one holds it: a range for a
@@ -1031,25 +1060,22 @@ fn add_receipt(held: &mut AttemptProof, source: &str, place: Place) {
         );
         return;
     }
-    let lines = held.pending.receipt_lines.entry(source.to_string()).or_default();
-    lines.push(place.triple());
-    let state = held.ledger.state();
-    let mut of_member: Vec<i64> = [state.receipt_lines.get(source), held.pending.receipt_lines.get(source)]
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|line| line[0] == place.start && line[1] == place.end)
-        .map(|line| line[2])
-        .collect();
-    of_member.sort_unstable();
-    of_member.dedup();
+    held.pending
+        .receipt_lines
+        .entry(source.to_string())
+        .or_default()
+        .push(place.triple());
+    let member = (place.start, place.end);
+    let members = held.lines.entry(source.to_string()).or_default();
+    let of_member = members.entry(member).or_default();
+    of_member.insert(i64::from(place.line));
     let count = held
         .members
         .get(&(Arc::from(source), place.start, place.end))
         .copied()
         .unwrap_or(place.lines);
-    let every = (0..i64::from(count)).all(|line| of_member.binary_search(&line).is_ok());
-    if count > 0 && of_member.len() == count as usize && every {
+    if count > 0 && of_member.len() == count as usize && (0..i64::from(count)).all(|line| of_member.contains(&line)) {
+        members.remove(&member);
         held.members.remove(&(Arc::from(source), place.start, place.end));
         add_range(
             held.pending.receipts.entry(source.to_string()).or_default(),
@@ -1297,6 +1323,13 @@ impl Ingest {
                     .map(move |member| ((source.clone(), member[0], member[1]), member[2] as i32))
             })
             .collect();
+        let mut lines: HashMap<String, HashMap<(i64, i64), HashSet<i64>>> = HashMap::new();
+        for (source, held) in &ledger.state().receipt_lines {
+            let members = lines.entry(source.clone()).or_default();
+            for line in held {
+                members.entry((line[0], line[1])).or_default().insert(line[2]);
+            }
+        }
         let folder = self.storage.attempt_dir(&key.0, key.1, attempt);
         let held = vacant.insert(AttemptProof {
             ledger,
@@ -1311,6 +1344,7 @@ impl Ingest {
                 .map(|name| folder.clone().join(name.as_str()))
                 .collect(),
             members,
+            lines,
             named: None,
             gone: HashSet::new(),
         });
@@ -1887,11 +1921,20 @@ impl Ingest {
                 }
             }
         }
-        for (judgement, row) in holding.iter_mut().zip(&holding_rows) {
-            let same_line =
-                judgement.verdict == Verdict::Replayed && judgement.sent.is_some() && judgement.stored.is_some();
-            if !same_line {
-                judgement.row = Some(proof::take_rows(sent, &[*row]).map_err(Status::internal)?);
+        let copied: Vec<(usize, usize)> = holding
+            .iter()
+            .zip(&holding_rows)
+            .enumerate()
+            .filter(|(_, (held, _))| {
+                !(held.verdict == Verdict::Replayed && held.sent.is_some() && held.stored.is_some())
+            })
+            .map(|(slot, (_, row))| (slot, *row))
+            .collect();
+        if !copied.is_empty() {
+            let rows: Vec<usize> = copied.iter().map(|(_, row)| *row).collect();
+            let copy = Arc::new(proof::take_rows(sent, &rows).map_err(Status::internal)?);
+            for (at, (slot, _)) in copied.into_iter().enumerate() {
+                holding[slot].row = Some((copy.clone(), at));
             }
         }
         if !compare.is_empty() {
@@ -2057,8 +2100,7 @@ impl Ingest {
         if holding.is_empty() {
             return Ok(());
         }
-        let bytes: usize = holding.iter().map(HeldJudgement::bytes).sum();
-        let reserved = self.reserve(bytes);
+        let reserved = self.reserve(held_bytes(&holding));
         let charged = reserved.is_some();
         if let Some(reserved) = reserved {
             holding[0].charge = reserved;
@@ -2189,7 +2231,7 @@ impl Ingest {
                         judged.key,
                         judged.sent,
                         judged.place,
-                        judged.row.as_ref(),
+                        judged.row.as_ref().map(|(rows, at)| rows.slice(*at, 1)).as_ref(),
                     ),
                 };
                 self.settle(
@@ -2790,6 +2832,7 @@ mod tests {
             known: HashSet::new(),
             unreadable: HashSet::new(),
             members: HashMap::new(),
+            lines: HashMap::new(),
             named: None,
             gone: HashSet::new(),
         };
@@ -2843,6 +2886,7 @@ mod tests {
             known: HashSet::new(),
             unreadable: HashSet::new(),
             members: HashMap::new(),
+            lines: HashMap::new(),
             named: None,
             gone: HashSet::new(),
         };

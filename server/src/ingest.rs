@@ -94,11 +94,12 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
+use arrow::array::{Array, ArrayData, BooleanArray, Int32Array, Int64Array};
 use arrow::compute::filter_record_batch;
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field, IntervalUnit, Schema};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::{FlightDescriptor, PutResult};
+use parquet::arrow::ArrowSchemaConverter;
 use serde::Deserialize;
 use tokio::sync::mpsc;
 use tonic::Status;
@@ -164,6 +165,9 @@ pub const DEFAULT_LET_GO_BYTES: usize = 64 * 1024 * 1024;
 const FLUSH_CONCURRENCY: usize = 16;
 /// Runs whose status is read at startup at once (see `restore_watchdog`).
 const RESTORE_CONCURRENCY: usize = 32;
+/// The most sources a rank keeps the offset told of (`RankBuffer::told_by_source`), the one told longest ago forgotten
+/// first. A rank has a few: its records file, a compressed copy of it, the file of the job that took its place.
+const SOURCES_KEPT: usize = 16;
 /// A stream error is written to stderr at most this often; the ones between are counted in the next line.
 const STREAM_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -375,6 +379,23 @@ struct StreamTally {
     /// did: a stream that took one before what the server held of its rank was dropped after a panic
     /// (`HeldBuffer`) is ended (`after_a_fault`).
     faults: AtomicU64,
+    /// What the quota holds for the batch the stream is taking.
+    in_hand: Mutex<InHand>,
+    /// The acknowledgements given to the stream's response that the transport has not taken yet, and what wakes the
+    /// stream when it takes one (`service::AckResponse`): the stream reads no further while too many wait
+    /// (`stream::acknowledgements_taken`). Not counted down for a folder's rows, which have no such response.
+    untaken: AtomicUsize,
+    taken: tokio::sync::Notify,
+}
+
+/// What the quota holds for the batch a stream is taking, whose message is in memory until it is taken whole: `charge`,
+/// taken before the stream reads the message after it (`Ingest::room_ahead`), since that read gives the batch's share
+/// of the receive budget back (`server::limits`); its rows' own charge comes out of it first (`Ingest::reserve_rows`).
+#[derive(Default)]
+struct InHand {
+    charge: Reservation,
+    /// The bytes charged for its rows so far.
+    rows: usize,
 }
 
 /// The keep-alive answer a stream's response has not taken yet (lane S2, contract point 9): one at most, a newer one
@@ -430,6 +451,7 @@ impl AckSender {
 
     /// Acknowledges `offset`, counted as acknowledged only if the response is still open; whether it was.
     fn acknowledge(&self, offset: i64, result: PutResult) -> bool {
+        self.tally.untaken.fetch_add(1, Ordering::SeqCst);
         let sent = self.responses.send(Ok(result)).is_ok();
         if sent {
             self.tally.acknowledged.fetch_max(offset, Ordering::SeqCst);
@@ -514,10 +536,11 @@ struct RankBuffer {
     sealed: bool,
     /// The highest offset told a stream of the rank whose batches name the source `source_id` (lane S2, round 5),
     /// one entry per source sent to the rank (a plain file and its `.jsonl.gz` copy are two sources: the SDK hashes the
-    /// first line of the one and the first gzip member of the other). Read only to hold a refusal back: a refused batch that ends at or below
+    /// first line of the one and the first gzip member of the other), the source told last at the end, and at most
+    /// [`SOURCES_KEPT`] of them. Read only to hold a refusal back: a refused batch that ends at or below
     /// what the server holds of its own file is named as an empty range at its end, which confirms nothing
-    /// (`confirm_refusal`).
-    told_by_source: HashMap<String, i64>,
+    /// (`confirm_refusal`). A batch of a source forgotten is named from its own claim, as after a restart.
+    told_by_source: Vec<(String, i64)>,
     /// The highest step kept for the buffered attempt when the buffered part began (L30): a row not
     /// stored for a step above it, and not one the part kept, arrived out of order inside the part.
     part_base: Option<i64>,
@@ -570,6 +593,19 @@ impl RankBuffer {
             first_step: self.min_step,
             last_step: self.max_step,
         });
+    }
+
+    /// Notes that a stream of the source `source` was told `offset` (`told_by_source`).
+    fn note_told(&mut self, source: &str, offset: i64) {
+        let told = &mut self.told_by_source;
+        let (source, highest) = match told.iter().position(|(of, _)| of == source) {
+            Some(at) => told.remove(at),
+            None => (source.to_string(), offset),
+        };
+        if told.len() == SOURCES_KEPT {
+            told.remove(0);
+        }
+        told.push((source, highest.max(offset)));
     }
 
     /// The buffered part holds a row of `attempt` at `step`. Its batches' steps rise from one row to
@@ -673,6 +709,9 @@ fn behind(at: (i64, i64), newest: (i64, i64)) -> bool {
     at.0 != newest.0 || at.1 < newest.1
 }
 
+/// A rank and the bytes of the quota its rows known of senders gone take (`Ingest::gone`).
+type GoneRows = (std::sync::Weak<tokio::sync::Mutex<RankBuffer>>, usize);
+
 pub struct Ingest {
     storage: Storage,
     config: IngestConfig,
@@ -684,6 +723,9 @@ pub struct Ingest {
     /// Set by `stop`: the timed flush and the status writer end after the round they are in.
     stopping: tokio::sync::watch::Sender<bool>,
     buffers: Mutex<HashMap<Key, Arc<tokio::sync::Mutex<RankBuffer>>>>,
+    /// The ranks that hold rows known of senders gone, with the bytes of the quota they take, the one noted longest ago
+    /// first ([`Ingest::note_gone`]). Taken with a rank's buffer held, so whoever holds it only tries a rank's lock.
+    gone: Mutex<Vec<GoneRows>>,
     watchdog: Watchdog,
     /// What was last written per run and when, so an unchanged status is not written again
     /// until `status_refresh` has passed.
@@ -790,6 +832,7 @@ impl Ingest {
             closed: AtomicBool::new(false),
             stopping: tokio::sync::watch::Sender::new(false),
             buffers: Mutex::new(HashMap::new()),
+            gone: Mutex::new(Vec::new()),
             store_id: tokio::sync::OnceCell::new(),
         })
     }
@@ -799,6 +842,14 @@ impl Ingest {
     /// is not seen until the server starts again.
     pub async fn store_id(&self) -> Result<String, crate::storage::Error> {
         self.store_id.get_or_try_init(|| self.storage.store_id()).await.cloned()
+    }
+
+    /// Refuses the run `run_id` with `INVALID_ARGUMENT` when its folder in the store is another run's, whose ID differs
+    /// only in the case of a letter ([`Storage::own_folder`]).
+    fn own_folder(&self, run_id: &str) -> Result<(), Status> {
+        self.storage
+            .own_folder(run_id)
+            .map_err(|taken| Status::invalid_argument(taken.to_string()))
     }
 
     /// Every message read from a `DoPut` stream's transport since the server started: a stream reads at most one
@@ -924,20 +975,103 @@ impl Ingest {
             .collect()
     }
 
-    /// Whether the quota has room for `bytes` more now (lane S2: a message read ahead, charged once read).
-    fn quota_room(&self, bytes: usize) -> bool {
-        self.used.load(Ordering::SeqCst) + bytes <= self.config.quota_bytes
+    /// Takes `more` out of the quota when at most `most` of it is taken, the rows known of senders gone given up for it
+    /// when that makes the room (`forget_gone`); whether it did.
+    fn take_room(&self, more: usize, most: usize, mut own: Option<&mut proving::Proofs>) -> bool {
+        while let Err(used) = self.used.try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            (used <= most).then_some(used + more)
+        }) {
+            if !self.forget_gone(used - most, own.as_deref_mut()) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Notes what of the quota the rank `key` holds for rows of senders gone (`proving::Proofs::note_gone`): called once
+    /// every row of the rank is stored, by a flush or as a stream ends.
+    fn note_gone(&self, key: &Key, buffer: &mut RankBuffer) {
+        let bytes = buffer.proofs.note_gone(&buffer.owed);
+        let Some(rank) = locked(&self.buffers).get(key).map(Arc::downgrade) else {
+            return;
+        };
+        let mut gone = locked(&self.gone);
+        gone.retain(|(held, _)| held.strong_count() > 0 && !held.ptr_eq(&rank));
+        if bytes > 0 {
+            gone.push((rank, bytes));
+        }
+    }
+
+    /// Gives the quota back what the rows known of senders gone are charged, the ranks noted longest ago first and `own`,
+    /// the caller's, last, until `short` bytes are; whether any were. When all of them together would not do, none is
+    /// forgotten: a batch refused all the same would then be counted when it comes again. A rank in use is passed over,
+    /// never waited for.
+    fn forget_gone(&self, short: usize, own: Option<&mut proving::Proofs>) -> bool {
+        let mut gone = locked(&self.gone);
+        if gone.iter().map(|(_, bytes)| bytes).sum::<usize>() < short {
+            return false;
+        }
+        let mut given = 0;
+        gone.retain(|(rank, _)| {
+            if given >= short {
+                return true;
+            }
+            let Some(rank) = rank.upgrade() else { return false };
+            let Ok(mut buffer) = rank.try_lock() else { return true };
+            given += buffer.proofs.forget_gone();
+            false
+        });
+        if let (Some(own), true) = (own, given < short) {
+            given += own.forget_gone();
+        }
+        given > 0
+    }
+
+    /// Whether a stream may read the message after the batch it is taking: when the quota has room for the batch, a
+    /// message of `bytes`, which is then charged to it but for what its rows already are, and for a message of that
+    /// size after it, charged once read (lane S2).
+    fn room_ahead(&self, bytes: usize, tally: &StreamTally) -> bool {
+        let mut in_hand = locked(&tally.in_hand);
+        let owed = bytes.saturating_sub(in_hand.rows);
+        let most = self.config.quota_bytes.checked_sub(owed + bytes);
+        let room = most.is_some_and(|most| self.take_room(owed, most, None));
+        if room {
+            in_hand.charge = Reservation {
+                used: Some(self.used.clone()),
+                bytes: owed,
+            };
+        }
+        room
     }
 
     /// Takes the batch's bytes out of the quota, owned by the [`Reservation`] given back, or none when there is
     /// no room. A batch larger than the whole quota is let in when nothing else is buffered, so it cannot wait forever.
     fn reserve(&self, bytes: usize) -> Option<Reservation> {
-        let quota = self.config.quota_bytes;
-        self.used
-            .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-                (used == 0 || used + bytes <= quota).then_some(used + bytes)
-            })
-            .ok()?;
+        self.reserve_out_of(&mut Reservation::default(), bytes, None)
+    }
+
+    /// [`Ingest::reserve`] for rows of the batch the stream of `tally` is taking, out of what the quota holds for that
+    /// batch first ([`InHand`]), so that a batch let in is never refused for its own charge. `own` is the rank's.
+    fn reserve_rows(&self, bytes: usize, tally: &StreamTally, own: &mut proving::Proofs) -> Option<Reservation> {
+        let mut in_hand = locked(&tally.in_hand);
+        let reserved = self.reserve_out_of(&mut in_hand.charge, bytes, Some(own))?;
+        in_hand.rows += bytes;
+        Some(reserved)
+    }
+
+    /// Takes `bytes` out of `held`, a charge of this quota, and what it lacks out of the quota.
+    fn reserve_out_of(
+        &self,
+        held: &mut Reservation,
+        bytes: usize,
+        own: Option<&mut proving::Proofs>,
+    ) -> Option<Reservation> {
+        let more = bytes.saturating_sub(held.bytes);
+        let most = held.bytes.max(self.config.quota_bytes.saturating_sub(more));
+        if !self.take_room(more, most, own) {
+            return None;
+        }
+        held.bytes -= bytes - more;
         Some(Reservation {
             used: Some(self.used.clone()),
             bytes,
@@ -1108,19 +1242,38 @@ pub(super) fn check_unique_fields(batch: &RecordBatch) -> Result<(), Status> {
     }
 }
 
+/// What `column` is or holds, at any depth, that `parquet` 60.2.0 cannot write, if anything: a union (a panic,
+/// `arrow/schema/mod.rs:967`), a month, day and nanosecond interval (`arrow/arrow_writer/mod.rs:2023`), a fixed size
+/// binary of no bytes (a panic, `arrow/arrow_writer/mod.rs:2197`), or a type its schema converter refuses (a struct of
+/// no fields, a decimal of a negative scale). Rows of such a column would be held and never stored: no part takes them,
+/// and every later batch of the rank waits behind them.
+fn unstorable_type(column: &Arc<Field>) -> Option<String> {
+    let schema = Schema::new(vec![Arc::clone(column)]);
+    for field in schema.flattened_fields() {
+        let what = match field.data_type() {
+            DataType::Union(..) => "a union",
+            DataType::Interval(IntervalUnit::MonthDayNano) => "an interval of months, days and nanoseconds",
+            DataType::FixedSizeBinary(0) => "a fixed size binary of no bytes",
+            _ => continue,
+        };
+        return Some(what.to_string());
+    }
+    let refused = ArrowSchemaConverter::new().convert(&schema).err()?;
+    Some(format!("a type refused by the Parquet writer ({refused})"))
+}
+
 fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, DroppedRows), Refused> {
     check_unique_fields(&batch).map_err(|status| Refused { column: None, status })?;
     let schema = batch.schema();
-    if let Some(column) = schema.fields().iter().find(|column| {
-        arrow::datatypes::Schema::new(vec![Arc::clone(column)])
-            .flattened_fields()
-            .iter()
-            .any(|field| matches!(field.data_type(), DataType::Union(..)))
-    }) {
+    if let Some((column, why)) = schema
+        .fields()
+        .iter()
+        .find_map(|column| Some((column, unstorable_type(column)?)))
+    {
         return Err(Refused {
             column: None,
             status: Status::invalid_argument(format!(
-                "column `{}` is or holds a union, which Parquet cannot store; the batch is refused",
+                "column `{}` is or holds {why}, which Parquet cannot store; the batch is refused",
                 column.name()
             )),
         });
@@ -1269,10 +1422,10 @@ struct DecodedRows {
 
 /// Bytes taken from the ingest quota (`Ingest::used`), owned by what they were taken for: a rank's buffered rows
 /// (`RankBuffer::bytes`, `ScalarBuffer::bytes`), the rows held with them (`proving::HeldJudgement`), the table of rows
-/// not acknowledged (`proving::Proofs`) and a message read ahead (lane S2). A charge is taken as one of these
-/// (`Ingest::reserve`, [`Reservation::take`]) and given back when it is released or dropped, so a panic at any
-/// point, and the reset of a rank's buffer after it (`HeldBuffer`), give back exactly what was taken, once
-/// (`docs/adr/server-ingest/quota-charges-owned-by-reservations.md`).
+/// not acknowledged (`proving::Proofs`), a message read ahead (lane S2) and the batch in hand before it ([`InHand`]). A
+/// charge is taken as one of these (`Ingest::reserve`, [`Reservation::take`]) and given back when it is released or
+/// dropped, so a panic at any point, and the reset of a rank's buffer after it (`HeldBuffer`), give back exactly what
+/// was taken, once (`docs/adr/server-ingest/quota-charges-owned-by-reservations.md`).
 #[derive(Debug, Default)]
 struct Reservation {
     used: Option<Arc<AtomicUsize>>,
@@ -1336,17 +1489,28 @@ fn put_result(reply: &serde_json::Value) -> PutResult {
     }
 }
 
-/// The bytes the batch's rows occupy. Not `get_array_memory_size`: the columns of a decoded
-/// batch share one message buffer, and that would count the whole buffer once per column.
-fn batch_bytes(batch: &RecordBatch) -> Result<usize, Status> {
-    let mut bytes = 0;
-    for column in batch.columns() {
-        bytes += column
-            .to_data()
-            .get_slice_memory_size()
-            .map_err(|error| Status::internal(error.to_string()))?;
+/// The bytes the batch keeps in memory: each allocation its columns point into, whole and once, and the columns' own
+/// arrays. The columns of a decoded batch point into one Flight body (`Decoder::decode` gives it an allocation of its
+/// own), which they keep whole, also the bytes of it that no column names, so neither the rows' own bytes
+/// (`get_slice_memory_size`, charged until Dec 22, 2026: 60 batches padded by 32 MiB each held 2,005 MiB for 14,040
+/// bytes of the quota) nor `get_array_memory_size` alone (the body once a column) is what it holds.
+fn batch_bytes(batch: &RecordBatch) -> usize {
+    fn allocations(data: &ArrayData, held: &mut HashMap<usize, usize>) {
+        let nulls = data.nulls().map(|nulls| nulls.buffer());
+        for buffer in data.buffers().iter().chain(nulls) {
+            held.insert(buffer.data_ptr().as_ptr() as usize, buffer.capacity());
+        }
+        for child in data.child_data() {
+            allocations(child, held);
+        }
     }
-    Ok(bytes)
+    let mut held = HashMap::new();
+    let mut arrays = 0;
+    for column in batch.columns() {
+        allocations(&column.to_data(), &mut held);
+        arrays += column.get_array_memory_size() - column.get_buffer_memory_size();
+    }
+    arrays + held.values().sum::<usize>()
 }
 
 /// Test only (lane AR-4): a panic injected into a stream's task at a chosen point, to show its

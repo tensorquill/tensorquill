@@ -93,10 +93,11 @@ impl Ingest {
         );
     }
 
-    /// A heartbeat: its attempt placed (and the beat refused when that cannot be stored), then
-    /// taken unless its attempt does not own the rank, with its capture stop if it says one.
+    /// A heartbeat, refused when its run's folder is another run's: its attempt placed (and the beat refused when that
+    /// cannot be stored), then taken unless its attempt does not own the rank, with its capture stop if it says one.
     pub(super) async fn beat(&self, beat: Heartbeat, stack: Option<serde_json::Value>) -> Result<(), Status> {
         let key = (beat.run_id.clone(), beat.rank);
+        self.own_folder(&key.0)?;
         let how = beat.attempt.map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
         self.told(&key, how, || ());
