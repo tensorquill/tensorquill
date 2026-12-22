@@ -88,7 +88,8 @@ struct Args {
     /// Listen beyond loopback with no token check.
     #[arg(long)]
     allow_unauthenticated: bool,
-    /// Cap on buffered Arrow bytes across all streams, in MiB (1 or more).
+    /// Cap on the memory of the rows waiting to be stored, across all streams, in MiB (1 or more): what their batches
+    /// keep, not the bytes of the rows alone.
     #[arg(long, default_value_t = DEFAULT_QUOTA_BYTES / (1024 * 1024))]
     quota_mib: usize,
     /// Write a rank's Parquet part once it holds this many steps.
@@ -110,7 +111,8 @@ struct Args {
     /// value as set, in `critical_seconds`.
     #[arg(long, default_value_t = 900.0, value_parser = seconds)]
     critical_seconds: f64,
-    /// A phase other than training (evaluation, a checkpoint) that shows no sign of work is called a suspected hang after this long.
+    /// A phase other than training (evaluation, a checkpoint) that shows no sign of work is called a suspected hang after this long: a
+    /// `warning` first, and `critical` as long after that as a hung training step.
     #[arg(long, default_value_t = 1800.0, value_parser = seconds)]
     pause_seconds: f64,
     /// A rank that has stored no batch and shown no training step (it is compiling, loading data, in its

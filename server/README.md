@@ -44,9 +44,10 @@ for it and naming `python -m tensorquill serve`.
 Each attempt's folder holds its training steps as Parquet parts (`part-*.parquet`) and its
 scalar-only records as `scalars-*.parquet` objects of their own, which are never read as training
 steps. Beside them, each rank's folder holds `incidents.json` (the rank's report from the judge) and
-`attempts.json` (the order in which the job's attempts were first seen, which decides which attempt
-owns the rank after a restart). The run's `watchdog.json` says whether each rank is making progress
-("Rank states").
+`attempts.json` (the order of the job's attempts, which decides which attempt owns the rank after a
+restart: the order in which they were first seen, and for the sessions of one records file, read
+from a folder or sent later, the order in which the file holds them). The run's `watchdog.json` says
+whether each rank is making progress ("Rank states").
 
 At the store root the server keeps `store.json`, which names the store with a random ID written
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
@@ -64,7 +65,9 @@ folder").
 A run has at most 100,000 ranks. A stream, a batch or a heartbeat past that is refused with
 `INVALID_ARGUMENT` and nothing of it is stored; the SDK checks the same limit before it streams. A
 status names at most the lowest 1,000 ranks that never connected in `missing_ranks` and counts the
-others in `missing_ranks_omitted`.
+others in `missing_ranks_omitted`. The ranks a run is expected to have follow the world size its
+newest attempt declares: a job started again with fewer ranks is judged by its own, and the ranks of
+the larger job before it are left out of the status.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
@@ -134,8 +137,15 @@ The run's `watchdog.json` says, for each rank, whether it is making progress:
 | `finished` | it ended cleanly |
 | `capture_stopped` | capture stopped while training went on: neither a hang nor finished |
 
+**Severity.** A rank that is `silent`, `unresponsive` or `lost` has a `severity`: `warning`, and
+`critical` once it has been quiet for longer than `--critical-seconds`, or than three times its own
+silence threshold if that is longer. Before its first training step, a rank that turns `silent` or
+`unresponsive`, or has not reconnected since a restart, is `critical` `--critical-seconds` after
+`--start-seconds` instead. The status's `critical_seconds` is the value of the flag.
+
 **Pauses.** A paused rank reads `paused` up to `--pause-seconds`, or for as long as its work counter
-moves. When the pause ends its silence clock starts again.
+moves. When the pause ends its silence clock starts again. A pause that hangs is a `warning` first
+and `critical` as long after that as a hung training step (10 minutes with the default flags).
 
 **Dropped streams.** A stream drops when its sender closes or resets its connection (a killed
 process), and when the sender went away and closed nothing (a host cut off or powered off): the
@@ -149,12 +159,16 @@ was in `stopped_as`. A new step recovers the rank, and a newer attempt that take
 afresh. After a restart of the server every unfinished rank gets a fresh window.
 
 **The end of a rank.** At its own close a sender sends the rank's end on an empty last batch. The
-end counts once the stream has ended without error and its rows are stored, and the server writes
-it in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`.
-A closed end reads `finished`; a capture stopped reads
-`capture_stopped` with its reason and step. A stream that closed cleanly with no end the server can
-read is a dropped stream: `reconnecting` and then `lost`. `ended` is cleared when a stream of the
-rank opens again or a newer attempt owns the rank, and is kept over a restart.
+end counts once the stream has ended without error and its rows are stored, and the server writes it
+in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`. A
+closed end reads `finished`; a capture stopped reads `capture_stopped` with its reason and step. A
+stream that closed cleanly with no end the server can read is a dropped stream: `reconnecting` and
+then `lost`. `ended` is cleared when a stream of the rank opens again or a newer attempt owns the
+rank, is put back when that stream turns out to be an earlier attempt's, and is kept over a restart.
+When a rank gives its end, its run's status is written before the sender is answered, so the end
+outlives a server that is killed just after; the sender is held for that for one second at most, and
+on a store that takes longer or refuses, the end is written by the next status pass
+(`--watchdog-seconds`).
 
 **A rank read from a records folder.** With `--records` a rank has no stream: its liveness is its
 beat file, judged by this server's own clock. Once no beat has been seen for three of the file's
@@ -223,9 +237,18 @@ and the server's work waits with it.
 - A connection has at most 100 streams.
 - A message of 16 KiB or more is read only once its whole length fits in one budget across every
   stream, `--receive-mib` (128). Past the budget a new message waits, and one that has waited 10 s
-  is refused with `RESOURCE_EXHAUSTED`, which the SDK's sender retries from its offset.
+  is refused with `RESOURCE_EXHAUSTED`, which the SDK's sender retries from its offset. A message
+  that has its room and then brings less than a 64th of it in 20 s is refused in the same way, so a
+  sender that stops in the middle of a message does not hold the budget.
+- Once 1,024 acknowledgements wait for a sender to read them, the server reads nothing more of its
+  stream until it reads one, and ends the stream with `RESOURCE_EXHAUSTED` when it reads none for 10
+  s. The SDK reads them on a thread of its own.
 
-The quota of decoded rows (`--quota-mib`) is apart from that budget.
+The quota of the rows waiting to be stored (`--quota-mib`, 128) is apart from that budget. It counts
+the memory their batches keep, about 2 KB for a batch of one row, a batch still being taken once the
+message after it is read, and 89 bytes for each row not acknowledged yet, by which the row is
+recognised when it is sent again. What is known of a sender that went gives way when a batch needs
+the room; a row of it sent again after that is counted in `rows_not_newer`, and stored once.
 
 **Stopping with its parent.** `--exit-with-parent` (Unix) makes the server stop as at SIGTERM (its
 last flush stored, every status saying it stopped, the store's lock freed) within about a second of
@@ -245,7 +268,9 @@ stores through the read API.
 
 **The gzip form.** A rank's file in the gzip form, `<run_id>.rank<N>.jsonl.gz` (the SDK's
 `compress="gzip"`), is read a member at a time and gives the same lines, rows and counts as the
-plain form. A member not yet complete is waited on, as a last line with no newline is.
+plain form. A member not yet complete is waited on, as a last line with no newline is; one still not
+complete when the rank's end marker or stop notice is there was cut short or damaged, and counts as
+one skipped line (`lines_skipped`).
 
 **Two files of one rank.** When two files name one rank, the server reads the one named as the SDK
 writes it, the plain form before the gzip one, and lists the other with the reason; the two are
@@ -255,7 +280,11 @@ never merged. The followed file stays the rank's until the server stops.
 `$XDG_CACHE_HOME/tensorquill/stores/<folder name>-<key>`, or
 `~/Library/Caches/tensorquill/stores/...` on macOS and `~/.cache/tensorquill/stores/...` elsewhere,
 named on standard error at start. The store's `source.json` names the records folder. A store or a
-`--catalog` inside the records folder is refused, and so is a records folder inside the store.
+`--catalog` inside the records folder is refused, and so is a records folder inside the store. A
+folder that holds only some of a job's ranks (each node wrote to a disk of its own, say) reads
+`degraded` and names the others in `missing_ranks` when the run manifest that rank 0 writes
+(`<run_id>.run.json`) is among its files, since that gives the job's world size; without it only the
+ranks below the highest one found are named.
 
 **Offsets.** Each records file is read from an offset kept in the store,
 `folder/<records file name>.json`. The offset moves only once the rows before it are stored, so a
@@ -306,6 +335,11 @@ intake:
 | `/v1/runs/{run_id}/ranks/{rank}/rows` | stored rows (`columns`, `from_step`, `to_step`, `page_size` from 1 to 10,000, `page_token`, `attempts`) |
 | `/v1/runs/{run_id}/ranks/{rank}/router` | one router's tokens per expert over steps (`name`, required; `from_step`, `to_step`, `points` from 5 to 2,000) |
 
+A run's `state` is the `summary` of its status, except that an `active` one is given as `unknown`
+once its status is older than twice its `refresh_seconds`: its server was killed, or came back and
+has not heard of the run, and nothing watches the run for stalls. `/status` gives the status as it
+is stored.
+
 **What a read returns.** A series is read whole and returned as at most `points` points (the
 buckets' lowest, highest and first non-finite values, with the first and last), `of` counting every
 point in range. A page of rows is cut at `page_size` rows or 16 MiB and continues with
@@ -353,18 +387,28 @@ with an address of its own:
 - **A run** (`#/runs/<id>`): one sentence (the classes of its incidents and the first step, or how
   many kinds were checked over which steps and how many were not; never "healthy" alone), then the
   step ribbon, the incidents earliest first, what was checked, fired, clear and not checked with
-  each reason, and the run's facts. A run no judge has reported on says that nothing on the page
-  says whether it is healthy.
+  each reason, and the run's facts. Under the sentence it says what the server received and did not
+  store (lines skipped or left out, rows not newer, rows dropped, batches refused, scalar-only
+  records not newer) and which ranks' sessions an exception closed; such a run still reads finished.
+  A run no judge has reported on says that nothing on the page says whether it is healthy.
 - **An incident** (`#/runs/<id>/incidents/<key>`): its sentence, the ribbon with its span
   emphasised, and below it the series that shows it, with its steps shaded and the report's baseline
   or threshold marked. For `moe_imbalance`, `starved_experts` and `routing_entropy_collapse` a
-  heatmap of the router's tokens per expert comes first. The page also shows the scalars logged
-  at the incident step, its fields and its raw record.
+  heatmap of the router's tokens per expert comes first. The page also shows the scalars on the
+  training record of the incident step (not those logged at the step as records of their own, with
+  `step=`), its fields and its raw record.
 - **Ranks** (`#/runs/<id>/ranks`): each rank's state, its last step against the furthest rank, its
   attempt and when it was last heard from.
 
-A class is told by a shape as well as a colour. The page reads again every 5 s while a run is live
-and its tab shows. Light and dark themes follow the system, or the button in the top bar.
+A class is told by a shape as well as a colour. The page reads again every 5 s while its tab shows
+and a run is live, has no status yet, or can come back: a rank of it was live or lost when its
+status was last written, and the server has not given the run up. A run that is over is read on,
+except on the ranks page, until the judge's reports and its comparison of the ranks reach the last
+stored steps, or until nothing more was judged for ten minutes. The runs page is also read again
+while the store is empty or a run's latest read failed. A chart, the scalars or a heatmap that could
+not be read is read again after 5 s, then 10, 20 and every 30 s. A run whose server no longer writes
+its status is not shown as live: the page says when the status was last written and that nothing
+watches the run for stalls. Light and dark themes follow the system, or the button in the top bar.
 
 **How sure.** Beside an incident's class a small label says how its kind's rule has been proven,
 from the report's `proven`: "caught on a GPU run", "caught on CPU only" or "rule not yet tried on a
@@ -396,7 +440,8 @@ read API's listener:
   `incidents.json`, so the catalog, `GET .../report` and `/incidents` read it, and the run state in
   `watchdog.json` judges the rank by it. Keys the intake does not read are kept as given.
 - `PUT /v1/judge/runs/{run_id}/cross-rank`: `{"duplicate_batches", "ranks_compared", "replica"}`,
-  written into every status of the run.
+  written into every status of the run, the first of them before the answer. Keys the intake does
+  not read are kept as given.
 
 Each answers `204` when taken, `400` naming the key that is wrong, `404` for a run or rank with no
 stored part, `409` for a report before the one held or ahead of the store, `413` past 64 MiB and

@@ -409,7 +409,7 @@ If you streamed to `tensorquill-server`, point the same command at the run's dir
 - The stalled-job and silent-rank findings are shown once for the run.
 - A look reads two small files for each rank and no part: 34 ms for 64 ranks of 10,000 steps on an 8-core laptop. So it never runs the detectors here. `--rank all` refuses `--recompute` (use `--rank <n>` to recompute), a threshold option such as `--top-k` must be the one the server applied, and without `--watch` it makes one look and exits. To judge an unknown rank yourself from its stored parts, run the command with `--rank <n>`.
 
-**Restarts.** A job that restarts is a new attempt of the same run when it keeps its `run_id`. The newest attempt owns each rank, by when the server first heard from it and not by its number, so a process of the earlier attempt that is still alive cannot take the rank back; its late rows are stored and counted.
+**Restarts.** A job that restarts is a new attempt of the same run when it keeps its `run_id`. The newest attempt owns each rank, by when the server first heard from it and not by its number (the sessions of one records file count in the order the file holds them), so a process of the earlier attempt that is still alive cannot take the rank back; its late rows are stored and counted.
 
 **Evaluation and checkpoints are not hangs.** With `endpoint=`, mark your evaluation and checkpoint code: `with session.phase("eval"): ...` (the Lightning and Hugging Face callbacks do it for you). The server then measures how long those pauses last, and `watchdog.json` and the summary recommend a `--silent-seconds` above them. The thresholds (silence 300 s, critical 900 s) are uncalibrated starting values.
 
