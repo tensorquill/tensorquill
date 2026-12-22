@@ -16,7 +16,8 @@ use tonic::Status;
 use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refused_at,
-    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer, Taken,
+    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer,
+    StreamTally, Taken,
 };
 use crate::lock::locked;
 use crate::storage::{AttemptOrder, ObjectFamily};
@@ -152,7 +153,16 @@ impl Ingest {
         let owner = self.watchdog.owner(key);
         let mut taken = Taken::default();
         if let Err(status) = self
-            .take_pieces(key, owner, pieces, scalar_pieces, &mut buffer, &mut taken, &checked)
+            .take_pieces(
+                key,
+                owner,
+                pieces,
+                scalar_pieces,
+                &mut buffer,
+                &mut taken,
+                &checked,
+                &ack.tally,
+            )
             .await
         {
             proving::abandon(&mut buffer);
@@ -264,11 +274,12 @@ impl Ingest {
         buffer: &mut RankBuffer,
         taken: &mut Taken,
         checked: &proving::BatchProof,
+        tally: &StreamTally,
     ) -> Result<(), Status> {
         for (attempt, batch) in pieces {
             let mut kept = None;
             let judged = self
-                .accept_attempt(key, attempt, batch, buffer, checked, &mut kept)
+                .accept_attempt(key, attempt, batch, buffer, checked, &mut kept, tally)
                 .await;
             taken.kept |= kept.is_some();
             if let Some((last, rows)) = kept {
@@ -284,7 +295,7 @@ impl Ingest {
         for (attempt, batch) in scalar_pieces {
             let mut kept = false;
             let judged = self
-                .accept_scalars(key, attempt, batch, buffer, checked, &mut kept)
+                .accept_scalars(key, attempt, batch, buffer, checked, &mut kept, tally)
                 .await;
             taken.kept |= kept;
             if kept {
@@ -367,6 +378,7 @@ impl Ingest {
     /// part is open adds nothing; and one sent again after the part is stored is at or below the
     /// next part's base. They are taken only where the batch's rows are, after every flush that can
     /// fail, so a batch refused and sent again is not counted twice.
+    #[allow(clippy::too_many_arguments)]
     async fn accept_attempt(
         &self,
         key: &Key,
@@ -375,6 +387,7 @@ impl Ingest {
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
         kept: &mut Option<(i64, usize)>,
+        tally: &StreamTally,
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Part, buffer).await?;
         let sent = batch.clone();
@@ -409,11 +422,11 @@ impl Ingest {
                 self.flush(key, buffer).await?;
             }
             let bytes = batch_bytes(&batch)?;
-            let reserved = match self.reserve(bytes) {
+            let reserved = match self.reserve_rows(bytes, tally) {
                 Some(reserved) => reserved,
                 None => {
                     self.flush(key, buffer).await?;
-                    self.reserve(bytes)
+                    self.reserve_rows(bytes, tally)
                         .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
                 }
             };
@@ -475,6 +488,7 @@ impl Ingest {
     /// and are never progress. A row is deduplicated by `(run_id, rank, attempt, seq)`: one at or
     /// below the attempt's `seq` watermark, or not above the rows before it, is dropped, so a replay
     /// stores nothing twice.
+    #[allow(clippy::too_many_arguments)]
     async fn accept_scalars(
         &self,
         key: &Key,
@@ -483,6 +497,7 @@ impl Ingest {
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
         kept: &mut bool,
+        tally: &StreamTally,
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Scalars, buffer).await?;
         let sent = batch.clone();
@@ -515,11 +530,11 @@ impl Ingest {
             self.flush(key, buffer).await?;
         }
         let bytes = batch_bytes(&batch)?;
-        let reserved = match self.reserve(bytes) {
+        let reserved = match self.reserve_rows(bytes, tally) {
             Some(reserved) => reserved,
             None => {
                 self.flush(key, buffer).await?;
-                self.reserve(bytes)
+                self.reserve_rows(bytes, tally)
                     .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
             }
         };

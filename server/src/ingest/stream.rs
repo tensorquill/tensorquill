@@ -20,10 +20,19 @@ use tonic::{Status, Streaming};
 use super::injected;
 use super::{
     after_a_fault, batch_metadata, check_unique_fields, end_keys, keepalive_of, parse_descriptor, proving, put_result,
-    AckSender, Comeback, Decoder, Ingest, Key, OpenStream, Reservation, StreamTally, MANIFEST_MAX_BYTES,
+    AckSender, Comeback, Decoder, InHand, Ingest, Key, OpenStream, Reservation, StreamTally, MANIFEST_MAX_BYTES,
 };
 use crate::lock::locked;
 use crate::watchdog::{RankEnd, StreamClose};
+
+/// Gives back what the quota still holds for the batch in hand ([`InHand`]) when its take ends, however it ends.
+struct TakenWhole<'a>(&'a StreamTally);
+
+impl Drop for TakenWhole<'_> {
+    fn drop(&mut self) {
+        *locked(&self.0.in_hand) = InHand::default();
+    }
+}
 
 impl Ingest {
     /// A `DoPut` stream ended, with `status` (`None`: cleanly, once the request had ended). One line
@@ -187,6 +196,7 @@ impl Ingest {
                 .ok_or_else(|| Status::invalid_argument("the first message needs a FlightDescriptor"))?;
             let inner = &message.inner;
             let allowance = inner.data_header.len() + inner.data_body.len() + inner.app_metadata.len();
+            let _in_hand = TakenWhole(tally);
             let mut armed = false;
             let take = self.take_batch(
                 key,
@@ -202,7 +212,7 @@ impl Ingest {
                     biased;
                     taken = &mut take => break taken?,
                     _ = tokio::time::sleep(Duration::from_millis(20)), if queued.is_none() && !ended && !armed => {
-                        armed = self.quota_room(allowance);
+                        armed = self.room_ahead(allowance, tally);
                     }
                     next = stream.next(), if queued.is_none() && !ended && armed => match next {
                         None => ended = true,

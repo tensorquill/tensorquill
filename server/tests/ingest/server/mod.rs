@@ -500,6 +500,8 @@ mod store {
         pub hold_parts: AtomicBool,
         /// How many writes of a `part-*` object have waited on `hold_parts`.
         pub held_parts: AtomicUsize,
+        /// While set, a write of a rank's `attempts.json` waits before it is stored.
+        pub hold_orders: AtomicBool,
         /// Writes given up before they ended: their future was dropped (a task aborted) while it waited.
         pub abandoned_puts: AtomicUsize,
     }
@@ -572,6 +574,9 @@ mod store {
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_puts.fetch_add(1, Ordering::SeqCst);
                     self.wait().await;
+                    while self.knobs.hold_orders.load(Ordering::SeqCst) {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
                     let fail = self
                         .knobs
                         .fail_order_puts

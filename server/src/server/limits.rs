@@ -18,10 +18,10 @@
 //!   until a message before it has been taken by its stream, and one that has waited `wait` (10 s) is refused with
 //!   `RESOURCE_EXHAUSTED`, which
 //!   a sender of the SDK retries from its offset, as it retries a full quota. A message holds its share until its
-//!   stream asks for more (by then it has gone to the rank's buffer, counted in the quota, or been refused), and a
-//!   stream asks for its share only when it holds none, so no stream waits holding any. A stream that waits holds
-//!   its connection's window, though: a stream beside it on the same connection that holds a share cannot finish
-//!   its message until the one waiting is refused. A sender of the SDK has one stream a connection.
+//!   stream asks for more (by then the ingest quota holds it, in the rank's buffer or as the batch being taken, or it
+//!   has been refused), and a stream asks for its share only when it holds none, so no stream waits holding any. A
+//!   stream that waits holds its connection's window, though: a stream beside it on the same connection that holds a
+//!   share cannot finish its message until the one waiting is refused. A sender of the SDK has one stream a connection.
 //!
 //! So what senders' messages hold at once is at most `receive_bytes` (or one message larger than it, read alone),
 //! plus, per connection, its window unread, plus,

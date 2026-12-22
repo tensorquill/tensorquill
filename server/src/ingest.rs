@@ -376,6 +376,18 @@ struct StreamTally {
     /// did: a stream that took one before what the server held of its rank was dropped after a panic
     /// (`HeldBuffer`) is ended (`after_a_fault`).
     faults: AtomicU64,
+    /// What the quota holds for the batch the stream is taking.
+    in_hand: Mutex<InHand>,
+}
+
+/// What the quota holds for the batch a stream is taking, whose message is in memory until it is taken whole: `charge`,
+/// taken before the stream reads the message after it (`Ingest::room_ahead`), since that read gives the batch's share
+/// of the receive budget back (`server::limits`); its rows' own charge comes out of it first (`Ingest::reserve_rows`).
+#[derive(Default)]
+struct InHand {
+    charge: Reservation,
+    /// The bytes charged for its rows so far.
+    rows: usize,
 }
 
 /// The keep-alive answer a stream's response has not taken yet (lane S2, contract point 9): one at most, a newer one
@@ -933,20 +945,50 @@ impl Ingest {
             .collect()
     }
 
-    /// Whether the quota has room for `bytes` more now (lane S2: a message read ahead, charged once read).
-    fn quota_room(&self, bytes: usize) -> bool {
-        self.used.load(Ordering::SeqCst) + bytes <= self.config.quota_bytes
+    /// Whether a stream may read the message after the batch it is taking: when the quota has room for the batch, a
+    /// message of `bytes`, which is then charged to it but for what its rows already are, and for a message of that
+    /// size after it, charged once read (lane S2).
+    fn room_ahead(&self, bytes: usize, tally: &StreamTally) -> bool {
+        let mut in_hand = locked(&tally.in_hand);
+        let owed = bytes.saturating_sub(in_hand.rows);
+        let quota = self.config.quota_bytes;
+        let room = self.used.try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
+            (used + owed + bytes <= quota).then_some(used + owed)
+        });
+        if room.is_ok() {
+            in_hand.charge = Reservation {
+                used: Some(self.used.clone()),
+                bytes: owed,
+            };
+        }
+        room.is_ok()
     }
 
     /// Takes the batch's bytes out of the quota, owned by the [`Reservation`] given back, or none when there is
     /// no room. A batch larger than the whole quota is let in when nothing else is buffered, so it cannot wait forever.
     fn reserve(&self, bytes: usize) -> Option<Reservation> {
+        self.reserve_out_of(&mut Reservation::default(), bytes)
+    }
+
+    /// [`Ingest::reserve`] for rows of the batch the stream of `tally` is taking, out of what the quota holds for that
+    /// batch first ([`InHand`]), so that a batch let in is never refused for its own charge.
+    fn reserve_rows(&self, bytes: usize, tally: &StreamTally) -> Option<Reservation> {
+        let mut in_hand = locked(&tally.in_hand);
+        let reserved = self.reserve_out_of(&mut in_hand.charge, bytes)?;
+        in_hand.rows += bytes;
+        Some(reserved)
+    }
+
+    /// Takes `bytes` out of `held`, a charge of this quota, and what it lacks out of the quota.
+    fn reserve_out_of(&self, held: &mut Reservation, bytes: usize) -> Option<Reservation> {
         let quota = self.config.quota_bytes;
+        let more = bytes.saturating_sub(held.bytes);
         self.used
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |used| {
-                (used == 0 || used + bytes <= quota).then_some(used + bytes)
+                (used == held.bytes || used + more <= quota).then_some(used + more)
             })
             .ok()?;
+        held.bytes -= bytes - more;
         Some(Reservation {
             used: Some(self.used.clone()),
             bytes,
@@ -1297,10 +1339,10 @@ struct DecodedRows {
 
 /// Bytes taken from the ingest quota (`Ingest::used`), owned by what they were taken for: a rank's buffered rows
 /// (`RankBuffer::bytes`, `ScalarBuffer::bytes`), the rows held with them (`proving::HeldJudgement`), the table of rows
-/// not acknowledged (`proving::Proofs`) and a message read ahead (lane S2). A charge is taken as one of these
-/// (`Ingest::reserve`, [`Reservation::take`]) and given back when it is released or dropped, so a panic at any
-/// point, and the reset of a rank's buffer after it (`HeldBuffer`), give back exactly what was taken, once
-/// (`docs/adr/server-ingest/quota-charges-owned-by-reservations.md`).
+/// not acknowledged (`proving::Proofs`), a message read ahead (lane S2) and the batch in hand before it ([`InHand`]). A
+/// charge is taken as one of these (`Ingest::reserve`, [`Reservation::take`]) and given back when it is released or
+/// dropped, so a panic at any point, and the reset of a rank's buffer after it (`HeldBuffer`), give back exactly what
+/// was taken, once (`docs/adr/server-ingest/quota-charges-owned-by-reservations.md`).
 #[derive(Debug, Default)]
 struct Reservation {
     used: Option<Arc<AtomicUsize>>,

@@ -3,6 +3,7 @@
 //! answer its sender has not read, a newer one replacing it, so a flood of keep-alives read by no one does not grow.
 
 use serde_json::json;
+use tensorquill_server::server::{serve_limited, Keepalive, Limits, ReceiveBudget};
 
 use super::*;
 
@@ -83,4 +84,138 @@ async fn keepalive_answers_a_sender_does_not_read_are_held_one_at_a_time() {
         Some(&json!(SENT - 1)),
         "the latest answer is the one held"
     );
+}
+
+/// One row of `rank` whose `extra_json` is `bytes` long, of an attempt its metadata names, so that the row waits for
+/// the write of the rank's `attempts.json`.
+fn wide_row(rank: i32, bytes: usize) -> (RecordBatch, String) {
+    let mut metadata = v3_metadata(RUN, rank, 0, 10, 1);
+    metadata["sender_attempt"] = json!(7);
+    let batch = batch_with(rank, [0], &format!("{{\"pad\":\"{}\"}}", "y".repeat(bytes)));
+    (proved(&batch, 0, 10), metadata.to_string())
+}
+
+/// While the store does not answer, every batch read whole is counted, in the receive budget or in the quota, from the
+/// first byte to the last: a stream reads the message after a batch only once the quota holds the batch. Until
+/// Dec 22, 2026 each stream gave its batch's share of the budget back 20 ms after it began to take it, so all twelve
+/// ranks' batches were read and none was counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn batches_waiting_on_a_slow_store_are_counted_in_the_budget_or_the_quota() {
+    use std::sync::atomic::Ordering;
+    const RANKS: i32 = 12;
+    const EACH: usize = 1 << 20;
+    // A quota with no room for a batch beside the message after it, and one with room for some of the ranks.
+    for quota in [2 * EACH, 8 * EACH] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            quota_bytes: quota,
+            flush_steps: 1,
+            ..manual()
+        };
+        let ingest = Ingest::new(Storage::new(store.clone(), "".into()), config);
+        ingest.store_id().await.unwrap();
+        let limits = Limits {
+            receive_bytes: 5 * EACH as u32 / 2,
+            wait: SLOW_BOUND,
+            ..Limits::default()
+        };
+        let budget = ReceiveBudget::new(&limits);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let (_stop, stopped) = oneshot::channel::<()>();
+        let (served, shared) = (ingest.clone(), budget.clone());
+        tokio::spawn(async move {
+            serve_limited(
+                listener,
+                served,
+                None,
+                None,
+                Keepalive::default(),
+                limits,
+                shared,
+                async {
+                    let _ = stopped.await;
+                },
+            )
+            .await
+            .unwrap();
+        });
+        store.knobs.hold_orders.store(true, Ordering::SeqCst);
+        let mut puts = Vec::new();
+        for rank in 0..RANKS {
+            let (batch, metadata) = wide_row(rank, EACH);
+            let mut put = crate::lane_aa3_support::open(&address, RUN, rank, batch.schema()).await;
+            put.send_meta(batch, &metadata).await;
+            puts.push(put);
+        }
+        until_within("two batches to wait on the store", SLOW_BOUND, || {
+            store.knobs.order_puts.load(Ordering::SeqCst) >= 2
+        })
+        .await;
+        let looks = std::time::Instant::now();
+        while looks.elapsed() < Duration::from_secs(1) {
+            // Every stream's first message is its schema. Read in the order a batch is counted in, so that one moving
+            // from the budget to the quota between two of the looks is seen in both and not in neither.
+            let batches = (ingest.messages_received() as usize).saturating_sub(RANKS as usize);
+            let (in_budget, in_quota) = (limits.receive_bytes as usize - budget.free(), ingest.buffered_bytes());
+            assert!(
+                batches * EACH <= in_budget + in_quota,
+                "{batches} batches of 1 MiB read whole, {in_budget} bytes of the budget and {in_quota} of the quota taken"
+            );
+            assert!(in_quota <= quota, "{in_quota} bytes in a quota of {quota}");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        store.knobs.hold_orders.store(false, Ordering::SeqCst);
+        for put in &mut puts {
+            let reply = tokio::time::timeout(SLOW_BOUND, put.reply()).await.expect("no reply");
+            // Taken, or refused as any batch is that finds the quota full, for its sender to send again.
+            match reply {
+                Ok(reply) => assert_eq!(reply["end_byte_offset"], 10),
+                Err(status) => assert_eq!(status.code(), Code::ResourceExhausted, "{status}"),
+            }
+        }
+        until("nothing held", || {
+            ingest.buffered_bytes() == 0 && budget.free() == limits.receive_bytes as usize
+        })
+        .await;
+    }
+}
+
+/// The charge taken for a batch in hand becomes its rows' charge, so a batch the quota holds already is not refused for
+/// itself when the rows of others have filled the quota.
+#[tokio::test]
+async fn a_batch_the_quota_holds_already_is_taken_though_the_quota_is_full() {
+    use std::sync::atomic::Ordering;
+    const EACH: usize = 1 << 20;
+    let store = TestStore::new();
+    let config = IngestConfig {
+        // Three batches and no fourth.
+        quota_bytes: 13 * EACH / 4,
+        flush_steps: 1,
+        ..manual()
+    };
+    let server = start_on(store.clone(), config, None).await;
+    store.knobs.hold_orders.store(true, Ordering::SeqCst);
+    store.knobs.hold_parts.store(true, Ordering::SeqCst);
+    let mut puts = Vec::new();
+    for rank in 0..3 {
+        let (batch, metadata) = wide_row(rank, EACH);
+        let mut put = crate::lane_aa3_support::open(&server.address, RUN, rank, batch.schema()).await;
+        put.send_meta(batch, &metadata).await;
+        puts.push(put);
+    }
+    // Two are charged while they wait for the store, with room for a message after the second; the third is not.
+    until_within("two batches in hand", SLOW_BOUND, || {
+        store.knobs.order_puts.load(Ordering::SeqCst) == 3 && server.ingest.buffered_bytes() > 2 * EACH
+    })
+    .await;
+    store.knobs.hold_orders.store(false, Ordering::SeqCst);
+    until_within("the rows of all three at the store", SLOW_BOUND, || {
+        store.knobs.held_parts.load(Ordering::SeqCst) == 3
+    })
+    .await;
+    store.knobs.hold_parts.store(false, Ordering::SeqCst);
+    for put in &mut puts {
+        assert_eq!(put.ack().await, 10);
+    }
 }

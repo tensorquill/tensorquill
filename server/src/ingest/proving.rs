@@ -94,11 +94,11 @@
 //! an object's rows are read once for each batch that replays them, never kept from one batch to the next); per row
 //! replayed against the buffer, its key, hashes and place, and, unless it is the same line as its twin, a copy of
 //! the row, all of it charged to the ingest quota (`Ingest::hold_judgements`; a full quota stores the rank's rows,
-//! which settles them) and counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken, charged to the
-//! quota once read and read only when the quota has room for a message of that batch's size (`Ingest::run_stream`);
-//! and per row received and not acknowledged, kept or counted not newer or dropped, its source, place and hash
-//! (`Proofs`'s `unacknowledged`, not charged to the quota), let go of by the acknowledgement that reaches it, at most
-//! [`UNACKNOWLEDGED_MAX`] rows a rank (about 712 KiB).
+//! which settles them) and counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken,
+//! charged to the quota once read, and read only when the quota has room for that batch, charged before the read, and
+//! for a message of its size (`Ingest::room_ahead`); and per row received and not acknowledged, kept or counted not
+//! newer or dropped, its source, place and hash (`Proofs`'s `unacknowledged`, not charged to the quota), let go of by
+//! the acknowledgement that reaches it, at most [`UNACKNOWLEDGED_MAX`] rows a rank (about 712 KiB).
 //!
 //! Cost: a batch of new rows above the watermark reads nothing more from the store than before; it costs the
 //! tiling check (one sort of its units) and one walk of its kept rows' places to make their receipts and to put each
