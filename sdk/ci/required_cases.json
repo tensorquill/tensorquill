@@ -905,7 +905,8 @@
     "tests/test_incident_batches.py::test_large_references_in_a_lagging_report_are_omitted_whole",
     "tests/test_data_progress.py::test_a_sampler_that_refuses_restoration_is_only_wrapped_once",
     "tests/test_incident_batches.py::test_a_413_sheds_attribution_before_any_original_incident",
-    "tests/test_incident_batches.py::test_saved_batches_need_the_affected_rank_step_and_complete_shape"
+    "tests/test_incident_batches.py::test_saved_batches_need_the_affected_rank_step_and_complete_shape",
+    "tests/test_summary_lines_are_printable.py::test_surrogates_cannot_break_the_terminal_or_encode_direction_controls"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

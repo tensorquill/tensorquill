@@ -192,11 +192,11 @@ def _held_spread_table(record: Mapping[str, Any]) -> Mapping[str, Any] | None:
 def one_line(text: str) -> str:
     """`text` as one line of a terminal: a character that is not printable (a control character, a line break, a mark
     that turns the reading direction) is given as its escape. Names in a line come from the job, and a layer's or a
-    parameter's may hold any character. Half of a surrogate pair is left for the writer of the text to replace."""
+    parameter's may hold any character. Replace lone surrogates before a terminal can emit their raw bytes."""
     if text.isprintable():
         return text
-    return "".join(c if c.isprintable() or 0xD800 <= ord(c) <= 0xDFFF else c.encode("unicode_escape").decode("ascii")
-                   for c in text)
+    text = re.sub(r"[\ud800-\udfff]", "\ufffd", text)
+    return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
 
 
 _BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")

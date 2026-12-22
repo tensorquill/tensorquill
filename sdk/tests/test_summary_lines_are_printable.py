@@ -27,3 +27,16 @@ def test_a_layer_name_reaches_every_summary_escaped(tmp_path):
 
 def test_a_printable_name_reads_as_it_is():
     assert ev.incident_line({"kind": "non_finite", "step": 1, "layers": ["bloc.é.層"], "gradients": []}).endswith("bloc.é.層")
+
+
+def test_surrogates_cannot_break_the_terminal_or_encode_direction_controls():
+    # A terminal with surrogateescape would turn the last three code points into U+202E.
+    name = "layer\ud800\udce2\udc80\udcae"
+    evidence = tq.build_evidence([{"step": 1, "layers": {name: {"abs_max": "inf"}}}])
+    [incident] = evidence["incidents"]
+    assert incident["layers"] == [name]
+    for text in (ev.incident_line(incident), ev.incident_summary(evidence)):
+        encoded = text.encode("utf-8")
+        assert "layer" + "\ufffd" * 4 in text
+        assert b"\xe2\x80\xae" not in text.encode("utf-8", "surrogateescape")
+        assert encoded.decode("utf-8") == text
