@@ -5,14 +5,15 @@
 //! ([`Ingest::shutdown`], [`Ingest::stop`]). It may use the parent's types and methods (the proof's
 //! among them: `append_ledgers`) and the store's.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
-use super::{behind, put_result, reported, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
+use super::{behind, put_result, reported, ErrorLog, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
 use crate::lock::locked;
 use crate::storage::ObjectFamily;
 
@@ -148,9 +149,9 @@ impl Ingest {
             Err(error) => {
                 buffer.scalars.sealed = true;
                 buffer.since.get_or_insert_with(Instant::now);
-                let message = format!("cannot write the scalar rows to the store: {error}");
-                crate::say_err!("tensorquill-server: {} rank {}: {message}", key.0, key.1);
-                return Err(Status::unavailable(message));
+                return Err(Status::unavailable(format!(
+                    "cannot write the scalar rows to the store: {error}"
+                )));
             }
         };
         let range = (buffer.scalars.first_seq, buffer.scalars.last_seq);
@@ -185,7 +186,15 @@ impl Ingest {
     /// Writes every buffer whose oldest row has waited `flush_interval`. Ranks are written
     /// concurrently (up to `FLUSH_CONCURRENCY`): on an object store each write is a round
     /// trip, and 64 of them one after another would take longer than the interval.
+    ///
+    /// A buffer that could not be written is tried again at every call, a tenth of the interval later, and is said on
+    /// stderr once in `STREAM_ERROR_LOG_INTERVAL` a rank, with the failures held back since (`said`, the flusher's).
     pub async fn flush_due(&self) {
+        self.flush_round(&Mutex::default()).await;
+    }
+
+    async fn flush_round(&self, said: &Mutex<HashMap<Key, ErrorLog>>) {
+        locked(said).retain(|key, _| locked(&self.buffers).contains_key(key));
         futures::stream::iter(self.all_buffers())
             .for_each_concurrent(FLUSH_CONCURRENCY, |(key, buffer)| async move {
                 let flushed = flushed_alone(&key, async {
@@ -198,19 +207,31 @@ impl Ingest {
                     }
                     self.flush(&key, &mut buffer).await
                 });
-                if let Err(status) = flushed.await {
-                    crate::say_err!("tensorquill-server: {}", status.message());
-                }
+                let Err(status) = flushed.await else { return };
+                let Some(held) = locked(said).entry(key.clone()).or_default().due(Instant::now()) else {
+                    return;
+                };
+                let held = match held {
+                    0 => String::new(),
+                    held => format!("; {held} more failures of this rank since the last line"),
+                };
+                crate::say_err!(
+                    "tensorquill-server: {} rank {}: {}{held}",
+                    key.0,
+                    key.1,
+                    status.message()
+                );
             })
             .await;
     }
 
-    /// Runs `flush_due` until `stop`, which lets a round in progress finish.
+    /// Runs `flush_due`'s round until `stop`, which lets a round in progress finish.
     pub fn spawn_flusher(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let ingest = self.clone();
         let mut stopping = self.stopping.subscribe();
         let period = (self.config.flush_interval / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
         tokio::spawn(async move {
+            let said = Mutex::default();
             let mut ticker = tokio::time::interval(period);
             loop {
                 tokio::select! {
@@ -218,7 +239,7 @@ impl Ingest {
                     _ = stopping.wait_for(|stop| *stop) => return,
                     _ = ticker.tick() => {}
                 }
-                ingest.flush_due().await;
+                ingest.flush_round(&said).await;
             }
         })
     }
