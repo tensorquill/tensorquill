@@ -970,9 +970,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// Something of `attempt` was handed on: rows, a beat or an end. With a new attempt, a finished run the server had let
-    /// go of (as at each restart) comes back with this rank watched afresh, so the counts said before are said again.
+    /// go of (as at each restart) comes back with this rank watched afresh, so the counts said before are said again,
+    /// and at the next look why its liveness is not judged.
     async fn attempt_told(&mut self, attempt: i64) {
         if self.placed.insert(attempt) {
+            self.said_liveness.take_if(|said| said.is_some());
             if let Some((skipped, left_out)) = self.said_lines.take_if(|said| *said != (0, 0)) {
                 self.say_lines(skipped, left_out).await;
             }

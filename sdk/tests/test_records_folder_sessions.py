@@ -244,6 +244,27 @@ def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_ha
         f"its end {end})"
 
 
+def test_a_run_with_no_beat_file_that_goes_on_after_a_restart_has_its_liveness_not_judged(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", range(5)))
+    end_marker(folder, "r", path.stat().st_size)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and records(server)["bytes_stored"] == path.stat().st_size)
+        stop(server)
+    with Server(store, tmp_path / "state", "--silent-seconds", "1", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        (folder / "r.rank0.end.json").unlink()
+        with path.open("a") as out:
+            out.write(lines("r", range(5, 9), attempt=2))
+        assert until(lambda: rank_of(store, "r")["last_step"] == 8)
+        until(lambda: rank_of(store, "r").get("liveness") or rank_of(store, "r")["state"] != "active", 15)
+        rank = rank_of(store, "r")
+    assert (rank["state"], rank.get("liveness"), rank.get("liveness_reason")) == \
+        ("active", "not_checked", "no beat file beside the records file"), f"the rank reads {rank['state']} ({rank['severity']})"
+
+
 @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into a read-only folder")
 def test_an_end_the_store_refused_is_handed_on_once_it_takes_writes(tmp_path):
     folder, store = tmp_path / "rec", tmp_path / "store"
