@@ -1441,6 +1441,10 @@
     "a stopped rank keeps the report from its own attempt",
     "late findings keep the affected update and the most severe lead",
     "a rollback and a peer retain separate incident links",
-    "only a shared update and full batch hash group findings"
+    "only a shared update and full batch hash group findings",
+    "grouped run text stays text",
+    "a collapsed group keeps partial evidence and stopped and missing ranks visible",
+    "replay and refresh preserve the same members and disclosure",
+    "each grouped finding opens its original record"
   ]
 }

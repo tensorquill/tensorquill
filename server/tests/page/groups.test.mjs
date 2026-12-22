@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import * as L from "../../ui/js/logic.js";
 
+import { installFakeDom, element } from "./fake-dom.mjs";
+
+installFakeDom();
+const run = await import("../../ui/js/views/run.js");
+const detail = await import("../../ui/js/views/incident.js");
+
 const batch = {
   rank: 0, attempt: 101, step: 10, step_skipped: false, microbatches: 4, train_batches: 4,
   batch_hash: "v2:f68fa927b529f60f", incomplete: ["references_partial"],
@@ -21,7 +27,103 @@ function rows(...items) {
   return L.incidentRows("run", L.mergeIncidents(items));
 }
 
+function draw(target, items, entry = {}, stale = null) {
+  const status = { ranks: [{ rank: 0, attempt: 101, state: "finished", last_step: 12, ...entry }] };
+  const ranks = L.joinRanks([{ rank: 0, attempt: 101, last_step: 12, report: { attempt: 101, last_step: 12 } },
+    { rank: 1, last_step: null, report: null }], status);
+  run.draw(target, { runId: "run", summary: { state: "finished", ranks }, status, ranks, reports: [],
+    incidents: L.mergeIncidents(items), first: 0, last: 12, judged: -1, hasJudge: true }, { view: "run", run: "run" }, stale);
+}
+
 export const tests = {
+  "grouped run text stays text"() {
+    const target = element("div");
+    const hostile = '<img src=x onerror="bad()"><script>bad()</script>';
+    const fields = { references: [{ mb: 0, ref: { ids: [hostile] } }] };
+    const a = { ...finding("activation_spike", fields), sentence: hostile };
+    const g = { ...finding("grad_spike", fields), parameter: hostile };
+    draw(target, [a, g]);
+    const group = target.querySelector(".rows details");
+    group.open = true;
+    assert.ok(target.querySelector(".incident-row").textContent.includes(hostile));
+    assert.ok(group.textContent.includes(hostile));
+    const panel = detail.fieldsPart(g, []);
+    assert.ok(panel.querySelector(".fields").textContent.includes("<img src=x"));
+    for (const node of [target, panel]) {
+      for (const tag of ["img", "script", "[onerror]"]) assert.equal(node.querySelectorAll(tag).length, 0);
+    }
+    assert.equal(group.querySelectorAll("a").length, 1);
+    assert.ok(group.querySelector("a").getAttribute("href").includes("%3Cimg"));
+  },
+
+  "a collapsed group keeps partial evidence and stopped and missing ranks visible"() {
+    const target = element("div");
+    draw(target, [activation, gradient]);
+    assert.match(target.querySelector(".verdict").textContent, /no current report .*rank 1/);
+    const stopped = { state: "capture_stopped", capture_stopped: { step: 12, reason: "sink_error" } };
+    draw(target, [activation, gradient], stopped);
+    assert.ok(!target.querySelector(".rows details").open);
+    const lead = target.querySelector(".incident-row").textContent;
+    assert.match(lead, /attempt 101.*2 of 4.*references_partial.*capture stopped.*step 12.*sink_error.*unknown/);
+    assert.doesNotMatch(target.textContent, /up to date|Every stored step judged|Judged, nothing fired/);
+    assert.match(target.textContent, /rank 1/i);
+  },
+
+  "replay and refresh preserve the same members and disclosure"() {
+    const target = element("div");
+    const disclosure = () => target.querySelector(".rows details");
+    draw(target, [gradient, activation]);
+    disclosure().open = true;
+    draw(target, [activation, gradient, loss]);
+    assert.equal(disclosure().open, true);
+    assert.equal(target.querySelector(".incident-row").getAttribute("href"), "#/runs/run/incidents/rank0%3Anon_finite%3A10~attempt%3D101");
+    assert.equal(target.querySelectorAll(".incident-row").length, 3);
+    draw(target, [loss, activation, gradient], {}, { lastGood: Date.now() - 5000 });
+    assert.equal(disclosure().open, true);
+    assert.match(target.textContent, /last known/i);
+    const earlier = Array.from({ length: 10 }, (_, step) => ({ rank: 1, step, kind: "hardware_errors" }));
+    draw(target, [...earlier, loss, activation, gradient]);
+    assert.ok(disclosure()?.open);
+    draw(target, [gradient, activation, finding("update_spike", { batch_hash: null })]);
+    assert.equal(disclosure(), null);
+    draw(target, [gradient, activation]);
+    assert.ok(!disclosure().open);
+    disclosure().open = true;
+    draw(target, [finding("grad_spike", { attempt: 77 }), finding("activation_spike", { attempt: 77 })]);
+    assert.ok(!disclosure().open);
+  },
+
+  "each grouped finding opens its original record"() {
+    const target = element("div");
+    const items = [loss, activation, update, gradient];
+    draw(target, items);
+    const group = target.querySelector(".rows details");
+    assert.ok(group && !group.open);
+    assert.match(group.querySelector("summary").textContent, /4 findings/);
+    assert.equal(target.querySelector("h2 .count").textContent, "4");
+    const expected = ["non_finite", "activation_spike", "update_spike", "grad_spike"];
+    for (const open of [true, false, true]) {
+      group.open = open;
+      const links = Array.from(target.querySelectorAll(".incident-row"));
+      assert.equal(links.length, 4);
+      assert.equal(group.querySelectorAll(".incident-row").length, 3);
+      assert.equal(target.querySelector("h2 .count").textContent, "4");
+      for (const [i, link] of links.entries()) {
+        const route = L.parseRoute(link.getAttribute("href"));
+        assert.equal(route.key, "rank0:" + expected[i] + ":10~attempt=101");
+        const item = items[L.findIncident(items, route.key)];
+        assert.deepEqual(JSON.parse(detail.fieldsPart(item, []).querySelector(".raw pre").textContent), items[i]);
+      }
+    }
+    const many = Array.from({ length: 11 }, (_, step) => ({ step: step < 9 ? step : step + 2, rank: 0, kind: "hardware_errors" }));
+    draw(target, [...many, activation, gradient]);
+    assert.equal(target.querySelectorAll(".incident-row").length, 11);
+    const more = target.querySelector(".more");
+    assert.equal(more.textContent, "Show 2 more");
+    more.listeners.click[0]();
+    assert.equal(target.querySelectorAll(".incident-row").length, 13);
+  },
+
   "late findings keep the affected update and the most severe lead"() {
     const delayed = { ...gradient, confirmed_step: 12, spike_steps: [11, 12] };
     const later = finding("update_spike", { step: 12 });

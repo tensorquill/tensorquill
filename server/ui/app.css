@@ -231,6 +231,9 @@ section.part > h2 .count { color: var(--soft); font-weight: 400; margin-left: 6p
   text-decoration: none;
 }
 .incident-row:hover { background: var(--surface); }
+.rows .related > summary { width: fit-content; margin: 0 8px 10px 40px; }
+.related > .rows { margin-left: 20px; border-left: 2px solid var(--rule); }
+.related > .rows > li:last-child { border-bottom: 0; }
 .incident-row .sentence { max-width: var(--measure); overflow-wrap: anywhere; }
 .incident-row .where { color: var(--soft); overflow-wrap: break-word; font-size: var(--s-small); }
 .incident-row .steps, .incident-row .rank { color: var(--soft); font-size: var(--s-small); white-space: nowrap; }
