@@ -650,10 +650,11 @@ export const tests = {
     const answers = runAnswers("begins-busy", { state: "finished", ranks: [0, 1, 2], last: 99, incidents: [nan], runState: "unhealthy" });
     page.serve((path) => (path.includes("/ranks/1/rows") ? BUSY : path.includes("/rows") ? { rows: [{ step: 60, attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : answers(path)));
     equal(stored((await page.open({ view: "run", run: "begins-busy" }, { polls: false })).main), "steps 60 to 99", "rank 1 cannot be read");
-    // The small ribbon of the runs list draws the incident at its step too, a tenth of 160 in.
-    const listed = runAnswers("begins-list", { state: "finished", ranks: [0, 1, 2], last: 99, incidents: [nan], runState: "unhealthy" });
-    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "begins-list", state: "finished", last_step: 99, ranks: 3, status_written_ms: 1, incidents: { invariant: 1 } }] }
-      : path.includes("/rows") ? { rows: [{ step: begins[path.match(/ranks\/(\d)/)[1]], attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : listed(path));
+    // The small ribbon of the runs list draws the incident at its step too, a tenth of 160 in. This run begins at step 1000, on rank 1.
+    const far = { ...nan, step: 1010, sentence: "NaN at step 1010 in the total gradient norm." };
+    const listed = runAnswers("begins-list", { state: "finished", ranks: [0, 1, 2], last: 1099, incidents: [far], runState: "unhealthy" });
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "begins-list", state: "finished", last_step: 1099, ranks: 3, status_written_ms: 1, incidents: { invariant: 1 } }] }
+      : path.includes("/rows") ? { rows: [{ step: 1000 + begins[path.match(/ranks\/(\d)/)[1]], attempt: 1 }], stored_through: { attempt: 1, step: 1099 } } : listed(path));
     const { main } = await page.open({ view: "runs" }, { polls: false });
     equal(Number(main.querySelector(".mini-ribbon").querySelector(".span-invariant").getAttribute("x")), 16, "the runs list");
   }),

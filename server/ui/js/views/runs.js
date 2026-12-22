@@ -5,6 +5,7 @@ import {
   runsCounts, runsReadNote, runsSentence, sortRuns,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
+import { firstRows } from "../run-data.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
