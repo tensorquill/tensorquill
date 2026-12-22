@@ -15,8 +15,9 @@
 //! modification time, device or inode, or it vanished and came back) and every `verify_interval` (30 s)
 //! otherwise; a file whose bytes there differ is read again from byte 0, on new rows. The cost: at most 68 KiB
 //! read and two SHA-256s a rank at each such pass, so a file that grows at every poll of 1 s costs 68 KiB a
-//! second (from the page cache, as a rule). A new session's attempt written over the old bytes changes the first
-//! record, and so the head's hash: no record is parsed for its attempt.
+//! second (from the page cache, as a rule), and as much again while its last line has no newline (see "Lines"). A
+//! new session's attempt written over the old bytes changes the first record, and so the head's hash: no record is
+//! parsed for its attempt.
 //!
 //! **Positions.** A batch's positions (`start_byte_offset`, `end_byte_offset`) are the file's own offsets, as the SDK's
 //! sender's are. An acknowledgement moves the offset only on the rows it was told on: rows given up and a file read
@@ -27,7 +28,9 @@
 //! offset at each, and ingest counted bytes sent again as new ones.
 //!
 //! **Lines.** A last line with no newline is never read; how far the bytes after the offset hold no newline is
-//! kept, so a later look searches only bytes that came since, and a look with nothing new reads nothing. A line
+//! kept, so a later look searches only bytes that came since, and a look with nothing new reads nothing. It is kept
+//! with the identity of the bytes searched, compared where the offset's is: a torn line that went (cut off, or the
+//! file written again) has what stands in its place read, also in a file no longer than it was. A line
 //! longer than `max_line_bytes` (64 MiB, the network listener's message limit in `server.rs`, past which a
 //! sender's batch of that one line could not be taken either) is never held in memory: its bytes are passed over
 //! once its newline comes, it is left out and counted, and Progress says so while it is being written. A line
@@ -66,11 +69,14 @@
 //!
 //! **What is handed on, and when.** Rows at every pass that reads lines. The end, the beat, the liveness and the
 //! line counts only when they differ from what was last handed on, so a rank whose files do not change makes no
-//! call at all. The beat waits for the backlog to have been read once (a beat names its session's attempt, which
-//! placed before the file's older attempts' rows would be placed ahead of them), but for a rank that waits on ingest
-//! before that: its beat and its end are handed on when the file's first line names their attempt (then the file's
-//! only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet reads as
-//! ended with its beat rather than starting. A beat file the server cannot
+//! call at all. While lines of the file are still to be read, the beat waits for a row of its session (a beat names its
+//! session's attempt, which placed before the file's older attempts' rows would be placed ahead of them) and is handed
+//! on from then on, so a rank whose process goes on reads as live however long its backlog is. A beat that none follows
+//! goes stale, so one that may be the last waits for the whole file: that of a rank read here for the first time (it has
+//! no beat to go stale yet, and may end while its lines are read), and that of a rank whose end the folder gives. A rank
+//! that waits on ingest before that has its beat and its end handed on when the file's first line names their attempt
+//! (then the file's only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet
+//! reads as ended with its beat rather than starting. A beat file the server cannot
 //! read (`ingest::read_beat_file`: its marker, version, run, rank, or more than 64 KiB) is no beat file for
 //! liveness, said with that reason, until one is read. The rows are closed once the folder says the rank ended and
 //! everything is acknowledged, and opened again when the file grows past that end or is replaced.
@@ -82,16 +88,18 @@
 //!
 //! **Parked.** A follower made by [`crate::folder::run`] is woken by the folder's listing when its records file or a
 //! file beside it changes, and otherwise does nothing at all: no file is opened, no call made and no timer set until
-//! then, but for what it waits for itself (a batch not acknowledged, a look beside the file, a refusal being halved,
-//! a wait on ingest, a failure to retry). While it waits on ingest it passes once a poll, so the end, the beat and
-//! the liveness are still handed on, and puts nothing before the wait is over. The comparison of the bytes before the offset is so made only for a rank whose files change.
+//! then, but for what it waits for itself (a batch not acknowledged, a look beside the file, a tail it just met, a
+//! refusal being halved, a wait on ingest, a failure to retry). While it waits on ingest it passes once a poll, so the
+//! end, the beat and the liveness are still handed on, and puts nothing before the wait is over. The comparison of the
+//! bytes before the offset is so made only for a rank whose files change.
 //!
 //! **The gzip form** (`<run_id>.rank<N>.jsonl.gz`, lane GZ, `super::gz`). The offset counts the file's own
 //! (compressed) bytes and is always a member's start: a pass reads whole members from it (until `batch_lines` lines
 //! or `batch_bytes` bytes of text, at least one member; one while ingest is waited on), hands their lines to the
 //! converter unchanged, and moves the offset to the end of the last member once the put is taken. The fingerprint is
 //! fed the members' own bytes. A member not complete yet is no new line, as a last line with no newline is; a cut
-//! member passed over is one line skipped and counted (`gz::CUT_LINE`). A line of a member longer than
+//! member passed over is one line skipped and counted (`gz::CUT_LINE`), and so is a last one still not complete when the
+//! folder says the rank ended at the file's size: nothing will complete it. A line of a member longer than
 //! `max_line_bytes` is left out and counted. A typed refusal of a batch of members' lines is not halved: its lines are
 //! put one at a time, each in a batch that claims its member with the member's other lines skipped by index, each
 //! refused alone left out and counted, and the offset moves to the members' end once every member is claimed, stored at
@@ -241,8 +249,8 @@ struct FileSig {
 enum Read {
     /// Bytes from the offset holding at least one complete line.
     Lines(Vec<u8>),
-    /// No newline from the offset to the end: searched to this offset.
-    NoNewline(u64),
+    /// No newline from the offset to the end: searched to this offset, and the identity of the file's bytes before it.
+    NoNewline(u64, Option<offset::Identity>),
     /// A line longer than `max_line_bytes`, passed over: its end (after the newline), and the fingerprint fed with
     /// its bytes.
     Oversize(u64, Fingerprint),
@@ -264,8 +272,12 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     stop: watch::Receiver<bool>,
     _stop_sender: Option<watch::Sender<bool>>,
     started: bool,
+    /// The rank was read before this follower was made: it began at a saved offset.
+    resumed: bool,
     rows: Option<S::Rows>,
     rows_fresh: bool,
+    /// The run's manifest as it was last read: its file then (none when it was not there), and the world size it names.
+    manifest: Option<(Option<FileSig>, Option<i64>)>,
     epoch: u64,
     read_to: u64,
     fingerprint: Fingerprint,
@@ -276,8 +288,11 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     stored: Option<(u64, Saved)>,
     sig: Option<FileSig>,
     verified_at: Instant,
-    /// Bytes from `read_to` to here are known to hold no newline.
+    /// Bytes from `read_to` to here are known to hold no newline (in a gzip form, no complete member).
     no_newline_until: u64,
+    /// The identity the file's bytes before `no_newline_until` had then, when that is past `read_to`: the mark is of
+    /// those bytes, and other bytes written in their place are read.
+    searched: Option<offset::Identity>,
     /// A stretch of bytes known to hold a line ingest refuses, halved when the offset reaches it.
     suspect: Option<(u64, u64)>,
     /// Ingest not taking rows now: the rank waits (see the module's "Refused lines").
@@ -288,6 +303,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     gzip: bool,
     /// The records file's `source_id` (lane S2, the record proof) and the epoch it was read in.
     source: Option<(u64, String)>,
+    /// The attempts of the rows, beats and ends handed on: each has its place in the rank's order.
+    placed: HashSet<i64>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
     ended: Option<u64>,
@@ -296,9 +313,16 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     looked_at: Option<Instant>,
     last_look: Option<Look>,
     said_end: Option<Option<(Value, Option<i64>)>>,
+    /// The last end said was not taken: it is said again at the next poll.
+    end_owed: bool,
     said_beat: Option<Vec<u8>>,
+    /// The last beat was not taken: it is handed on again at the next poll.
+    beat_owed: bool,
     said_liveness: Option<Option<String>>,
     said_lines: Option<(u64, u64)>,
+    /// The last pass met a tail that is not complete: the next one, at the next poll, says what a file read to its end
+    /// is owed (caught up, the end, the beat).
+    tail_met: bool,
     vanished: bool,
     said: HashSet<String>,
     changes: Option<watch::Receiver<u64>>,
@@ -368,14 +392,17 @@ fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File
     if !found.is_file() {
         return Err("it is not a regular file".to_string());
     }
-    let stamped = stamp(&found);
-    let sig = FileSig {
+    Ok((file, file_sig(&found, stamp)))
+}
+
+fn file_sig(found: &std::fs::Metadata, stamp: StampFn) -> FileSig {
+    let stamped = stamp(found);
+    FileSig {
         len: stamped.len,
         modified: stamped.modified,
         changed: stamped.changed,
-        id: file_id(&found),
-    };
-    Ok((file, sig))
+        id: file_id(found),
+    }
 }
 
 /// The first newline at or after `from` and before `to`, read through `file` a block at a time and nothing kept.
@@ -481,7 +508,11 @@ fn read_from(
         search = window_end;
     }
     match find_newline(file, search, size)? {
-        None => Ok(Read::NoNewline(size.max(search))),
+        None => {
+            let searched = size.max(search);
+            let found = offset::fingerprint_of(file, searched)?;
+            Ok(Read::NoNewline(searched, found.map(|found| found.identity())))
+        }
         Some(at) if at + 1 - offset <= max_line => Ok(Read::Lines(read_range(file, offset, at + 1)?)),
         Some(at) => {
             feed_range(file, offset, at + 1, &mut fingerprint)?;
@@ -547,20 +578,36 @@ fn first_line_attempt(path: &std::path::Path, stamp: StampFn, cached: Option<Fir
     Some((found(value.get("attempt").and_then(Value::as_i64), true), true))
 }
 
-/// The run manifest `<run_id>.run.json` of the folder, as the sender sends it on rank 0's streams
-/// (`manifest.manifest_to_send`): whole when small enough, else without its `config`, else none.
-pub fn manifest_to_send(folder: &std::path::Path, run_id: &str) -> Option<Value> {
-    let path = folder.join(format!("{run_id}{MANIFEST_SUFFIX}"));
-    let found = std::fs::metadata(&path).ok()?;
+/// The run manifest at `path` (`<run_id>.run.json`), whole; none for a file that is not one, or of more than 16 MiB.
+fn run_manifest(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+    let found = std::fs::metadata(path).ok()?;
     if !found.is_file() || found.len() > 16 * 1024 * 1024 {
         return None;
     }
-    let super::beside::Small::Bytes(bytes) = read_manifest(&path) else {
+    let Small::Bytes(bytes) = read_manifest(path) else {
         return None;
     };
-    let Value::Object(whole) = serde_json::from_slice(&bytes).ok()? else {
+    match serde_json::from_slice(&bytes).ok()? {
+        Value::Object(whole) => Some(whole),
+        _ => None,
+    }
+}
+
+/// The world size a run's manifest names, as `python -m tensorquill send` reads it: none from a manifest that names
+/// another run, and none past what the watchdog uses, since ingest refuses a batch that claims more ranks than it
+/// takes.
+fn world_size_of(manifest: &serde_json::Map<String, Value>, run_id: &str) -> Option<i64> {
+    let named = manifest.get("run_id").filter(|named| !named.is_null());
+    if named.is_some_and(|named| named.as_str() != Some(run_id)) {
         return None;
-    };
+    }
+    let size = manifest.get("world_size").and_then(Value::as_i64)?;
+    crate::watchdog::world_size_used(size).then_some(size)
+}
+
+/// The run manifest as the sender sends it on rank 0's streams (`manifest.manifest_to_send`): whole when small
+/// enough, else without its `config`, else none.
+fn manifest_to_send(whole: serde_json::Map<String, Value>) -> Option<Value> {
     let size =
         |document: &serde_json::Map<String, Value>| serde_json::to_vec(document).map_or(usize::MAX, |text| text.len());
     if size(&whole) <= MANIFEST_SEND_BYTES {
@@ -768,8 +815,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             stop,
             _stop_sender: Some(sender),
             started: false,
+            resumed: false,
             rows: None,
             rows_fresh: false,
+            manifest: None,
             epoch: 0,
             read_to: 0,
             fingerprint: Fingerprint::default(),
@@ -780,11 +829,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             sig: None,
             verified_at: Instant::now(),
             no_newline_until: 0,
+            searched: None,
             suspect: None,
             wait: None,
             first_line: None,
             gzip,
             source: None,
+            placed: HashSet::new(),
             first_line_reads: 0,
             ended: None,
             caught_up_once: false,
@@ -792,9 +843,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             looked_at: None,
             last_look: None,
             said_end: None,
+            end_owed: false,
             said_beat: None,
+            beat_owed: false,
             said_liveness: None,
             said_lines: None,
+            tail_met: false,
             vanished: false,
             said: HashSet::new(),
             changes: None,
@@ -880,6 +934,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if let Some(why) = &resume.not_taken {
             self.say("resume", format!("read again from its start: {why}"));
         }
+        self.resumed |= self.stored.is_none() && resume.offset > 0;
         self.read_to = resume.offset;
         self.no_newline_until = resume.offset;
         self.fingerprint = resume.fingerprint;
@@ -920,6 +975,18 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
+    /// Something of `attempt` was handed on: rows, a beat or an end. With a new attempt, a finished run the server had let
+    /// go of (as at each restart) comes back with this rank watched afresh, so the counts said before are said again,
+    /// and at the next look why its liveness is not judged.
+    async fn attempt_told(&mut self, attempt: i64) {
+        if self.placed.insert(attempt) {
+            self.said_liveness.take_if(|said| said.is_some());
+            if let Some((skipped, left_out)) = self.said_lines.take_if(|said| *said != (0, 0)) {
+                self.say_lines(skipped, left_out).await;
+            }
+        }
+    }
+
     /// Reads the file again from byte 0, on new rows (see the module).
     async fn read_again(&mut self, why: &str) {
         self.say(&format!("again-{why}"), format!("read again from its start: {why}"));
@@ -939,6 +1006,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.progress.rank(&self.key, &self.name.file, |rank| {
             rank.bytes_read = 0;
             rank.bytes_stored = 0;
+            rank.caught_up = false;
             rank.ended = None;
         });
     }
@@ -996,7 +1064,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// The records file's `source_id` (lane S2, `proof.rs`): the hex SHA-256 of its first unit, its first line with
     /// its newline (plain) or its first member's bytes (gzip), read once per epoch.
-    async fn source_id(&mut self) -> Result<String, String> {
+    /// `whole` for a gzip form whose members are all there: a first one that is cut is a unit too.
+    async fn source_id(&mut self, whole: bool) -> Result<String, String> {
         if let Some((epoch, source)) = &self.source {
             if *epoch == self.epoch {
                 return Ok(source.clone());
@@ -1008,7 +1077,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 let mut file = std::fs::File::open(&path)?;
                 let size = file.metadata()?.len();
                 let end = if gzip {
-                    let read = gz::read_members(&mut file, 0, size, None, Some(1), false, gz::MEMBER_MOST_BYTES)?;
+                    let read = gz::read_members(&mut file, 0, size, None, Some(1), whole, gz::MEMBER_MOST_BYTES)?;
                     read.units.first().map(|unit| unit.end)
                 } else {
                     find_newline(&mut file, 0, size)?.map(|at| at + 1)
@@ -1046,6 +1115,35 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
+    /// What the run's manifest gives a batch, as a sender's batches have it: the job's world size on every rank's, by
+    /// which the watchdog names the ranks that left no file in the folder, and the manifest itself on the first batch
+    /// of rank 0's rows. One `stat` a batch, and the file read again when that shows it changed: a session started after
+    /// one that was killed (no end, so the rows stay open) writes its manifest anew before its first record, and the new
+    /// one goes with that record's batch.
+    async fn add_manifest(&mut self, metadata: &mut Value) {
+        let first = std::mem::take(&mut self.rows_fresh);
+        let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", self.key.run_id));
+        let (stamp, seen) = (self.config.stamp, self.manifest.as_ref().map(|(sig, _)| *sig));
+        let found = self
+            .blocking(move || {
+                let sig = std::fs::metadata(&path).ok().map(|found| file_sig(&found, stamp));
+                (first || seen != Some(sig)).then(|| (sig, run_manifest(&path)))
+            })
+            .await;
+        if let Ok(Some((sig, manifest))) = found {
+            let world_size = manifest
+                .as_ref()
+                .and_then(|manifest| world_size_of(manifest, &self.key.run_id));
+            self.manifest = Some((sig, world_size));
+            if let Some(manifest) = manifest.filter(|_| self.key.rank == 0).and_then(manifest_to_send) {
+                metadata["run_manifest"] = manifest;
+            }
+        }
+        if let Some((_, Some(world_size))) = self.manifest {
+            metadata["world_size"] = json!(world_size);
+        }
+    }
+
     /// Puts one batch, a panic in the sink caught; on an error the rows are given up.
     async fn put(&mut self, batch: RecordBatch, mut metadata: Value) -> Result<(), SinkError> {
         if let Err(error) = self.ensure_rows().await {
@@ -1054,12 +1152,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Err(SinkError::Busy(why));
         }
         let with_rows = batch.num_rows() > 0;
-        if std::mem::take(&mut self.rows_fresh) && self.key.rank == 0 {
-            let (folder, run_id) = (self.folder.clone(), self.key.run_id.clone());
-            if let Ok(Some(manifest)) = self.blocking(move || manifest_to_send(&folder, &run_id)).await {
-                metadata["run_manifest"] = manifest;
-            }
-        }
+        let attempts = batch
+            .column_by_name("attempt")
+            .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
+            .cloned();
+        self.add_manifest(&mut metadata).await;
         let rows = self.rows.as_mut().expect("opened above");
         let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
             .catch_unwind()
@@ -1078,7 +1175,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         match &result {
             Err(SinkError::Refused(_)) => self.rows = None,
             Err(error) => self.rows_failed(&error.to_string()),
-            Ok(()) if with_rows => self.wait = None,
+            Ok(()) if with_rows => {
+                self.wait = None;
+                for attempt in attempts.iter().flatten().flatten() {
+                    self.attempt_told(attempt).await;
+                }
+            }
             Ok(()) => {}
         }
         result
@@ -1195,9 +1297,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
-    /// The liveness and the beat the last look gives, handed on when they changed.
-    async fn hand_on_beat(&mut self) {
+    /// The liveness and the beat the last look gives, handed on when they changed; with lines of the file still `unread`,
+    /// the beat only once its attempt has its place (see the module's "What is handed on, and when").
+    async fn hand_on_beat(&mut self, unread: bool) {
         let Some(found) = self.last_look.clone() else { return };
+        self.beat_owed = false;
         let accepted = match &found.beat {
             Small::Bytes(bytes) => crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).is_some(),
             _ => false,
@@ -1223,19 +1327,29 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if self.said_beat.as_ref() == Some(bytes) {
             return;
         }
-        if !self.caught_up_once {
-            if self.wait.is_none() {
-                return;
-            }
-            let attempt =
-                crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
-            if !self.names_first_attempt(attempt).await {
+        let attempt =
+            crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
+        if unread {
+            let followed = (self.caught_up_once || self.resumed) && found.end.is_none();
+            let placed = followed && attempt.is_some_and(|attempt| self.placed.contains(&attempt));
+            if !placed && (self.wait.is_none() || !self.names_first_attempt(attempt).await) {
                 return;
             }
         }
         match self.sink.beat(&self.key, bytes).await {
-            Ok(_) => self.said_beat = Some(bytes.clone()),
-            Err(error) => self.say("beat", format!("a beat could not be handed on ({error})")),
+            Ok(_) => {
+                self.said_beat = Some(bytes.clone());
+                if let Some(attempt) = attempt {
+                    self.attempt_told(attempt).await;
+                }
+            }
+            Err(error) => {
+                self.beat_owed = true;
+                self.say(
+                    "beat",
+                    format!("a beat could not be handed on ({error}); it is handed on again"),
+                )
+            }
         }
     }
 
@@ -1291,9 +1405,19 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return;
         }
         let (value, attempt) = (end.map(|end| &end.end), end.and_then(|end| end.attempt));
-        match self.sink.end(&self.key, value, attempt).await {
-            Ok(_) => self.said_end = Some(now),
-            Err(error) => self.say("end", format!("its end could not be handed on ({error})")),
+        let taken = self.sink.end(&self.key, value, attempt).await;
+        self.end_owed = taken.is_err();
+        match taken {
+            Ok(_) => {
+                self.said_end = Some(now);
+                if let Some(attempt) = attempt {
+                    self.attempt_told(attempt).await;
+                }
+            }
+            Err(error) => self.say(
+                "end",
+                format!("its end could not be handed on ({error}); it is said again"),
+            ),
         }
     }
 
@@ -1301,7 +1425,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// end handed on (`Self::hand_on_beat`, `Self::end_while_waiting`).
     async fn while_waiting(&mut self) {
         self.harvest_look();
-        self.hand_on_beat().await;
+        self.hand_on_beat(!self.caught_up_once).await;
         self.end_while_waiting().await;
         self.note_wait();
     }
@@ -1311,6 +1435,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if *self.stop.borrow() {
             return Err(STOPPED.to_string());
         }
+        self.tail_met = false;
         if self.wait.is_some_and(|wait| Instant::now() < wait.due) {
             self.while_waiting().await;
             return Ok(Step::IngestWaits);
@@ -1336,8 +1461,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                         format!("cannot be read ({why}); looked for again"),
                     );
                 }
-                self.progress
-                    .rank(&self.key, &self.name.file, |rank| rank.present = false);
+                self.progress.rank(&self.key, &self.name.file, |rank| {
+                    rank.present = false;
+                    rank.bytes_present = 0;
+                });
                 return Ok(Step::Vanished);
             }
         };
@@ -1351,10 +1478,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let now = std::time::SystemTime::now();
         let racy = is_racy(sig.modified, now) || is_racy(sig.changed, now);
         let mut file = Some(file);
-        if self.read_to > 0 && (changed || verify_due || racy) {
-            let (mut handle, offset) = (file.take().expect("opened"), self.read_to);
-            let (now, handle) = self
-                .blocking(move || (offset::fingerprint_of(&mut handle, offset), handle))
+        if self.no_newline_until > 0 && (changed || verify_due || racy) {
+            let (mut handle, offset, mark) = (file.take().expect("opened"), self.read_to, self.no_newline_until);
+            let (now, searched, handle) = self
+                .blocking(move || {
+                    let now = offset::fingerprint_of(&mut handle, offset);
+                    let searched = (mark > offset).then(|| offset::fingerprint_of(&mut handle, mark));
+                    (now, searched, handle)
+                })
                 .await?;
             file = Some(handle);
             self.verified_at = Instant::now();
@@ -1366,17 +1497,28 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     "its bytes before the offset are not the ones read"
                 };
                 self.read_again(why).await;
+            } else if let Some(searched) = searched {
+                let searched = searched.ok().flatten().map(|found| found.identity());
+                if searched.is_none() || searched != self.searched {
+                    self.no_newline_until = self.read_to;
+                    self.ended = None;
+                }
             }
         }
         self.sig = Some(sig);
         let file = file.expect("kept");
         if let Some(at) = self.ended {
-            let still = self
+            let end = self
                 .last_look
                 .as_ref()
-                .is_some_and(|found| found.size == Some(at) && found.end.is_some());
-            if sig.len == at && still {
-                self.hand_on_beat().await;
+                .filter(|found| found.size == Some(at) && sig.len == at)
+                .and_then(|found| found.end.clone());
+            if let Some(end) = end {
+                // Said when it is another: a later session that wrote no record ends at the size the one before it did.
+                self.say_end(Some(&end)).await;
+                self.progress
+                    .rank(&self.key, &self.name.file, |rank| rank.ended = Some(end.end.clone()));
+                self.hand_on_beat(false).await;
                 return Ok(Step::Ended);
             }
             let gone = self
@@ -1391,11 +1533,18 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 return Ok(Step::Ended);
             }
         }
-        if !self.caught_up_once {
-            self.hand_on_beat().await;
+        let unread = sig.len > self.read_to.max(self.no_newline_until);
+        if unread || !self.caught_up_once {
+            self.hand_on_beat(true).await;
         }
-        if sig.len > self.read_to.max(self.no_newline_until) {
-            return self.read_and_send(file, sig).await;
+        if unread {
+            if sig.len - self.read_to > self.config.batch_bytes as u64 {
+                self.progress
+                    .rank(&self.key, &self.name.file, |rank| rank.caught_up = false);
+            }
+            let step = self.read_and_send(file, sig).await?;
+            self.tail_met = step == Step::CaughtUp;
+            return Ok(step);
         }
         let first = !std::mem::replace(&mut self.caught_up_once, true);
         self.progress
@@ -1409,6 +1558,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             .as_ref()
             .filter(|found| found.size == Some(sig.len))
             .and_then(|found| found.end.clone());
+        if self.gzip && end.is_some() && self.read_to < sig.len {
+            return self.read_and_send_members(file, sig, true).await;
+        }
         drop(file);
         match end {
             Some(end) => return self.end(end, sig.len).await,
@@ -1417,7 +1569,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             }
             None => {}
         }
-        self.hand_on_beat().await;
+        self.hand_on_beat(false).await;
         Ok(Step::CaughtUp)
     }
 
@@ -1452,7 +1604,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     async fn send_lines(&mut self, chunk: Chunk, data: Vec<u8>) -> Result<Result<u64, SinkError>, String> {
         let start = self.read_to;
         let end = start + chunk.consumed as u64;
-        let source_id = self.source_id().await?;
+        let source_id = self.source_id(false).await?;
         let places = plain_places(&data, start);
         let given: Vec<usize> = (0..places.len()).collect();
         let (batch, others, skipped) = with_proof(
@@ -1580,7 +1732,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Reads from the offset through the pass's handle, converts what it read, and sends it.
     async fn read_and_send(&mut self, file: std::fs::File, sig: FileSig) -> Result<Step, String> {
         if self.gzip {
-            return self.read_and_send_members(file, sig).await;
+            return self.read_and_send_members(file, sig, false).await;
         }
         let mut file = file;
         if let Some((start, end)) = self.suspect.filter(|(start, _)| *start == self.read_to) {
@@ -1602,8 +1754,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?;
         let data = match read {
-            Read::NoNewline(searched) => {
+            Read::NoNewline(searched, identity) => {
                 self.no_newline_until = searched;
+                self.searched = identity;
                 if searched - self.read_to > max_line {
                     self.note(Some(format!(
                         "a line of more than {max_line} bytes is being written at byte {}; it will be left out",
@@ -1632,6 +1785,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let (chunk, data) = self.convert(data, lines).await?;
         if chunk.consumed == 0 {
             self.no_newline_until = self.read_to + data.len() as u64;
+            self.searched = None;
             return Ok(Step::CaughtUp);
         }
         let start = self.read_to;
@@ -1644,8 +1798,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// The gzip form's pass (see the module): whole members from the offset read through the pass's handle, their
-    /// lines converted and sent, and the offset moved to the members' end once the put is taken.
-    async fn read_and_send_members(&mut self, file: std::fs::File, sig: FileSig) -> Result<Step, String> {
+    /// lines converted and sent, and the offset moved to the members' end once the put is taken. With `whole`, nothing
+    /// will complete a last member that is not complete: it is a cut one.
+    async fn read_and_send_members(&mut self, file: std::fs::File, sig: FileSig, whole: bool) -> Result<Step, String> {
         let mut file = file;
         let (offset, size) = (self.read_to, sig.len);
         let lines = if self.wait.is_some() {
@@ -1655,26 +1810,29 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         };
         let (batch_bytes, max_line) = (self.config.batch_bytes, self.config.max_line_bytes);
         let mut fingerprint = self.fingerprint.clone();
-        let (read, fingerprint) = self
-            .blocking(move || -> std::io::Result<(gz::MembersRead, Fingerprint)> {
+        let (read, fingerprint, searched) = self
+            .blocking(move || -> std::io::Result<(gz::MembersRead, Fingerprint, _)> {
                 let read = gz::read_members(
                     &mut file,
                     offset,
                     size,
                     Some(batch_bytes),
                     Some(lines),
-                    false,
+                    whole,
                     gz::MEMBER_MOST_BYTES,
                 )?;
                 if read.end > offset {
                     feed_range(&mut file, offset, read.end, &mut fingerprint)?;
+                    return Ok((read, fingerprint, None));
                 }
-                Ok((read, fingerprint))
+                let searched = offset::fingerprint_of(&mut file, size)?;
+                Ok((read, fingerprint, searched.map(|found| found.identity())))
             })
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?;
         if read.end <= offset {
             self.no_newline_until = size;
+            self.searched = searched;
             return Ok(Step::CaughtUp);
         }
         let end = read.end;
@@ -1711,7 +1869,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let count = data.iter().filter(|byte| **byte == b'\n').count();
         let (chunk, data) = self.convert(data, count.max(1)).await?;
         let start = self.read_to;
-        let source_id = self.source_id().await?;
+        let source_id = self.source_id(whole).await?;
         let empty: Vec<(u64, u64)> = read
             .units
             .iter()
@@ -1990,14 +2148,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.ended = Some(size);
         self.progress
             .rank(&self.key, &self.name.file, |rank| rank.ended = Some(end.end.clone()));
-        self.hand_on_beat().await;
+        self.hand_on_beat(false).await;
         Ok(Step::Ended)
     }
 
     /// The follower is woken by `changes` (a new value each time the folder's listing shows its records file or a
     /// file beside it changed) and otherwise parks: with nothing of its own to wait for (no batch unacknowledged, no
-    /// look beside the file in flight, no refusal being halved, no failure to retry) it makes no call, opens no file
-    /// and sets no timer until the listing shows a change or the stop comes.
+    /// look beside the file in flight, no tail just met, no refusal being halved, no failure to retry) it makes no call,
+    /// opens no file and sets no timer until the listing shows a change or the stop comes.
     pub fn with_changes(mut self, changes: watch::Receiver<u64>) -> Self {
         self.changes = Some(changes);
         self
@@ -2006,7 +2164,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Whether the follower has something of its own to come back for at the next poll.
     fn busy(&self) -> bool {
         let look_owed = self.looked_at.is_none() && self.looking.is_none();
-        !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || look_owed
+        let owed = look_owed || self.end_owed || self.beat_owed || self.tail_met;
+        !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || owed
     }
 
     /// Follows the file until `stop` is set, and gives back the rows still open (at shutdown, kept until ingest has

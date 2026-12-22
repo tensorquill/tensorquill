@@ -163,6 +163,10 @@ struct StandIn {
     refuse_steps: Arc<Mutex<BTreeSet<i64>>>,
     /// Every batch with a row is refused: a refusal that is not about a line.
     refuse_all: Arc<std::sync::atomic::AtomicBool>,
+    /// So many ends are refused before one is taken, as while the store does not answer.
+    refuse_ends: AtomicUsize,
+    /// So many beats are refused before one is taken.
+    refuse_beats: AtomicUsize,
     /// The puts and the flushes asked for.
     puts: Arc<AtomicUsize>,
     flushes: Arc<AtomicUsize>,
@@ -293,12 +297,22 @@ impl FolderSink for StandIn {
     }
 
     async fn beat(&self, key: &RankKey, bytes: &[u8]) -> Result<bool, String> {
+        let left = self.refuse_beats.load(Ordering::SeqCst);
+        if left > 0 {
+            self.refuse_beats.store(left - 1, Ordering::SeqCst);
+            return Err("the store does not answer".to_string());
+        }
         let body: Value = serde_json::from_slice(bytes).unwrap_or(Value::Null);
         self.events.lock().unwrap().push(Event::Beat(key.clone(), body));
         Ok(true)
     }
 
     async fn end(&self, key: &RankKey, end: Option<&Value>, attempt: Option<i64>) -> Result<bool, String> {
+        let left = self.refuse_ends.load(Ordering::SeqCst);
+        if left > 0 {
+            self.refuse_ends.store(left - 1, Ordering::SeqCst);
+            return Err("the store does not answer".to_string());
+        }
         self.events
             .lock()
             .unwrap()
@@ -1345,6 +1359,7 @@ fn session_file(path: &Path, attempt: i64, steps: std::ops::Range<i64>, pad: usi
 mod changing_files;
 mod end_and_beats;
 mod listing_and_budget;
+mod manifest;
 mod names_and_default_store;
 mod refused_lines;
 mod start;

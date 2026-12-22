@@ -28,6 +28,42 @@ async fn a_torn_last_line_waits_for_its_newline() {
     assert_eq!(f.read_to(), size(&path));
 }
 
+/// A torn last line is searched for its newline once, and only what comes after it from then on. When it goes (cut off
+/// by hand, or the file written again), the lines in its place are read: in a file shorter than it was, in one of the
+/// same length, and in a longer one whose last line is still being written past the place searched to.
+#[tokio::test]
+async fn lines_written_where_a_torn_line_stood_are_read_whatever_the_new_length() {
+    let line = |step| records_line("fr-over", 1, step);
+    for kept in [2, 0] {
+        let whole: String = (0..kept).map(line).collect();
+        let lines: String = (kept..kept + 3).map(line).collect();
+        let torn = "x".repeat(lines.len() + 40);
+        for (what, after) in [
+            ("shorter", lines.clone()),
+            ("as long", format!("{lines}{}", "y".repeat(40))),
+            ("longer", format!("{lines}{}", "y".repeat(80))),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fr-over.rank0.jsonl");
+            std::fs::write(&path, format!("{whole}{torn}")).unwrap();
+            let sink = Arc::new(StandIn::default());
+            let mut f = follower(
+                dir.path(),
+                "fr-over",
+                sink.clone(),
+                Arc::new(Memory::default()),
+                500,
+                None,
+            );
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+            std::fs::write(&path, format!("{whole}{after}")).unwrap();
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+            let want: Vec<i64> = (0..kept + 3).collect();
+            assert_eq!(sink.steps(), want, "{kept} lines before it, {what}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn killed_job_torn_tail_then_a_new_session() {
     // Through the real ingest, in this process.
@@ -424,6 +460,114 @@ async fn r2_a_rank_with_leading_zeros_is_read_and_a_loop_is_listed() {
     reader.stop(Duration::from_secs(5)).await;
     ingest.stop([flusher]).await.unwrap();
     assert!(read);
+}
+
+/// A folder whose files are links to files written elsewhere: neither the folder's times nor the links' own change when
+/// what they lead to does. A line added, and a beat renamed into its place while no line is, are read all the same, by
+/// stamps too old to be looked at again for their age alone (as they are at a look at a rank quiet for a minute).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_written_where_a_link_leads_is_read() {
+    fn an_hour_old(found: &std::fs::Metadata) -> tensorquill_server::folder::FileStamp {
+        let hour = Duration::from_secs(3600);
+        let full = tensorquill_server::folder::file_stamp(found);
+        tensorquill_server::folder::FileStamp {
+            modified: full.modified.map(|time| time - hour),
+            changed: full.changed.map(|time| time - hour),
+            ..full
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (records, away) = (dir.path().join("records"), dir.path().join("away"));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::create_dir_all(&away).unwrap();
+    let path = away.join("fr-link.rank0.jsonl");
+    write_records(&path, "fr-link", 0..3);
+    beat_file(&path, 1, 1, json!({}));
+    for file in ["fr-link.rank0.jsonl", "fr-link.rank0.beat.json"] {
+        std::os::unix::fs::symlink(away.join(file), records.join(file)).unwrap();
+    }
+    let sink = Arc::new(StandIn::default());
+    let mut config = quick_config(&records);
+    config.stamp = an_hour_old;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let offsets = Arc::new(Memory::default());
+    let task = tokio::spawn(run(config, sink.clone(), offsets, Progress::default(), async {
+        let _ = stopped.await;
+    }));
+    // Within less than the 30 s after which the whole folder is listed again whatever its times say.
+    let within = Duration::from_secs(15);
+    let beaten = |beat: i64| sink.beats().iter().any(|body| body["beat"] == beat);
+    wait_for("the first lines and the first beat", within, || {
+        sink.steps() == [0, 1, 2] && beaten(1)
+    })
+    .await;
+    append(&path, &records_line("fr-link", 1, 3));
+    wait_for("the line added where the link leads", within, || {
+        sink.steps() == [0, 1, 2, 3]
+    })
+    .await;
+    beat_file(&path, 1, 2, json!({}));
+    wait_for("the beat renamed into its place there", within, || beaten(2)).await;
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
+/// What the read API shows of the reader (`Progress::summary`) is of the file there now: a rank whose file was
+/// replaced, or was added to by more than a batch, is behind until that has been read, and a file that is gone has no
+/// bytes present.
+#[tokio::test]
+async fn progress_is_of_the_file_there_now() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-now.rank0.jsonl");
+    write_records(&path, "fr-now", 0..3);
+    let progress = Progress::default();
+    let mut f = Follower::new(
+        RankKey {
+            run_id: "fr-now".into(),
+            rank: 0,
+        },
+        records_name("fr-now.rank0.jsonl").unwrap(),
+        dir.path().to_path_buf(),
+        Arc::new(StandIn::default()),
+        Arc::new(Memory::default()),
+        shared(),
+        ReadConfig {
+            batch_bytes: 200,
+            ..read_config(1)
+        },
+        progress.clone(),
+        None,
+    );
+    let now = || {
+        let summary = progress.summary(50);
+        (summary.caught_up, summary.behind.len(), summary.bytes_present)
+    };
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    let new = dir.path().join("new.tmp");
+    write_records(&new, "fr-now", 10..14);
+    std::fs::rename(&new, &path).unwrap();
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (0, 1, size(&path)), "one line of the four in its place read");
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    let away = dir.path().join("away.tmp");
+    std::fs::rename(&path, &away).unwrap();
+    assert_eq!(f.pass().await.unwrap(), Step::Vanished);
+    assert_eq!(progress.summary(50).bytes_present, 0, "the file is gone");
+    std::fs::rename(&away, &path).unwrap();
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    // A line added is read at the next look and leaves the rank caught up; more than a batch of them is a backlog.
+    append(&path, &records_line("fr-now", 1, 14));
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (1, 0, size(&path)));
+    let backlog: String = (15..20).map(|step| records_line("fr-now", 1, step)).collect();
+    append(&path, &backlog);
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (0, 1, size(&path)), "one line of the five added read");
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
 }
 
 /// Review finding 4: a last line with no newline is searched once, and a look with nothing new reads nothing; a

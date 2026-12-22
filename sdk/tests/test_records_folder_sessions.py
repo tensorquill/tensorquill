@@ -1,0 +1,383 @@
+"""What the real server makes of a records folder (`--records`) whose files change between its looks: a job whose other
+ranks left no file, a session started again under its run ID, a file cut or written again, and a last write cut short.
+Where a sender of the same file says the same thing to the server, `send_file` and `python -m tensorquill send` are held
+to it as well."""
+import json
+import os
+import signal
+import subprocess
+import sys
+
+import pytest
+
+from _store_server import Server, beat, end_marker, get, lines, needs_server, rank_of, status, stored, until
+
+pytestmark = needs_server
+
+FIRST, SECOND = 1797917000000, 1797916990000  # the second session started on a clock ten seconds behind the first's
+
+
+def records(server):
+    return get(server, "/v1/status")[1]["records"]
+
+
+def order(store, run):
+    return [entry["attempt"] for entry in json.loads((store / "runs" / run / "rank=0" / "attempts.json").read_text())["attempts"]]
+
+
+def stop(server):
+    """SIGTERM, and the exit waited for: what the server holds is stored."""
+    server.process.send_signal(signal.SIGTERM)
+    assert server.process.wait(30) == 0, server.said()
+
+
+# --- The run's manifest -----------------------------------------------------------------------------------------------
+
+
+def test_ranks_with_no_file_are_missing_from_a_folder_whose_manifest_names_more(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    (folder / "job4.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job4", "project": "p", "world_size": 4}))
+    for rank in (0, 1):
+        path = folder / f"job4.rank{rank}.jsonl"
+        path.write_text(lines("job4", range(50), rank=rank))
+        beat(folder, "job4", rank=rank)
+        end_marker(folder, "job4", path.stat().st_size, rank=rank)
+    with Server(store, tmp_path / "state", "--silent-seconds", "3", records=folder):
+        assert until(lambda: len(stored(store, "job4", 1)) == 50 and len(status(store, "job4")["ranks"]) == 2)
+        until(lambda: status(store, "job4")["missing_ranks"], 20)
+        found = status(store, "job4")
+    assert (found["world_size"], found["missing_ranks"], found["summary"]) == (4, [2, 3], "degraded"), \
+        f"world_size {found['world_size']}, missing_ranks {found['missing_ranks']}, summary {found['summary']}, " \
+        f"run_state {found['run_state']}"
+
+
+def test_the_manifest_of_a_session_started_after_a_killed_one_is_stored_with_its_rows(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "resumed.rank0.jsonl"
+
+    def manifest(lr):
+        aside = folder / "aside"
+        aside.write_text(json.dumps({"manifest_version": 1, "run_id": "resumed", "project": "p", "config": {"lr": lr}}))
+        os.replace(aside, folder / "resumed.run.json")
+
+    def kept():
+        return get(server, "/v1/runs/resumed")[1]["manifest"]["config"]["lr"]
+
+    manifest(0.1)
+    path.write_text(lines("resumed", range(5), attempt=1000))
+    beat(folder, "resumed", attempt=1000)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: len(stored(store, "resumed")) == 5 and kept() == 0.1)
+        manifest(0.5)
+        beat(folder, "resumed", attempt=2000)
+        with path.open("a") as out:
+            out.write(lines("resumed", range(5), attempt=2000))
+        assert until(lambda: len(stored(store, "resumed")) == 10)
+        until(lambda: kept() == 0.5, 10)
+        lr = kept()
+    assert lr == 0.5, f"both sessions' rows are stored, and the run's manifest still says lr {lr}"
+
+
+# --- Which session is the later one ------------------------------------------------------------------------------------
+
+
+def two_sessions(folder, run):
+    """One rank's file: steps 0 to 99 of the first session, then 100 to 149 of one whose attempt number is lower."""
+    folder.mkdir()
+    path = folder / f"{run}.rank0.jsonl"
+    path.write_text(lines(run, range(100), attempt=FIRST) + lines(run, range(100, 150), attempt=SECOND))
+    return path
+
+
+def owner(store, run):
+    rank = rank_of(store, run)
+    return rank["attempt"], rank["last_step"]
+
+
+@pytest.mark.parametrize("beats", [True, False], ids=["with_a_beat_file", "without_one"])
+def test_the_session_a_file_holds_last_owns_its_rank_though_its_number_is_lower(tmp_path, beats):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    if beats:
+        beat(folder, "r", attempt=SECOND)
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: rank_of(store, "r")["state"] == "finished" and owner(store, "r") == (SECOND, 149), 15)
+        found, state = owner(store, "r"), rank_of(store, "r")["state"]
+    assert order(store, "r") == [FIRST, SECOND], f"the order kept is {order(store, 'r')}: the later session is taken for the older"
+    assert (found, state) == ((SECOND, 149), "finished")
+
+
+def test_a_session_appended_while_the_server_was_down_comes_after_the_one_it_had_read(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    whole = path.read_text()
+    path.write_text(lines("r", range(100), attempt=FIRST))
+    first = Server(store, tmp_path / "state", records=folder)
+    with first:
+        assert until(lambda: len(stored(store, "r")) == 100)
+        stop(first)
+    path.write_text(whole)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+
+
+def test_a_file_read_again_from_its_start_by_a_server_started_again_keeps_the_sessions_order(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    first = Server(store, tmp_path / "state", records=folder)
+    with first:
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        stop(first)
+    assert order(store, "r") == [FIRST, SECOND]
+    (store / "folder" / "r.rank0.jsonl.json").unlink()  # its offset: the file is read from byte 0 again
+    with Server(store, tmp_path / "state", records=folder) as again:
+        assert until(lambda: records(again)["caught_up"] == 1 and records(again)["bytes_stored"] == path.stat().st_size)
+        until(lambda: owner(store, "r") == (SECOND, 149) and status(store, "r")["summary"] == "finished", 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+    assert stored(store, "r") == list(range(150))
+
+
+@pytest.mark.parametrize("way", ["another_folder", "the_whole_file_in_its_place"])
+def test_an_older_session_read_after_a_newer_one_does_not_take_the_rank(tmp_path, way):
+    """No clock was set back: the older session has the lower number, and is read later. The newer one's rows came from
+    another node's folder, or from this file while it held its last session alone."""
+    older, newer, store = tmp_path / "older", tmp_path / "newer", tmp_path / "store"
+    older.mkdir()
+    newer.mkdir()
+    path = newer / "r.rank0.jsonl"
+    path.write_text(lines("r", range(100, 150), attempt=FIRST))
+    end_marker(newer, "r", path.stat().st_size, attempt=FIRST)
+    first = Server(store, tmp_path / "state", records=newer)
+    with first:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and len(stored(store, "r")) == 50)
+        stop(first)
+    if way == "another_folder":
+        path = older / "r.rank0.jsonl"
+        path.write_text(lines("r", range(100), attempt=SECOND))
+        end_marker(older, "r", path.stat().st_size, attempt=SECOND)
+    else:
+        path.write_text(lines("r", range(100), attempt=SECOND) + path.read_text())
+        end_marker(newer, "r", path.stat().st_size, attempt=FIRST)
+    with Server(store, tmp_path / "state", records=path.parent) as again:
+        assert until(lambda: len(stored(store, "r")) == 150 and records(again)["bytes_stored"] == path.stat().st_size)
+        stop(again)  # its last status is of all it stored
+    found = owner(store, "r")
+    assert (order(store, "r"), found) == ([SECOND, FIRST], (FIRST, 149)), \
+        f"the order kept is {order(store, 'r')}, and the rank reads attempt {found[0]}, last step {found[1]}"
+
+
+@pytest.mark.parametrize("way", ["send_file", "send", "send_of_a_gzip_file"])
+def test_a_file_sent_later_keeps_its_sessions_in_the_order_it_holds_them(tmp_path, way):
+    from tensorquill.flight import send_file
+    from tensorquill.sink import gzip_member
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    split = len(lines("r", range(100), attempt=FIRST))
+    first, second = path.read_bytes()[:split], path.read_bytes()[split:]
+    if way == "send_of_a_gzip_file":
+        path.unlink()
+        path = folder / "r.rank0.jsonl.gz"
+        first, second = gzip_member(first), gzip_member(second)
+
+    def sent(server):
+        if way == "send_file":
+            assert send_file(path, server.endpoint, "r", timeout=30)
+            return
+        done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    with Server(store, tmp_path / "state") as server:
+        path.write_bytes(first)
+        sent(server)
+        path.write_bytes(first + second)  # the second session's rows go from the offset saved after the first send
+        sent(server)
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+
+
+def test_the_end_of_the_session_a_file_holds_last_is_sent_though_its_number_is_lower(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    with Server(store, tmp_path / "state") as server:
+        done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+        until(lambda: rank_of(store, "r")["state"] == "finished", 15)
+        rank = rank_of(store, "r")
+    assert (order(store, "r"), rank["attempt"], rank["last_step"], rank["state"]) == ([FIRST, SECOND], SECOND, 149, "finished"), \
+        f"{rank['state']}, attempt {rank['attempt']}; the command said: {done.stdout.strip()}"
+
+
+# --- A session that ends within one look ---------------------------------------------------------------------------------
+
+
+def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_has_the_earlier_ones_size(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "again.rank0.jsonl"
+    path.write_text(lines("again", range(5)))
+    size = path.stat().st_size
+    beat(folder, "again", attempt=1, n=3)
+    end_marker(folder, "again", size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: rank_of(store, "again")["state"] == "finished")
+        beat(folder, "again", attempt=2, n=1)
+        (folder / "again.rank0.end.json").unlink()
+        end_marker(folder, "again", size, attempt=2, outcome="raised", exception="OutOfMemoryError")
+        until(lambda: rank_of(store, "again")["attempt"] == 2 and rank_of(store, "again")["state"] == "finished", 15)
+        rank = rank_of(store, "again")
+    end = rank.get("ended") or {}
+    assert (rank["attempt"], rank["state"], end.get("exception")) == (2, "finished", "OutOfMemoryError"), \
+        f"15 s after session 2 ended in OutOfMemoryError its rank reads {rank['state']} (attempt {rank['attempt']}, " \
+        f"its end {end})"
+
+
+def test_a_run_with_no_beat_file_that_goes_on_after_a_restart_has_its_liveness_not_judged(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", range(5)))
+    end_marker(folder, "r", path.stat().st_size)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and records(server)["bytes_stored"] == path.stat().st_size)
+        stop(server)
+    with Server(store, tmp_path / "state", "--silent-seconds", "1", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        (folder / "r.rank0.end.json").unlink()
+        with path.open("a") as out:
+            out.write(lines("r", range(5, 9), attempt=2))
+        assert until(lambda: rank_of(store, "r")["last_step"] == 8)
+        until(lambda: rank_of(store, "r").get("liveness") or rank_of(store, "r")["state"] != "active", 15)
+        rank = rank_of(store, "r")
+    assert (rank["state"], rank.get("liveness"), rank.get("liveness_reason")) == \
+        ("active", "not_checked", "no beat file beside the records file"), f"the rank reads {rank['state']} ({rank['severity']})"
+
+
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_an_end_the_store_refused_is_handed_on_once_it_takes_writes(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "shut.rank0.jsonl"
+    path.write_text(lines("shut", range(5)))
+    size = path.stat().st_size
+    beat(folder, "shut", attempt=1, n=3)
+    end_marker(folder, "shut", size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "shut")["state"] == "finished" and records(server)["bytes_stored"] == size)
+        rank_folder = store / "runs" / "shut" / "rank=0"
+        rank_folder.chmod(0o555)  # the second session's place in the rank's order cannot be stored
+        try:
+            beat(folder, "shut", attempt=2, n=1)
+            end_marker(folder, "shut", size, attempt=2, outcome="raised", exception="RuntimeError")
+            assert until(lambda: "its end could not be handed on" in server.said()), server.said()
+        finally:
+            rank_folder.chmod(0o755)
+        until(lambda: rank_of(store, "shut")["attempt"] == 2 and rank_of(store, "shut")["state"] == "finished", 20)
+        rank = rank_of(store, "shut")
+    assert (rank["attempt"], rank["state"], (rank.get("ended") or {}).get("exception")) == (2, "finished", "RuntimeError"), \
+        f"20 s after the store took writes again the rank reads attempt {rank['attempt']}, {rank['state']}; {server.said()}"
+
+
+# --- A last write cut short -----------------------------------------------------------------------------------------------
+
+
+def write(path, steps, attempt=1):
+    """`steps` of run `r` as the SDK writes them, ten a write (a gzip member each in that form)."""
+    from tensorquill import sink
+
+    out = sink.JsonlSink(path)
+    for at in range(steps.start, steps.stop, 10):
+        out.write([json.loads(text) for text in lines("r", range(at, at + 10), attempt=attempt).splitlines()])
+    out.close()
+
+
+@pytest.mark.parametrize("how, written", [("plain_cut", 100), ("gzip_cut", 100), ("gzip_damaged", 100), ("gzip_cut", 510)],
+                         ids=["plain_cut", "gzip_cut", "gzip_damaged", "gzip_cut_after_a_full_batch"])
+def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_them(tmp_path, how, written):
+    from tensorquill import evidence, sink
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = folder / ("r.rank0.jsonl" + ("" if how == "plain_cut" else ".gz"))
+    write(path, range(written))
+    if how == "gzip_damaged":
+        data = bytearray(path.read_bytes())
+        data[-6] ^= 1
+        path.write_bytes(data)
+    else:
+        os.truncate(path, path.stat().st_size - 30)
+        sink.JsonlSink(path).close()  # the job started again, and ended before its first step
+    sink.write_end_marker(path, run_id="r", rank=0, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        until(lambda: rank_of(store, "r")["state"] == "finished" and rank_of(store, "r").get("lines_skipped"), 15)
+        rank, steps, read = rank_of(store, "r"), len(stored(store, "r")), records(server)
+    assert (steps, evidence.build_evidence(path)["lines_left_out"]) == (written - (1 if how == "plain_cut" else 10), 1)
+    assert (rank["state"], rank.get("lines_skipped")) == ("finished", 1), \
+        f"{steps} of {written} steps stored, the rank {rank['state']}, and lines_skipped {rank.get('lines_skipped')}"
+    assert (read["bytes_stored"], read["behind"]) == (read["bytes_present"], [])
+
+
+@pytest.mark.parametrize("second", ["with_records", "failed_before_its_first"])
+def test_the_lines_lost_with_an_earlier_session_stay_counted_when_the_run_goes_on_after_a_restart(tmp_path, second):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = folder / "r.rank0.jsonl.gz"
+    write(path, range(50))
+    os.truncate(path, path.stat().st_size - 30)
+    beat(folder, "r", attempt=1)
+    end_marker(folder, "r", path.stat().st_size, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and rank_of(store, "r").get("lines_skipped") == 1)
+        assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+        stop(server)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        (folder / "r.rank0.end.json").unlink()
+        beat(folder, "r", attempt=2)
+        if second == "with_records":
+            write(path, range(50, 80), attempt=2)
+        end_marker(folder, "r", path.stat().st_size, attempt=2, outcome="closed" if second == "with_records" else "raised")
+        assert until(lambda: (rank_of(store, "r")["attempt"], rank_of(store, "r")["state"]) == (2, "finished"))
+        until(lambda: rank_of(store, "r").get("lines_skipped"), 5)
+        rank, read = rank_of(store, "r"), records(server)
+    assert (rank.get("lines_skipped"), read["lines_skipped"]) == (1, 1), \
+        f"the rank's lines_skipped {rank.get('lines_skipped')} after its second session, /v1/status {read['lines_skipped']}"
+
+
+# --- A file cut or written again -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", ["cut_and_appended_to", "deleted_and_written_again"])
+def test_lines_written_where_a_longer_torn_line_stood_are_stored(tmp_path, way):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "cut.rank0.jsonl"
+    whole = lines("cut", range(3)) if way == "cut_and_appended_to" else ""
+    torn = '{"schema_version":1,"run_id":"cut","rank":0,"attempt":1,"step":3,"pad":"' + "x" * 20000
+    path.write_text(whole + torn)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1 and records(server)["bytes_present"] == len(whole + torn))
+        if way == "cut_and_appended_to":
+            os.truncate(path, len(whole))
+            assert until(lambda: records(server)["bytes_present"] == len(whole))
+            with path.open("a") as out:
+                out.write(lines("cut", range(3, 20), attempt=2))
+        else:
+            path.unlink()
+            path.write_text(lines("cut", range(20), attempt=2))
+        end_marker(folder, "cut", path.stat().st_size, attempt=2)
+        until(lambda: len(stored(store, "cut")) == 20, 15)
+        found, state, read = stored(store, "cut"), rank_of(store, "cut")["state"], records(server)
+    assert found == list(range(20)), \
+        f"stored {found} of 20 steps, the rank {state}, caught_up {read['caught_up']}, behind {read['behind']}, " \
+        f"bytes read {read['bytes_read']} of {read['bytes_present']}"

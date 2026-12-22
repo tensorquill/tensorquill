@@ -202,6 +202,125 @@ async fn a_beat_through_ingest_keeps_the_file_s_attempt_order() {
     assert_eq!(stored(&store, "fr-beat").len(), 6);
 }
 
+/// The order a store keeps of one rank's attempts.
+async fn order_kept(store: &Path, run_id: &str) -> Vec<i64> {
+    let objects = object_store::local::LocalFileSystem::new_with_prefix(store).unwrap();
+    let storage = Storage::new(Arc::new(objects), "".into());
+    storage.read_attempts(run_id, 0).await.unwrap().unwrap().attempts()
+}
+
+/// An attempt is numbered by its session's start on the host's clock, so a clock set back between two sessions gives
+/// the later one the lower number. The order kept is the file's all the same, however the reader cuts its batches, and
+/// a row the first session wrote late begins no new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempts_are_kept_in_the_order_the_file_holds_them_whatever_their_numbers() {
+    for batch_lines in [1, 2, 3, 500] {
+        let dir = tempfile::tempdir().unwrap();
+        let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+        std::fs::create_dir_all(&records).unwrap();
+        let path = records.join("fr-back.rank0.jsonl");
+        let text: String = [300, 100, 200, 50]
+            .iter()
+            .flat_map(|attempt| (0..2).map(move |step| records_line("fr-back", *attempt, step)))
+            .chain([records_line("fr-back", 300, 2)])
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        let marker = json!({"marker": "tensorquill_run_end", "attempt": 50, "records_bytes": size(&path)});
+        write_beside(&records.join("fr-back.rank0.end.json"), &marker.to_string());
+        let sink = Arc::new(Fr4Sink::new(ingest_on(&store, 500)));
+        let offsets = Arc::new(OffsetStore::local(&store).unwrap());
+        let mut f = follower(&records, "fr-back", sink, offsets, batch_lines, None);
+        assert_eq!(catch_up(&mut f).await, Step::Ended);
+        assert_eq!(
+            order_kept(&store, "fr-back").await,
+            vec![300, 100, 200, 50],
+            "{batch_lines} lines a batch"
+        );
+        assert_eq!(stored(&store, "fr-back").len(), 9);
+    }
+}
+
+/// A session known by its beat alone holds no place in the file yet. An older session's rows, read after that beat
+/// while ingest was waited on, go before it, by their number as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_read_after_a_later_session_s_beat_go_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&records).unwrap();
+    let path = records.join("fr-ahead.rank0.jsonl");
+    std::fs::write(&path, records_line("fr-ahead", 1, 0)).unwrap();
+    let ingest = ingest_on(&store, 500);
+    let sink = Arc::new(Fr4Sink::new(ingest.clone()));
+    let offsets = Arc::new(OffsetStore::local(&store).unwrap());
+    let mut f = follower(&records, "fr-ahead", sink.clone(), offsets, 500, None);
+    catch_up(&mut f).await;
+    beat_file(&path, 3, 1, json!({}));
+    let bytes = std::fs::read(records.join("fr-ahead.rank0.beat.json")).unwrap();
+    assert_eq!(sink.beat(&f.key, &bytes).await, Ok(true));
+    append(
+        &path,
+        &[records_line("fr-ahead", 2, 0), records_line("fr-ahead", 3, 0)].concat(),
+    );
+    catch_up(&mut f).await;
+    assert_eq!(order_kept(&store, "fr-ahead").await, vec![1, 2, 3]);
+}
+
+/// Reads the rank's file in `records` to its end, as a server started now does, its last session's end marker beside it;
+/// the order the store then keeps.
+async fn order_after_reading(records: &Path, run_id: &str, attempt: i64, offsets: &Path, store: &Path) -> Vec<i64> {
+    let bytes = size(&records.join(format!("{run_id}.rank0.jsonl")));
+    let marker = json!({"marker": "tensorquill_run_end", "attempt": attempt, "records_bytes": bytes});
+    write_beside(&records.join(format!("{run_id}.rank0.end.json")), &marker.to_string());
+    let sink = Arc::new(Fr4Sink::new(ingest_on(store, 500)));
+    let offsets = Arc::new(OffsetStore::local(offsets).unwrap());
+    let mut f = follower(records, run_id, sink, offsets, 500, None);
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    order_kept(store, run_id).await
+}
+
+/// The place in the file orders the sessions of that file alone. A newer session whose rows came from elsewhere (the
+/// rank ran on another node, or was sent) stays the newest when an older one is read after it, whether from the start of
+/// a file, from past what a server before this one had read of it, or from a file that did not hold it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_read_after_a_newer_one_that_is_not_before_it_in_its_file_goes_before_that_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node_a, node_b) = (dir.path().join("node_a"), dir.path().join("node_b"));
+    std::fs::create_dir_all(&node_a).unwrap();
+    std::fs::create_dir_all(&node_b).unwrap();
+    let line = |attempt, step| records_line("fr-two", attempt, step);
+    let (path_a, path_b) = (node_a.join("fr-two.rank0.jsonl"), node_b.join("fr-two.rank0.jsonl"));
+
+    let store = dir.path().join("from_its_start");
+    std::fs::write(&path_b, line(300, 9)).unwrap();
+    order_after_reading(&node_b, "fr-two", 300, &store, &store).await;
+    std::fs::write(&path_a, [line(100, 0), line(200, 1)].concat()).unwrap();
+    let order = order_after_reading(&node_a, "fr-two", 200, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 300], "an older file read from its start");
+
+    let (store, offsets_b) = (dir.path().join("from_further_on"), dir.path().join("offsets_b"));
+    std::fs::write(&path_a, line(100, 0)).unwrap();
+    order_after_reading(&node_a, "fr-two", 100, &store, &store).await;
+    order_after_reading(&node_b, "fr-two", 300, &offsets_b, &store).await;
+    append(&path_a, &line(200, 1));
+    let order = order_after_reading(&node_a, "fr-two", 200, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 300], "an older file read on from its offset");
+    append(&path_a, &line(50, 2));
+    let order = order_after_reading(&node_a, "fr-two", 50, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 50, 300], "the clock set back before its last");
+
+    for (name, before) in [
+        ("last_part_alone", line(300, 9)),
+        ("one_left_out", line(100, 0) + &line(300, 9)),
+    ] {
+        let store = dir.path().join(name);
+        std::fs::write(&path_a, before).unwrap();
+        order_after_reading(&node_a, "fr-two", 300, &store, &store).await;
+        std::fs::write(&path_a, [line(100, 0), line(200, 1), line(300, 9)].concat()).unwrap();
+        let order = order_after_reading(&node_a, "fr-two", 300, &store, &store).await;
+        assert_eq!(order, vec![100, 200, 300], "the whole file in the place of its {name}");
+    }
+}
+
 // --- The end, the beats and the liveness handed on ----------------------------------------------------------
 
 #[tokio::test]
@@ -279,25 +398,262 @@ async fn the_end_is_said_once_and_the_rows_close_once() {
     );
 }
 
+/// A session that fails before its first record leaves an end marker of the size the one before it had. When its
+/// writing, and the removal of the older marker, fall between two looks, the reader sees only that the end is another.
+#[tokio::test]
+async fn an_end_that_took_another_s_place_at_the_same_size_is_said() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    end_marker(&path, "closed", size(&path));
+    let sink = Arc::new(StandIn::default());
+    let mut f = follower(
+        dir.path(),
+        "fr-end",
+        sink.clone(),
+        Arc::new(Memory::default()),
+        500,
+        None,
+    );
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    let marker = dir.path().join("fr-end.rank0.end.json");
+    let mut document: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+    document["attempt"] = json!(2);
+    document["outcome"] = json!("raised");
+    document["exception"] = json!("OutOfMemoryError");
+    write_beside(&marker, &document.to_string());
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    let ends: Vec<Event> = sink
+        .events()
+        .into_iter()
+        .filter(|e| matches!(e, Event::End(..)))
+        .collect();
+    let raised = json!({"state": "closed", "outcome": "raised", "exception": "OutOfMemoryError"});
+    let closed = json!({"state": "closed", "outcome": "closed"});
+    let key = f.key.clone();
+    assert_eq!(
+        ends,
+        vec![
+            Event::End(key.clone(), Some(closed), Some(1)),
+            Event::End(key, Some(raised), Some(2))
+        ]
+    );
+    assert_eq!(sink.steps(), vec![0, 1, 2]);
+}
+
+/// A running follower of `fr-end`'s file in `folder`, in which no change is ever told it.
+fn follower_told_no_change(folder: &Path, sink: &Arc<StandIn>) -> tokio::task::JoinHandle<()> {
+    let f = Follower::new(
+        RankKey {
+            run_id: "fr-end".into(),
+            rank: 0,
+        },
+        records_name("fr-end.rank0.jsonl").unwrap(),
+        folder.to_path_buf(),
+        sink.clone(),
+        Arc::new(Memory::default()),
+        shared(),
+        ReadConfig {
+            poll: Duration::from_millis(50), // with no wait between its looks a reader never waits for a change
+            ..read_config(500)
+        },
+        Progress::default(),
+        None,
+    );
+    tokio::spawn(async move {
+        let (_changes, listing) = tokio::sync::watch::channel(0);
+        f.with_changes(listing).run().await;
+    })
+}
+
+/// An end that ingest cannot take (its attempt's place could not be stored) is handed on again, though nothing in the
+/// folder changes any more, which is all a reader with nothing else to do waits for.
+#[tokio::test]
+async fn an_end_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    end_marker(&path, "closed", size(&path));
+    let sink = Arc::new(StandIn::default());
+    sink.refuse_ends.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+    let run = follower_told_no_change(dir.path(), &sink);
+    let said = || {
+        sink.events()
+            .iter()
+            .any(|e| matches!(e, Event::End(_, Some(_), Some(1))))
+    };
+    wait_for("the end is taken", Duration::from_secs(10), said).await;
+    run.abort();
+}
+
+/// A beat that ingest cannot take is handed on again, as an end is: the process may be killed before it writes another.
+#[tokio::test]
+async fn a_beat_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    beat_file(&path, 1, 7, json!({}));
+    let sink = Arc::new(StandIn::default());
+    sink.refuse_beats.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+    let run = follower_told_no_change(dir.path(), &sink);
+    wait_for("the beat is taken", Duration::from_secs(10), || {
+        !sink.beats().is_empty()
+    })
+    .await;
+    run.abort();
+}
+
+/// Lines read while a session goes on hold its beats back no longer than its place in the rank's order asks: a beat
+/// waits for a row of its own session, not for the end of the backlog, whether this reader had read the file to its end
+/// before or goes on where a server that stopped had read to (`resumed`). A later session's beat, read with its rows
+/// still to come, waits for the first of them.
+#[tokio::test]
+async fn a_beat_waits_in_a_backlog_for_the_first_row_of_its_session_alone() {
+    for resumed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        write_records(&path, "fr-end", 0..1);
+        beat_file(&path, 1, 1, json!({}));
+        let (sink, offsets) = (Arc::new(StandIn::default()), Arc::new(Memory::default()));
+        let mut f = follower(dir.path(), "fr-end", sink.clone(), offsets.clone(), 1, None);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        if resumed {
+            f = follower(dir.path(), "fr-end", sink.clone(), offsets, 1, None);
+        }
+        let backlog = (1..4).map(|step| records_line("fr-end", 1, step));
+        let later = (4..7).map(|step| records_line("fr-end", 2, step));
+        append(&path, &backlog.chain(later).collect::<String>());
+        // What was handed on before each line: the newest beat, as (attempt, beat).
+        let mut before = Vec::new();
+        while sink.steps().len() < 7 {
+            // A beat of the session whose rows are being read, then of the one after it.
+            let (attempt, beat) = if sink.steps().len() < 3 { (1, 2) } else { (2, 1) };
+            beat_file(&path, attempt, beat, json!({}));
+            f.look_now().await;
+            assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+            let newest = sink
+                .beats()
+                .last()
+                .map(|body| (body["attempt"].as_i64(), body["beat"].as_i64()));
+            before.push((*sink.steps().last().unwrap(), newest));
+        }
+        let (old, first, second) = (
+            Some((Some(1), Some(1))),
+            Some((Some(1), Some(2))),
+            Some((Some(2), Some(1))),
+        );
+        let at_first = (1, if resumed { old } else { first });
+        let after = [(2, first), (3, first), (4, first), (5, second), (6, second)];
+        assert_eq!(before, [&[at_first], &after[..]].concat(), "resumed: {resumed}");
+    }
+}
+
+/// A beat goes stale when none follows it, however long its file still takes to read. So one waits until the file is
+/// read when none may follow it: the beat of a rank read here for the first time, which has no beat to go stale yet and
+/// may end meanwhile, and the last one of a rank whose end the folder gives (`ended`).
+#[tokio::test]
+async fn a_beat_that_none_may_follow_waits_until_the_file_is_read() {
+    for ended in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        write_records(&path, "fr-end", 0..1);
+        let sink = Arc::new(StandIn::default());
+        let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
+        if ended {
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        }
+        let backlog: String = (1..4).map(|step| records_line("fr-end", 1, step)).collect();
+        append(&path, &backlog);
+        beat_file(&path, 1, 2, json!({}));
+        if ended {
+            end_marker(&path, "closed", size(&path));
+        }
+        while sink.steps().len() < 4 {
+            f.look_now().await;
+            assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+            let read = sink.steps().len();
+            assert_eq!(sink.beats().len(), 0, "ended: {ended}, {read} lines of 4 read");
+        }
+        catch_up(&mut f).await;
+        assert_eq!(sink.beats().len(), 1, "ended: {ended}, the file is read");
+    }
+}
+
+/// A reader that only a change in the folder wakes comes back by itself after it met a last line with no newline: the
+/// lines before it stored and no look in flight, it was waiting for nothing else, and the rank stayed behind with its end
+/// not handed on until the folder changed again. For a file read for the first time, and for one written again in the
+/// place of one that was read to its end (`replaced`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rank_whose_last_line_is_torn_is_caught_up_and_its_end_handed_on() {
+    for replaced in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        let lines = |steps: std::ops::Range<i64>| -> String { steps.map(|s| records_line("fr-end", 1, s)).collect() };
+        // Read a line a pass, so the look beside the file started at the first pass is long back at the last.
+        let torn = lines(0..400) + "{\"schema_version\":1,";
+        if replaced {
+            std::fs::write(&path, lines(1000..1003)).unwrap();
+        } else {
+            std::fs::write(&path, &torn).unwrap();
+        }
+        end_marker(&path, "closed", torn.len() as u64);
+        let (sink, progress) = (Arc::new(StandIn::default()), Progress::default());
+        let f = Follower::new(
+            RankKey {
+                run_id: "fr-end".into(),
+                rank: 0,
+            },
+            records_name("fr-end.rank0.jsonl").unwrap(),
+            dir.path().to_path_buf(),
+            sink.clone(),
+            Arc::new(Memory::default()),
+            shared(),
+            ReadConfig {
+                poll: Duration::from_secs(2),
+                ..read_config(1)
+            },
+            progress.clone(),
+            None,
+        );
+        let (changes, listing) = tokio::sync::watch::channel(0);
+        let run = tokio::spawn(f.with_changes(listing).run());
+        let caught_up = || progress.summary(1).caught_up == 1;
+        if replaced {
+            wait_for("the first file is read", Duration::from_secs(20), caught_up).await;
+            let new = dir.path().join("new.tmp");
+            std::fs::write(&new, &torn).unwrap();
+            std::fs::rename(&new, &path).unwrap();
+            changes.send(1).unwrap();
+        }
+        let ends = || sink.events().iter().any(|e| matches!(e, Event::End(_, Some(_), _)));
+        let what = format!("caught up, and the end handed on (replaced: {replaced})");
+        wait_for(&what, Duration::from_secs(20), || caught_up() && ends()).await;
+        assert!(sink.steps().ends_with(&(0..400).collect::<Vec<_>>()));
+        run.abort();
+    }
+}
+
 #[tokio::test]
 async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fr-end.rank0.jsonl");
-    write_records(&path, "fr-end", 0..4);
-    beat_file(&path, 1, 1, json!({}));
+    write_records(&path, "fr-end", 0..3);
+    append(&path, &records_line("fr-end", 2, 0));
+    beat_file(&path, 2, 1, json!({}));
     let sink = Arc::new(StandIn::default());
     let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
     let key = f.key.clone();
     assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
     assert!(
         sink.beats().is_empty(),
-        "no look at the beat before the backlog is read"
+        "no look at the beat before a row of its session is read"
     );
     f.look_now().await;
     assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
     assert!(
         sink.beats().is_empty(),
-        "no look at the beat before the backlog is read"
+        "no look at the beat before a row of its session is read"
     );
     assert!(
         sink.events().contains(&Event::Liveness(key.clone(), None)),
@@ -312,7 +668,7 @@ async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_
     assert!(events.contains(&Event::Liveness(key.clone(), None)));
     // A look at every pass (the sink tells a beat from a look that saw none).
     let looks = sink.beats().len();
-    beat_file(&path, 1, 2, json!({}));
+    beat_file(&path, 2, 2, json!({}));
     catch_up(&mut f).await;
     assert_eq!(sink.beats().len(), looks + 1);
     assert_eq!(sink.beats().last().unwrap()["beat"], 2);

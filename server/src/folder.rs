@@ -56,7 +56,7 @@ pub mod sink;
 pub mod store;
 pub mod to_ingest_fr4;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -171,7 +171,8 @@ pub struct RankProgress {
     pub bytes_stored: u64,
     pub lines_skipped: u64,
     pub lines_left_out: u64,
-    /// Every complete line has been read at least once.
+    /// Every complete line has been read at least once, but for what was added since the last look when that is no more
+    /// than a batch.
     pub caught_up: bool,
     /// The end the folder says, sent as the stream's end.
     pub ended: Option<serde_json::Value>,
@@ -310,13 +311,16 @@ pub struct Listing {
     /// For each rank read, a summary of its records file and the files beside it (size, modification time and
     /// inode of each, or its absence): a follower is woken only when it changes.
     pub sigs: BTreeMap<RankKey, u64>,
+    /// The ranks one of whose files is a link: what it leads to changes with no change of the folder's own times.
+    pub linked: BTreeSet<RankKey>,
 }
 
 /// The summary of a rank's files the listing gives ([`Listing::sigs`]), from one `lstat` of each (a FIFO is not
-/// opened).
-fn files_sig(folder: &Path, name: &RecordsName) -> u64 {
+/// opened) and, for a link, one `stat` of what it leads to; and whether one of them is a link.
+fn files_sig(folder: &Path, name: &RecordsName) -> (u64, bool) {
     use std::hash::{Hash, Hasher};
     let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut linked = false;
     let files = [
         name.file.clone(),
         names::beside(name, names::END_SUFFIX),
@@ -324,20 +328,27 @@ fn files_sig(folder: &Path, name: &RecordsName) -> u64 {
         names::beside(name, names::BEAT_SUFFIX),
     ];
     for file in files {
-        match std::fs::symlink_metadata(folder.join(file)) {
-            Ok(found) => {
-                found.len().hash(&mut hash);
-                found.modified().ok().hash(&mut hash);
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::MetadataExt;
-                    (found.ino(), found.mtime_nsec(), found.ctime(), found.ctime_nsec()).hash(&mut hash);
+        let path = folder.join(file);
+        let found = std::fs::symlink_metadata(&path);
+        let link = found.as_ref().is_ok_and(|found| found.file_type().is_symlink());
+        linked |= link;
+        let target = link.then(|| std::fs::metadata(&path));
+        for found in std::iter::once(found).chain(target) {
+            match found {
+                Ok(found) => {
+                    found.len().hash(&mut hash);
+                    found.modified().ok().hash(&mut hash);
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::MetadataExt;
+                        (found.ino(), found.mtime_nsec(), found.ctime(), found.ctime_nsec()).hash(&mut hash);
+                    }
                 }
+                Err(_) => 0u8.hash(&mut hash),
             }
-            Err(_) => 0u8.hash(&mut hash),
         }
     }
-    hash.finish().max(1)
+    (hash.finish().max(1), linked)
 }
 
 /// Lists the records folder (see the module): its own entries, not folders below it. An entry whose name is a
@@ -462,11 +473,13 @@ pub fn list_following(folder: &Path, followed: &BTreeMap<RankKey, String>) -> st
         }
     }
     listing.listed.sort_by(|a, b| a.file.cmp(&b.file));
-    listing.sigs = listing
-        .ranks
-        .iter()
-        .map(|(key, name)| (key.clone(), files_sig(folder, name)))
-        .collect();
+    for (key, name) in &listing.ranks {
+        let (sig, linked) = files_sig(folder, name);
+        listing.sigs.insert(key.clone(), sig);
+        if linked {
+            listing.linked.insert(key.clone());
+        }
+    }
     Ok(listing)
 }
 
@@ -540,6 +553,8 @@ struct Watched {
     name: RecordsName,
     records: Stamp,
     sig: u64,
+    /// One of its files is a link ([`Listing::linked`]).
+    linked: bool,
     changed_at: std::time::Instant,
     next: std::time::Instant,
 }
@@ -556,7 +571,8 @@ enum Polled {
 /// times changed (an entry made, removed or renamed: the SDK writes its end marker, stop notice and beat file by a
 /// rename, and a new session removes the end marker before it writes), and at least every [`FULL_LISTING_EVERY`].
 /// Otherwise only records files are looked at, which grow in place: one `stat` each, every poll for a rank that
-/// changed in the last [`QUIET_AFTER`], every [`QUIET_POLL`] for one that did not.
+/// changed in the last [`QUIET_AFTER`], every [`QUIET_POLL`] for one that did not. A rank with a link among its files
+/// has the files beside its records file looked at then too: a rename where a link leads changes nothing in the folder.
 struct Watcher {
     folder: PathBuf,
     /// The folder's own stamp at the last full listing: an entry made, removed or renamed in it changes its times.
@@ -606,6 +622,7 @@ impl Watcher {
                         name: name.clone(),
                         records,
                         sig,
+                        linked: listing.linked.contains(key),
                         changed_at,
                         next: now + every,
                     },
@@ -621,12 +638,12 @@ impl Watcher {
                 continue;
             }
             let records = stamp_of(&self.folder.join(&watched.name.file), self.read_stamp);
-            if records != watched.records {
+            if records != watched.records || watched.linked {
                 watched.records = records;
-                watched.changed_at = now;
-                let sig = files_sig(&self.folder, &watched.name);
+                let (sig, _) = files_sig(&self.folder, &watched.name);
                 if sig != watched.sig {
                     watched.sig = sig;
+                    watched.changed_at = now;
                     changed.push((key.clone(), sig));
                     continue;
                 }

@@ -65,12 +65,15 @@ def _scan(file: _File) -> None:
     """One pass over the file's lines with the readers' line reader (`sink.records_lines`, a member at a time for
     `.jsonl.gz`): the records that name another run than the one it is sent as (the sender sends a line only when its
     `run_id` is that run's, `flight.parse_lines`, so it passes over these and its offset still reaches the file's end),
-    and the newest attempt of its own run. A line that is not a JSON object (torn, blank, a gzip member cut short) is
-    neither, and a last line with no newline is not read: no sender sends it. A file that cannot be read is marked so."""
+    and the newest attempt of its own run: the one that begins last in the file, whatever its number (the session's start
+    on the host's clock, a lower one once that clock was set back). A line that is not a JSON object (torn, blank, a gzip
+    member cut short) is neither, and a last line with no newline is not read: no sender sends it. A file that cannot be
+    read is marked so."""
     from .evidence_records import run_of
     from .sink import records_lines
     from .jsontext import loads
 
+    attempts: set[int] = set()
     try:
         with open(file.path, "rb") as opened:
             opened.read(1)
@@ -88,8 +91,8 @@ def _scan(file: _File) -> None:
                 file.others[run] = file.others.get(run, 0) + 1
                 continue
             attempt = record.get("attempt")
-            if isinstance(attempt, int) and not isinstance(attempt, bool) and (file.attempt is None
-                                                                              or attempt > file.attempt):
+            if isinstance(attempt, int) and not isinstance(attempt, bool) and attempt not in attempts:
+                attempts.add(attempt)
                 file.attempt = attempt
     except OSError as error:
         file.unreadable = _words(error)

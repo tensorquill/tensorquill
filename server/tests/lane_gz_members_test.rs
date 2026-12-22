@@ -370,6 +370,100 @@ async fn a_member_being_written_waits_and_a_cut_one_is_one_line_skipped_after_a_
     assert_eq!(saved.lines_skipped, 1);
 }
 
+/// A last member cut short or damaged may still be written, so it waits; once the folder says the rank ended at the
+/// file's size it is one line skipped, as the SDK reads a whole file, also when it is the file's only member. A session
+/// that appends after it has its lines read, and the cut member is counted once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_last_member_not_whole_when_the_rank_ends_is_one_line_skipped() {
+    let one = member(lines("gz-last", 4..9).as_bytes());
+    let mut damaged = one.clone();
+    let at = damaged.len() - 6;
+    damaged[at] ^= 1;
+    let first = member(lines("gz-last", 0..4).as_bytes());
+    for (what, before, last) in [
+        ("cut", &first[..], &one[..one.len() - 30]),
+        ("damaged", &first[..], &damaged[..]),
+        ("damaged and alone", &[][..], &damaged[..]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = "gz-last.rank0.jsonl.gz";
+        let path = folder.join(file);
+        let size = || std::fs::metadata(&path).unwrap().len();
+        std::fs::write(&path, [before, last].concat()).unwrap();
+        let mut f = follower(&folder, file, ingest_on(&store), &store);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp, "{what}");
+        f.look_now().await;
+        assert_eq!(f.pass().await.unwrap(), Step::CaughtUp, "{what}: no end is said yet");
+        assert_eq!(f.read_to(), before.len() as u64, "{what}: it waits");
+        to_the_end(&mut f, &path).await;
+        let offsets = OffsetStore::local(&store).unwrap();
+        let saved = offsets.read(file).await.unwrap();
+        let saved = saved.map(|saved| (saved.offset, saved.lines_skipped));
+        assert_eq!(saved, Some((size(), 1)), "{what}: the offset and the lines skipped");
+        let kept: Vec<i64> = (0..4).filter(|_| !before.is_empty()).collect();
+        assert_eq!(steps_stored(&store, "gz-last"), kept, "{what}");
+        append(&path, &member(lines("gz-last", 9..12).as_bytes()));
+        to_the_end(&mut f, &path).await;
+        let saved = offsets.read(file).await.unwrap().unwrap();
+        assert_eq!((saved.offset, saved.lines_skipped), (size(), 1), "{what}");
+        assert_eq!(
+            steps_stored(&store, "gz-last"),
+            [&kept[..], &[9, 10, 11]].concat(),
+            "{what}"
+        );
+    }
+}
+
+/// A cut member is looked at again once the file is longer than it was. When it goes and whole members are written in
+/// its place, they are read in a file that is no longer than it was too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn members_written_where_a_cut_one_stood_are_read_whatever_the_new_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gz-over.rank0.jsonl.gz");
+    let whole = member(lines("gz-over", 0..4).as_bytes());
+    let cut = member(lines("gz-over", 4..400).as_bytes());
+    let after = member(lines("gz-over", 4..7).as_bytes());
+    let kept = after.len() + 60;
+    assert!(kept < cut.len());
+    std::fs::write(&path, [&whole[..], &cut[..kept]].concat()).unwrap();
+    let ingest = ingest_on(&store);
+    let mut f = follower(&folder, "gz-over.rank0.jsonl.gz", ingest.clone(), &store);
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(f.read_to(), whole.len() as u64);
+    std::fs::write(&path, [&whole[..], &after[..]].concat()).unwrap();
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(f.read_to(), std::fs::metadata(&path).unwrap().len());
+    to_the_end(&mut f, &path).await;
+    assert_eq!(steps_stored(&store, "gz-over"), (0..7).collect::<Vec<_>>());
+}
+
+/// A member can hold the lines of more than one session (a file compressed by hand). A session appended after it once
+/// the server was started again is the latest, though its number is the lowest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_appended_after_a_restart_comes_after_those_of_the_member_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gz-back.rank0.jsonl.gz");
+    let of = |attempt, steps: std::ops::Range<i64>| -> String {
+        steps.map(|step| records_line("gz-back", attempt, step)).collect()
+    };
+    for text in [of(300, 0..4) + &of(100, 0..7), of(50, 0..7)] {
+        append(&path, &member(text.as_bytes()));
+        let mut f = follower(&folder, "gz-back.rank0.jsonl.gz", ingest_on(&store), &store);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        assert_eq!(f.stored_offset(), Some(std::fs::metadata(&path).unwrap().len()));
+    }
+    let objects = object_store::local::LocalFileSystem::new_with_prefix(&store).unwrap();
+    let storage = Storage::new(Arc::new(objects), "".into());
+    let order = storage.read_attempts("gz-back", 0).await.unwrap().unwrap();
+    assert_eq!(order.attempts(), vec![300, 100, 50]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_resumes_at_the_saved_member_start() {
     let dir = tempfile::tempdir().unwrap();
