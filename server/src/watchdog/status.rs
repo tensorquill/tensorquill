@@ -35,24 +35,27 @@ pub fn status_key(status: &Value) -> String {
 
 /// The world size a run is judged by, and those of its ranks it is judged on. A run ID outlives its jobs, so both are
 /// the newest job's: of the ranks whose owner has sent a batch, the one whose owner the server first saw last says how
-/// many ranks there are, and a rank past them whose own owner said a larger size is one of an earlier, larger job, which
-/// nothing waits for: it is left out. A rank past them that said no size, or one that does not cover it, is judged:
-/// processes that share no process group each say a world of one. One that said no size is left out only on a run taken
-/// up from a status that did not name it, though its owner had been seen by then and before the newest: that status left
-/// it out (one beat of a killed, larger job after a restart of the server). Where the newest says no size, or one that
-/// does not cover its own rank, the size is the largest any rank last said and every rank is judged, as for every run
-/// until Dec 22, 2026.
+/// many ranks there are, and a rank past them of an earlier, larger job, which nothing waits for, is left out. A rank
+/// past them is one of an earlier job when its own owner said a size that covers it, or by [`left_behind`]. Any other
+/// is judged, whatever size it says: processes that share no process group each say a world of one. One that said no
+/// size that covers it is also left out on a run taken up from a status that did not name it, though its owner had been
+/// seen by then and before the newest: that status left it out (one beat of a killed, larger job after a restart of the
+/// server). Where the newest says no size, or one that does not cover its own rank, the size is the largest any rank
+/// last said and every rank is judged, as for every run until Dec 22, 2026.
 fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
+    let again = started_again(members);
     let newest = members
         .iter()
+        .filter(|(_, p)| !left_behind(p, again))
         .filter_map(|(rank, p)| Some((p.owner_first_seen_ms(), p.declared_size()?, *rank)))
         .max();
     if let Some((seen, Some(size), rank)) = newest {
         if rank < size {
             let before = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0).min(seen);
-            let earlier = |rank: i32, p: &Progress| match p.declared_size().flatten() {
-                Some(own) => rank < own,
-                None => p.status_ms == 0 && (1..before).contains(&p.owner_first_seen_ms()),
+            let earlier = |rank: i32, p: &Progress| {
+                let left = left_behind(p, again);
+                p.declared_size().flatten().is_some_and(|own| rank < own || left)
+                    || p.status_ms == 0 && (left || (1..before).contains(&p.owner_first_seen_ms()))
             };
             let kept = members.iter().filter(|(rank, p)| *rank < size || !earlier(*rank, p));
             return (Some(size), kept.copied().collect());
@@ -63,6 +66,32 @@ fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Pr
         largest.filter(|size| world_size_used(i64::from(*size))).max(),
         members.to_vec(),
     )
+}
+
+/// The attempt of the run that was started again last, and the one it replaced, on a rank its own size covers.
+fn started_again(members: &[(i32, &Progress)]) -> Option<(i64, i64)> {
+    let covered = members
+        .iter()
+        .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| *rank < own));
+    covered
+        .filter_map(|(_, p)| match p.order.entries.as_slice() {
+            [.., replaced, newest] => Some((newest.first_seen_ms, newest.attempt, replaced.attempt)),
+            _ => None,
+        })
+        .max()
+        .map(|(_, newest, replaced)| (newest, replaced))
+}
+
+/// Whether a rank is one of the job before the run was started again (`again`, [`started_again`]), read only after that:
+/// the files of both jobs come from one folder then, whose one run manifest is the newer job's, so the rank's batches say
+/// the newer job's size and not its own. An attempt's number is the time its session began, in Unix milliseconds, and
+/// the ranks of one job begin together: the rank's began nearer to the attempt that was replaced than to the newest, and
+/// the server first saw it after the newest had begun. One seen before that is judged by what it said then.
+fn left_behind(p: &Progress, again: Option<(i64, i64)>) -> bool {
+    let (Some((newest, replaced)), Some(own)) = (again, p.order.entries.last()) else {
+        return false;
+    };
+    own.first_seen_ms >= newest && own.attempt.abs_diff(replaced) < own.attempt.abs_diff(newest)
 }
 
 /// The status document of one run. Pure, so tests can give it any clock.
