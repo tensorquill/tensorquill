@@ -581,13 +581,17 @@ fn the_size_a_status_gives_a_new_attempt_does_not_stand_over_the_one_its_first_b
         for rank in 0..4 {
             again.load_order(&key(rank), before.order(&key(rank)), at(t0, 13));
             again.stream_opened(&key(rank), at(t0, 13));
-            again.batch(&key(rank), 200, Some(9), Some(1), at(t0, 14));
         }
-        assert_eq!(
-            read(&status(&again, at(t0, 15))),
-            json!(["active", 1, [0, 1, 2, 3], []]),
-            "the attempt of rank {last} was seen last"
-        );
+        for rank in 0..4 {
+            again.batch(&key(rank), 200, Some(9), Some(1), at(t0, 14));
+            if rank == 0 || rank == 3 {
+                assert_eq!(
+                    read(&status(&again, at(t0, 15))),
+                    json!(["active", 1, [0, 1, 2, 3], []]),
+                    "the attempt of rank {last} was seen last, and ranks 0 to {rank} have sent a batch"
+                );
+            }
+        }
     }
 }
 
