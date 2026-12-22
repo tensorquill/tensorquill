@@ -1,4 +1,5 @@
-//! What an earlier attempt of a job started again leaves alone: the rank the newer attempt owns.
+//! What an earlier attempt of a job started again leaves alone: the rank the newer attempt owns, and the world size the
+//! run is judged by.
 
 use serde_json::{json, Value};
 
@@ -118,4 +119,42 @@ fn what_the_owner_did_while_an_earlier_attempts_stream_was_open_stands() {
         (&json!(300), &json!("reconnecting"))
     );
     assert!(rank.get("ended").is_none(), "{rank}");
+}
+
+/// A batch of attempt 100 is told as attempt 100's when it brings steps no newer attempt has taken over, and as the
+/// owner's with no step of its own otherwise (`Taken::attempt`): neither says how many ranks the job has.
+#[test]
+fn an_earlier_attempts_late_batch_does_not_change_the_world_size() {
+    for told_for in [100, 200] {
+        let t0 = Instant::now();
+        let dog = Watchdog::new(config());
+        for rank in 0..2 {
+            dog.stream_opened(&key(rank), t0);
+            assert!(dog.attempt_seen(&key(rank), 200, t0));
+            dog.batch(&key(rank), 200, Some(9), Some(2), at(t0, 1));
+        }
+        dog.batch(&key(0), told_for, (told_for == 100).then_some(4), Some(8), at(t0, 3));
+        let after = status(&dog, at(t0, 61));
+        assert_eq!(after["ranks"][0]["attempt"], 200);
+        assert_eq!(
+            (&after["world_size"], &after["missing_ranks"]),
+            (&json!(2), &json!([])),
+            "told for attempt {told_for}: the run is judged by the world size of attempt 100, which owns no rank"
+        );
+    }
+}
+
+/// The owner's first question of what is stored says how many ranks there are before any step of it is stored.
+#[test]
+fn the_world_size_is_known_before_the_first_step_is_stored() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    dog.stream_opened(&key(0), t0);
+    assert!(dog.attempt_seen(&key(0), 200, t0));
+    dog.batch(&key(0), 200, None, Some(3), at(t0, 1));
+    let status = status(&dog, at(t0, 61));
+    assert_eq!(
+        (&status["world_size"], &status["missing_ranks"]),
+        (&json!(3), &json!([1, 2]))
+    );
 }

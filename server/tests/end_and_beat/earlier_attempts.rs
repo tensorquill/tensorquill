@@ -1,9 +1,16 @@
-//! A job started again under its run ID, over real streams: what a late stream or beat of the earlier attempt
+//! A job started again under its run ID, over real streams: what a late stream, beat or batch of the earlier attempt
 //! leaves as it was, on a run this server holds, one it let go of and one it found in its store after a restart.
 
 use super::*;
 
 const WAYS: [&str; 3] = ["held", "let go of", "found after a restart"];
+
+/// The metadata of a batch of `steps` of rank 0 from `sender`, whose job has `world_size` ranks.
+fn sized(run: &str, steps: &std::ops::Range<i64>, end: i64, sender: i64, world_size: i32) -> String {
+    let mut metadata: Value = serde_json::from_str(&meta_of(run, 0, steps, end, sender, None)).unwrap();
+    metadata["world_size"] = json!(world_size);
+    metadata.to_string()
+}
 
 /// `steps` of rank 0 from `attempt` on a stream of its own that then ends, with the end message of a closed session when
 /// `closed`.
@@ -137,4 +144,38 @@ async fn a_beat_of_a_newer_attempt_reads_the_same_on_a_run_held_or_not() {
         assert!(rank["severity"].is_null(), "{way}: {rank}");
         assert_eq!(status["abandoned"], false, "{way}");
     }
+}
+
+/// The rows the killed job had not sent, sent by its own process once the smaller job runs: they do not say how many
+/// ranks the run has.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_batch_of_an_earlier_attempt_does_not_change_the_world_size() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "late-size");
+    let server = start(dir.path(), config()).await;
+    let first = |attempt, steps: std::ops::Range<i64>, world_size| {
+        let (end, rows) = (10 * steps.end, batch_of(run, 0, attempt, steps.clone()));
+        msgs_of(run, 0, rows, &sized(run, &steps, end, attempt, world_size), true)
+    };
+    let earlier = open_stream(&server.address, first(ATTEMPT, 0..3, 8), 1).await;
+    let owner = open_stream(&server.address, first(RESUMED, 3..6, 1), 1).await;
+    let size = || server.ingest.watchdog_statuses()[run]["world_size"].clone();
+    until("the owner's world size", || size() == 1).await;
+    let late = msgs_of(
+        run,
+        0,
+        batch_of(run, 0, ATTEMPT, 3..5),
+        &sized(run, &(3..5), 50, ATTEMPT, 8),
+        false,
+    );
+    for message in late {
+        earlier.sender.send(Ok(message)).unwrap();
+    }
+    // Its stream ends after the batch, so once the end is told the batch has been.
+    earlier.fail(run).await;
+    assert_eq!(
+        (&entry(&server, run)["attempt"], size()),
+        (&json!(RESUMED), json!(1)),
+        "attempt {ATTEMPT}, which no longer owns the rank, said 8"
+    );
+    owner.fail(run).await;
 }

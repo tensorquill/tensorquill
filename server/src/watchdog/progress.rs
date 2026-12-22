@@ -260,6 +260,7 @@ impl Progress {
             open_streams: 0,
             stream: Stream::Open,
             world_size: None,
+            sized_by: None,
             restarted: None,
             fresh: None,
             attempt_since: None,
@@ -820,6 +821,7 @@ impl Progress {
                 Stream::Dropped
             },
             world_size,
+            sized_by: world_size.and(entry["attempt"].as_i64()),
             restarted: None,
             fresh: None,
             attempt_since: carry["attempt_without_steps"].as_bool().unwrap_or(false).then_some(now),

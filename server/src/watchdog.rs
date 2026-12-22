@@ -447,7 +447,9 @@ pub struct Progress {
     gaps: VecDeque<f64>,
     open_streams: usize,
     stream: Stream,
+    /// The world size last said by a batch of an attempt that owned the rank then, and that attempt.
     world_size: Option<i32>,
+    sized_by: Option<i64>,
     /// After a restart, when the server took the rank up. No verdict clock starts before it (see
     /// `from`): the rank has a fresh window, as a rank seen for the first time has. The clocks the
     /// status shows (`seconds_since_progress`, `phase_seconds`, ...) are kept as they were.
@@ -1136,17 +1138,23 @@ impl Watchdog {
     /// A batch arrived. `new_last` is the highest step among the rows of `attempt` kept, `None`
     /// when every row was one the server already had. A batch that holds the end of one attempt
     /// and the start of the next is one call, for the later attempt: one gap, as any batch.
+    ///
+    /// `world_size` is what the batch says of its sender's job, and is the rank's when the sender owns the rank. A
+    /// late batch of an earlier attempt can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch
+    /// with none says the size only while no batch of the owner has said one.
     pub fn batch(&self, key: &Key, attempt: i64, new_last: Option<i64>, world_size: Option<i32>, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
-            if world_size.is_some_and(|size| world_size_used(i64::from(size))) {
-                p.world_size = world_size;
-            }
             if new_last.is_some() {
                 p.order.place_rows(attempt, None, epoch_ms());
             }
             if attempt != p.owner() {
                 return;
+            }
+            let size = world_size.filter(|size| world_size_used(i64::from(*size)));
+            if size.is_some() && (new_last.is_some() || p.sized_by != Some(attempt)) {
+                p.world_size = size;
+                p.sized_by = Some(attempt);
             }
             if let Some(step) = new_last {
                 let from = if let Some(since) = p.attempt_since {
