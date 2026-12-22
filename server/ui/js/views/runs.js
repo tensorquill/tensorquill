@@ -247,7 +247,9 @@ export function draw(target, ctx, runs, stale, reads, token) {
         const shown = new Set(pages.runs.map((run) => run.run_id));
         const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
         pages = { runs: pages.runs.concat(added), token: next.next_page_token || null, more: Math.max(pages.more, asked) };
-        await fill(target, ctx, false, added);
+        // With none added, those asked for have moved to the front, and no poll follows where no run is live.
+        if (added.length) await fill(target, ctx, false, added);
+        else await render(target, null, ctx, true);
       } catch (error) {
         more.textContent = moreFailedText("runs", error);
         more.disabled = false;

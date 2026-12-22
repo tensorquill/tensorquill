@@ -598,7 +598,7 @@ export const tests = {
     const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
     const rows = () => main.querySelectorAll(".run-cell").length;
     await main.querySelector(".more").listeners.click[0]();
-    equal(rows(), 100, "rows after a press that was answered with no run");
+    equal(rows(), 200, "rows after a press that was answered with no run");
     for (const poll of ["the next poll", "the one after"]) {
       await shell.refresh();
       equal(rows() + " rows, " + text(".more"), "200 rows, Show 100 more", poll);
@@ -642,6 +642,21 @@ export const tests = {
         equal(opened.text(".headline") + opened.text(".more"), said);
       });
     }
+  }),
+
+  "a press on \"Show 100 more\" that is answered with no run lists the runs again, also where none is live and no poll follows": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 130 }, (_, n) => ({ run_id: "over-" + n, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: n < 100 ? {} : { invariant: 1 } }));
+    // The status of each run that is not shown was written again after the listing, so the token names no run any more.
+    page.serve((path) => {
+      if (path.includes("page_token=")) return { runs: [] };
+      if (path.startsWith("./v1/runs?")) return listingOf(() => runs, path);
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", ...(Number(run.slice(5)) < 100 ? {} : { incidents: [NAN], runState: "unhealthy" }) })(path);
+    });
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".more") + ", polled: " + shell.shown().live, "100 rows, Show 100 more, polled: false", "opened");
+    await main.querySelector(".more").listeners.click[0]();
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + text(".more"), "130 rows, 30 of 130 runs need a look.", "after the press");
   }),
 
   "\"Show 100 more\" pressed on two drawings of the list, between which a run started, leaves a list that is still read at each poll": onOpenPage(async (page) => {
