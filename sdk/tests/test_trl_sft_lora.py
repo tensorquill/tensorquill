@@ -35,10 +35,14 @@ def _run(folder, script, *args, disabled=False):
                HF_HOME=str(folder / "cache"), HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1",
                TRANSFORMERS_OFFLINE="1", TOKENIZERS_PARALLELISM="false", OMP_NUM_THREADS="1",
                CUDA_VISIBLE_DEVICES="")
+    if script == DRIVER and os.environ.get("TRL_SFT_CUDA") == "1":
+        env["CUDA_VISIBLE_DEVICES"] = os.environ["CUDA_VISIBLE_DEVICES"]
     if disabled:
         env["TENSORQUILL_DISABLED"] = "1"
     done = subprocess.run([sys.executable, "-B", "-W", "error", script, *args], cwd=folder,
                           env=env, capture_output=True, text=True, timeout=180)
+    if script == DRIVER:
+        (folder / f"{args[1]}.log").write_text(f"{done.args}\n{done.stdout}\n{done.stderr}")
     assert done.returncode == 0, done.stdout[-1000:] + done.stderr[-3000:]
 
 
@@ -87,7 +91,13 @@ ADAPTERS = {f"base_model.model.model.layers.{block}.self_attn.{projection}_proj.
 
 def _trace(folder, mode, case):
     _run(folder, DRIVER, mode, case)
-    return torch.load(folder / f"{case}.pt", map_location="cpu", weights_only=True)
+    trace = torch.load(folder / f"{case}.pt", map_location="cpu", weights_only=True)
+    dtype = "torch.bfloat16" if os.environ.get("TRL_SFT_CUDA") == "1" else "torch.float32"
+    assert trace["projections"] == [dtype] * (len(trace["batches"]) + len(trace["evaluations"]))
+    for ids in trace["evaluations"]:
+        assert ids.tolist() == [[3, 9, t, 4, 6, 7, 2] for t in (19, 20)]
+    assert len(trace["evaluations"]) == (1 if case == "restarted" else 2)
+    return trace
 
 
 def _same(left, right):
@@ -121,7 +131,8 @@ def _check_training(trace, start, stop):
         assert batch["targets"].tolist() == [[False] * 3 + [True] * 3]
         assert len(batch["backward"]) == 1 and batch["backward"][0] == 1
         expected = -batch["log_probs"][0, -3:].double().sum().item() / int(batch["count"])
-        assert batch["loss"].item() == pytest.approx(expected, abs=1e-6, rel=1e-6)
+        tol = 0.01 if batch["loss"].dtype == torch.bfloat16 else 1e-6
+        assert batch["loss"].item() == pytest.approx(expected, abs=tol, rel=tol)
 
 
 def _metrics(rows, name):
