@@ -24,7 +24,8 @@ use super::query::possible_run_id;
 use super::seams::{Page, RunsQuery};
 use super::{StoreReader, FAN_OUT, LISTED_RANKS};
 
-/// Each rank's entry of a status's `ranks`, by rank.
+/// Each rank's entry of a status's `ranks`, by rank. An entry of a rank no run can have is passed over, as its folder is
+/// (`StoreReader::run_folders`).
 fn status_ranks(status: Option<&Json>) -> BTreeMap<i32, &Json> {
     status
         .and_then(|status| status.get("ranks"))
@@ -32,6 +33,7 @@ fn status_ranks(status: Option<&Json>) -> BTreeMap<i32, &Json> {
         .unwrap_or(&[])
         .iter()
         .filter_map(|entry| Some((i32::try_from(strict_integer(entry.get("rank")?)?).ok()?, entry)))
+        .filter(|(rank, _)| (0..MAX_RANKS).contains(rank))
         .collect()
 }
 

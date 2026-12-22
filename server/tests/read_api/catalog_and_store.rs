@@ -833,9 +833,9 @@ async fn odd_stores_give_the_same_bytes_on_both_paths() {
 }
 
 /// What only a store edited by hand holds gives the same bytes on both paths: a status entry with no rank or one that
-/// names a rank a second time, the folder of a rank no run can have, a Parquet object whose name gives no range, an
-/// empty run folder. Until Dec 22, 2026 the catalog counted each of the first three, and answered `200` for the last
-/// where the store answers `404`.
+/// names a rank a second time, the folder of a rank no run can have, whether its status names the rank or not, a
+/// Parquet object whose name gives no range, an empty run folder. Until Dec 22, 2026 the catalog counted each of the
+/// first three, and answered `200` for the last where the store answers `404`.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
     let dir = tempfile::tempdir().unwrap();
@@ -860,12 +860,18 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
         json!([{"rank": 0, "last_step": 99}, {"rank": 0, "last_step": 5}]),
     );
     status("ranks-no-run-has", json!([{"rank": 0, "last_step": 5}]));
-    for rank in [-1, 100_000] {
-        put(
-            &store_dir,
-            &format!("runs/ranks-no-run-has/rank={rank}/incidents.json"),
-            &json!({"attempt": 1, "last_step": 9, "incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
-        );
+    status(
+        "ranks-named",
+        json!([{"rank": -1, "last_step": 99}, {"rank": 0, "last_step": 5}, {"rank": 100_000, "last_step": 99}]),
+    );
+    for run in ["ranks-no-run-has", "ranks-named"] {
+        for rank in [-1, 100_000] {
+            put(
+                &store_dir,
+                &format!("runs/{run}/rank={rank}/incidents.json"),
+                &json!({"attempt": 1, "last_step": 9, "incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
+            );
+        }
     }
     status("no-range", json!([]));
     object("runs/no-range/rank=3/attempt=1/part-x.parquet");
@@ -890,7 +896,14 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
             .await;
     let plain = listen(Api::new(config(), local.clone(), "".into())).await;
     let mut differ = Vec::new();
-    for run in ["no-rank", "rank-twice", "ranks-no-run-has", "no-range", "empty"] {
+    for run in [
+        "no-rank",
+        "rank-twice",
+        "ranks-no-run-has",
+        "ranks-named",
+        "no-range",
+        "empty",
+    ] {
         for path in ["", "/ranks", "/incidents"].map(|below| format!("/v1/runs/{run}{below}")) {
             let (from_catalog, from_store) = (
                 raw_status_body(indexed, &path).await,
@@ -917,6 +930,7 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
             ["no-range", 0, null, {}],
             ["no-rank", 1, 5, {}],
             ["rank-twice", 1, 5, {}],
+            ["ranks-named", 1, 5, {}],
             ["ranks-no-run-has", 1, 5, {}],
             ["empty", 0, null, {}],
         ])

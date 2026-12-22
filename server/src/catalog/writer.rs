@@ -33,6 +33,7 @@ use super::schema::{self, Found, StartAction};
 use crate::lock::locked;
 use crate::read::Json;
 use crate::storage::{ObjectFamily, Storage};
+use crate::watchdog::MAX_RANKS;
 
 /// What the thread reports once its file is open.
 #[derive(Debug)]
@@ -684,9 +685,9 @@ fn put_manifest(
 }
 
 /// The run's status and its ranks' entries, when its message comes later than the one held. An entry
-/// whose rank is not a number in the range of an `i32` (every rank the server takes is below 100,000) is
-/// left out, so one bad entry cannot fail a page of runs or ranks; of two entries of one rank the last stands. The
-/// run's last step is that of the entries kept, as the store path gives it.
+/// whose rank is not a whole number from 0 to 99,999 (`MAX_RANKS`), which this server never writes, is left out, so one
+/// bad entry cannot fail a page of runs or ranks; of two entries of one rank the last stands. The run's last step is
+/// that of the entries kept, as the store path gives it.
 fn put_status(
     transaction: &Transaction<'_>,
     memo: &mut Memo,
@@ -705,6 +706,7 @@ fn put_status(
         .unwrap_or(&[])
         .iter()
         .filter_map(|entry| Some((i32::try_from(integer(entry.get("rank"))?).ok()?, entry)))
+        .filter(|(rank, _)| (0..MAX_RANKS).contains(rank))
         .collect();
     let last_step = ranks.values().filter_map(|entry| integer(entry.get("last_step"))).max();
     transaction
