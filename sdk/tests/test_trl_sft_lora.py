@@ -49,8 +49,11 @@ def _run(folder, script, *args, disabled=False):
 def _rows(folder):
     path = folder / RECORDS
     assert path.is_file(), "training completed without TensorQuill records"
-    assert read_end_marker(path)["state"] == "closed"
-    return [json.loads(line) for line in path.read_text().splitlines()]
+    marker = read_end_marker(path)
+    assert marker["state"] == marker["outcome"] == "closed"
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert marker["attempt"] == rows[-1]["attempt"]
+    return rows
 
 
 def _steps(rows):
@@ -155,6 +158,9 @@ def test_trl_lora_training_and_resume(tmp_path):
         assert json.loads((selected / "trainer_state.json").read_text())["global_step"] == 3
         saved = load_file(selected / "adapter_model.safetensors")
         _same(saved, {k.replace(".default.", "."): first["weights"][3][k] for k in ADAPTERS})
+        if mode == "on":
+            assert len(_steps(_rows(folder))) == 6
+            (folder / "first.end.json").write_bytes((folder / RECORDS).with_suffix(".end.json").read_bytes())
         resumed = _trace(folder, mode, "restarted")
         _check_training(resumed, 3, 6)
         for key, offset in (("weights", 3), ("gradients", 3), ("batches", 6)):
