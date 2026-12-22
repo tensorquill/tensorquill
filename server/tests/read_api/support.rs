@@ -3,7 +3,7 @@
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use futures::future::BoxFuture;
 use futures::stream::BoxStream;
@@ -18,6 +18,8 @@ pub(crate) struct Counts {
     pub(crate) gets: AtomicUsize,
     pub(crate) lists: AtomicUsize,
     pub(crate) puts: AtomicUsize,
+    /// The folders listed one level deep, in order.
+    pub(crate) folders: Mutex<Vec<String>>,
 }
 
 #[derive(Debug)]
@@ -99,6 +101,8 @@ impl ObjectStore for Counting {
         Self: 'async_trait,
     {
         self.counts.lists.fetch_add(1, Ordering::SeqCst);
+        let folder = prefix.map_or(String::new(), Path::to_string);
+        self.counts.folders.lock().unwrap().push(folder);
         self.inner.list_with_delimiter(prefix)
     }
 

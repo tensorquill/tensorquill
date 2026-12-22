@@ -326,23 +326,19 @@ fn stream_document(store: Arc<dyn ObjectStore>, location: Path, behind: bool, fr
 }
 
 impl StoreReader {
-    /// The size of a run's `watchdog.json`, from one listing of the run's folder: `None` for a run the
-    /// store does not hold, `Some(0)` for one with no status yet.
+    /// The size of a run's `watchdog.json`: `None` for a run the store does not hold, `Some(0)` for one with no
+    /// status yet. Only a run with no status has its folder listed, which holds an entry for every rank.
     pub async fn status_size(&self, run_id: &str) -> Result<Option<u64>, ReadError> {
         if !possible_run_id(run_id) {
             return Ok(None);
         }
-        let listing = self.list_dir(&self.run_dir(run_id)).await?;
-        if listing.objects.is_empty() && listing.common_prefixes.is_empty() {
-            return Ok(None);
+        let location = self.run_dir(run_id).join("watchdog.json");
+        match self.store.head(&location).await {
+            Ok(status) => Ok(Some(status.size)),
+            Err(error) if under_a_file(&error) => Ok(None),
+            Err(object_store::Error::NotFound { .. }) => Ok(self.run_folders(run_id).await?.map(|_| 0)),
+            Err(error) => Err(ReadError::store(format!("{location}: {error}"))),
         }
-        Ok(Some(
-            listing
-                .objects
-                .iter()
-                .find(|object| object.location.filename() == Some("watchdog.json"))
-                .map_or(0, |object| object.size),
-        ))
     }
 
     /// `GET /v1/runs/{run_id}/status`: `watchdog.json` as stored, written compact as it is read

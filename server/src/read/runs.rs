@@ -321,7 +321,9 @@ impl StoreReader {
         Ok(Some(ranks))
     }
 
-    /// Whether `rank` is one of the run's (a folder, or an entry of its status).
+    /// Whether `rank` is one of the run's (a folder, or an entry of its status). A read of one rank asks this first:
+    /// `run_folders` lists an entry for every rank of the run, which only a rank that is not there needs, to tell
+    /// whether the run is.
     pub async fn has_rank(&self, run_id: &str, rank: i32) -> Result<bool, ReadError> {
         let listing = self.list_dir(&self.rank_dir(run_id, rank)).await?;
         if !listing.objects.is_empty() || !listing.common_prefixes.is_empty() {
