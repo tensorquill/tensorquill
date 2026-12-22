@@ -536,3 +536,16 @@ def test_saved_batches_need_the_affected_rank_step_and_complete_shape(tmp_path):
     (rank / "attempt=1" / "part-8-9.parquet").write_bytes(b"")
     status = mcp.get_all_ranks_status(mcp.Source(folder), {"rank": 1})
     assert "987654" not in json.dumps(status)
+
+
+def test_a_malformed_phase_cannot_suppress_the_incident_or_authorize_a_batch():
+    class Ambiguous:
+        def __ne__(self, other):
+            raise ValueError("ambiguous truth value")
+
+    for phase in (Ambiguous(), None, 1, ["train", "eval"]):
+        [incident] = tq.build_evidence([row(10, phase=phase, **BAD)])["incidents"]
+        assert (incident["kind"], incident["step"], incident["class"]) == ("non_finite", 10, "invariant")
+        batch = incident["batch"]
+        assert batch["batch_hash"] is None and batch["references"] == []
+        assert batch["incomplete"] == ["invalid_evidence", "hash_unavailable", "references_unavailable"]

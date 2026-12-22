@@ -362,7 +362,10 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
         trained = None
     if batches == 0 or "data" not in record and "data_json" not in columns:
         reasons.add("no_batch_notes")
-    if record.get("phase", "train") != "train" or (trained is not None and batches is not None and trained < batches):
+    phase = record.get("phase", "train")
+    if type(phase) is not str:
+        reasons.add("invalid_evidence")
+    if (type(phase) is str and phase != "train") or (trained is not None and batches is not None and trained < batches):
         reasons.add("non_training_notes")
     elif batches and trained is None and not reasons.intersection({"invalid_evidence", "unreadable_evidence"}):
         reasons.add("phase_unknown")
