@@ -206,6 +206,17 @@ def test_partial_note_keeps_other_findings(tmp_path):
 def test_corrupt_counts_cannot_hide_independent_checks(tmp_path):
     row = record(tmp_path, note(range(5)), note(shift_labels=[8, 9, 10, X, X]))
     notes = row["data"]["packed"]
+    for malformed in ({"reasons": ["packed_targets_missing"]}, {"unexpected": 1},
+                      {"reasons": ["packed_capture_unavailable", "packed_layout_missing"]}):
+        damaged = copy.deepcopy(row)
+        damaged["data"]["packed"][0]["position"].update(malformed)
+        result = tq.build_evidence([damaged])
+        assert gaps(result) == {"packed_record_invalid"} and set(hits(result)) == {FIRST}
+    damaged = copy.deepcopy(row)
+    damaged["data"]["packed"] = [None, None]
+    malformed = tq.build_evidence([damaged])
+    assert gaps(malformed) == {"packed_record_invalid"}
+    assert {g["occurrences"] for g in malformed["not_checked"] if g["check"] == "packed_record_invalid"} == {1}
     notes[0]["padding"]["checked"] = True
     notes[1]["position"]["reasons"] = ["untrusted text"]
     result = tq.build_evidence([row])

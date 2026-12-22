@@ -79,7 +79,7 @@ def deferred(notes):
 
 
 def settle(note, resolved):
-    from .data_checks import _PACKED_REASONS
+    from .data_checks import _CAPTURE_GAPS
 
     result = note.copy()
     for field in _FIELDS:
@@ -95,7 +95,7 @@ def settle(note, resolved):
                         break
                     values[key] = saved
         result[field] = dict(checked=values["checked"], violations=values["violations"],
-                             reasons=[code for code in _PACKED_REASONS if values.get(code)])
+                             reasons=[code for code in _CAPTURE_GAPS[field] if values.get(code)])
     return result
 
 

@@ -1565,15 +1565,26 @@ def _packed_choice(note, key, choices):
     return value if type(value) is str and value in choices else None
 
 
+_LAYOUT_GAPS = ("packed_layout_missing", "packed_layout_untrusted", "packed_layout_invalid")
+_TARGET_GAPS = ("packed_targets_missing", "packed_targets_invalid", "packed_target_conflict")
+_CAPTURE_GAPS = {
+    "position": (*_LAYOUT_GAPS, "packed_policy_unknown", "packed_positions_missing", "packed_positions_invalid",
+                 "packed_capture_unavailable"),
+    "first_token": (*_LAYOUT_GAPS, *_TARGET_GAPS, "packed_capture_unavailable"),
+    "padding": (*_TARGET_GAPS, "packed_padding_unknown", "packed_attention_invalid", "packed_padding_conflict",
+                "packed_capture_unavailable"),
+}
+
+
 def _packed_comparison(note, field):
     value = note.get(field)
-    if not isinstance(value, Mapping):
+    if not isinstance(value, Mapping) or set(value) != {"checked", "violations", "reasons"}:
         return None
     checked, wrong = _int(value.get("checked")), _int(value.get("violations"))
     gaps = value.get("reasons")
     if (checked is None or wrong is None or not 0 <= wrong <= checked or not isinstance(gaps, list)
-            or any(type(code) is not str or code not in _PACKED_REASONS for code in gaps)
-            or len(set(gaps)) != len(gaps)):
+            or any(type(code) is not str for code in gaps)
+            or gaps != [code for code in _CAPTURE_GAPS[field] if code in gaps]):
         return None
     if field in ("position", "first_token") and (checked or not gaps):
         if (not _packed_choice(note, "source", ("lengths", "offsets", "both"))
@@ -1655,9 +1666,10 @@ class PackedTargets:
         numbers = Counter(_int(n.get("mb")) for n in notes if isinstance(n, Mapping))
         invalid = False
         pairs = []
+        if any(not isinstance(note, Mapping) for note in notes):
+            self._all_missing(record, "packed_record_invalid")
         for note in notes:
             if not isinstance(note, Mapping):
-                self._all_missing(record, "packed_record_invalid")
                 continue
             mb, index = _int(note.get("mb")), _int(note.get("train_mb"))
             if (mb is None or index is None or ordinals[index] > 1 or numbers[mb] > 1
