@@ -292,11 +292,15 @@ def test_trl_backward_loss(tmp_path, case, request):
         assert judge.feed([row]) == "ok"
         result = judge.evidence()
         replay = tq.build_evidence(rows[:i])
-        for key in ("training_loss", "incidents", "kind_checks"):
-            assert result[key] == replay[key]
         count = len(_steps(rows[:i]))
+        training_only = tq.build_evidence(steps[:count])
+        for key in ("training_loss", "incidents", "kind_checks"):
+            assert result[key] == replay[key] == training_only[key]
         summary = result["training_loss"]
-        assert (summary["known"], summary["missing"], summary["last"]["step"]) == (count, 0, count - 1)
+        assert (summary["known"], summary["missing"]) == (count, 0)
+        last = count - 1
+        assert summary["last"] == dict(attempt=steps[last]["attempt"], step=last, name="train/loss",
+                                       contributions=2, value=expected.get(last, sums[last]))
         assert result["kind_checks"]["non_finite"]["records"] == count
         hits = [hit for hit in result["incidents"] if hit["kind"] == "non_finite"]
         if not expected or count <= min(expected):
@@ -308,7 +312,11 @@ def test_trl_backward_loss(tmp_path, case, request):
             hit, = hits
             assert hit["class"] == "invariant" and hit["step"] == step
             assert hit["training_loss"] == loss and hit["gradients"] == hit["layers"] == []
-            assert hit["batch"]["batch_hash"] == steps[step]["data"]["batch_hash"]
+            batch = hit["batch"]
+            assert (batch["rank"], batch["attempt"], batch["step"]) == (0, steps[step]["attempt"], step)
+            assert batch["microbatches"] == batch["train_batches"] == 2
+            assert batch["step_skipped"] is None
+            assert batch["batch_hash"] == tq.batch_hash([step * 2], [step * 2 + 1])
             assert "step_skipped" not in hit and "step_skipped" not in steps[step]
 
 
