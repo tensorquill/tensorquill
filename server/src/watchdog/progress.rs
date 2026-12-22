@@ -280,6 +280,7 @@ impl Progress {
             lines_skipped: 0,
             lines_left_out: 0,
             stream_seen: false,
+            before_open: None,
         }
     }
 
@@ -329,6 +330,7 @@ impl Progress {
         self.capture_stopped = None;
         self.held = None;
         self.ended = None;
+        self.before_open = None;
         let reopened = self.stream == Stream::Finished;
         if reopened {
             self.last_change = now;
@@ -848,6 +850,7 @@ impl Progress {
             lines_skipped: entry["lines_skipped"].as_u64().unwrap_or(0),
             lines_left_out: entry["lines_left_out"].as_u64().unwrap_or(0),
             stream_seen: false,
+            before_open: None,
         })
         .map(|mut progress| {
             if progress.liveness_not_checked.is_some() {

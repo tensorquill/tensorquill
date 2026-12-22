@@ -152,7 +152,8 @@
 //! from that beat and then `lost`, until the new attempt opens its stream (decided Nov 19, 2026).
 //! A stream counts for the rank until its first batch names an attempt that does not own it, or
 //! until a newer attempt is claimed while it is open; from then its end, clean or not, changes
-//! nothing (`stream_superseded`). A stream that ends before sending any batch names no attempt,
+//! nothing, and its opening is undone: a rank that had finished is finished
+//! (`stream_superseded`). A stream that ends before sending any batch names no attempt,
 //! and its clean end finishes the rank, as before: the server cannot tell it from the new
 //! attempt's own (a sender that waited longer than its hold opens its stream before its first beat).
 //!
@@ -524,6 +525,20 @@ pub struct Progress {
     lines_left_out: u64,
     /// A stream of the rank was opened on this server (`Watchdog::open_with_no_stream`). Not carried.
     stream_seen: bool,
+    /// What a stream's opening changed on a rank with none open that was finished or dropped, put back when every
+    /// stream opened since turns out to be an earlier attempt's (`Watchdog::stream_superseded`). Gone once a stream
+    /// that counts ends or a newer attempt owns the rank. Not carried.
+    before_open: Option<BeforeOpen>,
+}
+
+/// A rank's stream as it was before one opened ([`Progress::before_open`]).
+#[derive(Clone, Debug)]
+struct BeforeOpen {
+    stream: Stream,
+    last_change: Instant,
+    fresh: Option<(Instant, RankState)>,
+    held: Option<(RankState, Instant)>,
+    ended: Option<RankEnd>,
 }
 
 /// The last beat seen in a rank's beat file, and when, by this server's clock.
@@ -681,6 +696,15 @@ impl Watchdog {
 
     pub fn stream_opened(&self, key: &Key, now: Instant) {
         self.with(key, now, |p| {
+            if p.open_streams == 0 {
+                p.before_open = (p.stream != Stream::Open).then(|| BeforeOpen {
+                    stream: p.stream,
+                    last_change: p.last_change,
+                    fresh: p.fresh,
+                    held: p.held,
+                    ended: p.ended.clone(),
+                });
+            }
             p.open_streams += 1;
             p.stream_seen = true;
             p.stream = Stream::Open;
@@ -718,6 +742,7 @@ impl Watchdog {
     pub fn stream_closed(&self, key: &Key, close: StreamClose, now: Instant) {
         let config = &self.config;
         self.with(key, now, |p| {
+            p.before_open = None;
             let clean = matches!(close, StreamClose::Clean(_));
             let before = p.state(now, config);
             let was_open = p.stream == Stream::Open;
@@ -924,15 +949,26 @@ impl Watchdog {
 
     /// A stream counted as the rank's turned out to belong to an attempt that does not own the rank
     /// (its first batch named it, or a newer attempt was claimed while it was open): it no longer
-    /// counts. Its open is undone, and when no other stream of the rank is open, the rank is a
-    /// stream not open yet: `reconnecting` and then `lost` as a drop is, and while the owner has
-    /// stored nothing, under the start window from now (RS01's open case; until Nov 19, 2026 the
-    /// earlier attempt's clean close finished the rank).
+    /// counts. Its open is undone: when no other stream of the rank is open, a rank that was
+    /// finished or dropped when it opened is that again, with its end and its clocks as they were
+    /// (`before_open`; until Dec 22, 2026 a finished rank read `reconnecting` and then `lost` for
+    /// good). Any other rank is a stream not open yet: `reconnecting` and then `lost` as a drop is,
+    /// and while the owner has stored nothing, under the start window from now (RS01's open case;
+    /// until Nov 19, 2026 the earlier attempt's clean close finished the rank).
     pub fn stream_superseded(&self, key: &Key, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
             p.open_streams = p.open_streams.saturating_sub(1);
-            if p.open_streams == 0 && p.stream == Stream::Open {
+            if p.open_streams > 0 || p.stream != Stream::Open {
+                return;
+            }
+            if let Some(before) = p.before_open.take() {
+                p.stream = before.stream;
+                p.last_change = before.last_change;
+                p.fresh = before.fresh;
+                p.held = before.held;
+                p.ended = before.ended;
+            } else {
                 p.stream = Stream::Dropped;
                 p.last_change = now;
                 if p.attempt_since.is_some() {
@@ -1480,6 +1516,8 @@ pub const JUDGE_PENDING: &str = " (its reports come from the judge, which has no
 
 #[cfg(test)]
 mod capture_stopped_tests;
+#[cfg(test)]
+mod earlier_attempt_tests;
 #[cfg(test)]
 mod far_window_tests;
 #[cfg(test)]
