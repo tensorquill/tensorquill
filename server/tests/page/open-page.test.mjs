@@ -562,6 +562,35 @@ export const tests = {
     equal(rows() + ", " + asked.filter((path) => path.startsWith("./v1/runs?")).join(" "), "1100, ./v1/runs?limit=1000 ./v1/runs?limit=100&page_token=1000", "listed again");
   }),
 
+  "\"Show 100 more\" pressed again, on the list drawn anew before the first press was answered, lists each run once": onOpenPage(async (page) => {
+    let step = 9;
+    const runs = Array.from({ length: 250 }, (_, n) => ({ run_id: "twice-" + n, state: "active", ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? listingOf(() => runs.map((run) => ({ ...run, last_step: step })), path)
+      : runAnswers(path.split("/")[3], { last: step })(path));
+    const answer = globalThis.fetch;
+    const held = [];
+    globalThis.fetch = async (path, options) => {
+      if (path.includes("page_token=")) await new Promise((resolve) => held.push(resolve));
+      return answer(path, options);
+    };
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const button = () => main.querySelector(".more");
+    const names = () => Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent);
+    const first = button();
+    const presses = [first.listeners.click[0]()];
+    step = 10;
+    await shell.refresh();
+    check(button() !== first && !button().disabled, "the list was not drawn anew");
+    presses.push(button().listeners.click[0]());
+    equal(held.length, 2, "reads of the next runs");
+    for (const release of held) release();
+    await Promise.all(presses);
+    equal(names().length + " rows, " + new Set(names()).size + " runs, " + text(".more"), "200 rows, 200 runs, Show 100 more");
+    asked.length = 0;
+    await shell.refresh();
+    equal(asked[0] + ", " + names().length + " rows", "./v1/runs?limit=200, 200 rows", "listed again");
+  }),
+
   "a part of the incident view whose read failed is read again until the server answers it": onOpenPage(async (page) => {
     const spike = { rank: 0, kind: "grad_spike", class: "observation", step: 4, sentence: "Gradient norm spike at step 4." };
     const routed = { rank: 0, kind: "routing_entropy_collapse", class: "anomaly", step: 4, router: "g", n_experts: 2, baseline: 0.9, share: 0.3 };
