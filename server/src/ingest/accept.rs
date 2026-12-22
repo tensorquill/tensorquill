@@ -16,11 +16,22 @@ use tonic::Status;
 use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refused_at,
-    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer,
-    StreamTally, Taken,
+    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer, Refused,
+    StreamTally, Taken, SOURCES_KEPT,
 };
 use crate::lock::locked;
 use crate::storage::{AttemptOrder, ObjectFamily};
+
+/// A stream is owed one offset for each run of batches it sent of one file since the last flush, in the order it sent
+/// them (`RankBuffer::owed`): an offset is one of a file's own bytes, so a stream that goes on with another file, which
+/// only a client written by hand does, is told of the first file before it is told of the second. The first of those
+/// acknowledgements carries the counts of all of them. At most `SOURCES_KEPT` wait; then the rank is stored.
+impl Owed {
+    /// Whether a batch of `source` is of another file than this offset. A batch that names no file goes with the last.
+    pub(super) fn is_of_another_file(&self, source: Option<&str>) -> bool {
+        matches!((self.source.as_deref(), source), (Some(held), Some(source)) if held != source)
+    }
+}
 
 impl Ingest {
     pub(super) async fn accept(
@@ -106,11 +117,13 @@ impl Ingest {
                 .or_else(|| self.watchdog.owner(key));
             if known.is_none() && !dropped_rows.is_empty() {
                 proving::abandon(&mut buffer);
-                return Err(Status::invalid_argument(
-                    "a row of this batch cannot be stored and no attempt is known to record it under: the batch \
-                     names no sender_attempt, none of its rows names one, and the rank has none yet; the batch is \
-                     refused",
-                ));
+                return Err(rows_refused(Refused {
+                    column: None,
+                    status: Status::invalid_argument(
+                        "no row of this batch can be stored and no attempt is known to record them under: the batch \
+                         names no sender_attempt and the rank has none yet; the batch is refused",
+                    ),
+                }));
             }
             let attempt = known.unwrap_or(0);
             match self
@@ -216,10 +229,14 @@ impl Ingest {
             ack.acknowledge(0, put_result(&reply));
             return Ok(());
         }
-        let at = buffer.owed.iter().position(|owed| owed.ack.same_channel(ack));
-        let mut owed = match at {
-            Some(at) => buffer.owed.remove(at),
-            None => Owed {
+        let last = buffer.owed.iter().rposition(|owed| owed.ack.same_channel(ack));
+        let another = last.is_some_and(|at| buffer.owed[at].is_of_another_file(metadata.source_id.as_deref()));
+        if another {
+            ack.tally.told.store(-1, Ordering::SeqCst);
+        }
+        let mut owed = match last {
+            Some(at) if !another || buffer.owed[at].offset.is_none() => buffer.owed.remove(at),
+            _ => Owed {
                 ack: ack.clone(),
                 offset: None,
                 source: None,
@@ -230,7 +247,11 @@ impl Ingest {
         }
         owed.offset = Some(end_byte_offset.max(owed.offset.unwrap_or(0)));
         buffer.owed.push(owed);
-        if buffer.batches.is_empty() || buffer.rows + proving::held_rows(&buffer) >= self.config.flush_steps {
+        let files = buffer.owed.iter().filter(|owed| owed.ack.same_channel(ack)).count();
+        if buffer.batches.is_empty()
+            || buffer.rows + proving::held_rows(&buffer) >= self.config.flush_steps
+            || files >= SOURCES_KEPT
+        {
             self.flush(key, &mut buffer).await?;
         }
         Ok(())

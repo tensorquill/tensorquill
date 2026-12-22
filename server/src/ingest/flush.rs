@@ -5,20 +5,23 @@
 //! ([`Ingest::shutdown`], [`Ingest::stop`]). It may use the parent's types and methods (the proof's
 //! among them: `append_ledgers`) and the store's.
 
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::Ordering;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
-use super::{behind, put_result, reported, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
+use super::{behind, put_result, reported, ErrorLog, Ingest, Key, RankBuffer, ScalarBuffer, Stored, FLUSH_CONCURRENCY};
 use crate::lock::locked;
 use crate::storage::ObjectFamily;
 
 impl Ingest {
     /// Stores what the buffer holds as one part, then acknowledges the offset it covers.
-    /// On a store error the rows stay buffered and a later flush tries again.
+    /// On a store error the rows stay buffered and a later flush tries again. A stream owed offsets of several files is
+    /// told them in the order it sent them and stays with the last alone; one that ended owed them goes here, as
+    /// `detach` takes only the first.
     pub(super) async fn flush(&self, key: &Key, buffer: &mut RankBuffer) -> Result<(), Status> {
         if !buffer.batches.is_empty() {
             let created = self
@@ -89,30 +92,36 @@ impl Ingest {
         }
         self.flush_scalars(key, buffer).await?;
         self.append_ledgers(key, &mut buffer.proofs, &mut buffer.since).await?;
-        let mut owed = std::mem::take(&mut buffer.owed);
+        let mut owed = VecDeque::from(std::mem::take(&mut buffer.owed));
+        let idle = buffer.batches.is_empty() && buffer.scalars.batches.is_empty();
         let mut told = false;
-        for stream in &mut owed {
-            let Some(offset) = stream.offset.take() else { continue };
-            told = true;
-            let mut reply = self.acknowledgement(offset);
-            buffer.proofs.acknowledged(stream.ack.id, &mut reply);
-            if stream.ack.acknowledge(offset, put_result(&reply)) {
-                stream.ack.tally.told.fetch_max(offset, Ordering::SeqCst);
-                buffer
-                    .proofs
-                    .acknowledged_up_to(stream.ack.id, stream.source.as_deref(), offset);
-                buffer.proofs.reconcile_unacknowledged(&self.used);
+        while let Some(mut stream) = owed.pop_front() {
+            let last = !owed.iter().any(|later| later.ack.same_channel(&stream.ack));
+            if let Some(offset) = stream.offset.take() {
+                told = true;
+                let mut reply = self.acknowledgement(offset);
+                buffer.proofs.acknowledged(stream.ack.id, &mut reply);
+                if stream.ack.acknowledge(offset, put_result(&reply)) {
+                    if last {
+                        stream.ack.tally.told.fetch_max(offset, Ordering::SeqCst);
+                    }
+                    buffer
+                        .proofs
+                        .acknowledged_up_to(stream.ack.id, stream.source.as_deref(), offset);
+                    buffer.proofs.reconcile_unacknowledged(&self.used);
+                }
+                if let Some(source) = &stream.source {
+                    buffer.note_told(source, offset);
+                }
             }
-            if let Some(source) = &stream.source {
-                buffer.note_told(source, offset);
+            let ended = stream.ack.responses.is_closed();
+            if last && !ended && !(stream.ack.idle_release && idle) {
+                buffer.owed.push(stream);
             }
         }
         if told {
             buffer.proofs.acknowledgements_sent();
         }
-        let idle = buffer.batches.is_empty() && buffer.scalars.batches.is_empty();
-        owed.retain(|stream| !(stream.ack.idle_release && stream.offset.is_none() && idle));
-        buffer.owed = owed;
         self.note_gone(key, buffer);
         Ok(())
     }
@@ -148,9 +157,9 @@ impl Ingest {
             Err(error) => {
                 buffer.scalars.sealed = true;
                 buffer.since.get_or_insert_with(Instant::now);
-                let message = format!("cannot write the scalar rows to the store: {error}");
-                crate::say_err!("tensorquill-server: {} rank {}: {message}", key.0, key.1);
-                return Err(Status::unavailable(message));
+                return Err(Status::unavailable(format!(
+                    "cannot write the scalar rows to the store: {error}"
+                )));
             }
         };
         let range = (buffer.scalars.first_seq, buffer.scalars.last_seq);
@@ -185,7 +194,15 @@ impl Ingest {
     /// Writes every buffer whose oldest row has waited `flush_interval`. Ranks are written
     /// concurrently (up to `FLUSH_CONCURRENCY`): on an object store each write is a round
     /// trip, and 64 of them one after another would take longer than the interval.
+    ///
+    /// A buffer that could not be written is tried again at every call, a tenth of the interval later, and is said on
+    /// stderr once in `STREAM_ERROR_LOG_INTERVAL` a rank, with the failures held back since (`said`, the flusher's).
     pub async fn flush_due(&self) {
+        self.flush_round(&Mutex::default()).await;
+    }
+
+    async fn flush_round(&self, said: &Mutex<HashMap<Key, ErrorLog>>) {
+        locked(said).retain(|key, _| locked(&self.buffers).contains_key(key));
         futures::stream::iter(self.all_buffers())
             .for_each_concurrent(FLUSH_CONCURRENCY, |(key, buffer)| async move {
                 let flushed = flushed_alone(&key, async {
@@ -198,19 +215,31 @@ impl Ingest {
                     }
                     self.flush(&key, &mut buffer).await
                 });
-                if let Err(status) = flushed.await {
-                    crate::say_err!("tensorquill-server: {}", status.message());
-                }
+                let Err(status) = flushed.await else { return };
+                let Some(held) = locked(said).entry(key.clone()).or_default().due(Instant::now()) else {
+                    return;
+                };
+                let held = match held {
+                    0 => String::new(),
+                    held => format!("; {held} more failures of this rank since the last line"),
+                };
+                crate::say_err!(
+                    "tensorquill-server: {} rank {}: {}{held}",
+                    key.0,
+                    key.1,
+                    status.message()
+                );
             })
             .await;
     }
 
-    /// Runs `flush_due` until `stop`, which lets a round in progress finish.
+    /// Runs `flush_due`'s round until `stop`, which lets a round in progress finish.
     pub fn spawn_flusher(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let ingest = self.clone();
         let mut stopping = self.stopping.subscribe();
         let period = (self.config.flush_interval / 10).clamp(Duration::from_millis(10), Duration::from_secs(1));
         tokio::spawn(async move {
+            let said = Mutex::default();
             let mut ticker = tokio::time::interval(period);
             loop {
                 tokio::select! {
@@ -218,7 +247,7 @@ impl Ingest {
                     _ = stopping.wait_for(|stop| *stop) => return,
                     _ = ticker.tick() => {}
                 }
-                ingest.flush_due().await;
+                ingest.flush_round(&said).await;
             }
         })
     }
@@ -276,4 +305,61 @@ async fn flushed_alone(key: &Key, flush: impl std::future::Future<Output = Resul
             key.0, key.1
         )))
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use object_store::local::LocalFileSystem;
+    use serde_json::json;
+
+    use super::super::test_support::{proved, schema, v3_metadata};
+    use super::super::{batch_metadata, AckSender, IngestConfig, StreamTally, NEXT_ACK};
+    use super::*;
+    use crate::storage::Storage;
+
+    /// An offset left owed to a stream that is gone would hold its run from being let go of for the server's life.
+    #[tokio::test]
+    async fn a_stream_that_ended_owed_of_two_files_is_owed_nothing_after_the_next_flush() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Arc::new(LocalFileSystem::new_with_prefix(root.path()).unwrap());
+        let config = IngestConfig {
+            flush_steps: 1000,
+            flush_interval: Duration::from_secs(3600),
+            ..IngestConfig::default()
+        };
+        let ingest = Ingest::new(Storage::new(store, "".into()), config);
+        let key: Key = ("r".into(), 0);
+        let (responses, replies) = tokio::sync::mpsc::unbounded_channel();
+        let ack = AckSender {
+            id: NEXT_ACK.fetch_add(1, Ordering::SeqCst),
+            responses,
+            keepalive: Arc::default(),
+            tally: Arc::new(StreamTally {
+                told: (-1).into(),
+                claimed: (-1).into(),
+                accepted: (-1).into(),
+                ..StreamTally::default()
+            }),
+            idle_release: false,
+        };
+        for (step, source) in [(0, "a"), (1, "b")] {
+            let row = json!({"schema_version": 2, "run_id": "r", "rank": 0, "attempt": 1, "step": step, "ts": 1.0,
+                             "grad_norm": 1.0, "record_version": 1});
+            let mut reader = arrow::json::ReaderBuilder::new(schema())
+                .build(Cursor::new(format!("{row}\n")))
+                .unwrap();
+            let rows = proved(&reader.next().unwrap().unwrap(), 0, 10);
+            let mut metadata = v3_metadata("r", 0, 0, 10, 1);
+            metadata["source_id"] = json!(source.repeat(64));
+            let metadata = batch_metadata(&key, metadata.to_string().as_bytes()).unwrap();
+            ingest.accept(&key, rows, &metadata, &ack).await.unwrap();
+        }
+        assert_eq!(ingest.buffer(&key).lock().await.owed.len(), 2, "one a file");
+        ingest.detach(&key, &ack).await;
+        drop(replies);
+        ingest.flush_key(&key).await.unwrap();
+        assert!(ingest.buffer(&key).lock().await.owed.is_empty());
+    }
 }
