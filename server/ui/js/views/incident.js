@@ -2,7 +2,7 @@ import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, readsAgain, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, plural, provenLabel, rankText, routeHash, routerFor, seriesFor, seriesQuery, stepText,
+  locationText, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -246,9 +246,9 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
   } catch (error) {
     failure = error;
   }
-  const names = [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort();
+  const scalars = scalarRows(logged, reported);
   if (!place.isConnected) return;
-  if (!names.length) {
+  if (!scalars.length) {
     if (failure) {
       place.replaceChildren(h("p", { class: "soft prose" }, "The scalars at step " + formatStep(incident.step) + " on rank " + rank + " could not be read (" +
         (failure.path || "the read") + (failure.status ? " answered " + failure.status : " had no answer") + ")."));
@@ -257,21 +257,12 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
     place.replaceChildren(h("p", { class: "soft prose" }, "No scalar was logged at step " + formatStep(incident.step) + " on rank " + rank + "."));
     return row;
   }
-  const value = (name) => {
-    if (typeof logged[name] === "number") return formatNumber(logged[name]);
-    const entry = reported[name];
-    return entry && typeof entry.value === "number" ? formatNumber(entry.value) : "";
-  };
-  const before = (name) => {
-    const entry = reported[name];
-    return entry && typeof entry.median_before === "number" ? formatNumber(entry.median_before) : "";
-  };
-  const medians = names.some((name) => before(name) !== "");
+  const medians = scalars.some((scalar) => scalar.before !== "");
   place.replaceChildren(h("table", { class: "plain" },
     h("thead", null, h("tr", null, h("th", { scope: "col" }, "Scalar"), h("th", { scope: "col", class: "num-cell" }, "At step " + formatStep(incident.step)),
       medians ? h("th", { scope: "col", class: "num-cell" }, "Median before") : null)),
-    h("tbody", null, names.map((name) => h("tr", null, h("td", { class: "code" }, name), h("td", { class: "num-cell" }, value(name)),
-      medians ? h("td", { class: "num-cell" }, before(name)) : null)))));
+    h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, scalar.name), h("td", { class: "num-cell" }, scalar.value),
+      medians ? h("td", { class: "num-cell" }, scalar.before) : null)))));
   return row;
 }
 

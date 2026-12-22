@@ -1,4 +1,4 @@
-import { formatStep, joinWords, plural, stepText } from "./words.js";
+import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
 import { currentWeighting, reportMatchesAttempt } from "./reports.js";
 import { stateWords } from "./ranks.js";
@@ -95,6 +95,23 @@ export function stoppedRanks(incident) {
     (rank.state ? " (" + stateWords(rank.state) + ")" : ""));
   if (ranks.length > 3) named.push(plural(ranks.length - 3, "more", "more"));
   return joinWords(named);
+}
+
+function scalarText(value) {
+  if (typeof value === "number") return formatNumber(value);
+  if (value === "nan") return "NaN";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// The scalars of an incident's step: the training row's value, where one that is not finite is a text ("nan", "inf", "-inf"),
+// else the report's, where it is null.
+export function scalarRows(logged, reported) {
+  return [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort().map((name) => {
+    const { value, median_before: before } = reported[name] || {};
+    const shown = logged[name] ?? value;
+    return { name, value: shown === undefined ? "" : shown === null ? "not finite" : scalarText(shown),
+      before: typeof before === "number" ? formatNumber(before) : "" };
+  });
 }
 
 const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spike"];

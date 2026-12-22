@@ -232,4 +232,18 @@ export const tests = {
     }
     check(!wrong.length, wrong.join("; "));
   }),
+
+  "the incident view shows a scalar that was NaN or infinite at the incident's step": onOpenPage(async (page) => {
+    const incident = { rank: 0, kind: "non_finite", class: "invariant", step: 4, gradients: ["<total>"], sentence: "NaN or Inf at step 4 in <total>",
+      scalars: { loss: { value: null, median_before: 1 }, reward: { value: null, median_before: 2 } } };
+    const table = async (run, scalars) => {
+      const answers = runAnswers(run, { state: "finished", incidents: [incident], runState: "unhealthy" });
+      page.serve((path) => path.includes("/rows?columns=") ? { rows: [{ rank: 0, attempt: 1, step: 4, scalars }] } : answers(path));
+      const { main } = await page.open({ view: "incident", run, key: L.incidentKey(incident) }, { polls: false });
+      return Array.from(main.querySelectorAll(".at-step tr"), (row) => Array.from(row.children, (cell) => cell.textContent).join(" | ")).slice(1).join("; ");
+    };
+    equal(await table("not-finite", { loss: "nan", reward: "-inf", lr: 0.5 }), "loss | NaN | 1; lr | 0.5 | ; reward | -inf | 2", "from the training row");
+    // With no scalar in the row the report's context is all there is, and it carries a value that is not finite as null.
+    equal(await table("not-finite-reported", {}), "loss | not finite | 1; reward | not finite | 2", "from the report");
+  }),
 };

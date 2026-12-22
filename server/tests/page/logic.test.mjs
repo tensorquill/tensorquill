@@ -1177,4 +1177,11 @@ export const tests = {
       "The server received and did not store at most 1 row of rank 0: a null key. A row sent again is counted again.",
       "The server refused and did not store 1 batch of rows of rank 0: a key column is missing or of another type."]);
   },
+
+  "the scalars of a step are the training row's, else the report's, and one with no number says what it is"() {
+    const rows = L.scalarRows({ a: "nan", b: "inf", c: 0.25, d: true, e: null }, { a: { value: null, median_before: 2 }, c: { value: 9 }, e: { value: 3 }, f: { value: null }, g: {} });
+    equal(rows.map((row) => [row.name, row.value, row.before]),
+      [["a", "NaN", "2"], ["b", "inf", ""], ["c", "0.25", ""], ["d", "true", ""], ["e", "3", ""], ["f", "not finite", ""], ["g", "", ""]]);
+    equal(L.scalarRows({}, {}), []);
+  },
 };
