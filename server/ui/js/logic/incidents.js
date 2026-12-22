@@ -338,7 +338,6 @@ function supportingBatch(incident) {
 
 // A repeated writing has no occurrence ID. Only the first twenty repeated steps are listed.
 function ambiguousStep(repeat, step) {
-  if (!repeat) return false;
   const list = repeat.steps;
   return !Array.isArray(list) || !list.length || list[0] !== repeat.step || list.length !== repeat.repeated ||
     !list.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (!i || n > list[i - 1])) || list.includes(step);
@@ -351,7 +350,10 @@ export function incidentRows(run, incidents) {
   for (const incident of incidents) {
     const key = incidentKey(incident);
     keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
-    if (incident.kind === "repeated_steps") repeats.set(incident.rank, incident);
+    if (incident.kind === "repeated_steps") {
+      if (!repeats.has(incident.rank)) repeats.set(incident.rank, []);
+      repeats.get(incident.rank).push(incident);
+    }
     if (!BATCH_KINDS.includes(incident.kind)) continue;
     const coordinate = [incident.rank, incident.batch?.attempt, incident.step];
     if (!coordinate.every((n) => Number.isSafeInteger(n) && n >= 0)) continue;
@@ -365,7 +367,7 @@ export function incidentRows(run, incidents) {
     if (members.length < 2 || new Set(members.map((item) => item.kind)).size !== members.length) continue;
     if (members.some((item) => keyCounts.get(incidentKey(item)) !== 1)) continue;
     const first = members[0];
-    if (ambiguousStep(repeats.get(first.rank), first.step)) continue;
+    if (repeats.get(first.rank)?.some((repeat) => ambiguousStep(repeat, first.step))) continue;
     const support = new Set(members.map(supportingBatch));
     if (support.size !== 1 || support.has(null)) continue;
     const b = first.batch;

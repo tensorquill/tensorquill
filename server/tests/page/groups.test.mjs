@@ -158,6 +158,10 @@ export const tests = {
     assert.equal(rows(activation, update, missing).length, 2);
     const malformed = { rank: 0, kind: "repeated_steps", step: 10, steps: ["10"], repeated: 1 };
     assert.equal(rows(activation, gradient, malformed).length, 3);
+    const here = { ...malformed, steps: [10] };
+    const elsewhere = { ...malformed, step: 12, steps: [12] };
+    assert.equal(rows(activation, gradient, here, elsewhere).length, 4);
+    assert.equal(rows(activation, gradient, elsewhere, here).length, 4);
   },
 
   "only a shared update and full batch hash group findings"() {
