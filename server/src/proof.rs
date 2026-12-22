@@ -22,10 +22,12 @@
 //! cannot be compared (a column of one name with two types, or a value in a column only one side has), unproven;
 //! not stored with its place inside a receipt, a gap; not stored and outside every receipt, late. Until lane S3 (Dec 5, 2026) the rows were compared only where a side had no hash.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array};
+use arrow::buffer::NullBuffer;
 use arrow::datatypes::{DataType, Fields, Schema};
 use arrow::record_batch::RecordBatch;
 
@@ -147,6 +149,18 @@ impl Verdicts {
     }
 }
 
+/// `text`, a name, a type or an item as a batch's sender wrote it, for the sentence of a refusal: its first 200 bytes and
+/// its length when it is longer. The sentence is told in a header, of which gRPC's C core (pyarrow's client) takes 8 KiB,
+/// and is written in the ledger once for every row refused (`Ingest::record_refused`).
+pub(crate) fn shortened(text: &str) -> Cow<'_, str> {
+    const MOST: usize = 200;
+    if text.len() <= MOST {
+        return Cow::Borrowed(text);
+    }
+    let beginning = &text[..text.floor_char_boundary(MOST)];
+    Cow::Owned(format!("{beginning}... ({} bytes)", text.len()))
+}
+
 /// One unit a batch does not send as a row (`skipped` in its metadata).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
@@ -183,7 +197,8 @@ pub fn parse_skipped(value: Option<&serde_json::Value>) -> Result<Vec<Skipped>, 
             }),
             _ => {
                 return Err(format!(
-                    "skipped holds {item}, which is neither [start, end] nor [start, end, line]"
+                    "skipped holds {}, which is neither [start, end] nor [start, end, line]",
+                    shortened(&item.to_string())
                 ))
             }
         }
@@ -269,7 +284,7 @@ pub fn proof_columns(batch: &RecordBatch) -> Result<Option<ProofColumns>, Column
                 column: name,
                 said: format!(
                     "column `{name}` is {}, not {wanted}; the batch is refused",
-                    column.data_type()
+                    shortened(&column.data_type().to_string())
                 ),
             });
         }
@@ -394,12 +409,18 @@ pub fn check_tiling(
                 ));
             };
             cover.seen.sort_unstable();
-            let whole = cover.seen.len() == lines as usize
-                && cover.seen.iter().enumerate().all(|(index, line)| *line == index as i32);
-            if !whole {
+            let (seen, lines) = (&cover.seen, lines as usize);
+            let in_place = (0..lines).zip(seen).take_while(|(at, line)| **line as usize == *at);
+            let first = in_place.count();
+            let fault = match seen.get(first) {
+                None if first == lines => None,
+                Some(line) if (*line as usize) < first => Some(format!("line {line} is there more than once")),
+                Some(line) if first == lines => Some(format!("line {line} is past the last")),
+                _ => Some(format!("line {first} is missing")),
+            };
+            if let Some(fault) = fault {
                 return Err(format!(
-                    "the lines of [{from}, {to}) sent and skipped are {:?}, not each of 0 to {} once",
-                    cover.seen,
+                    "the lines of [{from}, {to}) sent and skipped are not each of 0 to {} once: {fault}",
                     lines - 1
                 ));
             }
@@ -584,11 +605,13 @@ fn duplicate_in_type(data_type: &DataType) -> Option<&str> {
 }
 
 /// The columns of two batches matched by name for a comparison, the five of the proof left out: those both have
-/// (of one type each), and those only one side has.
+/// (of one type each), and the nulls of those only one side has, as `Array::logical_nulls` gives them: a column of
+/// Arrow's null type, and one whose nulls are in its runs or its dictionary, has no null buffer of its own, which is
+/// all `Array::is_valid` looks at.
 struct Columns {
     shared: Vec<(ArrayRef, ArrayRef)>,
-    only_stored: Vec<ArrayRef>,
-    only_sent: Vec<ArrayRef>,
+    only_stored: Vec<Option<NullBuffer>>,
+    only_sent: Vec<Option<NullBuffer>>,
 }
 
 impl Columns {
@@ -615,12 +638,12 @@ impl Columns {
             match sent.column_by_name(field.name()) {
                 Some(these) if these.data_type() != field.data_type() => return None,
                 Some(these) => columns.shared.push((stored.column(at).clone(), these.clone())),
-                None => columns.only_stored.push(stored.column(at).clone()),
+                None => columns.only_stored.push(stored.column(at).logical_nulls()),
             }
         }
         for (at, field) in sent.schema().fields().iter().enumerate() {
             if kept(field.name()) && stored.column_by_name(field.name()).is_none() {
-                columns.only_sent.push(sent.column(at).clone());
+                columns.only_sent.push(sent.column(at).logical_nulls());
             }
         }
         Some(columns)
@@ -628,8 +651,9 @@ impl Columns {
 
     /// Whether a column only one side has holds a value (not null) in the row of that side.
     fn one_sided(&self, stored_row: usize, sent_row: usize) -> bool {
-        self.only_stored.iter().any(|column| column.is_valid(stored_row))
-            || self.only_sent.iter().any(|column| column.is_valid(sent_row))
+        let holds = |nulls: &Option<NullBuffer>, row| nulls.as_ref().is_none_or(|nulls| nulls.is_valid(row));
+        self.only_stored.iter().any(|nulls| holds(nulls, stored_row))
+            || self.only_sent.iter().any(|nulls| holds(nulls, sent_row))
     }
 }
 
@@ -743,7 +767,7 @@ mod tests {
             Ok(())
         );
         let missing = check_tiling([member(0, 50, 0, 3), member(0, 50, 2, 3)], &[], 0, 50).unwrap_err();
-        assert!(missing.contains("[0, 2]"), "{missing}");
+        assert!(missing.contains("line 1 is missing"), "{missing}");
         let lines = check_tiling([member(0, 50, 0, 3), member(0, 50, 1, 2)], &[], 0, 50).unwrap_err();
         assert!(lines.contains("3 and 2 lines"), "{lines}");
         let only_skipped = check_tiling([], &skipped, 0, 50).unwrap_err();
@@ -756,6 +780,39 @@ mod tests {
     fn a_unit_that_claims_more_lines_than_it_has_is_refused_without_holding_them() {
         let refused = check_tiling([member(0, 50, 0, i32::MAX)], &[], 0, 50).unwrap_err();
         assert!(refused.contains("not each of 0 to 2147483646 once"), "{refused}");
+        assert!(refused.contains("line 1 is missing"), "{refused}");
+    }
+
+    /// The refusal of a member names the first line at fault and is as short for a long member as for a short one: its
+    /// sender reads it in a header, of which gRPC's C core takes 8 KiB. Until Dec 22, 2026 it listed every line.
+    #[test]
+    fn a_member_whose_lines_do_not_add_up_is_refused_naming_the_first_line_at_fault() {
+        let lines = |sent: Vec<i32>| {
+            let places = sent.into_iter().map(|line| member(0, 50, line, 5000));
+            check_tiling(places, &[], 0, 50).unwrap_err()
+        };
+        let all = || (0..5000).collect::<Vec<i32>>();
+        let without = |line: i32| all().into_iter().filter(|held| *held != line).collect::<Vec<i32>>();
+        assert!(
+            lines(without(17)).ends_with("line 17 is missing"),
+            "{:.200}",
+            lines(without(17))
+        );
+        assert!(lines(without(4999)).ends_with("line 4999 is missing"));
+        assert!(lines([all(), vec![17]].concat()).ends_with("line 17 is there more than once"));
+        assert!(lines([all(), vec![4999]].concat()).ends_with("line 4999 is there more than once"));
+        assert!(lines(without(17)).len() < 200);
+        let past = |lines: i32, sent: &[i32], line: i32| {
+            let (start, end) = (0, 50);
+            let skipped = [Skipped::Line { start, end, line }];
+            check_tiling(sent.iter().map(|at| member(0, 50, *at, lines)), &skipped, 0, 50).unwrap_err()
+        };
+        assert!(
+            past(2, &[0, 1], 7).ends_with("line 7 is past the last"),
+            "{}",
+            past(2, &[0, 1], 7)
+        );
+        assert!(past(2, &[0], 7).ends_with("line 1 is missing"), "{}", past(2, &[0], 7));
     }
 
     #[test]
@@ -781,6 +838,14 @@ mod tests {
         ] {
             assert!(parse_skipped(Some(&bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_skipped_item_that_is_no_unit_is_named_by_its_beginning_alone() {
+        let refused = parse_skipped(Some(&serde_json::json!([["x".repeat(20_000)]]))).unwrap_err();
+        assert!(refused.starts_with("skipped holds [\"xxx"), "{refused:.200}");
+        assert!(refused.ends_with("which is neither [start, end] nor [start, end, line]"));
+        assert!(refused.len() < 500, "{} bytes", refused.len());
     }
 
     #[test]

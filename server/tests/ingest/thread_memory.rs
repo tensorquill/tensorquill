@@ -7,6 +7,7 @@ use std::cell::Cell;
 
 thread_local! {
     static HELD: Cell<isize> = const { Cell::new(0) };
+    static MOST: Cell<isize> = const { Cell::new(0) };
 }
 
 /// The bytes this thread allocated and has not freed. Only a difference of two looks means anything.
@@ -14,8 +15,19 @@ pub fn held() -> isize {
     HELD.with(Cell::get)
 }
 
+/// What `run` gives, and the most bytes this thread held while it ran over what it held before.
+pub fn most_held<T>(run: impl FnOnce() -> T) -> (T, isize) {
+    let before = held();
+    MOST.with(|most| most.set(before));
+    let given = run();
+    (given, MOST.with(Cell::get) - before)
+}
+
 fn count(bytes: isize) {
-    let _ = HELD.try_with(|held| held.set(held.get() + bytes));
+    let _ = HELD.try_with(|held| {
+        held.set(held.get() + bytes);
+        let _ = MOST.try_with(|most| most.set(most.get().max(held.get())));
+    });
 }
 
 struct PerThread;

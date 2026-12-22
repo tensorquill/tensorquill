@@ -659,6 +659,8 @@ pub(super) struct Proofs {
     numbered: u64,
     /// The attempts touched since the last acknowledgements were sent (all those of one flush name the same).
     touched: Vec<i64>,
+    /// Those of the rows of the batch being taken, which stay in `touched` when a flush in the middle of it tells others.
+    taking: Vec<i64>,
     /// The lost race was said on stderr.
     lost_said: bool,
     /// What the batch being taken found, by attempt, applied when it is taken whole (`Staged`).
@@ -754,6 +756,7 @@ impl Proofs {
         self.numbered += 1;
         self.current = Some(self.numbered);
         self.owners.insert(self.numbered, stream);
+        self.taking.clear();
         self.numbered
     }
 
@@ -835,6 +838,14 @@ impl Proofs {
         }
     }
 
+    /// [`Proofs::touch`] for rows of the batch being taken.
+    fn batch_touches(&mut self, attempt: i64) {
+        if !self.taking.contains(&attempt) {
+            self.taking.push(attempt);
+        }
+        self.touch(attempt);
+    }
+
     fn touch(&mut self, attempt: i64) {
         if self.touched.last() != Some(&attempt) {
             self.touched.retain(|held| *held != attempt);
@@ -878,9 +889,11 @@ impl Proofs {
         }
     }
 
-    /// The acknowledgements of one flush are sent: the attempts touched start again.
+    /// The acknowledgements of one flush are sent: the attempts touched start again. Those of a batch being taken stay:
+    /// what the flush stored and wrote of it is told by its own acknowledgement.
     pub(super) fn acknowledgements_sent(&mut self) {
-        self.touched.clear();
+        let taking = if self.current.is_some() { &self.taking[..] } else { &[] };
+        self.touched.retain(|attempt| taking.contains(attempt));
     }
 
     /// The stream `stream`, whose last batch named `source`, was acknowledged `offset`: the rows received that end at or
@@ -1569,7 +1582,7 @@ impl Ingest {
         batch: &RecordBatch,
         checked: &BatchProof,
     ) {
-        proofs.touch(attempt);
+        proofs.batch_touches(attempt);
         buffered.batches.push(BatchInfo {
             batch: proofs.current.unwrap_or(0),
             rows: batch.num_rows() as u64,
@@ -1614,8 +1627,8 @@ impl Ingest {
     }
 
     /// Records the rows of a batch that could not be stored (`drop_unstorable_rows`): each counted `dropped`, and, for a
-    /// version 3 batch, a finding `dropped` with its place, its hash and the key it lacked, in the ledger of its
-    /// attempt (its own when it names one, else `attempt`, the batch's).
+    /// version 3 batch, a finding `dropped` with its place, its hash and the key it lacked, in the ledger of `attempt`,
+    /// the batch's, whatever attempt the row names.
     pub(super) async fn record_dropped(
         &self,
         key: &Key,
@@ -1671,7 +1684,7 @@ impl Ingest {
                 None,
                 Some(reason),
             );
-            proofs.touch(of);
+            proofs.batch_touches(of);
             self.attempt_proof(key, of, proofs).await?;
             if let Some(finding) = finding {
                 proofs.staged.push((of, Staged::Finding(finding)));
@@ -1790,7 +1803,7 @@ impl Ingest {
         let batch = proofs.current.unwrap_or(0);
         let stream = stream_of(proofs);
         self.attempt_proof(key, attempt, proofs).await?;
-        proofs.touch(attempt);
+        proofs.batch_touches(attempt);
         let Proofs {
             attempts,
             recent,
@@ -2026,7 +2039,9 @@ impl Ingest {
 
     /// Checks the line counts a version 3 batch gives the gzip members its rows are in against those the first batch
     /// that named each member gave (decided Dec 5, 2026), and keeps the new ones (in memory and in the attempt's next
-    /// entry, `member_lines`). A count that differs is the sentence to refuse the batch with, naming `source_lines`.
+    /// entry, `member_lines`). A count that differs is the sentence to refuse the batch with, naming `source_lines`. The
+    /// count goes under the row's attempt, for a dropped row under `attempt`, the batch's, as its finding does
+    /// (`record_dropped`, called before this).
     pub(super) async fn check_members(
         &self,
         key: &Key,
@@ -2044,13 +2059,18 @@ impl Ingest {
         let attempts = sent
             .column_by_name("attempt")
             .and_then(|column| column.as_any().downcast_ref::<Int64Array>());
+        let staged = proofs.staged.iter().filter_map(|(_, found)| match found {
+            Staged::Finding(finding) if finding.kind == FindingKind::Dropped => finding.place,
+            _ => None,
+        });
+        let dropped: HashSet<[i64; 3]> = staged.collect();
         let mut seen: HashSet<(i64, i64, i64)> = HashSet::new();
         for row in 0..columns.len() {
             let Some(place) = columns.place(row).filter(|place| place.lines > 1) else {
                 continue;
             };
             let of = attempts
-                .filter(|attempts| attempts.is_valid(row))
+                .filter(|attempts| attempts.is_valid(row) && !dropped.contains(&place.triple()))
                 .map_or(attempt, |attempts| attempts.value(row));
             if !seen.insert((of, place.start, place.end)) {
                 continue;
