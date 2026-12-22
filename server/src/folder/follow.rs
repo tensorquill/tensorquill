@@ -69,10 +69,11 @@
 //!
 //! **What is handed on, and when.** Rows at every pass that reads lines. The end, the beat, the liveness and the
 //! line counts only when they differ from what was last handed on, so a rank whose files do not change makes no
-//! call at all. The beat waits for the backlog to have been read once (a beat names its session's attempt, which
-//! placed before the file's older attempts' rows would be placed ahead of them), but for a rank that waits on ingest
-//! before that: its beat and its end are handed on when the file's first line names their attempt (then the file's
-//! only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet reads as
+//! call at all. While lines of the file are still to be read, the beat waits for a row of its session (a beat names its
+//! session's attempt, which placed before the file's older attempts' rows would be placed ahead of them) and is handed
+//! on from then on, so a rank whose process goes on reads as live however long its backlog is. A rank that waits on
+//! ingest before that has its beat and its end handed on when the file's first line names their attempt (then the
+//! file's only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet reads as
 //! ended with its beat rather than starting. A beat file the server cannot
 //! read (`ingest::read_beat_file`: its marker, version, run, rank, or more than 64 KiB) is no beat file for
 //! liveness, said with that reason, until one is read. The rows are closed once the folder says the rank ended and
@@ -297,6 +298,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     gzip: bool,
     /// The records file's `source_id` (lane S2, the record proof) and the epoch it was read in.
     source: Option<(u64, String)>,
+    /// The attempts of the rows put: each has its place in the rank's order.
+    placed: HashSet<i64>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
     ended: Option<u64>,
@@ -823,6 +826,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             first_line: None,
             gzip,
             source: None,
+            placed: HashSet::new(),
             first_line_reads: 0,
             ended: None,
             caught_up_once: false,
@@ -1125,6 +1129,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Err(SinkError::Busy(why));
         }
         let with_rows = batch.num_rows() > 0;
+        let attempts = batch
+            .column_by_name("attempt")
+            .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
+            .cloned();
         self.add_manifest(&mut metadata).await;
         let rows = self.rows.as_mut().expect("opened above");
         let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
@@ -1144,7 +1152,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         match &result {
             Err(SinkError::Refused(_)) => self.rows = None,
             Err(error) => self.rows_failed(&error.to_string()),
-            Ok(()) if with_rows => self.wait = None,
+            Ok(()) if with_rows => {
+                self.wait = None;
+                self.placed.extend(attempts.iter().flatten().flatten());
+            }
             Ok(()) => {}
         }
         result
@@ -1261,8 +1272,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
-    /// The liveness and the beat the last look gives, handed on when they changed.
-    async fn hand_on_beat(&mut self) {
+    /// The liveness and the beat the last look gives, handed on when they changed; with lines of the file still `unread`,
+    /// the beat only once its attempt has its place (see the module's "What is handed on, and when").
+    async fn hand_on_beat(&mut self, unread: bool) {
         let Some(found) = self.last_look.clone() else { return };
         self.beat_owed = false;
         let accepted = match &found.beat {
@@ -1290,13 +1302,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if self.said_beat.as_ref() == Some(bytes) {
             return;
         }
-        if !self.caught_up_once {
-            if self.wait.is_none() {
-                return;
-            }
+        if unread {
             let attempt =
                 crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
-            if !self.names_first_attempt(attempt).await {
+            let placed = attempt.is_some_and(|attempt| self.placed.contains(&attempt));
+            if !placed && (self.wait.is_none() || !self.names_first_attempt(attempt).await) {
                 return;
             }
         }
@@ -1379,7 +1389,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// end handed on (`Self::hand_on_beat`, `Self::end_while_waiting`).
     async fn while_waiting(&mut self) {
         self.harvest_look();
-        self.hand_on_beat().await;
+        self.hand_on_beat(!self.caught_up_once).await;
         self.end_while_waiting().await;
         self.note_wait();
     }
@@ -1471,7 +1481,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 self.say_end(Some(&end)).await;
                 self.progress
                     .rank(&self.key, &self.name.file, |rank| rank.ended = Some(end.end.clone()));
-                self.hand_on_beat().await;
+                self.hand_on_beat(false).await;
                 return Ok(Step::Ended);
             }
             let gone = self
@@ -1486,10 +1496,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 return Ok(Step::Ended);
             }
         }
-        if !self.caught_up_once {
-            self.hand_on_beat().await;
+        let unread = sig.len > self.read_to.max(self.no_newline_until);
+        if unread || !self.caught_up_once {
+            self.hand_on_beat(true).await;
         }
-        if sig.len > self.read_to.max(self.no_newline_until) {
+        if unread {
             if sig.len - self.read_to > self.config.batch_bytes as u64 {
                 self.progress
                     .rank(&self.key, &self.name.file, |rank| rank.caught_up = false);
@@ -1519,7 +1530,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             }
             None => {}
         }
-        self.hand_on_beat().await;
+        self.hand_on_beat(false).await;
         Ok(Step::CaughtUp)
     }
 
@@ -2098,7 +2109,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.ended = Some(size);
         self.progress
             .rank(&self.key, &self.name.file, |rank| rank.ended = Some(end.end.clone()));
-        self.hand_on_beat().await;
+        self.hand_on_beat(false).await;
         Ok(Step::Ended)
     }
 

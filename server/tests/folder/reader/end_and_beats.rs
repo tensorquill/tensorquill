@@ -504,25 +504,70 @@ async fn a_beat_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_fo
     run.abort();
 }
 
+/// Lines read while a session goes on hold its beats back no longer than its place in the rank's order asks: a beat
+/// waits for a row of its own session, not for the end of the backlog, whether the reader had read the file to its end
+/// before (`caught_up`) or has just been started on it. A later session's beat, read with its rows still to come, waits
+/// for the first of them.
+#[tokio::test]
+async fn a_beat_waits_in_a_backlog_for_the_first_row_of_its_session_alone() {
+    for caught_up in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        write_records(&path, "fr-end", 0..1);
+        beat_file(&path, 1, 1, json!({}));
+        let sink = Arc::new(StandIn::default());
+        let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
+        if caught_up {
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        }
+        let backlog = (1..4).map(|step| records_line("fr-end", 1, step));
+        let later = (4..7).map(|step| records_line("fr-end", 2, step));
+        append(&path, &backlog.chain(later).collect::<String>());
+        // What was handed on before each line: the newest beat, as (attempt, beat).
+        let mut before = Vec::new();
+        while sink.steps().len() < 7 {
+            // A beat of the session whose rows are being read, then of the one after it.
+            let (attempt, beat) = if sink.steps().len() < 3 { (1, 2) } else { (2, 1) };
+            beat_file(&path, attempt, beat, json!({}));
+            f.look_now().await;
+            assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+            let newest = sink
+                .beats()
+                .last()
+                .map(|body| (body["attempt"].as_i64(), body["beat"].as_i64()));
+            before.push((*sink.steps().last().unwrap(), newest));
+        }
+        let (first, second) = (Some((Some(1), Some(2))), Some((Some(2), Some(1))));
+        let at_first = if caught_up { vec![] } else { vec![(0, None)] };
+        let after = [(1, first), (2, first), (3, first), (4, first), (5, second), (6, second)];
+        assert_eq!(
+            before,
+            [at_first, after.to_vec()].concat(),
+            "caught up before: {caught_up}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_changes() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fr-end.rank0.jsonl");
-    write_records(&path, "fr-end", 0..4);
-    beat_file(&path, 1, 1, json!({}));
+    write_records(&path, "fr-end", 0..3);
+    append(&path, &records_line("fr-end", 2, 0));
+    beat_file(&path, 2, 1, json!({}));
     let sink = Arc::new(StandIn::default());
     let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
     let key = f.key.clone();
     assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
     assert!(
         sink.beats().is_empty(),
-        "no look at the beat before the backlog is read"
+        "no look at the beat before a row of its session is read"
     );
     f.look_now().await;
     assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
     assert!(
         sink.beats().is_empty(),
-        "no look at the beat before the backlog is read"
+        "no look at the beat before a row of its session is read"
     );
     assert!(
         sink.events().contains(&Event::Liveness(key.clone(), None)),
@@ -537,7 +582,7 @@ async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_
     assert!(events.contains(&Event::Liveness(key.clone(), None)));
     // A look at every pass (the sink tells a beat from a look that saw none).
     let looks = sink.beats().len();
-    beat_file(&path, 1, 2, json!({}));
+    beat_file(&path, 2, 2, json!({}));
     catch_up(&mut f).await;
     assert_eq!(sink.beats().len(), looks + 1);
     assert_eq!(sink.beats().last().unwrap()["beat"], 2);

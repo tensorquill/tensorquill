@@ -9,8 +9,9 @@
 //! - [`FolderSink::rows`] opens a rank's rows; [`RankRows::put`] each batch; [`RankRows::acknowledged`] at
 //!   every pass: a file's offset moves only to a position acknowledged (F4); after an error, new rows, read
 //!   again from the offset last stored; [`RankRows::close`] once the folder says the rank ended.
-//! - [`FolderSink::beat`] at every look once the rank's backlog has been read, with the beat file's bytes; the
-//!   sink tells a beat (a change of `(attempt, beat)`) from a look that saw none.
+//! - [`FolderSink::beat`] when the beat file changed, with its bytes, once the rank's file has been read to its end or
+//!   a row of the beat's attempt was put; the sink tells a beat (a change of `(attempt, beat)`) from a look that saw
+//!   none.
 //! - [`FolderSink::end`] at every look once every complete line is sent: the end the marker or the notice
 //!   says, or none once neither matches the file (idempotent).
 //! - [`FolderSink::liveness`] at the first look and whenever it changes; [`FolderSink::lines_counted`] when the
