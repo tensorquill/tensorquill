@@ -52,6 +52,9 @@ At the store root the server keeps `store.json`, which names the store with a ra
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
 store wiped and made again behind the same address from the one its saved offset belongs to. Do not
 copy `store.json` from one store to another. The server creates `store.json` only if it does not already exist.
+Beside it, `last-start.json` holds a random ID that every ingest server writes when it starts, which
+tells a server whether another has been started on the store since its catalog was last used
+("The catalog").
 
 Beside `store.json`, a local store's root holds `ingest.lock`, the lock of its one ingest server
 ("Starting the server"), and a store fed from a records folder holds `folder/`, the reader's
@@ -414,8 +417,10 @@ same bodies.
 
 The catalog is only an index: deleting it loses nothing, and the server rebuilds it from the store
 at the next start. After a clean stop the next server opens the catalog as the last one left it and
-does not read the store again, so a store changed by hand while no server ran is listed as it was.
-Delete the catalog file, which the start line names, and the next start rebuilds it.
+does not read the store again, unless another ingest server was started on the store in between, with
+`--catalog off`, another state folder or on another machine: it then reads every run again. A store
+changed by hand while no server ran is listed as it was. Delete the catalog file, which the start line
+names, and the next start rebuilds it.
 
 ## License
 

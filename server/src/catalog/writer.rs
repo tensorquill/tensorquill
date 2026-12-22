@@ -9,7 +9,8 @@
 //! the wall clock, so a clock stepping back loses nothing; wall times are kept only as data. Within a
 //! process the numbers held for each row are kept in memory and changed only when a transaction
 //! commits; a new process starts with none, since everything it applies came after what the file holds
-//! (a clean stop leaves the file level with the store; any other start resyncs or builds from it).
+//! (a clean stop leaves the file level with the store until another server is started on it; any other
+//! start resyncs or builds from it).
 //! Files are immutable and keyed by their store key, written once whether learned from an event or a listing.
 //!
 //! A handful that cannot be applied (its transaction fails or panics) is counted, not retried: each of
@@ -56,6 +57,9 @@ pub(crate) enum OpenError {
 pub(crate) struct WriterSetup {
     pub path: PathBuf,
     pub store_id: String,
+    /// The ID of the last start on the store before this one, and this one's (`super::LAST_START_FILE`).
+    pub last_start: Option<String>,
+    pub start_id: String,
     pub receiver: mpsc::Receiver<Message>,
     pub sender: mpsc::Sender<Message>,
     pub shared: Arc<Shared>,
@@ -134,6 +138,7 @@ struct Writer {
     runtime: tokio::runtime::Handle,
     batch: usize,
     memo: Memo,
+    start_id: String,
     /// A sweep is reading the store.
     sweeping: bool,
     /// A sweep or a transaction failed since the last tick: the runs it listed wait for the next tick,
@@ -149,6 +154,8 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
     let WriterSetup {
         path,
         store_id,
+        last_start,
+        start_id,
         mut receiver,
         sender,
         shared,
@@ -158,7 +165,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         lock,
     } = setup;
     let _lock = lock;
-    let (connection, opened) = match open(&path, &store_id) {
+    let (connection, opened) = match open(&path, &store_id, last_start.as_deref()) {
         Ok(found) => found,
         Err(error) => {
             shared.set_state(CatalogState::Off);
@@ -175,6 +182,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         runtime,
         batch,
         memo: Memo::default(),
+        start_id,
         sweeping: false,
         wait_for_tick: false,
         stopping: false,
@@ -218,7 +226,7 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
 /// Opens the file and brings it to the current schema as section 1.5's table says, after the busy timeout and the
 /// pragmas of section 1.3. Only a file that is provably a catalog of ours (`schema::inspect`) is ever
 /// moved aside or rebuilt; a passing error leaves the file as it is.
-fn open(path: &Path, store_id: &str) -> Result<(Connection, Opened), OpenError> {
+fn open(path: &Path, store_id: &str, last_start: Option<&str>) -> Result<(Connection, Opened), OpenError> {
     let shown = path.display();
     let file = match schema::inspect(path) {
         Found::Missing | Found::Empty => false,
@@ -232,7 +240,7 @@ fn open(path: &Path, store_id: &str) -> Result<(Connection, Opened), OpenError> 
     };
     let passing = |what: &str, error: &dyn std::fmt::Display| OpenError::Passing(format!("{what} {shown}: {error}"));
     let facts = match schema::open_writer(path) {
-        Ok(connection) => match schema::read_facts(&connection, file, store_id) {
+        Ok(connection) => match schema::read_facts(&connection, file, store_id, last_start) {
             Ok(facts) => Ok((connection, facts)),
             Err(error) => return Err(passing("cannot read the catalog", &error)),
         },
@@ -370,7 +378,8 @@ impl Writer {
     /// counted; every message already in it, and the rest of the handful, is applied or handled in
     /// order (a sweep's `Done` ends the sweep, a `Failed` counts its runs); no sweep is started; then
     /// `clean_stop = 1` is written only when the file is level with everything it was offered: no sweep
-    /// still reading and nothing counted stale. Otherwise the next start resyncs.
+    /// still reading and nothing counted stale; this start's ID is written before it, so that the next
+    /// start can tell whether another came between. Otherwise the next start resyncs.
     ///
     /// The rule the caller keeps: stop after the server's last put. A put after the stop is counted
     /// stale and never applied, and if it comes after the clean stop is written, the next start opens
@@ -400,7 +409,8 @@ impl Writer {
         self.apply(&mut data);
         let level = !self.sweeping && self.shared.stale.load(Ordering::Acquire) == 0;
         if level {
-            let _ = schema::set_key(&self.connection, "clean_stop", "1");
+            let _ = schema::set_key(&self.connection, "start_id", &self.start_id)
+                .and_then(|()| schema::set_key(&self.connection, "clean_stop", "1"));
         }
         self.ended = true;
     }

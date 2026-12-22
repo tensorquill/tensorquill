@@ -415,7 +415,7 @@ async fn text_of(address: SocketAddr, path: &str) -> String {
     body.to_string()
 }
 
-/// A store whose reads wait for a gate to open: a catalog built over it stays `building` until then.
+/// A store whose reads of the runs wait for a gate to open: a catalog built over it stays `building` until then.
 #[derive(Debug)]
 struct Gated {
     inner: Arc<dyn ObjectStore>,
@@ -468,7 +468,9 @@ impl ObjectStore for Gated {
     {
         let mut open = self.open.clone();
         Box::pin(async move {
-            let _ = open.wait_for(|open| *open).await;
+            if location.as_ref().starts_with("runs/") {
+                let _ = open.wait_for(|open| *open).await;
+            }
             self.inner.get_opts(location, options).await
         })
     }

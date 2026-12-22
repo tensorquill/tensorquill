@@ -210,9 +210,10 @@ pub(crate) fn is_damage(error: &rusqlite::Error) -> bool {
 pub enum StartAction {
     /// Build every run from the store, for the reason given.
     Build(BuildWhy),
-    /// The last server did not stop cleanly: every run is read again from the store, finished ones too
-    /// (section 1.5 says every run not finished or abandoned; an event lost in the channel at a crash is
-    /// on no list, and a finished run can still be written to, so none is passed over).
+    /// The last server did not stop cleanly, or another was started on the store after it
+    /// (`super::LAST_START_FILE`): every run is read again from the store, finished ones too (section 1.5
+    /// says every run not finished or abandoned; an event lost in the channel at a crash is on no list, and
+    /// a finished run can still be written to, so none is passed over).
     Resync,
     /// Open the file as it is.
     Open,
@@ -313,11 +314,18 @@ pub(crate) fn settle(connection: &Connection) -> Result<(), String> {
 }
 
 /// The facts of an opened file of ours, beyond whether it existed: its schema number, its
-/// `quick_check`, its store ID and its clean stop, each read only when the ones before it hold. SQLite
+/// `quick_check`, its store ID and its clean stop, each read only when the ones before it hold. A clean
+/// stop holds only while `last_start`, the ID the store held when this server started, is the ID of the
+/// start that stopped: another ID, or none, is a server that may have written the store since. SQLite
 /// calling the file corrupt or not a database, or `quick_check` reporting a fault, is damage; any other
 /// error (busy, locked, an I/O error) is returned, and the caller leaves the file as it is. A key that is
 /// missing, or a `catalog` table that is, counts as not holding.
-pub(crate) fn read_facts(connection: &Connection, file: bool, store_id: &str) -> rusqlite::Result<StartFacts> {
+pub(crate) fn read_facts(
+    connection: &Connection,
+    file: bool,
+    store_id: &str,
+    last_start: Option<&str>,
+) -> rusqlite::Result<StartFacts> {
     let mut facts = StartFacts {
         file,
         user_version_ok: false,
@@ -363,7 +371,8 @@ pub(crate) fn read_facts(connection: &Connection, file: bool, store_id: &str) ->
         }
     };
     facts.store_id_ok = key("store_id")?.as_deref() == Some(store_id);
-    facts.clean_stop = key("clean_stop")?.as_deref() == Some("1");
+    facts.clean_stop =
+        key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
     Ok(facts)
 }
 
@@ -510,33 +519,43 @@ mod tests {
         let path = dir.path().join("c.sqlite3");
         let mut connection = open_writer(&path).unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, false, "s").unwrap()),
+            start_action(&read_facts(&connection, false, "s", None).unwrap()),
             StartAction::Build(BuildWhy::Missing)
         );
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::Version)
         );
         settle(&connection).unwrap();
         make_schema(&mut connection, "s", "missing").unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Resync
         );
         assert_eq!(
-            start_action(&read_facts(&connection, true, "t").unwrap()),
+            start_action(&read_facts(&connection, true, "t", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::StoreReplaced)
         );
         set_key(&connection, "clean_stop", "1").unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
-            StartAction::Open
+            start_action(&read_facts(&connection, true, "s", None).unwrap()),
+            StartAction::Resync,
+            "neither the file nor the store names a start"
         );
+        set_key(&connection, "start_id", "a").unwrap();
+        for (last_start, action) in [
+            (Some("a"), StartAction::Open),
+            (Some("b"), StartAction::Resync),
+            (None, StartAction::Resync),
+        ] {
+            let facts = read_facts(&connection, true, "s", last_start).unwrap();
+            assert_eq!(start_action(&facts), action, "{last_start:?}");
+        }
         connection
             .pragma_update(None, "user_version", i64::from(SCHEMA) + 1)
             .unwrap();
         assert_eq!(
-            start_action(&read_facts(&connection, true, "s").unwrap()),
+            start_action(&read_facts(&connection, true, "s", Some("a")).unwrap()),
             StartAction::Build(BuildWhy::Version)
         );
         make_schema(&mut connection, "s", "version").unwrap();
@@ -556,7 +575,7 @@ mod tests {
         let junk = dir.path().join("junk.sqlite3");
         std::fs::write(&junk, b"this is not a SQLite file, and is longer than a header would be: 0123456789 0123456789 0123456789 0123456789").unwrap();
         let connection = open_writer(&junk).unwrap();
-        let facts = read_facts(&connection, true, "s").unwrap();
+        let facts = read_facts(&connection, true, "s", Some("a")).unwrap();
         assert_eq!(start_action(&facts), StartAction::Build(BuildWhy::Damaged), "{facts:?}");
     }
 

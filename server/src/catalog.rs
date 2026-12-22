@@ -20,6 +20,12 @@
 //!    refused;
 //! 4. [`Catalog::reader`] for the read API;
 //! 5. at shutdown, after the last put, [`Catalog::stop`], which writes the clean stop.
+//!
+//! A clean stop leaves the file level with the store only while no other server writes that store: one
+//! started with `--catalog off`, with another state folder or on another machine has no way to this file.
+//! So every start puts its own ID in the store ([`LAST_START_FILE`]), a clean stop keeps the ID of its own
+//! start, and a file whose ID is not the store's last is read again from the store as after a crash. Until
+//! Dec 22, 2026 such a file was opened as level, and the runs stored in between were never listed.
 
 mod build;
 pub mod events;
@@ -40,8 +46,37 @@ pub use place::{CatalogSetting, OffReason, Place, PlaceFrom};
 pub use read::{CatalogReader, CatalogStatus, ReadError};
 pub use schema::{StartAction, SCHEMA};
 
-use crate::storage::Storage;
+use crate::storage::{new_store_id, Storage};
 use events::{Message, Shared};
+use object_store::ObjectStoreExt;
+
+/// The object at the store's root that names the ingest server started on it last:
+/// `{"start_id": "<32 lowercase hex digits>"}`, put by every start before it stores anything of a run.
+pub const LAST_START_FILE: &str = "last-start.json";
+
+/// Puts a new ID in the store's [`LAST_START_FILE`]; gives the one it held (none when it held none) and
+/// the new one.
+async fn name_this_start(storage: &Storage) -> Result<(Option<String>, String), String> {
+    let (store, root) = storage.object_store();
+    let path = root.join(LAST_START_FILE);
+    let failed = |error: &dyn std::fmt::Display| format!("cannot read and write {path} in the store: {error}");
+    let last = match store.get(&path).await {
+        Ok(found) => {
+            let bytes = found.bytes().await.map_err(|error| failed(&error))?;
+            let document = serde_json::from_slice::<serde_json::Value>(&bytes).unwrap_or_default();
+            document["start_id"].as_str().map(str::to_string)
+        }
+        Err(object_store::Error::NotFound { .. }) => None,
+        Err(error) => return Err(failed(&error)),
+    };
+    let id = new_store_id().map_err(|error| failed(&error))?;
+    let document = serde_json::json!({"start_id": id}).to_string();
+    store
+        .put(&path, document.into())
+        .await
+        .map_err(|error| failed(&error))?;
+    Ok((last, id))
+}
 
 /// The catalog's settings, each with its default.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -97,9 +132,10 @@ impl Catalog {
     /// without events: its reads offer none anyway). `store_root` is the store's folder on a local store
     /// ([`place::local_store_root`]), none for a cloud store. Called inside the server's runtime.
     ///
-    /// `Err` is `--catalog PATH` refused (under the store root, or not on a local disk), with the line
-    /// that says why: the server does not start. Every other way the catalog cannot be had is
-    /// `CatalogStart::Off` with its line, and the server runs without it.
+    /// `Err` is `--catalog PATH` refused (under the store root, or not on a local disk), or a store that
+    /// does not take this start's [`LAST_START_FILE`], with the line that says why: the server does not
+    /// start. Every other way the catalog cannot be had is `CatalogStart::Off` with its line, and the
+    /// server runs without it.
     pub async fn start(
         config: &CatalogConfig,
         inbox: CatalogInbox,
@@ -161,15 +197,20 @@ impl Catalog {
                 inbox.shared.set_state(CatalogState::Off);
                 return Err(line);
             }
-            Place::Off { reason, line } => return off(&inbox, reason, line),
+            Place::Off { reason, line } => {
+                name_this_start(&storage).await?;
+                return off(&inbox, reason, line);
+            }
             Place::File { path, from } => (path, from),
         };
-        if let Some(why) = not_ours(&path) {
-            if from == PlaceFrom::Flag {
-                inbox.shared.set_state(CatalogState::Off);
-                inbox.shared.disabled.store(true, std::sync::atomic::Ordering::Release);
-                return Err(refused_flag(&path, &why));
-            }
+        let foreign = not_ours(&path);
+        if let (Some(why), PlaceFrom::Flag) = (&foreign, from) {
+            inbox.shared.set_state(CatalogState::Off);
+            inbox.shared.disabled.store(true, std::sync::atomic::Ordering::Release);
+            return Err(refused_flag(&path, why));
+        }
+        let (last_start, start_id) = name_this_start(&storage).await?;
+        if let Some(why) = foreign {
             return off(
                 &inbox,
                 OffReason::NotOurs,
@@ -242,6 +283,8 @@ impl Catalog {
         let spawned = writer::spawn(writer::WriterSetup {
             path: path.clone(),
             store_id: store_id.to_string(),
+            last_start,
+            start_id,
             receiver,
             sender: sender.clone(),
             shared: Arc::clone(&shared),
@@ -341,7 +384,9 @@ impl Catalog {
         let done = match self.action {
             StartAction::Build(why) => format!("building it from the store ({})", why.as_str()),
             StartAction::Resync => {
-                "reading every run again from the store (the last server did not stop cleanly)".to_string()
+                "reading every run again from the store (the last server did not stop cleanly, or another was \
+                 started on the store since)"
+                    .to_string()
             }
             StartAction::Open => "opened".to_string(),
         };

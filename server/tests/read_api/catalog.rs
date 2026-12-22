@@ -282,7 +282,8 @@ async fn events_that_found_no_room_are_read_again_from_the_store() {
 }
 
 /// Section 1.7 (Q29's answer): a second server on the same file runs with the catalog off and says
-/// so; once the first stops, the file can be taken.
+/// so; once the first stops, the file can be taken, and is read again from the store, which the second may
+/// have written.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_server_on_the_same_file_runs_with_the_catalog_off() {
     let setup = setup().await;
@@ -298,7 +299,7 @@ async fn a_second_server_on_the_same_file_runs_with_the_catalog_off() {
     built(&first).await;
     first.stop().await;
     let (second, _fed) = setup.start().await;
-    assert_eq!(second.action(), StartAction::Open);
+    assert_eq!(second.action(), StartAction::Resync);
     second.stop().await;
 }
 
@@ -405,7 +406,7 @@ async fn what_is_not_a_catalog_of_ours_is_left_as_it_is_and_refused() {
 }
 
 /// A catalog of ours that cannot be read this time is not moved aside: off for this start, and said;
-/// readable again, it is opened as it was.
+/// readable again, it is kept, and what the start without it stored is read from the store.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_catalog_that_cannot_be_read_this_time_is_left_as_it_is() {
@@ -416,7 +417,7 @@ async fn a_catalog_that_cannot_be_read_this_time_is_left_as_it_is() {
     catalog.stop().await;
     let bytes = std::fs::read(&setup.file).unwrap();
     std::fs::set_permissions(&setup.file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let (start, _fed) = setup.try_start(&setup.store_id).await;
+    let (start, fed) = setup.try_start(&setup.store_id).await;
     std::fs::set_permissions(&setup.file, std::fs::Permissions::from_mode(0o600)).unwrap();
     match start {
         CatalogStart::Off { reason, line } => {
@@ -426,8 +427,11 @@ async fn a_catalog_that_cannot_be_read_this_time_is_left_as_it_is() {
         CatalogStart::On(_) => panic!("opened"),
     }
     assert_eq!(std::fs::read(&setup.file).unwrap(), bytes);
+    fill(&fed).await;
     let (catalog, _fed) = setup.start().await;
-    assert_eq!(catalog.action(), StartAction::Open);
+    assert_eq!(catalog.action(), StartAction::Resync);
+    built(&catalog).await;
+    assert!(catalog.reader().run("r-1").unwrap().is_some());
     catalog.stop().await;
 }
 
