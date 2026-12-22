@@ -1221,3 +1221,147 @@ async fn raw_status_body(address: SocketAddr, path: &str) -> (u16, String) {
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
     (head.split(' ').nth(1).unwrap().parse().unwrap(), body.to_string())
 }
+
+/// A run whose server was killed is not given as `active` for as long as its status lies there: `state` is `unknown`
+/// once a status that says its server runs is older than twice the time it is rewritten in, by the page of runs, its
+/// `state` filter and the run's detail, the same on both paths. A run whose status is still written, one that finished,
+/// one that is known to be stalled or stopped, and one whose server wrote no such time read as their status says.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_run_whose_server_no_longer_writes_its_status_is_not_active_on_either_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    std::fs::write(store_dir.join("store.json"), br#"{"store_id": "0123abcd"}"#).unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as i64;
+    const HOUR: i64 = 3_600_000;
+    // The refresh period is an hour, so that nothing here depends on how long the test takes.
+    let runs = [
+        (
+            "written",
+            "active",
+            now,
+            json!({"server_running": true, "refresh_seconds": 3600.0}),
+            "active",
+        ),
+        (
+            "late",
+            "active",
+            now - HOUR * 19 / 10,
+            json!({"server_running": true, "refresh_seconds": 3600}),
+            "active",
+        ),
+        (
+            "killed",
+            "active",
+            now - 3 * HOUR,
+            json!({"server_running": true, "refresh_seconds": 3600.0}),
+            "unknown",
+        ),
+        (
+            "finished",
+            "finished",
+            now - 4 * HOUR,
+            json!({"server_running": true, "refresh_seconds": 3600.0}),
+            "finished",
+        ),
+        (
+            "stalled",
+            "stalled",
+            now - 5 * HOUR,
+            json!({"server_running": true, "refresh_seconds": 3600.0}),
+            "stalled",
+        ),
+        (
+            "stopped",
+            "server_stopped",
+            now - 6 * HOUR,
+            json!({"server_running": false, "refresh_seconds": 3600.0}),
+            "server_stopped",
+        ),
+        (
+            "no-period",
+            "active",
+            now - 7 * HOUR,
+            json!({"server_running": true}),
+            "active",
+        ),
+        (
+            "no-time",
+            "active",
+            5,
+            json!({"server_running": true, "refresh_seconds": 3600.0}),
+            "active",
+        ),
+    ];
+    for (run, summary, written, more, _) in &runs {
+        let mut status = json!({"schema_version": 1, "run_id": run, "written_at_ms": written, "summary": summary,
+                                "ranks": [{"rank": 0, "state": "active", "attempt": 1, "last_step": 2}]});
+        status
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        put(&store_dir, &format!("runs/{run}/watchdog.json"), &status);
+    }
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(local.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&store_dir))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let indexed =
+        listen(Api::new(config(), local.clone(), "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader()))))
+            .await;
+    let plain = listen(Api::new(config(), local.clone(), "".into())).await;
+    let named = |page: &Value| -> Vec<(String, String)> {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_string();
+        page["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|run| (text(&run["run_id"]), text(&run["state"])))
+            .collect()
+    };
+    let wanted = |state: Option<&str>| -> Vec<(String, String)> {
+        runs.iter()
+            .filter(|(.., given)| state.is_none_or(|state| state == *given))
+            .map(|(run, .., given)| (run.to_string(), given.to_string()))
+            .collect()
+    };
+    for (path, address) in [("the catalog", indexed), ("the store", plain)] {
+        assert_eq!(named(&get(address, "/v1/runs").await.1), wanted(None), "{path}");
+        for state in ["active", "unknown", "finished", "stalled"] {
+            let (_, page) = get(address, &format!("/v1/runs?state={state}")).await;
+            assert_eq!(named(&page), wanted(Some(state)), "{path}, state={state}");
+        }
+        for (run, .., given) in &runs {
+            assert_eq!(
+                get(address, &format!("/v1/runs/{run}")).await.1["state"],
+                *given,
+                "{path}, {run}"
+            );
+        }
+        // One at a time, over the pages that the filter leaves.
+        let (_, first) = get(address, "/v1/runs?state=active&limit=1").await;
+        let next = format!(
+            "/v1/runs?state=active&limit=1&page_token={}",
+            first["next_page_token"].as_str().unwrap()
+        );
+        assert_eq!(
+            named(&get(address, &next).await.1),
+            wanted(Some("active"))[1..2],
+            "{path}"
+        );
+    }
+    catalog.stop().await;
+}

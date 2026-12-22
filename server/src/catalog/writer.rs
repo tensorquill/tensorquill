@@ -31,7 +31,7 @@ use super::build::{sweep, Doc, RunSnapshot, Sweep};
 use super::events::{now_ms, CatalogEvent, CatalogState, Message, Shared};
 use super::schema::{self, Found, StartAction};
 use crate::lock::locked;
-use crate::read::Json;
+use crate::read::{active_until_ms, Json};
 use crate::storage::{ObjectFamily, Storage};
 use crate::watchdog::MAX_RANKS;
 
@@ -711,19 +711,22 @@ fn put_status(
     let last_step = ranks.values().filter_map(|entry| integer(entry.get("last_step"))).max();
     transaction
         .prepare_cached(
-            "INSERT INTO runs (run_id, world_size, state, last_step, status_written_ms) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO runs (run_id, world_size, state, last_step, status_written_ms, active_until_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT (run_id) DO UPDATE SET
                  world_size = excluded.world_size,
                  state = excluded.state,
                  last_step = excluded.last_step,
-                 status_written_ms = excluded.status_written_ms",
+                 status_written_ms = excluded.status_written_ms,
+                 active_until_ms = excluded.active_until_ms",
         )?
         .execute(params![
             run_id,
             integer(status.get("world_size")),
             string(status.get("summary")),
             last_step,
-            written
+            written,
+            active_until_ms(status)
         ])?;
     transaction
         .prepare_cached("DELETE FROM ranks WHERE run_id = ?1")?

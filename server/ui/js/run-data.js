@@ -1,6 +1,8 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
-import { failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, reportMatches } from "./logic.js";
+import {
+  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, reportMatches, stateNow, statusLook,
+} from "./logic.js";
 
 export const PAGE_RANKS = 16;
 const WIDTH = 2;
@@ -8,6 +10,14 @@ const WAIT_MS = 1500;
 export const RETRY_MS = 10000;
 const RETRIES = 3;
 const ATTEMPTS_KEPT = 4;
+
+const looks = new Map();
+
+// Whether the status of a run, just read, has stopped coming (`statusLook`). `state` is what the read API gives with it.
+export function statusOld(runId, status, state) {
+  looks.set(runId, statusLook(looks.get(runId), status, Date.now(), state));
+  return Boolean(looks.get(runId)?.old);
+}
 
 export async function loadRun(runId, options) {
   const withReports = !options || options.reports !== false;
@@ -17,6 +27,7 @@ export async function loadRun(runId, options) {
     read(apiPath("runs", runId, "status"), { missing: true }),
     read(apiPath("runs", runId, "incidents")),
   ]);
+  const old = statusOld(runId, status, summary.state);
   const ranks = joinRanks(Array.isArray(summary.ranks) ? summary.ranks : [], status);
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
@@ -27,8 +38,9 @@ export async function loadRun(runId, options) {
   const lastStep = typeof summary.last_step === "number" ? summary.last_step : lowest?.through || lowest?.step || 0;
   const base = {
     runId,
-    summary,
+    summary: { ...summary, state: stateNow(summary.state, status, old) },
     status,
+    old,
     ranks,
     incidents,
     starts,

@@ -16,10 +16,10 @@ use std::time::{Duration, Instant};
 
 use rusqlite::{params, Connection, OptionalExtension};
 
-use super::events::{CatalogState, Shared};
+use super::events::{now_ms, CatalogState, Shared};
 use super::schema;
 use crate::lock::locked;
-use crate::read::Json;
+use crate::read::{Json, NOT_WRITTEN};
 
 /// How long a read waits for a connection before it is busy (section 2.5).
 pub const BUSY_AFTER: Duration = Duration::from_secs(2);
@@ -350,6 +350,7 @@ impl CatalogReader {
     /// `/v1/runs`.
     pub fn runs_page(&self, query: &RunsQuery) -> Result<RunsPage, ReadError> {
         let limit = checked_limit("limit", query.limit, RUNS_LIMIT_DEFAULT, RUNS_LIMIT_MAX)?;
+        let now = now_ms();
         self.read(|transaction| {
             let (after_written, after_run, after_null) = match &query.after {
                 None => (None, None, 0),
@@ -361,7 +362,8 @@ impl CatalogReader {
             };
             let mut statement = transaction.prepare_cached(
                 "SELECT run_id FROM runs
-                 WHERE (?1 IS NULL OR project = ?1) AND (?2 IS NULL OR state = ?2)
+                 WHERE (?1 IS NULL OR project = ?1)
+                   AND (?2 IS NULL OR CASE WHEN active_until_ms < ?7 THEN ?8 ELSE state END = ?2)
                    AND (?4 IS NULL
                         OR (?5 = 0 AND (status_written_ms IS NULL
                                         OR status_written_ms < ?3
@@ -378,7 +380,9 @@ impl CatalogReader {
                         after_written,
                         after_run,
                         after_null,
-                        (limit + 1) as i64
+                        (limit + 1) as i64,
+                        now,
+                        NOT_WRITTEN
                     ],
                     |row| row.get(0),
                 )?
@@ -386,7 +390,7 @@ impl CatalogReader {
             let more = ids.len() > limit;
             let mut runs = Vec::with_capacity(limit.min(ids.len()));
             for run_id in ids.into_iter().take(limit) {
-                if let Some(summary) = run_summary(transaction, &run_id)? {
+                if let Some(summary) = run_summary(transaction, &run_id, now)? {
                     runs.push(summary);
                 }
             }
@@ -407,7 +411,7 @@ impl CatalogReader {
             if !has_run(transaction, run_id)? {
                 return Ok(None);
             }
-            let Some(summary) = run_summary(transaction, run_id)? else {
+            let Some(summary) = run_summary(transaction, run_id, now_ms())? else {
                 return Ok(None);
             };
             let (run_id_source, status_world_size, manifest_json): (_, Option<i64>, Option<String>) = transaction
@@ -542,10 +546,18 @@ fn has_run(transaction: &rusqlite::Transaction<'_>, run_id: &str) -> rusqlite::R
         .map(|found| found.is_some())
 }
 
-fn run_summary(transaction: &rusqlite::Transaction<'_>, run_id: &str) -> Result<Option<RunSummary>, ReadError> {
+/// A run's summary, its state as it is at `now` (`read::active_until_ms`).
+fn run_summary(
+    transaction: &rusqlite::Transaction<'_>,
+    run_id: &str,
+    now: i64,
+) -> Result<Option<RunSummary>, ReadError> {
     let found = transaction
-        .prepare_cached("SELECT project, name, state, last_step, status_written_ms FROM runs WHERE run_id = ?1")?
-        .query_row([run_id], |row| {
+        .prepare_cached(
+            "SELECT project, name, CASE WHEN active_until_ms < ?2 THEN ?3 ELSE state END, last_step, status_written_ms
+             FROM runs WHERE run_id = ?1",
+        )?
+        .query_row(params![run_id, now, NOT_WRITTEN], |row| {
             Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?))
         })
         .optional()?;

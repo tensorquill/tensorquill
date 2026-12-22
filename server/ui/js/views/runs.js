@@ -2,10 +2,10 @@ import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
   checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
-  runsCounts, runsReadNote, runsSentence, sortRuns,
+  runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
-import { firstRows } from "../run-data.js";
+import { firstRows, statusOld } from "../run-data.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
@@ -35,24 +35,34 @@ export async function render(target, route, ctx, again) {
     token: kept ? pages.token : listing.next_page_token || null,
     more: kept,
   };
-  await fill(target, ctx, again);
+  await fill(target, ctx, again, runs);
 }
 
-async function fill(target, ctx, again) {
+async function fill(target, ctx, again, listed) {
   const runs = pages.runs;
   if (!again) {
+    lookAt(listed);
     pages.readsOn = goesOn(runs, again);
     draw(target, ctx, runs, null);
   }
   await readDetails(runs);
   if (!ctx.current()) return;
+  lookAt(listed);
   pages.readsOn = goesOn(runs, again);
   const rows = runs.map((run) => rowOf(run, null, details));
-  const shown = rows.map(({ run, view }) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, view, pages.token]);
+  const shown = rows.map(({ run, state, view }) => [run.run_id, state, run.last_step, run.ranks, run.incidents, view, pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
   else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
   ctx.read(pages.readsOn);
+}
+
+// Whether the statuses of the runs just listed have stopped coming. Of a status only its period is taken from what is kept of a run.
+function lookAt(listed) {
+  for (const run of listed) {
+    const { status } = details.get(run.run_id) || {};
+    if (status) run.old = statusOld(run.run_id, { ...status, written_at_ms: run.status_written_ms, summary: run.state === "unknown" ? status.summary : run.state }, run.state);
+  }
 }
 
 function goesOn(runs, again) {
@@ -111,7 +121,8 @@ async function readRun(run) {
 
 function rowOf(run, stale, reads) {
   const kept = reads.get(run.run_id);
-  const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(run.state) });
+  const state = stateNow(run.state, kept && kept.status, run.old);
+  const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(state), old: run.old });
   let moved = run.status_written_ms;
   if (kept && kept.status && Array.isArray(kept.status.ranks) && typeof kept.status.written_at_ms === "number") {
     const since = kept.status.ranks.map((rank) => rank.seconds_since_progress).filter((value) => typeof value === "number");
@@ -119,6 +130,7 @@ function rowOf(run, stale, reads) {
   }
   return {
     run,
+    state,
     kept,
     view,
     category: view.category,
@@ -195,7 +207,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
       try {
         const next = await read(apiPath("runs") + "?limit=" + PAGE + "&page_token=" + encodeURIComponent(pages.token));
         pages = { runs: pages.runs.concat(Array.isArray(next.runs) ? next.runs : []), token: next.next_page_token || null, more: true };
-        await fill(target, ctx, false);
+        await fill(target, ctx, false, Array.isArray(next.runs) ? next.runs : []);
       } catch (error) {
         more.textContent = moreFailedText("runs", error);
         more.disabled = false;
@@ -208,7 +220,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
 }
 
 function rowElement(row, known) {
-  const { run, view } = row;
+  const { run, state, view } = row;
   const counts = countsByClass(view.incidents);
   const href = routeHash({ view: "run", run: run.run_id });
   const sub = [run.project, run.name].filter((part) => typeof part === "string" && part).join(", ");
@@ -223,7 +235,7 @@ function rowElement(row, known) {
     h("td", { class: "run-cell" },
       h("a", { href, class: "code" }, breakable(run.run_id)),
       h("span", { class: "sub" }, liveDot(known, row.live),
-        (row.live ? " live" : run.state ? String(run.state).replace(/_/g, " ") : "") + (sub ? (run.state ? ", " : "") + sub : "")),
+        (row.live ? " live" : state ? String(state).replace(/_/g, " ") : "") + (sub ? (state ? ", " : "") + sub : "")),
       failure),
     h("td", { class: "ribbon-cell" }, view.standing ? miniRibbon({ first: view.first, last: view.last, judged: view.judged, incidents: view.incidents }) : null),
     h("td", { "data-label": "Incidents" }, countCell),

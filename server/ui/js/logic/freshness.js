@@ -1,5 +1,5 @@
 import { ago, capital } from "./words.js";
-import { stateWords } from "./ranks.js";
+import { isLive, stateWords } from "./ranks.js";
 
 export function retryDelay(failures, poll) {
   return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));
@@ -44,6 +44,28 @@ export function failureReport(where, error) {
     key: [where, name, message].join("|"),
     text: "TensorQuill page: " + (FAILURE_WORDS[where] || where) + " (" + message + "). The same failure is not reported again.",
   };
+}
+
+// Whether the status of a run is still being written. Its server writes it again at least every `refresh_seconds` until the run
+// has finished or is given up, so one that has not come for twice as long is old: its server was killed, or came back and has
+// not heard of the run. At the first look only a clock tells: the read API's, which then gives an active run's state as
+// `unknown`, or the page's own for any other. Once the page has seen a status come, or none for that long, its own wait does,
+// so that two clocks that disagree do not call a server gone for longer. `before` is the look before this one; what came after
+// a longer gap between the two, as in a tab that was hidden, may have come at any time of it.
+export function statusLook(before, status, now, state) {
+  if (!status || status.server_running !== true || status.summary === "finished" || status.abandoned) return null;
+  const { written_at_ms: written, refresh_seconds: refresh } = status;
+  if (typeof written !== "number" || !(refresh > 0)) return null;
+  const wait = 2000 * refresh;
+  const look = before && before.written === written ? before : { written, since: now, moved: Boolean(before) && now - before.seen <= wait };
+  const late = state === "unknown" || (state !== "active" && now - written > wait);
+  return { ...look, seen: now, old: now - look.since > wait || (late && !look.moved) };
+}
+
+// The state to show of a run whose status is `old`, or whose state the read API could not know by its clock and the page can.
+export function stateNow(state, status, old) {
+  if (old) return isLive(state) ? "unknown" : state;
+  return state === "unknown" && status ? status.summary : state;
 }
 
 export function lastKnown(stale, now) {

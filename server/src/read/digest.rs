@@ -27,8 +27,15 @@ pub const DIGESTS_AT_ONCE: usize = PARTS_AT_ONCE;
 /// ranks, a report's first incident of each kind), taken as 256 KiB each.
 pub const DIGESTS_AT_ONCE_BYTES: usize = DIGESTS_AT_ONCE * (DOCUMENT_BUFFER + 256 * 1024);
 
-/// The keys of `watchdog.json` a summary reads (`run_summary`, `rank_summary`, `status_ranks`).
-const STATUS_KEYS: &[&str] = &["written_at_ms", "summary", "ranks", "world_size"];
+/// The keys of `watchdog.json` a summary reads (`run_summary`, `rank_summary`, `status_ranks`, `active_until_ms`).
+const STATUS_KEYS: &[&str] = &[
+    "written_at_ms",
+    "summary",
+    "ranks",
+    "world_size",
+    "server_running",
+    "refresh_seconds",
+];
 
 /// The keys of `run.json` a listing reads.
 const MANIFEST_KEYS: &[&str] = &["project", "name"];

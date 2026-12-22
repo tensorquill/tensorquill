@@ -26,7 +26,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: kept.summary.ranks_omitted, parts: kept.parts }) : null;
+    status: kept.status, first, last, omitted: kept.summary.ranks_omitted, parts: kept.parts, old: options.old }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";

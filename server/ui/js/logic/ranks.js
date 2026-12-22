@@ -27,15 +27,38 @@ export function isLive(state) {
 
 // Whether an open page reads a run again. A run with no state has no status yet, and one degraded or stalled can still train
 // on while a rank of it is live, or is lost and the server has not given the run up: the sender of a lost rank tries again
-// without end, and a new step recovers the rank. A status that names another state was read as the run changed.
+// without end, and a new step recovers the rank. So it can when its server was killed (the state is not known) or stopped, once
+// a server is back. A status that names another state was read as the run changed.
 export function readsAgain(state, status) {
   if (!state || isLive(state)) return true;
-  if (state !== "degraded" && state !== "stalled") return false;
+  if (!["degraded", "stalled", "unknown", "server_stopped"].includes(state)) return false;
   return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
 }
 
-export function rankMark(state) {
-  if (LIVE_STATES.includes(state)) return "live";
+// Whether a status is of the past: its server no longer writes it (`old`, from `statusLook`) or says in it that it has stopped.
+// What it says of the ranks was so then, and nobody has watched them since.
+export function unwatched(status, old) {
+  return Boolean(old) || Boolean(status && status.summary === "server_stopped");
+}
+
+export function unwatchedLine(status, old) {
+  if (!unwatched(status, old)) return null;
+  const at = new Date(typeof status.written_at_ms === "number" ? status.written_at_ms : NaN);
+  const written = Number.isNaN(at.getTime()) ? "" : "last written " + at.toLocaleString();
+  return (old ? "The server no longer writes this run's status" + (written && ", " + written)
+    : "The server that watched this run has stopped" + (written && ", its status " + written)) + ": nothing is watching the run for stalls.";
+}
+
+export function atLastStatus(status, old, text) {
+  return unwatched(status, old) ? "At the server's last status: " + lowerFirst(text) : text;
+}
+
+export function rankStateText(state, notes, past) {
+  return capital(stateWords(state)) + (past && state !== "finished" ? " at the last status" : "") + (notes.length ? ", " + notes.join(", ") : "");
+}
+
+export function rankMark(state, past) {
+  if (LIVE_STATES.includes(state)) return past ? "unknown" : "live";
   if (state === "finished") return "clear";
   if (state === "lost") return "invariant";
   if (["silent", "unresponsive", "reconnecting"].includes(state)) return "anomaly";
@@ -153,7 +176,7 @@ function countWords(ranks, missing) {
   return parts.join(", ");
 }
 
-export function livenessLead(status, ranks) {
+export function livenessLead(status, ranks, old) {
   const incidents = status && Array.isArray(status.incidents) ? status.incidents : [];
   const stall = incidents.find((incident) => incident && incident.kind === "job_stalled");
   const stalled = Boolean(stall) || (status && status.summary === "stalled");
@@ -163,8 +186,8 @@ export function livenessLead(status, ranks) {
   const step = stall && typeof stall.step === "number" ? stall.step : steps.length ? Math.max(...steps) : null;
   const missing = neverConnected(status, ranks);
   const body = [joinWords(named), countWords(ranks || [], missing.count), missing.words].filter(Boolean).join("; ");
-  if (!stalled) return capital(body) + ".";
-  return "Stalled" + (step === null ? "" : " at step " + formatStep(step)) + (body ? ": " + lowerFirst(body) : "") + ".";
+  if (!stalled) return atLastStatus(status, old, capital(body) + ".");
+  return atLastStatus(status, old, "Stalled" + (step === null ? "" : " at step " + formatStep(step)) + (body ? ": " + lowerFirst(body) : "") + ".");
 }
 
 function lowerFirst(text) {

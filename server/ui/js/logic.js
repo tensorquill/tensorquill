@@ -6,8 +6,8 @@ export {
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  isLive, knownRanks, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence,
-  readsAgain, STATE_WORDS, stateWords,
+  atLastStatus, isLive, knownRanks, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline,
+  ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
 } from "./logic/ranks.js";
 export {
   batchDisplay, capSentence, findIncident, firstStepRanks, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
@@ -29,7 +29,7 @@ export {
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, partialReason } from "./logic/checked.js";
 export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, moreFailedText, partRetryDelay,
-  retimeLastKnown,  retryDelay, troubleText,
+  retimeLastKnown,  retryDelay, stateNow, statusLook, troubleText,
 } from "./logic/freshness.js";
 export { reportsAsked, roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";

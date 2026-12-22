@@ -1,7 +1,11 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
-import { capital, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
+import {
+  atLastStatus, formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
+  unwatched, unwatchedLine,
+} from "../logic.js";
+import { statusOld } from "../run-data.js";
+import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
 let shown = 0;
@@ -39,9 +43,9 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const model = { ...listed, status };
+  const model = { ...listed, status, old: statusOld(route.run, status) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model)]) && again) {
+  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
     return;
@@ -68,15 +72,16 @@ let lastDrawn = null;
 export function draw(target, model, route, stale) {
   lastDrawn = { model, route };
   const known = lastKnown(stale, Date.now());
-  const { status } = model;
+  const { status, old } = model;
+  const past = unwatched(status, old);
   const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-  const live = known.live(anyLive(model));
+  const live = known.live(!past && anyLive(model));
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
   const drawList = () => {
     const ranks = model.ranks;
-    headline.textContent = known.lead(ranksHeadline(ranks, status, Boolean(model.token)));
+    headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token))));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
     const hosts = heads.includes("Host");
@@ -84,12 +89,13 @@ export function draw(target, model, route, stale) {
     hostNote.textContent = hosts ? "" : "Host not given by any rank.";
     list.replaceChildren(
       h("div", { class: "rank-row rank-head", role: "row" }, heads.map((text) => h("span", { role: "columnheader" }, text))),
-      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known)));
+      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known, past)));
   };
   drawList();
   const view = [
     freshness(null, live, "", stale, goesOn(model)),
     headline,
+    past ? h("p", { class: "prose" }, unwatchedLine(status, old)) : null,
     h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
     list,
     hostNote,
@@ -114,7 +120,7 @@ export function draw(target, model, route, stale) {
     });
     view.push(more);
   }
-  target.replaceChildren(...view);
+  target.replaceChildren(...view.filter(Boolean));
   if (known.stale) markLastKnown(target);
 }
 
@@ -122,13 +128,13 @@ export function stale(target, info) {
   if (lastDrawn) draw(target, lastDrawn.model, lastDrawn.route, info);
 }
 
-function mark(state, known) {
-  const kind = rankMark(state);
+function mark(state, known, past) {
+  const kind = rankMark(state, past);
   if (kind === "live") return liveDot(known, true) || markShape(known, "live", null);
   return markShape(known, kind, null);
 }
 
-function row(rank, watched, furthest, status, hosts, known) {
+function row(rank, watched, furthest, status, hosts, known, past) {
   const state = (watched && watched.state) || rank.state;
   const last = typeof rank.last_step === "number" ? rank.last_step : null;
   const share = last !== null && furthest > 0 ? Math.max(0.004, last / furthest) : last === 0 ? 0.004 : 0;
@@ -140,7 +146,7 @@ function row(rank, watched, furthest, status, hosts, known) {
   const notes = rankNotes(watched);
   return h("div", { class: "rank-row", role: "row" },
     h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
-    h("span", { role: "cell", class: "rank-state" }, mark(state, known), h("span", null, known.fact(capital(stateWords(state)) + (notes.length ? ", " + notes.join(", ") : "")))),
+    h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),
     h("span", { role: "cell", class: "step-bar" }, h("span", { class: "bar-track", "aria-hidden": "true" }, fill),
       h("span", { class: "step-num num" }, last === null ? "none" : formatStep(last))),
     h("span", { role: "cell", class: "soft num attempt", title: typeof rank.attempt === "number" ? "Attempt " + rank.attempt + (rank.attempt > 1e11 ? ", started " + new Date(rank.attempt).toLocaleString() : "") : null }, attemptText),

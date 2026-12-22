@@ -1,6 +1,6 @@
 import { capital, formatStep, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classWords, countsByClass } from "./kinds.js";
-import { livenessLead } from "./ranks.js";
+import { livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
   earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
@@ -36,7 +36,7 @@ export function runStanding(options) {
   const reported = ranks.filter(hasCurrentReport).length;
   const unreported = unreportedRanks(ranks);
   const judged = judgedThrough(ranks, last, first);
-  const stopped = livenessLead(status, status && Array.isArray(status.ranks) && status.ranks.length ? status.ranks : ranks);
+  const stopped = livenessLead(status, status && Array.isArray(status.ranks) && status.ranks.length ? status.ranks : ranks, options.old);
   const counts = countsByClass(incidents);
   const worst = CLASSES.find((cls) => counts[cls] > 0) || (counts.unknown > 0 ? "unknown" : null);
   const look = incidents.length > 0 || runState === "unhealthy" || stopped !== null;
@@ -49,6 +49,7 @@ export function runStanding(options) {
   else if (options.parts?.outdated) why = options.parts.outdated +
     (behind ? " Steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet." : "");
   else if (behind) why = "steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
+  else if (options.old) why = unwatchedLine(status, true).replace(/^The/, "the").replace(/[.]$/, "");
   else if (runState !== "healthy") {
     const own = reasonsOf(status).find((entry) => entry.state === runState && typeof entry.detail === "string" && entry.detail &&
       !JUDGING_CODES.includes(entry.code));
@@ -133,8 +134,8 @@ export function verdictLines(options) {
   } else {
     detector = withClause(verdictSentence({ incidents: [], parts, first, last: standing.behind ? standing.judged : last }));
   }
-  const server = standing.runState !== "healthy" && !detected.length && standing.reported && !standing.unreported.length
-    ? serverStateSentence(options.status, options.ranks) : null;
+  const server = (options.old || standing.runState !== "healthy") && !detected.length && standing.reported && !standing.unreported.length
+    ? options.old ? unwatchedLine(options.status, true) : serverStateSentence(options.status, options.ranks) : null;
   if (standing.stopped) return { lead: standing.stopped, second: detector, standing };
   if (server && standing.behind) return { lead: detector, second: server, standing };
   if (server) return { lead: server, second: detector, standing };
@@ -153,9 +154,9 @@ export function serverStateSentence(status, ranks) {
 }
 
 export function serverLines(options) {
-  const { status, ranks, shown, stopped } = options;
+  const { status, ranks, shown, stopped, old } = options;
   const said = (shown || []).filter(Boolean).join(" ");
-  const lines = [];
+  const lines = old && !said.includes(unwatchedLine(status, true)) ? [unwatchedLine(status, true)] : [];
   let older = false;
   for (const entry of reasonsOf(status)) {
     if (entry.code === "incidents" || typeof entry.detail !== "string" || !entry.detail) continue;

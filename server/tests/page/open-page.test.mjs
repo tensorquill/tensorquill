@@ -113,7 +113,7 @@ export const tests = {
   "a run that is over is not read again": onOpenPage(async (page) => {
     // Of the run whose one rank is lost the server says that it has given it up.
     for (const [state, entry, status] of [["finished", "finished"], ["degraded", "finished"], ["stalled", "lost", { abandoned: true }],
-      ["capture_stopped", "capture_stopped"], ["server_stopped", "active"]]) {
+      ["capture_stopped", "capture_stopped"], ["server_stopped", "finished"]]) {
       const run = "over-" + state;
       const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
         : runAnswers(run, { state, entry: { state: entry }, status })(path));
@@ -705,5 +705,64 @@ export const tests = {
     equal(text(".verdict"), why);
     const list = await page.open({ view: "runs" }, { polls: false });
     equal(list.text(".headline") + " " + list.text(".counts"), "No run is known to need a look, but of 1 run 1 is not judged whole. " + why);
+  }),
+
+  "a run whose server was killed or stopped is not shown as live or judged whole, and is read on until a server is back": onOpenPage(async (page) => {
+    const spike = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
+    const gone = {
+      // Killed: the last status it wrote says that it runs, and the read API gives the run's state as not known.
+      killed: { summary: "active", server_running: true, state: "unknown", runState: "healthy", said: "The server no longer writes this run's status" },
+      stopped: { summary: "server_stopped", server_running: false, state: "server_stopped", runState: "unknown", said: "The server that watched this run has stopped" },
+    };
+    for (const [how, left] of Object.entries(gone)) {
+      for (const view of ["runs", "run", "ranks", "incident"]) {
+        const run = how + "-server-" + view;
+        const before = Date.now() - 3 * 3600 * 1000;
+        const at = new Date(before).toLocaleString();
+        let back = false;
+        page.serve((path) => {
+          const state = back ? "active" : left.state;
+          const written = back ? Date.now() : before;
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }] };
+          return runAnswers(run, { state, incidents: view === "runs" ? [] : spike, runState: back ? "healthy" : left.runState,
+            reasons: back || how === "killed" ? [] : [{ state: "unknown", code: "server_stopped", detail: "the server has stopped" }],
+            status: { summary: back ? "active" : left.summary, server_running: back || left.server_running, refresh_seconds: 30, written_at_ms: written } })(path);
+        });
+        const { main, shell, text } = await page.open({ view, run, key: L.incidentKeys(spike)[0] });
+        const dots = () => main.querySelectorAll(".live-dot").length;
+        const what = how + ", " + view + " view: ";
+        equal(dots(), 0, what + "a live dot");
+        check(shell.shown().live, what + "the run is not read again");
+        if (view === "runs") {
+          equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.", what);
+          check(!/\blive\b/.test(text(".run-cell")), what + text(".run-cell"));
+        }
+        if (view === "run") check(!text(".freshness").startsWith("Live"), what + text(".freshness"));
+        if (view === "run" && how === "killed") check(main.textContent.includes(left.said + ", last written " + at), what + main.textContent);
+        if (view === "ranks") {
+          equal(text(".headline"), "At the server's last status: its one rank is live.", what);
+          equal(text(".rank-state"), "Live at the last status", what);
+          check(main.textContent.includes(left.said) && main.textContent.includes(at), what + main.textContent);
+        }
+        back = true;
+        await page.until(() => dots() > 0, () => what + "a server is back and writes the run's status, and the open page still shows " + JSON.stringify(main.textContent));
+        check(!main.textContent.includes(left.said), what + "still says that the server is gone: " + main.textContent);
+      }
+    }
+  }),
+
+  "an open page no longer calls a run live once its status has stopped coming": onOpenPage(async (page) => {
+    // The page's clock is an hour behind the server's, so that only the page's own wait can tell.
+    const written = Date.now() + 3600 * 1000;
+    for (const view of ["runs", "run", "ranks"]) {
+      const run = "dies-while-open-" + view;
+      page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state: "active", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }] }
+        : runAnswers(run, { status: { server_running: true, refresh_seconds: 0.2, written_at_ms: written } })(path));
+      const { main, shell } = await page.open({ view, run });
+      const dots = () => main.querySelectorAll(".live-dot").length;
+      check(dots() > 0, view + " view: the run is not live at first: " + main.textContent);
+      await page.until(() => !dots(), () => view + " view: no status has come for more than twice its period, and the page still shows " + JSON.stringify(main.textContent));
+      check(shell.shown().live, view + " view: the run is not read again");
+    }
   }),
 };

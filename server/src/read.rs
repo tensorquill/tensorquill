@@ -85,6 +85,7 @@ use query::{token_from, token_of};
 use rank_view::cutoffs;
 #[cfg(test)]
 use runs::listing_key;
+pub(crate) use runs::{active_until_ms, NOT_WRITTEN};
 #[cfg(test)]
 use series::SeriesPlan;
 #[cfg(test)]

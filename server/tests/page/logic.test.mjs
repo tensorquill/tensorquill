@@ -848,16 +848,60 @@ export const tests = {
     const status = (summary, ...states) => ({ summary, ranks: states.map((state, rank) => ({ rank, state })) });
     for (const [state, given] of [["active", status("active", "finished")], [null, null], [undefined, null], ["degraded", status("degraded", "finished", "active")],
       ["stalled", status("stalled", "silent")], ["stalled", status("stalled", "lost", "reconnecting")],
-      ["stalled", status("stalled", "lost")], ["degraded", status("degraded", "finished", "lost")], ["degraded", null], ["degraded", status("finished", "finished")]]) {
+      ["stalled", status("stalled", "lost")], ["degraded", status("degraded", "finished", "lost")], ["degraded", null], ["degraded", status("finished", "finished")],
+      ["unknown", status("active", "active")], ["server_stopped", status("server_stopped", "finished", "active")], ["server_stopped", status("server_stopped", "lost")]]) {
       equal(L.readsAgain(state, given), true, JSON.stringify([state, given]));
     }
     for (const [state, given] of [["finished", status("finished", "finished")], ["finished", null], ["degraded", status("degraded", "finished")],
-      ["stalled", { ...status("stalled", "lost"), abandoned: true }], ["capture_stopped", status("capture_stopped", "capture_stopped")], ["server_stopped", status("server_stopped", "active")]]) {
+      ["stalled", { ...status("stalled", "lost"), abandoned: true }], ["capture_stopped", status("capture_stopped", "capture_stopped")], ["server_stopped", status("server_stopped", "finished")]]) {
       equal(L.readsAgain(state, given), false, JSON.stringify([state, given]));
     }
     // Read again is said without the dot of a live run.
     equal(L.freshnessWords({ state: "stalled", live: false, again: true, readMs: 0, now: 3000 }),
       { dot: false, text: "Stalled, read 3 s ago, read again every 5 s while this tab shows" });
+  },
+
+  "a status is old once it has not come for twice the time its server writes it in, by the server's clock and then by the page's wait"() {
+    const at = Date.UTC(2026, 11, 22, 12);
+    const status = { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: at };
+    const look = (more, state, now, before) => L.statusLook(before, { ...status, ...more }, now, state);
+    // The first look: the read API says it of a run that its status calls active; the page's own clock of any other.
+    equal([look({}, "unknown", at + 1000).old, look({}, "active", at + 90000).old], [true, false]);
+    equal([60000, 60001].map((ms) => look({ summary: "degraded" }, "degraded", at + ms).old), [false, true]);
+    equal([60000, 60001].map((ms) => look({}, undefined, at + ms).old), [false, true]);
+    // A status that has come since is not old, whatever the clocks say, until none has come for as long again.
+    const first = look({}, "unknown", at + 3600000);
+    const next = look({ written_at_ms: at + 30000 }, "unknown", at + 3605000, first);
+    equal([first.old, next.old], [true, false]);
+    equal([60000, 60001].map((ms) => look({ written_at_ms: at + 30000 }, "active", at + 3605000 + ms, next).old), [false, true]);
+    // One that came while the page did not look, as a hidden tab does not, may itself be old.
+    equal([60000, 60001].map((ms) => look({ written_at_ms: at + 30000 }, "unknown", at + 3600000 + ms, first).old), [false, true]);
+    // A status that is not written again says so of nobody.
+    for (const more of [{ summary: "finished" }, { abandoned: true }, { server_running: false }, { refresh_seconds: undefined }, { refresh_seconds: 0 }, { written_at_ms: null }]) {
+      equal(look(more, undefined, at + 1e9), null, JSON.stringify(more));
+    }
+    equal(L.statusLook(undefined, null, at), null);
+    equal([["active", true], ["degraded", true], ["unknown", false], ["active", false], ["finished", false]].map(([state, old]) => L.stateNow(state, status, old)),
+      ["unknown", "degraded", "active", "active", "finished"]);
+  },
+
+  "the verdict on a run whose status is old says first that nobody watches it, unless something of it needs a look"() {
+    const status = { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: 1e12, run_state: { state: "healthy", reasons: [] },
+      ranks: [{ rank: 0, attempt: 1, state: "active", last_step: 9 }] };
+    const ranks = L.joinRanks([{ rank: 0, attempt: 1, state: "active", last_step: 9, report: { attempt: 1, last_step: 9 } }], status);
+    const parts = { clear: ["non_finite"], notChecked: [], fired: [] };
+    const lines = (more) => L.verdictLines({ incidents: [], parts, first: 0, last: 9, ranks, status, old: true, ...more });
+    const unwatched = "The server no longer writes this run's status, last written " + new Date(1e12).toLocaleString() + ": nothing is watching the run for stalls.";
+    equal(lines(), { ...lines(), lead: unwatched, second: "Nothing fired in 1 kind checked over steps 0 to 9." });
+    equal([lines().standing.mark, lines().standing.partial], ["not_checked", true]);
+    equal(L.serverLines({ status, ranks, old: true, shown: [unwatched] }), []);
+    const spike = lines({ incidents: [{ rank: 0, kind: "loss_spike", class: "anomaly", step: 4 }] });
+    check(spike.lead.startsWith("Unhealthy: ") && spike.standing.mark === "anomaly", JSON.stringify(spike));
+    equal(L.serverLines({ status, ranks, old: true, shown: [spike.lead, spike.second] }), [unwatched]);
+    const stalled = lines({ status: { ...status, summary: "stalled", ranks: [{ ...status.ranks[0], state: "silent" }] } });
+    equal(stalled.lead, "At the server's last status: Stalled at step 9: rank 0 is silent at step 9.");
+    // As before of a run whose status is written.
+    equal(lines({ old: false }).lead, "Nothing fired in 1 kind checked over steps 0 to 9.");
   },
 
   "the judge's last word on a run is in once its reports reach the stored steps and the status holds what follows them"() {

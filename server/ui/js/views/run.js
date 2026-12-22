@@ -2,7 +2,7 @@ import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankText, ribbonCaptionText, routeHash, serverLines,
-  stepText, storedFact, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  stepText, storedFact, unwatchedLine, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -81,20 +81,20 @@ export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
-    data.readsOn, raisedLines(data.status), notStoredLines(data.status)];
+    data.readsOn, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old)];
 }
 
 function build(data, route, live, known, expanded) {
   const parts = checkedParts(data.reports, data.incidents, data.status);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
-    status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading });
+    status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old });
   out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));
   if (verdict.second) out.push(h("p", { class: "verdict-next" }, verdict.second));
   const hint = judgeHint(data.ranks);
   if (hint && hint.command) out.push(h("div", { class: "commands" }, command(hint.text, "python -m tensorquill serve --ui <this server's flags>")));
   else if (hint) out.push(h("p", { class: "under-verdict small" }, hint.text));
-  const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped) }),
+  const notes = [...serverLines({ status: data.status, ranks: data.ranks, shown: [verdict.lead, verdict.second], stopped: Boolean(verdict.standing.stopped), old: data.old }),
     ...raisedLines(data.status), ...notStoredLines(data.status)];
   if (notes.length) out.push(h("div", { class: "under-verdict small" }, notes.map((note) => h("p", null, note))));
   out.push(h("div", { class: "ribbon-wrap" }, h("div", { class: "ribbon-holder" }),

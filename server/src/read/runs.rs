@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use futures::{StreamExt, TryStreamExt};
 
+use crate::catalog::events::now_ms;
 use crate::catalog::read::{
     FirstIncident, RankIncident, RankSummary, RanksPage, ReportSummary, RunDetail, RunSummary, RunsCursor,
 };
@@ -119,6 +120,25 @@ fn rank_summary(rank: i32, entry: Option<&Json>, report: Option<&Json>) -> RankS
     }
 }
 
+/// The time from which a status that says `active` no longer says it of now, when nothing has written it again: twice
+/// the time in which its server rewrites it (`refresh_seconds`), as Python's reader counts it
+/// (`evidence_status._status_age`). None for any other status, and for one whose server gave no such period or a time
+/// before 2000. Until Dec 22, 2026 the read API gave the runs of a killed server as `active` for as long as their
+/// statuses lay in the store.
+pub(crate) fn active_until_ms(status: &Json) -> Option<i64> {
+    let refresh = status.get("refresh_seconds")?.as_f64()?;
+    let written = strict_integer(status.get("written_at_ms")?)?;
+    let watched = status.get("server_running")?.as_bool()? && status.get("summary")?.as_str()? == "active";
+    (watched && refresh.is_finite() && refresh > 0.0 && written >= YEAR_2000_MS)
+        .then(|| written.saturating_add((2000.0 * refresh) as i64))
+}
+
+/// 2000-01-01 in Unix milliseconds: an earlier time is no time of a status, as Python's readers take it.
+const YEAR_2000_MS: i64 = 946_684_800_000;
+
+/// The state given for a run whose status says `active` and is past that time.
+pub(crate) const NOT_WRITTEN: &str = "unknown";
+
 /// What a run's summary takes of its status: its state, its time, the highest last step of its ranks and the ranks it
 /// names, held as the ranges they make. A listing keeps one of these for each run of the store until it cuts to its
 /// page, so nothing here grows with a run's ranks. Until Dec 22, 2026 it kept every rank's whole entry: 102 MiB for a
@@ -140,8 +160,13 @@ impl StatusLine {
                 _ => ranks.push((*rank, *rank)),
             }
         }
+        let old = status.and_then(active_until_ms).is_some_and(|until| until < now_ms());
         Self {
-            state: string_of(status, "summary"),
+            state: if old {
+                Some(NOT_WRITTEN.to_string())
+            } else {
+                string_of(status, "summary")
+            },
             written_ms: integer_of(status, "written_at_ms"),
             last_step: entries
                 .values()
