@@ -14,10 +14,10 @@ from __future__ import annotations
 from typing import Any, Mapping
 
 from . import evidence_common as _ev_common
+from . import evidence_status as _ev_status
 
 from . import compact as _compact
 from .evidence_common import ATTN_KINDS, _router_total
-from .evidence_status import capture_stopped_words
 from .mcp_source import ToolError, _ranges, Source, _integer
 from .mcp_render import (
     _class_of,
@@ -84,7 +84,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, An
                 "note": "only this rank's incidents are listed; incidents of the run as a whole are left out",
             }
             if isinstance(detection.get("capture_stopped"), Mapping):
-                answer["rank"]["note"] = (capture_stopped_words({rank: detection["capture_stopped"]})
+                answer["rank"]["note"] = (_ev_status.capture_stopped_words({rank: detection["capture_stopped"]})
                                           + "; only this rank's incidents are listed")
             elif not detection.get("judged"):
                 answer["rank"]["note"] = (
@@ -296,15 +296,21 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
         incident = dict(incident)
         _select_batch(entry, rank, incident, answer)
         own = rank if rank is not None else (group or {}).get("incident_rank", opened["source"].get("rank"))
-        state = opened["evidence"].get("run_state")
-        if isinstance(state, dict):
+        evidence = opened["evidence"]
+        stops = evidence.get("capture_stopped")
+        stop = stops.get(str(own)) if isinstance(stops, Mapping) else _ev_status._ended_stop(own, evidence.get("run_end"))
+        state = evidence.get("run_state")
+        if not isinstance(stop, Mapping) and isinstance(state, dict):
+            # Older documents may have only the run-state counts and reasons.
             for reason in state.get("reasons") or ():
                 if isinstance(reason, dict) and reason.get("code") == "capture_stopped" and own in reason.get("ranks", ()):
                     stop = {"reason": reason.get("reasons", {}).get(str(own))}
                     if str(own) in reason.get("steps", {}):
                         stop["step"] = reason["steps"][str(own)]
-                    words = capture_stopped_words({own: stop})
-                    answer["note"] = " ".join(filter(None, (answer.get("note"), words)))
+                    break
+        if isinstance(stop, Mapping) and own is not None:
+            words = _ev_status.capture_stopped_words({own: stop})
+            answer["note"] = " ".join(filter(None, (answer.get("note"), words)))
     answer["incident"] = incident
     _carry_blocks(opened["evidence"], answer, INCIDENT_BLOCKS.get(str(incident.get("kind")), ()),
                   ranks=(group.get("ranks") or []) if group is not None else None)

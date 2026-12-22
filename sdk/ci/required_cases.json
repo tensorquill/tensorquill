@@ -912,7 +912,8 @@
     "tests/test_incident_batches.py::test_direct_spike_calls_never_take_identity_from_scalar_records[parameter]",
     "tests/test_incident_batches.py::test_direct_spike_calls_never_take_identity_from_scalar_records[activation]",
     "tests/test_incident_batches.py::test_direct_spike_calls_never_take_identity_from_scalar_records[update]",
-    "tests/test_incident_batches.py::test_truncation_markers_must_match_the_retained_identity_and_note_total"
+    "tests/test_incident_batches.py::test_truncation_markers_must_match_the_retained_identity_and_note_total",
+    "tests/test_incident_batches.py::test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

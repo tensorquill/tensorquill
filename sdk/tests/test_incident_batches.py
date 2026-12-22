@@ -599,3 +599,21 @@ def test_truncation_markers_must_match_the_retained_identity_and_note_total():
         batch = batch_of(r)
         assert "invalid_evidence" in batch["incomplete"]
         assert batch["batch_hash"] == "v2:f68fa927b529f60f" and len(batch["references"]) == 2
+
+
+def test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step(tmp_path):
+    from tensorquill import sink
+
+    path = tmp_path / "batch.rank1.jsonl"
+    path.write_text("".join(json.dumps(row(i, rank=1, **(BAD if i == 5 else {}))) + "\n" for i in range(8)))
+    assert sink.write_stop_notice(path, run_id="batch", rank=1, attempt=101, reason="sink_error", step=7)
+    notice = sink.stop_notice_path(path)
+    notice.write_text(json.dumps({**json.loads(notice.read_text()), "step": -3}))
+    single = ev.write_evidence(tq.build_evidence(path), tmp_path / "single.evidence.json")
+    grouped = ev.write_evidence(ev.all_ranks_evidence(tmp_path), tmp_path / "group.evidence.json")
+    for where in (path, single, grouped):
+        source = mcp.Source(where)
+        detail = mcp.get_incident(source, {"id": "non_finite@5", "rank": 1})
+        assert "its step not readable from the stop notice" in detail["note"]
+        assert "the file's last stored step is 7" in detail["note"]
+        assert detail["incident"]["batch"]["rank"] == 1
