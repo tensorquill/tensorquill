@@ -1,6 +1,7 @@
 //! A batch's rows taken apart before they are kept: the scalar-only rows split from the step rows and checked for a
 //! `seq` ([`split_scalar_rows`], `drop_scalar_records_without_seq`), the attempts in the order their rows name them
-//! ([`attempts_in_row_order`], [`split_by_attempt`]), a negative step or `seq` refusing the batch whole, and the rows
+//! ([`attempts_in_row_order`], [`split_by_attempt`]), a negative step or `seq`, or a row of another run or rank
+//! ([`refuse_other_ranks`]), refusing the batch whole, and the rows
 //! newer than an attempt's watermarks ([`keep_new_rows`], [`keep_new_seqs`]); and a refused batch, counted in the rank's
 //! status and named to its sender ([`Ingest::batch_refused`], [`Ingest::confirm_refusal`], [`rows_refused`]). What a row
 //! must hold to be stored at all, the versions read and the drop and count of the rows that cannot be
@@ -388,13 +389,41 @@ pub(super) fn decoded_rows(batch: RecordBatch) -> Result<DecodedRows, Refused> {
     })
 }
 
+/// Refuses a batch that holds a row of another run or rank than the descriptor's, whole, before an attempt it names is
+/// placed in the rank's order. Until Dec 22, 2026 it was refused only as its rows were kept: the attempt of a row of
+/// another run then had its place, and could own the rank with nothing stored. Rows dropped before are not looked at.
+/// The columns are of their types and without nulls here: `drop_unstorable_rows` refused or dropped anything else.
+pub(super) fn refuse_other_ranks<'a>(
+    key: &Key,
+    pieces: impl IntoIterator<Item = &'a RecordBatch>,
+) -> Result<(), Status> {
+    for rows in pieces {
+        let run_ids = rows
+            .column_by_name("run_id")
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .ok_or_else(|| Status::invalid_argument("column `run_id` is missing or of the wrong type"))?;
+        let ranks = rows
+            .column_by_name("rank")
+            .and_then(|column| column.as_any().downcast_ref::<Int32Array>())
+            .ok_or_else(|| Status::invalid_argument("column `rank` is missing or of the wrong type"))?;
+        if run_ids.iter().any(|run_id| run_id != Some(key.0.as_str()))
+            || ranks.values().iter().any(|rank| *rank != key.1)
+        {
+            return Err(Status::invalid_argument(
+                "a row belongs to another run or rank than the descriptor",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The kept rows of a batch, their first and last step, the steps of the rows not kept, and those rows' places in
 /// the batch as given (for the proof, `ingest/proving.rs`).
 type NewRows = (RecordBatch, i64, i64, Vec<i64>, Vec<usize>);
 
 /// Drops rows whose step is not above `watermark` or above the rows before them. Returns
 /// the kept rows with their first and last step, and the step of every row dropped, in order.
-pub(super) fn keep_new_rows(key: &Key, batch: RecordBatch, watermark: Option<i64>) -> Result<NewRows, Status> {
+pub(super) fn keep_new_rows(batch: RecordBatch, watermark: Option<i64>) -> Result<NewRows, Status> {
     fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, Status> {
         batch
             .column_by_name(name)
@@ -403,14 +432,7 @@ pub(super) fn keep_new_rows(key: &Key, batch: RecordBatch, watermark: Option<i64
             .ok_or_else(|| Status::invalid_argument(format!("column `{name}` is missing, null or of the wrong type")))
     }
     let steps: &Int64Array = column(&batch, "step")?;
-    let run_ids: &StringArray = column(&batch, "run_id")?;
-    let ranks: &Int32Array = column(&batch, "rank")?;
     column::<Int32Array>(&batch, "schema_version")?;
-    if run_ids.iter().any(|run_id| run_id != Some(key.0.as_str())) || ranks.values().iter().any(|rank| *rank != key.1) {
-        return Err(Status::invalid_argument(
-            "a row belongs to another run or rank than the descriptor",
-        ));
-    }
     let mut mark = watermark;
     let mut first = None;
     let mut discarded = Vec::new();
@@ -442,22 +464,8 @@ type NewSeqs = (RecordBatch, i64, i64, u64, Vec<usize>);
 
 /// Drops scalar-only rows whose `seq` is not above `watermark` or above the rows before them
 /// (`WAVE_AL_CONTRACT.md` section 4.5), as `keep_new_rows` drops step rows by their step. Returns the
-/// kept rows with their first and last `seq`, and how many were dropped. The rows' run and rank must
-/// be the descriptor's, as for step rows.
-pub(super) fn keep_new_seqs(key: &Key, batch: RecordBatch, watermark: Option<i64>) -> Result<NewSeqs, Status> {
-    let run_ids = batch
-        .column_by_name("run_id")
-        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-        .ok_or_else(|| Status::invalid_argument("column `run_id` is missing or of the wrong type"))?;
-    let ranks = batch
-        .column_by_name("rank")
-        .and_then(|column| column.as_any().downcast_ref::<Int32Array>())
-        .ok_or_else(|| Status::invalid_argument("column `rank` is missing or of the wrong type"))?;
-    if run_ids.iter().any(|run_id| run_id != Some(key.0.as_str())) || ranks.values().iter().any(|rank| *rank != key.1) {
-        return Err(Status::invalid_argument(
-            "a row belongs to another run or rank than the descriptor",
-        ));
-    }
+/// kept rows with their first and last `seq`, and how many were dropped.
+pub(super) fn keep_new_seqs(batch: RecordBatch, watermark: Option<i64>) -> Result<NewSeqs, Status> {
     let seqs = batch
         .column_by_name(SEQ_COLUMN)
         .and_then(|column| column.as_any().downcast_ref::<Int64Array>())

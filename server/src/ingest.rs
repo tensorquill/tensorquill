@@ -117,7 +117,10 @@ pub use decode::{decode_put, DecodedBatch};
 
 mod rows;
 pub use rows::SEQ_COLUMN;
-use rows::{decoded_rows, drop_scalar_records_without_seq, keep_new_rows, keep_new_seqs, refused_at, rows_refused};
+use rows::{
+    decoded_rows, drop_scalar_records_without_seq, keep_new_rows, keep_new_seqs, refuse_other_ranks, refused_at,
+    rows_refused,
+};
 
 mod metadata;
 use metadata::{end_keys, keepalive_of};

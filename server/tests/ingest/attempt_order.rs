@@ -731,3 +731,43 @@ async fn a_negative_sender_attempt_is_refused_and_places_nothing() {
     assert_eq!(attempts_json(root, run), [A], "nothing of the refused batch is placed");
     server.ingest.shutdown().await.unwrap();
 }
+
+/// A row of another run or rank, of either kind, refuses its batch whole: no attempt a row of it names is placed, and the
+/// attempt that is sending goes on moving the rank's last step. The sender names no `sender_attempt`.
+#[tokio::test]
+async fn a_batch_refused_for_a_row_of_another_run_or_rank_places_nothing() {
+    let another_rank = |mut row: Value| {
+        row["rank"] = json!(1);
+        row
+    };
+    for (case, foreign) in [
+        ("run", step_row("other", B, 7)),
+        ("rank", another_rank(step_row("foreign_rank", B, 7))),
+        ("scalar_run", scalar_row("other", B, 7, 0, 1.0)),
+        (
+            "scalar_rank",
+            another_rank(scalar_row("foreign_scalar_rank", B, 7, 0, 1.0)),
+        ),
+    ] {
+        let run = format!("foreign_{case}");
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let server = start(root).await;
+        let steps = |steps: std::ops::Range<i64>| -> Vec<Value> { steps.map(|step| step_row(&run, A, step)).collect() };
+        send(&server, &run, None, vec![batch(&steps(0..5))]).await;
+        let mut put = open(&server.address, &run, schema(), None).await;
+        put.send(batch(&[steps(5..7), vec![foreign]].concat()), 8).await;
+        let refused = put.reply().await.expect_err(case);
+        assert_eq!(refused.code(), tonic::Code::InvalidArgument, "{case}: {refused}");
+        assert_eq!(attempts_json(root, &run), [A], "{case}");
+        send(&server, &run, None, vec![batch(&steps(5..20))]).await;
+        assert_eq!(part_steps(root, &run, A), (0..20).collect::<Vec<_>>(), "{case}");
+        let rank = rank_entry(&server.ingest, &run);
+        assert_eq!(
+            (&rank["attempt"], &rank["last_step"], &rank["superseded_rows"]),
+            (&json!(A), &json!(19), &Value::Null),
+            "{case}: {rank}"
+        );
+        server.ingest.shutdown().await.unwrap();
+    }
+}
