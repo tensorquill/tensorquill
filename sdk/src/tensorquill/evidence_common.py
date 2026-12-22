@@ -208,17 +208,59 @@ def _without_batch_references(batch):
     return {**batch, "references": [], "incomplete": [*reasons, "references_unavailable", "references_limited"]}
 
 
-def _member_batches(incident, group=None):
-    """Only a group's own members can supply their saved batches, including in older evidence."""
+def _saved_batch(batch, rank, step):
+    """A saved projection must name its own incident and be safe to display in full."""
+    if not isinstance(batch, dict) or set(batch) != {
+        "rank", "attempt", "step", "step_skipped", "microbatches", "train_batches", "batch_hash", "references", "incomplete"
+    }:
+        return None
+    if (type(rank) is not int or type(step) is not int or batch["rank"] != rank or batch["step"] != step
+            or any(type(batch[k]) is not int or batch[k] < 0 for k in ("rank", "attempt", "step"))):
+        return None
+    for count in (batch["microbatches"], batch["train_batches"]):
+        if count is not None and (type(count) is not int or count < 0):
+            return None
+    digest, refs, reasons = batch["batch_hash"], batch["references"], batch["incomplete"]
+    if (type(batch["step_skipped"]) not in (bool, type(None))
+            or digest is not None and not _batch_digest(digest)
+            or not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons)
+            or not isinstance(refs, list) or len(refs) > 16):
+        return None
+    if refs and _batch_references({"microbatches": refs}, batch["train_batches"] or 0, set()) != refs:
+        return None
+    if not reasons and (not digest or not refs or len(refs) != batch["microbatches"]
+                        or len(refs) != batch["train_batches"]):
+        return None
+    return batch
+
+
+def _checked_batch_incident(incident, rank):
+    if (incident.get("kind") in _BATCH_KINDS and "batch" in incident
+            and _saved_batch(incident["batch"], rank, incident.get("step")) is None):
+        return {k: v for k, v in incident.items() if k != "batch"}
+    return incident
+
+
+def _batch_digest(value):
+    return isinstance(value, str) and re.fullmatch(r"(?:v[23]:)?[0-9a-fA-F]{16}", value) is not None
+
+
+def _member_batches(incident, group, rank):
+    """Use the evidence's rank for one report and each member's rank for a group."""
+    step = incident.get("step")
     batches = {}
-    if group:
-        for batch in group.get("batches_by_rank") or ():
-            if isinstance(batch, dict) and type(batch.get("rank")) is int and batch.get("step") == group.get("step"):
-                batches[batch["rank"]] = batch
-    first = incident.get("batch")
-    if isinstance(first, dict) and first.get("step") == incident.get("step") and type(first.get("rank")) is int:
-        if not group or group.get("incident_rank") == first["rank"]:
-            batches[first["rank"]] = first
+    if group is not None:
+        rank = group.get("incident_rank")
+        if group.get("step") != step:
+            return {}
+        members = group.get("batches_by_rank")
+        for entry in members if isinstance(members, list) else ():
+            number = entry.get("rank") if isinstance(entry, dict) else None
+            if number in group["ranks"] and _saved_batch(entry, number, step) is not None:
+                batches[number] = entry
+    first = _saved_batch(incident.get("batch"), rank, step)
+    if first is not None and (group is None or rank in group["ranks"]):
+        batches[rank] = first
     return batches
 
 
@@ -331,7 +373,7 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
     if (trained and trained == batches and (total is None or trained <= total)
             and not reasons.intersection({"invalid_evidence", "unreadable_evidence", "non_training_notes"})):
         value = data.get("batch_hash")
-        if isinstance(value, str) and re.fullmatch(r"(?:v[23]:)?[0-9a-fA-F]{16}", value):
+        if _batch_digest(value):
             digest = value
         elif value is not None:
             reasons.add("invalid_evidence")

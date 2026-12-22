@@ -108,7 +108,9 @@ def _entries(opened: Mapping[str, Any]) -> list[dict[str, Any]]:
     evidence = opened["evidence"]
     found: list[dict[str, Any]] = []
     if opened["shape"] == "rank":
-        found += [{"incident": i} for i in evidence.get("incidents") or () if isinstance(i, dict)]
+        # Trigger lookup also enumerates incidents, without opening an MCP source.
+        found += [{"incident": i, "rank": opened.get("source", {}).get("rank")}
+                  for i in evidence.get("incidents") or () if isinstance(i, dict)]
     else:
         for group in evidence.get("incident_groups") or ():
             if isinstance(group, dict) and isinstance(group.get("incident"), dict):
@@ -137,13 +139,13 @@ def _select_batch(entry, rank, target, answer):
     """Use the requested member's attribution even when another rank supplies the numbers."""
     incident = entry["incident"]
     group = entry.get("group")
-    batch = incident.get("batch")
+    member = entry.get("rank")
     if group:
         representative = group.get("incident_rank")
         member = representative if rank is None else rank
-        batch = _ev_common._member_batches(incident, group).get(member) if member in group.get("ranks", ()) else None
         if member != representative and member in group.get("ranks", ()):
             answer["note"] = f"Measurements are from rank {representative}. Batch attribution is for rank {member}."
+    batch = _ev_common._member_batches(incident, group, entry.get("rank")).get(member)
     if batch is None:
         target.pop("batch", None)
         answer["note"] = " ".join(filter(None, (answer.get("note"), _ev_common._BATCH_UNAVAILABLE)))

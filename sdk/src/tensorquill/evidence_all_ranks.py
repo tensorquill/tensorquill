@@ -272,6 +272,7 @@ def _group_incidents(
         for incident in looks[number]["report"]["incidents"]:
             if not isinstance(incident, dict) or "kind" not in incident:
                 continue
+            incident = _ev_common._checked_batch_incident(incident, number)
             identity = _incident_identity(incident)
             if identity in counted:
                 continue
@@ -401,9 +402,7 @@ def _group_incidents(
         })
         if len(group["ranks"]) > 1 and group["kind"] in _ev_common._BATCH_KINDS:
             out[-1]["batches_by_rank"] = [
-                batch for rank, member in zip(group["ranks"], group["members"])
-                if isinstance(batch := member.get("batch"), dict)
-                and batch.get("rank") == rank and batch.get("step") == group["step"]
+                member["batch"] for member in group["members"] if "batch" in member
             ]
     return out
 

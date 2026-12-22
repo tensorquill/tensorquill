@@ -33,6 +33,7 @@ from . import evidence_status as _ev_status
 from . import evidence_replica as _ev_replica
 from . import evidence_whole as _ev_whole
 from . import evidence_all_ranks as _ev_all_ranks
+from . import evidence_rank as _ev_rank
 
 
 def stopped_stacks_line(found: Mapping[str, Any] | None) -> str | None:
@@ -1140,14 +1141,14 @@ def _batch_lines(incident, group=None, rank=None):
         return []
     indent = "    " if group else "  "
     ranks = group["ranks"] if group else [rank]
-    batches = _ev_common._member_batches(incident, group)
+    batches = _ev_common._member_batches(incident, group, rank)
     lines = []
     for number in ranks:
         if rank is not None and number != rank:
             continue
         b = batches.get(number)
-        if not b or b.get("rank") != number or b.get("step") != incident.get("step"):
-            lines.append(f"{indent}Rank {number}. {_ev_common._BATCH_UNAVAILABLE}")
+        if b is None:
+            lines.append(f"{indent}Rank {number if number is not None else 0}. {_ev_common._BATCH_UNAVAILABLE}")
             continue
         label = f"Batch for rank {number}, attempt {b['attempt']}, step {b['step']}"
         if b["step_skipped"]:
@@ -1208,7 +1209,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines.append(incident_line(incident))
             lines += _scalar_lines(incident)
             lines += _proven_lines(incident, "  ")
-            lines += _batch_lines(incident, rank=evidence.get("rank", 0))
+            lines += _batch_lines(incident, rank=_ev_rank.judged_rank(evidence))
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None

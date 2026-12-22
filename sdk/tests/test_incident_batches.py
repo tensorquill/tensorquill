@@ -499,3 +499,40 @@ def test_a_413_sheds_attribution_before_any_original_incident(tmp_path, monkeypa
     assert not state.pending
     assert "batch" in hit(sent[0])
     assert sent[-1] == json.loads(judge.report_body(bare))
+
+
+def test_saved_batches_need_the_affected_rank_step_and_complete_shape(tmp_path):
+    expected = batch_of(row(10, sample=987654))
+    for index, bad in enumerate((dict(expected, rank=1), dict(expected, step=11),
+                                 dict(expected, rank=False), dict(expected, attempt=None),
+                                 {"rank": 0, "step": 10}, dict(expected, incomplete=[None]),
+                                 dict(expected, references=[{"mb": 0, "ref": {"text": "987654"}}]))):
+        evidence = tq.build_evidence([row(10, **BAD)])
+        hit(evidence)["batch"] = bad
+        source = mcp.Source(ev.write_evidence(evidence, tmp_path / f"bad{index}.evidence.json"))
+        [listed] = mcp.list_incidents(source, {})["incidents"]
+        answer = mcp.get_incident(source, {"id": listed["id"]})
+        for item in (listed, answer["incident"]):
+            assert "batch" not in item
+            assert item["kind"] == "non_finite" and item["step"] == 10
+        for text in (ev.incident_summary(evidence), listed["note"], answer["note"]):
+            assert "Batch attribution unavailable" in text and "987654" not in text
+        assert "987654" not in json.dumps(answer)
+        group = ev.combine_rank_evidence({0: evidence, 1: tq.build_evidence([row(10, rank=1, **BAD)])})
+        [shared] = group["incident_groups"]
+        assert "batch" not in shared["incident"]
+        assert [b["rank"] for b in shared["batches_by_rank"]] == [1]
+
+    # A stored report that falls behind is still visible in rank detail.
+    from test_capture_stopped_every_reader import _run
+
+    folder = _run(tmp_path / "store", "batch", "X")
+    rank = folder / "rank=1"
+    path = rank / "incidents.json"
+    report = json.loads(path.read_text())
+    hit(report)["batch"] = batch_of(row(5, rank=0, sample=987654))
+    path.write_text(json.dumps(report))
+    assert "batch" not in hit(ev.read_server_report(rank)["report"])
+    (rank / "attempt=1" / "part-8-9.parquet").write_bytes(b"")
+    status = mcp.get_all_ranks_status(mcp.Source(folder), {"rank": 1})
+    assert "987654" not in json.dumps(status)
