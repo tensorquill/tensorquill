@@ -82,9 +82,18 @@ export function verdictLines(options) {
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
   if (!standing.reported && (options.ranks || []).some(reportMatchesAttempt)) {
-    const peers = options.ranks.filter((rank) => !reportMatchesAttempt(rank)).map((rank) => rank.rank);
+    const earlier = [];
+    const missing = [];
+    for (const rank of options.ranks) {
+      if (reportMatchesAttempt(rank)) continue;
+      if (rank.entry && typeof rank.report?.last_step === "number" && rank.report.attempt !== (rank.entry.attempt ?? 0)) {
+        earlier.push(rank.rank);
+      } else missing.push(rank.rank);
+    }
     detector = "Capture stopped. No rank has a current report from the judge. Later coverage is unknown.";
-    if (peers.length) detector += " No matching report for " + rankList(peers) + ".";
+    if (earlier.length) detector += " " + capital(rankList(earlier)) + (earlier.length === 1 ? " has a report" : " have reports") +
+      " of an earlier attempt.";
+    if (missing.length) detector += " No matching report for " + rankList(missing) + ".";
   } else if (!standing.reported) detector = noJudge;
   else if (detected.length) {
     detector = withClause(verdictSentence({ incidents: detected, parts, first, last }));

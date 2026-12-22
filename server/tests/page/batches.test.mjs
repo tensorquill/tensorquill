@@ -36,6 +36,12 @@ export const tests = {
     current.ranks.push({ rank: 1, report: null });
     run.draw(target, current, { view: "run", run: "r" }, null);
     assert.match(target.querySelector(".verdict").textContent, /rank 1/i);
+    current.ranks.push({ rank: 2, report: { attempt: 33, last_step: 9 }, entry: { attempt: 66 } });
+    run.draw(target, current, { view: "run", run: "r" }, null);
+    const verdict = target.querySelector(".verdict").textContent;
+    assert.match(verdict, /No matching report for rank 1\./);
+    assert.match(verdict, /rank 2 has a report of an earlier attempt/i);
+    assert.doesNotMatch(verdict, /rank 0 has a report of an earlier attempt/i);
 
     run.draw(target, data({ ...stopped, attempt: 77 }), { view: "run", run: "r" }, null);
     assert.match(target.textContent, /earlier attempt/);
