@@ -252,6 +252,48 @@ fn a_value_in_a_column_only_one_side_has_makes_the_rows_incomparable() {
     );
 }
 
+/// A null is no value whatever the column's type, also where Arrow keeps the null outside the column's own null buffer:
+/// a column of the null type, which pyarrow makes of a list of `None` with no type given, and a run-end encoded one.
+/// Until Dec 22, 2026 a row sent again was unproven when one of its two sends had such a column and the other had not.
+#[test]
+fn a_null_of_any_type_in_a_column_only_one_side_has_is_no_value() {
+    use arrow::array::{new_null_array, ArrayRef, Int32Array, RunArray, StringArray};
+    use arrow::datatypes::{DataType, Field, Int32Type, Schema};
+    let bare = rows(&[line(0, r#","grad_norm":0.5"#), line(1, r#","grad_norm":0.5"#)]);
+    let with = |column: ArrayRef| {
+        let mut fields: Vec<Field> = bare
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| field.as_ref().clone())
+            .collect();
+        fields.push(Field::new("note", column.data_type().clone(), true));
+        let mut columns = bare.columns().to_vec();
+        columns.push(column);
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+    };
+    let runs = |second: Option<&str>| -> ArrayRef {
+        let values = StringArray::from(vec![None, second]);
+        Arc::new(RunArray::<Int32Type>::try_new(&Int32Array::from(vec![1, 2]), &values).unwrap())
+    };
+    for column in [
+        new_null_array(&DataType::Float64, 2),
+        new_null_array(&DataType::Utf8, 2),
+        new_null_array(&DataType::Null, 2),
+        runs(None),
+    ] {
+        let kind = column.data_type().clone();
+        assert_eq!(
+            compared(&bare, &with(column.clone())),
+            [Compared::Same; 2],
+            "sent as {kind}"
+        );
+        assert_eq!(compared(&with(column), &bare), [Compared::Same; 2], "stored as {kind}");
+    }
+    let half = with(runs(Some("a value")));
+    assert_eq!(compared(&bare, &half), [Compared::Same, Compared::Incomparable]);
+}
+
 /// JSON text is compared as text: an `extra_json` whose keys come in another order is another row. The sender and the
 /// folder route both write it with its keys sorted (`flight._json`, and the case "extra_json keys in another order"
 /// above), so an honest replay of one line never meets it; a sender that does not sort them would.

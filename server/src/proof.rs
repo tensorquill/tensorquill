@@ -27,6 +27,7 @@ use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array};
 use arrow::datatypes::{DataType, Fields, Schema};
+use arrow::buffer::NullBuffer;
 use arrow::record_batch::RecordBatch;
 
 pub use crate::storage::{PLACE_COLUMNS, RECORD_SHA256};
@@ -584,11 +585,13 @@ fn duplicate_in_type(data_type: &DataType) -> Option<&str> {
 }
 
 /// The columns of two batches matched by name for a comparison, the five of the proof left out: those both have
-/// (of one type each), and those only one side has.
+/// (of one type each), and the nulls of those only one side has, as `Array::logical_nulls` gives them: a column of
+/// Arrow's null type, and one whose nulls are in its runs or its dictionary, has no null buffer of its own, which is
+/// all `Array::is_valid` looks at.
 struct Columns {
     shared: Vec<(ArrayRef, ArrayRef)>,
-    only_stored: Vec<ArrayRef>,
-    only_sent: Vec<ArrayRef>,
+    only_stored: Vec<Option<NullBuffer>>,
+    only_sent: Vec<Option<NullBuffer>>,
 }
 
 impl Columns {
@@ -615,12 +618,12 @@ impl Columns {
             match sent.column_by_name(field.name()) {
                 Some(these) if these.data_type() != field.data_type() => return None,
                 Some(these) => columns.shared.push((stored.column(at).clone(), these.clone())),
-                None => columns.only_stored.push(stored.column(at).clone()),
+                None => columns.only_stored.push(stored.column(at).logical_nulls()),
             }
         }
         for (at, field) in sent.schema().fields().iter().enumerate() {
             if kept(field.name()) && stored.column_by_name(field.name()).is_none() {
-                columns.only_sent.push(sent.column(at).clone());
+                columns.only_sent.push(sent.column(at).logical_nulls());
             }
         }
         Some(columns)
@@ -628,8 +631,9 @@ impl Columns {
 
     /// Whether a column only one side has holds a value (not null) in the row of that side.
     fn one_sided(&self, stored_row: usize, sent_row: usize) -> bool {
-        self.only_stored.iter().any(|column| column.is_valid(stored_row))
-            || self.only_sent.iter().any(|column| column.is_valid(sent_row))
+        let holds = |nulls: &Option<NullBuffer>, row| nulls.as_ref().is_none_or(|nulls| nulls.is_valid(row));
+        self.only_stored.iter().any(|nulls| holds(nulls, stored_row))
+            || self.only_sent.iter().any(|nulls| holds(nulls, sent_row))
     }
 }
 
