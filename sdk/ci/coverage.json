@@ -13925,7 +13925,17 @@
       "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[packed violations]",
       "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[packed unavailable]",
       "tests/test_detector_rules_cases.py::test_an_evidence_case_gives_what_the_page_expects[packed_missing_reset]",
-      "tests/test_capture_never_raises.py::test_unreadable_batch_keeps_the_next_note_and_partial_coverage"
+      "tests/test_capture_never_raises.py::test_unreadable_batch_keeps_the_next_note_and_partial_coverage",
+      "tests/test_packed_targets.py::test_failed_pinned_copy_skips_packed_device_counts",
+      "tests/test_packed_targets.py::test_corrupt_metadata_is_local_to_the_dependent_comparison",
+      "tests/test_packed_targets.py::test_ambiguous_note_order_does_not_invent_missing_notes",
+      "tests/test_packed_targets.py::test_reading_occupancy_is_independent_of_labels",
+      "tests/test_packed_targets.py::test_surviving_layout_source_still_proves_the_second_row",
+      "tests/test_packed_targets.py::test_disabled_and_stopped_sessions_ignore_packed_declarations",
+      "tests/test_packed_targets.py::test_batch_capture_preserves_job_signal_exceptions",
+      "tests/test_packed_targets.py::test_missing_inputs_report_independent_gaps",
+      "tests/test_packed_targets.py::test_unsafe_devices_leave_only_the_dependent_comparisons_unavailable",
+      "tests/test_packed_targets.py::test_unread_note_ownership_and_gap_summaries"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
