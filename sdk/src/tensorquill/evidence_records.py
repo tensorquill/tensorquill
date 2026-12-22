@@ -713,29 +713,31 @@ def _read_part(path: Path) -> list[dict[str, Any]]:
         column = _column_not_read(table)
         if column is None:
             raise
-        raise MalformedRecordError(column.name, column.type, str(path), "a type this SDK does not read, so no row of the"
-                                   " part is read") from error
+        raise MalformedRecordError(column.name, column.type, str(path), "a type, or a value of it, that this SDK does not"
+                                   " read, so no row of the part is read") from error
 
 
-_NOT_READ = (TypeError, ValueError, AttributeError, LookupError, NotImplementedError)
+_NOT_READ = (TypeError, ValueError, AttributeError, LookupError, NotImplementedError, OverflowError)
 
 
 def _column_not_read(table: Any) -> Any:
-    """The column of a part (its Arrow field) that no record can be made with, by its type: a sender other than the
-    SDK's can send one, and the server stores it. Found by reading the part again with one column more each time, the
-    identity columns first (and `probe_json`, which the probe's other columns are read into). None when it is one of the
-    first."""
+    """The column of a part (its Arrow field) that no record can be made with, by its type or a value (a time past the
+    year 9999): a sender other than the SDK's can send one, and the server stores it. Found by reading the part again
+    with one column more each time, after the identity columns alone `probe_json`, which the probe's other columns are read
+    into. None when the identity columns alone cannot be read."""
     from .flight_rows import _KEY_COLUMNS, row_to_record
 
-    first = (*_KEY_COLUMNS, "probe_json")
-    read = [at for at, name in enumerate(table.column_names) if name in first]
-    for at in sorted(set(range(table.num_columns)) - set(read)):
-        read.append(at)
+    names = table.column_names
+    read = [at for at, name in enumerate(names) if name in _KEY_COLUMNS]
+    others = sorted(set(range(len(names))) - set(read), key=lambda at: (names[at] != "probe_json", at))
+    for at in (None, *others):
+        if at is not None:
+            read.append(at)
         try:
             for row in table.select(read).to_pylist():
                 row_to_record(row)
         except _NOT_READ:
-            return table.schema.field(at)
+            return None if at is None else table.schema.field(at)
     return None
 
 
