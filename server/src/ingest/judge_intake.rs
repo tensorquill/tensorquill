@@ -41,7 +41,7 @@ use futures::StreamExt;
 use serde_json::{json, Value};
 
 use super::{behind, folder_key, locked, reported, Comeback, Ingest, Key, Stored, RESTORE_CONCURRENCY};
-use crate::judge::{check_cross_rank, read_report, with_attempt_order, JudgeIntake, Refusal};
+use crate::judge::{check_cross_rank, read_report, with_attempt_order, JudgeIntake, Refusal, CROSS_RANK_KEYS};
 use crate::storage::StoredParts;
 use crate::watchdog::RankReport;
 
@@ -57,18 +57,27 @@ pub(super) struct IntakeRun {
     pub(super) given: bool,
 }
 
-/// The cross-rank fields of a status written before, as the judge gives them: none when it has none of
-/// them, or when they are not in the shapes the judge's object must have.
+/// Where a status holds the keys of the cross-rank object that the server does not read, as they were given: under
+/// one key of their own, since a status has keys of its own that one of them could name.
+const UNREAD: &str = "cross_rank_unread";
+
+/// The cross-rank fields of a status written before, as the judge gives them, the keys the server does not read
+/// among them: none when it has none of them, or when they are not in the shapes the judge's object must have.
 fn cross_rank_of_status(status: &Value) -> Option<Value> {
     let fields = ["duplicate_batches", "ranks_compared", "replica"];
     if !fields.iter().any(|key| status.get(key).is_some()) {
         return None;
     }
-    let object = json!({
+    let mut object = json!({
         "duplicate_batches": status.get("duplicate_batches").cloned().unwrap_or(Value::Null),
         "ranks_compared": status.get("ranks_compared").cloned().unwrap_or_else(|| json!([])),
         "replica": status.get("replica").cloned().unwrap_or(Value::Null),
     });
+    for (key, value) in status.get(UNREAD).and_then(Value::as_object).into_iter().flatten() {
+        if !CROSS_RANK_KEYS.contains(&key.as_str()) {
+            object[key] = value.clone();
+        }
+    }
     check_cross_rank(&object).is_ok().then_some(object)
 }
 
@@ -393,7 +402,8 @@ impl Ingest {
     /// The run's cross-rank object from the judge, written into `status` in the shapes a status carries them:
     /// `ranks_compared` always, `replica` and `duplicate_batches` when they are objects (omitted when null, as
     /// a status with no cross-rank object omits them), and the status's `incidents` again when
-    /// `duplicate_batches` is one; `replica_version` is the object's version, for the status's signature. False
+    /// `duplicate_batches` is one; the keys the server does not read, when there are any, together under
+    /// `cross_rank_unread`; `replica_version` is the object's version, for the status's signature. False
     /// when the intake holds none for the run.
     pub(super) fn cross_rank_into(&self, run_id: &str, status: &mut Value) -> bool {
         if !self.config.judge_intake {
@@ -411,6 +421,16 @@ impl Ingest {
         if object["duplicate_batches"].is_object() {
             status["duplicate_batches"] = object["duplicate_batches"].clone();
             status["incidents"] = json!(crate::watchdog::incidents(status));
+        }
+        let unread: serde_json::Map<String, Value> = object
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| !CROSS_RANK_KEYS.contains(&key.as_str()))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        if !unread.is_empty() {
+            status[UNREAD] = Value::Object(unread);
         }
         true
     }

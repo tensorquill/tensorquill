@@ -506,15 +506,17 @@ pub fn with_attempt_order(mut text: Vec<u8>, kind: &str) -> Vec<u8> {
     text
 }
 
-/// The keys of a cross-rank object (I6).
+/// The keys of a cross-rank object that the server reads (I6).
 pub const CROSS_RANK_KEYS: [&str; 3] = ["duplicate_batches", "ranks_compared", "replica"];
 
 /// The shape a cross-rank object must have (I6), in the shapes a status carries them and its readers read
 /// them (`_ranks_compared`, `detect_watchdog_incidents` and `_replica_from_status` in `evidence.py`): a JSON
-/// object with exactly [`CROSS_RANK_KEYS`]; `duplicate_batches` an object or null; `ranks_compared` a list of
+/// object with [`CROSS_RANK_KEYS`]; `duplicate_batches` an object or null, with no `kind` of its own but that
+/// one (it is listed as the incident of that kind, whose place another would take); `ranks_compared` a list of
 /// ranks (integers from 0); `replica` null or an object with `steps` and `replica_drift` lists and a finite
 /// number `tolerance` (a `replica` without them is one Python's reader calls unreadable). The first key wrong
-/// is named.
+/// is named. Any other key is taken as it is and kept apart from what the server reads
+/// (`cross_rank_unread` in the status), as a rank's report keeps the keys the server does not read.
 pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
     let Some(members) = object.as_object() else {
         return Err(Refusal::bad("the cross-rank object is not a JSON object"));
@@ -524,13 +526,15 @@ pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
             return Err(Refusal::bad(format!("`{key}` is missing (null when there is none)")));
         }
     }
-    if let Some(other) = members.keys().find(|key| !CROSS_RANK_KEYS.contains(&key.as_str())) {
-        return Err(Refusal::bad(format!(
-            "`{other}` is not a key of the cross-rank object (duplicate_batches, ranks_compared, replica)"
-        )));
-    }
-    if !(object["duplicate_batches"].is_null() || object["duplicate_batches"].is_object()) {
+    let duplicates = &object["duplicate_batches"];
+    if !(duplicates.is_null() || duplicates.is_object()) {
         return Err(Refusal::bad("`duplicate_batches` must be an object or null"));
+    }
+    if duplicates.get("kind").is_some_and(|kind| kind != "duplicate_batches") {
+        return Err(Refusal::bad(
+            "`kind` in `duplicate_batches` must be \"duplicate_batches\" where it is given: the status lists the object as \
+             that incident",
+        ));
     }
     let ranks_ok = object["ranks_compared"].as_array().is_some_and(|ranks| {
         ranks.iter().all(|rank| {
@@ -559,6 +563,7 @@ pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const GOOD: &str = r#"{"schema_version":1,"source":"tensorquill-server","run_id":"r","rank":0,"attempt":2,"last_step":9,
         "incidents":[{"kind":"grad_spike","x":{"kind":1}},{"kind":"non_finite"}],"not_checked":[{"check":"a"},{"no":1},3],
@@ -675,6 +680,29 @@ mod tests {
         let read: Value = serde_json::from_slice(&text).unwrap();
         assert_eq!(read["attempt_order"], "first_seen");
         assert_eq!(read["a"], 1);
+    }
+
+    #[test]
+    fn duplicate_batches_may_name_no_other_kind() {
+        let checked = |duplicates: Value| {
+            check_cross_rank(&json!({"duplicate_batches": duplicates, "ranks_compared": [0, 1], "replica": null}))
+                .map_err(|refusal| refusal.message)
+        };
+        for kind in [
+            json!("job_stalled"),
+            json!(null),
+            json!(7),
+            json!(["duplicate_batches"]),
+        ] {
+            let refused = checked(json!({"step": 3, "ranks": [0, 1], "kind": kind})).unwrap_err();
+            assert!(refused.contains("`kind`"), "{kind}: {refused}");
+        }
+        assert_eq!(
+            checked(json!({"step": 3, "ranks": [0, 1], "kind": "duplicate_batches"})),
+            Ok(())
+        );
+        assert_eq!(checked(json!({"step": 3, "ranks": [0, 1]})), Ok(()));
+        assert_eq!(checked(json!(null)), Ok(()));
     }
 
     #[test]

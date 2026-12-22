@@ -135,7 +135,7 @@ pub fn run_status(
         .zip(&states)
         .map(|((rank, p), state)| {
             let held = p.held_as(*state);
-            let quiet = p.quiet_seconds(*state, now);
+            let quiet = p.quiet_seconds(*state, now, config);
             let critical = p.critical_after(held.unwrap_or(*state), config);
             let severity = match state {
                 RankState::Silent | RankState::Lost | RankState::Unresponsive => {

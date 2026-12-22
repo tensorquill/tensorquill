@@ -457,13 +457,18 @@ impl Progress {
             };
         }
         if self.capture_stopped.is_some() {
-            let beating = self
-                .heartbeat_age(now)
-                .is_some_and(|age| age <= self.stale_after(config));
+            let stale = self.stale_after(config);
+            let beating = self.heartbeat_age(now).is_some_and(|age| age <= stale);
             match self.stream {
                 Stream::Finished => return RankState::CaptureStopped,
                 _ if beating => return RankState::CaptureStopped,
-                Stream::Open => return RankState::Unresponsive,
+                Stream::Open => {
+                    return if self.stopped_capture_quiet(now) <= stale {
+                        RankState::CaptureStopped
+                    } else {
+                        RankState::Unresponsive
+                    };
+                }
                 Stream::Dropped => {}
             }
         }
@@ -486,9 +491,9 @@ impl Progress {
             }
             Stream::Open => {
                 let heartbeat = self.heartbeat_age(now);
-                let frozen = self.last_heartbeat.is_some_and(|at| {
-                    now.saturating_duration_since(self.from(at)).as_secs_f64() > self.stale_after(config)
-                });
+                let frozen = self
+                    .unheard_seconds(now)
+                    .is_some_and(|unheard| unheard > self.stale_after(config));
                 if self.no_batch() {
                     if frozen {
                         return RankState::Unresponsive;
@@ -530,17 +535,38 @@ impl Progress {
     /// A pause is alive while its work counter keeps moving, or, if it never reports one, until
     /// `pause_limit`. A counter that has stopped for a whole threshold is a stuck pause.
     fn pause_is_alive(&self, now: Instant, config: &WatchdogConfig) -> bool {
+        self.pause_quiet(now, config) <= self.threshold(config)
+    }
+
+    /// Seconds a pause has shown no work, counted so that it stops being alive a threshold into them, as a rank in
+    /// training does: since its counter last moved, or, if it never reports one, from a threshold before
+    /// `pause_limit` runs out (below zero until then).
+    fn pause_quiet(&self, now: Instant, config: &WatchdogConfig) -> f64 {
         let still = now.saturating_duration_since(self.from(self.work_moved)).as_secs_f64();
-        let age = now.saturating_duration_since(self.from(self.phase_since)).as_secs_f64();
-        if still <= self.threshold(config) {
-            return true;
+        if self.work_moved > self.phase_since {
+            return still;
         }
-        age <= config.pause_limit.as_secs_f64() && self.work_moved <= self.phase_since
+        let age = now.saturating_duration_since(self.from(self.phase_since)).as_secs_f64();
+        still.min(age - config.pause_limit.as_secs_f64() + self.threshold(config))
     }
 
     pub(super) fn heartbeat_age(&self, now: Instant) -> Option<f64> {
         self.last_heartbeat
             .map(|at| now.saturating_duration_since(at).as_secs_f64())
+    }
+
+    /// Seconds without a heartbeat, none of them from before a restart: what a beat is called stale by. None for a
+    /// rank that has sent none.
+    fn unheard_seconds(&self, now: Instant) -> Option<f64> {
+        self.last_heartbeat
+            .map(|at| now.saturating_duration_since(self.from(at)).as_secs_f64())
+    }
+
+    /// Seconds a rank whose capture stopped has not been heard, none of them from before a restart: a rank that has
+    /// sent no heartbeat has that long from when it was first seen.
+    fn stopped_capture_quiet(&self, now: Instant) -> f64 {
+        let heard = self.from(self.last_heartbeat.unwrap_or(self.created));
+        now.saturating_duration_since(heard).as_secs_f64()
     }
 
     /// Three heartbeat intervals, and at least 30 seconds (or half the silence floor, if that is
@@ -555,11 +581,19 @@ impl Progress {
     /// silent or unresponsive before its first stored batch has made none: the time since its
     /// counter last moved, or since its last sign of work if it has not taken a training step.
     /// (Until Nov 19, 2026 an unresponsive one counted from when the rank was first seen, and
-    /// went from `starting` to `critical` with no warning: RS08.)
-    pub(super) fn quiet_seconds(&self, state: RankState, now: Instant) -> f64 {
+    /// went from `starting` to `critical` with no warning: RS08.) One called so in a declared pause was alive in it
+    /// until then: the time is the pause's own ([`pause_quiet`](Self::pause_quiet)), or since its last heartbeat when
+    /// those stopped first, so a pause that hangs is a warning first and critical as long after that as a hung step
+    /// is (decided Dec 22, 2026; until then it was counted from the last step before the pause, and critical at once).
+    /// One whose capture stopped stores no more steps and is well while it is heard: the time is since it last was.
+    pub(super) fn quiet_seconds(&self, state: RankState, now: Instant, config: &WatchdogConfig) -> f64 {
+        let stopped = matches!(state, RankState::Silent | RankState::Unresponsive);
+        if self.stream == Stream::Open && stopped && self.capture_stopped.is_some() {
+            return self.stopped_capture_quiet(now);
+        }
         let since = match self.stream {
             Stream::Dropped => self.held.map_or(self.last_change, |(_, since)| since),
-            Stream::Open if matches!(state, RankState::Silent | RankState::Unresponsive) && self.no_batch() => {
+            Stream::Open if stopped && self.no_batch() => {
                 if self.stepped {
                     self.work_moved
                 } else {
@@ -568,7 +602,16 @@ impl Progress {
             }
             _ => self.silence_since(),
         };
-        now.saturating_duration_since(self.from(since)).as_secs_f64()
+        let quiet = now.saturating_duration_since(self.from(since)).as_secs_f64();
+        if self.stream != Stream::Open || !stopped || self.phase == TRAIN || self.before_its_first_step() {
+            return quiet;
+        }
+        let paused = self.pause_quiet(now, config);
+        quiet.min(if state == RankState::Unresponsive {
+            paused.max(self.unheard_seconds(now).unwrap_or(0.0))
+        } else {
+            paused
+        })
     }
 
     /// The quiet time after which a stopped rank is critical: the configured time, or three
@@ -685,9 +728,39 @@ impl Progress {
         }
         let before = self.state(stale_at, config);
         self.held = matches!(before, RankState::Silent | RankState::Unresponsive)
-            .then(|| (before, ago(stale_at, self.quiet_seconds(before, stale_at))));
+            .then(|| (before, ago(stale_at, self.quiet_seconds(before, stale_at, config))));
         self.stream = Stream::Dropped;
         self.last_change = stale_at;
+    }
+
+    /// Leaves the `stopped` time that ended `now` out of every clock of the rank ([`Watchdog::running`]): each start
+    /// is as long before `now` as it was before the stop, and none is after `now`. The end of a fresh window moves on
+    /// by as much. When the pauses measured ended is kept: only their order is read.
+    ///
+    /// [`Watchdog::running`]: super::Watchdog::running
+    pub(super) fn leave_out(&mut self, stopped: Duration, now: Instant) {
+        let start = |at: &mut Instant| *at = later(*at, stopped).min(now);
+        let end = |at: &mut Instant| *at = later(*at, stopped);
+        let starts = [
+            Some(&mut self.phase_since),
+            Some(&mut self.work_moved),
+            Some(&mut self.created),
+            Some(&mut self.last_progress),
+            Some(&mut self.last_change),
+            self.last_heartbeat.as_mut(),
+            self.restarted.as_mut(),
+            self.attempt_since.as_mut(),
+            self.capture_stopped.as_mut().map(|(_, since, _)| since),
+            self.held.as_mut().map(|(_, since)| since),
+            self.beat_file.as_mut().map(|clock| &mut clock.seen_at),
+        ];
+        starts.into_iter().flatten().for_each(start);
+        self.fresh.iter_mut().for_each(|(until, _)| end(until));
+        if let Some(before) = &mut self.before_open {
+            start(&mut before.last_change);
+            before.held.iter_mut().for_each(|(_, since)| start(since));
+            before.fresh.iter_mut().for_each(|(until, _)| end(until));
+        }
     }
 
     /// What a restarted server needs of this rank beyond what its entry in `ranks` says (see
@@ -730,6 +803,9 @@ impl Progress {
         }
         if let Some(clock) = &self.beat_file {
             carry["beat"] = json!([clock.last.0, clock.last.1]);
+        }
+        if self.fresh.is_some_and(|(_, was)| was == RankState::Unresponsive) {
+            carry["before_restart"] = json!(RankState::Unresponsive.as_str());
         }
         if !self.refused_at.is_empty() {
             carry["refused_at"] = json!(self.refused_at);
@@ -893,7 +969,8 @@ impl Progress {
                 }
             } else if progress.stream != Stream::Finished {
                 let window = Duration::try_from_secs_f64(progress.window(config)).unwrap_or(Duration::MAX);
-                let was = if state == "unresponsive" {
+                let frozen = RankState::Unresponsive.as_str();
+                let was = if state == frozen || carry["before_restart"] == frozen {
                     RankState::Unresponsive
                 } else {
                     RankState::Lost

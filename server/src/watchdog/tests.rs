@@ -1206,6 +1206,44 @@ fn a_rank_whose_heartbeats_had_stopped_stays_unresponsive_after_its_window() {
     assert_eq!(status["ranks"][0]["severity"], "critical");
 }
 
+/// However many restarts fall inside its window: the status each server writes there says `reconnecting`, and until
+/// Dec 22, 2026 the next one read a rank that had never been frozen from it, `lost` after the window.
+#[test]
+fn a_frozen_rank_stays_unresponsive_when_the_server_is_restarted_again_inside_its_window() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(9), Some(1), at(t0, 1));
+    dog.heartbeat(&key(0), "train", 15.0, Some(10), None, at(t0, 5));
+    let mut status = dog.statuses(at(t0, 200), false)["run"].clone();
+    assert_eq!(status["ranks"][0]["state"], "unresponsive");
+    for restarts in 1..=3u64 {
+        let now = at(t0, 200 + 10 * restarts);
+        let server = restarted(&status, 60, now);
+        assert_eq!(states(&server, at(now, 59)), ["reconnecting"], "{restarts} restarts");
+        let after = &server.statuses(at(now, 61), true)["run"];
+        assert_eq!(
+            (&after["ranks"][0]["state"], &after["incidents"][0]["assessment"]),
+            (&json!("unresponsive"), &json!("suspected_hang")),
+            "{restarts} restarts"
+        );
+        status = server.statuses(at(now, 9), false)["run"].clone();
+        assert_eq!(status["ranks"][0]["state"], "reconnecting");
+    }
+    let now = at(t0, 300);
+    let back = restarted(&status, 60, now);
+    back.stream_opened(&key(0), at(now, 1));
+    back.heartbeat(&key(0), "train", 15.0, Some(11), None, at(now, 2));
+    let status = back.statuses(at(now, 3), false)["run"].clone();
+    assert_eq!(status["ranks"][0]["state"], "active");
+    let later = restarted(&status, 60, at(now, 4));
+    assert_eq!(
+        states(&later, at(now, 70)),
+        ["lost"],
+        "it came back, and was not frozen at the last stop"
+    );
+}
+
 #[test]
 fn the_time_to_the_first_batch_sets_the_cadence_and_the_critical_point_scales() {
     let t0 = Instant::now();
@@ -1289,6 +1327,107 @@ fn a_pause_is_bounded_unless_its_work_counter_moves() {
         dog.heartbeat(&key(0), "eval", 15.0, Some(work), None, at(t0, second));
     }
     assert_eq!(states(&dog, at(t0, 399)), ["silent"]);
+}
+
+/// The first second from `from` on whose status gives the rank a severity, with its state and severity, and the first
+/// it is critical at, `beat` told each second before the look.
+fn first_severity_and_critical(
+    dog: &Watchdog,
+    t0: Instant,
+    from: u64,
+    beat: impl Fn(u64),
+) -> ((u64, String, String), u64) {
+    let mut first = None;
+    for second in from..5_000 {
+        beat(second);
+        let entry = dog.statuses(at(t0, second), true)["run"]["ranks"][0].clone();
+        let Some(severity) = entry["severity"].as_str() else {
+            assert!(first.is_none(), "well again at {second} s: {entry}");
+            continue;
+        };
+        let state = entry["state"].as_str().unwrap().to_string();
+        first.get_or_insert((second, state, severity.to_string()));
+        if severity == "critical" {
+            return (first.unwrap(), second);
+        }
+    }
+    panic!("never critical: {first:?}");
+}
+
+/// A declared pause that hangs is a warning first, and critical as long after that as a hung training step is: the
+/// silence threshold (60 s here) and the critical time (180 s) are 120 s apart. A pause that worked until its counter
+/// stopped is counted from there; one that never showed any work from its limit (600 s), when it is first called
+/// silent; and one whose heartbeats stop, unresponsive 30 s later, from its last heartbeat. Until Dec 22, 2026 each of
+/// them was counted from the last step stored before the pause, and was critical at once.
+#[test]
+fn a_pause_that_hangs_is_a_warning_first_and_critical_as_late_as_a_hung_step() {
+    let t0 = Instant::now();
+    let warning = |second: u64, state: &str| (second, state.to_string(), "warning".to_string());
+    let hangs = |beat: &dyn Fn(&Watchdog, u64)| {
+        let dog = Watchdog::new(config(60));
+        dog.stream_opened(&key(0), t0);
+        dog.heartbeat(&key(0), "train", 5.0, Some(1), None, t0);
+        dog.batch(&key(0), 1, Some(9), Some(1), t0);
+        first_severity_and_critical(&dog, t0, 1, |second| beat(&dog, second))
+    };
+    let training = hangs(&|dog, second| dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, second)));
+    assert_eq!(training, (warning(61, "silent"), 181));
+    let worked_until_400 = hangs(&|dog, second| {
+        let work = 1 + second.min(400) as i64;
+        dog.heartbeat(&key(0), "eval", 5.0, Some(work), None, at(t0, second));
+    });
+    assert_eq!(
+        worked_until_400,
+        (warning(461, "silent"), 581),
+        "its counter stopped at 400 s"
+    );
+    let showed_no_work = hangs(&|dog, second| dog.heartbeat(&key(0), "eval", 5.0, None, None, at(t0, second)));
+    assert_eq!(
+        showed_no_work,
+        (warning(602, "silent"), 722),
+        "its limit passed at 601 s"
+    );
+    let froze_at_400 = hangs(&|dog, second| {
+        if second <= 400 {
+            dog.heartbeat(&key(0), "eval", 5.0, None, None, at(t0, second));
+        }
+    });
+    assert_eq!(
+        froze_at_400,
+        (warning(431, "unresponsive"), 581),
+        "its last heartbeat came at 400 s"
+    );
+}
+
+/// A rank whose capture stopped stores no more steps, by design, and is well while its heartbeats come: once they stop,
+/// it is a warning first and critical as long after the last of them as a hung step is, however long ago that step was.
+#[test]
+fn a_rank_that_dies_long_after_its_capture_stopped_is_a_warning_first() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(9), Some(1), t0);
+    dog.capture_stopped(&key(0), "sink_error", t0);
+    let found = first_severity_and_critical(&dog, t0, 1, |second| {
+        if second <= 1000 {
+            dog.heartbeat(&key(0), "train", 5.0, Some(second as i64), None, at(t0, second));
+        }
+    });
+    assert_eq!(found, ((1031, "unresponsive".to_string(), "warning".to_string()), 1181));
+}
+
+/// The same before the rank's first stored batch, once its counter has shown a training step.
+#[test]
+fn a_pause_that_hangs_before_the_first_batch_is_a_warning_first() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.heartbeat(&key(0), "train", 5.0, Some(0), None, t0);
+    dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, 1));
+    let found = first_severity_and_critical(&dog, t0, 2, |second| {
+        dog.heartbeat(&key(0), "checkpoint", 5.0, Some(1), None, at(t0, second));
+    });
+    assert_eq!(found, ((603, "silent".to_string(), "warning".to_string()), 723));
 }
 
 /// The status as a file holds it: written as JSON and read back.
@@ -2597,6 +2736,47 @@ fn w2_a_stopped_capture_is_its_own_state_in_every_stream_state_and_over_a_restar
     let entry = &dog.statuses(at(t0, 5004), true)["run"]["ranks"][0];
     assert_eq!(entry["state"], "active");
     assert!(entry.get("capture_stopped").is_none());
+}
+
+/// A stopped capture's heartbeats are counted stale from the restart, as every rank's are: when its stream opens again
+/// before its next beat it is not unresponsive for a beat that was old at the stop, but 30 s after the restart it is.
+/// Until Dec 22, 2026 it was at once. So for one with no beat at all (its end came on its stream), whose file is sent
+/// again.
+#[test]
+fn a_stopped_captures_beats_are_not_counted_stale_from_before_a_restart() {
+    let t0 = Instant::now();
+    for beats in [true, false] {
+        let dog = Watchdog::new(config(60));
+        dog.stream_opened(&key(0), t0);
+        dog.batch(&key(0), 1, Some(9), Some(1), t0);
+        if beats {
+            dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, 1));
+            dog.capture_stopped(&key(0), "sink_error", at(t0, 1));
+        } else {
+            let end = RankEnd::capture_stopped("sink_error", Some(9));
+            dog.stream_closed(&key(0), StreamClose::Clean(Some(end)), at(t0, 1));
+        }
+        assert_eq!(states(&dog, at(t0, 29)), ["capture_stopped"]);
+        let again = if beats {
+            restarted(&dog.statuses(at(t0, 29), false)["run"], 60, at(t0, 29))
+        } else {
+            dog
+        };
+        assert_eq!(rank_field(&again, at(t0, 29), "severity"), Value::Null);
+        again.stream_opened(&key(0), at(t0, 30));
+        for second in [30, 34, 59] {
+            assert_eq!(
+                states(&again, at(t0, second)),
+                ["capture_stopped"],
+                "beats {beats}, {second} s"
+            );
+        }
+        let entry = &again.statuses(at(t0, 61), true)["run"]["ranks"][0];
+        assert_eq!(
+            (&entry["state"], &entry["severity"]),
+            (&json!("unresponsive"), &json!("warning"))
+        );
+    }
 }
 
 #[test]
