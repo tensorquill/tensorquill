@@ -67,7 +67,9 @@ A run has at most 100,000 ranks. A stream, a batch or a heartbeat past that is r
 status names at most the lowest 1,000 ranks that never connected in `missing_ranks` and counts the
 others in `missing_ranks_omitted`. The ranks a run is expected to have follow the world size its
 newest attempt declares: a job started again with fewer ranks is judged by its own, and the ranks of
-the larger job before it are left out of the status.
+the larger job before it are left out of the status. They are still judged, and the run can read
+`stalled`, when the job was started again on one rank and its files are read only after that:
+separate processes that each say a world of one leave the same files.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
