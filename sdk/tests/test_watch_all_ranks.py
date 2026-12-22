@@ -1127,6 +1127,12 @@ def test_batch_identity_through_flight_resend_and_rollback(tmp_path):
     [group] = view["incident_groups"]
     assert [b["batch_hash"] for b in group["batches_by_rank"]] == ["v2:3a7a1b66b1ea160a", "v2:479690f9db4ebae0"]
     run.send(1, [dict(row(10, rank=1, attempt=203, sample=12, **BAD), run_id=RUN)])
+    # A status written between the two attempts still names the first, and the view then leaves the rank unjudged.
+    deadline = time.monotonic() + 30
+    status_file = run.folder / "watchdog.json"
+    while [r["attempt"] for r in (evidence_status.read_watchdog(status_file) or {}).get("ranks", ())] != [101, 203]:
+        assert time.monotonic() < deadline, "the status never named rank 1's second attempt"
+        time.sleep(0.05)
     view, summary = look(run, tmp_path)
     assert {g["kind"] for g in view["incident_groups"]} == {"repeated_steps", "non_finite"}
     [group] = [g for g in view["incident_groups"] if g["kind"] == "non_finite"]
