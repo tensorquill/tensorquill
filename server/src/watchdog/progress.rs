@@ -13,8 +13,8 @@ use serde_json::{json, Value};
 
 use super::let_go::refusals;
 use super::{
-    BeatClock, Progress, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT, HEARTBEAT_MIN_STALE,
-    HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
+    BeatClock, Progress, StoredRank, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT,
+    HEARTBEAT_MIN_STALE, HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
 };
 use crate::storage::AttemptOrder;
 
@@ -260,6 +260,8 @@ impl Progress {
             open_streams: 0,
             stream: Stream::Open,
             world_size: None,
+            sized_by: None,
+            status_ms: 0,
             restarted: None,
             fresh: None,
             attempt_since: None,
@@ -280,12 +282,35 @@ impl Progress {
             lines_skipped: 0,
             lines_left_out: 0,
             stream_seen: false,
+            owner_streams: 0,
+            before_open: None,
         }
     }
 
     /// The attempt that owns the rank: the newest in its order (`attempt` while none is known).
     pub(super) fn owner(&self) -> i64 {
         self.order.newest().unwrap_or(self.attempt)
+    }
+
+    /// When the server first saw the attempt that owns the rank, in Unix milliseconds by its order: 0, before every
+    /// other, for one stored before the store kept an order, and while the order has not been read. A rank taken up
+    /// from a status whose order has not been read says what that status says of every attempt seen before it was
+    /// written: then, no earlier.
+    pub(super) fn owner_first_seen_ms(&self) -> i64 {
+        self.order
+            .entries
+            .last()
+            .map_or(self.status_ms, |entry| entry.first_seen_ms)
+    }
+
+    /// What the attempt that owns the rank says of its job's world size: none until a batch of it has come, and none
+    /// inside for one whose batches say no size.
+    pub(super) fn declared_size(&self) -> Option<Option<i32>> {
+        if self.sized_by == Some(self.owner()) {
+            Some(self.world_size)
+        } else {
+            (!self.no_batch()).then_some(None)
+        }
     }
 
     /// `attempt` owns the rank from `now`: the job was started again. The status shows it at once
@@ -329,6 +354,7 @@ impl Progress {
         self.capture_stopped = None;
         self.held = None;
         self.ended = None;
+        self.before_open = None;
         let reopened = self.stream == Stream::Finished;
         if reopened {
             self.last_change = now;
@@ -560,7 +586,6 @@ impl Progress {
         }
         critical.max(CRITICAL_THRESHOLDS * self.threshold(config))
     }
-    /// Seconds since the stream dropped or finished, none while a stream is open.
     /// The stall the rank was in when its stream dropped, while `state` is what a dropped stream
     /// reads (wave AH, P1-1): the state it had then.
     pub(super) fn held_as(&self, state: RankState) -> Option<RankState> {
@@ -569,11 +594,18 @@ impl Progress {
             .map(|(was, _)| was)
     }
 
+    /// Seconds since the stream dropped or finished, none while a stream is open or a folder's look says how the rank
+    /// is. A rank only heartbeats told of reads an open stream and has none: the seconds since it was last heard of.
     pub(super) fn disconnected_seconds(&self, now: Instant) -> Option<f64> {
-        match self.stream {
-            Stream::Open => None,
-            _ => Some(now.saturating_duration_since(self.last_change).as_secs_f64()),
-        }
+        let since = if self.stream != Stream::Open {
+            self.last_change
+        } else if self.open_streams > 0 || self.beat_file.is_some() || self.liveness_not_checked.is_some() {
+            return None;
+        } else {
+            let heard = self.last_change.max(self.last_progress);
+            self.last_heartbeat.map_or(heard, |at| heard.max(at))
+        };
+        Some(now.saturating_duration_since(since).as_secs_f64())
     }
 
     /// A heartbeat from the rank's own process, or a beat seen in its beat file: it is alive, in `phase`.
@@ -705,14 +737,41 @@ impl Progress {
         carry
     }
 
-    /// A rank as a restarted server takes it up, from its entry in a status (`entry`) and its
-    /// `carry`. See the module notes for the rules. `None` when a field is missing or not a
-    /// plausible number.
+    /// A rank as the store alone shows it, its stream gone since `since` ([`Watchdog::take_up_stored`]): its last
+    /// stored step is no progress this server saw (`stored_only`), and a stored part says the rank has trained.
+    ///
+    /// [`Watchdog::take_up_stored`]: super::Watchdog::take_up_stored
+    pub(super) fn stored(stored: StoredRank, since: Instant, config: &WatchdogConfig) -> Self {
+        let mut progress = Self::new(since);
+        progress.stream = Stream::Dropped;
+        if let Some((attempt, last_step)) = stored.newest {
+            progress.attempt = attempt;
+            progress.last_step = last_step;
+            progress.stored_only = last_step.is_some();
+            progress.stepped = true;
+        }
+        if stored.order.on_disk {
+            progress.order = stored.order;
+            progress.order_loaded = true;
+            if let Some(newest) = progress.order.newest().filter(|newest| *newest != progress.attempt) {
+                progress.take_attempt(newest, since, config.start_limit);
+            }
+        }
+        let window = Duration::try_from_secs_f64(progress.window(config)).unwrap_or(Duration::MAX);
+        progress.restarted = Some(since);
+        progress.fresh = Some((later(since, window), RankState::Lost));
+        progress
+    }
+
+    /// A rank as a restarted server takes it up, from its entry in a status written at `written_at_ms`
+    /// (`entry`) and its `carry`. See the module notes for the rules. `None` when a field is missing or
+    /// not a plausible number.
     pub(super) fn restored(
         run_id: &str,
         entry: &Value,
         carry: &Value,
         world_size: Option<i32>,
+        written_at_ms: i64,
         now: Instant,
         config: &WatchdogConfig,
     ) -> Option<Self> {
@@ -786,6 +845,8 @@ impl Progress {
                 Stream::Dropped
             },
             world_size,
+            sized_by: world_size.and(entry["attempt"].as_i64()),
+            status_ms: written_at_ms,
             restarted: None,
             fresh: None,
             attempt_since: carry["attempt_without_steps"].as_bool().unwrap_or(false).then_some(now),
@@ -822,6 +883,8 @@ impl Progress {
             lines_skipped: entry["lines_skipped"].as_u64().unwrap_or(0),
             lines_left_out: entry["lines_left_out"].as_u64().unwrap_or(0),
             stream_seen: false,
+            owner_streams: 0,
+            before_open: None,
         })
         .map(|mut progress| {
             if progress.liveness_not_checked.is_some() {

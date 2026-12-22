@@ -36,7 +36,14 @@
 //! the verdict as of `written_at_ms` whenever it reads. It can only see ranks that
 //! connected since the server started (or, after a restart, were in the status of a run that was
 //! not finished or abandoned: see below), plus the missing ranks implied by `world_size`
-//! (sent by the SDK) or by gaps below the highest rank seen. The thresholds are not
+//! (sent by the SDK) or by gaps below the highest rank seen. A run ID outlives its jobs: the
+//! world size is the one the newest attempt says, by when the server first saw it, and the ranks
+//! of an earlier, larger job past it are neither listed nor waited for (since Dec 22, 2026; until
+//! then the largest size any rank last said stood, and a job started again with fewer ranks read
+//! degraded, and stalled at its end, for the ranks it no longer had). Where the newest attempt
+//! says none, the largest stands. The size a status gives stands for every attempt first seen before
+//! it was written: a run taken up from it (a restart, or a run let go of that comes back) is not
+//! judged by a rank of the larger job that sends its last rows or a beat only then. The thresholds are not
 //! calibrated: set `--silent-seconds` above the longest evaluation or checkpoint pause.
 //!
 //! # The limit of ranks a run
@@ -111,7 +118,14 @@
 //!   The cost: a hang or a killed job that spans a restart is called later by the time it had
 //!   already been quiet, and a stalled run reads healthy for the window.
 //! - A run is abandoned when it has no open stream and every rank has been disconnected or
-//!   finished for `abandon`: it is not restored and its status is no longer refreshed.
+//!   finished for `abandon` (a rank only heartbeats told of: not heard of for as long): it is not
+//!   restored and its status is no longer refreshed.
+//! - A rank first seen after the last status was written (the server was killed before the next)
+//!   is in no status, and its folder is in the store: it is taken up from its order of attempts
+//!   and its newest part ([`Watchdog::take_up_stored`]), with its last stored step, as a rank whose
+//!   stream went with the process and with a fresh window as every other. So is a run that has no
+//!   status at all, unless its newest attempt was first seen `abandon` ago or longer: a run that
+//!   old, as one kept by a server with the status file off, is left alone.
 //!
 //! A status without `restart` (an older server's) is not restored, and the run is watched
 //! afresh when a rank connects.
@@ -146,7 +160,8 @@
 //! from that beat and then `lost`, until the new attempt opens its stream (decided Nov 19, 2026).
 //! A stream counts for the rank until its first batch names an attempt that does not own it, or
 //! until a newer attempt is claimed while it is open; from then its end, clean or not, changes
-//! nothing (`stream_superseded`). A stream that ends before sending any batch names no attempt,
+//! nothing, and its opening is undone: a rank that had finished is finished
+//! (`stream_superseded`). A stream that ends before sending any batch names no attempt,
 //! and its clean end finishes the rank, as before: the server cannot tell it from the new
 //! attempt's own (a sender that waited longer than its hold opens its stream before its first beat).
 //!
@@ -261,7 +276,7 @@
 //! only when not zero. None of these keys is written for a rank whose rows come over a stream.
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 #[cfg(test)]
@@ -346,7 +361,9 @@ pub const OTHER_PHASES: &str = "(other phases)";
 /// The longest reason a capture-stopped heartbeat keeps, as `phase`.
 const CAPTURE_REASON_CHARS: usize = 40;
 
-/// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, never ordered by).
+/// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, and to tell how old a run with no
+/// status is, whether a rank was first seen since a status was written, and which of a run's jobs is its newest; the
+/// attempts of a rank are never ordered by it).
 fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -438,7 +455,12 @@ pub struct Progress {
     gaps: VecDeque<f64>,
     open_streams: usize,
     stream: Stream,
+    /// The world size last said by a batch of an attempt that owned the rank then, and that attempt.
     world_size: Option<i32>,
+    sized_by: Option<i64>,
+    /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
+    /// rank taken up from none.
+    status_ms: i64,
     /// After a restart, when the server took the rank up. No verdict clock starts before it (see
     /// `from`): the rank has a fresh window, as a rank seen for the first time has. The clocks the
     /// status shows (`seconds_since_progress`, `phase_seconds`, ...) are kept as they were.
@@ -517,6 +539,26 @@ pub struct Progress {
     lines_left_out: u64,
     /// A stream of the rank was opened on this server (`Watchdog::open_with_no_stream`). Not carried.
     stream_seen: bool,
+    /// How many of `open_streams` have named the attempt that owns the rank (`Watchdog::owner_streams`). Not carried.
+    owner_streams: usize,
+    /// What a stream's opening changed on a rank that was finished, or dropped with no stream open, put back when every
+    /// stream opened since turns out to be an earlier attempt's (`Watchdog::stream_superseded`). Gone once a stream
+    /// opened since ends or a newer attempt owns the rank. Not carried.
+    before_open: Option<BeforeOpen>,
+}
+
+/// A rank's stream as it was before one opened ([`Progress::before_open`]).
+#[derive(Clone, Debug)]
+struct BeforeOpen {
+    stream: Stream,
+    last_change: Instant,
+    fresh: Option<(Instant, RankState)>,
+    held: Option<(RankState, Instant)>,
+    ended: Option<RankEnd>,
+    /// The owner's streams still counted that were open then: connections of a finished rank whose end came on another
+    /// one (half open after an outage, until the server finds them dead). One that had named no attempt is not among
+    /// them: it can be an earlier attempt's.
+    owner_streams: usize,
 }
 
 /// The last beat seen in a rank's beat file, and when, by this server's clock.
@@ -528,6 +570,15 @@ struct BeatClock {
 }
 
 type Key = (String, i32);
+
+/// What the store holds of a rank no status names ([`Watchdog::take_up_stored`]).
+#[derive(Clone, Debug)]
+pub struct StoredRank {
+    pub rank: i32,
+    pub order: AttemptOrder,
+    /// The attempt of its newest part and the last step the part's name gives, none with no part stored.
+    pub newest: Option<(i64, Option<i64>)>,
+}
 
 /// Progress of every rank that has connected, shared by the stream tasks and the writer.
 pub struct Watchdog {
@@ -542,7 +593,13 @@ pub struct Watchdog {
     /// every run. A panic inside an event leaves at most that rank's record half changed, until its
     /// next event changes it again; the status is written from it again at every pass.
     pending_orders: Mutex<HashMap<Key, AttemptOrder>>,
+    status_turns: Mutex<HashMap<String, StatusTurn>>,
 }
+
+/// Whose turn it is to write a run's status ([`Watchdog::status_turn`]), and when the one written last was made. Held
+/// over the write: a status is written by the timed pass and before a caller is told that what it gave is kept, and
+/// two writes of one file land in no order of their own, so without it an older status could end up over a newer one.
+pub type StatusTurn = Arc<tokio::sync::Mutex<Option<Instant>>>;
 
 impl Watchdog {
     pub fn new(config: WatchdogConfig) -> Self {
@@ -550,7 +607,16 @@ impl Watchdog {
             config,
             ranks: Mutex::new(HashMap::new()),
             pending_orders: Mutex::new(HashMap::new()),
+            status_turns: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// The run's turn to be written, kept until the run is let go of.
+    pub fn status_turn(&self, run_id: &str) -> StatusTurn {
+        locked(&self.status_turns)
+            .entry(run_id.to_string())
+            .or_default()
+            .clone()
     }
 
     /// Takes up the ranks of `run_id` from a status this server (or an earlier one) wrote, as
@@ -576,6 +642,7 @@ impl Watchdog {
             .as_i64()
             .filter(|size| world_size_used(*size))
             .and_then(|size| i32::try_from(size).ok());
+        let written_at_ms = status["written_at_ms"].as_i64().unwrap_or(0);
         let mut carries: HashMap<i64, &Value> = HashMap::new();
         for carry in carried {
             if let Some(rank) = carry["rank"].as_i64() {
@@ -592,7 +659,9 @@ impl Watchdog {
             let rank = i32::try_from(rank).ok().filter(|rank| *rank >= 0).ok_or_else(bad)?;
             let carry = carries.get(&i64::from(rank)).copied();
             let progress = carry
-                .and_then(|carry| Progress::restored(run_id, entry, carry, world_size, now, &self.config))
+                .and_then(|carry| {
+                    Progress::restored(run_id, entry, carry, world_size, written_at_ms, now, &self.config)
+                })
                 .ok_or_else(bad)?;
             restored.push(((run_id.to_string(), rank), progress));
         }
@@ -604,6 +673,35 @@ impl Watchdog {
             ranks.entry(key).or_insert(progress);
         }
         Ok(true)
+    }
+
+    /// How long ago the newest attempt of a run's `stored` ranks was first seen, when that is `abandon` or longer:
+    /// a run nobody would be watching any more. Ranks stored before the order of attempts was kept say no time, and
+    /// are taken as that old.
+    pub fn given_up(&self, stored: &[StoredRank]) -> Option<Duration> {
+        let newest = stored
+            .iter()
+            .flat_map(|rank| &rank.order.entries)
+            .map(|entry| entry.first_seen_ms)
+            .max()
+            .filter(|seen| *seen > 0);
+        let age = newest.map_or(self.config.abandon, |seen| {
+            Duration::from_millis(u64::try_from(epoch_ms().saturating_sub(seen)).unwrap_or(0))
+        });
+        (!self.config.abandon.is_zero() && age >= self.config.abandon).then_some(age)
+    }
+
+    /// Takes up ranks of `run_id` no status names from what is stored of them (see the module notes on a restart).
+    /// `quiet` is how long they have been gone: zero for a server that starts again, which gives them the fresh
+    /// window of a restart from `now`. A rank that has already connected is left alone.
+    pub fn take_up_stored(&self, run_id: &str, stored: Vec<StoredRank>, quiet: Duration, now: Instant) {
+        let since = ago(now, quiet.as_secs_f64());
+        let mut ranks = locked(&self.ranks);
+        for rank in stored {
+            ranks
+                .entry((run_id.to_string(), rank.rank))
+                .or_insert_with(|| Progress::stored(rank, since, &self.config));
+        }
     }
 
     fn with<R>(&self, key: &Key, now: Instant, f: impl FnOnce(&mut Progress) -> R) -> R {
@@ -619,8 +717,33 @@ impl Watchdog {
         }))
     }
 
+    /// How many of the rank's counted streams have named the attempt that owns it, told before any other news of the
+    /// rank: a stream that opens on a finished rank tells the owner's older connections from streams that have named
+    /// nobody by it. A rank not held is left alone.
+    pub fn owner_streams(&self, key: &Key, streams: usize) {
+        if let Some(p) = locked(&self.ranks).get_mut(key) {
+            p.owner_streams = streams;
+        }
+    }
+
+    /// A stream of the rank opened. The clocks of one that had finished start at the opening, as at the withdrawal of a
+    /// folder's end (`folder_end`): the time it had been finished is not time without progress (until Dec 22, 2026 a
+    /// finished run whose file was sent again read stalled, and critical, until the stream ended).
     pub fn stream_opened(&self, key: &Key, now: Instant) {
         self.with(key, now, |p| {
+            if p.open_streams == 0 || p.stream == Stream::Finished {
+                p.before_open = (p.stream != Stream::Open).then(|| BeforeOpen {
+                    stream: p.stream,
+                    last_change: p.last_change,
+                    fresh: p.fresh,
+                    held: p.held,
+                    ended: p.ended.clone(),
+                    owner_streams: p.owner_streams,
+                });
+            }
+            if p.stream == Stream::Finished {
+                p.restarted = Some(now);
+            }
             p.open_streams += 1;
             p.stream_seen = true;
             p.stream = Stream::Open;
@@ -654,10 +777,17 @@ impl Watchdog {
     /// or not, changes nothing. Otherwise, when it was the rank's last open stream, the rank's stream is
     /// finished (a clean close from a sender older than the end message) or dropped (an error, or a declared
     /// end that did not come, `ended` `without_notice`). All in one change of the rank, so no status reads
-    /// the stream finished without its end.
+    /// the stream finished without its end. While connections of the owner older than the rank's end are counted, a
+    /// stream that ends without one is taken as one of them, and what the rank was is still kept (`before_open`).
     pub fn stream_closed(&self, key: &Key, close: StreamClose, now: Instant) {
         let config = &self.config;
         self.with(key, now, |p| {
+            match &mut p.before_open {
+                Some(before) if before.owner_streams > 0 && !matches!(close, StreamClose::Clean(Some(_))) => {
+                    before.owner_streams -= 1;
+                }
+                _ => p.before_open = None,
+            }
             let clean = matches!(close, StreamClose::Clean(_));
             let before = p.state(now, config);
             let was_open = p.stream == Stream::Open;
@@ -864,15 +994,27 @@ impl Watchdog {
 
     /// A stream counted as the rank's turned out to belong to an attempt that does not own the rank
     /// (its first batch named it, or a newer attempt was claimed while it was open): it no longer
-    /// counts. Its open is undone, and when no other stream of the rank is open, the rank is a
-    /// stream not open yet: `reconnecting` and then `lost` as a drop is, and while the owner has
-    /// stored nothing, under the start window from now (RS01's open case; until Nov 19, 2026 the
-    /// earlier attempt's clean close finished the rank).
+    /// counts. Its open is undone: when no other stream is counted but the owner's from before, a rank that
+    /// was finished or dropped when it opened is that again, with its end and its clocks as they were
+    /// (`before_open`; until Dec 22, 2026 a finished rank read `reconnecting` and then `lost` for
+    /// good). Any other rank is a stream not open yet: `reconnecting` and then `lost` as a drop is,
+    /// and while the owner has stored nothing, under the start window from now (RS01's open case;
+    /// until Nov 19, 2026 the earlier attempt's clean close finished the rank).
     pub fn stream_superseded(&self, key: &Key, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
             p.open_streams = p.open_streams.saturating_sub(1);
-            if p.open_streams == 0 && p.stream == Stream::Open {
+            let open_before = p.before_open.as_ref().map_or(0, |before| before.owner_streams);
+            if p.open_streams > open_before || p.stream != Stream::Open {
+                return;
+            }
+            if let Some(before) = p.before_open.take() {
+                p.stream = before.stream;
+                p.last_change = before.last_change;
+                p.fresh = before.fresh;
+                p.held = before.held;
+                p.ended = before.ended;
+            } else {
                 p.stream = Stream::Dropped;
                 p.last_change = now;
                 if p.attempt_since.is_some() {
@@ -1039,17 +1181,23 @@ impl Watchdog {
     /// A batch arrived. `new_last` is the highest step among the rows of `attempt` kept, `None`
     /// when every row was one the server already had. A batch that holds the end of one attempt
     /// and the start of the next is one call, for the later attempt: one gap, as any batch.
+    ///
+    /// `world_size` is what the batch says of its sender's job, and is the rank's when the sender owns the rank. A
+    /// late batch of an earlier attempt can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch
+    /// with none says the size only while no batch of the owner has said one.
     pub fn batch(&self, key: &Key, attempt: i64, new_last: Option<i64>, world_size: Option<i32>, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
-            if world_size.is_some_and(|size| world_size_used(i64::from(size))) {
-                p.world_size = world_size;
-            }
             if new_last.is_some() {
                 p.order.place_rows(attempt, None, epoch_ms());
             }
             if attempt != p.owner() {
                 return;
+            }
+            let size = world_size.filter(|size| world_size_used(i64::from(*size)));
+            if size.is_some() && (new_last.is_some() || p.sized_by != Some(attempt)) {
+                p.world_size = size;
+                p.sized_by = Some(attempt);
             }
             if let Some(step) = new_last {
                 let from = if let Some(since) = p.attempt_since {
@@ -1163,7 +1311,7 @@ impl Watchdog {
                         continue;
                     }
                     held.sort_by_key(|(rank, _)| *rank);
-                    let status = run_status(run_id, held, now, 0, &self.config, true);
+                    let status = run_status(run_id, held, now, epoch_ms(), &self.config, true);
                     let written = as_written.is_none_or(|keys| keys.get(run_id) == Some(&status_key(&status)));
                     if written && (status["summary"] == "finished" || status["abandoned"] == true) {
                         evicted.insert(run_id.clone(), Some(status));
@@ -1175,6 +1323,7 @@ impl Watchdog {
         if !evicted.is_empty() {
             ranks.retain(|(run, _), _| !evicted.contains_key(run));
             locked(&self.pending_orders).retain(|(run, _), _| !evicted.contains_key(run));
+            locked(&self.status_turns).retain(|run, _| !evicted.contains_key(run));
         }
         evicted
     }
@@ -1193,15 +1342,18 @@ impl Watchdog {
     /// training step), not the `lost` it last read. Otherwise the news is of the same attempt, and every
     /// rank keeps its settled state: no fresh window and no clock started again, the server having run all
     /// along. A finished rank reads `finished` either way, with its end. A rank whose entry cannot be read
-    /// is left out, as a restart leaves out what it cannot read. `except`, on a resume, is the rank whose news
-    /// brings the run back: it is watched afresh from that news, as on the base, its fresh record made in the
-    /// same change of the ranks as the others' (round 5 of lane FR-4), so no status pass sees the run
-    /// without it. Nothing here is awaited: `Ingest::come_back` calls it under its memory's lock.
-    pub fn take_up(&self, run_id: &str, status: &Value, resume: bool, except: Option<i32>, now: Instant) {
+    /// is left out, as a restart leaves out what it cannot read. `resumed`, on a resume, is the rank whose news
+    /// brings the run back: it is taken up as the others are, with its end, its last step and its counts, and its
+    /// clocks start at that news, whatever the time since the run was let go of. What the news then says of it is
+    /// applied as to a rank held all along (until Dec 22, 2026 it was watched afresh: a finished rank read
+    /// `starting` with no last step until a row of its own came, also after news of an earlier attempt). Nothing
+    /// here is awaited: `Ingest::come_back` calls it under its memory's lock.
+    pub fn take_up(&self, run_id: &str, status: &Value, resume: bool, resumed: Option<i32>, now: Instant) {
         let world_size = status["world_size"]
             .as_i64()
             .filter(|size| world_size_used(*size))
             .and_then(|size| i32::try_from(size).ok());
+        let written_at_ms = status["written_at_ms"].as_i64().unwrap_or(0);
         let mut carries: HashMap<i64, &Value> = HashMap::new();
         for carry in status["restart"].as_array().map_or(&[][..], Vec::as_slice) {
             if let Some(rank) = carry["rank"].as_i64() {
@@ -1218,25 +1370,22 @@ impl Watchdog {
             if held.contains_key(&key) {
                 continue;
             }
-            if except == Some(rank) {
-                let mut fresh = Progress::new(now);
-                if let Some(order) = locked(&self.pending_orders).remove(&key) {
-                    fresh.attempt = order.newest().unwrap_or(0);
-                    fresh.order = order;
-                    fresh.order_loaded = true;
-                }
-                held.insert(key, fresh);
-                continue;
-            }
             let Some(carry) = carries.get(&i64::from(rank)) else {
                 continue;
             };
-            let Some(mut progress) = Progress::restored(&key.0, entry, carry, world_size, now, &self.config) else {
+            let Some(mut progress) =
+                Progress::restored(&key.0, entry, carry, world_size, written_at_ms, now, &self.config)
+            else {
                 continue;
             };
             if !resume {
                 progress.restarted = None;
                 progress.fresh = None;
+            } else if resumed == Some(rank) {
+                progress.restarted = Some(now);
+                if progress.stream == Stream::Dropped {
+                    progress.last_change = now;
+                }
             }
             if let Some(order) = locked(&self.pending_orders).remove(&key) {
                 progress.order = order;
@@ -1288,8 +1437,14 @@ impl Watchdog {
         let written_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
-        let held = self.snapshot(now);
+        let held = self.snapshot(now, None);
         self.statuses_of(&held, now, written_at_ms, running)
+    }
+
+    /// The live status of one run by its run ID, none when no rank of it is held.
+    pub fn status_of(&self, run_id: &str, now: Instant) -> Option<(String, Value)> {
+        let held = self.snapshot(now, Some(run_id));
+        self.statuses_of(&held, now, epoch_ms(), true).pop_first()
     }
 
     /// The live statuses and the stopped ones (`running` false) of the same look at the ranks, for the last
@@ -1300,7 +1455,7 @@ impl Watchdog {
         let written_at_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
-        let held = self.snapshot(now);
+        let held = self.snapshot(now, None);
         (
             self.statuses_of(&held, now, written_at_ms, true),
             self.statuses_of(&held, now, written_at_ms, false),
@@ -1330,11 +1485,12 @@ impl Watchdog {
             .collect()
     }
 
-    /// Every rank held, copied under the progress lock: all a status pass does while it holds it, with
-    /// a folder's rank whose beat went stale by `now` dropped first (`Progress::settle`).
-    fn snapshot(&self, now: Instant) -> Vec<(Key, Progress)> {
+    /// Every rank held, or every one of one run, copied under the progress lock: all a status pass does while it
+    /// holds it, with a folder's rank whose beat went stale by `now` dropped first (`Progress::settle`).
+    fn snapshot(&self, now: Instant, of: Option<&str>) -> Vec<(Key, Progress)> {
         locked(&self.ranks)
             .iter_mut()
+            .filter(|((run_id, _), _)| of.is_none_or(|of| of == run_id))
             .map(|(key, progress)| {
                 progress.settle(now, &self.config);
                 (key.clone(), progress.clone())
@@ -1412,6 +1568,8 @@ pub const JUDGE_PENDING: &str = " (its reports come from the judge, which has no
 
 #[cfg(test)]
 mod capture_stopped_tests;
+#[cfg(test)]
+mod earlier_attempt_tests;
 #[cfg(test)]
 mod far_window_tests;
 #[cfg(test)]

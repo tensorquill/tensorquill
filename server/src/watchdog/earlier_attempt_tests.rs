@@ -1,0 +1,493 @@
+//! What an earlier attempt of a job started again leaves alone: the rank the newer attempt owns, the world size the run
+//! is judged by, and the ranks the run is expected to have.
+
+use serde_json::{json, Value};
+
+use super::test_support::{at, config, key, RUN};
+use super::*;
+use crate::storage::{AttemptEntry, PlacedBy};
+
+fn status(dog: &Watchdog, now: Instant) -> Value {
+    dog.statuses(now, true)[RUN].clone()
+}
+
+fn closed() -> StreamClose {
+    StreamClose::Clean(Some(RankEnd::closed("closed", None)))
+}
+
+/// A rank whose attempt 100 stored a batch and was taken over by attempt 200, which stored one at 10 s.
+fn started_again(t0: Instant) -> Watchdog {
+    let dog = Watchdog::new(config());
+    assert!(dog.attempt_seen(&key(0), 100, t0));
+    assert!(dog.attempt_seen(&key(0), 200, at(t0, 5)));
+    dog.stream_opened(&key(0), at(t0, 5));
+    dog.batch(&key(0), 200, Some(9), Some(1), at(t0, 10));
+    dog
+}
+
+/// Streams of attempt 100, `together` of them open at once, whose first batches then name it.
+fn earlier_streams(dog: &Watchdog, together: usize, now: Instant) {
+    for _ in 0..together {
+        dog.stream_opened(&key(0), now);
+    }
+    assert!(!dog.attempt_seen(&key(0), 100, now));
+    for _ in 0..together {
+        dog.stream_superseded(&key(0), now);
+    }
+}
+
+#[test]
+fn an_earlier_attempts_stream_leaves_a_finished_rank_finished() {
+    for together in [1, 2] {
+        let t0 = Instant::now();
+        let dog = started_again(t0);
+        dog.stream_closed(&key(0), closed(), at(t0, 11));
+        earlier_streams(&dog, together, at(t0, 100));
+        for seconds in [101, 1000] {
+            let status = status(&dog, at(t0, seconds));
+            let rank = &status["ranks"][0];
+            assert_eq!(
+                (&status["summary"], &rank["state"], &rank["ended"]["state"]),
+                (&json!("finished"), &json!("finished"), &json!("closed")),
+                "{together} streams of attempt 100 came and went, at {seconds} s"
+            );
+        }
+        assert!(dog.open_with_no_stream().is_empty());
+    }
+}
+
+/// The owner reconnected after an outage and closed over its second connection, while its first is still counted: the
+/// rank is finished again when the earlier attempt's stream has gone, whether the first connection ends after that or
+/// before that stream's first batch names its attempt.
+#[test]
+fn an_earlier_attempts_stream_leaves_a_rank_finished_whose_first_connection_is_still_counted() {
+    let t0 = Instant::now();
+    let finished = || {
+        let dog = started_again(t0);
+        dog.stream_opened(&key(0), at(t0, 11));
+        dog.stream_closed(&key(0), closed(), at(t0, 12));
+        dog.owner_streams(&key(0), 1);
+        dog
+    };
+    let read = |dog: &Watchdog, seconds: u64| {
+        let rank = status(dog, at(t0, seconds))["ranks"][0].clone();
+        json!([rank["state"], rank["ended"]["state"]])
+    };
+    let expected = json!(["finished", "closed"]);
+    for together in [1, 2] {
+        let dog = finished();
+        assert_eq!(read(&dog, 13), expected);
+        earlier_streams(&dog, together, at(t0, 20));
+        let after = read(&dog, 21);
+        dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 30));
+        assert_eq!(
+            (after, read(&dog, 31), read(&dog, 1000)),
+            (expected.clone(), expected.clone(), expected.clone()),
+            "{together} streams of attempt 100 came and went"
+        );
+    }
+
+    let dog = finished();
+    dog.stream_opened(&key(0), at(t0, 20));
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 21));
+    assert!(!dog.attempt_seen(&key(0), 100, at(t0, 22)));
+    dog.stream_superseded(&key(0), at(t0, 22));
+    assert_eq!((read(&dog, 23), read(&dog, 1000)), (expected.clone(), expected));
+}
+
+/// Attempt 100's stream was open, its attempt not named yet, when the owner closed. It names it once the owner, or a job
+/// started after it, has a stream open again: that stream is the rank's, whether its first batch came before or after.
+#[test]
+fn an_earlier_attempts_stream_open_since_before_the_end_leaves_the_rank_that_came_back_open() {
+    for (comes_back, first_batch) in [(200, 21), (200, 23), (300, 21), (300, 23)] {
+        let t0 = Instant::now();
+        let dog = started_again(t0);
+        dog.stream_opened(&key(0), at(t0, 11));
+        dog.stream_closed(&key(0), closed(), at(t0, 12));
+        dog.stream_opened(&key(0), at(t0, 20));
+        let mut read = Vec::new();
+        for second in 21..=24 {
+            if second == first_batch {
+                assert!(dog.attempt_seen(&key(0), comes_back, at(t0, second)));
+                dog.batch(&key(0), comes_back, Some(10), Some(1), at(t0, second));
+            }
+            if second == 22 {
+                assert!(!dog.attempt_seen(&key(0), 100, at(t0, 22)));
+                dog.stream_superseded(&key(0), at(t0, 22));
+            }
+            if second == 24 {
+                dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 24));
+            }
+            let rank = status(&dog, at(t0, second))["ranks"][0].clone();
+            read.push(json!([rank["state"], rank["ended"]]));
+        }
+        read.push(status(&dog, at(t0, 1000))["ranks"][0]["state"].clone());
+        assert_eq!(
+            json!(read),
+            json!([
+                ["active", null],
+                ["active", null],
+                ["active", null],
+                ["reconnecting", null],
+                "lost"
+            ]),
+            "attempt {comes_back} came back at 20 s, its first batch at {first_batch} s"
+        );
+    }
+}
+
+/// A rank that was lost is not given a new wait, and the run is given up when it would have been.
+#[test]
+fn an_earlier_attempts_stream_leaves_a_lost_rank_s_clocks_alone() {
+    let t0 = Instant::now();
+    let dog = started_again(t0);
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 11));
+    earlier_streams(&dog, 1, at(t0, 300));
+    let rank = &status(&dog, at(t0, 301))["ranks"][0];
+    assert_eq!(
+        (&rank["state"], &rank["severity"]),
+        (&json!("lost"), &json!("critical"))
+    );
+    assert_eq!(status(&dog, at(t0, 6010))["abandoned"], false);
+    assert_eq!(status(&dog, at(t0, 6011))["abandoned"], true);
+}
+
+/// What the rank was before a stream opened is put back for that stream alone: not over an end the owner's own stream
+/// or its folder gave meanwhile, nor over the owner's drop, nor once a newer attempt owns the rank.
+#[test]
+fn what_the_owner_did_while_an_earlier_attempts_stream_was_open_stands() {
+    let t0 = Instant::now();
+    let dropped = || {
+        let dog = started_again(t0);
+        dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 11));
+        dog.stream_opened(&key(0), at(t0, 20));
+        dog
+    };
+    let state = |dog: &Watchdog, seconds: u64| status(dog, at(t0, seconds))["ranks"][0]["state"].clone();
+
+    let dog = dropped();
+    dog.stream_opened(&key(0), at(t0, 21));
+    dog.stream_closed(&key(0), closed(), at(t0, 22));
+    dog.stream_superseded(&key(0), at(t0, 23));
+    assert_eq!(state(&dog, 24), "finished", "the owner's end came on its own stream");
+
+    let dog = dropped();
+    assert!(dog.folder_end(&key(0), Some(RankEnd::closed("closed", None)), Some(200), at(t0, 22)));
+    dog.stream_superseded(&key(0), at(t0, 23));
+    assert_eq!(state(&dog, 24), "finished", "the owner's end came from its folder");
+
+    let dog = started_again(t0);
+    dog.stream_closed(&key(0), closed(), at(t0, 11));
+    dog.stream_opened(&key(0), at(t0, 20));
+    dog.stream_opened(&key(0), at(t0, 21));
+    dog.batch(&key(0), 200, Some(19), Some(1), at(t0, 22));
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 23));
+    dog.stream_superseded(&key(0), at(t0, 24));
+    assert_eq!(
+        state(&dog, 25),
+        "reconnecting",
+        "the owner came back and its stream dropped"
+    );
+
+    let dog = started_again(t0);
+    dog.stream_opened(&key(0), at(t0, 11));
+    dog.stream_closed(&key(0), closed(), at(t0, 12));
+    dog.owner_streams(&key(0), 1);
+    dog.stream_opened(&key(0), at(t0, 20));
+    dog.stream_opened(&key(0), at(t0, 21));
+    dog.batch(&key(0), 200, Some(19), Some(1), at(t0, 22));
+    dog.stream_superseded(&key(0), at(t0, 23));
+    assert_eq!(
+        state(&dog, 24),
+        "active",
+        "the owner came back while its first connection was counted"
+    );
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 25));
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 26));
+    assert_eq!(state(&dog, 27), "reconnecting", "both of the owner's streams dropped");
+
+    let dog = started_again(t0);
+    dog.stream_closed(&key(0), closed(), at(t0, 11));
+    dog.stream_opened(&key(0), at(t0, 20));
+    assert!(dog.attempt_seen(&key(0), 300, at(t0, 21)));
+    dog.stream_superseded(&key(0), at(t0, 21));
+    let rank = status(&dog, at(t0, 22))["ranks"][0].clone();
+    assert_eq!(
+        (&rank["attempt"], &rank["state"]),
+        (&json!(300), &json!("reconnecting"))
+    );
+    assert!(rank.get("ended").is_none(), "{rank}");
+}
+
+/// A batch of attempt 100 is told as attempt 100's when it brings steps no newer attempt has taken over, and as the
+/// owner's with no step of its own otherwise (`Taken::attempt`): neither says how many ranks the job has.
+#[test]
+fn an_earlier_attempts_late_batch_does_not_change_the_world_size() {
+    for told_for in [100, 200] {
+        let t0 = Instant::now();
+        let dog = Watchdog::new(config());
+        for rank in 0..2 {
+            dog.stream_opened(&key(rank), t0);
+            assert!(dog.attempt_seen(&key(rank), 200, t0));
+            dog.batch(&key(rank), 200, Some(9), Some(2), at(t0, 1));
+        }
+        dog.batch(&key(0), told_for, (told_for == 100).then_some(4), Some(8), at(t0, 3));
+        let after = status(&dog, at(t0, 61));
+        assert_eq!(after["ranks"][0]["attempt"], 200);
+        assert_eq!(
+            (&after["world_size"], &after["missing_ranks"]),
+            (&json!(2), &json!([])),
+            "told for attempt {told_for}: the run is judged by the world size of attempt 100, which owns no rank"
+        );
+    }
+}
+
+/// The owner's first question of what is stored says how many ranks there are before any step of it is stored.
+#[test]
+fn the_world_size_is_known_before_the_first_step_is_stored() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    dog.stream_opened(&key(0), t0);
+    assert!(dog.attempt_seen(&key(0), 200, t0));
+    dog.batch(&key(0), 200, None, Some(3), at(t0, 1));
+    let status = status(&dog, at(t0, 61));
+    assert_eq!(
+        (&status["world_size"], &status["missing_ranks"]),
+        (&json!(3), &json!([1, 2]))
+    );
+}
+
+/// Attempt `attempt` of `rank` is claimed at `now`, first seen at `seen_ms` by the clock of the store's order.
+fn claimed(dog: &Watchdog, rank: i32, attempt: i64, seen_ms: i64, now: Instant) {
+    let mut order = dog.order(&key(rank));
+    order.entries.push(AttemptEntry {
+        attempt,
+        by: PlacedBy::Claim,
+        first_seen_ms: seen_ms,
+    });
+    order.on_disk = true;
+    dog.set_order(&key(rank), order, now);
+    assert!(dog.attempt_seen(&key(rank), attempt, now));
+}
+
+/// The same, and its stream stores a step and says that its job has `world` ranks.
+fn steps(dog: &Watchdog, rank: i32, attempt: i64, seen_ms: i64, world: Option<i32>, now: Instant) {
+    claimed(dog, rank, attempt, seen_ms, now);
+    dog.stream_opened(&key(rank), now);
+    dog.batch(&key(rank), attempt, Some(9), world, now);
+}
+
+/// Four ranks of attempt 100 that say `world`, all dropped at 10 s.
+fn killed_job_of_four(t0: Instant, world: Option<i32>) -> Watchdog {
+    let dog = Watchdog::new(config());
+    for rank in 0..4 {
+        steps(&dog, rank, 100, 1_000 + i64::from(rank), world, at(t0, 1));
+        dog.stream_ended(&key(rank), false, at(t0, 10));
+    }
+    dog
+}
+
+fn read(status: &Value) -> Value {
+    let ranks: Vec<&Value> = status["ranks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rank| &rank["rank"])
+        .collect();
+    json!([status["summary"], status["world_size"], ranks, status["missing_ranks"]])
+}
+
+#[test]
+fn a_job_started_again_with_fewer_ranks_is_judged_by_its_own_world_size() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    assert_eq!(read(&status(&dog, at(t0, 300)))[0], "stalled");
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+    }
+    let training = status(&dog, at(t0, 301));
+    assert_eq!(read(&training), json!(["active", 2, [0, 1], []]));
+    assert_eq!(training["incidents"], json!([]));
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &training, t0), Ok(true));
+    assert_eq!(
+        read(&status(&again, t0)),
+        json!(["active", 2, [0, 1], []]),
+        "after a restart"
+    );
+    for rank in 0..2 {
+        dog.stream_ended(&key(rank), true, at(t0, 302));
+    }
+    assert_eq!(read(&status(&dog, at(t0, 5000))), json!(["finished", 2, [0, 1], []]));
+}
+
+/// The size is the newest attempt's as soon as one rank of it has said it: a rank of it that has only been claimed says
+/// none yet. A rank of the smaller job that is not back is still expected.
+#[test]
+fn a_rank_of_the_newer_job_that_has_sent_nothing_yet_does_not_bring_the_old_size_back() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    steps(&dog, 0, 200, 9_000, Some(2), at(t0, 300));
+    let first = status(&dog, at(t0, 301));
+    assert_eq!(
+        read(&first),
+        json!(["degraded", 2, [0, 1], []]),
+        "rank 1 is not back yet"
+    );
+    claimed(&dog, 1, 201, 9_001, at(t0, 302));
+    assert_eq!(read(&status(&dog, at(t0, 303))), json!(["active", 2, [0, 1], []]));
+}
+
+/// A rank past the newest attempt's size is left out only as one of an earlier, larger job, which the size its own
+/// attempt said shows: not when the newest attempt declares no size, nor when the rank said one that does not cover it
+/// (four processes that share no process group each say one), nor when it has said none.
+#[test]
+fn ranks_past_a_world_size_that_says_nothing_of_them_are_still_judged() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), None, at(t0, 300));
+    }
+    assert_eq!(
+        read(&status(&dog, at(t0, 301))),
+        json!(["degraded", 4, [0, 1, 2, 3], []]),
+        "the newest attempt declares no world size"
+    );
+
+    let dog = Watchdog::new(config());
+    for rank in 0..4 {
+        steps(&dog, rank, 100, 2_000 - i64::from(rank), Some(1), at(t0, 1));
+    }
+    dog.stream_ended(&key(3), false, at(t0, 10));
+    assert_eq!(
+        read(&status(&dog, at(t0, 30))),
+        json!(["active", 1, [0, 1, 2, 3], []]),
+        "each rank says a world of one"
+    );
+
+    let dog = Watchdog::new(config());
+    for rank in 0..2 {
+        steps(&dog, rank, 100, 1_000 + i64::from(rank), Some(2), at(t0, 1));
+    }
+    claimed(&dog, 3, 200, 9_000, at(t0, 20));
+    assert_eq!(
+        read(&status(&dog, at(t0, 30)))[2],
+        json!([0, 1, 3]),
+        "rank 3 is the first of a larger job, and has only beaten"
+    );
+}
+
+/// The status, written at 20,000 ms, of the smaller job after the larger one: while it trains, or with both its ranks
+/// closed.
+fn smaller_job(t0: Instant, closed: bool) -> Value {
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+        if closed {
+            dog.stream_ended(&key(rank), true, at(t0, 302));
+        }
+    }
+    let mut written = status(&dog, at(t0, 303));
+    let summary = if closed { "finished" } else { "active" };
+    assert_eq!(read(&written), json!([summary, 2, [0, 1], []]));
+    written["written_at_ms"] = json!(20_000);
+    written
+}
+
+/// A run of the smaller job that this server let go of, or found finished at a start: a late stream, or a late beat, of
+/// a rank only the larger job had. The orders of the ranks its status names have not been read then.
+#[test]
+fn a_late_rank_of_the_larger_job_leaves_a_finished_run_taken_up_again_finished() {
+    let t0 = Instant::now();
+    let settled = smaller_job(t0, true);
+    let mut found = Vec::new();
+    for streams in [true, false] {
+        let again = Watchdog::new(config());
+        again.take_up(RUN, &settled, true, Some(3), at(t0, 400));
+        if streams {
+            steps(&again, 3, 100, 1_003, Some(4), at(t0, 400));
+            again.stream_ended(&key(3), true, at(t0, 401));
+        } else {
+            claimed(&again, 3, 100, 1_003, at(t0, 400));
+            again.heartbeat(&key(3), "train", 15.0, Some(9), None, at(t0, 400));
+        }
+        found.push(read(&status(&again, at(t0, 1000))));
+    }
+    assert_eq!(
+        found,
+        [json!(["finished", 2, [0, 1], []]), json!(["finished", 2, [0, 1], []])],
+        "a late stream, a late beat"
+    );
+}
+
+/// On a run taken up from a status, a rank past its size that has only beaten is left out only as one that status left
+/// out: not when its attempt was first seen after the newest's or after the status was written, nor when the status
+/// names it.
+#[test]
+fn a_rank_past_the_size_first_seen_since_the_status_or_named_in_it_is_still_judged() {
+    let t0 = Instant::now();
+    for closed in [false, true] {
+        let written = smaller_job(t0, closed);
+        let ranks = |seen_ms: i64| {
+            let again = Watchdog::new(config());
+            if closed {
+                again.take_up(RUN, &written, true, Some(3), at(t0, 400));
+            } else {
+                assert_eq!(again.restore(RUN, &written, at(t0, 400)), Ok(true));
+                for rank in 0..2 {
+                    claimed(&again, rank, 200, 9_000 + i64::from(rank), at(t0, 400));
+                }
+            }
+            claimed(&again, 3, 300, seen_ms, at(t0, 400));
+            read(&status(&again, at(t0, 401)))[2].clone()
+        };
+        assert_eq!(ranks(1_003), json!([0, 1]), "closed: {closed}");
+        assert_eq!(ranks(20_000), json!([0, 1, 3]), "closed: {closed}");
+        if !closed {
+            assert_eq!(
+                ranks(9_500),
+                json!([0, 1, 3]),
+                "the first of a larger job, told after the status was made"
+            );
+        }
+    }
+
+    let mut named = status(&killed_job_of_four(t0, None), at(t0, 20));
+    named["written_at_ms"] = json!(20_000);
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &named, at(t0, 400)), Ok(true));
+    for rank in 0..4 {
+        claimed(&again, rank, 100, 1_000 + i64::from(rank), at(t0, 400));
+    }
+    steps(&again, 0, 200, 30_000, Some(2), at(t0, 400));
+    assert_eq!(
+        read(&status(&again, at(t0, 401)))[2],
+        json!([0, 1, 2, 3]),
+        "the status names ranks whose job said no size"
+    );
+}
+
+/// What was found in the stored rows of a rank left out is still the run's, as the SDK's reader has it.
+#[test]
+fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+    }
+    let status = status(&dog, at(t0, 301));
+    let report = |attempt, kinds: &[&str]| RankReport {
+        attempt,
+        last_step: Some(9),
+        kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut reports = BTreeMap::from([(0, report(200, &[])), (1, report(200, &[])), (3, report(100, &[]))]);
+    assert_eq!(run_state(&status, &reports), json!({"state": "healthy", "reasons": []}));
+    reports.insert(3, report(100, &["update_spike"]));
+    let found = run_state(&status, &reports);
+    assert_eq!(
+        (&found["state"], &found["reasons"][0]["kinds"]),
+        (&json!("unhealthy"), &json!(["update_spike"]))
+    );
+}

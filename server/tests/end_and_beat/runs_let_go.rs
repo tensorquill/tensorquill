@@ -134,8 +134,8 @@ fn let_go_beat(run: &str, beat: i64, interval: f64) -> FolderBeat {
 /// Round 3, item 1, as round 4 settled it: rows sent again through `FolderRows` for a run the server let
 /// go of (all not newer, as after a reader that starts again from an offset behind what is stored) are
 /// acknowledged as before, and change nothing and write nothing. A stream is told to the watchdog as on the
-/// base, whatever the run's history: a stream that opens for a run let go of brings it back, its rank
-/// watched afresh as on the base and every other rank it named taken up again. Rows that are new bring a
+/// base, whatever the run's history: a stream that opens for a run let go of brings it back, every rank it
+/// named taken up again. Rows that are new bring a
 /// folder's run back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_that_store_nothing_new_about_a_run_let_go_of_change_nothing() {
@@ -652,7 +652,7 @@ async fn a_restart_s_rows_read_again_before_any_look_change_nothing() {
 /// the run let go of, every rank named, its run state as it was, and its watchdog.json byte-equal. 500
 /// sequences, generated. Not in the sequences, as the page and the base have them: a stream or a heartbeat
 /// of the run is news (a stream is told to the watchdog at its opening, whatever the run's history), so
-/// the run comes back, every rank it named with it, its streaming rank watched afresh, and the run state
+/// the run comes back, every rank it named with it, its streaming rank open, and the run state
 /// reads what the server has judged since.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_sequence_of_replays_with_nothing_new_changes_a_settled_run() {

@@ -33,6 +33,38 @@ pub fn status_key(status: &Value) -> String {
     .to_string()
 }
 
+/// The world size a run is judged by, and those of its ranks it is judged on. A run ID outlives its jobs, so both are
+/// the newest job's: of the ranks whose owner has sent a batch, the one whose owner the server first saw last says how
+/// many ranks there are, and a rank past them whose own owner said a larger size is one of an earlier, larger job, which
+/// nothing waits for: it is left out. A rank past them that said no size, or one that does not cover it, is judged:
+/// processes that share no process group each say a world of one. One that said no size is left out only on a run taken
+/// up from a status that did not name it, though its owner had been seen by then and before the newest: that status left
+/// it out (one beat of a killed, larger job after a restart of the server). Where the newest says no size, or one that
+/// does not cover its own rank, the size is the largest any rank last said and every rank is judged, as for every run
+/// until Dec 22, 2026.
+fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
+    let newest = members
+        .iter()
+        .filter_map(|(rank, p)| Some((p.owner_first_seen_ms(), p.declared_size()?, *rank)))
+        .max();
+    if let Some((seen, Some(size), rank)) = newest {
+        if rank < size {
+            let before = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0).min(seen);
+            let earlier = |rank: i32, p: &Progress| match p.declared_size().flatten() {
+                Some(own) => rank < own,
+                None => p.status_ms == 0 && (1..before).contains(&p.owner_first_seen_ms()),
+            };
+            let kept = members.iter().filter(|(rank, p)| *rank < size || !earlier(*rank, p));
+            return (Some(size), kept.copied().collect());
+        }
+    }
+    let largest = members.iter().filter_map(|(_, p)| p.world_size);
+    (
+        largest.filter(|size| world_size_used(i64::from(*size))).max(),
+        members.to_vec(),
+    )
+}
+
 /// The status document of one run. Pure, so tests can give it any clock.
 pub fn run_status(
     run_id: &str,
@@ -42,11 +74,7 @@ pub fn run_status(
     config: &WatchdogConfig,
     running: bool,
 ) -> Value {
-    let world_size = members
-        .iter()
-        .filter_map(|(_, p)| p.world_size)
-        .filter(|size| world_size_used(i64::from(*size)))
-        .max();
+    let (world_size, members) = judged(members);
     let highest = members
         .iter()
         .map(|(rank, _)| *rank)
@@ -188,7 +216,7 @@ pub fn run_status(
         })
         .collect();
     let mut pauses: BTreeMap<String, Pauses> = BTreeMap::new();
-    for (_, p) in members {
+    for (_, p) in &members {
         for (phase, stats) in &p.pauses {
             pauses_of(&mut pauses, phase).add(stats);
         }

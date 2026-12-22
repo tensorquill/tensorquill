@@ -69,12 +69,19 @@ impl Ingest {
     /// news is told before any pass can let the run go again (`telling`, which `evict_runs` holds for writing).
     /// So news that found its rank held and then waited on the store (placing its attempt) while a pass let the
     /// run go brings it back whole (round 6 of lane FR-4: until then the rank was taken up alone). Nothing is
-    /// awaited.
+    /// awaited. The watchdog hears first how many of the rank's streams are the owner's: those counted that have named
+    /// an attempt, since one that names another is no longer counted (`Ingest::reconcile_streams`).
     pub(super) fn told<R>(&self, key: &Key, how: Comeback, tell: impl FnOnce() -> R) -> R {
         let _telling = self.telling.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.watchdog.holds(key) {
             self.come_back(key, how);
         }
+        let of_the_owner = locked(&self.streams).get(key).map_or(0, |open| {
+            open.iter()
+                .filter(|open| open.counted && open.attempt.is_some())
+                .count()
+        });
+        self.watchdog.owner_streams(key, of_the_owner);
         tell()
     }
 
@@ -158,7 +165,7 @@ impl Ingest {
     /// News of `key`, a rank of a settled run this server remembers letting go of, brings the run back before
     /// it is applied: every rank the remembered status names is taken up again ([`Watchdog::take_up`]), as a
     /// resume when `how` says the news is of a newer attempt than the rank last showed (or of none known),
-    /// the rank whose news it is then watched afresh as on the base, and in their settled states, that rank
+    /// the clocks of the rank whose news it is started at that news, and in their settled states, that rank
     /// with them, when it is of the same attempt. The run's memory goes: it is held again, and remembered
     /// anew when it is let go of again. Nothing for a run not remembered.
     ///
@@ -188,8 +195,8 @@ impl Ingest {
         };
         match serde_json::from_str::<serde_json::Value>(&remembered.status) {
             Ok(status) => {
-                let except = resume.then_some(key.1);
-                self.watchdog.take_up(&key.0, &status, resume, except, Instant::now());
+                let resumed = resume.then_some(key.1);
+                self.watchdog.take_up(&key.0, &status, resume, resumed, Instant::now());
             }
             Err(error) => crate::say_err!(
                 "tensorquill-server: the remembered status of {} cannot be read: {error}",
@@ -237,10 +244,10 @@ impl Ingest {
     /// Nov 30, 2026), its report, the batch hashes, the manifest, the watchdog's clocks, and rebuilt every run's status
     /// at every pass. A run is let go of as a restart lets it go: a restarted server does not take
     /// up a finished or abandoned run either, and a rank of it that comes back is taken as after a
-    /// restart (its watermark read from the store, the watchdog watching it afresh; until Nov 30,
-    /// 2026 also the server's own detectors rebuilt from the store). What that loses is the same as after a restart: a finished
-    /// rank whose job starts again is not seen as reopened, and the run's ranks that do not come
-    /// back are not in its new status.
+    /// restart (its watermark read from the store; until Nov 30, 2026 also the server's own detectors rebuilt
+    /// from the store), its run's ranks as the status remembered here has them (`come_back`). Once the memory
+    /// has forgotten the run, what is lost is that status: a finished rank whose job starts again is not seen as
+    /// reopened, and the run's ranks that do not come back are not in its new status.
     ///
     /// `as_written`: what the pass just wrote of each run it may let go of (`write_watchdog`), none with the
     /// status file off.
@@ -292,9 +299,10 @@ impl Ingest {
     ///
     /// `as_written`, from the pass (`write_watchdog`): a run held is let go of only when what of its status
     /// was written is still what it is ([`Watchdog::evict_many`]), and one it does not name (its status not
-    /// written, or a buffer busy when it was made) is kept for the next pass (round 6 of lane FR-4). The whole
-    /// sweep holds `telling` for writing, so news told of a run is told either before it is let go of, and
-    /// then keeps it, or after it is remembered, and then brings it back whole (`told`).
+    /// written, or a buffer busy when it was made) is kept for the next pass (round 6 of lane FR-4), as is one the
+    /// judge gave a report or a cross-rank object of since the pass began (`IntakeRun::given`): neither is in what
+    /// `as_written` compares. The whole sweep holds `telling` for writing, so news told of a run is told either before
+    /// it is let go of, and then keeps it, or after it is remembered, and then brings it back whole (`told`).
     fn evict_runs(
         &self,
         runs: &std::collections::HashSet<String>,
@@ -304,6 +312,11 @@ impl Ingest {
         let _telling = self.telling.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut buffers = locked(&self.buffers);
         let mut busy: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if as_written.is_some() {
+            let intake = locked(&self.intake);
+            let given = |run: &&String| intake.get(*run).is_some_and(|run| run.given);
+            busy.extend(runs.iter().filter(given).map(String::as_str));
+        }
         let mut keys: Vec<Key> = Vec::new();
         for (key, buffer) in buffers.iter() {
             if !runs.contains(&key.0) {
@@ -382,8 +395,8 @@ impl Drop for Pinned<'_> {
 }
 
 /// What is remembered of one settled run let go of (`Ingest::let_go`): each rank's digest, compared against a
-/// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`world_size`,
-/// `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
+/// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`written_at_ms`,
+/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
 pub(super) struct Remembered {
     ranks: HashMap<i32, crate::watchdog::LetGo>,
     status: String,
@@ -394,6 +407,7 @@ impl Remembered {
     pub(super) fn of(status: &serde_json::Value) -> Option<Self> {
         let ranks = crate::watchdog::let_go_ranks(status)?;
         let kept = serde_json::json!({
+            "written_at_ms": status["written_at_ms"],
             "world_size": status["world_size"],
             "ranks": status["ranks"],
             "restart": status["restart"],

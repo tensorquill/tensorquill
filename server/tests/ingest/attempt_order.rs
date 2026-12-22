@@ -677,14 +677,15 @@ async fn a_streams_claim_owns_the_rank(question: bool) {
         (&json!(2), &Value::Null, &json!(true)),
         "{live}"
     );
-    put.finish().await;
     // A stream of the earlier attempt does not take the rank back.
     assert_eq!(
         send(&server, run, Some(1), vec![batch(&[step_row(run, 1, 102)])]).await,
         vec![1]
     );
     assert_eq!(rank_entry(&server.ingest, run)["attempt"], 2);
+    // Written while the newer attempt's stream is open: a run whose ranks have finished is not taken up at a start.
     server.ingest.write_watchdog().await;
+    put.finish().await;
     drop(server);
     let again = start(root).await;
     again.ingest.restore_watchdog().await.unwrap();

@@ -564,9 +564,12 @@ fn batch_without_steps(run: &str, rank: i32) -> RecordBatch {
 #[path = "../lane_aa3_support/mod.rs"]
 mod lane_aa3_support;
 
+mod after_a_kill;
 mod beat_file;
+mod earlier_attempts;
 mod end_message;
 mod folder_entries;
 mod runs_let_go;
 mod runs_let_go_at_scale;
 mod stop_and_standard_error;
+mod written_in_turn;

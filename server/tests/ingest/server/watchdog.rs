@@ -651,9 +651,8 @@ async fn finished_runs_are_let_go_and_one_that_comes_back_is_taken_as_after_a_re
     let status = json_file(&dir.path().join("runs").join("run-3").join("watchdog.json"));
     assert_eq!(status["summary"], "finished", "{status}");
     assert_eq!(server.ingest.runs_held(), 1, "only the open run");
-    // A heartbeat for a rank let go of finds nothing: the rank is watched afresh, as after a
-    // restart (a rank first seen by a beat is `starting`). The SDK stops its heartbeat before it
-    // closes its stream, so only a job started again, or another sender, can send one this late.
+    // A heartbeat that names no attempt says of a rank let go of what it says of one held: it beats, and it has
+    // finished. (Until Dec 22, 2026 the rank was watched afresh and read `starting` with no last step.)
     let mut flight = client(&server).await;
     flight
         .do_action(Action::new(
@@ -668,7 +667,7 @@ async fn finished_runs_are_let_go_and_one_that_comes_back_is_taken_as_after_a_re
     let rank = &server.ingest.watchdog_statuses()["run-5"]["ranks"][0];
     assert_eq!(
         (rank["state"].as_str(), rank["last_step"].as_i64()),
-        (Some("starting"), None),
+        (Some("finished"), Some(9)),
         "{rank}"
     );
     // A restarted server takes up the open run only.

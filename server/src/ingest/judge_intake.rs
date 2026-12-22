@@ -28,8 +28,10 @@
 //! **Runs the server does not watch.** A report of a rank of a run let go of (finished, and settled past
 //! `evict_after`, or found finished at a start) is stored, and brings the run back as news of it does
 //! (`recall`, `told`), so its status is written again with the new report (a finished run let go of keeps
-//! its finished state). A run with no status this server knows of (the status file off) is stored and not
-//! held: nothing would read it.
+//! its finished state). A report of a run with no status this server knows of (the status file off) is stored and
+//! not held: nothing would read it. A cross-rank object is kept in no other file, so a run this server holds nothing
+//! of is taken up from what is stored of it and its status written with the object; with the status file off the
+//! object is kept nowhere.
 
 use std::collections::HashSet;
 use std::sync::atomic::Ordering;
@@ -50,6 +52,9 @@ use crate::watchdog::RankReport;
 pub(super) struct IntakeRun {
     pub(super) cross_rank: Option<(u64, Value)>,
     pub(super) looked: HashSet<i32>,
+    /// The judge gave a report or a cross-rank object of the run since the last status pass began: the statuses
+    /// that pass writes may be from before it, so the pass does not let the run go (`Ingest::evict_runs`).
+    pub(super) given: bool,
 }
 
 /// The cross-rank fields of a status written before, as the judge gives them: none when it has none of
@@ -90,6 +95,10 @@ fn ahead_of_store(attempt: i64, last_step: Option<i64>, parts: &StoredParts) -> 
 
 fn store_refusal(error: impl std::fmt::Display) -> Refusal {
     crate::say_err!("tensorquill-server: the judge's intake cannot use the store: {error}");
+    store_unavailable()
+}
+
+fn store_unavailable() -> Refusal {
     Refusal::new(
         503,
         "store_unavailable",
@@ -183,6 +192,9 @@ impl Ingest {
             }
             let at = reported(&taken);
             locked(&self.reports).insert(key.clone(), taken);
+            if let Some(run) = locked(&self.intake).get_mut(&key.0) {
+                run.given = true;
+            }
             let mut stored = locked(&self.stored);
             let entry = stored.entry(key.clone()).or_insert(Stored {
                 newest: listed,
@@ -212,8 +224,9 @@ impl Ingest {
             .map(|facts| (facts.attempt, facts.last_step.unwrap_or(i64::MIN))))
     }
 
-    /// I6: the run's cross-rank object (checked), held and written into every status of the run from its next
-    /// write. A run with no part stored is `404`.
+    /// I6: the run's cross-rank object (checked), held and written into every status of the run, the first of them
+    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the object is
+    /// held, and written by the next pass that can. A run with no part stored is `404`.
     async fn take_cross_rank(&self, run_id: &str, object: Value) -> Result<(), Refusal> {
         if let Some(refusal) = self.intake_refusal() {
             return Err(refusal);
@@ -249,19 +262,24 @@ impl Ingest {
                 "tensorquill-server: the judge's cross-rank object of {run_id} is not held: the run's status is not read: {}",
                 error.message()
             );
-            return Err(Refusal::new(
-                503,
-                "store_unavailable",
-                "the store refused the request; the server's log has the cause",
-            ));
+            return Err(store_unavailable());
+        }
+        if self.watchdog.rank_keys(run_id).is_empty() && !self.remembered_let_go(&key) {
+            self.take_up_unwatched(run_id).await.map_err(store_refusal)?;
         }
         let version = self.next_intake_version();
         self.told(&key, Comeback::Same, || {
             if self.watchdog.rank_keys(run_id).is_empty() {
                 return;
             }
-            locked(&self.intake).entry(run_id.to_string()).or_default().cross_rank = Some((version, object));
+            let mut intake = locked(&self.intake);
+            let run = intake.entry(run_id.to_string()).or_default();
+            run.cross_rank = Some((version, object));
+            run.given = true;
         });
+        if !self.status_written(run_id).await {
+            return Err(store_unavailable());
+        }
         Ok(())
     }
 
@@ -276,6 +294,7 @@ impl Ingest {
             .or_insert_with(|| IntakeRun {
                 cross_rank: version.zip(cross_rank),
                 looked: HashSet::new(),
+                given: false,
             });
     }
 
