@@ -168,6 +168,26 @@ async fn a_replay_of_buffered_rows_that_end_in_differs_is_judged_against_the_obj
     assert!(receipts.is_empty(), "{receipts:?}");
 }
 
+/// The rows held as conflicts with their buffered twins share one copy, and each is compared by its own row of it: here
+/// the object found holds the very rows sent again, so each of the five is replayed, and the five buffered conflict.
+#[tokio::test]
+async fn rows_held_as_conflicts_are_each_compared_with_their_own_row_of_the_object_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = lane_aa3_support::start_with(dir.path(), held_config()).await;
+    let twice = [0.5, 1.5]
+        .into_iter()
+        .flat_map(|loss| (0..5).map(move |n| step(n, loss)));
+    let source = Source::plain(twice.collect());
+    let mut put = open(&server, true).await;
+    source.send(&mut put, 0, 5).await;
+    wait_held(&server).await;
+    source.send(&mut put, 5, 10).await;
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    plant(dir.path(), "part-00000000-00000004.parquet", &source.rows(5..10));
+    let replies = finish(put).await;
+    assert_eq!(summed(&replies), [0, 5, 5, 0, 0, 0], "{replies:?}");
+}
+
 /// On `Differs` not every buffered row is a conflict: a row the object found holds with the same hash and place is
 /// stored there (replayed, receipted), one it holds with another is a conflict, and a key it does not hold is late
 /// (not stored, never receipted).

@@ -19,3 +19,4 @@ mod server;
 mod status_written_at_once;
 mod store_id;
 mod support;
+mod thread_memory;

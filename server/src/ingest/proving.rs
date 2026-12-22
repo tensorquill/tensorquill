@@ -67,10 +67,10 @@
 //! The rows compared are of the types a stored row reads as (each side through one Parquet round trip, or read from
 //! its part); floats by their bits (a NaN equals itself, -0.0 is not 0.0), JSON text as text.
 //!
-//! A row held against the buffer keeps a copy of itself (one row) unless it is the same line as its twin (both hashed,
-//! the same hash and place, and the same values), so that, should its buffered twin meet another object under its
-//! name (`Differs`), it is compared with that object's row as a row in a part would be; one held as the same line as
-//! its twin is what its twin is against that object.
+//! A row held against the buffer keeps a copy of itself (one copy for a batch's rows, `Ingest::judge`) unless it is the
+//! same line as its twin (both hashed, the same hash and place, and the same values), so that, should its buffered twin
+//! meet another object under its name (`Differs`), it is compared with that object's row as a row in a part would be;
+//! one held as the same line as its twin is what its twin is against that object.
 //! An object that cannot be read is never read again (its rows unproven, and one finding `unproven` naming it, no
 //! key; a watermark its footer would give comes from the objects' names), and stalls nothing; what makes an object
 //! unreadable is decided by the error's kind (`ledger::is_unreadable`, Dec 5, 2026): bytes fetched that do not
@@ -93,9 +93,8 @@
 //! object, only while one batch's row comparisons run (`Ingest::judge`), released at its end (one object at a time:
 //! an object's rows are read once for each batch that replays them, never kept from one batch to the next); per row
 //! replayed against the buffer, its key, hashes and place, and, unless it is the same line as its twin, a copy of
-//! the row (one row), all of it
-//! charged to the ingest quota (`Ingest::hold_judgements`; a full quota stores the rank's rows, which settles them) and
-//! counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken, charged to the
+//! the row, all of it charged to the ingest quota (`Ingest::hold_judgements`; a full quota stores the rank's rows,
+//! which settles them) and counted toward `flush_steps`; per stream, the one message read ahead of a batch being taken, charged to the
 //! quota once read and read only when the quota has room for a message of that batch's size (`Ingest::run_stream`);
 //! and per row received and not acknowledged, kept or counted not newer or dropped, its source, place and hash
 //! (`Proofs`'s `unacknowledged`, not charged to the quota), let go of by the acknowledgement that reaches it, at most
@@ -296,24 +295,20 @@ pub(super) struct HeldJudgement {
     stored: Option<[u8; 32]>,
     place: Option<Place>,
     source: Option<Arc<str>>,
-    /// The row sent, copied (one row, not a slice that would keep its batch's message), when it or the buffered row
-    /// has no hash: to compare it with another object's row, so that its verdict is the same whichever way round the
-    /// comparison runs (decided Dec 5, 2026).
-    row: Option<RecordBatch>,
+    /// The row sent, unless it is the same line as its twin: to compare it with another object's row, so that its
+    /// verdict is the same whichever way round the comparison runs (decided Dec 5, 2026). Its place in one copy of the
+    /// rows its batch had held (`Ingest::judge`), not a slice, which would keep the batch's message. Until Dec 22, 2026
+    /// each row was a batch of its own, whose arrays took most of its 3.4 KB and were not charged.
+    row: Option<(Arc<RecordBatch>, usize)>,
     /// The bytes taken from the quota for it (`Ingest::hold_judgements`), given back when it is settled or let go.
     charge: Reservation,
 }
 
-impl HeldJudgement {
-    /// What it holds in memory: itself and its copied row.
-    fn bytes(&self) -> usize {
-        std::mem::size_of::<HeldJudgement>()
-            + self
-                .row
-                .as_ref()
-                .and_then(|row| super::batch_bytes(row).ok())
-                .unwrap_or(0)
-    }
+/// What `holding`, rows of one batch, keeps in memory: each row's judgement, and the copy they share.
+fn held_bytes(holding: &[HeldJudgement]) -> Result<usize, Status> {
+    let copy = holding.iter().find_map(|held| held.row.as_ref());
+    let copied = copy.map_or(Ok(0), |(rows, _)| super::batch_bytes(rows))?;
+    Ok(std::mem::size_of_val(holding) + copied)
 }
 
 /// What waits with a part or scalars object in the buffer: its batches, its rows' receipts, and
@@ -1896,11 +1891,20 @@ impl Ingest {
                 }
             }
         }
-        for (judgement, row) in holding.iter_mut().zip(&holding_rows) {
-            let same_line =
-                judgement.verdict == Verdict::Replayed && judgement.sent.is_some() && judgement.stored.is_some();
-            if !same_line {
-                judgement.row = Some(proof::take_rows(sent, &[*row]).map_err(Status::internal)?);
+        let copied: Vec<(usize, usize)> = holding
+            .iter()
+            .zip(&holding_rows)
+            .enumerate()
+            .filter(|(_, (held, _))| {
+                !(held.verdict == Verdict::Replayed && held.sent.is_some() && held.stored.is_some())
+            })
+            .map(|(slot, (_, row))| (slot, *row))
+            .collect();
+        if !copied.is_empty() {
+            let rows: Vec<usize> = copied.iter().map(|(_, row)| *row).collect();
+            let copy = Arc::new(proof::take_rows(sent, &rows).map_err(Status::internal)?);
+            for (at, (slot, _)) in copied.into_iter().enumerate() {
+                holding[slot].row = Some((copy.clone(), at));
             }
         }
         if !compare.is_empty() {
@@ -2066,8 +2070,7 @@ impl Ingest {
         if holding.is_empty() {
             return Ok(());
         }
-        let bytes: usize = holding.iter().map(HeldJudgement::bytes).sum();
-        let reserved = self.reserve(bytes);
+        let reserved = self.reserve(held_bytes(&holding)?);
         let charged = reserved.is_some();
         if let Some(reserved) = reserved {
             holding[0].charge = reserved;
@@ -2198,7 +2201,7 @@ impl Ingest {
                         judged.key,
                         judged.sent,
                         judged.place,
-                        judged.row.as_ref(),
+                        judged.row.as_ref().map(|(rows, at)| rows.slice(*at, 1)).as_ref(),
                     ),
                 };
                 self.settle(
