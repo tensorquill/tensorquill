@@ -265,6 +265,62 @@ async fn rows_read_after_a_later_session_s_beat_go_before_it() {
     assert_eq!(order_kept(&store, "fr-ahead").await, vec![1, 2, 3]);
 }
 
+/// Reads the rank's file in `records` to its end, as a server started now does, its last session's end marker beside it;
+/// the order the store then keeps.
+async fn order_after_reading(records: &Path, run_id: &str, attempt: i64, offsets: &Path, store: &Path) -> Vec<i64> {
+    let bytes = size(&records.join(format!("{run_id}.rank0.jsonl")));
+    let marker = json!({"marker": "tensorquill_run_end", "attempt": attempt, "records_bytes": bytes});
+    write_beside(&records.join(format!("{run_id}.rank0.end.json")), &marker.to_string());
+    let sink = Arc::new(Fr4Sink::new(ingest_on(store, 500)));
+    let offsets = Arc::new(OffsetStore::local(offsets).unwrap());
+    let mut f = follower(records, run_id, sink, offsets, 500, None);
+    assert_eq!(catch_up(&mut f).await, Step::Ended);
+    order_kept(store, run_id).await
+}
+
+/// The place in the file orders the sessions of that file alone. A newer session whose rows came from elsewhere (the
+/// rank ran on another node, or was sent) stays the newest when an older one is read after it, whether from the start of
+/// a file, from past what a server before this one had read of it, or from a file that did not hold it before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_read_after_a_newer_one_that_is_not_before_it_in_its_file_goes_before_that_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (node_a, node_b) = (dir.path().join("node_a"), dir.path().join("node_b"));
+    std::fs::create_dir_all(&node_a).unwrap();
+    std::fs::create_dir_all(&node_b).unwrap();
+    let line = |attempt, step| records_line("fr-two", attempt, step);
+    let (path_a, path_b) = (node_a.join("fr-two.rank0.jsonl"), node_b.join("fr-two.rank0.jsonl"));
+
+    let store = dir.path().join("from_its_start");
+    std::fs::write(&path_b, line(300, 9)).unwrap();
+    order_after_reading(&node_b, "fr-two", 300, &store, &store).await;
+    std::fs::write(&path_a, [line(100, 0), line(200, 1)].concat()).unwrap();
+    let order = order_after_reading(&node_a, "fr-two", 200, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 300], "an older file read from its start");
+
+    let (store, offsets_b) = (dir.path().join("from_further_on"), dir.path().join("offsets_b"));
+    std::fs::write(&path_a, line(100, 0)).unwrap();
+    order_after_reading(&node_a, "fr-two", 100, &store, &store).await;
+    order_after_reading(&node_b, "fr-two", 300, &offsets_b, &store).await;
+    append(&path_a, &line(200, 1));
+    let order = order_after_reading(&node_a, "fr-two", 200, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 300], "an older file read on from its offset");
+    append(&path_a, &line(50, 2));
+    let order = order_after_reading(&node_a, "fr-two", 50, &store, &store).await;
+    assert_eq!(order, vec![100, 200, 50, 300], "the clock set back before its last");
+
+    for (name, before) in [
+        ("last_part_alone", line(300, 9)),
+        ("one_left_out", line(100, 0) + &line(300, 9)),
+    ] {
+        let store = dir.path().join(name);
+        std::fs::write(&path_a, before).unwrap();
+        order_after_reading(&node_a, "fr-two", 300, &store, &store).await;
+        std::fs::write(&path_a, [line(100, 0), line(200, 1), line(300, 9)].concat()).unwrap();
+        let order = order_after_reading(&node_a, "fr-two", 300, &store, &store).await;
+        assert_eq!(order, vec![100, 200, 300], "the whole file in the place of its {name}");
+    }
+}
+
 // --- The end, the beats and the liveness handed on ----------------------------------------------------------
 
 #[tokio::test]

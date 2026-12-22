@@ -144,6 +144,35 @@ def test_a_file_read_again_from_its_start_by_a_server_started_again_keeps_the_se
     assert stored(store, "r") == list(range(150))
 
 
+@pytest.mark.parametrize("way", ["another_folder", "the_whole_file_in_its_place"])
+def test_an_older_session_read_after_a_newer_one_does_not_take_the_rank(tmp_path, way):
+    """No clock was set back: the older session has the lower number, and is read later. The newer one's rows came from
+    another node's folder, or from this file while it held its last session alone."""
+    older, newer, store = tmp_path / "older", tmp_path / "newer", tmp_path / "store"
+    older.mkdir()
+    newer.mkdir()
+    path = newer / "r.rank0.jsonl"
+    path.write_text(lines("r", range(100, 150), attempt=FIRST))
+    end_marker(newer, "r", path.stat().st_size, attempt=FIRST)
+    first = Server(store, tmp_path / "state", records=newer)
+    with first:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and len(stored(store, "r")) == 50)
+        stop(first)
+    if way == "another_folder":
+        path = older / "r.rank0.jsonl"
+        path.write_text(lines("r", range(100), attempt=SECOND))
+        end_marker(older, "r", path.stat().st_size, attempt=SECOND)
+    else:
+        path.write_text(lines("r", range(100), attempt=SECOND) + path.read_text())
+        end_marker(newer, "r", path.stat().st_size, attempt=FIRST)
+    with Server(store, tmp_path / "state", records=path.parent) as again:
+        assert until(lambda: len(stored(store, "r")) == 150 and records(again)["bytes_stored"] == path.stat().st_size)
+        stop(again)  # its last status is of all it stored
+    found = owner(store, "r")
+    assert (order(store, "r"), found) == ([SECOND, FIRST], (FIRST, 149)), \
+        f"the order kept is {order(store, 'r')}, and the rank reads attempt {found[0]}, last step {found[1]}"
+
+
 @pytest.mark.parametrize("way", ["send_file", "send", "send_of_a_gzip_file"])
 def test_a_file_sent_later_keeps_its_sessions_in_the_order_it_holds_them(tmp_path, way):
     from tensorquill.flight import send_file

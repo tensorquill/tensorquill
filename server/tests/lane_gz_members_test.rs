@@ -395,6 +395,29 @@ async fn members_written_where_a_cut_one_stood_are_read_whatever_the_new_length(
     assert_eq!(steps_stored(&store, "gz-over"), (0..7).collect::<Vec<_>>());
 }
 
+/// A member can hold the lines of more than one session (a file compressed by hand). A session appended after it once
+/// the server was started again is the latest, though its number is the lowest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_session_appended_after_a_restart_comes_after_those_of_the_member_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gz-back.rank0.jsonl.gz");
+    let of = |attempt, steps: std::ops::Range<i64>| -> String {
+        steps.map(|step| records_line("gz-back", attempt, step)).collect()
+    };
+    for text in [of(300, 0..4) + &of(100, 0..7), of(50, 0..7)] {
+        append(&path, &member(text.as_bytes()));
+        let mut f = follower(&folder, "gz-back.rank0.jsonl.gz", ingest_on(&store), &store);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        assert_eq!(f.stored_offset(), Some(std::fs::metadata(&path).unwrap().len()));
+    }
+    let objects = object_store::local::LocalFileSystem::new_with_prefix(&store).unwrap();
+    let storage = Storage::new(Arc::new(objects), "".into());
+    let order = storage.read_attempts("gz-back", 0).await.unwrap().unwrap();
+    assert_eq!(order.attempts(), vec![300, 100, 50]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_resumes_at_the_saved_member_start() {
     let dir = tempfile::tempdir().unwrap();
