@@ -1,14 +1,15 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, plural, provenLabel, rankText, routeHash, routerFor, seriesFor, seriesQuery, stepText,
+  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
 import { drawRibbon } from "../ribbon.js";
 import { loadRun } from "../run-data.js";
-import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, unchanged } from "./common.js";
+import { POLL_MS } from "../shell.js";
+import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 import { ribbonCaption, signature } from "./run.js";
 
 const LIST_CAP = 20;
@@ -17,7 +18,7 @@ let mount = null;
 function mountFor(key, ctx) {
   if (mount && mount.key === key && mount.ctx === ctx) return mount;
   release(mount);
-  const own = { key, ctx, zoom: null, open: new Set(), plot: null, seq: 0, redraw: null };
+  const own = { key, ctx, zoom: null, open: new Set(), plot: null, seq: 0, redraw: null, retries: new Map() };
   const onTheme = () => {
     if (own.redraw) own.redraw();
   };
@@ -35,6 +36,8 @@ function release(own) {
   if (!own) return;
   own.seq += 1;
   own.redraw = null;
+  for (const timer of own.retries.values()) clearTimeout(timer);
+  own.retries = new Map();
   dropPlot(own);
   if (own.heat) {
     own.heat.release();
@@ -50,14 +53,30 @@ function dropPlot(own) {
   }
 }
 
+// Draws a part of the view from a read of its own. One that failed is made again, as the shell makes a whole view's, until the
+// server answers it or the view lets go of the part; none is made while the tab is hidden. `draw` gives the failure, if any.
+async function drawPart(own, part, draw, failures = 1) {
+  const { retries } = own;
+  clearTimeout(retries.get(part));
+  const error = await draw();
+  const wait = error && own.retries === retries ? partRetryDelay(error, failures, POLL_MS) : null;
+  if (wait === null) return;
+  const again = () => (document.visibilityState === "hidden" ? later() : drawPart(own, part, draw, failures + 1));
+  const later = () => retries.set(part, setTimeout(again, wait));
+  later();
+}
+
 export async function render(target, route, ctx, again) {
   const kept = mountFor(route.key, ctx);
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Incident" }]);
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
   let data;
+  let refused;
   try {
-    data = await loadRun(route.run, { reports: false });
+    data = await loadRun(route.run, { reports: false, incident: route.key });
+    refused = data.starts.find((row) => row?.failed)?.failed;
+    if (again && refused) throw refused;
   } catch (error) {
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
@@ -65,21 +84,22 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const live = isLive(data.summary.state);
+  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
   if (again && seen) {
-    ctx.read(live);
+    ctx.read(data.readsOn);
     return;
   }
   const index = findIncident(data.incidents, route.key);
   const incident = index >= 0 ? data.incidents[index] : null;
   release(kept);
   if (!incident) {
-    target.replaceChildren(freshness(data.summary.state, live),
+    target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
       h("h1", { class: "headline" }, "No incident of this run has this identity now."),
       h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, breakable(route.key)),
         ". The run's reports may have changed since this address was made; this page shows no other incident in its place."),
       h("p", { class: "prose" }, h("a", { href: routeHash({ view: "run", run: route.run }) }, "The run's incidents (" + plural(data.incidents.length, "incident", "incidents") + ")")));
-    ctx.read(live);
+    ctx.read(data.readsOn);
     return;
   }
   const cls = classOf(incident);
@@ -88,7 +108,7 @@ export async function render(target, route, ctx, again) {
   const rank = typeof incident.rank === "number" ? incident.rank : firstRank(incident, data);
   let spec = seriesFor(incident);
   const view = [
-    freshness(data.summary.state, live),
+    freshness(data.summary.state, live, "", null, data.readsOn),
     kicker(incident, cls, lastKnown(null, 0)),
     h("h1", { class: "headline" }, breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
@@ -117,18 +137,30 @@ export async function render(target, route, ctx, again) {
     on(fold, "toggle", () => (fold.open ? kept.open.add(fold.getAttribute("data-fold")) : kept.open.delete(fold.getAttribute("data-fold"))));
   }
   const needsGradientRow = incident.kind === "grad_spike" && spec.kind === "grad_norm";
-  const stepRow = fillScalars(target, route.run, rank, incident, needsGradientRow);
+  let charted = false;
+  const drawSeries = () => chart(chartPart, { route, data, incident, cls, span, spec, rank, ribbon, ctx, kept });
+  const stepRead = drawPart(kept, "scalars", async () => {
+    const { row, failure } = await fillScalars(target, route.run, rank, incident, needsGradientRow);
+    if (needsGradientRow && row) {
+      const drawn = spec.kind;
+      spec = seriesFor(incident, row);
+      if (charted && spec.kind !== drawn) await drawSeries();
+    }
+    return failure;
+  });
   if (needsGradientRow) {
-    const row = await stepRow;
+    await stepRead;
     if (!ctx.current() || !target.contains(chartPart)) return;
-    if (row) spec = seriesFor(incident, row);
   }
   if (router && !router.none) {
     kept.heat = routerHeatmap(heatPart, { run: route.run, rank, spec: router, extent: { first: data.first, last: data.last }, span, cls,
       step: incident.step, ctx });
   }
-  await chart(chartPart, { route, data, incident, cls, span, spec, rank, ribbon, ctx, kept });
-  ctx.read(live);
+  charted = true;
+  await drawSeries();
+  ctx.read(data.readsOn);
+  // Drawn from the first rows that were read. The shell says which was not, and reads the run again until it is.
+  if (refused) ctx.failedRead(refused);
 }
 
 export function kicker(incident, cls, known) {
@@ -144,14 +176,18 @@ function firstRank(incident, data) {
   return data.ranks.length ? data.ranks[0].rank : 0;
 }
 
+function drawHeat(kept, zoom) {
+  const { heat } = kept;
+  return drawPart(kept, "router", () => heat.draw(zoom));
+}
+
 async function chart(part, state) {
   const { route, data, incident, cls, span, spec, rank, ribbon, ctx, kept } = state;
   if (spec.none) {
     part.replaceChildren(h("p", { class: "no-series" }, "No series is stored for this kind. ", spec.none));
     if (kept.heat) {
-      const heat = kept.heat;
-      kept.redraw = () => heat.draw(kept.zoom);
-      await heat.draw(kept.zoom);
+      kept.redraw = () => drawHeat(kept, kept.zoom);
+      await drawHeat(kept, kept.zoom);
     }
     return;
   }
@@ -162,8 +198,12 @@ async function chart(part, state) {
   const table = h("details", { class: "points", "data-fold": "points" }, h("summary", null, "Show the points as a table"));
   part.replaceChildren(head, holder, note, table);
   const drawWith = async (zoom) => {
+    const heatDrawn = kept.heat ? drawHeat(kept, zoom) : null;
+    await drawPart(kept, "series", () => drawPoints(zoom));
+    await heatDrawn;
+  };
+  const drawPoints = async (zoom) => {
     const seq = ++kept.seq;
-    const heatDrawn = kept.heat ? kept.heat.draw(zoom) : null;
     const range = zoom ? { first: zoom.from, last: zoom.to } : { first: data.first, last: data.last };
     const width = holder.clientWidth || 800;
     const query = seriesQuery(spec, { from: range.first, to: range.last + 1, points: Math.max(50, Math.min(2000, Math.round(width))) });
@@ -171,13 +211,13 @@ async function chart(part, state) {
     try {
       series = await read(apiPath("runs", route.run, "ranks", rank, "series") + "?" + query);
     } catch (error) {
-      if (seq !== kept.seq || !ctx.current()) return;
+      if (seq !== kept.seq || !ctx.current()) return null;
       holder.replaceChildren(h("div", { class: "error" }, h("p", null, h("span", { class: "code" }, error.path || "the series"),
         " " + (error.status ? "answered " + error.status + (error.code ? " (" + error.code + ")" : "") : "did not answer") + "."),
         error.message ? h("p", { class: "soft" }, error.message) : null));
-      return;
+      return error;
     }
-    if (seq !== kept.seq || !ctx.current()) return;
+    if (seq !== kept.seq || !ctx.current()) return null;
     const points = Array.isArray(series.points) ? series.points : [];
     dropPlot(kept);
     if (!points.length) {
@@ -196,7 +236,7 @@ async function chart(part, state) {
     if (zoom) head.append(reset);
     note.replaceChildren(...noteWords(series, spec, span, incident, data, zoom));
     pointsTable(table, points);
-    await heatDrawn;
+    return null;
   };
   on(reset, "click", () => { kept.zoom = null; ribbon(null); drawWith(null); });
   kept.redraw = () => drawWith(kept.zoom);
@@ -245,33 +285,24 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
   } catch (error) {
     failure = error;
   }
-  const names = [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort();
-  if (!place.isConnected) return;
-  if (!names.length) {
+  const scalars = scalarRows(logged, reported);
+  if (!place.isConnected) return {};
+  if (!scalars.length) {
     if (failure) {
       place.replaceChildren(h("p", { class: "soft prose" }, "The scalars at step " + formatStep(incident.step) + " on rank " + rank + " could not be read (" +
         (failure.path || "the read") + (failure.status ? " answered " + failure.status : " had no answer") + ")."));
-      return;
+      return { failure };
     }
-    place.replaceChildren(h("p", { class: "soft prose" }, "No scalar was logged at step " + formatStep(incident.step) + " on rank " + rank + "."));
-    return row;
+    place.replaceChildren(h("p", { class: "soft prose" }, noScalarSentence(incident.step, rank, row)));
+    return { row };
   }
-  const value = (name) => {
-    if (typeof logged[name] === "number") return formatNumber(logged[name]);
-    const entry = reported[name];
-    return entry && typeof entry.value === "number" ? formatNumber(entry.value) : "";
-  };
-  const before = (name) => {
-    const entry = reported[name];
-    return entry && typeof entry.median_before === "number" ? formatNumber(entry.median_before) : "";
-  };
-  const medians = names.some((name) => before(name) !== "");
+  const medians = scalars.some((scalar) => scalar.before !== "");
   place.replaceChildren(h("table", { class: "plain" },
     h("thead", null, h("tr", null, h("th", { scope: "col" }, "Scalar"), h("th", { scope: "col", class: "num-cell" }, "At step " + formatStep(incident.step)),
       medians ? h("th", { scope: "col", class: "num-cell" }, "Median before") : null)),
-    h("tbody", null, names.map((name) => h("tr", null, h("td", { class: "code" }, name), h("td", { class: "num-cell" }, value(name)),
-      medians ? h("td", { class: "num-cell" }, before(name)) : null)))));
-  return row;
+    h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, scalar.name), h("td", { class: "num-cell" }, scalar.value),
+      medians ? h("td", { class: "num-cell" }, scalar.before) : null)))));
+  return { row, failure };
 }
 
 const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars"]);
@@ -284,22 +315,22 @@ export function fieldsPart(incident, ranks) {
   for (const [key, value] of Object.entries(record)) {
     if (key === "batch" && text) continue;
     if (LEFT_OUT.has(key) || (key === "proven" && provenLabel(incident))) continue;
-    list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0)));
+    list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0, key)));
   }
   const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show the raw record"),
     h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 
-function valueOf(value, depth) {
+function valueOf(value, depth, field) {
   if (value === null || value === undefined) return h("span", { class: "soft" }, "none");
-  if (typeof value === "number") return h("span", { class: "num" }, formatNumber(value));
+  if (typeof value === "number") return h("span", { class: "num" }, recordNumber(field, value));
   if (typeof value === "boolean") return value ? "yes" : "no";
   if (typeof value === "string") return h("span", { class: /[._]/.test(value) && !/\s/.test(value) ? "code" : null }, value);
   if (Array.isArray(value)) {
     if (!value.length) return h("span", { class: "soft" }, "none");
     if (value.every((item) => item === null || typeof item !== "object")) {
-      const shown = value.slice(0, LIST_CAP).map((item) => (typeof item === "number" ? formatNumber(item) : String(item)));
+      const shown = value.slice(0, LIST_CAP).map((item) => (typeof item === "number" ? recordNumber(field, item) : String(item)));
       return h("span", { class: value.some((item) => typeof item === "string") ? "code" : "num" }, shown.join(", "),
         value.length > LIST_CAP ? h("span", { class: "list-more" }, " and " + plural(value.length - LIST_CAP, "more", "more")) : null);
     }
@@ -307,25 +338,34 @@ function valueOf(value, depth) {
   }
   if (typeof value === "object" && depth < 2 && !Array.isArray(value)) {
     const inner = h("dl", { class: "fields" });
-    for (const [key, item] of Object.entries(value).slice(0, LIST_CAP)) inner.append(h("dt", null, fieldLabel(key)), h("dd", null, valueOf(item, depth + 1)));
-    return inner;
+    const entries = Object.entries(value);
+    for (const [key, item] of entries.slice(0, LIST_CAP)) {
+      // The value under a rank's number is of what the object holds for each rank.
+      inner.append(h("dt", null, breakable(entryLabel(field, key))), h("dd", null, valueOf(item, depth + 1, /^\d+$/.test(key) ? field : key)));
+    }
+    return [inner, leftOut(moreText(entries.length, LIST_CAP, "more", "more"))];
   }
   return h("span", { class: "code" }, JSON.stringify(value));
 }
 
+function leftOut(text) {
+  return text ? h("p", { class: "list-more small" }, text) : null;
+}
+
 function objectTable(rows) {
-  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].slice(0, 8);
-  const cell = (value) => {
-    if (typeof value === "number") return h("td", { class: "num-cell" }, formatNumber(value));
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const columns = fields.slice(0, LIST_CAP);
+  const cell = (value, column) => {
+    if (typeof value === "number") return h("td", { class: "num-cell" }, recordNumber(column, value));
     if (value === null || value === undefined) return h("td", null, "");
     if (typeof value === "object") return h("td", { class: "code" }, JSON.stringify(value));
     return h("td", { class: "code" }, String(value));
   };
   const table = h("table", { class: "plain" },
     h("thead", null, h("tr", null, columns.map((column) => h("th", { scope: "col" }, fieldLabel(column))))),
-    h("tbody", null, rows.slice(0, LIST_CAP).map((row) => h("tr", null, columns.map((column) => cell(row[column]))))));
+    h("tbody", null, rows.slice(0, LIST_CAP).map((row) => h("tr", null, columns.map((column) => cell(row[column], column))))));
   return h("div", { class: "object-table" }, table,
-    rows.length > LIST_CAP ? h("p", { class: "list-more small" }, "and " + plural(rows.length - LIST_CAP, "more row", "more rows")) : null);
+    leftOut(moreText(rows.length, LIST_CAP, "more row", "more rows")), leftOut(moreText(fields.length, LIST_CAP, "more column", "more columns")));
 }
 
 

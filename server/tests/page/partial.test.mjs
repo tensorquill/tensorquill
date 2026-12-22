@@ -172,6 +172,22 @@ export const tests = {
     equal(parts.notChecked.map((entry) => [entry.kind, entry.value, entry.ranks]), [["starved_experts", "partial", [0]]]);
   },
 
+  "a report that lacks a kind which another rank's covers leaves the kind not checked on its rank, and the run not judged whole"() {
+    const full = (rank) => ({ rank, kind_checks: { grad_spike: { value: "checked" }, non_finite: { value: "checked" } }, not_checked: [] });
+    const older = (rank) => ({ rank, kind_checks: { grad_spike: { value: "checked" } }, not_checked: [] });
+    const parts = L.checkedParts([older(0), full(1), older(2)], []);
+    equal(parts.clear, ["grad_spike"]);
+    equal(parts.notChecked, [{ kind: "non_finite", reason: "The report does not cover this kind.", value: "unknown", ranks: [0, 2] }]);
+    equal(parts.outdated, "The reports of ranks 0, 2 do not cover every kind that the others do: an older judge wrote them.");
+    // Reports that name one kind in not_checked alone, or that all lack it, are of one judge.
+    const named = L.checkedParts([full(0), { ...full(1), not_checked: [{ check: "dumps", kinds: ["collective_hang"], reason: "dumps stay on the nodes" }] }], []);
+    equal([named.clear, named.notChecked.map((entry) => [entry.kind, entry.ranks]), named.outdated], [["grad_spike", "non_finite"], [["collective_hang", [1]]], undefined]);
+    equal(L.checkedParts([older(0), older(1)], []).outdated, undefined);
+    // The report's own word on the kind stands.
+    const said = L.checkedParts([full(0), { ...older(1), not_checked: [{ check: "layers", kinds: ["non_finite"], reason: "no layer read" }] }], []);
+    equal([said.notChecked[0].reason, said.outdated], ["no layer read", undefined]);
+  },
+
   "a kind not judged at all keeps the reason of the entry that names it"() {
     const parts = L.checkedParts([report(0, "starved_experts", { value: "unavailable", reason: STARVE_NONE.reason }, STARVE_NONE)], []);
     equal(parts.notChecked, [{ kind: "starved_experts", reason: STARVE_NONE.reason, value: "not_checked", ranks: null }]);

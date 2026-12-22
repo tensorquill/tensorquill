@@ -31,6 +31,11 @@ export function plural(count, one, many) {
   return formatStep(count) + " " + (count === 1 ? one : many);
 }
 
+// Said under what a view draws only the first `cap` of.
+export function moreText(count, cap, one, many) {
+  return count > cap ? "and " + plural(count - cap, one, many) : "";
+}
+
 export function ago(ms, now) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
   const seconds = Math.max(0, Math.round((now - ms) / 1000));
@@ -52,9 +57,10 @@ function finite(value) {
   return typeof value === "number" && Number.isFinite(value);
 }
 
-function rankList(ranks) {
+function rankList(ranks, omitted = 0) {
   const shown = ranks.slice(0, 5).map((rank) => String(rank));
-  return (ranks.length === 1 ? "rank " : "ranks ") + shown.join(", ") + (ranks.length > 5 ? " and " + plural(ranks.length - 5, "more", "more") : "");
+  const more = ranks.length - shown.length + omitted;
+  return (ranks.length + omitted === 1 ? "rank " : "ranks ") + shown.join(", ") + (more ? " and " + plural(more, "more", "more") : "");
 }
 
 function capital(text) {

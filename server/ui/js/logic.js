@@ -1,20 +1,21 @@
-export { ago, formatNumber, formatStep, joinWords, plural, stepText } from "./logic/words.js";
+export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText } from "./logic/words.js";
 export {
-  CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, fieldLabel, KIND_CLASS, KIND_WORDS,
-  kindWords, PROVEN_LABELS, provenLabel, recordLabel,
+  CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, entryLabel, fieldLabel, KIND_CLASS, KIND_WORDS,
+  kindWords, PROVEN_LABELS, provenLabel, recordLabel, recordNumber,
 } from "./logic/kinds.js";
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  isLive, LIVE_STATES, livenessLead, rankColumns, rankMark, rankNotes, ranksSentence, STATE_WORDS, stateWords,
+  isLive, knownRanks, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence,
+  readsAgain, STATE_WORDS, stateWords,
 } from "./logic/ranks.js";
 export {
-  batchDisplay, capSentence, findIncident, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
-  locationText, mergeIncidents, rankText, SENTENCE_CAP, stoppedRanks,
+  batchDisplay, capSentence, findIncident, firstStepRanks, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
+  locationText, mergeIncidents, noScalarSentence, rankText, scalarRows, SENTENCE_CAP, stoppedRanks,
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";
 export {
-  earlierReports, earlierWords, firstStepRank, hasCurrentReport, joinRanks, judgedThrough, judgeHint, readingSentence, readingWhy,
+  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, joinRanks, judgedThrough, judgeHint, readingSentence, readingWhy,
   reportMatches, reportsReadNote, unreportedRanks,
 } from "./logic/reports.js";
 export {
@@ -22,15 +23,15 @@ export {
   ribbonLayout,
 } from "./logic/ribbon.js";
 export {
-  incidentsNote, judgedFact, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, verdictLines,
-  verdictSentence,
+  incidentsNote, JUDGE_WAIT_MS, judgedFact, judgeOwes, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, storedFact, verdictLines,
+  verdictSentence, waitsForJudge,
 } from "./logic/verdict.js";
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, partialReason } from "./logic/checked.js";
 export {
-  captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, retimeLastKnown,
-  retryDelay, troubleText,
+  captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, moreFailedText, partRetryDelay,
+  retimeLastKnown,  retryDelay, troubleText,
 } from "./logic/freshness.js";
-export { roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
+export { reportsAsked, roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";
 export {
   canvasPoint, HEATMAP_FEATURED, HEATMAP_ROW_PIXELS, heatmapCellAt, heatmapFeatured, heatmapGeometry, heatmapMarks,

@@ -2,6 +2,7 @@
 // ribbon's layout, the order of runs and the sentences. Run by run.mjs; each test is a function that throws on a
 // failure.
 
+import { spawnSync } from "node:child_process";
 import * as L from "../../ui/js/logic.js";
 
 function equal(actual, expected, what) {
@@ -564,6 +565,10 @@ export const tests = {
     if (text.includes("Fewest tokens")) throw new Error("the fewest is the named expert, said once");
     const none = L.heatmapSummary({ experts: null, columns: [] }, { router: "layer-03", named: [] }).join(" ");
     if (!none.includes("no counts of router layer-03") || !none.includes("by its layer's place")) throw new Error(none);
+    // As the server answers for a router whose list of counts was empty, or held a null, at each of five steps.
+    const unread = { router: "g", experts: null, from_step: null, to_step: null, width: null, columns: [], of: 0, left_out: 5, first_left_out: 3 };
+    equal(L.heatmapSummary(unread, { router: "g", named: [] }), ["The store holds counts of router g in these steps on this rank, and none of them could be drawn: " +
+      "5 steps' counts are null or empty, or hold a count that is null or negative, the first at step 3."]);
     equal(L.heatmapCellText(matrix, 1, 2), "Expert 3, steps 10 to 19: lowest 0% and highest 25% of a step's tokens; 25% over the column (an even share is 25%).");
     equal(L.heatmapCellText(matrix, 2, 0), "Expert 1, steps 20 to 29: no counts stored.");
     equal(L.heatmapCellText(matrix, 3, 0), "Expert 1, steps 30 to 39: no token routed.");
@@ -584,6 +589,28 @@ export const tests = {
     equal(L.tickLabels([5]), ["5"]);
   },
 
+  "each line of the y axis is labelled with the number it stands at"() {
+    // The lines uPlot 1.6.32 draws for a loss of 1.52 to 1.68, memory of 9.98e9 to 10.02e9 and of 40.00e9 to 40.05e9 bytes, a learning
+    // rate of 2.990e-4 to 2.995e-4, and others. A number longer than the axis has room for would be cut off at its first digits.
+    const cases = [
+      [[1.525, 1.55, 1.575, 1.6], ["1.525", "1.550", "1.575", "1.600"]],
+      [[0, 2.5, 5, 7.5, 10], ["0.0", "2.5", "5.0", "7.5", "10.0"]],
+      [[9.98e9, 9.99e9, 1e10, 1.001e10], ["9.98e9", "9.99e9", "1e10", "1.001e10"]],
+      [[4e10, 4.001e10, 4.002e10, 4.005e10], ["4e10", "4.001e10", "4.002e10", "4.005e10"]],
+      [[0, 2.5e9, 5e9], ["0", "2.5e9", "5e9"]],
+      [[0.000299, 0.0002991, 0.0002992, 0.0003], ["2.99e-4", "2.991e-4", "2.992e-4", "3e-4"]],
+      [[-0.0005, -0.00025, 0, 0.00025], ["-5e-4", "-2.5e-4", "0", "2.5e-4"]],
+      [[0, 5e6, 1e7, 1.5e7], ["0", "5e6", "1e7", "1.5e7"]],
+      [[1e30, 1.5e30, 2e30], ["1e30", "1.5e30", "2e30"]],
+      // Memory that moves by 2 MB at 40 GB, and a weight norm that moves by the last bit of a float32.
+      [[40123000000, 40123500000, 40124000000, 40124500000], ["4.0123e10", "…+5e5", "…+1e6", "…+1.5e6"]],
+      [[0.299999995, 0.3, 0.300000005, 0.30000001], ["…-5e-9", "0.3", "…+5e-9", "…+1e-8"]],
+      [[100000, 100000.5, 100001], ["100000.0", "100000.5", "100001.0"]],
+      [[100000, 200000], ["100,000", "200,000"]],
+    ];
+    for (const [splits, labels] of cases) equal(L.tickLabels(splits), labels);
+  },
+
   "a band over more than 90% of the run is not drawn"() {
     equal(L.bandDrawn({ first: 0, last: 89 }, { first: 0, last: 99 }), true);
     equal(L.bandDrawn({ first: 0, last: 90 }, { first: 0, last: 99 }), false);
@@ -594,6 +621,16 @@ export const tests = {
     equal(L.niceTicks(0, 649, 5), [0, 200, 400, 600]);
     equal(L.niceTicks(0, 19, 4), [0, 5, 10, 15]);
     equal(L.niceTicks(7, 7, 4), [7]);
+    equal(L.niceTicks(0, 2, 7), [0, 1, 2], "a run of fewer steps than ticks fit");
+  },
+
+  "the ticks of a run of a few very large steps come to an end"() {
+    // In a process of its own with a small heap, since a loop without an end would take this one's memory.
+    const module = JSON.stringify(new URL("../../ui/js/logic.js", import.meta.url).href);
+    const code = "import(" + module + ").then((L) => console.log(JSON.stringify([1000, 2 ** 52, 2 ** 53].map((first) => L.niceTicks(first, first + 2, 8)))))";
+    const ran = spawnSync(process.execPath, ["--max-old-space-size=200", "-e", code], { timeout: 60000, encoding: "utf8" });
+    equal(ran.stdout.trim() || "no answer, ended by " + (ran.signal || "exit " + ran.status) + (/heap/i.test(ran.stderr) ? " at its heap limit" : ""),
+      JSON.stringify([[1000, 1001, 1002], [2 ** 52, 2 ** 52 + 1, 2 ** 52 + 2], [2 ** 53, 2 ** 53 + 2]]));
   },
 
   "the ribbon's spans sit at their steps between the same edges a chart uses"() {
@@ -647,6 +684,11 @@ export const tests = {
     equal(L.livenessLead({ summary: "stalled", incidents: [] }, [rank(0, "active", 9), rank(1, "active", 9)]),
       "Stalled at step 9: all 2 ranks are live.");
     equal(L.livenessLead({ summary: "active", incidents: [] }, [rank(0, "active", 9), rank(1, "reconnecting", 9)]), null);
+    // One that was stopped when its stream dropped keeps its severity, and the server counts it as stopped still.
+    const held = (stopped) => ({ ...rank(1, "reconnecting", 3), severity: "critical", ...stopped });
+    equal(L.livenessLead({ summary: "degraded", incidents: [] }, [rank(0, "active", 9), held({ stopped_as: "unresponsive" })]),
+      "Rank 1 was unresponsive at step 3 and is reconnecting; 1 of 2 ranks is live.");
+    equal(L.livenessLead({ summary: "degraded", incidents: [] }, [rank(0, "active", 9), held()]), "Rank 1 is reconnecting at step 3; 1 of 2 ranks is live.");
     equal(L.livenessLead({ summary: "finished", incidents: [] }, [rank(0, "finished", 9)]), null);
     equal(L.livenessLead(null, []), null);
   },
@@ -796,6 +838,48 @@ export const tests = {
     equal(L.runsSentence([{ partial: true }, { partial: true }, {}]), "No run is known to need a look, but of 3 runs 2 are not judged whole.");
     equal(L.runsSentence([{ look: true }, { partial: true }, { unread: true }]), "1 of 3 runs needs a look; 1 is not judged whole and 1 is not read yet.");
     equal(L.runsSentence([{ live: true }, {}]), "No run needs a look. 2 runs, 1 live.");
+    // While the listing has a further page the sentence covers the runs listed, and says that there are more.
+    equal(L.runsSentence([{ live: true }, {}], true), "None of the 2 runs listed needs a look, 1 live; the store holds more runs.");
+    equal(L.runsSentence([{ partial: true }, {}], true), "No run is known to need a look, but of the 2 runs listed 1 is not judged whole; the store holds more runs.");
+    equal(L.runsSentence([{ look: true }, { unread: true }], true), "1 of the 2 runs listed needs a look; 1 is not read yet; the store holds more runs.");
+  },
+
+  "a run is read again while a rank of it is live or can still come back and before its first status, and not once it is over"() {
+    const status = (summary, ...states) => ({ summary, ranks: states.map((state, rank) => ({ rank, state })) });
+    for (const [state, given] of [["active", status("active", "finished")], [null, null], [undefined, null], ["degraded", status("degraded", "finished", "active")],
+      ["stalled", status("stalled", "silent")], ["stalled", status("stalled", "lost", "reconnecting")],
+      ["stalled", status("stalled", "lost")], ["degraded", status("degraded", "finished", "lost")], ["degraded", null], ["degraded", status("finished", "finished")]]) {
+      equal(L.readsAgain(state, given), true, JSON.stringify([state, given]));
+    }
+    for (const [state, given] of [["finished", status("finished", "finished")], ["finished", null], ["degraded", status("degraded", "finished")],
+      ["stalled", { ...status("stalled", "lost"), abandoned: true }], ["capture_stopped", status("capture_stopped", "capture_stopped")], ["server_stopped", status("server_stopped", "active")]]) {
+      equal(L.readsAgain(state, given), false, JSON.stringify([state, given]));
+    }
+    // Read again is said without the dot of a live run.
+    equal(L.freshnessWords({ state: "stalled", live: false, again: true, readMs: 0, now: 3000 }),
+      { dot: false, text: "Stalled, read 3 s ago, read again every 5 s while this tab shows" });
+  },
+
+  "the judge's last word on a run is in once its reports reach the stored steps and the status holds what follows them"() {
+    const rank = (n, last, report) => ({ rank: n, last_step: last, report });
+    const owes = (ranks, status) => L.judgeOwes(L.joinRanks(ranks, { ranks: ranks.map(({ rank, last_step }) => ({ rank, last_step, attempt: 1 })), ...status }), status);
+    const whole = [rank(0, 9, { attempt: 1, last_step: 9 }), rank(1, 7, { attempt: 1, last_step: 7 })];
+    const unknown = (...ranks) => ({ run_state: { state: "unknown", reasons: [{ code: "ranks_unknown", state: "unknown", ranks }] } });
+    const compared = (covers) => ({ replica: { covers } });
+    const all = compared({ 0: [1, 9], 1: [1, 7] });
+    equal([owes(whole, all), owes([], {}), owes([rank(0, null, null)], {})], [false, false, false]);
+    for (const behind of [[whole[0], rank(1, 7, { attempt: 1, last_step: 6 })], [whole[0], rank(1, 7, null)], [whole[0], rank(1, 7, { attempt: 0, last_step: 7 })]]) {
+      equal(owes(behind, all), true, JSON.stringify(behind));
+    }
+    // The server writes its status after it took a report. A rank it never saw is no word that is still to come.
+    equal([[0, 1], [1, 2], [2]].map((ranks) => owes(whole, { ...unknown(...ranks), ...all })), [true, true, false]);
+    // So it does with the judge's comparison of the ranks, which follows the reports. Before the first one the status has none.
+    equal([compared({ 0: [1, 9], 1: [1, 6] }), compared({ 0: [1, 9] }), {}].map((status) => owes(whole, status)), [true, true, true]);
+    // A rank whose capture stopped has no current report, and its stored steps are judged like any other's.
+    const stopped = { capture_stopped: { reason: "disk" }, rank: 0, attempt: 1 };
+    equal([5, 9].map((last) => L.judgeOwes([{ ...rank(0, 9, { attempt: 1, last_step: last }), entry: stopped }], { ...unknown(0), ...compared({ 0: [1, 9] }) })), [true, false]);
+    const behind = [rank(0, 9, null)];
+    equal([L.waitsForJudge(behind, null, 0), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS - 1), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS)], [true, true, false]);
   },
 
   "the read line never says live while reads fail"() {
@@ -859,6 +943,15 @@ export const tests = {
       "Every stored step judged. Point at or tab to a span to read it.");
     equal(L.firstStepRank([{ rank: 3 }, { rank: 1 }, { rank: 2 }]), 1);
     equal(L.firstStepRank([]), null);
+  },
+
+  "a run begins at the lowest first step of the ranks read"() {
+    const ranks = [{ rank: 3 }, { rank: 1 }, { rank: 2 }];
+    equal(L.firstStepRanks(ranks, [{ rank: 3, step: 4 }, { rank: 0, step: 5 }], { ranks: [{ rank: 5 }, { rank: 6 }] }), [1, 3, 5]);
+    equal(L.firstStepRanks(ranks, [{ rank: 1, step: 4 }], null), [1], "a rank is asked once");
+    equal(L.firstStepRanks([], [{ rank: 1, step: 4 }], null), []);
+    const attempts = [{ rank: 0, segments: [] }, { rank: 1, segments: [{ attempt: 1, first: 5, replaced: null }, { attempt: 2, first: 40, replaced: null }] }];
+    equal([L.firstStored([{ step: 60 }, null], []), L.firstStored([{ step: 60 }], attempts), L.firstStored([null], [])], [60, 5, 0]);
   },
 
   "every verdict form says when the judge is behind"() {
@@ -979,6 +1072,7 @@ export const tests = {
       ["Last known, read 5 s ago: Nothing fired.", "unknown", "unknown", "anomaly", false]);
     equal(L.troubleText({ path: "./v1/runs", status: 503, wait: 10000, lastGoodClock: "8:00:00 PM" }),
       "The server did not answer (./v1/runs answered 503); trying again in 10 s. What is shown is from before: the last good read was at 8:00:00 PM.");
+    equal(L.moreFailedText("runs", { path: "./v1/runs", status: 0 }), "Reading more runs failed (./v1/runs had no answer). Try again");
   },
 
   "runs that need a look come first, then live ones, then the newest"() {
@@ -1002,6 +1096,13 @@ export const tests = {
       "1 of 3 ranks is live, 1 finished; rank 2 is silent at step 3.");
     equal(L.ranksSentence([rank(0, "capture_stopped", 9)]), "Rank 0's capture stopped at step 9.");
     equal(L.ranksSentence([]), "No rank of this run has been seen yet.");
+    // While the listing has a further page and nothing names the ranks on it, the sentence covers the ranks listed.
+    equal(L.ranksSentence([rank(0, "active", 5), rank(1, "active", 5)], true), "All of the 2 ranks listed are live; the run holds more ranks.");
+    equal(L.ranksSentence([rank(0, "active", 9), rank(1, "lost", 3)], true),
+      "1 of the 2 ranks listed is live; rank 1 was lost at step 3; the run holds more ranks.");
+    const status = { ranks: [rank(0, "active", 9), rank(1, "silent", 3)] };
+    equal(L.ranksHeadline([rank(0, "finished", 9)], status, true), "1 of 2 ranks is live; rank 1 is silent at step 3.");
+    equal(L.ranksHeadline([rank(0, "finished", 9)], null, true), "All of the 1 rank listed finished; the run holds more ranks.");
   },
 
   "what was checked is split in three from every rank's report"() {
@@ -1132,5 +1233,71 @@ export const tests = {
     // An incident leads as before; the reading does not hide it.
     const spike = { kind: "activation_spike", class: "anomaly", step: 4, rank: 0 };
     equal(L.verdictLines(Object.assign(options(reading(1, [], 2)), { incidents: [spike] })).lead, "Unhealthy: 1 anomaly, the first at step 4.");
+  },
+
+  "what the server did not store is said for each count above zero, with its ranks and why"() {
+    const said = (...ranks) => L.notStoredLines({ ranks: ranks.map((entry, rank) => ({ rank, ...entry })) });
+    equal([L.notStoredLines(null), said({}, { rows_not_newer: 0, dropped_rows: null, lines_skipped: "3" })], [[], []]);
+    equal(said({}, { rows_not_newer: 1 }, { lines_skipped: 1 }), [
+      "The server skipped and did not store 1 line of the records of rank 2: not a JSON object, or of another run.",
+      "The server received and did not store 1 row of rank 1: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 1 is not a number of steps lost."]);
+    equal(said({ rows_not_newer: 40, late_steps_confirmed: 12 }, { rows_not_newer: 10 }), [
+      "The server received and did not store 50 rows of ranks 0, 1: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 50 is not a number of steps lost, but at least 12 steps came late and are not in the store."]);
+    equal(said({ dropped_rows: 3, dropped_row_keys: { step: 3 } }, { dropped_rows: 4, dropped_row_keys: { run_id: 1, unsupported_schema_version: 3 } }), [
+      "The server received and did not store at most 7 rows of ranks 0, 1: a null run_id, a null step, an unsupported schema version. A row sent again is counted again."]);
+    equal(said({ dropped_rows: 1, refused_batches: 1 }), [
+      "The server received and did not store at most 1 row of rank 0: a null key. A row sent again is counted again.",
+      "The server refused and did not store 1 batch of rows of rank 0: a key column is missing or of another type."]);
+    equal(said({ rows_not_newer: 2, scalars_not_newer: 1 }, { scalars_not_newer: null }), [
+      "The server received and did not store 2 rows of rank 0: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 2 is not a number of steps lost.",
+      "The server received and did not store 1 scalar-only record of rank 0: the seq was not above one already kept for the attempt. " +
+        "A record sent again is counted again, so 1 is not a number of records lost."]);
+  },
+
+  "the scalars of a step are the training row's, else the report's, and one with no number says what it is"() {
+    const rows = L.scalarRows({ a: "nan", b: "inf", c: 0.25, d: true, e: null }, { a: { value: null, median_before: 2 }, c: { value: 9 }, e: { value: 3 }, f: { value: null }, g: {} });
+    equal(rows.map((row) => [row.name, row.value, row.before]),
+      [["a", "NaN", "2"], ["b", "inf", ""], ["c", "0.25", ""], ["d", "true", ""], ["e", "3", ""], ["f", "not finite", ""], ["g", "", ""]]);
+    equal(L.scalarRows({}, {}), []);
+  },
+
+  "a step with no scalar to show is said for what was read: its training record, or none"() {
+    equal(L.noScalarSentence(1200, 3, { step: 1200, scalars: null }),
+      "The training record of step 1,200 on rank 3 holds no scalar. One logged at that step as a record of its own is not shown here.");
+    equal(L.noScalarSentence(7, 0, null), "The store gives no training record of step 7 on rank 0, so no scalar of the step is shown here.");
+  },
+
+  "ranks that never connected are counted with the others and named after those that stopped"() {
+    const rank = (n, state) => ({ rank: n, state, last_step: 5 });
+    const headline = (ranks, status, more) => L.ranksHeadline(ranks, { ranks, ...status }, more);
+    equal(headline([rank(0, "active"), rank(1, "active")], { missing_ranks: [2] }), "2 of 3 ranks are live; rank 2 never connected.");
+    equal(headline([rank(0, "active"), rank(1, "lost")], { missing_ranks: [2, 3, 4, 5, 6, 7], missing_ranks_omitted: 992 }),
+      "1 of 1,000 ranks is live; rank 1 was lost at step 5 and ranks 2, 3, 4, 5, 6 and 993 more never connected.");
+    // A rank the store holds has connected before, whatever a server started again has seen; and a status may name none.
+    equal(headline([rank(0, "finished"), rank(1, "finished")], { missing_ranks: [1] }), "All 2 ranks finished.");
+    equal(headline([rank(0, "finished")], { missing_ranks: null }), "Its one rank finished.");
+    equal(L.ranksHeadline([rank(0, "finished")], { ranks: [rank(0, "finished")], missing_ranks: [9] }, true),
+      "All of the 1 rank listed finished; rank 9 never connected; the run holds more ranks.");
+    equal(headline([rank(0, "odd")], { missing_ranks: [1] }), "1 rank is in no state the server names; rank 1 never connected.");
+    // The run page's lead counts them too.
+    equal(L.livenessLead({ summary: "active", incidents: [], missing_ranks: [2, 3] }, [rank(0, "finished"), rank(1, "lost")]),
+      "Rank 1 was lost at step 5; 1 of 4 ranks finished; ranks 2, 3 never connected.");
+    const silent = { kind: "rank_silent", step: 9, ranks: [{ rank: 0, last_step: 5, state: "silent" }], missing_ranks: [4], missing_ranks_omitted: 1 };
+    equal(L.incidentSentence(silent), "Rank silent at step 9: rank 0 stopped at step 5 (silent); ranks 4 and 1 more never connected.");
+  },
+
+  "the sessions that an exception closed are said once, with their ranks and the exceptions"() {
+    const rank = (n, exception) => ({ rank: n, ended: { state: "closed", outcome: "raised", ...(exception ? { exception } : {}) } });
+    const closed = { rank: 9, ended: { state: "closed", outcome: "closed" } };
+    equal(L.raisedLines({ ranks: [closed, { rank: 1, ended: { state: "capture_stopped", reason: "disk" } }, { rank: 2 }] }), []);
+    equal(L.raisedLines(null), []);
+    equal(L.raisedLines({ ranks: [rank(3), closed] }), ["The session of rank 3 was closed by an exception."]);
+    equal(L.raisedLines({ ranks: [rank(0, "ValueError"), rank(1, "RuntimeError"), rank(2, "ValueError"), closed] }),
+      ["The sessions of ranks 0, 1, 2 were closed by an exception (RuntimeError, ValueError)."]);
+    equal(L.raisedLines({ ranks: ["E", "D", "C", "B", "A"].map((name, n) => rank(n, name)) }), ["The sessions of ranks 0, 1, 2, 3, 4 were closed by an exception (A, B, C and 2 more)."]);
+    equal([L.rankNotes(rank(3)), L.rankNotes(rank(0, "KeyError")), L.rankNotes(closed)], [["closed by an exception"], ["closed by an exception (KeyError)"], []]);
   },
 };

@@ -1,8 +1,12 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import {
+  checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
+  runsCounts, runsReadNote, runsSentence, sortRuns,
+} from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
-import { breakable, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
+import { firstRows } from "../run-data.js";
+import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
 const details = new Map();
@@ -36,14 +40,27 @@ export async function render(target, route, ctx, again) {
 
 async function fill(target, ctx, again) {
   const runs = pages.runs;
-  if (!again) draw(target, ctx, runs, null);
+  if (!again) {
+    pages.readsOn = goesOn(runs, again);
+    draw(target, ctx, runs, null);
+  }
   await readDetails(runs);
   if (!ctx.current()) return;
-  const shown = runs.map((run) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, details.get(run.run_id) &&
-    details.get(run.run_id).incidents, pages.token]);
+  pages.readsOn = goesOn(runs, again);
+  const rows = runs.map((run) => rowOf(run, null, details));
+  const shown = rows.map(({ run, view }) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, view, pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
-  if (!unchanged(target, "runs", [shown, failures]) || !again) draw(target, ctx, runs, null);
-  ctx.read(runs.some((run) => isLive(run.state)));
+  if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
+  else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
+  ctx.read(pages.readsOn);
+}
+
+function goesOn(runs, again) {
+  const each = runs.map((run) => {
+    const { summary, status, failed } = details.get(run.run_id) || {};
+    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again) || Boolean(failed);
+  });
+  return !runs.length || each.includes(true);
 }
 
 function readDetails(runs) {
@@ -66,25 +83,30 @@ async function readRun(run) {
     read(apiPath("runs", id, "status"), { missing: true }),
     read(apiPath("runs", id, "incidents"), { missing: true }),
   ]);
+  const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
+    (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
   let first = 0;
   try {
-    const lowest = firstStepRank(Array.isArray(summary.ranks) ? summary.ranks : []);
-    const rows = lowest === null ? null : await read(apiPath("runs", id, "ranks", lowest, "rows") + "?page_size=1", { missing: true });
-    if (rows && Array.isArray(rows.rows) && rows.rows.length) first = rows.rows[0].step;
+    first = firstStored(await firstRows(id, summary.ranks, incidents), []);
   } catch (error) {
     first = 0;
   }
-  details.set(id, {
+  const kept = {
     written: run.status_written_ms,
     last: run.last_step,
     summary,
     status,
-    incidents: mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
-      (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank }))),
+    incidents,
     first,
     at: Date.now(),
     failed: null,
-  });
+  };
+  const reports = [];
+  for (const rank of reportsAsked(run, kept)) {
+    reports.push(await read(apiPath("runs", id, "ranks", rank, "report")));
+    if (checkedParts(reports.slice(-1), [], status).outdated) break;
+  }
+  details.set(id, { ...kept, parts: checkedParts(reports, kept.incidents, status) });
 }
 
 function rowOf(run, stale, reads) {
@@ -140,7 +162,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
   lastDrawn = { ctx, runs };
   const known = lastKnown(stale, Date.now());
   const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
-  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale)];
+  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, pages.readsOn)];
   const rounding = target.querySelector("details.rounding") || roundingPanel();
   if (!rows.length) {
     view.push(
@@ -153,7 +175,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
     target.replaceChildren(...view, rounding);
     return;
   }
-  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows))));
+  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows, Boolean(moreToken)))));
   const table = h("table", { class: "runs" },
     h("thead", null, h("tr", null,
       h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "State")),
@@ -175,7 +197,8 @@ export function draw(target, ctx, runs, stale, reads, token) {
         pages = { runs: pages.runs.concat(Array.isArray(next.runs) ? next.runs : []), token: next.next_page_token || null, more: true };
         await fill(target, ctx, false);
       } catch (error) {
-        more.textContent = "Reading more runs failed: " + (error.path || "") + " " + (error.status || "");
+        more.textContent = moreFailedText("runs", error);
+        more.disabled = false;
       }
     });
     view.push(more);
@@ -194,8 +217,7 @@ function rowElement(row, known) {
     if (counts[cls] > 0) countCell.append(h("span", { title: SHAPE_WORDS[cls] }, markShape(known, cls, SHAPE_WORDS[cls]), formatStep(counts[cls])));
   }
   if (!countCell.childElementCount) countCell.append(h("span", { class: "soft" }, view.counts));
-  const failure = view.note ? h("span", { class: "sub failed-read" }, view.note) : null;
-  const moved = typeof row.moved === "number" ? row.moved : null;
+  const failure = view.note ? h("span", { class: "sub failed-read", "data-last-known": row.kept.at }, view.note) : null;
   return h("tr", null,
     h("td", { class: "mark-cell" }, markShape(known, view.mark, view.words)),
     h("td", { class: "run-cell" },
@@ -207,7 +229,7 @@ function rowElement(row, known) {
     h("td", { "data-label": "Incidents" }, countCell),
     h("td", { class: "num-cell", "data-label": "Last step" }, formatStep(run.last_step)),
     h("td", { class: "num-cell", "data-label": "Ranks" }, formatStep(run.ranks)),
-    h("td", { class: "moved", "data-label": "Last moved", title: moved ? new Date(moved).toString() : null }, moved ? ago(moved, Date.now()) : ""),
+    drawAge(h("td", { class: "moved", "data-label": "Last moved" }), run.run_id, row.moved),
   );
 }
 

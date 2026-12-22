@@ -1,7 +1,7 @@
-import { formatStep, joinWords, plural, stepText } from "./words.js";
+import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
-import { currentWeighting, reportMatchesAttempt } from "./reports.js";
-import { stateWords } from "./ranks.js";
+import { currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
+import { neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
   return Array.isArray(values) ? values.filter((value) => typeof value === "number" && Number.isFinite(value)) : [];
@@ -75,7 +75,7 @@ export function incidentSentence(incident) {
       (incident.step_skipped ? " (update skipped)" : ""));
   }
   if (LIVENESS_KINDS.includes(incident.kind)) {
-    const stops = stoppedRanks(incident);
+    const stops = [stoppedRanks(incident), neverConnected(incident).words].filter(Boolean).join("; ");
     if (stops) return kindWords(incident.kind) + " at step " + formatStep(incident.step) + ": " + stops + ".";
   }
   const span = incidentSpan(incident);
@@ -95,6 +95,31 @@ export function stoppedRanks(incident) {
     (rank.state ? " (" + stateWords(rank.state) + ")" : ""));
   if (ranks.length > 3) named.push(plural(ranks.length - 3, "more", "more"));
   return joinWords(named);
+}
+
+function scalarText(value) {
+  if (typeof value === "number") return formatNumber(value);
+  if (value === "nan") return "NaN";
+  return typeof value === "string" ? value : JSON.stringify(value);
+}
+
+// The scalars of an incident's step: the training row's value, where one that is not finite is a text ("nan", "inf", "-inf"),
+// else the report's, where it is null.
+export function scalarRows(logged, reported) {
+  return [...new Set([...Object.keys(logged), ...Object.keys(reported)])].sort().map((name) => {
+    const { value, median_before: before } = reported[name] || {};
+    const shown = logged[name] ?? value;
+    return { name, value: shown === undefined ? "" : shown === null ? "not finite" : scalarText(shown),
+      before: typeof before === "number" ? formatNumber(before) : "" };
+  });
+}
+
+// Said of the training row alone: a scalar logged at a step of its own (`log` with `step=`) is a record that the rows do not
+// give, and the read API lists no names by which to ask for it.
+export function noScalarSentence(step, rank, row) {
+  const at = "step " + formatStep(step) + " on rank " + rank;
+  return row ? "The training record of " + at + " holds no scalar. One logged at that step as a record of its own is not shown here."
+    : "The store gives no training record of " + at + ", so no scalar of the step is shown here.";
 }
 
 const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spike"];
@@ -240,6 +265,14 @@ export function mergeIncidents(rankIncidents, status, reports) {
 function rankNumbers(list) {
   if (!Array.isArray(list)) return [];
   return list.map((item) => (item && typeof item === "object" ? item.rank : item)).filter((value) => typeof value === "number" && Number.isFinite(value));
+}
+
+// The ranks whose first stored rows tell where a run begins, as far as a view that does not read every rank can: the lowest numbered,
+// that of the run's first incident and that of the incident shown.
+export function firstStepRanks(ranks, incidents, shown) {
+  const of = (incident) => rankNumbers([incident?.rank, ...rankNumbers(incident?.group), ...rankNumbers(incident?.ranks)])[0];
+  const lowest = firstStepRank(ranks);
+  return lowest === null ? [] : [...new Set([lowest, of(incidents[0]), of(shown)])].filter((rank) => rank !== undefined);
 }
 
 function addressKey(incident) {

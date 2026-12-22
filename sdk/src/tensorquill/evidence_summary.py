@@ -1539,6 +1539,28 @@ def _class_line(incidents: Iterable[Mapping[str, Any]]) -> str | None:
     return f"By class: {'; '.join(parts)}{note}"
 
 
+_NOT_STORED = (("lines_skipped", "lines", "line", "lines"), ("lines_left_out", "lines", "line", "lines"),
+               ("rows_not_newer", "rows", "row", "rows"), ("dropped_rows", "rows", "row", "rows"),
+               ("refused_batches", "batches", "batch", "batches"),
+               ("scalars_not_newer", "records", "scalar-only record", "scalar-only records"))
+
+
+def _not_stored_lines(watchdog: Mapping[str, Any]) -> list[str]:
+    """A line for each count in a `watchdog` block of what the server received and did not store
+    (`evidence_status._dropped_rows_said`): how many, of which ranks in the all-ranks view, by which key, and its note."""
+    lines = []
+    for key, counted, one, many in _NOT_STORED:
+        found = watchdog.get(key)
+        if not isinstance(found, Mapping):
+            continue
+        count, ranks, note = found[counted], found.get("rank_ranges"), found["note"]
+        by_key = ", ".join(f"{name} {held:,}" for name, held in (found.get("by_key") or {}).items())
+        lines.append(f"Not stored: {'at most ' if found.get('upper_bound') else ''}{count:,} {one if count == 1 else many}"
+                     + (f" of rank{'' if ranks.isdigit() else 's'} {ranks}" if ranks else "")
+                     + (f" ({by_key})" if by_key else "") + f". {note[0].upper()}{note[1:]}" + ("" if note.endswith(".") else "."))
+    return lines
+
+
 def _source_lines(evidence: Mapping[str, Any]) -> list[str]:
     """Whether the server is still watching, and whose detectors the incidents come from:
     "no incidents" means something only next to a report that is current."""
@@ -1556,6 +1578,13 @@ def _source_lines(evidence: Mapping[str, Any]) -> list[str]:
         )
     if (said := _ev_status._clock_reason(status.get("status_clock") if isinstance(status.get("status_clock"), dict) else None)):
         lines.append(f"{said['detail'][0].upper()}{said['detail'][1:]}.")
+    lines += _not_stored_lines(status)
+    raised = status.get("closed_by_exception")
+    if isinstance(raised, Mapping):
+        many, ranks = raised["sessions"] != 1, raised.get("rank_ranges")
+        whose = f" of rank{'s' if many else ''} {ranks}" if ranks else ""
+        lines.append(f"Run end: the session{'s' if many else ''}{whose} {'were' if many else 'was'} closed by an exception"
+                     f" ({', '.join(raised['exceptions'])}).")
     detection = evidence.get("detection")
     if detection:
         reason = detection["reason"]

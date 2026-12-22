@@ -5,11 +5,22 @@ export function retryDelay(failures, poll) {
   return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));
 }
 
+// When a read of one part of a view is made again after it failed; never when the server refused the read itself (a 4xx, as for
+// a column that no part of the rank has), since it refuses the same read each time.
+export function partRetryDelay(error, failures, poll) {
+  return error.status >= 400 && error.status < 500 ? null : retryDelay(failures, poll);
+}
+
 export function troubleText(options) {
   const { path, status, wait, lastGoodClock } = options;
   const what = path ? path + (status ? " answered " + status : " had no answer") : "a read failed";
   const last = lastGoodClock ? "the last good read was at " + lastGoodClock : "no read has succeeded yet";
   return "The server did not answer (" + what + "); trying again in " + Math.round(wait / 1000) + " s. What is shown is from before: " + last + ".";
+}
+
+// What the button for more of a list says once a read of them failed: it can be pressed again.
+export function moreFailedText(what, error) {
+  return "Reading more " + what + " failed (" + (error.path || "the read") + (error.status ? " answered " + error.status : " had no answer") + "). Try again";
 }
 
 export function drawTroubleText(options) {
@@ -68,7 +79,7 @@ export function retimeLastKnown(text, lastGood, now) {
 }
 
 export function freshnessWords(options) {
-  const { state, live, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
+  const { state, live, again, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
   const lead = state ? capital(stateWords(state)) + ", " : "";
   if (failing) {
     const when = typeof lastGood === "number" ? "the last good read was at " + (lastGoodClock || "") + " (" + ago(lastGood, now) + ")" : "no read has succeeded yet";
@@ -76,6 +87,6 @@ export function freshnessWords(options) {
     const lead = drawFailed ? "The latest reads could not be drawn; " : "The server is not answering; ";
     return { dot: false, text: lead + when + known + (note ? "; " + note : "") };
   }
-  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + (live ? ", read again every 5 s while this tab shows" : "") + (note ? "; " + note : "");
+  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + (live || again ? ", read again every 5 s while this tab shows" : "") + (note ? "; " + note : "");
   return { dot: Boolean(live), text };
 }

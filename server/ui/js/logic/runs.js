@@ -26,7 +26,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: kept.summary.ranks_omitted }) : null;
+    status: kept.status, first, last, omitted: kept.summary.ranks_omitted, parts: kept.parts }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";
@@ -50,10 +50,21 @@ export function rowView(options) {
   }
   if (known.stale) {
     mark = known.mark(mark);
-    words = known.lead(words);
+    if (!failed) words = known.lead(words);
+    else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
   return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null ? standing.judged : first - 1, first, last, incidents,
     live: known.live(Boolean(options.live)) };
+}
+
+// The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
+// that wrote it is older than a check. Where the status holds a comparison of every rank by a judge that compares loss weighting,
+// one report tells it of all: such a judge first judges again each rank whose report lacks a check of its own.
+export function reportsAsked(run, kept) {
+  if (rowView({ run, kept }).mark !== "clear") return [];
+  const ranks = kept.summary.ranks.map((rank) => rank.rank);
+  const { covers, made_with: made } = kept.status.replica || {};
+  return made?.loss_weighting === 1 && ranks.every((rank) => covers?.[rank]) ? ranks.slice(0, 1) : ranks;
 }
 
 export function runsCounts(rows) {
@@ -71,15 +82,17 @@ export function runsReadNote(counts) {
     counts.unread ? plural(counts.unread, "run", "runs") + " not read yet" : ""].filter(Boolean).join("; ");
 }
 
-export function runsSentence(rows) {
+export function runsSentence(rows, more) {
   const counts = runsCounts(rows);
-  const runs = plural(counts.total, "run", "runs");
+  const runs = more ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
+  const end = more ? "; the store holds more runs." : ".";
   const rest = [];
   if (counts.partial) rest.push(formatStep(counts.partial) + (counts.partial === 1 ? " is" : " are") + " not judged whole");
   if (counts.failed) rest.push(formatStep(counts.failed) + " could not be read now");
   if (counts.unread) rest.push(formatStep(counts.unread) + (counts.unread === 1 ? " is" : " are") + " not read yet");
-  if (counts.look > 0) return formatStep(counts.look) + " of " + runs + (counts.look === 1 ? " needs a look" : " need a look") + (rest.length ? "; " + joinWords(rest) : "") + ".";
-  if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + ".";
+  if (counts.look > 0) return formatStep(counts.look) + " of " + runs + (counts.look === 1 ? " needs a look" : " need a look") + (rest.length ? "; " + joinWords(rest) : "") + end;
+  if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + end;
+  if (more) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
   return "No run needs a look. " + runs + ", " + formatStep(counts.live) + " live.";
 }
 

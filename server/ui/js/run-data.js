@@ -1,6 +1,6 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
-import { failureReport, firstStepRank, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, reportMatches } from "./logic.js";
+import { failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, reportMatches } from "./logic.js";
 
 export const PAGE_RANKS = 16;
 const WIDTH = 2;
@@ -18,23 +18,22 @@ export async function loadRun(runId, options) {
     read(apiPath("runs", runId, "incidents")),
   ]);
   const ranks = joinRanks(Array.isArray(summary.ranks) ? summary.ranks : [], status);
-  const lowest = firstStepRank(ranks);
-  const firstRow = lowest === null ? null : await read(apiPath("runs", runId, "ranks", lowest, "rows") + "?page_size=1", { missing: true });
-  const firstStep = firstRow && Array.isArray(firstRow.rows) && firstRow.rows.length ? firstRow.rows[0].step : 0;
-  const lastStep = typeof summary.last_step === "number" ? summary.last_step : firstStep;
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     ranks.map((rank) => ({ ...rank.report, rank: rank.rank })));
-  const judged = judgedThrough(ranks, lastStep, Math.min(firstStep, lastStep));
+  const shown = options && options.incident ? incidents[findIncident(incidents, options.incident)] : null;
+  const starts = await firstRows(runId, ranks, incidents, shown);
+  const lowest = starts[0] || null;
+  const lastStep = typeof summary.last_step === "number" ? summary.last_step : lowest?.through || lowest?.step || 0;
   const base = {
     runId,
     summary,
     status,
     ranks,
     incidents,
-    first: Math.min(firstStep, lastStep),
+    starts,
     last: lastStep,
-    judged,
+    storedRank: lowest ? lowest.rank : null,
     hasJudge: judgedRanks.length > 0,
     withReports,
     withAttempts,
@@ -46,6 +45,16 @@ export async function loadRun(runId, options) {
     return withReads(base, reader);
   }
   return withReads(base);
+}
+
+// Where the ranks that tell a run's beginning (`firstStepRanks`) begin, the lowest numbered first: { rank, step, through } of each, or
+// null for one with no row. The lowest one's row is needed; another's that cannot be read is { rank, failed }, and is left out.
+export function firstRows(runId, ranks, incidents, shown) {
+  const begin = async (rank) => {
+    const page = await read(apiPath("runs", runId, "ranks", rank, "rows") + "?page_size=1", { missing: true });
+    return page && Array.isArray(page.rows) && page.rows.length ? { rank, step: page.rows[0].step, through: page.stored_through?.step } : null;
+  };
+  return Promise.all(firstStepRanks(ranks, incidents, shown).map((rank, at) => (at ? begin(rank).catch((failed) => ({ rank, failed })) : begin(rank))));
 }
 
 function unread(total) {
@@ -60,7 +69,12 @@ export function withReads(data, given) {
   const attempts = !data.withAttempts ? { attempts: [], reading: unread(0) }
     : reader ? reader.attemptsNow(data.ranks) : { attempts: [], reading: unread(data.ranks.length) };
   attempts.reading.omitted = data.withAttempts ? omitted : 0;
+  // Before the run's first status the page says what its lowest rank stores, not what the run does.
+  const known = typeof data.summary.last_step === "number";
+  const first = Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
   return Object.assign({}, data, {
+    first,
+    judged: judgedThrough(data.ranks, data.last, first),
     reports: reports.reports,
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,
@@ -299,6 +313,8 @@ export function rowsProbe(readFn, runId, rank) {
 }
 
 const MOST_ATTEMPTS = 64;
+// More than halving any range of steps takes. From 2^53 on a step plus one can be the same number, and the range may not get smaller.
+const MOST_TURNS = 64;
 
 export async function rankAttempts(probe, hints) {
   const hint = hints || { starts: [], ends: [] };
@@ -343,7 +359,7 @@ async function firstChange(probe, from, lastStep, hinted) {
   let low = from.step + 1;
   let high = lastStep;
   let found = null;
-  while (low <= high) {
+  for (let turn = 0; low <= high && turn < MOST_TURNS; turn += 1) {
     const mid = low + Math.floor((high - low) / 2);
     const row = await probe.resolved(mid);
     if (!row) high = mid - 1;
@@ -368,7 +384,7 @@ async function replacedIn(probe, segment, end, hinted) {
   let last = first.step;
   let low = first.step + 1;
   let high = end - 1;
-  while (low <= high) {
+  for (let turn = 0; low <= high && turn < MOST_TURNS; turn += 1) {
     const mid = low + Math.floor((high - low) / 2);
     const row = await probe.all(mid, end);
     if (row && row.attempt !== segment.attempt) {

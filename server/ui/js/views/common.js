@@ -1,8 +1,8 @@
 import { h, shape } from "../dom.js";
-import { freshnessWords, isLastKnownText, retimeLastKnown } from "../logic.js";
+import { ago, freshnessWords, isLastKnownText, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 
-export function freshness(state, live, note, stale) {
-  const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), note: note || "" }),
+export function freshness(state, live, note, stale, again) {
+  const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), note: note || "" }),
     "data-read-ms": String(Date.now()) });
   drawFreshness(line, stale ? Object.assign({ failing: true }, stale) : null);
   return line;
@@ -18,7 +18,7 @@ export function drawFreshness(line, trouble) {
   const failing = Boolean(trouble && trouble.failing);
   const drawFailed = Boolean(trouble && trouble.drawFailed);
   const lastGood = trouble && typeof trouble.lastGood === "number" ? trouble.lastGood : null;
-  const words = freshnessWords({ state: given.state, live: given.live, note: given.note, readMs: Number(line.getAttribute("data-read-ms")),
+  const words = freshnessWords({ state: given.state, live: given.live, again: given.again, note: given.note, readMs: Number(line.getAttribute("data-read-ms")),
     now: Date.now(), failing, drawFailed, lastGood, lastGoodClock: lastGood ? new Date(lastGood).toLocaleTimeString() : "" });
   line.replaceChildren(...(words.dot ? [h("span", { class: "live-dot", "aria-hidden": "true" })] : []), h("span", null, words.text));
 }
@@ -28,22 +28,54 @@ export function markLastKnown(target) {
     for (const child of node.children) {
       const inLive = live || child.hasAttribute("aria-live");
       const own = Array.from(child.childNodes).filter((sub) => sub.nodeType === 3).map((sub) => sub.textContent).join("");
-      if (!inLive && isLastKnownText(own)) child.setAttribute("data-last-known", "");
+      if (!inLive && isLastKnownText(own) && !child.hasAttribute("data-last-known")) child.setAttribute("data-last-known", "");
       walk(child, inLive);
     }
   };
   walk(target, false);
 }
 
+// `data-last-known` holds when the element's text was read, where that is not the view's last good read.
 export function retimeLastKnownIn(target, lastGood, now) {
   for (const element of target.querySelectorAll("[data-last-known]")) {
+    const read = Number(element.getAttribute("data-last-known")) || lastGood;
     for (const text of Array.from(element.childNodes)) {
       if (text.nodeType === 3) {
-        const next = retimeLastKnown(text.textContent, lastGood, now);
+        const next = retimeLastKnown(text.textContent, read, now);
         if (next !== text.textContent) text.textContent = next;
       }
     }
   }
+}
+
+export function drawAge(element, key, ms) {
+  element.setAttribute("data-age-of", String(key));
+  if (typeof ms === "number") {
+    element.setAttribute("data-age-ms", String(ms));
+    element.setAttribute("title", new Date(ms).toString());
+  } else {
+    element.removeAttribute("data-age-ms");
+    element.removeAttribute("title");
+  }
+  retimeAge(element, Date.now());
+  return element;
+}
+
+function retimeAge(element, now) {
+  const ms = element.getAttribute("data-age-ms");
+  const text = ms === null ? "" : ago(Number(ms), now);
+  if (text !== element.textContent) element.textContent = text;
+}
+
+export function redrawAgesIn(target, times) {
+  for (const element of target.querySelectorAll("[data-age-of]")) {
+    const key = element.getAttribute("data-age-of");
+    drawAge(element, key, times.get(key));
+  }
+}
+
+export function retimeAgesIn(target, now) {
+  for (const element of target.querySelectorAll("[data-age-of]")) retimeAge(element, now);
 }
 
 export function markShape(known, kind, label) {
@@ -87,6 +119,20 @@ export function unchanged(target, key, data) {
     }
   }
   return same;
+}
+
+const waits = new Map();
+
+// Whether a view that has just read a run goes on reading it. `waits` holds how far each rank of a run that is over was judged and
+// since when no further. A view that is opened waits anew.
+export function readsOn(run, state, status, ranks, again) {
+  if (readsAgain(state, status)) {
+    waits.delete(run);
+    return true;
+  }
+  const judged = ranks.map((rank) => (rank.report ? rank.report.last_step : null)).join();
+  if (!again || waits.get(run)?.judged !== judged) waits.set(run, { judged, since: Date.now() });
+  return waitsForJudge(ranks, status, Date.now() - waits.get(run).since);
 }
 
 export function loading(target, text) {

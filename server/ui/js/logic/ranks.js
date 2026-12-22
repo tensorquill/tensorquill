@@ -1,4 +1,4 @@
-import { capital, formatStep, joinWords, plural } from "./words.js";
+import { capital, formatStep, joinWords, plural, rankList } from "./words.js";
 
 export const LIVE_STATES = ["active", "starting", "paused"];
 const ATTENTION_STATES = ["silent", "unresponsive", "reconnecting", "lost", "capture_stopped"];
@@ -25,6 +25,15 @@ export function isLive(state) {
   return LIVE_STATES.includes(state) || ["silent", "unresponsive", "reconnecting"].includes(state);
 }
 
+// Whether an open page reads a run again. A run with no state has no status yet, and one degraded or stalled can still train
+// on while a rank of it is live, or is lost and the server has not given the run up: the sender of a lost rank tries again
+// without end, and a new step recovers the rank. A status that names another state was read as the run changed.
+export function readsAgain(state, status) {
+  if (!state || isLive(state)) return true;
+  if (state !== "degraded" && state !== "stalled") return false;
+  return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
+}
+
 export function rankMark(state) {
   if (LIVE_STATES.includes(state)) return "live";
   if (state === "finished") return "clear";
@@ -38,7 +47,63 @@ export function rankNotes(watched) {
   const notes = [];
   if (watched && watched.liveness === "not_checked") notes.push("liveness not checked");
   if (watched && watched.ended && watched.ended.state && watched.ended.state !== "closed") notes.push(String(watched.ended.state).replace(/_/g, " "));
+  if (watched && raised(watched)) notes.push(raisedWords([watched]));
   return notes;
+}
+
+function raised(rank) {
+  return Boolean(rank.ended) && rank.ended.state === "closed" && rank.ended.outcome === "raised";
+}
+
+function raisedWords(ranks) {
+  const names = [...new Set(ranks.map((rank) => rank.ended.exception).filter(Boolean).map(String))].sort();
+  return "closed by an exception" + (names.length ? " (" + names.slice(0, 3).join(", ") + (names.length > 3 ? " and " + plural(names.length - 3, "more", "more") : "") + ")" : "");
+}
+
+// Such a run reads finished, as one whose sessions closed by themselves: how it ended is said beside that.
+export function raisedLines(status) {
+  const ranks = (status && Array.isArray(status.ranks) ? status.ranks : []).filter(raised);
+  if (!ranks.length) return [];
+  return ["The " + (ranks.length === 1 ? "session" : "sessions") + " of " + rankList(ranks.map((rank) => rank.rank)) + (ranks.length === 1 ? " was " : " were ") + raisedWords(ranks) + "."];
+}
+
+// What the server counts in the ranks' entries of what it got and did not store: a count only, from which no state follows.
+const NOT_STORED = [
+  ["lines_skipped", "skipped and did not store", ["line of the records", "lines of the records"], () => "not a JSON object, or of another run."],
+  ["lines_left_out", "left out and did not store", ["line of the records", "lines of the records"],
+    () => "a rank, attempt or step it cannot store, another rank than the file's, a line too long, or content that ingest refused."],
+  ["rows_not_newer", "received and did not store", ["row", "rows"], (held, count) => {
+    const late = counted(held, "late_steps_confirmed");
+    return "the step was not above one already kept for the attempt. A row sent again is counted again, so " + formatStep(count) +
+      " is not a number of steps lost" + (late ? ", but at least " + plural(late, "step", "steps") + " came late and " + (late === 1 ? "is" : "are") + " not in the store." : ".");
+  }],
+  ["dropped_rows", "received and did not store at most", ["row", "rows"], (held) => {
+    const keys = keysOf(held, "dropped_row_keys").map((key) => (key === "unsupported_schema_version" ? "an unsupported schema version" : "a null " + key));
+    return (keys.join(", ") || "a null key") + ". A row sent again is counted again.";
+  }],
+  ["refused_batches", "refused and did not store", ["batch of rows", "batches of rows"], (held) => {
+    const keys = keysOf(held, "refused_batch_keys");
+    return "a key column is missing or of another type" + (keys.length ? " (" + keys.join(", ") + ")" : "") + ".";
+  }],
+  ["scalars_not_newer", "received and did not store", ["scalar-only record", "scalar-only records"], (held, count) =>
+    "the seq was not above one already kept for the attempt. A record sent again is counted again, so " + formatStep(count) + " is not a number of records lost."],
+];
+
+function counted(ranks, key) {
+  return ranks.reduce((total, rank) => total + (typeof rank[key] === "number" && rank[key] > 0 ? rank[key] : 0), 0);
+}
+
+function keysOf(ranks, key) {
+  return [...new Set(ranks.flatMap((rank) => Object.keys(rank[key] || {})))].sort();
+}
+
+export function notStoredLines(status) {
+  const ranks = status && Array.isArray(status.ranks) ? status.ranks : [];
+  return NOT_STORED.flatMap(([key, verb, [one, many], why]) => {
+    const held = ranks.filter((rank) => counted([rank], key));
+    const count = counted(held, key);
+    return count ? ["The server " + verb + " " + plural(count, one, many) + " of " + rankList(held.map((rank) => rank.rank)) + ": " + why(held, count)] : [];
+  });
 }
 
 export function rankColumns(ranks) {
@@ -46,21 +111,36 @@ export function rankColumns(ranks) {
   return ["Rank", "State", "Last step", "Attempt", ...(hosts ? ["Host"] : []), "Last heard"];
 }
 
-const STOPPED_STATES = ["lost", "silent", "unresponsive"];
+// As the server counts them (`is_stopped` in watchdog/run_state.rs): a reconnecting rank has a severity only when it was stopped
+// before its stream dropped.
+function isStopped(rank) {
+  return ["lost", "silent", "unresponsive"].includes(rank.state) || (rank.state === "reconnecting" && ["warning", "critical"].includes(rank.severity));
+}
 
-function troubleWords(ranks, states) {
-  const troubled = ranks.filter((rank) => states.includes(rank.state));
+function stoppedWords(ranks) {
+  const troubled = ranks.filter(isStopped);
   const named = troubled.slice(0, 3).map((rank) => {
     const at = typeof rank.last_step === "number" ? " at step " + formatStep(rank.last_step) : "";
-    const verb = rank.state === "lost" ? " was lost" : rank.state === "capture_stopped" ? "'s capture stopped" : " is " + stateWords(rank.state);
-    return "rank " + rank.rank + verb + at;
+    const held = rank.state === "reconnecting" && rank.stopped_as;
+    const verb = rank.state === "lost" ? " was lost" : held ? " was " + stateWords(held) : " is " + stateWords(rank.state);
+    return "rank " + rank.rank + verb + at + (held ? " and is reconnecting" : "");
   });
   if (troubled.length > 3) named.push(plural(troubled.length - 3, "more", "more"));
   return named;
 }
 
-function countWords(ranks) {
-  const total = ranks.length;
+// The ranks that the server expects and has not seen, as a status and its incidents name them: the lowest listed, the others
+// counted. `seen` are ranks known otherwise, as those the store lists.
+export function neverConnected(source, seen) {
+  const known = new Set((seen || []).map((rank) => rank.rank));
+  const listed = (source && Array.isArray(source.missing_ranks) ? source.missing_ranks : []).filter((rank) => typeof rank === "number" && !known.has(rank));
+  const omitted = source && typeof source.missing_ranks_omitted === "number" ? source.missing_ranks_omitted : 0;
+  const count = listed.length + omitted;
+  return { count, words: count ? (listed.length ? rankList(listed, omitted) : plural(omitted, "more rank", "more ranks")) + " never connected" : "" };
+}
+
+function countWords(ranks, missing) {
+  const total = ranks.length + missing;
   const live = ranks.filter((rank) => LIVE_STATES.includes(rank.state)).length;
   const finished = ranks.filter((rank) => rank.state === "finished").length;
   const parts = [];
@@ -77,11 +157,12 @@ export function livenessLead(status, ranks) {
   const incidents = status && Array.isArray(status.incidents) ? status.incidents : [];
   const stall = incidents.find((incident) => incident && incident.kind === "job_stalled");
   const stalled = Boolean(stall) || (status && status.summary === "stalled");
-  const named = troubleWords(ranks || [], STOPPED_STATES);
+  const named = stoppedWords(ranks || []);
   if (!stalled && !named.length) return null;
   const steps = (ranks || []).map((rank) => rank.last_step).filter((step) => typeof step === "number");
   const step = stall && typeof stall.step === "number" ? stall.step : steps.length ? Math.max(...steps) : null;
-  const body = [joinWords(named), countWords(ranks || [])].filter(Boolean).join("; ");
+  const missing = neverConnected(status, ranks);
+  const body = [joinWords(named), countWords(ranks || [], missing.count), missing.words].filter(Boolean).join("; ");
   if (!stalled) return capital(body) + ".";
   return "Stalled" + (step === null ? "" : " at step " + formatStep(step)) + (body ? ": " + lowerFirst(body) : "") + ".";
 }
@@ -90,18 +171,32 @@ function lowerFirst(text) {
   return /^(All|Its) /.test(text) ? text.charAt(0).toLowerCase() + text.slice(1) : text;
 }
 
-export function ranksSentence(ranks) {
-  const total = ranks.length;
-  if (total === 0) return "No rank of this run has been seen yet.";
+export function knownRanks(listed, status) {
+  const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
+  const ranks = listed.map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
+  for (const rank of listed) watched.delete(rank.rank);
+  return [...ranks, ...watched.values()];
+}
+
+export function ranksHeadline(listed, status, more) {
+  const ranks = knownRanks(listed, status);
+  return ranksSentence(ranks, more && ranks.length === listed.length, neverConnected(status, ranks));
+}
+
+export function ranksSentence(ranks, more, missing = { count: 0, words: "" }) {
+  if (ranks.length === 0) return "No rank of this run has been seen yet.";
+  const total = ranks.length + (more ? 0 : missing.count);
+  const counted = more ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
+  const all = more ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
   const count = (states) => ranks.filter((rank) => states.includes(rank.state)).length;
   const live = count(LIVE_STATES);
   const finished = count(["finished"]);
   const parts = [];
-  if (finished === total) parts.push(total === 1 ? "Its one rank finished" : "All " + formatStep(total) + " ranks finished");
-  else if (live === total) parts.push(total === 1 ? "Its one rank is live" : "All " + formatStep(total) + " ranks are live");
+  if (finished === total) parts.push(all + " finished");
+  else if (live === total) parts.push(all + (total === 1 ? " is live" : " are live"));
   else {
-    if (live > 0) parts.push(formatStep(live) + " of " + plural(total, "rank", "ranks") + (live === 1 ? " is live" : " are live"));
-    if (finished > 0) parts.push((live > 0 ? "" : formatStep(finished) + " of " + plural(total, "rank", "ranks") + " ") +
+    if (live > 0) parts.push(formatStep(live) + " of " + counted + (live === 1 ? " is live" : " are live"));
+    if (finished > 0) parts.push((live > 0 ? "" : formatStep(finished) + " of " + counted + " ") +
       (live > 0 ? formatStep(finished) + " finished" : "finished"));
   }
   const troubled = ranks.filter((rank) => ATTENTION_STATES.includes(rank.state));
@@ -111,9 +206,10 @@ export function ranksSentence(ranks) {
     return "rank " + rank.rank + verb + at;
   });
   if (troubled.length > 3) named.push(plural(troubled.length - 3, "more", "more"));
-  const others = total - live - finished - troubled.length;
+  const others = ranks.length - live - finished - troubled.length;
   if (others > 0 && parts.length === 0 && named.length === 0) parts.push(plural(others, "rank is", "ranks are") + " in no state the server names");
+  if (missing.words) named.push(missing.words);
   let sentence = parts.join(", ");
   if (named.length) sentence = sentence ? sentence + "; " + joinWords(named) : capital(joinWords(named));
-  return sentence + ".";
+  return sentence + (more ? "; the run holds more ranks." : ".");
 }
