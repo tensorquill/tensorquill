@@ -462,6 +462,56 @@ async fn r2_a_rank_with_leading_zeros_is_read_and_a_loop_is_listed() {
     assert!(read);
 }
 
+/// A folder whose files are links to files written elsewhere: neither the folder's times nor the links' own change when
+/// what they lead to does. A line added, and a beat renamed into its place while no line is, are read all the same, by
+/// stamps too old to be looked at again for their age alone (as they are at a look at a rank quiet for a minute).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn what_is_written_where_a_link_leads_is_read() {
+    fn an_hour_old(found: &std::fs::Metadata) -> tensorquill_server::folder::FileStamp {
+        let hour = Duration::from_secs(3600);
+        let full = tensorquill_server::folder::file_stamp(found);
+        tensorquill_server::folder::FileStamp {
+            modified: full.modified.map(|time| time - hour),
+            changed: full.changed.map(|time| time - hour),
+            ..full
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (records, away) = (dir.path().join("records"), dir.path().join("away"));
+    std::fs::create_dir_all(&records).unwrap();
+    std::fs::create_dir_all(&away).unwrap();
+    let path = away.join("fr-link.rank0.jsonl");
+    write_records(&path, "fr-link", 0..3);
+    beat_file(&path, 1, 1, json!({}));
+    for file in ["fr-link.rank0.jsonl", "fr-link.rank0.beat.json"] {
+        std::os::unix::fs::symlink(away.join(file), records.join(file)).unwrap();
+    }
+    let sink = Arc::new(StandIn::default());
+    let mut config = quick_config(&records);
+    config.stamp = an_hour_old;
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let offsets = Arc::new(Memory::default());
+    let task = tokio::spawn(run(config, sink.clone(), offsets, Progress::default(), async {
+        let _ = stopped.await;
+    }));
+    // Within less than the 30 s after which the whole folder is listed again whatever its times say.
+    let within = Duration::from_secs(15);
+    let beaten = |beat: i64| sink.beats().iter().any(|body| body["beat"] == beat);
+    wait_for("the first lines and the first beat", within, || {
+        sink.steps() == [0, 1, 2] && beaten(1)
+    })
+    .await;
+    append(&path, &records_line("fr-link", 1, 3));
+    wait_for("the line added where the link leads", within, || {
+        sink.steps() == [0, 1, 2, 3]
+    })
+    .await;
+    beat_file(&path, 1, 2, json!({}));
+    wait_for("the beat renamed into its place there", within, || beaten(2)).await;
+    stop.send(()).unwrap();
+    task.await.unwrap().unwrap();
+}
+
 /// Review finding 4: a last line with no newline is searched once, and a look with nothing new reads nothing; a
 /// line longer than the cap is left out and counted once its newline comes, and never held.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
