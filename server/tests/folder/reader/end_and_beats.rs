@@ -386,6 +386,44 @@ async fn an_end_that_took_another_s_place_at_the_same_size_is_said() {
     assert_eq!(sink.steps(), vec![0, 1, 2]);
 }
 
+/// An end that ingest cannot take (its attempt's place could not be stored) is handed on again, though nothing in the
+/// folder changes any more, which is all a reader with nothing else to do waits for.
+#[tokio::test]
+async fn an_end_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..3);
+    end_marker(&path, "closed", size(&path));
+    let sink = Arc::new(StandIn::default());
+    sink.refuse_ends.store(20, Ordering::SeqCst); // more than the passes a reader makes before it waits for a change
+    let f = Follower::new(
+        RankKey {
+            run_id: "fr-end".into(),
+            rank: 0,
+        },
+        records_name("fr-end.rank0.jsonl").unwrap(),
+        dir.path().to_path_buf(),
+        sink.clone(),
+        Arc::new(Memory::default()),
+        shared(),
+        ReadConfig {
+            poll: Duration::from_millis(50), // with no wait between its looks a reader never waits for a change
+            ..read_config(500)
+        },
+        Progress::default(),
+        None,
+    );
+    let (_changes, listing) = tokio::sync::watch::channel(0);
+    let run = tokio::spawn(f.with_changes(listing).run());
+    let said = || {
+        sink.events()
+            .iter()
+            .any(|e| matches!(e, Event::End(_, Some(_), Some(1))))
+    };
+    wait_for("the end is taken", Duration::from_secs(10), said).await;
+    run.abort();
+}
+
 #[tokio::test]
 async fn beats_are_looked_at_once_the_backlog_is_read_and_liveness_said_when_it_changes() {
     let dir = tempfile::tempdir().unwrap();

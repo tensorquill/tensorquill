@@ -163,6 +163,8 @@ struct StandIn {
     refuse_steps: Arc<Mutex<BTreeSet<i64>>>,
     /// Every batch with a row is refused: a refusal that is not about a line.
     refuse_all: Arc<std::sync::atomic::AtomicBool>,
+    /// So many ends are refused before one is taken, as while the store does not answer.
+    refuse_ends: AtomicUsize,
     /// The puts and the flushes asked for.
     puts: Arc<AtomicUsize>,
     flushes: Arc<AtomicUsize>,
@@ -299,6 +301,11 @@ impl FolderSink for StandIn {
     }
 
     async fn end(&self, key: &RankKey, end: Option<&Value>, attempt: Option<i64>) -> Result<bool, String> {
+        let left = self.refuse_ends.load(Ordering::SeqCst);
+        if left > 0 {
+            self.refuse_ends.store(left - 1, Ordering::SeqCst);
+            return Err("the store does not answer".to_string());
+        }
         self.events
             .lock()
             .unwrap()

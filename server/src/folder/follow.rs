@@ -304,6 +304,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     looked_at: Option<Instant>,
     last_look: Option<Look>,
     said_end: Option<Option<(Value, Option<i64>)>>,
+    /// The last end said was not taken: it is said again at the next poll.
+    end_owed: bool,
     said_beat: Option<Vec<u8>>,
     said_liveness: Option<Option<String>>,
     said_lines: Option<(u64, u64)>,
@@ -825,6 +827,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             looked_at: None,
             last_look: None,
             said_end: None,
+            end_owed: false,
             said_beat: None,
             said_liveness: None,
             said_lines: None,
@@ -1348,9 +1351,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return;
         }
         let (value, attempt) = (end.map(|end| &end.end), end.and_then(|end| end.attempt));
-        match self.sink.end(&self.key, value, attempt).await {
+        let taken = self.sink.end(&self.key, value, attempt).await;
+        self.end_owed = taken.is_err();
+        match taken {
             Ok(_) => self.said_end = Some(now),
-            Err(error) => self.say("end", format!("its end could not be handed on ({error})")),
+            Err(error) => self.say(
+                "end",
+                format!("its end could not be handed on ({error}); it is said again"),
+            ),
         }
     }
 
@@ -2083,7 +2091,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Whether the follower has something of its own to come back for at the next poll.
     fn busy(&self) -> bool {
         let look_owed = self.looked_at.is_none() && self.looking.is_none();
-        !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || look_owed
+        let owed = look_owed || self.end_owed;
+        !self.pending.is_empty() || self.looking.is_some() || self.suspect.is_some() || self.wait.is_some() || owed
     }
 
     /// Follows the file until `stop` is set, and gives back the rows still open (at shutdown, kept until ingest has
