@@ -456,7 +456,7 @@ export const tests = {
     for (const [run, incident, parts] of [
       // The norm before clipping is what spiked, which only the step's record says: the chart follows it once it is read.
       ["parts-spike", spike, [["/series", ".chart", /points are in the table/], ["/rows?columns=", ".at-step", /^Scalar.*loss2$/], ["/rows?columns=", ".label", /before clipping/]]],
-      ["parts-router", routed, [["/router", ".heatmap-summary", /^Router g: 2 experts/], ["/series", ".chart", /points are in the table/]]],
+      ["parts-router", routed, [["/router", ".heatmap-summary", /^Router g: 2 experts/], ["/series", ".chart", /points are in the table/], ["/rows?columns=", ".at-step", /^Scalar.*loss2$/]]],
     ]) {
       const answers = runAnswers(run, { state: "finished", incidents: [incident] });
       let busy = true;
