@@ -62,7 +62,7 @@ export async function render(target, route, ctx, again) {
 }
 
 async function fill(target, ctx, again, listed) {
-  const runs = pages.runs;
+  let runs = pages.runs;
   if (!again) {
     lookAt(listed);
     pages.readsOn = goesOn(runs, again);
@@ -70,6 +70,7 @@ async function fill(target, ctx, again, listed) {
   }
   await readDetails(runs, again);
   if (!ctx.current()) return;
+  runs = pages.runs;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
   const rows = runs.map((run) => rowOf(run, null, details));
@@ -151,6 +152,8 @@ async function readRun(run) {
 }
 
 function rowOf(run, stale, reads) {
+  // Listed by a poll or a press whose own reads are not done yet.
+  if (run.old === undefined) lookAt([run]);
   const kept = reads.get(run.run_id);
   const state = stateNow(run.state, kept && kept.status, run.old);
   const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(state), old: run.old });
