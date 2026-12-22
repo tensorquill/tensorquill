@@ -22,12 +22,13 @@
 //! cannot be compared (a column of one name with two types, or a value in a column only one side has), unproven;
 //! not stored with its place inside a receipt, a gap; not stored and outside every receipt, late. Until lane S3 (Dec 5, 2026) the rows were compared only where a side had no hash.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int32Array, Int64Array};
-use arrow::datatypes::{DataType, Fields, Schema};
 use arrow::buffer::NullBuffer;
+use arrow::datatypes::{DataType, Fields, Schema};
 use arrow::record_batch::RecordBatch;
 
 pub use crate::storage::{PLACE_COLUMNS, RECORD_SHA256};
@@ -148,6 +149,18 @@ impl Verdicts {
     }
 }
 
+/// `text`, a name, a type or an item as a batch's sender wrote it, for the sentence of a refusal: its first 200 bytes and
+/// its length when it is longer. The sentence is told in a header, of which gRPC's C core (pyarrow's client) takes 8 KiB,
+/// and is written in the ledger once for every row refused (`Ingest::record_refused`).
+pub(crate) fn shortened(text: &str) -> Cow<'_, str> {
+    const MOST: usize = 200;
+    if text.len() <= MOST {
+        return Cow::Borrowed(text);
+    }
+    let beginning = &text[..text.floor_char_boundary(MOST)];
+    Cow::Owned(format!("{beginning}... ({} bytes)", text.len()))
+}
+
 /// One unit a batch does not send as a row (`skipped` in its metadata).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Skipped {
@@ -184,7 +197,8 @@ pub fn parse_skipped(value: Option<&serde_json::Value>) -> Result<Vec<Skipped>, 
             }),
             _ => {
                 return Err(format!(
-                    "skipped holds {item}, which is neither [start, end] nor [start, end, line]"
+                    "skipped holds {}, which is neither [start, end] nor [start, end, line]",
+                    shortened(&item.to_string())
                 ))
             }
         }
@@ -270,7 +284,7 @@ pub fn proof_columns(batch: &RecordBatch) -> Result<Option<ProofColumns>, Column
                 column: name,
                 said: format!(
                     "column `{name}` is {}, not {wanted}; the batch is refused",
-                    column.data_type()
+                    shortened(&column.data_type().to_string())
                 ),
             });
         }
@@ -766,20 +780,6 @@ mod tests {
     fn a_unit_that_claims_more_lines_than_it_has_is_refused_without_holding_them() {
         let refused = check_tiling([member(0, 50, 0, i32::MAX)], &[], 0, 50).unwrap_err();
         assert!(refused.contains("not each of 0 to 2147483646 once"), "{refused}");
-    }
-
-    #[test]
-    fn skipped_reads_pairs_and_triples_and_refuses_anything_else() {
-        let value = serde_json::json!([[0, 5], [5, 9, 2]]);
-        assert_eq!(
-            parse_skipped(Some(&value)).unwrap(),
-            vec![
-                Skipped::Unit { start: 0, end: 5 },
-                Skipped::Line {
-                    start: 5,
-                    end: 9,
-                    line: 2
-                }
         assert!(refused.contains("line 1 is missing"), "{refused}");
     }
 
@@ -813,6 +813,20 @@ mod tests {
             past(2, &[0, 1], 7)
         );
         assert!(past(2, &[0], 7).ends_with("line 1 is missing"), "{}", past(2, &[0], 7));
+    }
+
+    #[test]
+    fn skipped_reads_pairs_and_triples_and_refuses_anything_else() {
+        let value = serde_json::json!([[0, 5], [5, 9, 2]]);
+        assert_eq!(
+            parse_skipped(Some(&value)).unwrap(),
+            vec![
+                Skipped::Unit { start: 0, end: 5 },
+                Skipped::Line {
+                    start: 5,
+                    end: 9,
+                    line: 2
+                }
             ]
         );
         assert_eq!(parse_skipped(None).unwrap(), vec![]);
@@ -824,6 +838,14 @@ mod tests {
         ] {
             assert!(parse_skipped(Some(&bad)).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn a_skipped_item_that_is_no_unit_is_named_by_its_beginning_alone() {
+        let refused = parse_skipped(Some(&serde_json::json!([["x".repeat(20_000)]]))).unwrap_err();
+        assert!(refused.starts_with("skipped holds [\"xxx"), "{refused:.200}");
+        assert!(refused.ends_with("which is neither [start, end] nor [start, end, line]"));
+        assert!(refused.len() < 500, "{} bytes", refused.len());
     }
 
     #[test]

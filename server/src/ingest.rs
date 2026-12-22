@@ -105,6 +105,7 @@ use tokio::sync::mpsc;
 use tonic::Status;
 
 use crate::lock::locked;
+use crate::proof::shortened;
 use crate::storage::Storage;
 use crate::watchdog::{RankReport, Watchdog, WatchdogConfig, DEFAULT_WATCHDOG_INTERVAL};
 
@@ -1234,10 +1235,13 @@ pub(super) fn check_unique_fields(batch: &RecordBatch) -> Result<(), Status> {
     match crate::proof::duplicate_field_name(&schema) {
         None => Ok(()),
         Some((column, None)) => Err(Status::invalid_argument(format!(
-            "column `{column}` appears more than once in the schema; the batch is refused"
+            "column `{}` appears more than once in the schema; the batch is refused",
+            shortened(column)
         ))),
         Some((column, Some(field))) => Err(Status::invalid_argument(format!(
-            "field `{field}` appears more than once in column `{column}`; the batch is refused"
+            "field `{}` appears more than once in column `{}`; the batch is refused",
+            shortened(field),
+            shortened(column)
         ))),
     }
 }
@@ -1259,7 +1263,10 @@ fn unstorable_type(column: &Arc<Field>) -> Option<String> {
         return Some(what.to_string());
     }
     let refused = ArrowSchemaConverter::new().convert(&schema).err()?;
-    Some(format!("a type refused by the Parquet writer ({refused})"))
+    Some(format!(
+        "a type refused by the Parquet writer ({})",
+        shortened(&refused.to_string())
+    ))
 }
 
 fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, DroppedRows), Refused> {
@@ -1274,7 +1281,7 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
             column: None,
             status: Status::invalid_argument(format!(
                 "column `{}` is or holds {why}, which Parquet cannot store; the batch is refused",
-                column.name()
+                shortened(column.name())
             )),
         });
     }
@@ -1311,7 +1318,7 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
                 column: Some(name),
                 status: Status::invalid_argument(format!(
                     "column `{name}` is {}, not {wanted}; the batch is refused",
-                    column.data_type()
+                    shortened(&column.data_type().to_string())
                 )),
             });
         }

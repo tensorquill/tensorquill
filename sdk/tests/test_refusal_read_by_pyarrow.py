@@ -1,6 +1,7 @@
 """A refusal reaches a Flight client as INVALID_ARGUMENT with its sentence, whatever the size of the batch refused. The status and its
 sentence are told in the call's trailing headers, of which gRPC's C core (pyarrow's client) takes 8 KiB: past that it reads
-RESOURCE_EXHAUSTED, which a sender takes for "try again". Until Dec 22, 2026 a sentence held every line of a refused gzip member."""
+RESOURCE_EXHAUSTED, which a sender takes for "try again". Until Dec 22, 2026 a sentence held every line of a refused gzip member, and the
+whole type of a key column of the wrong type."""
 import json
 
 import pytest
@@ -52,3 +53,13 @@ def test_a_member_with_a_line_missing_is_refused_as_invalid_whatever_its_length(
         told = refusal(server.endpoint, batch, meta)
     assert "invalid argument" in told and "do not tile" in told, f"{lines} lines, one missing: told {told[:200]!r}"
     assert f"line {lines - 1} is missing" in told
+
+
+@pytest.mark.parametrize("fields", [2, 300])
+def test_a_key_column_of_a_wide_type_is_refused_as_invalid_naming_it(tmp_path, fields):
+    batch, meta = sent(20, 1000)
+    names = [f"f{n:04}_" + "n" * 54 for n in range(fields)]
+    batch = replaced(batch, "step", pa.StructArray.from_arrays([pa.array([0] * 20, pa.int8())] * fields, names=names))
+    with Server(tmp_path) as server:
+        told = refusal(server.endpoint, batch, meta)
+    assert "invalid argument" in told and "column `step` is Struct(" in told, f"a struct of {fields} fields: told {told[:200]!r}"

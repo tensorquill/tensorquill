@@ -256,6 +256,62 @@ async fn each_row_of_a_stream_s_refused_batch_is_recorded_as_a_finding_refused()
     assert_eq!(found, want);
 }
 
+/// A refusal's sentence is told in a header and written in the ledger once for every row refused, so a name or a type its
+/// sender chose is in it by its beginning alone when it is long. Until Dec 22, 2026 it was in it whole: 500 rows with a
+/// step column of a struct of 1,000 fields, 54,634 bytes, made 8,086,509 bytes of ledger, and gRPC's C core, which takes
+/// 8 KiB of headers, read the refusal as RESOURCE_EXHAUSTED.
+#[tokio::test]
+async fn a_refusal_s_sentence_holds_the_beginning_alone_of_a_long_name_or_type() {
+    use arrow::array::{new_null_array, NullArray, StructArray};
+    use arrow::datatypes::{DataType, Fields, IntervalUnit};
+    const ROWS: usize = 500;
+    let source = Source::plain((0..ROWS as i64).map(|n| step(n, 0.5)).collect());
+    let rows = batch(&source.rows(0..ROWS));
+    let field = |n: usize| Field::new(format!("f{n}"), DataType::Null, true);
+    let fields: Fields = (0..1000).map(field).collect();
+    let nulls: ArrayRef = Arc::new(NullArray::new(ROWS));
+    let wide: ArrayRef = Arc::new(StructArray::new(fields, vec![nulls; 1000], None));
+    let long = "n".repeat(20_000);
+    let beside = |names: &[&str], kind: DataType| {
+        let (mut fields, mut columns) = (rows.schema().fields().to_vec(), rows.columns().to_vec());
+        for name in names {
+            fields.push(Arc::new(Field::new(*name, kind.clone(), true)));
+            columns.push(new_null_array(&kind, ROWS));
+        }
+        RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
+    };
+    // A name twice in the schema is refused before the rows are looked at, so nothing is recorded of them.
+    for (sent, says, recorded) in [
+        (replaced(&rows, "step", wide), "column `step` is Struct(", ROWS),
+        (
+            beside(&[&long], DataType::Interval(IntervalUnit::MonthDayNano)),
+            "column `nnnn",
+            ROWS,
+        ),
+        (beside(&[&long, &long], DataType::Int64), "column `nnnn", 0),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = lane_aa3_support::start(dir.path()).await;
+        let status = refused(&server, sent, &with_attempt(&source.metadata(0, ROWS, &[]))).await;
+        assert_eq!(refused_findings(dir.path()).len(), recorded, "{says}");
+        let ledger = serde_json::to_string(&ledger_entries(dir.path(), ATTEMPT))
+            .unwrap()
+            .len();
+        assert!(
+            ledger < 1000 * ROWS,
+            "{ROWS} rows refused made {ledger} bytes of ledger ({says})"
+        );
+        assert_eq!(status.code(), tonic::Code::InvalidArgument, "{status:?}");
+        assert!(status.message().starts_with(says), "{:.200}", status.message());
+        assert!(
+            status.message().ends_with("; the batch is refused"),
+            "{}",
+            status.message()
+        );
+        assert!(status.message().len() < 1000, "{}", status.message());
+    }
+}
+
 /// A batch whose proof columns cannot be read as their types is refused and records nothing: it has no place or hash
 /// to record (the doc of `record_refused` said such a refusal was recorded).
 #[tokio::test]
