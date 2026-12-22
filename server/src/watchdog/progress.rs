@@ -705,9 +705,6 @@ impl Progress {
         carry
     }
 
-    /// A rank as a restarted server takes it up, from its entry in a status (`entry`) and its
-    /// `carry`. See the module notes for the rules. `None` when a field is missing or not a
-    /// plausible number.
     /// A rank as the store alone shows it, its stream gone since `since` ([`Watchdog::take_up_stored`]): its last
     /// stored step is no progress this server saw (`stored_only`), and a stored part says the rank has trained.
     ///
@@ -734,6 +731,9 @@ impl Progress {
         progress
     }
 
+    /// A rank as a restarted server takes it up, from its entry in a status (`entry`) and its
+    /// `carry`. See the module notes for the rules. `None` when a field is missing or not a
+    /// plausible number.
     pub(super) fn restored(
         run_id: &str,
         entry: &Value,
