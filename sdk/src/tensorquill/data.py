@@ -978,7 +978,7 @@ class DataStep:
                 out["dataset_revision"] = revs[0]
             elif revs:
                 out["dataset_revisions"] = revs
-        if acc.batches_counted > 0 or acc.input_tokens is not None:
+        if acc.batches_counted > 0 or acc.input_tokens is not None or out.get("coverage_complete") is False:
             coverage_complete = bool(self.batches > 0 and acc.batches_counted == self.batches)
             out["batches_counted"] = acc.batches_counted
             out["coverage_complete"] = coverage_complete

@@ -985,3 +985,20 @@ def test_unreadable_batch_keeps_the_next_note_and_partial_coverage():
     assert row["data"]["coverage_complete"] is False
     assert "private batch contents" not in str(row)
     assert tensorquill.build_evidence([row])["kind_checks"]["loss_mask_empty"]["value"] == "unavailable"
+
+    isolated = tensorquill.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(nn.Linear(1, 1), sink=isolated, auto_step=False, quiet=True) as session:
+            session.data([0], batch=Broken())
+            session.step()
+            session.data([1], batch={"labels": torch.tensor([[1, 2]])})
+            session.step()
+    first, second = isolated.records
+    assert first["data"]["coverage_complete"] is False
+    assert first["data"]["batches_counted"] == 0 and first["data"]["uncounted_batches"] == 1
+    assert "loss_tokens" not in first["data"]
+    assert second["data"]["coverage_complete"] is True
+    result = tensorquill.build_evidence(isolated.records)
+    assert result["kind_checks"]["loss_mask_empty"]["value"] == "unavailable"
+    assert not any(i["kind"] == "loss_mask_empty" for i in result["incidents"])

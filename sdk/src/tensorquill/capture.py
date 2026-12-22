@@ -3004,6 +3004,7 @@ class Session:
         if self._data_step is None:
             self._data_step = DataStep()
         stats = token_stats
+        count_failed = False
         if stats is None:
             if input_tokens is not None or pad_tokens is not None or loss_tokens is not None:
                 stats = explicit_token_stats(
@@ -3024,6 +3025,7 @@ class Session:
                 except Exception as error:
                     if _from_signal_handler(error):
                         raise
+                    count_failed = True
                     _warn("TensorQuill could not read token counts for this batch.")
         ref: Mapping[str, Any] | None = None
         if isinstance(batch_ref, Mapping):
@@ -3062,6 +3064,8 @@ class Session:
             world_size=_world_size() if stats is not None else None,
             reply=reply,
         )
+        if count_failed:
+            self._data_step.fields["coverage_complete"] = False
         if self._phase == "train":
             if observation is not None:
                 self._data_step.packed.append(observation)
