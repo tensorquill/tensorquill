@@ -51,14 +51,15 @@ export function failureReport(where, error) {
 // not heard of the run. At the first look only a clock tells: the read API's, which then gives an active run's state as
 // `unknown`, or the page's own for any other. Once the page has seen a status come, or none for that long, its own wait does,
 // so that two clocks that disagree do not call a server gone for longer. `before` is the look before this one; what came after
-// a longer gap between the two, as in a tab that was hidden, may have come at any time of it. Old `byClock` is what a clock alone
-// says so far: it may be wrong, so the run is read on (`readsAgain`) until a status comes or the page has waited as long itself.
+// a longer gap between the two, as in a tab that was hidden, may have come at any time of it. A gap of up to two of the page's 5 s
+// polls is never longer, as a status can be written more often than the page reads. Old `byClock` is what a clock alone says so far:
+// it may be wrong, so the run is read on (`readsAgain`) until a status comes or the page has waited as long itself.
 export function statusLook(before, status, now, state) {
   if (!status || status.server_running !== true || status.summary === "finished" || status.abandoned) return null;
   const { written_at_ms: written, refresh_seconds: refresh } = status;
   if (typeof written !== "number" || !(refresh > 0)) return null;
   const wait = 2000 * refresh;
-  const look = before && before.written === written ? before : { written, since: now, moved: Boolean(before) && now - before.seen <= wait };
+  const look = before && before.written === written ? before : { written, since: now, moved: Boolean(before) && now - before.seen <= Math.max(wait, 10000) };
   const late = state === "unknown" || (state !== "active" && now - written > wait);
   const waited = now - look.since > wait;
   const byClock = !waited && late && !look.moved;

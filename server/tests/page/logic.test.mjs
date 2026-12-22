@@ -901,6 +901,12 @@ export const tests = {
     equal([look({}, "active", at + 90000), next].map((seen) => seen.byClock), [false, false]);
     // One that came while the page did not look, as a hidden tab does not, may itself be old.
     equal([60000, 60001].map((ms) => look({ written_at_ms: at + 30000 }, "unknown", at + 3600000 + ms, first).old), [false, true]);
+    // A status written more often than the page reads has come since the last read, up to two of the page's polls apart.
+    const often = (written_at_ms, now, before) => look({ summary: "degraded", refresh_seconds: 0.3, written_at_ms }, "degraded", now, before);
+    const early = often(at, at + 10000);
+    equal([early, ...[5000, 10000, 10001].map((ms) => often(at + ms, at + 10000 + ms, early))].map((seen) => [seen.old, seen.byClock]),
+      [[true, true], [false, false], [false, false], [true, true]]);
+    equal([600, 601].map((ms) => often(at, at + 10000 + ms, early).byClock), [true, false]);
     // A status that is not written again says so of nobody.
     for (const more of [{ summary: "finished" }, { abandoned: true }, { server_running: false }, { refresh_seconds: undefined }, { refresh_seconds: 0 }, { written_at_ms: null }]) {
       equal(look(more, undefined, at + 1e9), null, JSON.stringify(more));
