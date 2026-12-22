@@ -1,7 +1,8 @@
 """What the status of a run says after its job was started again under the same run ID, with the real server: a late stream of
-the earlier attempt, and a finished run's file sent again after a restart of the server."""
+the earlier attempt, a job with fewer ranks, and a finished run's file sent again after a restart of the server."""
 
 import json
+import time
 
 from _held_stream import Sender, Server, needs_server, until
 from tensorquill.flight import send_file
@@ -30,6 +31,32 @@ def test_an_earlier_attempts_stream_leaves_a_finished_rank_finished(tmp_path):
         status = server.status("again")
         rank = status["ranks"][0]
         assert (rank["state"], rank["attempt"], rank["last_step"], status["incidents"]) == ("finished", 200, 8, [])
+
+
+def test_a_job_started_again_with_fewer_ranks_reads_active_and_then_finished(tmp_path):
+    with Server(tmp_path, "--flush-steps", "1", *QUICK) as server:
+        def said():
+            status = server.status("resized")
+            return status["summary"], status["world_size"], {rank["rank"]: (rank["attempt"], rank["state"]) for rank in status["ranks"]}
+
+        killed = [Sender(server.endpoint, "resized", rank, attempt=100) for rank in range(3)]
+        for sender in killed:
+            sender.batch([0, 1], world_size=3)
+        assert until(lambda: said() == ("active", 3, {rank: (100, "active") for rank in range(3)})), said()
+        for sender in killed:
+            sender.kill()
+        assert until(lambda: said()[0] == "stalled"), said()
+        again = Sender(server.endpoint, "resized", 0, attempt=200, start=1000)
+        again.batch([2], world_size=1)
+        smaller = ("active", 1, {0: (200, "active")})
+        assert until(lambda: said() == smaller, 5), said()
+        for step in range(3, 9):  # past --silent-seconds
+            again.batch([step], world_size=1)
+            time.sleep(0.5)
+        assert (said(), server.status("resized")["incidents"]) == (smaller, [])
+        again.end()
+        assert until(lambda: said() == ("finished", 1, {0: (200, "finished")}), 5), said()
+        assert server.get("/v1/runs")[1]["runs"][0]["state"] == "finished"
 
 
 def test_a_finished_runs_file_sent_again_after_a_restart_still_shows_its_last_step(tmp_path):

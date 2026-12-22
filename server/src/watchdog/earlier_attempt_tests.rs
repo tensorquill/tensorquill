@@ -1,10 +1,11 @@
-//! What an earlier attempt of a job started again leaves alone: the rank the newer attempt owns, and the world size the
-//! run is judged by.
+//! What an earlier attempt of a job started again leaves alone: the rank the newer attempt owns, the world size the run
+//! is judged by, and the ranks the run is expected to have.
 
 use serde_json::{json, Value};
 
 use super::test_support::{at, config, key, RUN};
 use super::*;
+use crate::storage::{AttemptEntry, PlacedBy};
 
 fn status(dog: &Watchdog, now: Instant) -> Value {
     dog.statuses(now, true)[RUN].clone()
@@ -156,5 +157,150 @@ fn the_world_size_is_known_before_the_first_step_is_stored() {
     assert_eq!(
         (&status["world_size"], &status["missing_ranks"]),
         (&json!(3), &json!([1, 2]))
+    );
+}
+
+/// Attempt `attempt` of `rank` is claimed at `now`, first seen at `seen_ms` by the clock of the store's order.
+fn claimed(dog: &Watchdog, rank: i32, attempt: i64, seen_ms: i64, now: Instant) {
+    let mut order = dog.order(&key(rank));
+    order.entries.push(AttemptEntry {
+        attempt,
+        by: PlacedBy::Claim,
+        first_seen_ms: seen_ms,
+    });
+    order.on_disk = true;
+    dog.set_order(&key(rank), order, now);
+    assert!(dog.attempt_seen(&key(rank), attempt, now));
+}
+
+/// The same, and its stream stores a step and says that its job has `world` ranks.
+fn steps(dog: &Watchdog, rank: i32, attempt: i64, seen_ms: i64, world: Option<i32>, now: Instant) {
+    claimed(dog, rank, attempt, seen_ms, now);
+    dog.stream_opened(&key(rank), now);
+    dog.batch(&key(rank), attempt, Some(9), world, now);
+}
+
+/// Four ranks of attempt 100 that say `world`, all dropped at 10 s.
+fn killed_job_of_four(t0: Instant, world: Option<i32>) -> Watchdog {
+    let dog = Watchdog::new(config());
+    for rank in 0..4 {
+        steps(&dog, rank, 100, 1_000 + i64::from(rank), world, at(t0, 1));
+        dog.stream_ended(&key(rank), false, at(t0, 10));
+    }
+    dog
+}
+
+fn read(status: &Value) -> Value {
+    let ranks: Vec<&Value> = status["ranks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|rank| &rank["rank"])
+        .collect();
+    json!([status["summary"], status["world_size"], ranks, status["missing_ranks"]])
+}
+
+#[test]
+fn a_job_started_again_with_fewer_ranks_is_judged_by_its_own_world_size() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    assert_eq!(read(&status(&dog, at(t0, 300)))[0], "stalled");
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+    }
+    let training = status(&dog, at(t0, 301));
+    assert_eq!(read(&training), json!(["active", 2, [0, 1], []]));
+    assert_eq!(training["incidents"], json!([]));
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &training, t0), Ok(true));
+    assert_eq!(
+        read(&status(&again, t0)),
+        json!(["active", 2, [0, 1], []]),
+        "after a restart"
+    );
+    for rank in 0..2 {
+        dog.stream_ended(&key(rank), true, at(t0, 302));
+    }
+    assert_eq!(read(&status(&dog, at(t0, 5000))), json!(["finished", 2, [0, 1], []]));
+}
+
+/// The size is the newest attempt's as soon as one rank of it has said it: a rank of it that has only been claimed says
+/// none yet. A rank of the smaller job that is not back is still expected.
+#[test]
+fn a_rank_of_the_newer_job_that_has_sent_nothing_yet_does_not_bring_the_old_size_back() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    steps(&dog, 0, 200, 9_000, Some(2), at(t0, 300));
+    let first = status(&dog, at(t0, 301));
+    assert_eq!(
+        read(&first),
+        json!(["degraded", 2, [0, 1], []]),
+        "rank 1 is not back yet"
+    );
+    claimed(&dog, 1, 201, 9_001, at(t0, 302));
+    assert_eq!(read(&status(&dog, at(t0, 303))), json!(["active", 2, [0, 1], []]));
+}
+
+/// A rank past the newest attempt's size is left out only as one of an earlier, larger job, which the size its own
+/// attempt said shows: not when the newest attempt declares no size, nor when the rank said one that does not cover it
+/// (four processes that share no process group each say one), nor when it has said none.
+#[test]
+fn ranks_past_a_world_size_that_says_nothing_of_them_are_still_judged() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), None, at(t0, 300));
+    }
+    assert_eq!(
+        read(&status(&dog, at(t0, 301))),
+        json!(["degraded", 4, [0, 1, 2, 3], []]),
+        "the newest attempt declares no world size"
+    );
+
+    let dog = Watchdog::new(config());
+    for rank in 0..4 {
+        steps(&dog, rank, 100, 2_000 - i64::from(rank), Some(1), at(t0, 1));
+    }
+    dog.stream_ended(&key(3), false, at(t0, 10));
+    assert_eq!(
+        read(&status(&dog, at(t0, 30))),
+        json!(["active", 1, [0, 1, 2, 3], []]),
+        "each rank says a world of one"
+    );
+
+    let dog = Watchdog::new(config());
+    for rank in 0..2 {
+        steps(&dog, rank, 100, 1_000 + i64::from(rank), Some(2), at(t0, 1));
+    }
+    claimed(&dog, 3, 200, 9_000, at(t0, 20));
+    assert_eq!(
+        read(&status(&dog, at(t0, 30)))[2],
+        json!([0, 1, 3]),
+        "rank 3 is the first of a larger job, and has only beaten"
+    );
+}
+
+/// What was found in the stored rows of a rank left out is still the run's, as the SDK's reader has it.
+#[test]
+fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+    }
+    let status = status(&dog, at(t0, 301));
+    let report = |attempt, kinds: &[&str]| RankReport {
+        attempt,
+        last_step: Some(9),
+        kinds: kinds.iter().map(|kind| kind.to_string()).collect(),
+        ..Default::default()
+    };
+    let mut reports = BTreeMap::from([(0, report(200, &[])), (1, report(200, &[])), (3, report(100, &[]))]);
+    assert_eq!(run_state(&status, &reports), json!({"state": "healthy", "reasons": []}));
+    reports.insert(3, report(100, &["update_spike"]));
+    let found = run_state(&status, &reports);
+    assert_eq!(
+        (&found["state"], &found["reasons"][0]["kinds"]),
+        (&json!("unhealthy"), &json!(["update_spike"]))
     );
 }

@@ -36,7 +36,12 @@
 //! the verdict as of `written_at_ms` whenever it reads. It can only see ranks that
 //! connected since the server started (or, after a restart, were in the status of a run that was
 //! not finished or abandoned: see below), plus the missing ranks implied by `world_size`
-//! (sent by the SDK) or by gaps below the highest rank seen. The thresholds are not
+//! (sent by the SDK) or by gaps below the highest rank seen. A run ID outlives its jobs: the
+//! world size is the one the newest attempt says, by when the server first saw it, and the ranks
+//! of an earlier, larger job past it are neither listed nor waited for (since Dec 22, 2026; until
+//! then the largest size any rank last said stood, and a job started again with fewer ranks read
+//! degraded, and stalled at its end, for the ranks it no longer had). Where the newest attempt
+//! says none, the largest stands. The thresholds are not
 //! calibrated: set `--silent-seconds` above the longest evaluation or checkpoint pause.
 //!
 //! # The limit of ranks a run
@@ -355,7 +360,8 @@ pub const OTHER_PHASES: &str = "(other phases)";
 const CAPTURE_REASON_CHARS: usize = 40;
 
 /// This host's clock in Unix milliseconds, for `first_seen_ms` (read by people, and to tell how old a run with no
-/// status is and whether a rank was first seen since a status was written; attempts are never ordered by it).
+/// status is, whether a rank was first seen since a status was written, and which of a run's jobs is its newest; the
+/// attempts of a rank are never ordered by it).
 fn epoch_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

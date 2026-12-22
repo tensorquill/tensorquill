@@ -290,6 +290,22 @@ impl Progress {
         self.order.newest().unwrap_or(self.attempt)
     }
 
+    /// When the server first saw the attempt that owns the rank, in Unix milliseconds by its order: 0, before every
+    /// other, for one stored before the store kept an order, and while the order has not been read.
+    pub(super) fn owner_first_seen_ms(&self) -> i64 {
+        self.order.entries.last().map_or(0, |entry| entry.first_seen_ms)
+    }
+
+    /// What the attempt that owns the rank says of its job's world size: none until a batch of it has come, and none
+    /// inside for one whose batches say no size.
+    pub(super) fn declared_size(&self) -> Option<Option<i32>> {
+        if self.sized_by == Some(self.owner()) {
+            Some(self.world_size)
+        } else {
+            (!self.no_batch()).then_some(None)
+        }
+    }
+
     /// `attempt` owns the rank from `now`: the job was started again. The status shows it at once
     /// with no step (`last_step` null and `attempt_without_steps`, decided Nov 19, 2026; until then
     /// the earlier attempt's last step stayed and its late rows raised it), and the rank is judged

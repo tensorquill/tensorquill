@@ -76,7 +76,8 @@ const RUN_STATES: [&str; 4] = ["healthy", "degraded", "unknown", "unhealthy"];
 /// the status shows for it, or that the status marks `attempt_without_steps` (the job was started
 /// again and the new attempt has stored nothing), or that is `behind` the store (decided Nov 19,
 /// 2026; until then any report the rank had judged it). Such a report's incidents are still
-/// listed: they were found in stored rows. So is a missing rank, a stopped server and any summary
+/// listed: they were found in stored rows, as are those of a rank the status leaves out (one of an
+/// earlier, larger job). So is a missing rank, a stopped server and any summary
 /// other than `active` or `finished` (a stall among them: the stream cannot tell a hang from a
 /// pause). A reader of a `watchdog.json` that is no longer being rewritten must not trust it:
 /// Python calls such a status old, and the run state unknown. Each incident's class comes from
@@ -121,10 +122,8 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
     };
     let stream = status["incidents"].as_array().map_or(&[][..], Vec::as_slice);
     let mut listed: Vec<String> = Vec::new();
-    for rank in &ranks {
-        if let Some(report) = reports.get(rank) {
-            listed.extend(report.kinds.iter().cloned());
-        }
+    for report in reports.values() {
+        listed.extend(report.kinds.iter().cloned());
     }
     listed.extend(
         stream
