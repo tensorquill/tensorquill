@@ -1,5 +1,5 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
-import { classOf, KIND_CLASS, kindWords } from "./kinds.js";
+import { classOf, kindWords } from "./kinds.js";
 import { currentWeighting, reportMatchesAttempt } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
@@ -110,8 +110,11 @@ const WITHHELD = ["unreadable_evidence", "phase_unknown", "non_training_notes", 
 const COVERAGE = [...WITHHELD, "invalid_evidence", "microbatches_unknown", "count_mismatch", "hash_unavailable",
   "references_unavailable", "references_partial", "references_limited"];
 
+// At the SDK's string limit the captured identifier might already have been shortened.
+const REFERENCE_TEXT_LIMIT = 128;
+
 function referenceText(value) {
-  return typeof value === "string" && value.length > 0 && Array.from(value).length <= 128 && !/[\ud800-\udfff]/u.test(value);
+  return typeof value === "string" && value.length > 0 && Array.from(value).length <= REFERENCE_TEXT_LIMIT && !/[\ud800-\udfff]/u.test(value);
 }
 
 function displayableReference(entry) {
@@ -302,7 +305,7 @@ export function findIncident(incidents, key) {
 // Missing references can limit a whole-update hash's explanation without limiting its scope.
 function supportingBatch(incident) {
   const b = incident.batch;
-  if (!ownsBatch(incident) || !displayableBatch(b) || incident.class !== KIND_CLASS[incident.kind] ||
+  if (!ownsBatch(incident) || !displayableBatch(b) || incident.class !== classOf({ kind: incident.kind }) ||
       Object.hasOwn(incident, "severity") || (Object.hasOwn(incident, "attempt") && incident.attempt !== b.attempt) ||
       (Object.hasOwn(incident, "step_skipped") && incident.step_skipped !== b.step_skipped) ||
       !b.batch_hash || !/^(?:v[23]:)?[0-9a-fA-F]{16}$/.test(b.batch_hash) ||
@@ -311,19 +314,20 @@ function supportingBatch(incident) {
   const reasons = [];
   if (!b.references.length) reasons.push("references_unavailable");
   else if (b.references.length < b.microbatches) reasons.push("references_partial");
+  const limited = b.incomplete.includes("references_limited");
   const refs = [];
   for (const { mb, ref } of b.references) {
     const fields = Object.entries(ref).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
     for (const [name, value] of fields) {
-      if (name.endsWith("_truncated") && !b.incomplete.includes("references_limited")) return null;
+      if (name.endsWith("_truncated") && !limited) return null;
       for (const item of Array.isArray(value) ? value : [value]) {
-        if (typeof item === "number" ? !Number.isSafeInteger(item) :
-          Array.from(item).length === 128 && !b.incomplete.includes("references_limited")) return null;
+        if (typeof item === "number" && !Number.isSafeInteger(item)) return null;
+        if (typeof item === "string" && Array.from(item).length === REFERENCE_TEXT_LIMIT && !limited) return null;
       }
     }
     refs.push([mb, fields]);
   }
-  if (b.incomplete.includes("references_limited")) reasons.push("references_limited");
+  if (limited) reasons.push("references_limited");
   if (JSON.stringify(reasons) !== JSON.stringify(b.incomplete)) return null;
   return JSON.stringify([b.batch_hash, b.microbatches, b.step_skipped, refs, reasons]);
 }
