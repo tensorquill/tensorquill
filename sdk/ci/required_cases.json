@@ -953,7 +953,8 @@
     "tests/test_packed_targets.py::test_batch_capture_preserves_job_signal_exceptions",
     "tests/test_packed_targets.py::test_missing_inputs_report_independent_gaps",
     "tests/test_packed_targets.py::test_unsafe_devices_leave_only_the_dependent_comparisons_unavailable",
-    "tests/test_packed_targets.py::test_unread_note_ownership_and_gap_summaries"
+    "tests/test_packed_targets.py::test_unread_note_ownership_and_gap_summaries",
+    "tests/test_packed_targets.py::test_failed_layout_or_occupancy_read_keeps_independent_padding_sites"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

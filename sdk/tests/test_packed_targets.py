@@ -601,3 +601,27 @@ def test_unread_note_ownership_and_gap_summaries(tmp_path):
     summary = ev.incident_summary(tq.build_evidence([row]))
     for kind in (POSITION, FIRST, PAD):
         assert f"Not checked (packed_note_missing, {kind})" in summary
+
+
+def test_failed_layout_or_occupancy_read_keeps_independent_padding_sites(tmp_path):
+    class Broken(dict):
+        def get(self, key, default=None):
+            if key == unavailable:
+                raise ValueError
+            return super().get(key, default)
+
+    for unavailable in ("attention_mask", "seq_lengths"):
+        if unavailable == "attention_mask":
+            item = note(shift_labels=[8, 9, X, 2, 7])
+        else:
+            item = note(labels=[7, 8, 9, X, 2], packed={"position_policy": "reset"},
+                        attention_mask=[1, 1, 1, 1, 0])
+        item.update(input_tokens=5, batch=Broken(item["batch"]))
+        row = record(tmp_path, item)
+        saved = row["data"]["packed"][0]
+        expected = ["packed_capture_unavailable"]
+        if unavailable == "seq_lengths":
+            assert saved["first_token"]["reasons"] == saved["position"]["reasons"] == expected
+            expected = []
+        assert saved["padding"] == dict(checked=1, violations=1, reasons=expected)
+        assert set(hits(tq.build_evidence([row]))) == {PAD}

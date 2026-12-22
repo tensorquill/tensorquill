@@ -218,12 +218,17 @@ def _targets(result, batch, shape, row, spans, caller, ignore_index, device, fro
         else:
             columns = torch.arange(1, targets[0].numel() + 1, device=targets[0].device)
         pads = _padding(padding, attention, shape, row, spans, columns)
-        if targets is not None:
-            _check_targets(padding, pads, targets)
     except Exception as exc:
         if from_signal(exc):
             raise
         _gap(padding, "packed_capture_unavailable")
+        if targets is None or targets[0].numel() != shape[1]:
+            return
+        # A full-width caller target has a terminal slot even without occupancy.
+        pads = torch.zeros_like(targets[0])
+        pads[-1:].fill_(True)
+    if targets is not None:
+        _check_targets(padding, pads, targets)
 
 
 @torch.no_grad()
@@ -244,15 +249,19 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device, fro
         caller = True if "shift_labels" in batch else not shift_labels if type(shift_labels) is bool else None
         result["alignment"] = None if caller is None else "caller" if caller else "model"
         for row in range(rows):
-            spans, source = _spans(batch, layout, side, row, rows, width, from_signal)
+            try:
+                spans, source_or_gap = _spans(batch, layout, side, row, rows, width, from_signal)
+            except Exception as exc:
+                if from_signal(exc):
+                    raise
+                spans, source_or_gap = None, "packed_capture_unavailable"
             if spans is None:
-                _gap(result["position"], source)
-                _gap(result["first_token"], source)
+                _gap(result["position"], source_or_gap)
+                _gap(result["first_token"], source_or_gap)
+            elif result["source"] in ("unknown", source_or_gap):
+                result["source"] = source_or_gap
             else:
-                if result["source"] in ("unknown", source):
-                    result["source"] = source
-                else:
-                    result["source"] = "both"
+                result["source"] = "both"
             try:
                 _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
             except Exception as exc:
