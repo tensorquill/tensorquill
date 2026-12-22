@@ -2,6 +2,7 @@
 
 import importlib.util
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -11,7 +12,7 @@ import pytest
 import torch
 
 import tensorquill as tq
-from tensorquill.evidence import resolve_attempts
+from tensorquill.evidence import RankJudge, resolve_attempts
 from tensorquill.sink import read_end_marker
 
 SDK = Path(__file__).resolve().parents[1]
@@ -180,3 +181,87 @@ def test_trl_lora_training_and_resume(tmp_path):
             value = sum(first["batches"][i]["loss"] for i in indices).item()
             assert tq.training_loss(row) == dict(name="train/loss", contributions=len(indices), value=value)
             assert row["scalars"]["train/loss"] == first["history"]["loss"][j] == value
+
+
+@pytest.fixture(scope="module")
+def clean_reference(tmp_path_factory):
+    _dependencies()
+    return _trace(tmp_path_factory.mktemp("clean"), "off", "clean")
+
+
+@pytest.mark.parametrize("case", ["clean", "nan", "positive-inf", "negative-inf", "combined", "eval-nan"])
+def test_trl_backward_loss(tmp_path, case, clean_reference):
+    expected = {
+        "clean": {}, "nan": {1: "nan"}, "positive-inf": {2: "inf"}, "negative-inf": {3: "-inf"},
+        "combined": {1: "nan", 2: "inf", 3: "-inf"}, "eval-nan": {},
+    }[case]
+    off = clean_reference if case == "clean" else _trace(tmp_path / "off", "off", case)
+    on = _trace(tmp_path / "on", "on", case)
+    _check_training(clean_reference, 0, 5)
+    for key in ("batches", "gradients", "weights", "history"):
+        _same(off[key], on[key])
+    for key in ("gradients", "weights"):
+        _same(on[key], clean_reference[key])
+    assert on["steps"] == list(range(6))
+    assert all(len(b["backward"]) == 1 and b["backward"][0] == 1 for b in on["batches"])
+
+    terms = [b["loss"] for b in clean_reference["batches"]]
+    sums = [(a + b).item() for a, b in zip(terms[::2], terms[1::2], strict=True)]
+    filtered = sums.copy()
+    for step in expected:
+        filtered[step] = {1: terms[3], 2: 2 * terms[4], 3: terms[7]}[step].item()
+    assert on["history"]["loss"] == filtered
+    assert all(map(math.isfinite, filtered))
+    assert on["filtering"] and off["filtering"] and clean_reference["filtering"]
+    for i, batch in enumerate(on["batches"]):
+        step = i // 2
+        if step in expected and i + 1 in (3, 6, 7):
+            assert str(batch["loss"].item()) == expected[step]
+        else:
+            _same(batch["loss"], terms[i])
+
+    rows = _rows(tmp_path / "on")
+    assert _metrics(rows, "trainer/loss") == list(enumerate(filtered))
+    evaluation = _metrics(rows, "eval/loss")
+    assert [step for step, value in evaluation] == [2, 4]
+    if case == "eval-nan":
+        assert all(value == "nan" for step, value in evaluation)
+        assert all(map(math.isnan, on["history"]["eval"]))
+    else:
+        assert [value for step, value in evaluation] == clean_reference["history"]["eval"]
+    for r in rows:
+        if r.get("seq") is not None:
+            assert "training_loss" not in r
+            assert tq.training_loss(r) == {"state": "not_checked", "reason": "scalar-only record"}
+    steps = _steps(rows)
+    assert [r["step"] for r in steps] == list(range(5))
+    for step, r in enumerate(steps):
+        value = expected.get(step, sums[step])
+        assert tq.training_loss(r) == dict(name="train/loss", contributions=2, value=value)
+        assert r["scalars"]["train/loss"] == value
+        assert math.isfinite(r["grad_norm"]) and math.isfinite(r["clip_grad_norm"])
+        assert len(r["layers"]) == 2 and all(math.isfinite(v["abs_max"]) for v in r["layers"].values())
+
+    judge = RankJudge()
+    for i, row in enumerate(rows, 1):
+        assert judge.feed([row]) == "ok"
+        result = judge.evidence()
+        replay = tq.build_evidence(rows[:i])
+        for key in ("training_loss", "incidents", "kind_checks"):
+            assert result[key] == replay[key]
+        count = len(_steps(rows[:i]))
+        summary = result["training_loss"]
+        assert (summary["known"], summary["missing"], summary["last"]["step"]) == (count, 0, count - 1)
+        assert result["kind_checks"]["non_finite"]["records"] == count
+        hits = [hit for hit in result["incidents"] if hit["kind"] == "non_finite"]
+        if not expected or count <= min(expected):
+            assert not hits and summary["first_non_finite"] is None
+        else:
+            step = min(expected)
+            loss = dict(name="train/loss", contributions=2, value=expected[step])
+            assert summary["first_non_finite"] == dict(attempt=steps[step]["attempt"], step=step, **loss)
+            hit, = hits
+            assert hit["class"] == "invariant" and hit["step"] == step
+            assert hit["training_loss"] == loss and hit["gradients"] == hit["layers"] == []
+            assert hit["batch"]["batch_hash"] == steps[step]["data"]["batch_hash"]
+            assert "step_skipped" not in hit and "step_skipped" not in steps[step]

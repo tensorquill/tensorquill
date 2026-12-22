@@ -20,6 +20,11 @@ def run(mode, case):
     trainer, callback = build_trainer(case, capture=mode == "on")
     assert isinstance(trainer.model, PeftModel)
     assert trainer.args.device.type == "cpu" and trainer.args.world_size == 1
+    if case not in ("first", "restarted"):
+        trainer.train_dataset = trainer.train_dataset.select(range(10))
+    filtering = trainer.args.logging_nan_inf_filter
+    faults = {"nan": (3, float("nan")), "positive-inf": (6, float("inf")), "negative-inf": (7, -float("inf"))}
+    plants = {index: value for name, (index, value) in faults.items() if case in (name, "combined")}
     weights, gradients, steps, batches = [], [], [], []
     params = dict(trainer.model.named_parameters())
     trainable = [k for k, p in params.items() if p.requires_grad]
@@ -48,8 +53,12 @@ def run(mode, case):
             batches.append(batch)
         loss = compute_loss(model, inputs, return_outputs=return_outputs, num_items_in_batch=num_items_in_batch)
         if model.training:
+            if len(batches) in plants:
+                loss = loss + loss.new_tensor(plants[len(batches)])
             batch["loss"] = loss.detach()
             loss.register_hook(batch["backward"].append)
+        elif case == "eval-nan":
+            loss = loss + loss.new_tensor(float("nan"))
         return loss
 
     trainer.add_callback(Observer())
@@ -63,6 +72,7 @@ def run(mode, case):
             callback.close()
     history = trainer.state.log_history
     torch.save(dict(steps=steps, weights=weights, gradients=gradients, trainable=trainable, batches=batches,
+                    filtering=filtering,
                     history=dict(loss=[r["loss"] for r in history if "loss" in r],
                                  eval=[r["eval_loss"] for r in history if "eval_loss" in r])),
                f"{case}.pt")
