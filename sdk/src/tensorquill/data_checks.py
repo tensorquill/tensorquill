@@ -1631,9 +1631,9 @@ class PackedTargets:
             for kind in compared:
                 self.counts[kind] += 1
 
-    def _all_missing(self, record, code, train_mb=None, count=1):
+    def _all_missing(self, record, code, train_mb=None, count=1, mb=None):
         for kind in self.counts:
-            self._gap(record, kind, code, train_mb=train_mb)
+            self._gap(record, kind, code, mb=mb, train_mb=train_mb)
             self.gaps[kind, code]["occurrences"] += count - 1
 
     def _notes(self, record, data):
@@ -1683,7 +1683,18 @@ class PackedTargets:
             self._all_missing(record, "packed_identity_invalid")
         if len(ordinals) == len(notes) and not invalid and len(ordinals) < trained:
             first_missing = next(i for i in range(len(ordinals) + 1) if i not in ordinals)
-            self._all_missing(record, "packed_note_missing", first_missing, trained - len(ordinals))
+            # When both neighbours imply the same number of non-training
+            # calls, the all-phase index is known too. Never guess across a phase change.
+            before, after = 0, batches - trained
+            for index, other, _ in pairs:
+                if index in conflicts:
+                    continue
+                if index > first_missing:
+                    after = other
+                    break
+                before = other
+            mb = first_missing + before if before == after else None
+            self._all_missing(record, "packed_note_missing", first_missing, trained - len(ordinals), mb=mb)
         for index, _, note in pairs:
             if index not in conflicts:
                 yield note

@@ -184,6 +184,14 @@ def test_partial_note_keeps_other_findings(tmp_path):
     row = record(tmp_path, note(packed=None), unknown, bad)
     result = tq.build_evidence([row])
     assert gaps(result) == {"packed_layout_missing", "packed_padding_unknown", "packed_note_missing"}
+    missing = [g for g in result["not_checked"] if g["check"] == "packed_note_missing"]
+    assert {(g["mb"], g["train_mb"]) for g in missing} == {(0, 0)}
+    mixed = copy.deepcopy(row)
+    mixed["data"]["batches"] += 1
+    for saved in mixed["data"]["packed"]:
+        saved["mb"] += 1
+    mixed_gaps = tq.build_evidence([mixed])["not_checked"]
+    assert {g["mb"] for g in mixed_gaps if g["check"] == "packed_note_missing"} == {None}
     assert set(hits(result)) == {POSITION, FIRST}
     assert all(hit["train_mb"] == 2 for hit in hits(result).values())
     assert all(result["kind_checks"][kind]["records"] == 1 for kind in (POSITION, FIRST, PAD))
