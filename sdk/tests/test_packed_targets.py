@@ -167,6 +167,14 @@ def test_packed_capture_isolated(tmp_path):
     pending = step.deferred_tensors()
     assert pending and all(t.device == device and t.ndim == 0 for _, _, t in pending)
     assert step.finalize({})["packed"][0]["position"]["reasons"] == ["packed_capture_unavailable"]
+    resolved = {(mb, key): 0 for mb, key, _ in pending}
+    resolved[0, "packed.position.violations"] = 2
+    resolved[0, "packed.first_token.checked"] = 1
+    for _ in range(2):
+        [saved] = step.finalize(resolved)["packed"]
+        assert saved["position"] == dict(checked=5, violations=2, reasons=[])
+        assert saved["first_token"] == dict(checked=1, violations=0, reasons=[])
+        saved["position"].clear()
 
 
 def test_partial_note_keeps_other_findings(tmp_path):
@@ -244,7 +252,7 @@ def test_packed_prefixes_and_rollback(tmp_path):
         if end in (2, 3):
             hit = hits(expected)[POSITION]
             assert hit["step"] == 1 and hit["attempt"] == 101 and hit["step_skipped"]
-            hit.clear()
+            hits(judge.evidence())[POSITION].clear()
             assert hits(judge.evidence())[POSITION]["violations"] == 2
     assert not hits(expected) and not gaps(expected)
     old = dict(clean, data={"batches": 1})
@@ -417,4 +425,86 @@ def test_failed_pinned_copy_skips_packed_device_counts(monkeypatch):
             assert reads == [3]
             reads.clear()
             assert capture_transfer._data_settle(gathered, transferred.take(None)) == [{(0, "loss_tokens"): 3}]
+
+
+
+def test_corrupt_metadata_is_local_to_the_dependent_comparison(tmp_path):
+    faulty = padded([7, 8, 9, 10, 2, 2, X])
+    faulty["batch"]["position_ids"] = torch.arange(7).view(1, 7)
+    row = record(tmp_path, faulty)
+    skipped = hits(tq.build_evidence([dict(row, step_skipped="false")]))
+    assert all(i["step_skipped"] is None for i in skipped.values())
+    for key, kept in (("position_policy", {FIRST, PAD}), ("alignment", {POSITION})):
+        broken = copy.deepcopy(row)
+        broken["data"]["packed"][0][key] = "malformed"
+        result = tq.build_evidence([broken])
+        assert set(hits(result)) == kept and gaps(result) == {"packed_record_invalid"}
+        assert "malformed" not in json.dumps(hits(result))
+
+
+def test_ambiguous_note_order_does_not_invent_missing_notes(tmp_path):
+    row = record(tmp_path, *[note(range(5)) for _ in range(4)])
+    notes = row["data"]["packed"]
+    for order in ([2, 3, 0, 1], [0, 0, 1, 2, 3]):
+        row["data"]["packed"] = [notes[i] for i in order]
+        result = tq.build_evidence([row])
+        assert gaps(result) == {"packed_identity_invalid"}
+        assert all(g["occurrences"] == 1 for g in result["not_checked"] if g["check"] == "packed_identity_invalid")
+        if order[0] == 2:
+            assert not hits(result)
+        else:
+            assert hits(result)[POSITION]["mb"] == 1
+
+
+def test_reading_occupancy_is_independent_of_labels(tmp_path):
+    class NoAttention(dict):
+        def get(self, key, default=None):
+            if key == "attention_mask":
+                raise ValueError
+            return super().get(key, default)
+
+    first = note(labels=[7, 8, 9, 10, 2])
+    first["batch"] = NoAttention(first["batch"])
+    missing = note(labels=None, attention_mask=[0, 1, 1, 0, 1])
+    row = record(tmp_path, first, missing)
+    a, b = row["data"]["packed"]
+    assert a["first_token"] == dict(checked=1, violations=1, reasons=[])
+    assert a["padding"]["reasons"] == ["packed_capture_unavailable"]
+    assert b["padding"]["reasons"] == ["packed_targets_missing", "packed_attention_invalid"]
+
+
+def test_surviving_layout_source_still_proves_the_second_row(tmp_path):
+    batch = note()["batch"]
+    batch = {k: v.repeat(2, 1) for k, v in batch.items()}
+    batch["position_ids"][1] = torch.arange(5)
+    for lengths, offsets in (([[3, 2]] * 2, [[0, 3, 5]]), ([[3, 2]], [[0, 3, 5]] * 2)):
+        packed = dict(RESET, lengths=lengths, offsets=offsets, offset_source="independent")
+        row = record(tmp_path, dict(batch=batch, packed=packed))
+        [note_data] = row["data"]["packed"]
+        assert note_data["position"] == dict(checked=10, violations=2, reasons=[])
+        assert note_data["source"] == "both"
+    packed = dict(RESET, offsets=[[0, 2, 5]], offset_source="independent")
+    result = tq.build_evidence([record(tmp_path, note(packed=packed))])
+    assert "packed_layout_invalid" in gaps(result) and not hits(result)
+
+
+def test_disabled_and_stopped_sessions_ignore_packed_declarations():
+    reads = []
+
+    class Trap(dict):
+        def get(self, key, default=None):
+            reads.append(key)
+            raise AssertionError
+
+    for enabled in (False, True):
+        session = tq.init(torch.nn.Linear(1, 1), enabled=enabled, sink=tq.MemorySink(), quiet=True)
+        if enabled:
+            with pytest.warns(RuntimeWarning):
+                session._stop(RuntimeError("sink stopped"), "write", "sink_error")
+        try:
+            session.data(batch=Trap(), packed=Trap())
+        finally:
+            session.close()
+        session.data(batch=Trap(), packed=Trap())
+    assert reads == []
 

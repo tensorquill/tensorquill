@@ -1560,6 +1560,11 @@ _PACKED_REASONS = {
 }
 
 
+def _packed_choice(note, key, choices):
+    value = note.get(key)
+    return value if type(value) is str and value in choices else None
+
+
 def _packed_comparison(note, field):
     value = note.get(field)
     if not isinstance(value, Mapping):
@@ -1570,13 +1575,16 @@ def _packed_comparison(note, field):
             or any(type(code) is not str or code not in _PACKED_REASONS for code in gaps)
             or len(set(gaps)) != len(gaps)):
         return None
-    if field in ("position", "first_token") and (note.get("source") == "unknown"
-                                                   or note.get("padding_side") is None) and (checked or not gaps):
-        return None
-    if field == "position" and note.get("position_policy") is None and (checked or not gaps):
-        return None
-    if field != "position" and note.get("alignment") is None and (checked or not gaps):
-        return None
+    if field in ("position", "first_token") and (checked or not gaps):
+        if (not _packed_choice(note, "source", ("lengths", "offsets", "both"))
+                or not _packed_choice(note, "padding_side", ("none", "left", "right"))):
+            return None
+    if field == "position" and (checked or not gaps):
+        if not _packed_choice(note, "position_policy", ("reset", "continuous")):
+            return None
+    if field != "position" and (checked or not gaps):
+        if not _packed_choice(note, "alignment", ("caller", "model")):
+            return None
     return value
 
 
@@ -1641,10 +1649,12 @@ class PackedTargets:
                 or "microbatches_noted" in record and _int(record["microbatches_noted"]) != trained):
             self._all_missing(record, "packed_identity_invalid")
             return
-        # Check both ordinals before accepting either side of a duplicate.
-        pairs = []
+        # Rejected identities are not evidence of missing declarations. Check
+        # order against the whole list, since an inversion may span many notes.
         ordinals = Counter(_int(n.get("train_mb")) for n in notes if isinstance(n, Mapping))
         numbers = Counter(_int(n.get("mb")) for n in notes if isinstance(n, Mapping))
+        invalid = False
+        pairs = []
         for note in notes:
             if not isinstance(note, Mapping):
                 self._all_missing(record, "packed_record_invalid")
@@ -1652,37 +1662,43 @@ class PackedTargets:
             mb, index = _int(note.get("mb")), _int(note.get("train_mb"))
             if (mb is None or index is None or ordinals[index] > 1 or numbers[mb] > 1
                     or not 0 <= index < trained or not index <= mb <= batches - trained + index):
-                self._all_missing(record, "packed_identity_invalid")
+                invalid = True
                 continue
-            pairs.append((mb, index, note))
-        previous = -1
-        for i, (mb, index, note) in enumerate(pairs):
-            if (i and (pairs[i-1][1] >= index or pairs[i-1][0] - pairs[i-1][1] > mb - index)
-                    or i + 1 < len(pairs) and (pairs[i+1][1] <= index or pairs[i+1][0] - pairs[i+1][1] < mb - index)):
-                self._all_missing(record, "packed_identity_invalid")
-                continue
-            if index > previous + 1:
-                self._all_missing(record, "packed_note_missing", previous + 1, index - previous - 1)
-            previous = index
-            if (note.get("source") not in ("lengths", "offsets", "both", "unknown")
-                    or note.get("position_policy") not in ("reset", "continuous", None)
-                    or note.get("padding_side") not in ("none", "left", "right", None)
-                    or note.get("alignment") not in ("caller", "model", None)):
-                self._all_missing(record, "packed_record_invalid", index)
-                continue
-            yield note
-        if trained > previous + 1:
-            self._all_missing(record, "packed_note_missing", previous + 1, trained - previous - 1)
+            pairs.append((index, mb - index, note))
+
+        # Both the training index and the count of earlier non-training notes
+        # must be monotone. Keep the unaffected prefix, suffix and peers.
+        conflicts = set()
+        high, most = -1, 0
+        for index, other, _ in pairs:
+            if index <= high or other < most:
+                conflicts.add(index)
+            high, most = max(high, index), max(most, other)
+        low, least = trained, batches - trained
+        for index, other, _ in reversed(pairs):
+            if index >= low or other > least:
+                conflicts.add(index)
+            low, least = min(low, index), min(least, other)
+        if invalid or conflicts:
+            self._all_missing(record, "packed_identity_invalid")
+        if len(ordinals) == len(notes) and not invalid and len(ordinals) < trained:
+            first_missing = next(i for i in range(len(ordinals) + 1) if i not in ordinals)
+            self._all_missing(record, "packed_note_missing", first_missing, trained - len(ordinals))
+        for index, _, note in pairs:
+            if index not in conflicts:
+                yield note
         if total > trained:
             self._all_missing(record, "packed_note_missing")
 
     def _hit(self, record, note, kind, comparison):
         if kind not in self.hits:
-            policy = note.get("position_policy")
+            policy = _packed_choice(note, "position_policy", ("reset", "continuous"))
+            skipped = record.get("step_skipped")
             self.hits[kind] = dict(
                 kind=kind, rank=record.get("rank", 0), attempt=record.get("attempt", 0),
-                step=record["step"], step_skipped=record.get("step_skipped"),
-                mb=note["mb"], train_mb=note["train_mb"], position_policy=policy, alignment=note.get("alignment"),
+                step=record["step"], step_skipped=skipped if type(skipped) is bool else None,
+                mb=note["mb"], train_mb=note["train_mb"], position_policy=policy,
+                alignment=_packed_choice(note, "alignment", ("model", "caller")),
                 checked=comparison["checked"], violations=comparison["violations"],
                 reason=(f"positions disagree with the {policy} policy" if kind == "packed_position_mismatch"
                         else "a packed first token was supervised" if kind == "packed_first_token_supervised"

@@ -987,7 +987,7 @@ CONVENTIONS = [
         ('_packed.py', '_eligibility', 'labels = batch.get("shift_labels") if "shift_labels" in batch else batch.get("labels")', 1),
         ('_packed.py', '_eligibility', 'if caller is None or "shift_labels" in batch and labels is None:', 1),
         ('_packed.py', '_eligibility', 'mask = batch.get("loss_mask")', 1),
-        ('_packed.py', '_targets', 'pads = _padding(padding, batch.get("attention_mask"), shape, row, spans, columns)', 1),
+        ('_packed.py', '_targets', 'attention = batch.get("attention_mask")', 1),
         ('_packed.py', 'measure', 'ids = batch.get("input_ids", batch.get("tokens"))', 1),
         ('_packed.py', 'measure', 'caller = True if "shift_labels" in batch else not shift_labels if type(shift_labels) is bool else None', 1),
         ('_packed.py', 'measure', '_positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)', 1),

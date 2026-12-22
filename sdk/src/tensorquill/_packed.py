@@ -17,7 +17,7 @@ def _row(values, row, rows):
     if type(values) not in (list, tuple) or len(values) > rows:
         raise ValueError
     if row >= len(values) or values[row] is None:
-        raise IndexError
+        return None
     items = values[row]
     if type(items) not in (list, tuple) or any(type(i) is not int for i in items):
         raise ValueError
@@ -34,30 +34,30 @@ def _spans(batch, layout, side, row, rows, width):
     try:
         if side is None or not _KEYS.issuperset(layout):
             raise ValueError
-        if lengths is not None:
-            ends = list(accumulate(_row(lengths, row, rows), initial=0))
-            source = "lengths"
-            if independent and offsets is not None:
-                if ends != _row(offsets, row, rows):
-                    raise ValueError
-                source = "both"
-        elif independent and offsets is not None:
-            ends = _row(offsets, row, rows)
-            source = "offsets"
-        elif offsets is not None or "cu_seq_lens_q" in batch or "cu_seq_lens_k" in batch:
-            return None, "packed_layout_untrusted"
-        else:
-            raise IndexError
+        sizes = _row(lengths, row, rows) if lengths is not None else None
+        ends = _row(offsets, row, rows) if independent and offsets is not None else None
+        source = "offsets"
+        if sizes is not None:
+            boundaries = list(accumulate(sizes, initial=0))
+            if ends is not None and ends != boundaries:
+                raise ValueError
+            source = "both" if ends is not None else "lengths"
+            ends = boundaries
+        if ends is None:
+            if offsets is not None and not independent or "cu_seq_lens_q" in batch or "cu_seq_lens_k" in batch:
+                return None, "packed_layout_untrusted"
+            return None, "packed_layout_missing"
         if not ends or ends[0] != 0 or any(a >= b for a, b in zip(ends, ends[1:])):
             raise ValueError
         if ends[-1] > width or side == "none" and ends[-1] != width:
             raise ValueError
         origin = width - ends[-1] if side == "left" else 0
         return [origin + i for i in ends], source
-    except IndexError:
-        return None, "packed_layout_missing"
     except ValueError:
         return None, "packed_layout_invalid"
+
+
+_FIELDS = ("position", "first_token", "padding")
 
 
 def _counts():
@@ -70,7 +70,7 @@ def _gap(counts, code, flag=1):
 
 def deferred(notes):
     for note in notes:
-        for field in ("position", "first_token", "padding"):
+        for field in _FIELDS:
             for key, value in note[field].items():
                 if isinstance(value, torch.Tensor) and value.device.type != "cpu":
                     yield note["mb"], f"packed.{field}.{key}", value
@@ -80,7 +80,7 @@ def settle(note, resolved):
     from .data_checks import _PACKED_REASONS
 
     result = note.copy()
-    for field in ("position", "first_token", "padding"):
+    for field in _FIELDS:
         values = note[field].copy()
         for key, value in values.items():
             if isinstance(value, torch.Tensor):
@@ -180,22 +180,38 @@ def _padding(counts, attention, shape, row, spans, columns):
 
 def _targets(result, batch, shape, row, spans, caller, ignore_index, device):
     first, padding = result["first_token"], result["padding"]
-    targets, error = _eligibility(batch, shape, row, caller, ignore_index, device)
+    try:
+        targets, error = _eligibility(batch, shape, row, caller, ignore_index, device)
+    except Exception:
+        targets, error = None, "packed_capture_unavailable"
     if error:
         if spans is not None:
             _gap(first, error)
         _gap(padding, error)
-        return
-    kept = targets[0]
-    if spans is not None:
-        starts = torch.zeros_like(kept)
+    elif spans is not None:
+        starts = torch.zeros_like(targets[0])
         for start in spans[:-1]:
             if start:
                 starts[start - 1:start].fill_(True)
         _check_targets(first, starts, targets)
-    columns = torch.arange(1, kept.numel() + 1, device=kept.device)
-    pads = _padding(padding, batch.get("attention_mask"), shape, row, spans, columns)
-    _check_targets(padding, pads, targets)
+    try:
+        attention = batch.get("attention_mask")
+        if targets is None:
+            # Occupancy can disagree with the layout even without labels.
+            if isinstance(attention, torch.Tensor):
+                if attention.device.type != "cpu" and attention.device != device:
+                    return _gap(padding, "packed_capture_unavailable")
+                at = attention.device
+            else:
+                at = "cpu"
+            columns = torch.arange(1, shape[1], device=at)
+        else:
+            columns = torch.arange(1, targets[0].numel() + 1, device=targets[0].device)
+        pads = _padding(padding, attention, shape, row, spans, columns)
+        if targets is not None:
+            _check_targets(padding, pads, targets)
+    except Exception:
+        _gap(padding, "packed_capture_unavailable")
 
 
 @torch.no_grad()
@@ -219,7 +235,10 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
                 _gap(result["position"], source)
                 _gap(result["first_token"], source)
             else:
-                result["source"] = source
+                if result["source"] in ("unknown", source):
+                    result["source"] = source
+                else:
+                    result["source"] = "both"
                 try:
                     _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
                 except Exception:
@@ -230,6 +249,6 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
                 _gap(result["first_token"], "packed_capture_unavailable")
                 _gap(result["padding"], "packed_capture_unavailable")
     except Exception:
-        for field in ("position", "first_token", "padding"):
+        for field in _FIELDS:
             _gap(result[field], "packed_capture_unavailable")
     return result
