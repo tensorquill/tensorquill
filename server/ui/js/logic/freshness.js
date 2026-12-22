@@ -51,7 +51,8 @@ export function failureReport(where, error) {
 // not heard of the run. At the first look only a clock tells: the read API's, which then gives an active run's state as
 // `unknown`, or the page's own for any other. Once the page has seen a status come, or none for that long, its own wait does,
 // so that two clocks that disagree do not call a server gone for longer. `before` is the look before this one; what came after
-// a longer gap between the two, as in a tab that was hidden, may have come at any time of it.
+// a longer gap between the two, as in a tab that was hidden, may have come at any time of it. Old `byClock` is what a clock alone
+// says so far: it may be wrong, so the run is read on (`readsAgain`) until a status comes or the page has waited as long itself.
 export function statusLook(before, status, now, state) {
   if (!status || status.server_running !== true || status.summary === "finished" || status.abandoned) return null;
   const { written_at_ms: written, refresh_seconds: refresh } = status;
@@ -59,7 +60,9 @@ export function statusLook(before, status, now, state) {
   const wait = 2000 * refresh;
   const look = before && before.written === written ? before : { written, since: now, moved: Boolean(before) && now - before.seen <= wait };
   const late = state === "unknown" || (state !== "active" && now - written > wait);
-  return { ...look, seen: now, old: now - look.since > wait || (late && !look.moved) };
+  const waited = now - look.since > wait;
+  const byClock = !waited && late && !look.moved;
+  return { ...look, seen: now, old: waited || byClock, byClock };
 }
 
 // The state to show of a run whose status is `old`, or whose state the read API could not know by its clock and the page can.

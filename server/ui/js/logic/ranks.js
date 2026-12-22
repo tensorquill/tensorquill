@@ -28,9 +28,9 @@ export function isLive(state) {
 // Whether an open page reads a run again. A run with no state has no status yet, and one degraded or stalled can still train
 // on while a rank of it is live, or is lost and the server has not given the run up: the sender of a lost rank tries again
 // without end, and a new step recovers the rank. So it can when its server was killed (the state is not known) or stopped, once
-// a server is back. A status that names another state was read as the run changed.
-export function readsAgain(state, status) {
-  if (!state || isLive(state)) return true;
+// a server is back. A status that names another state was read as the run changed. `byClock` is `statusLook`'s.
+export function readsAgain(state, status, byClock) {
+  if (byClock || !state || isLive(state)) return true;
   if (!["degraded", "stalled", "unknown", "server_stopped"].includes(state)) return false;
   return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
 }
@@ -64,6 +64,12 @@ export function rankMark(state, past) {
   if (["silent", "unresponsive", "reconnecting"].includes(state)) return "anomaly";
   if (state === "capture_stopped") return "not_checked";
   return "unknown";
+}
+
+// Whether a rank that the store holds is none of the run's newest job. The server judges a job started again with fewer ranks by its own
+// world size, and leaves the ranks of the larger one before it out of the status; a rank past that size that it does judge it names.
+export function leftOut(rank, named, status) {
+  return !named && typeof status?.world_size === "number" && rank >= status.world_size;
 }
 
 export function rankNotes(watched) {
@@ -196,7 +202,8 @@ function lowerFirst(text) {
 
 export function knownRanks(listed, status) {
   const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-  const ranks = listed.map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
+  const ranks = listed.filter((rank) => !leftOut(rank.rank, watched.has(rank.rank), status))
+    .map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
   for (const rank of listed) watched.delete(rank.rank);
   return [...ranks, ...watched.values()];
 }

@@ -6,7 +6,7 @@ export {
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  atLastStatus, isLive, knownRanks, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline,
+  atLastStatus, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline,
   ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
 } from "./logic/ranks.js";
 export {
@@ -15,7 +15,7 @@ export {
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";
 export {
-  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, joinRanks, judgedThrough, judgeHint, readingSentence, readingWhy,
+  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, joinRanks, judgedThrough, judgeHint, omittedRanks, readingSentence, readingWhy,
   reportMatches, reportsReadNote, unreportedRanks,
 } from "./logic/reports.js";
 export {

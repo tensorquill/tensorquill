@@ -79,6 +79,48 @@ export const tests = {
     check(text(".facts").startsWith("Ranks1,150, each rank's state"), text(".facts"));
   }),
 
+  "a job started again with fewer ranks is shown by its own ranks, and what was found on the others stays": onOpenPage(async (page) => {
+    // Three ranks were killed and rank 0 was started again alone. The status leaves ranks 1 and 2 out, and the store still lists them:
+    // rank 1 with its report of the killed job, rank 2, which no judge reported on, with none.
+    const older = (rank, report) => ({ rank, attempt: null, state: null, last_step: null, report });
+    const left = [older(1, { attempt: 1, last_step: 4 }), older(2, null)];
+    const serve = (run, options) => {
+      const answers = runAnswers(run, { state: "finished", attempt: 2, ...options, status: { world_size: 1 }, summary: { world_size: 1 } });
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] };
+        if (path.endsWith("/ranks/2/report")) return NONE;
+        const body = answers(path);
+        return path.endsWith("/" + run) || path.includes("/ranks?") ? { ...body, ranks: [...body.ranks, ...left] } : body;
+      });
+    };
+    const said = {};
+    for (const view of ["run", "runs", "ranks"]) {
+      serve("resized", {});
+      const { shell, text } = await page.open({ view, run: "resized" }, { polls: false });
+      said[view] = text(view === "run" ? ".verdict" : ".headline");
+      if (view === "ranks") said.states = text(".rank-state");
+      if (view === "run") said.facts = text(".facts").split("World size")[0];
+      check(!shell.shown().live, view + " view: the run is read on");
+    }
+    equal(JSON.stringify(said), JSON.stringify({ run: "Nothing fired in 2 kinds checked over steps 0 to 9.", facts: "Ranks1, each rank's state",
+      runs: "No run needs a look. 1 run, 0 live.", ranks: "Its one rank finished.", states: "Finished | Unknown, not of the run's newest job | Unknown, not of the run's newest job" }));
+    // An incident of the killed job, and one that the judge found by comparing every report that the store holds.
+    const weighting = { kind: "loss_weighting_mismatch", class: "invariant", step: 4, sentence: "The ranks weight their losses differently at step 4." };
+    serve("resized-nan", { incidents: [{ ...NAN, rank: 1 }], runState: "unhealthy" });
+    const compared = globalThis.fetch;
+    globalThis.fetch = async (path) => {
+      const response = await compared(path);
+      if (!String(path).endsWith("/status")) return response;
+      const status = await response.json();
+      status.replica = { covers: { 0: [2, 9], 1: [1, 4], 2: [1, 4] }, made_with: { loss_weighting: 1 }, loss_weighting: { check: { value: "checked", records: 1 },
+        compared: 1, missing: 0, last: { ranks: [0, 1, 2] }, incidents: [weighting], not_checked: [] } };
+      return { ...response, json: async () => status };
+    };
+    left[1] = older(2, { attempt: 1, last_step: 4 });
+    const { text } = await page.open({ view: "run", run: "resized-nan" }, { polls: false });
+    equal(text(".verdict"), "Unhealthy: 2 invariants broken, the first at step 3.");
+  }),
+
   "an open page reads a run again while one of its ranks is live or can still come back, and before its first status, so that later news reaches it": onOpenPage(async (page) => {
     const early = [
       ["degraded", { state: "degraded", ranks: [0, 1], runState: "unknown" }],
@@ -194,6 +236,32 @@ export const tests = {
         await opened.shell.refresh();
         equal(cell.textContent, "1 s ago", route.view + " after progress");
       });
+    }
+  }),
+
+  "the ages of the ranks view do not jump back when it is drawn again from the last read": onOpenPage(async (page) => {
+    const all = Array.from({ length: 1001 }, (_, rank) => ({ rank, attempt: 1, state: "active", last_step: 9 }));
+    // A read `seconds` after the page was opened, of ranks that each took a step a second before.
+    const serve = () => page.serve((path) => path.includes("/ranks?")
+      ? (path.includes("page_token=") ? { ranks: all.slice(1000) } : { ranks: all.slice(0, 1000), next_page_token: "more" })
+      : { summary: "active", run_state: { state: "healthy", reasons: [] }, incidents: [], written_at_ms: Date.now(),
+        ranks: all.map((rank) => ({ ...rank, seconds_since_progress: 1 })) });
+    for (const what of ["more ranks are shown", "the server stops answering"]) {
+      let opened;
+      const age = () => Array.from(opened.main.querySelectorAll(".rank-row")[1].children).pop().textContent;
+      const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+      serve();
+      await at(0, async () => { opened = await page.open({ view: "ranks", run: "ages" }, { polls: false }); });
+      await at(600, () => opened.shell.refresh());
+      equal(age(), "1 s ago", "at a read that found the same");
+      await at(605, async () => {
+        if (what === "more ranks are shown") await opened.main.querySelector(".more").listeners.click[0]();
+        else {
+          page.serve(() => { throw new TypeError("no answer"); });
+          await opened.shell.refresh();
+        }
+      });
+      equal(age(), "6 s ago", what);
     }
   }),
 
@@ -747,6 +815,37 @@ export const tests = {
         back = true;
         await page.until(() => dots() > 0, () => what + "a server is back and writes the run's status, and the open page still shows " + JSON.stringify(main.textContent));
         check(!main.textContent.includes(left.said), what + "still says that the server is gone: " + main.textContent);
+      }
+    }
+  }),
+
+  "a viewer whose clock is ahead is not left with word that the server of a run with no live rank is gone": onOpenPage(async (page) => {
+    // The page's clock is 90 s ahead of the server's, which writes the status every 30 s. One rank finished and the other never connected.
+    const gone = /server no longer writes this run's status/;
+    for (const killed of [false, true]) {
+      for (const view of ["run", "runs", "ranks"]) {
+        const run = (killed ? "gone-" : "ahead-") + view;
+        const what = view + " view, the server " + (killed ? "killed: " : "running: ");
+        let seconds = 0;
+        const at = (s, body) => {
+          seconds = s;
+          return atFixedClock(NOW + 90000 + s * 1000, body);
+        };
+        page.serve((path) => {
+          const written = NOW + (killed ? 0 : Math.floor(seconds / 30) * 30000);
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "degraded", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }] };
+          return runAnswers(run, { state: "degraded", runState: "unknown", entry: { state: "finished" },
+            reasons: [{ code: "status_summary", state: "unknown", detail: "the server's status says \"degraded\"" }],
+            status: { server_running: true, refresh_seconds: 30, written_at_ms: written, world_size: 2, missing_ranks: [1] } })(path);
+        });
+        let opened;
+        await at(10, async () => { opened = await page.open({ view, run }, { polls: false }); });
+        const { main, shell } = opened;
+        // As the shell's poll does, for as long as the view asks to be read again.
+        while (shell.shown().live && seconds < 200) await at(seconds + 5, () => shell.refresh());
+        equal(gone.test(main.textContent), killed, what + "at " + seconds + " s it says " + JSON.stringify(main.textContent.slice(0, 400)) + "; that the server is gone");
+        // Until the next status, or until none has come for twice the time it is written in.
+        equal(seconds, killed ? 75 : 30, what + "the last read, in seconds");
       }
     }
   }),

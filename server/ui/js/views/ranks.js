@@ -1,10 +1,10 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
+  atLastStatus, formatStep, isLive, knownRanks, lastKnown, leftOut, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
   unwatched, unwatchedLine,
 } from "../logic.js";
-import { statusOld } from "../run-data.js";
+import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -43,9 +43,10 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const model = { ...listed, status, old: statusOld(route.run, status) };
+  const model = { ...listed, status, old: statusOld(route.run, status), byClock: oldByClock(route.run) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
+    lastDrawn.model.status = status;
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
     return;
@@ -64,7 +65,7 @@ function anyLive(model) {
 }
 
 function goesOn(model) {
-  return anyLive(model) || readsAgain(model.status && model.status.summary, model.status);
+  return anyLive(model) || readsAgain(model.status && model.status.summary, model.status, model.byClock);
 }
 
 let lastDrawn = null;
@@ -74,13 +75,14 @@ export function draw(target, model, route, stale) {
   const known = lastKnown(stale, Date.now());
   const { status, old } = model;
   const past = unwatched(status, old);
-  const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
   const live = known.live(!past && anyLive(model));
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
   const drawList = () => {
-    const ranks = model.ranks;
+    // The status of the last read, which may have found the same and drawn only the ages again.
+    const { ranks, status } = model;
+    const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
     headline.textContent = known.lead(atLastStatus(status, old, ranksHeadline(ranks, status, Boolean(model.token))));
     const furthest = Math.max(0, ...ranks.map((rank) => (typeof rank.last_step === "number" ? rank.last_step : 0)));
     const heads = rankColumns(ranks);
@@ -143,7 +145,7 @@ function row(rank, watched, furthest, status, hosts, known, past) {
   const attemptText = typeof rank.attempt === "number" && rank.attempt > 1e11
     ? "started " + new Date(rank.attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : typeof rank.attempt === "number" ? String(rank.attempt) : "unknown";
-  const notes = rankNotes(watched);
+  const notes = leftOut(rank.rank, Boolean(watched), status) ? ["not of the run's newest job"] : rankNotes(watched);
   return h("div", { class: "rank-row", role: "row" },
     h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
     h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),
