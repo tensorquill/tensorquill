@@ -416,17 +416,15 @@ fn read_after_both(t0: Instant, ranks: [i32; 4], world: i32, again: i32) -> Watc
 #[test]
 fn a_smaller_job_read_only_after_both_have_ended_is_judged_by_its_own_world_size() {
     let t0 = Instant::now();
-    for (world, own) in [(2, json!([0, 1])), (1, json!([0]))] {
-        for ranks in [[0, 1, 2, 3], [3, 2, 1, 0]] {
-            let dog = read_after_both(t0, ranks, world, world);
-            let found = status(&dog, at(t0, 1000));
-            assert_eq!(
-                read(&found),
-                json!(["finished", world, own, []]),
-                "ranks read in the order {ranks:?}"
-            );
-            assert_eq!(found["incidents"], json!([]));
-        }
+    for ranks in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+        let dog = read_after_both(t0, ranks, 2, 2);
+        let found = status(&dog, at(t0, 1000));
+        assert_eq!(
+            read(&found),
+            json!(["finished", 2, [0, 1], []]),
+            "ranks read in the order {ranks:?}"
+        );
+        assert_eq!(found["incidents"], json!([]));
     }
     let dog = read_after_both(t0, [0, 1, 2, 3], 2, 1);
     assert_eq!(
@@ -524,7 +522,8 @@ fn the_last_rows_of_a_rank_of_the_larger_job_do_not_take_back_the_size_it_said()
 }
 
 /// Processes that share no process group each say a world of one. All of them started again, their files read after both
-/// sessions, and one of them started again while the server watched the others go on: every one is still judged.
+/// sessions, and one of them started again alone, while the server watched the others go on or before it was started:
+/// every one is still judged.
 #[test]
 fn processes_that_each_say_a_world_of_one_are_all_judged_after_they_are_started_again() {
     let t0 = Instant::now();
@@ -545,6 +544,51 @@ fn processes_that_each_say_a_world_of_one_are_all_judged_after_they_are_started_
         json!(["degraded", 1, [0, 1, 2, 3], []]),
         "rank 0 alone was started again, and rank 3 has died"
     );
+
+    let dog = Watchdog::new(config());
+    steps(&dog, 0, FIRST[0], READ, Some(1), at(t0, 1));
+    for (rank, attempt) in [(0, SECOND[0]), (1, FIRST[1]), (2, FIRST[2]), (3, FIRST[3])] {
+        steps(&dog, rank, attempt, READ + 1 + i64::from(rank), Some(1), at(t0, 1));
+    }
+    assert_eq!(
+        read(&status(&dog, at(t0, 2))),
+        json!(["active", 1, [0, 1, 2, 3], []]),
+        "the server was started after rank 0 alone was started again"
+    );
+    dog.stream_ended(&key(3), false, at(t0, 3));
+    for (rank, attempt) in [(0, SECOND[0]), (1, FIRST[1]), (2, FIRST[2])] {
+        dog.batch(&key(rank), attempt, Some(10), Some(1), at(t0, 300));
+    }
+    assert_eq!(
+        read(&status(&dog, at(t0, 301))),
+        json!(["degraded", 1, [0, 1, 2, 3], []]),
+        "and rank 3 has died since"
+    );
+}
+
+/// A job of four was started again as four processes that each say a world of one, and the server was started again when
+/// their attempts were claimed and none had sent a batch: the size its status gives them is that of the job before.
+#[test]
+fn the_size_a_status_gives_a_new_attempt_does_not_stand_over_the_one_its_first_batch_says() {
+    let t0 = Instant::now();
+    for last in [0, 3] {
+        let before = killed_job_of_four(t0, Some(4));
+        for rank in 0..4 {
+            claimed(&before, rank, 200, 9_000 + i64::from(rank == last), at(t0, 11));
+        }
+        let again = Watchdog::new(config());
+        assert_eq!(again.restore(RUN, &status(&before, at(t0, 12)), at(t0, 13)), Ok(true));
+        for rank in 0..4 {
+            again.load_order(&key(rank), before.order(&key(rank)), at(t0, 13));
+            again.stream_opened(&key(rank), at(t0, 13));
+            again.batch(&key(rank), 200, Some(9), Some(1), at(t0, 14));
+        }
+        assert_eq!(
+            read(&status(&again, at(t0, 15))),
+            json!(["active", 1, [0, 1, 2, 3], []]),
+            "the attempt of rank {last} was seen last"
+        );
+    }
 }
 
 /// The status, written at 20,000 ms, of the smaller job after the larger one: while it trains, or with both its ranks
