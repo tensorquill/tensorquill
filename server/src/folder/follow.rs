@@ -121,7 +121,7 @@ use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 use super::beside::{look, FolderEnd, Look, Small};
 use super::gz;
 use super::names::{RecordsName, MANIFEST_SUFFIX};
-use super::offset::{self, read_full, Fingerprint, Identity, Offsets, Resume, Saved, OFFSET_VERSION};
+use super::offset::{self, read_full, Fingerprint, Identity, Offsets, Saved, OFFSET_VERSION};
 use super::sink::{FolderSink, RankKey, RankRows, SinkError};
 use super::{is_racy, Progress, StampFn};
 use crate::convert::{convert_chunk, Chunk};
@@ -923,8 +923,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         blocking(self.stop.clone(), self.shared.io.clone(), work)
     }
 
-    /// Reads the saved offset (or keeps the one last stored) and where to read from.
-    async fn start(&mut self) -> Result<(), String> {
+    /// Reads the saved offset (or keeps the one last stored) and where to read from. A file that cannot be opened now is
+    /// not begun, so that it is read on from its offset once it can be: why it cannot.
+    async fn start(&mut self) -> Result<Option<std::io::Error>, String> {
         let saved = match &self.stored {
             Some((_, saved)) => Some(saved.clone()),
             None => match self.offsets.read(&self.name.file).await {
@@ -940,11 +941,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         };
         let (path, stamp) = (self.path.clone(), self.config.stamp);
         let resume = self
-            .blocking(move || match open_records(&path, stamp) {
-                Ok((mut file, _)) => offset::resume_on(&mut file, saved.as_ref()),
-                Err(_) => Resume::start(),
+            .blocking(move || {
+                open_records(&path, stamp).map(|(mut file, _)| offset::resume_on(&mut file, saved.as_ref()))
             })
             .await?;
+        let resume = match resume {
+            Ok(resume) => resume,
+            Err(error) => return Ok(Some(error)),
+        };
         if let Some(why) = &resume.not_taken {
             self.say("resume", format!("read again from its start: {why}"));
         }
@@ -979,7 +983,23 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if resume.lines_skipped > 0 || resume.lines_left_out > 0 {
             self.say_lines(resume.lines_skipped, resume.lines_left_out).await;
         }
-        Ok(())
+        Ok(None)
+    }
+
+    /// The file cannot be opened: said once, and in Progress while it is there (see `Self::note_unreadable`).
+    fn cannot_open(&mut self, error: &std::io::Error) -> Step {
+        let why = format!("cannot be read ({error}); looked for again");
+        let gone = error.kind() == std::io::ErrorKind::NotFound;
+        self.note_unreadable((!gone).then(|| why.clone()));
+        if !self.vanished {
+            self.vanished = true;
+            self.say(&format!("vanished-{}", self.epoch), why);
+        }
+        self.progress.rank(&self.key, &self.name.file, |rank| {
+            rank.present = false;
+            rank.bytes_present = 0;
+        });
+        Step::Vanished
     }
 
     async fn say_lines(&mut self, skipped: u64, left_out: u64) {
@@ -1462,7 +1482,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Ok(Step::IngestWaits);
         }
         if !self.started {
-            self.start().await?;
+            if let Some(error) = self.start().await? {
+                self.harvest_look();
+                return Ok(self.cannot_open(&error));
+            }
         }
         self.take_acks().await;
         if !self.started {
@@ -1474,20 +1497,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let opened = self.blocking(move || open_records(&path, stamp)).await?;
         let (file, sig) = match opened {
             Ok(opened) => opened,
-            Err(error) => {
-                let why = format!("cannot be read ({error}); looked for again");
-                let gone = error.kind() == std::io::ErrorKind::NotFound;
-                self.note_unreadable((!gone).then(|| why.clone()));
-                if !self.vanished {
-                    self.vanished = true;
-                    self.say(&format!("vanished-{}", self.epoch), why);
-                }
-                self.progress.rank(&self.key, &self.name.file, |rank| {
-                    rank.present = false;
-                    rank.bytes_present = 0;
-                });
-                return Ok(Step::Vanished);
-            }
+            Err(error) => return Ok(self.cannot_open(&error)),
         };
         let came_back = std::mem::take(&mut self.vanished);
         self.note_unreadable(None);

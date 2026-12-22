@@ -139,6 +139,26 @@ def test_a_records_file_that_cannot_be_opened_is_shown_with_why(tmp_path):
         assert (behind(), stored(store, "never_opened")) == ({}, [0, 1, 2])
 
 
+@pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root opens any file")
+def test_a_file_that_cannot_be_opened_when_the_server_starts_again_goes_on_from_its_saved_offset(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", range(3)))
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+    path.chmod(0)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: "cannot be read (" in server.said())
+        path.chmod(0o644)
+        with path.open("a") as out:
+            out.write(lines("r", [3]))
+        assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size and stored(store, "r")[-1] == 3, 30)
+        rank = rank_of(store, "r")
+    assert stored(store, "r") == [0, 1, 2, 3]
+    assert "rows_not_newer" not in rank, f"the lines stored before were sent again: {rank}"
+
+
 # --- The gzip form ----------------------------------------------------------------------------------------------------
 
 
