@@ -292,9 +292,10 @@ impl Ingest {
     ///
     /// `as_written`, from the pass (`write_watchdog`): a run held is let go of only when what of its status
     /// was written is still what it is ([`Watchdog::evict_many`]), and one it does not name (its status not
-    /// written, or a buffer busy when it was made) is kept for the next pass (round 6 of lane FR-4). The whole
-    /// sweep holds `telling` for writing, so news told of a run is told either before it is let go of, and
-    /// then keeps it, or after it is remembered, and then brings it back whole (`told`).
+    /// written, or a buffer busy when it was made) is kept for the next pass (round 6 of lane FR-4), as is one the
+    /// judge gave a report or a cross-rank object of since the pass began (`IntakeRun::given`): neither is in what
+    /// `as_written` compares. The whole sweep holds `telling` for writing, so news told of a run is told either before
+    /// it is let go of, and then keeps it, or after it is remembered, and then brings it back whole (`told`).
     fn evict_runs(
         &self,
         runs: &std::collections::HashSet<String>,
@@ -304,6 +305,11 @@ impl Ingest {
         let _telling = self.telling.write().unwrap_or_else(std::sync::PoisonError::into_inner);
         let mut buffers = locked(&self.buffers);
         let mut busy: std::collections::HashSet<&str> = std::collections::HashSet::new();
+        if as_written.is_some() {
+            let intake = locked(&self.intake);
+            let given = |run: &&String| intake.get(*run).is_some_and(|run| run.given);
+            busy.extend(runs.iter().filter(given).map(String::as_str));
+        }
         let mut keys: Vec<Key> = Vec::new();
         for (key, buffer) in buffers.iter() {
             if !runs.contains(&key.0) {

@@ -210,6 +210,9 @@ impl Ingest {
             for run_id in self.watchdog.run_ids() {
                 self.intake_loaded(&run_id).await;
             }
+            for run in locked(&self.intake).values_mut() {
+                run.given = false;
+            }
         }
         let made = Instant::now();
         let statuses = self.watchdog.statuses(made, true);

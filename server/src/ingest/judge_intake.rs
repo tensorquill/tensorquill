@@ -50,6 +50,9 @@ use crate::watchdog::RankReport;
 pub(super) struct IntakeRun {
     pub(super) cross_rank: Option<(u64, Value)>,
     pub(super) looked: HashSet<i32>,
+    /// The judge gave a report or a cross-rank object of the run since the last status pass began: the statuses
+    /// that pass writes may be from before it, so the pass does not let the run go (`Ingest::evict_runs`).
+    pub(super) given: bool,
 }
 
 /// The cross-rank fields of a status written before, as the judge gives them: none when it has none of
@@ -187,6 +190,9 @@ impl Ingest {
             }
             let at = reported(&taken);
             locked(&self.reports).insert(key.clone(), taken);
+            if let Some(run) = locked(&self.intake).get_mut(&key.0) {
+                run.given = true;
+            }
             let mut stored = locked(&self.stored);
             let entry = stored.entry(key.clone()).or_insert(Stored {
                 newest: listed,
@@ -261,7 +267,10 @@ impl Ingest {
             if self.watchdog.rank_keys(run_id).is_empty() {
                 return;
             }
-            locked(&self.intake).entry(run_id.to_string()).or_default().cross_rank = Some((version, object));
+            let mut intake = locked(&self.intake);
+            let run = intake.entry(run_id.to_string()).or_default();
+            run.cross_rank = Some((version, object));
+            run.given = true;
         });
         if !self.status_written(run_id).await {
             return Err(store_unavailable());
@@ -280,6 +289,7 @@ impl Ingest {
             .or_insert_with(|| IntakeRun {
                 cross_rank: version.zip(cross_rank),
                 looked: HashSet::new(),
+                given: false,
             });
     }
 

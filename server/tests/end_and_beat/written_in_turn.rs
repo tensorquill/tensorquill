@@ -1,5 +1,6 @@
-//! What the judge gives while a status pass is writing: a status made before it never lands on the one that has it, and the
-//! judge is answered once its cross-rank object is on the store.
+//! What the judge gives while a status pass is writing: a status made before it never lands on the one that has it, the
+//! judge is answered once its cross-rank object is on the store, and the pass that lets a finished run go keeps the run
+//! until what the judge gave is in its status.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -78,8 +79,21 @@ impl ObjectStore for HeldStatus {
     }
 }
 
-/// A run of one rank with five rows stored, over `store`.
-async fn one_rank(store: &Arc<HeldStatus>, run: &str) -> (Arc<Ingest>, Storage) {
+/// A report of rank 0 that stops at its last step, with one incident of `kind`, or with none.
+fn report(run: &str, kind: Option<&str>) -> Vec<u8> {
+    let incidents: Vec<Value> = kind
+        .iter()
+        .map(|kind| json!({"kind": kind, "severity": "critical", "steps": [4, 4]}))
+        .collect();
+    json!({"schema_version": 1, "source": "tensorquill-server", "engine": "python", "run_id": run, "rank": 0,
+           "attempt": ATTEMPT, "last_step": 4, "incidents": incidents, "not_checked": [], "kind_checks": {}})
+    .to_string()
+    .into_bytes()
+}
+
+/// A run of one rank with five rows stored, over `store`: finished and let go of at the next pass, or with no word of
+/// its end.
+async fn one_rank(store: &Arc<HeldStatus>, run: &str, finished: bool) -> (Arc<Ingest>, Storage) {
     let config = IngestConfig {
         judge_intake: true,
         ..let_go_config()
@@ -91,6 +105,12 @@ async fn one_rank(store: &Arc<HeldStatus>, run: &str) -> (Arc<Ingest>, Storage) 
         .unwrap();
     rows.close().await.unwrap();
     ingest.folder_beat(run, 0, &beat_of(run, 0, ATTEMPT, 5)).await.unwrap();
+    if finished {
+        ingest
+            .folder_end(run, 0, Some(RankEnd::closed("closed", None)), Some(ATTEMPT))
+            .await
+            .unwrap();
+    }
     (ingest, Storage::new(store.clone(), "".into()))
 }
 
@@ -139,7 +159,7 @@ async fn give_during_a_pass(store: &Arc<HeldStatus>, ingest: &Arc<Ingest>, run: 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_made_before_the_judge_s_object_does_not_land_on_the_one_that_has_it() {
     let (store, run) = (Arc::new(HeldStatus::default()), "compared-during-a-pass");
-    let (ingest, storage) = one_rank(&store, run).await;
+    let (ingest, storage) = one_rank(&store, run, false).await;
     give_during_a_pass(&store, &ingest, run).await;
     let status = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(status["duplicate_batches"], duplicates(), "answered as taken");
@@ -150,7 +170,7 @@ async fn a_status_made_before_the_judge_s_object_does_not_land_on_the_one_that_h
 #[tokio::test]
 async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     let (store, run) = (Arc::new(HeldStatus::default()), "compared-and-refused");
-    let (ingest, storage) = one_rank(&store, run).await;
+    let (ingest, storage) = one_rank(&store, run, false).await;
     store.refuse.store(true, Ordering::SeqCst);
     let refusal = ingest.put_cross_rank(run, cross_rank()).await.unwrap_err();
     assert_eq!(
@@ -162,4 +182,50 @@ async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     ingest.write_watchdog().await;
     let status = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(status["duplicate_batches"], duplicates());
+}
+
+/// A report answered as taken while the pass that lets its finished run go is writing the run's status: the judge is
+/// not kept waiting for the pass, and the run is kept until a status has the report's incident, then let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_report_given_while_a_pass_lets_the_run_go_reaches_its_status() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "judged-while-let-go");
+    let (ingest, storage) = one_rank(&store, run, true).await;
+    ingest.put_report(run, 0, report(run, None)).await.unwrap();
+    let pass = pass_held(&store, &ingest).await;
+    tokio::time::timeout(BOUND, ingest.put_report(run, 0, report(run, Some("loss_spike"))))
+        .await
+        .expect("the judge waited for the pass")
+        .unwrap();
+    assert!(!pass.is_finished());
+    store.through.notify_one();
+    pass.await.unwrap();
+    for _ in 0..3 {
+        ingest.write_watchdog().await;
+    }
+    let status = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(status["run_state"]["state"], "unhealthy", "{}", status["run_state"]);
+    assert!(
+        !ingest.watchdog_statuses().contains_key(run),
+        "the run is never let go of"
+    );
+}
+
+/// The same for a cross-rank object: in the run's status once the judge is answered, and still there once the run is
+/// let go of.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cross_rank_object_given_while_a_pass_lets_the_run_go_is_in_its_status() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "compared-while-let-go");
+    let (ingest, storage) = one_rank(&store, run, true).await;
+    give_during_a_pass(&store, &ingest, run).await;
+    let status = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(status["duplicate_batches"], duplicates(), "answered as taken");
+    for _ in 0..3 {
+        ingest.write_watchdog().await;
+    }
+    let status = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(status["duplicate_batches"], duplicates(), "three passes later");
+    assert!(
+        !ingest.watchdog_statuses().contains_key(run),
+        "the run is never let go of"
+    );
 }
