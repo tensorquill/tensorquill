@@ -1,6 +1,9 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import {
+  checkedParts, CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
+  runsCounts, runsReadNote, runsSentence, sortRuns,
+} from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
@@ -87,7 +90,7 @@ async function readRun(run) {
   } catch (error) {
     first = 0;
   }
-  details.set(id, {
+  const kept = {
     written: run.status_written_ms,
     last: run.last_step,
     summary,
@@ -97,7 +100,13 @@ async function readRun(run) {
     first,
     at: Date.now(),
     failed: null,
-  });
+  };
+  const reports = [];
+  for (const rank of reportsAsked(run, kept)) {
+    reports.push(await read(apiPath("runs", id, "ranks", rank, "report")));
+    if (checkedParts(reports.slice(-1), [], status).outdated) break;
+  }
+  details.set(id, { ...kept, parts: checkedParts(reports, kept.incidents, status) });
 }
 
 function rowOf(run, stale, reads) {

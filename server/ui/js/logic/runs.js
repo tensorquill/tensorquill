@@ -26,7 +26,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: kept.summary.ranks_omitted }) : null;
+    status: kept.status, first, last, omitted: kept.summary.ranks_omitted, parts: kept.parts }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";
@@ -55,6 +55,16 @@ export function rowView(options) {
   }
   return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null ? standing.judged : first - 1, first, last, incidents,
     live: known.live(Boolean(options.live)) };
+}
+
+// The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
+// that wrote it is older than a check. Where the status holds a comparison of every rank by a judge that compares loss weighting,
+// one report tells it of all: such a judge first judges again each rank whose report lacks a check of its own.
+export function reportsAsked(run, kept) {
+  if (rowView({ run, kept }).mark !== "clear") return [];
+  const ranks = kept.summary.ranks.map((rank) => rank.rank);
+  const { covers, made_with: made } = kept.status.replica || {};
+  return made?.loss_weighting === 1 && ranks.every((rank) => covers?.[rank]) ? ranks.slice(0, 1) : ranks;
 }
 
 export function runsCounts(rows) {

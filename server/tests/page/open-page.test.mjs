@@ -534,4 +534,49 @@ export const tests = {
     const anew = await page.open({ view: "ranks", run: "added" }, { polls: false });
     equal(anew.main.querySelectorAll(".rank-state").length, 1000, "ranks listed as opened anew");
   }),
+
+  "the runs list and the run's own page give one standing to a run that an older judge reported on": onOpenPage(async (page) => {
+    const wrong = [];
+    for (const [run, ranks, report, why] of [
+      ["older-loss", [0], { training_loss: { count: 10 } }, "The report predates the training loss verdict."],
+      ["older-packed", [0], { checked: ["non_finite", "grad_spike"] }, "Packed checks have incomplete evidence."],
+      ["older-rank", [0, 1, 2], (rank) => (rank === 2 ? { training_loss: { count: 10 } } : {}), "The report predates the training loss verdict."],
+    ]) {
+      const answers = runAnswers(run, { state: "finished", ranks, report });
+      page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: ranks.length, status_written_ms: 1, incidents: {} }] } : answers(path));
+      const own = await page.open({ view: "run", run }, { polls: false });
+      equal(own.text(".verdict"), why, "the run's own page");
+      const { main, text } = await page.open({ view: "runs" }, { polls: false });
+      const mark = main.querySelector(".mark-cell").querySelector("svg").getAttribute("aria-label");
+      if (mark !== "Not judged whole: " + why) wrong.push(run + ": the run's page says " + JSON.stringify(own.text(".verdict")) + "; the list says " + JSON.stringify(text(".headline")) + " with the mark " + JSON.stringify(mark));
+      else equal(text(".headline") + " " + text(".counts"), "No run is known to need a look, but of 1 run 1 is not judged whole. " + why, run);
+    }
+    check(!wrong.length, wrong.join("; "));
+  }),
+
+  "the runs list reads the reports of a run that would read clear, and one of them where one judge compared all of its ranks": onOpenPage(async (page) => {
+    const covers = { 0: [1, 9], 1: [1, 9], 2: [1, 9] };
+    for (const [run, options, reads, headline] of [
+      ["asked-each", {}, 3, "No run needs a look. 1 run, 0 live."],
+      ["asked-one", { status: { replica: { covers, made_with: { loss_weighting: 1 } } } }, 1, "No run needs a look. 1 run, 0 live."],
+      ["asked-uncovered", { status: { replica: { covers: { 0: [1, 9] }, made_with: { loss_weighting: 1 } } } }, 3, "No run needs a look. 1 run, 0 live."],
+      ["asked-older", { report: { checked: [] } }, 1, "No run is known to need a look, but of 1 run 1 is not judged whole."],
+      ["asked-look", { incidents: [NAN], runState: "unhealthy" }, 0, "1 of 1 run needs a look."],
+      ["asked-behind", { judged: 5 }, 0, "No run is known to need a look, but of 1 run 1 is not judged whole."],
+    ]) {
+      const answers = runAnswers(run, { state: "finished", ranks: [0, 1, 2], ...options });
+      const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] } : answers(path));
+      const { text } = await page.open({ view: "runs" }, { polls: false });
+      equal([asked.filter((path) => path.endsWith("/report")).length, text(".headline")].join(" | "), reads + " | " + headline, run);
+    }
+    // A report that cannot be read is no clear check, and the run is read again.
+    let busy = true;
+    const answers = runAnswers("asked-busy", { state: "finished" });
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "asked-busy", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
+      : busy && path.endsWith("/report") ? BUSY : answers(path));
+    const { text } = await page.open({ view: "runs" });
+    equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+    busy = false;
+    await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
+  }),
 };

@@ -62,7 +62,8 @@ export function onOpenPage(body) {
 }
 
 // The answers of one judged run, as the read API gives them; with `state: null`, of a run whose status is not written yet.
-// `entry`, `status` and `summary` lay keys over each rank's entry of the status, the status and the run's summary.
+// `entry`, `status`, `summary` and `report` lay keys over each rank's entry of the status, the status, the run's summary and
+// each rank's report; `report` can be a function of the rank.
 export function runAnswers(run, options = {}) {
   const { state = "active", last = 9, ranks = [0], attempt = 1, judged = last, incidents = [], runState = "healthy", reasons = [] } = options;
   const known = state !== null;
@@ -80,7 +81,10 @@ export function runAnswers(run, options = {}) {
     if (at === "/status") return known ? status : NONE;
     if (at === "/incidents") return { incidents };
     if (at.startsWith("/ranks?")) return { ranks: listed };
-    if (at.endsWith("/report")) return { rank: Number(at.split("/")[2]), ...report, incidents, not_checked: [], kind_checks: checks };
+    if (at.endsWith("/report")) {
+      const rank = Number(at.split("/")[2]);
+      return { rank, ...report, incidents, not_checked: [], kind_checks: checks, ...(typeof options.report === "function" ? options.report(rank) : options.report) };
+    }
     if (at.includes("/rows")) return { rows: [{ step: 0, attempt, scalars: {} }], stored_through: { attempt, step: last } };
     if (at.includes("/series")) return { points: [[0, 1], [last, 1]], downsampled: false, of: 2 };
     return NONE;
