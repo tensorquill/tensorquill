@@ -93,7 +93,8 @@ async fn a_foreign_part_name_is_passed_over_and_an_unreadable_part_fails_only_it
     );
 }
 
-/// Five runs, `run0` the newest, the reports of those in `refused` of a mode the server cannot read.
+/// Five runs, `run0` the newest, the first three of project `p` and the others of `q`, the reports of those in
+/// `refused` of a mode the server cannot read.
 #[cfg(unix)]
 fn five_runs(store: &Store, refused: &[usize]) {
     use std::os::unix::fs::PermissionsExt;
@@ -108,6 +109,15 @@ fn five_runs(store: &Store, refused: &[usize]) {
             &format!("runs/run{run}/watchdog.json"),
             status.as_bytes(),
         );
+        put_bytes(
+            store.dir.path(),
+            &format!("runs/run{run}/run.json"),
+            if run < 3 {
+                br#"{"project": "p"}"#
+            } else {
+                br#"{"project": "q"}"#
+            },
+        );
         let report = format!("runs/run{run}/rank=0/incidents.json");
         put_bytes(
             store.dir.path(),
@@ -120,13 +130,13 @@ fn five_runs(store: &Store, refused: &[usize]) {
     }
 }
 
-/// The run IDs of each page of a walk of `/v1/runs` by `limit`, and the status that ended it.
+/// The run IDs of each page of a walk of `/v1/runs` by `query`, and the status that ended it.
 #[cfg(unix)]
-async fn walk(address: SocketAddr, limit: usize) -> (Vec<Vec<String>>, u16) {
+async fn walk(address: SocketAddr, query: &str) -> (Vec<Vec<String>>, u16) {
     let mut pages = Vec::new();
     let mut token = String::new();
     loop {
-        let (status, body) = get_closed(address, &format!("/v1/runs?limit={limit}{token}")).await;
+        let (status, body) = get_closed(address, &format!("/v1/runs?{query}{token}")).await;
         if status != 200 {
             return (pages, status);
         }
@@ -142,24 +152,27 @@ async fn walk(address: SocketAddr, limit: usize) -> (Vec<Vec<String>>, u16) {
 
 /// With no catalog, a walk of pages of any size lists every run that can be read, each page filled from the runs after
 /// one whose report the store refuses. Until Dec 22, 2026 a page that held refused runs alone was `503` at every try,
-/// with no token for the runs after it; so was a listing of one state whose only run was refused.
+/// with no token for the runs after it.
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn pages_of_every_size_go_past_a_run_that_cannot_be_read() {
     let store = bare_store();
     five_runs(&store, &[2, 4]);
     let address = listen(&store).await;
-    for (limit, wanted) in [
-        (1, vec![vec!["run0"], vec!["run1"], vec!["run3"], vec![]]),
-        (2, vec![vec!["run0", "run1"], vec!["run3"]]),
-        (3, vec![vec!["run0", "run1", "run3"], vec![]]),
-        (100, vec![vec!["run0", "run1", "run3"]]),
+    for (query, wanted) in [
+        ("limit=1", vec![vec!["run0"], vec!["run1"], vec!["run3"], vec![]]),
+        ("limit=2", vec![vec!["run0", "run1"], vec!["run3"]]),
+        ("limit=3", vec![vec!["run0", "run1", "run3"], vec![]]),
+        ("limit=100", vec![vec!["run0", "run1", "run3"]]),
+        (
+            "limit=1&state=finished",
+            vec![vec!["run0"], vec!["run1"], vec!["run3"], vec![]],
+        ),
+        ("limit=1&project=q", vec![vec!["run3"], vec![]]),
     ] {
-        let (pages, status) = walk(address, limit).await;
-        assert_eq!((json!(pages), status), (json!(wanted), 200), "pages of {limit}");
+        let (pages, status) = walk(address, query).await;
+        assert_eq!((json!(pages), status), (json!(wanted), 200), "{query}");
     }
-    let (status, body) = get_closed(address, "/v1/runs?state=stalled").await;
-    assert_eq!((status, body.as_str()), (200, r#"{"runs":[]}"#));
 }
 
 /// A store that holds runs and gives none of them is not read as a store with none, whatever the page's size.
@@ -169,9 +182,42 @@ async fn a_store_that_gives_none_of_its_runs_is_unavailable_at_every_page_size()
     let store = bare_store();
     five_runs(&store, &[0, 1, 2, 3, 4]);
     let address = listen(&store).await;
-    for limit in [1, 2, 100] {
-        assert_eq!(walk(address, limit).await, (vec![], 503), "pages of {limit}");
+    for query in ["limit=1", "limit=2", "limit=100"] {
+        assert_eq!(walk(address, query).await, (vec![], 503), "{query}");
     }
+}
+
+/// A listing of one state or one project whose every run is refused is not read as one with no such run. A state that
+/// no run is in is an empty list, also beside a run whose status the store refuses.
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread")]
+async fn a_listing_of_one_state_or_project_that_is_refused_every_run_is_unavailable() {
+    use std::os::unix::fs::PermissionsExt;
+    let store = bare_store();
+    five_runs(&store, &[0, 1, 2, 3, 4]);
+    let address = listen(&store).await;
+    let mut answers = Vec::new();
+    for query in [
+        "state=stalled",
+        "limit=1&state=finished",
+        "project=p",
+        "limit=1&project=q",
+    ] {
+        answers.push((query, walk(address, query).await));
+    }
+    assert!(
+        answers.iter().all(|(_, answer)| *answer == (vec![], 503)),
+        "{answers:?}"
+    );
+    assert_eq!(walk(address, "state=active").await, (vec![vec![]], 200));
+
+    let store = bare_store();
+    five_runs(&store, &[2]);
+    let status = store.dir.path().join("runs/run4/watchdog.json");
+    std::fs::set_permissions(status, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let address = listen(&store).await;
+    assert_eq!(walk(address, "state=stalled").await, (vec![], 503));
+    assert_eq!(walk(address, "state=active").await, (vec![vec![]], 200));
 }
 
 /// Item 6: an ID no run can have is run_not_found before the store is asked.

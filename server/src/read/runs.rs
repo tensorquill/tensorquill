@@ -322,8 +322,9 @@ impl StoreReader {
     /// (its `run.json` when it has no status or a project is asked for); then, for the page's runs, a
     /// delimited listing of the run's folder and each rank's `incidents.json`. Every run folder is listed,
     /// as the catalog lists every run it holds an object of. A run the store refuses to give is left out and
-    /// the page filled from the runs after it; when the store gives none of its runs, that is its error, so
-    /// that it is not read as a store with none.
+    /// the page filled from the runs after it; when it refuses every run of the listing, that is its error, so
+    /// that it is not read as a store with none. A page after another is never that: a page that names a next one
+    /// gave a run.
     pub async fn runs_page(&self, query: &RunsQuery) -> Result<Page, ReadError> {
         let after = query.cursor()?;
         let ids = self.run_ids().await?;
@@ -342,7 +343,9 @@ impl StoreReader {
             .await;
         let mut refused: Option<ReadError> = None;
         let mut runs = left_out_if_refused(read, &mut refused)?;
-        let given = runs.len();
+        if let (true, Some(error)) = (runs.is_empty(), refused.take()) {
+            return Err(error);
+        }
         runs.retain(|(_, status, manifest)| {
             query
                 .state
@@ -359,7 +362,6 @@ impl StoreReader {
             let after = listing_key(after.status_written_ms, &after.run_id);
             runs.retain(|run| key(run) > after);
         }
-        let others = runs.len() < given;
         let mut runs = runs.into_iter();
         let mut items: Vec<Json> = Vec::new();
         let mut next_page_token = None;
@@ -394,7 +396,7 @@ impl StoreReader {
             items.extend(left_out_if_refused(read, &mut refused)?);
         }
         match refused {
-            Some(error) if items.is_empty() && !others => Err(error),
+            Some(error) if items.is_empty() && after.is_none() => Err(error),
             _ => Ok(Page { items, next_page_token }),
         }
     }
