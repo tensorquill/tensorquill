@@ -185,12 +185,13 @@ def test_trl_lora_training_and_resume(tmp_path):
 
 @pytest.fixture(scope="module")
 def clean_reference(tmp_path_factory):
-    _dependencies()
     return _trace(tmp_path_factory.mktemp("clean"), "off", "clean")
 
 
 @pytest.mark.parametrize("case", ["clean", "nan", "positive-inf", "negative-inf", "combined", "eval-nan"])
-def test_trl_backward_loss(tmp_path, case, clean_reference):
+def test_trl_backward_loss(tmp_path, case, request):
+    _dependencies()
+    clean_reference = request.getfixturevalue("clean_reference")
     expected = {
         "clean": {}, "nan": {1: "nan"}, "positive-inf": {2: "inf"}, "negative-inf": {3: "-inf"},
         "combined": {1: "nan", 2: "inf", 3: "-inf"}, "eval-nan": {},
