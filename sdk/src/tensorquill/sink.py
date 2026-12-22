@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import errno
 import glob
+import itertools
 import json
 import math
 import os
@@ -316,26 +317,34 @@ def _member_at(file: Any, at: int, size: int, most: int) -> tuple[str, bytes, in
     return state, text, end
 
 
-def _next_member(file: Any, after: int, size: int, most: int) -> tuple[int, bytes, int] | None:
-    """The first complete member the sink wrote (its fixed header) that starts at or after `after`:
-    `(start, text, end)`, or None. The bytes are searched a block at a time for its first 4 bytes."""
+def _sink_headers(file: Any, after: int, size: int) -> Iterator[int]:
+    """Where the sink's fixed header stands at or after `after`, in order, and `size` last. The bytes are
+    searched a block at a time for its first 4 bytes."""
     pos = after
     while pos < size:
         window = _read_at(file, pos, min(_READ_BLOCK, size - pos))
-        if len(window) < len(_TQ_MAGIC):
-            return None
         found = window.find(_TQ_MAGIC)
         while found >= 0:
-            start = pos + found
-            header = _read_at(file, start, _TQ_HEADER)
+            header = _read_at(file, pos + found, _TQ_HEADER)
             if len(header) == _TQ_HEADER and header[10:16] == _TQ_EXTRA:
-                state, text, end = _member_at(file, start, size, most)
-                if state == "done":
-                    return start, text, end
+                yield pos + found
             found = window.find(_TQ_MAGIC, found + 1)
-        if pos + len(window) >= size:
-            return None
+        if len(window) < len(_TQ_MAGIC) or pos + len(window) >= size:
+            break
         pos += len(window) - (len(_TQ_MAGIC) - 1)
+    yield size
+
+
+def _next_member(file: Any, after: int, size: int, most: int) -> tuple[int, bytes, int] | None:
+    """The first complete member the sink wrote (its fixed header) that starts at or after `after`:
+    `(start, text, end)`, or None. Each is read no further than the next such header, so no byte is inflated
+    for two of them, whatever lengths the headers declare. A member the sink writes holds none in its data:
+    its text is ASCII JSON, and the header's ten fixed bytes come up by chance in compressed data at one
+    place in 2^80."""
+    for start, stop in itertools.pairwise(_sink_headers(file, after, size)):
+        state, text, end = _member_at(file, start, stop, most)
+        if state == "done":
+            return start, text, end
     return None
 
 

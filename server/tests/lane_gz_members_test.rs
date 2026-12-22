@@ -166,6 +166,75 @@ fn a_member_written_here_is_read_by_the_rule_and_every_cut_of_it_waits() {
     }
 }
 
+/// A file whose bytes read are counted.
+struct Counted {
+    file: std::io::Cursor<Vec<u8>>,
+    taken: u64,
+}
+
+impl std::io::Read for Counted {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let got = self.file.read(buffer)?;
+        self.taken += got as u64;
+        Ok(got)
+    }
+}
+
+impl std::io::Seek for Counted {
+    fn seek(&mut self, to: std::io::SeekFrom) -> std::io::Result<u64> {
+        self.file.seek(to)
+    }
+}
+
+/// `count` member headers of the SDK's, each declaring every byte to the end of the file (`after` more follow them),
+/// whose deflate data is a chain of stored blocks that runs over all the later headers.
+fn headers_in_a_chain(count: usize, after: usize) -> Vec<u8> {
+    const UNIT: usize = 25;
+    let length = (40 * UNIT - 5) as u16;
+    let header = member(b"");
+    let mut out = Vec::new();
+    for i in 0..count {
+        out.extend_from_slice(&header[..16]);
+        out.extend_from_slice(&(((count - i) * UNIT + after) as u32).to_le_bytes());
+        out.push(0);
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(&(!length).to_le_bytes());
+    }
+    out
+}
+
+/// Counted in bytes read, not in time; the SDK's reader is held to the same in `test_gz_member_search_cost.py`.
+#[test]
+fn the_search_for_the_next_whole_member_reads_in_proportion_to_the_file() {
+    let line = b"{\"step\":1}\n";
+    for good in [Vec::new(), member(line)] {
+        let mut data = headers_in_a_chain(8000, good.len());
+        data.extend_from_slice(&good);
+        let size = data.len() as u64;
+        for whole in [false, true] {
+            let mut file = Counted {
+                file: std::io::Cursor::new(data.clone()),
+                taken: 0,
+            };
+            let got = read_members(&mut file, 0, size, None, None, whole, MEMBER_MOST_BYTES).unwrap();
+            let found = (got.data, got.end, got.cut, got.members, got.waiting);
+            if !good.is_empty() {
+                assert_eq!(found, ([CUT_LINE, line].concat(), size, 1, 1, false));
+            } else if whole {
+                assert_eq!(found, (CUT_LINE.to_vec(), size, 1, 0, false));
+            } else {
+                assert_eq!(found, (Vec::new(), 0, 0, 0, true));
+            }
+            assert!(
+                file.taken <= 8 * size,
+                "{} bytes read of a file of {size}: {} times",
+                file.taken,
+                file.taken / size
+            );
+        }
+    }
+}
+
 // --- The folder reader on a gzip file ---------------------------------------------------------------------
 
 fn records_line(run_id: &str, attempt: i64, step: i64) -> String {
