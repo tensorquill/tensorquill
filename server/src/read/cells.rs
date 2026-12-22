@@ -5,9 +5,15 @@
 //!
 //! It uses arrow's arrays and serde's serializer, and `Json` of its sibling `json`; nothing of the store.
 
-use arrow::array::{Array, AsArray, MapArray, StructArray};
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use arrow::array::timezone::Tz;
+use arrow::array::{Array, ArrayRef, AsArray, MapArray, StructArray};
 use arrow::datatypes::{
-    DataType, Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type, UInt16Type, UInt32Type, UInt64Type,
+    ArrowTimestampType, DataType, Decimal128Type, Decimal256Type, Decimal32Type, Decimal64Type, Float16Type,
+    Float32Type, Float64Type, Int16Type, Int32Type, Int64Type, Int8Type, TimeUnit, TimestampMicrosecondType,
+    TimestampMillisecondType, TimestampNanosecondType, TimestampSecondType, UInt16Type, UInt32Type, UInt64Type,
     UInt8Type,
 };
 use arrow::record_batch::RecordBatch;
@@ -27,12 +33,17 @@ pub(super) fn number(array: &dyn Array, row: usize) -> Option<f64> {
     match array.data_type() {
         DataType::Float64 => Some(array.as_primitive::<Float64Type>().value(row)),
         DataType::Float32 => Some(f64::from(array.as_primitive::<Float32Type>().value(row))),
-        DataType::Int64 => Some(array.as_primitive::<Int64Type>().value(row) as f64),
-        DataType::Int32 => Some(f64::from(array.as_primitive::<Int32Type>().value(row))),
-        _ => None,
+        DataType::Float16 => Some(f64::from(array.as_primitive::<Float16Type>().value(row))),
+        DataType::UInt64 => Some(array.as_primitive::<UInt64Type>().value(row) as f64),
+        DataType::Decimal32(..) => array.as_primitive::<Decimal32Type>().value_as_string(row).parse().ok(),
+        DataType::Decimal64(..) => array.as_primitive::<Decimal64Type>().value_as_string(row).parse().ok(),
+        DataType::Decimal128(..) => array.as_primitive::<Decimal128Type>().value_as_string(row).parse().ok(),
+        DataType::Decimal256(..) => array.as_primitive::<Decimal256Type>().value_as_string(row).parse().ok(),
+        _ => integer(array, row).map(|value| value as f64),
     }
 }
 
+/// An integer from an integer column at `row`; none for a null, another type or one past an `i64`.
 pub(super) fn integer(array: &dyn Array, row: usize) -> Option<i64> {
     if row >= array.len() || array.is_null(row) {
         return None;
@@ -40,6 +51,12 @@ pub(super) fn integer(array: &dyn Array, row: usize) -> Option<i64> {
     match array.data_type() {
         DataType::Int64 => Some(array.as_primitive::<Int64Type>().value(row)),
         DataType::Int32 => Some(array.as_primitive::<Int32Type>().value(row).into()),
+        DataType::Int16 => Some(array.as_primitive::<Int16Type>().value(row).into()),
+        DataType::Int8 => Some(array.as_primitive::<Int8Type>().value(row).into()),
+        DataType::UInt64 => i64::try_from(array.as_primitive::<UInt64Type>().value(row)).ok(),
+        DataType::UInt32 => Some(array.as_primitive::<UInt32Type>().value(row).into()),
+        DataType::UInt16 => Some(array.as_primitive::<UInt16Type>().value(row).into()),
+        DataType::UInt8 => Some(array.as_primitive::<UInt8Type>().value(row).into()),
         _ => None,
     }
 }
@@ -56,8 +73,8 @@ pub(super) fn text(array: &dyn Array, row: usize) -> Option<&str> {
     }
 }
 
-/// The value of map `map` at `row` under the string key `key` (the first such entry), as an index into
-/// its values.
+/// The value of map `map` at `row` under the string key `key` (the last such entry, as Python's `dict` takes
+/// the pairs), as an index into its values.
 pub(super) fn map_entry(map: &MapArray, row: usize, key: &str) -> Option<usize> {
     if row >= map.len() || map.is_null(row) {
         return None;
@@ -65,7 +82,7 @@ pub(super) fn map_entry(map: &MapArray, row: usize, key: &str) -> Option<usize> 
     let offsets = map.value_offsets();
     let (start, end) = (offsets[row] as usize, offsets[row + 1] as usize);
     let keys = map.keys();
-    (start..end).find(|at| text(keys.as_ref(), *at) == Some(key))
+    (start..end).rev().find(|at| text(keys.as_ref(), *at) == Some(key))
 }
 
 /// A number read from JSON text as the capture writes one: a JSON number, or "nan", "inf", "-inf".
@@ -82,9 +99,40 @@ pub(super) fn json_number(value: &serde_json::Value) -> Option<f64> {
     }
 }
 
+/// A map cell's entries with string keys, each key with its value's index: a key named twice once, its last value at
+/// its first place, as Python's `dict` takes the pairs. Looking the keys up adds 6 ms to the 16 ms that writing a page of
+/// 16 MiB of maps takes (300 keys a row, an optimized build on Apple silicon, Dec 22, 2026).
+fn entries<'a>(keys: &'a dyn Array, range: std::ops::Range<usize>) -> Vec<(&'a str, usize)> {
+    let mut entries: Vec<(&str, usize)> = Vec::with_capacity(range.len());
+    let mut places: HashMap<&str, usize> = HashMap::with_capacity(range.len());
+    for at in range {
+        let key = text(keys, at).unwrap_or_default();
+        let place = *places.entry(key).or_insert(entries.len());
+        match entries.get_mut(place) {
+            Some(entry) => entry.1 = at,
+            None => entries.push((key, at)),
+        }
+    }
+    entries
+}
+
+/// A column of times, the same times in UTC.
+fn in_utc(array: &dyn Array, unit: TimeUnit) -> ArrayRef {
+    fn of<T: ArrowTimestampType>(array: &dyn Array) -> ArrayRef {
+        Arc::new(array.as_primitive::<T>().clone().with_timezone_utc())
+    }
+    match unit {
+        TimeUnit::Second => of::<TimestampSecondType>(array),
+        TimeUnit::Millisecond => of::<TimestampMillisecondType>(array),
+        TimeUnit::Microsecond => of::<TimestampMicrosecondType>(array),
+        TimeUnit::Nanosecond => of::<TimestampNanosecondType>(array),
+    }
+}
+
 /// A cell of a Parquet column, written by serde_json: maps and structs as objects in their stored order
 /// (D1), lists as arrays, non-finite floats as the SDK's strings. A type with no JSON form of its own is
-/// written as the text Arrow displays for it.
+/// written as the text Arrow displays for it, a time in a named zone as the time in UTC (Arrow reads a zone's name
+/// only with its `chrono-tz` feature, which this crate does not build).
 pub(super) struct Cell<'a>(pub(super) &'a dyn Array, pub(super) usize);
 
 impl Serialize for Cell<'_> {
@@ -97,6 +145,7 @@ impl Serialize for Cell<'_> {
             return serializer.serialize_unit();
         }
         match array.data_type() {
+            DataType::Null => serializer.serialize_unit(),
             DataType::Boolean => serializer.serialize_bool(array.as_boolean().value(row)),
             DataType::Int8 => serializer.serialize_i8(array.as_primitive::<Int8Type>().value(row)),
             DataType::Int16 => serializer.serialize_i16(array.as_primitive::<Int16Type>().value(row)),
@@ -106,6 +155,7 @@ impl Serialize for Cell<'_> {
             DataType::UInt16 => serializer.serialize_u16(array.as_primitive::<UInt16Type>().value(row)),
             DataType::UInt32 => serializer.serialize_u32(array.as_primitive::<UInt32Type>().value(row)),
             DataType::UInt64 => serializer.serialize_u64(array.as_primitive::<UInt64Type>().value(row)),
+            DataType::Float16 => serialize_f64(serializer, array.as_primitive::<Float16Type>().value(row).into()),
             DataType::Float32 => serialize_f32(serializer, array.as_primitive::<Float32Type>().value(row)),
             DataType::Float64 => serialize_f64(serializer, array.as_primitive::<Float64Type>().value(row)),
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View => match text(array, row) {
@@ -115,6 +165,8 @@ impl Serialize for Cell<'_> {
             DataType::List(_) => list(serializer, array.as_list::<i32>().value(row).as_ref()),
             DataType::LargeList(_) => list(serializer, array.as_list::<i64>().value(row).as_ref()),
             DataType::FixedSizeList(_, _) => list(serializer, array.as_fixed_size_list().value(row).as_ref()),
+            DataType::ListView(_) => list(serializer, array.as_list_view::<i32>().value(row).as_ref()),
+            DataType::LargeListView(_) => list(serializer, array.as_list_view::<i64>().value(row).as_ref()),
             DataType::Struct(_) => {
                 let fields = array.as_struct();
                 serializer.collect_map(
@@ -134,11 +186,14 @@ impl Serialize for Cell<'_> {
                     keys.data_type(),
                     DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
                 ) {
-                    serializer
-                        .collect_map((start..end).map(|at| (text(keys, at).unwrap_or_default(), Cell(values, at))))
+                    let entries = entries(keys, start..end);
+                    serializer.collect_map(entries.into_iter().map(|(key, at)| (key, Cell(values, at))))
                 } else {
                     serializer.collect_seq((start..end).map(|at| [Cell(keys, at), Cell(values, at)]))
                 }
+            }
+            DataType::Timestamp(unit, Some(zone)) if zone.parse::<Tz>().is_err() => {
+                Cell(in_utc(array, *unit).as_ref(), row).serialize(serializer)
             }
             _ => {
                 let options = arrow::util::display::FormatOptions::default();

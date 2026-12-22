@@ -1,5 +1,9 @@
-"""What the read API answers for what the real server stored: a rank's end, and a document that is cut short."""
+"""What the read API answers for what the real server stored: a rank's end, a document that is cut short, and cells of Arrow types
+that no sender of the SDK's writes."""
+import datetime
+import decimal
 import json
+import urllib.request
 
 import pytest
 
@@ -78,3 +82,95 @@ def test_a_report_that_is_cut_short_is_named_when_the_catalog_is_built(judged, t
         path.write_text(whole)
     assert incidents == (200, {"run_id": "r", "incidents": []})
     assert [entry for entry in log.splitlines() if "the catalog cannot read" in entry and "runs/r/rank=0/incidents.json" in entry], log
+
+
+@pytest.fixture(scope="module")
+def server(tmp_path_factory):
+    folder = tmp_path_factory.mktemp("cells")
+    with Server(folder / "store", folder / "state", "--flush-steps", "1") as running:
+        yield running
+
+
+NOON = datetime.datetime(2026, 12, 22, 12, 0, tzinfo=datetime.timezone.utc)
+
+
+def cells():
+    """By name: a column of two or three rows of an Arrow type, and what each row reads as."""
+    import pyarrow as pa
+
+    return {
+        "a time in UTC": (pa.array([NOON, None], pa.timestamp("us", "UTC")), ["2026-12-22T12:00:00Z", None]),
+        "a time in a named zone": (pa.array([NOON, None], pa.timestamp("us", "America/New_York")), ["2026-12-22T12:00:00Z", None]),
+        "nanoseconds in a named zone": (pa.array([1], pa.timestamp("ns", "Asia/Tokyo")), ["1970-01-01T00:00:00.000000001Z"]),
+        "milliseconds in a named zone": (pa.array([1], pa.timestamp("ms", "Asia/Tokyo")), ["1970-01-01T00:00:00.001Z"]),
+        "seconds in a named zone": (pa.array([1], pa.timestamp("s", "Asia/Tokyo")), ["1970-01-01T00:00:01Z"]),
+        "a time at an offset": (pa.array([NOON, None], pa.timestamp("us", "+02:00")), ["2026-12-22T14:00:00+02:00", None]),
+        "Arrow's null type": (pa.nulls(2), [None, None]),
+        "a list of nulls": (pa.array([[None, None], None], pa.list_(pa.null())), [[None, None], None]),
+        "a half float": (pa.array([0.5, None, float("nan")], pa.float16()), [0.5, None, "nan"]),
+        "a list view": (pa.array([[1, 2], None, []], pa.list_view(pa.int32())), [[1, 2], None, []]),
+    }
+
+
+NAMES = ["a time in UTC", "a time in a named zone", "nanoseconds in a named zone", "milliseconds in a named zone",
+         "seconds in a named zone", "a time at an offset", "Arrow's null type", "a list of nulls", "a half float", "a list view"]
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_a_cell_reads_as_the_value_that_was_stored(server, name):
+    """Until Dec 22, 2026 a time in a named zone read null, a null of Arrow's null type "", a half float and a list view as text."""
+    column, right = cells()[name]
+    run = f"cell-{NAMES.index(name)}"
+    put(server.endpoint, run, 0, range(len(column)), change=lambda batch: batch.append_column("zz", column))
+    rows = until(lambda: get(server, f"/v1/runs/{run}/ranks/0/rows?columns=zz")[1]["rows"])
+    got = [row["zz"] for row in rows]
+    assert got == right, f"{name}: stored {column.to_pylist()}, read {got}"
+
+
+def test_a_map_that_names_a_key_twice_reads_as_the_sdk_reads_it(server):
+    """Once, with its last value at its first place, as Python's `dict` takes the pairs, in the rows and in its series. Until Dec 22,
+    2026 the rows named the key twice and the series gave its first value."""
+    import pyarrow as pa
+
+    twice = pa.array([[("w.b", 1.0), ("w.a", 7.0), ("w.b", 2.0)]], pa.map_(pa.string(), pa.float64()))
+
+    def change(batch):
+        return batch.set_column(batch.schema.get_field_index("grad_norms"), "grad_norms", twice)
+
+    put(server.endpoint, "twice", 0, [0], change=change)
+    assert until(lambda: get(server, "/v1/runs/twice/ranks/0/rows?columns=grad_norms")[1]["rows"])
+    with urllib.request.urlopen(f"http://{server.http}/v1/runs/twice/ranks/0/rows?columns=grad_norms") as answer:
+        row = dict(dict(json.load(answer, object_pairs_hook=list))["rows"][0])
+    assert row["grad_norms"] == [("w.b", 2.0), ("w.a", 7.0)]
+    series = get(server, "/v1/runs/twice/ranks/0/series?kind=param_grad&name=w.b")[1]
+    assert series["points"] == [[0, 2.0]]
+
+
+KINDS = ["float64", "float32", "float16", "int64", "int32", "int16", "int8", "uint8", "uint16", "uint32", "uint64", "decimal128"]
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_gradient_norm_of_any_number_type_is_a_point_of_its_series(server, kind):
+    """Until Dec 22, 2026 a series gave no point for a half float, a decimal or an integer of fewer than 32 bits or without a sign."""
+    import pyarrow as pa
+
+    of = pa.decimal128(25, 2) if kind == "decimal128" else getattr(pa, kind)()
+    column = pa.array([decimal.Decimal(n) for n in (1, 2, 3)], of) if kind == "decimal128" else pa.array([1, 2, 3]).cast(of)
+    put(server.endpoint, kind, 0, range(3),
+        change=lambda batch: batch.set_column(batch.schema.get_field_index("grad_norm"), "grad_norm", column))
+    rows = until(lambda: get(server, f"/v1/runs/{kind}/ranks/0/rows?columns=grad_norm")[1]["rows"])
+    series = get(server, f"/v1/runs/{kind}/ranks/0/series?kind=grad_norm")[1]
+    assert (series["of"], series["points"]) == (3, [[0, 1.0], [1, 2.0], [2, 3.0]]), \
+        f"the rows read {[row['grad_norm'] for row in rows]}, the series has {series['of']} points"
+
+
+def test_a_routers_counts_of_another_integer_type_are_drawn(server):
+    """Until Dec 22, 2026 a step whose counts were 32-bit integers without a sign was left out of the router's answer."""
+    import pyarrow as pa
+
+    counts = pa.array([[("m", [1, 3])], [("m", [2, 2])]], pa.map_(pa.string(), pa.list_(pa.uint32())))
+    put(server.endpoint, "router", 0, range(2),
+        change=lambda batch: batch.set_column(batch.schema.get_field_index("moe_counts"), "moe_counts", counts))
+    assert until(lambda: len(get(server, "/v1/runs/router/ranks/0/rows?columns=moe_counts")[1]["rows"]) == 2)
+    router = get(server, "/v1/runs/router/ranks/0/router?name=m")[1]
+    assert (router["left_out"], [column["tokens"] for column in router["columns"]]) == (0, [[1, 3], [2, 2]]), router
