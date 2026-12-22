@@ -127,11 +127,6 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
     for incident in want["incidents"]:
         if incident["kind"] in ev._STATUS_INCIDENT_KINDS:
             incident.pop("scalars", None)
-    # And one more: the store reader's `watchdog` block names the rows the server dropped for the rank (a server
-    # started again reads a records file again from its saved offset), which a file's evidence has no status for.
-    if isinstance(got.get("watchdog"), dict):
-        dropped = ev._rank_dropped_rows_said(status, rank)
-        got["watchdog"] = {k: v for k, v in got["watchdog"].items() if k not in dropped}
     found = []
     for key in SHOWN:
         if (key in want) != (key in got):
