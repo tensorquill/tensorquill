@@ -139,6 +139,7 @@ def test_every_kind_says_the_records_it_needs_and_every_value_is_reached():
     can_fail = {
         "resume_lr_change", "resume_data_mismatch", "resume_incomplete", "attention_collapse", "attention_uniform",
         "attention_logit_growth", "memory_growth", "memory_pressure", "allocator_retries", "hardware_errors", "gpu_throttled",
+        "packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised",
         "update_spike", "routing_entropy_collapse", "loss_weighting_mismatch",
     }
     assert {kind for kind, found in reached.items() if "unavailable" in found} == can_fail

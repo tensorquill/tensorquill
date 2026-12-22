@@ -28,11 +28,13 @@ from __future__ import annotations
 
 import copy
 import math
+from collections import Counter
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 from .evidence_system import _count as _int
 from .identity import check as _check_identity
+from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from .identity import in_list
 from .readers import _valid_layout
 
@@ -1532,3 +1534,160 @@ def resume_state_result(
         incident("resume_incomplete", [c for state in states for c in state.state_changes],
                  "an observation: a component left out or reset on purpose looks the same"),
     )
+
+
+_PACKED_KINDS = {"position": "packed_position_mismatch", "first_token": "packed_first_token_supervised",
+                 "padding": "packed_padding_supervised"}
+
+
+_PACKED_REASONS = {
+    "packed_note_missing": "a training microbatch lacks a packed observation",
+    "packed_identity_invalid": "training note ownership is inconsistent",
+    "packed_layout_missing": "independent lengths or offsets are missing",
+    "packed_layout_untrusted": "offsets have no independent origin",
+    "packed_layout_invalid": "the packed layout is inconsistent",
+    "packed_policy_unknown": "the position policy is missing or unsupported",
+    "packed_positions_missing": "positions are missing",
+    "packed_positions_invalid": "positions have the wrong shape or type",
+    "packed_targets_missing": "target eligibility is missing",
+    "packed_targets_invalid": "target shape, alignment or eligibility is invalid",
+    "packed_target_conflict": "labels and the loss mask disagree",
+    "packed_padding_unknown": "the real extent and occupancy are unknown",
+    "packed_attention_invalid": "the occupancy mask is unsupported",
+    "packed_padding_conflict": "the occupancy mask disagrees with the declared padding",
+    "packed_capture_unavailable": "the observation could not be taken safely",
+    "packed_record_invalid": "the stored packed observation is invalid",
+}
+
+
+def _packed_comparison(note, field):
+    value = note.get(field)
+    if not isinstance(value, Mapping):
+        return None
+    checked, wrong = _int(value.get("checked")), _int(value.get("violations"))
+    gaps = value.get("reasons")
+    if (checked is None or wrong is None or not 0 <= wrong <= checked or not isinstance(gaps, list)
+            or any(type(code) is not str or code not in _PACKED_REASONS for code in gaps)
+            or len(set(gaps)) != len(gaps)):
+        return None
+    if field in ("position", "first_token") and (note.get("source") == "unknown"
+                                                   or note.get("padding_side") is None) and (checked or not gaps):
+        return None
+    if field == "position" and note.get("position_policy") is None and (checked or not gaps):
+        return None
+    if field != "position" and note.get("alignment") is None and (checked or not gaps):
+        return None
+    return value
+
+
+class PackedTargets:
+    """Keep the first affected training note and totals for each packed invariant."""
+
+    def __init__(self):
+        self.counts = dict.fromkeys(_PACKED_KINDS.values(), 0)
+        self.hits = {}
+        self.gaps = {}
+
+    def _gap(self, record, kind, code, mb=None, train_mb=None):
+        rank, attempt, step = record.get("rank", 0), record.get("attempt", 0), record["step"]
+        where = f"rank {rank}, attempt {attempt}, step {step}"
+        if train_mb is not None:
+            where += f", training microbatch {train_mb}"
+        entry = self.gaps.setdefault((kind, code), dict(
+            check=code, kinds=[kind], reason=f"{_PACKED_REASONS[code]} at {where}",
+            rank=rank, attempt=attempt, step=step, mb=mb, train_mb=train_mb, occurrences=0,
+        ))
+        entry["occurrences"] += 1
+
+    def feed(self, records):
+        for record in records:
+            data = record.get("data")
+            if not isinstance(data, Mapping) or "packed" not in data:
+                continue
+            unread = record.get(COLUMNS_NOT_READ)
+            if isinstance(unread, ColumnsNotRead) and "data_json" in unread:
+                continue
+            compared = set()
+            for note in self._notes(record, data):
+                for field, kind in _PACKED_KINDS.items():
+                    comparison = _packed_comparison(note, field)
+                    if comparison is None:
+                        self._gap(record, kind, "packed_record_invalid", note["mb"], note["train_mb"])
+                        continue
+                    for code in comparison["reasons"]:
+                        self._gap(record, kind, code, note["mb"], note["train_mb"])
+                    if comparison["checked"] or not comparison["reasons"]:
+                        compared.add(kind)
+                    if comparison["violations"]:
+                        self._hit(record, note, kind, comparison)
+            for kind in compared:
+                self.counts[kind] += 1
+
+    def _all_missing(self, record, code, train_mb=None, count=1):
+        for kind in self.counts:
+            self._gap(record, kind, code, train_mb=train_mb)
+            self.gaps[kind, code]["occurrences"] += count - 1
+
+    def _notes(self, record, data):
+        notes = data["packed"]
+        if not isinstance(notes, list) or not notes:
+            self._all_missing(record, "packed_record_invalid")
+            return
+        batches, trained = _int(data.get("batches")), _int(data.get("train_batches"))
+        total = _int(record.get("microbatches"))
+        phase = record.get("phase", "train")
+        if (batches is None or trained is None or total is None or not 0 < trained <= batches
+                or trained > total or type(phase) is not str or phase != "train"
+                or "microbatches_noted" in record and _int(record["microbatches_noted"]) != trained):
+            self._all_missing(record, "packed_identity_invalid")
+            return
+        # Check both ordinals before accepting either side of a duplicate.
+        pairs = []
+        ordinals = Counter(_int(n.get("train_mb")) for n in notes if isinstance(n, Mapping))
+        numbers = Counter(_int(n.get("mb")) for n in notes if isinstance(n, Mapping))
+        for note in notes:
+            if not isinstance(note, Mapping):
+                self._all_missing(record, "packed_record_invalid")
+                continue
+            mb, index = _int(note.get("mb")), _int(note.get("train_mb"))
+            if (mb is None or index is None or ordinals[index] > 1 or numbers[mb] > 1
+                    or not 0 <= index < trained or not index <= mb <= batches - trained + index):
+                self._all_missing(record, "packed_identity_invalid")
+                continue
+            pairs.append((mb, index, note))
+        previous = -1
+        for i, (mb, index, note) in enumerate(pairs):
+            if (i and (pairs[i-1][1] >= index or pairs[i-1][0] - pairs[i-1][1] > mb - index)
+                    or i + 1 < len(pairs) and (pairs[i+1][1] <= index or pairs[i+1][0] - pairs[i+1][1] < mb - index)):
+                self._all_missing(record, "packed_identity_invalid")
+                continue
+            if index > previous + 1:
+                self._all_missing(record, "packed_note_missing", previous + 1, index - previous - 1)
+            previous = index
+            if (note.get("source") not in ("lengths", "offsets", "both", "unknown")
+                    or note.get("position_policy") not in ("reset", "continuous", None)
+                    or note.get("padding_side") not in ("none", "left", "right", None)
+                    or note.get("alignment") not in ("caller", "model", None)):
+                self._all_missing(record, "packed_record_invalid", index)
+                continue
+            yield note
+        if trained > previous + 1:
+            self._all_missing(record, "packed_note_missing", previous + 1, trained - previous - 1)
+        if total > trained:
+            self._all_missing(record, "packed_note_missing")
+
+    def _hit(self, record, note, kind, comparison):
+        if kind not in self.hits:
+            policy = note.get("position_policy")
+            self.hits[kind] = dict(
+                kind=kind, rank=record.get("rank", 0), attempt=record.get("attempt", 0),
+                step=record["step"], step_skipped=record.get("step_skipped"),
+                mb=note["mb"], train_mb=note["train_mb"], position_policy=policy, alignment=note.get("alignment"),
+                checked=comparison["checked"], violations=comparison["violations"],
+                reason=(f"positions disagree with the {policy} policy" if kind == "packed_position_mismatch"
+                        else "a packed first token was supervised" if kind == "packed_first_token_supervised"
+                        else "padding or a target outside the row was supervised"),
+                affected_microbatches=0, total_violations=0,
+            )
+        self.hits[kind]["affected_microbatches"] += 1
+        self.hits[kind]["total_violations"] += comparison["violations"]

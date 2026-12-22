@@ -2,6 +2,8 @@ import { joinWords, plural } from "./words.js";
 
 export const CLASSES = ["invariant", "anomaly", "observation"];
 
+export const PACKED_KINDS = ["packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"];
+
 export const KIND_CLASS = {
   moe_imbalance: "anomaly",
   starved_experts: "anomaly",
@@ -18,6 +20,9 @@ export const KIND_CLASS = {
   loss_mask_empty: "invariant",
   resume_config_mismatch: "observation",
   frozen_weights_changed: "invariant",
+  packed_position_mismatch: "invariant",
+  packed_first_token_supervised: "invariant",
+  packed_padding_supervised: "invariant",
   reply_terminator_masked: "invariant",
   duplicate_batches: "invariant",
   activation_spike: "anomaly",
@@ -78,6 +83,9 @@ export const KIND_WORDS = {
   loss_mask_empty: "Empty loss mask",
   resume_config_mismatch: "Resume configuration mismatch",
   frozen_weights_changed: "Frozen weights changed",
+  packed_position_mismatch: "Packed position mismatch",
+  packed_first_token_supervised: "Packed first token supervised",
+  packed_padding_supervised: "Packed padding supervised",
   reply_terminator_masked: "Reply terminator masked",
   duplicate_batches: "Duplicate batches",
   activation_spike: "Activation spike",

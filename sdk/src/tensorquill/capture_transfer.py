@@ -331,7 +331,7 @@ def _scalars_to_cpu(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _data_gather(
-    rows: list[Any], moves: _Moves
+    rows: list[Any], moves: _Moves, *, pinned: bool = True
 ) -> tuple[list[Any], list[int], list[tuple[int, list[tuple[int, int, str]]]]]:
     """Each device's deferred token-count scalars stacked into one `int64` tensor and added to `moves`."""
     by_device: dict[torch.device, list[tuple[int, int, str, torch.Tensor]]] = {}
@@ -340,6 +340,8 @@ def _data_gather(
         if row is not None and hasattr(row, "deferred_tensors") and hasattr(row, "finalize"):
             deferred_rows.append(i)
             for mb, field, tensor in row.deferred_tensors():
+                if field.startswith("packed.") and not pinned:
+                    continue
                 by_device.setdefault(tensor.device, []).append((i, mb, field, tensor))
     plan = [
         (

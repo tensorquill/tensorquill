@@ -1368,6 +1368,7 @@
     "liveness leads the verdict when the job stalled or a rank stopped",
     "loss_verdict_uses_only_the_backward_source",
     "loss_weighting_requires_current_reports_and_shows_every_refusal",
+    "packed checks keep independent gaps beside findings",
     "main.js writes no words of its own: the button's and the store's come from logic.js",
     "no offer of more incidents or more runs while last known",
     "no view decides a mark, a caption or a fact itself",

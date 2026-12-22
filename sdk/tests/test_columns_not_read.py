@@ -41,9 +41,11 @@ KINDS = {
     "extra_json": ["moe_imbalance", "starved_experts", "grad_spike", "update_spike", "stalled_weights",
                    "loss_scale_trouble", "activation_spike", "activation_drift", "dead_activations", "replica_drift",
                    "non_finite", "routing_entropy_collapse", "replica_activation_mismatch", "frozen_weights_changed",
-                   "loss_weighting_mismatch"],
+                   "loss_weighting_mismatch", "packed_position_mismatch", "packed_first_token_supervised",
+                   "packed_padding_supervised"],
     "probe_json": ["attention_collapse", "attention_uniform", "attention_logit_growth"],
     "data_json": ["resume_data_mismatch", "data_stalled", "epoch_order_repeated", "loss_mask_empty",
+                  "packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised",
                   "reply_terminator_masked"],
     # The second since a load inside an attempt places the rate's comparison (Dec 5, 2026); the fourth since a rollback
     # inside an attempt is placed by the save and load this column carries (Dec 19, 2026).

@@ -23,7 +23,7 @@ from . import manifest as _manifest
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from .identity import check as check_identity, in_list, is_scalar_record
 from .sink import is_records_path, read_end_marker, writers_block
-from .data_checks import DataStalled, EpochOrder, LossMaskEmpty, ResumeState, resume_state_result
+from .data_checks import PackedTargets, DataStalled, EpochOrder, LossMaskEmpty, ResumeState, resume_state_result
 from .resume_config_checks import ResumeConfig, mark_related, resume_config_incident
 from . import evidence_frozen as _ev_frozen
 from .reply_terminator import ReplyTerminatorMasked
@@ -434,6 +434,7 @@ class RankJudge:
         self.epoch_order = EpochOrder()
         self.loss_mask_empty = LossMaskEmpty()
         self.frozen_weights = _ev_frozen.FrozenWeightsChanged()
+        self.packed = PackedTargets()
         self.reply_terminator = ReplyTerminatorMasked()
         self.system = _ev_system.SystemIncidents()
         self.replica_drift = _ev_replica._ReplicaDrift(options["drift_tolerance"])
@@ -704,6 +705,7 @@ class RankJudge:
         self.epoch_order.feed(records)
         self.loss_mask_empty.feed(records)
         self.frozen_weights.feed(records)
+        self.packed.feed(records)
         self.reply_terminator.feed(records)
         self.system.feed(records)
         self.replica_drift.feed(records)
@@ -860,6 +862,9 @@ class RankJudge:
         if self.weighting.found:
             incidents.append(copy.deepcopy(self.weighting.found))
         counts = self.inputs.result()
+        counts.update(self.packed.counts)
+        not_checked.extend(copy.deepcopy(list(self.packed.gaps.values())))
+        incidents.extend(copy.deepcopy(list(self.packed.hits.values())))
         counts["loss_weighting"] = self.weighting.compared
         if self.non_finite.last_loss is not None:
             for entry in self.non_finite.missing.values():

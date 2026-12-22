@@ -1,5 +1,5 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
-import { classOf, kindWords } from "./kinds.js";
+import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
 import { currentWeighting, reportMatchesAttempt } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
@@ -61,6 +61,10 @@ export function capSentence(text) {
 
 export function incidentSentence(incident) {
   if (typeof incident.sentence === "string" && incident.sentence.trim()) return capSentence(incident.sentence.trim());
+  if (PACKED_KINDS.includes(incident.kind)) {
+    return capSentence(kindWords(incident.kind) + " on rank " + incident.rank + ", attempt " + incident.attempt +
+      ", step " + formatStep(incident.step) + ", training microbatch " + incident.train_mb + ". " + (incident.reason || ""));
+  }
   if (incident.kind === "loss_weighting_mismatch") {
     return capSentence(incident.objective + " at step " + formatStep(incident.step) + " used " + incident.observed +
       ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name);

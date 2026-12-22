@@ -2974,6 +2974,7 @@ class Session:
         token_stats: Mapping[str, Any] | None = None,
         reply_endings: Any = None,
         reply_counts: Mapping[str, Any] | None = None,
+        packed: Mapping[str, Any] | None = None,
     ) -> None:
         """Note one batch drawn for the step in progress: its sample indices (or ids), which
         are hashed (and stored as a bounded retrievable reference only when `batch_ref=True`),
@@ -2989,6 +2990,10 @@ class Session:
         and loss-mask counts; `shift_labels` follows Hugging Face's causal-LM shift convention
         when `labels` is supplied without `shift_labels` or `loss_mask`. Call once per batch,
         micro-batches included. `session.watch_loader(loader)` calls it for you.
+
+        For packed causal rows, pass `packed={"position_policy": "reset", "lengths": [[3, 2]]}`
+        or choose continuous positions. Keep independent lengths or declared independent offsets
+        for every row. The packed checks store counts only and never infer attention isolation.
 
         `reply_endings=` (a `tensorquill.reply_endings.ReplyEndings`, opt-in) also counts, in `batch`, each assistant
         reply's ending by whether its terminator is a loss target (row 29, `reply_terminator_masked`), kept on the
@@ -3048,6 +3053,13 @@ class Session:
             reply=reply,
         )
         if self._phase == "train":
+            if packed is not None and not self._stopped:
+                from ._packed import measure
+
+                self._data_step.packed.append(measure(
+                    batch, packed, shift_labels, ignore_index, self._data_step.batches - 1,
+                    self._data_step.trained, self.device if self.pinned_flush else None,
+                ))
             self._data_step.trained += 1
 
     def watch_loader(
@@ -4492,7 +4504,8 @@ class Session:
         scalar_rows = self._step_scalar_rows()
         scalars = _scalars_gather(scalar_rows, moves)
         checkpoints = _checkpoints_gather(checkpoint_rows, moves)
-        data_rows = _data_gather(raw_data_rows, moves)
+        data_rows = _data_gather(raw_data_rows, moves, pinned=self.pinned_flush and self._copier is not None
+                                 and os.getpid() == self._pid)
         records = self._gather_scalar_records(moves) if include_records else None
         no_optimizer, grad_seen, weight_seen = self._ring_no_optimizer, self._ring_grad_seen, self._ring_weight_seen
         steps, lrs, stamps, waits, probes = (self._steps, self._ring_lr, self._ring_ts,

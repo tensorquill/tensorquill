@@ -1,0 +1,235 @@
+"""Reduce a packed training note while its independent host boundaries are available."""
+from collections.abc import Mapping
+from itertools import accumulate
+
+import torch
+
+
+_KEYS = {"position_policy", "padding_side", "lengths", "offsets", "offset_source"}
+_INTEGER = (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64)
+
+
+def _choice(value, choices):
+    return value if type(value) is str and value in choices else None
+
+
+def _row(values, row, rows):
+    if type(values) not in (list, tuple) or len(values) > rows:
+        raise ValueError
+    if row >= len(values) or values[row] is None:
+        raise IndexError
+    items = values[row]
+    if type(items) not in (list, tuple) or any(type(i) is not int for i in items):
+        raise ValueError
+    return list(items)
+
+
+def _spans(batch, layout, side, row, rows, width):
+    """Absolute start columns and the exclusive end. Never read a position value here."""
+    lengths = layout.get("lengths")
+    offsets = layout.get("offsets")
+    independent = _choice(layout.get("offset_source"), ("independent",))
+    if "offsets" not in layout and "lengths" not in layout:
+        lengths = batch.get("seq_lengths")
+    try:
+        if side is None or not _KEYS.issuperset(layout):
+            raise ValueError
+        if lengths is not None:
+            ends = list(accumulate(_row(lengths, row, rows), initial=0))
+            source = "lengths"
+            if independent and offsets is not None:
+                if ends != _row(offsets, row, rows):
+                    raise ValueError
+                source = "both"
+        elif independent and offsets is not None:
+            ends = _row(offsets, row, rows)
+            source = "offsets"
+        elif offsets is not None or "cu_seq_lens_q" in batch or "cu_seq_lens_k" in batch:
+            return None, "packed_layout_untrusted"
+        else:
+            raise IndexError
+        if not ends or ends[0] != 0 or any(a >= b for a, b in zip(ends, ends[1:])):
+            raise ValueError
+        if ends[-1] > width or side == "none" and ends[-1] != width:
+            raise ValueError
+        origin = width - ends[-1] if side == "left" else 0
+        return [origin + i for i in ends], source
+    except IndexError:
+        return None, "packed_layout_missing"
+    except ValueError:
+        return None, "packed_layout_invalid"
+
+
+def _counts():
+    return {"checked": 0, "violations": 0}
+
+
+def _gap(counts, code, flag=1):
+    counts[code] = counts.get(code, 0) + flag
+
+
+def deferred(notes):
+    for note in notes:
+        for field in ("position", "first_token", "padding"):
+            for key, value in note[field].items():
+                if isinstance(value, torch.Tensor) and value.device.type != "cpu":
+                    yield note["mb"], f"packed.{field}.{key}", value
+
+
+def settle(note, resolved):
+    from .data_checks import _PACKED_REASONS
+
+    result = note.copy()
+    for field in ("position", "first_token", "padding"):
+        values = note[field].copy()
+        for key, value in values.items():
+            if isinstance(value, torch.Tensor):
+                if value.device.type == "cpu":
+                    values[key] = int(value)
+                else:
+                    saved = resolved.get((note["mb"], f"packed.{field}.{key}"))
+                    if saved is None:
+                        values = dict(_counts(), packed_capture_unavailable=1)
+                        break
+                    values[key] = saved
+        result[field] = dict(checked=values["checked"], violations=values["violations"],
+                             reasons=[code for code in _PACKED_REASONS if values.get(code)])
+    return result
+
+
+def _positions(counts, positions, shape, row, spans, policy, device):
+    if policy is None:
+        return _gap(counts, "packed_policy_unknown")
+    if positions is None:
+        return _gap(counts, "packed_positions_missing")
+    if not isinstance(positions, torch.Tensor) or positions.shape != shape or positions.dtype not in _INTEGER:
+        return _gap(counts, "packed_positions_invalid")
+    if positions.device.type != "cpu" and positions.device != device:
+        return _gap(counts, "packed_capture_unavailable")
+    for start, end in zip(spans, spans[1:]):
+        base = start if policy == "reset" else spans[0]
+        expected = torch.arange(start - base, end - base, device=positions.device)
+        counts["violations"] += (positions[row, start:end] != expected).sum()
+        counts["checked"] += end - start
+
+
+def _eligibility(batch, shape, row, caller, ignore_index, device):
+    labels = batch.get("shift_labels") if "shift_labels" in batch else batch.get("labels")
+    if caller is None or "shift_labels" in batch and labels is None:
+        return None, "packed_targets_invalid"
+    mask = batch.get("loss_mask")
+    if labels is None and mask is None:
+        return None, "packed_targets_missing"
+    rows, width = shape
+    ref = labels if labels is not None else mask
+    if (not isinstance(ref, torch.Tensor) or ref.ndim != 2 or ref.shape[0] != rows
+            or ref.shape[1] not in ((width, width - 1) if caller else (width,))
+            or type(ignore_index) is not int
+            or labels is not None and labels.dtype not in _INTEGER):
+        return None, "packed_targets_invalid"
+    if ref.device.type != "cpu" and ref.device != device:
+        return None, "packed_capture_unavailable"
+    if mask is not None and (not isinstance(mask, torch.Tensor) or mask.shape != ref.shape
+                             or mask.device != ref.device or mask.is_complex()):
+        return None, "packed_targets_invalid"
+    # Slot zero now predicts physical column one, for either convention.
+    start = 0 if caller else 1
+    kept = labels[row, start:].long() != ignore_index if labels is not None else mask[row, start:] == 1
+    invalid = conflict = torch.zeros_like(kept)
+    if mask is not None:
+        bits = mask[row, start:]
+        invalid = (bits != 0) & (bits != 1)
+        conflict = ~invalid & (kept != (bits == 1))
+    return (kept, invalid, conflict), None
+
+
+def _check_targets(counts, sites, targets):
+    kept, invalid, conflict = targets
+    _gap(counts, "packed_targets_invalid", (sites & invalid).sum())
+    _gap(counts, "packed_target_conflict", (sites & conflict).sum())
+    checked = sites & ~invalid & ~conflict
+    counts["checked"] += checked.sum()
+    counts["violations"] += (checked & kept).sum()
+
+
+def _padding(counts, attention, shape, row, spans, columns):
+    width = shape[1]
+    terminal = columns == width
+    declared = None if spans is None else (columns < spans[0]) | (columns >= spans[-1])
+    if attention is None:
+        if declared is not None:
+            return declared
+        _gap(counts, "packed_padding_unknown")
+        return terminal
+    if (not isinstance(attention, torch.Tensor) or attention.shape != shape
+            or attention.dtype not in (*_INTEGER, torch.bool) or attention.device != columns.device):
+        _gap(counts, "packed_attention_invalid")
+        return terminal
+    occupancy = attention[row]
+    real = occupancy != 0
+    invalid = (occupancy < 0).any() | ((real[1:] != real[:-1]).sum() > 1)
+    _gap(counts, "packed_attention_invalid", invalid.long())
+    if declared is not None:
+        expected = torch.zeros_like(real)
+        expected[spans[0]:spans[-1]].fill_(True)
+        _gap(counts, "packed_padding_conflict", ((expected != real).any() & ~invalid).long())
+    pads = terminal.clone()
+    pads[:width - 1] = ~real[1:] & ~invalid
+    return pads if declared is None else pads & declared
+
+
+def _targets(result, batch, shape, row, spans, caller, ignore_index, device):
+    first, padding = result["first_token"], result["padding"]
+    targets, error = _eligibility(batch, shape, row, caller, ignore_index, device)
+    if error:
+        if spans is not None:
+            _gap(first, error)
+        _gap(padding, error)
+        return
+    kept = targets[0]
+    if spans is not None:
+        starts = torch.zeros_like(kept)
+        for start in spans[:-1]:
+            if start:
+                starts[start - 1:start].fill_(True)
+        _check_targets(first, starts, targets)
+    columns = torch.arange(1, kept.numel() + 1, device=kept.device)
+    pads = _padding(padding, batch.get("attention_mask"), shape, row, spans, columns)
+    _check_targets(padding, pads, targets)
+
+
+@torch.no_grad()
+def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
+    result = dict(mb=mb, train_mb=train_mb, source="unknown", position_policy=None,
+                  padding_side=None, alignment="model", position=_counts(), first_token=_counts(), padding=_counts())
+    try:
+        ids = batch.get("input_ids", batch.get("tokens"))
+        rows, width = ids.shape
+        if not rows or not width:
+            raise ValueError
+        if not isinstance(layout, Mapping):
+            layout = {"padding_side": None}
+        policy = result["position_policy"] = _choice(layout.get("position_policy"), ("reset", "continuous"))
+        side = result["padding_side"] = _choice(layout.get("padding_side", "none"), ("none", "left", "right"))
+        caller = True if "shift_labels" in batch else not shift_labels if type(shift_labels) is bool else None
+        result["alignment"] = None if caller is None else "caller" if caller else "model"
+        for row in range(rows):
+            spans, source = _spans(batch, layout, side, row, rows, width)
+            if spans is None:
+                _gap(result["position"], source)
+                _gap(result["first_token"], source)
+            else:
+                result["source"] = source
+                try:
+                    _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
+                except Exception:
+                    _gap(result["position"], "packed_capture_unavailable")
+            try:
+                _targets(result, batch, ids.shape, row, spans, caller, ignore_index, device)
+            except Exception:
+                _gap(result["first_token"], "packed_capture_unavailable")
+                _gap(result["padding"], "packed_capture_unavailable")
+    except Exception:
+        for field in ("position", "first_token", "padding"):
+            _gap(result[field], "packed_capture_unavailable")
+    return result

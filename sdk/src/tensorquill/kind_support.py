@@ -161,6 +161,30 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
             ("sdk/VERIFICATION.md", "`frozen_weights_check.py --device cuda --dtype bfloat16 --compile inductor` read its three cases as expected on an RTX PRO 6000 Blackwell on Dec 13, 2026"),
         ),
     ),
+    "packed_position_mismatch": (
+        "cpu",
+        "packed_targets_check.py catches a missing reset in the second microbatch",
+        (
+            ("sdk/examples/packed_targets_check.py", 'pos[0, 3:5] += 3'),
+            ("sdk/VERIFICATION.md", "The three packed checks were tested on CPU only."),
+        ),
+    ),
+    "packed_first_token_supervised": (
+        "cpu",
+        "packed_targets_check.py catches a supervised first token in the second microbatch",
+        (
+            ("sdk/examples/packed_targets_check.py", 'labels[0, 3] = 10'),
+            ("sdk/VERIFICATION.md", "The three packed checks were tested on CPU only."),
+        ),
+    ),
+    "packed_padding_supervised": (
+        "cpu",
+        "packed_targets_check.py catches a supervised padding target in the second microbatch",
+        (
+            ("sdk/examples/packed_targets_check.py", 'labels[0, 5] = 2'),
+            ("sdk/VERIFICATION.md", "The three packed checks were tested on CPU only."),
+        ),
+    ),
     "reply_terminator_masked": (
         "gpu",
         "reply_terminator_check.py leaves a reply's terminator out of the loss in one microbatch and exits 1 unless that case raises reply_terminator_masked at its step and microbatch, the healthy case reads checked with none and the two cases without a policy or a mask read unavailable; with --device cuda its four cases printed PASS on an RTX PRO 6000 Blackwell at df22e838 (Dec 12, 2026)",

@@ -99,6 +99,16 @@ def cases() -> dict[str, list[dict]]:
             "loss_weighting": {"objective": objective, "rank_reduction": "local", "precision": "float32",
                                "terms": [{"loss_sum": 50., "target_count": 100},
                                          {"loss_sum": total, "target_count": 900}]}}]
+    for name, bad, missing in (("control", False, False), ("violations", True, False), ("unavailable", False, True)):
+        layout = ["packed_layout_missing"] if missing else []
+        note = dict(mb=0, train_mb=0, source="unknown" if missing else "lengths", position_policy="reset",
+                    alignment="model", padding_side="right",
+                    position=dict(checked=0 if missing else 5, violations=2 if bad else 0, reasons=layout),
+                    first_token=dict(checked=0 if missing else 1, violations=int(bad), reasons=layout),
+                    padding=dict(checked=0 if missing else 2, violations=int(bad),
+                                 reasons=["packed_padding_unknown"] if missing else []))
+        out["packed " + name] = [dict(run_id="packed", rank=0, attempt=1, step=0, microbatches=1,
+                                      data=dict(batches=1, train_batches=1, packed=[note]))]
     out["identified loss with finite gradients"] = [
         {"run_id": "objective", "rank": 0, "attempt": 1, "step": step, "grad_norm": 1.0,
          "training_loss": {"name": "train/loss", "value": value, "contributions": 2}}

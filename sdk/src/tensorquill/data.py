@@ -870,6 +870,7 @@ class DataStep:
         self._datasets: list[dict[str, str]] = []
         self._missing_dataset = False
         self._world_size: int | None = None
+        self.packed: list[dict[str, Any]] = []
         self._reply: list[tuple[int, Mapping[str, Any]]] = []
 
     def add(
@@ -919,8 +920,15 @@ class DataStep:
 
         return deferred(self._reply)
 
+    def _packed_deferred(self):
+        if not self.packed:
+            return ()
+        from ._packed import deferred
+
+        return deferred(self.packed)
+
     def has_deferred(self) -> bool:
-        return bool(self._deferred_raw) or bool(self._reply_deferred())
+        return bool(self._deferred_raw or self._reply_deferred() or any(self._packed_deferred()))
 
     def deferred_tensors(self) -> list[tuple[int, str, torch.Tensor]]:
         out: list[tuple[int, str, torch.Tensor]] = []
@@ -930,6 +938,7 @@ class DataStep:
                 if isinstance(val, torch.Tensor):
                     out.append((mb, field, val))
         out.extend(self._reply_deferred())
+        out.extend(self._packed_deferred())
         return out
 
     def snapshot(self) -> "dict[str, Any] | DataStep":
@@ -937,7 +946,7 @@ class DataStep:
         on the host, or `self` when device scalar counts are deferred until flush (zero sync)."""
         if self.batches:
             self.fields["train_batches"] = self.trained
-        if self._deferred_raw or self._reply_deferred():
+        if self.has_deferred():
             return self
         return self._build_record(self._stats)
 
@@ -1013,6 +1022,10 @@ class DataStep:
             out["microbatches"] = microbatches
             if truncated:
                 out["microbatches_truncated"] = self.batches
+        if self.packed:
+            from ._packed import settle
+
+            out["packed"] = [settle(note, resolved or {}) for note in self.packed]
         if self._reply:
             from .reply_endings import reply_block
 
@@ -1020,7 +1033,7 @@ class DataStep:
         return out
 
     def record(self) -> dict[str, Any]:
-        if not self._deferred_raw and not self._reply_deferred():
+        if not self.has_deferred():
             return self._build_record(self._stats)
         by_device: dict[torch.device, list[tuple[int, str, torch.Tensor]]] = {}
         for mb, field, tensor in self.deferred_tensors():

@@ -1,0 +1,386 @@
+"""Physical columns and target slots are counted independently in these examples."""
+import copy
+import json
+import warnings
+
+import pytest
+import torch
+
+import tensorquill as tq
+
+POSITION = "packed_position_mismatch"
+FIRST = "packed_first_token_supervised"
+PAD = "packed_padding_supervised"
+RESET = {"lengths": [[3, 2]], "position_policy": "reset"}
+X = -100
+
+
+def note(positions=(0, 1, 2, 0, 1), labels=(7, 8, 9, X, 2), packed=RESET, **fields):
+    batch = {"input_ids": torch.tensor([[7, 8, 9, 10, 2] + [2] * (len(positions) - 5)]),
+             "position_ids": torch.tensor([positions])}
+    if labels is not None:
+        batch["labels"] = torch.tensor([labels])
+    batch.update({key: torch.tensor([value]) for key, value in fields.items()})
+    return dict(batch=batch, packed=packed)
+
+
+def record(tmp_path, *notes):
+    path = tmp_path / f"packed{len(list(tmp_path.glob('*.jsonl')))}.jsonl"
+    model = torch.nn.Linear(2, 1)
+    session = tq.init(model, sink=tq.JsonlSink(path), run_id="packed", every=2, auto_step=False,
+                      quiet=True, system=False, heartbeat_seconds=None, stack_seconds=None)
+    try:
+        for i, kwargs in enumerate(notes):
+            session.data([i], **kwargs)
+        session.step()
+    finally:
+        session.close()
+    [row] = tq.load_records(path)
+    return row
+
+
+def hits(evidence):
+    return {i["kind"]: i for i in evidence["incidents"] if i["kind"].startswith("packed_")}
+
+
+def gaps(evidence):
+    return {g["check"] for g in evidence.get("not_checked", []) if g["check"].startswith("packed_")}
+
+
+def test_missing_reset_uses_original_lengths(tmp_path):
+    row = record(tmp_path, note(), note(range(5)))
+    clean, bad = row["data"]["packed"]
+    assert clean["position"] == {"checked": 5, "violations": 0, "reasons": []}
+    assert bad["position"] == {"checked": 5, "violations": 2, "reasons": []}
+    result = tq.build_evidence([row])
+    assert set(hits(result)) == {POSITION}
+    hit = hits(result)[POSITION]
+    assert (hit["step"], hit["attempt"], hit["rank"], hit["mb"], hit["train_mb"]) == (0, row["attempt"], 0, 1, 1)
+    assert hit["class"] == "invariant" and hit["violations"] == 2
+    assert "reset" in hit["reason"] and result["run_state"]["state"] == "unhealthy"
+
+
+def test_position_offsets_need_independent_origin(tmp_path):
+    policy = {"position_policy": "continuous"}
+    independent = dict(policy, offsets=[[0, 3, 5]], offset_source="independent")
+    row = record(tmp_path, note(range(5), packed=independent), note(packed=independent),
+                 note(range(5), packed=dict(policy, offsets=[[0, 5]], offset_source="positions")),
+                 note(packed=policy), note(packed=dict(RESET, lengths=[[3, 0]])),
+                 note(packed={"lengths": [[3, 2]]}))
+    assert [n["position"]["violations"] for n in row["data"]["packed"]] == [0, 2, 0, 0, 0, 0]
+    result = tq.build_evidence([row])
+    assert hits(result)[POSITION]["mb"] == 1
+    assert result["kind_checks"][POSITION]["value"] == "unavailable"
+    assert {"packed_layout_untrusted", "packed_layout_invalid", "packed_layout_missing",
+            "packed_policy_unknown"} <= gaps(result)
+    discovered = note(range(5), packed=policy)
+    discovered["batch"]["seq_lengths"] = [[3, 2]]
+    control = tq.build_evidence([record(tmp_path, discovered)])
+    assert not hits(control) and not gaps(control)
+
+
+def test_first_token_is_ineligible(tmp_path):
+    control = note()
+    bad = note(labels=[7, 8, 9, 10, 2])
+    bad["batch"].pop("position_ids")
+    result = tq.build_evidence([record(tmp_path, control, bad)])
+    assert set(hits(result)) == {FIRST}
+    assert hits(result)[FIRST]["mb"] == 1
+    assert gaps(result) == {"packed_positions_missing"}
+    assert result["kind_checks"][FIRST]["value"] == "checked"
+
+
+def test_shifted_targets_are_read_once(tmp_path):
+    control = note(labels=[7, 8, 9, 10, 2], shift_labels=[8, 9, X, 2, X])
+    bad = note(shift_labels=[8, 9, 10, X, X])
+    shorter = dict(note(labels=[8, 9, 10, X]), shift_labels=False)
+    row = record(tmp_path, control, bad, shorter)
+    assert [n["first_token"]["violations"] for n in row["data"]["packed"]] == [0, 1, 1]
+    hit = hits(tq.build_evidence([row]))[FIRST]
+    assert hit["train_mb"] == 1 and hit["alignment"] == "caller"
+    assert hit["total_violations"] == hit["affected_microbatches"] == 2
+
+
+def padded(labels, side="right", **fields):
+    pos = [0, 1, 2, 0, 1, 0, 1] if side == "right" else [9, 9, 0, 1, 2, 0, 1]
+    return note(pos, labels, dict(RESET, padding_side=side), **fields)
+
+
+def test_padding_uses_real_extent(tmp_path):
+    normal = padded([7, 8, 9, X, 2, X, X])
+    bad = padded([7, 8, 9, X, 2, 2, X])
+    left = padded([7, 2, X, 8, 9, X, 2], "left")
+    first = padded([7, X, 7, 8, 9, X, 2], "left")
+    shifted = padded(None, shift_labels=[8, 9, X, 2, 2, X])
+    terminal = note(shift_labels=[8, 9, X, 2, 2])
+    row = record(tmp_path, normal, bad, left, first, shifted, terminal)
+    assert [(n["padding"]["violations"], n["padding"]["checked"]) for n in row["data"]["packed"]] == [
+        (0, 2), (1, 2), (1, 1), (0, 1), (1, 2), (1, 1)]
+    result = tq.build_evidence([row])
+    assert not gaps(result) and set(hits(result)) == {PAD, FIRST}
+    assert hits(result)[PAD]["mb"] == 1 and hits(result)[PAD]["total_violations"] == 4
+    assert hits(result)[FIRST]["mb"] == 3 and hits(result)[FIRST]["checked"] == 2
+
+
+def test_mask_conflict_is_local(tmp_path):
+    labels = [7, 8, 9, X, 2, X, X]
+    row = record(tmp_path, padded(labels, loss_mask=[1] * 5 + [0, 0]),
+                 padded(labels, loss_mask=[1, 1, 1, 0, 1, 1, 0]),
+                 padded([*labels[:5], 2, X], attention_mask=[1] * 6 + [0]),
+                 padded(None, loss_mask=[1] * 7, attention_mask=[1, 1, 1, 2, 2, 0, 0]))
+    a, b, c, d = row["data"]["packed"]
+    assert a["first_token"] == dict(checked=0, violations=0, reasons=["packed_target_conflict"])
+    assert a["padding"] == dict(checked=2, violations=0, reasons=[])
+    assert b["padding"] == dict(checked=1, violations=0, reasons=["packed_target_conflict"])
+    assert c["padding"] == dict(checked=1, violations=0, reasons=["packed_padding_conflict"])
+    assert d["padding"] == dict(checked=2, violations=2, reasons=[])
+    result = tq.build_evidence([row])
+    assert {i["mb"] for i in hits(result).values()} == {3}
+    assert result["kind_checks"][POSITION]["value"] == "checked"
+    assert all(result["kind_checks"][k]["value"] == "unavailable" for k in (FIRST, PAD))
+
+
+def test_packed_capture_isolated(tmp_path):
+    class Broken(dict):
+        def get(self, key, default=None):
+            if key == "position_policy":
+                raise RuntimeError("secret sample")
+            return super().get(key, default)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        row = record(tmp_path, note(packed=Broken()), note(range(5)))
+    assert "secret sample" not in json.dumps(row)
+    result = tq.build_evidence([row])
+    assert hits(result)[POSITION]["mb"] == 1
+    assert gaps(result) == {"packed_capture_unavailable"}
+    # A device with no readable storage must still be able to construct every reduction.
+    from tensorquill import _packed
+    from tensorquill.data import DataStep
+
+    device = torch.device("meta")
+    batch = note(loss_mask=[1, 1, 1, 0, 1], attention_mask=[1] * 5)["batch"]
+    step = DataStep()
+    step.add(None, {})
+    step.packed.append(_packed.measure({k: v.to(device) for k, v in batch.items()}, RESET, True, X, 0, 0, device))
+    assert step.snapshot() is step
+    pending = step.deferred_tensors()
+    assert pending and all(t.device == device and t.ndim == 0 for _, _, t in pending)
+    assert step.finalize({})["packed"][0]["position"]["reasons"] == ["packed_capture_unavailable"]
+
+
+def test_partial_note_keeps_other_findings(tmp_path):
+    unknown = note(packed={"position_policy": "reset"})
+    bad = note(range(5), labels=[7, 8, 9, 10, 2])
+    row = record(tmp_path, note(packed=None), unknown, bad)
+    result = tq.build_evidence([row])
+    assert gaps(result) == {"packed_layout_missing", "packed_padding_unknown", "packed_note_missing"}
+    assert set(hits(result)) == {POSITION, FIRST}
+    assert all(hit["train_mb"] == 2 for hit in hits(result).values())
+    assert all(result["kind_checks"][kind]["records"] == 1 for kind in (POSITION, FIRST, PAD))
+    partial = padded([7, 8, 9, X, 2, 2, X], attention_mask=[1] * 5 + [0, 0])
+    partial["packed"] = {"position_policy": "reset"}
+    assert set(hits(tq.build_evidence([record(tmp_path, partial, unknown)]))) == {PAD}
+    result = tq.build_evidence([dict(row, microbatches=4, microbatches_noted=3)])
+    assert set(hits(result)) == {POSITION, FIRST}
+    assert {g["occurrences"] for g in result["not_checked"] if g["check"] == "packed_note_missing"} == {2}
+
+
+def test_corrupt_counts_cannot_hide_independent_checks(tmp_path):
+    row = record(tmp_path, note(range(5)), note(shift_labels=[8, 9, 10, X, X]))
+    notes = row["data"]["packed"]
+    notes[0]["padding"]["checked"] = True
+    notes[1]["position"]["reasons"] = ["untrusted text"]
+    result = tq.build_evidence([row])
+    assert gaps(result) == {"packed_record_invalid"}
+    assert set(hits(result)) == {POSITION, FIRST}
+    assert "untrusted text" not in json.dumps(result)
+    partial = copy.deepcopy(row)
+    del partial["data"]["packed"][1]["position_policy"]
+    result = tq.build_evidence([partial])
+    assert hits(result)[FIRST]["position_policy"] is None
+    assert gaps(result) == {"packed_record_invalid"}
+    notes[0]["train_mb"] = 1
+    result = tq.build_evidence([row])
+    assert "packed_identity_invalid" in gaps(result) and not hits(result)
+
+
+def test_packed_batch_read_failure_does_not_escape(tmp_path):
+    class BrokenBatch(dict):
+        def get(self, key, default=None):
+            if key == "labels":
+                raise RuntimeError("private data")
+            return super().get(key, default)
+
+    value = note(range(5))
+    value["batch"] = BrokenBatch(value["batch"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        row = record(tmp_path, value, note())
+    result = tq.build_evidence([row])
+    assert "private data" not in json.dumps(row)
+    assert gaps(result) == {"packed_capture_unavailable"}
+    assert hits(result)[POSITION]["violations"] == 2
+
+
+def test_packed_prefixes_and_rollback(tmp_path):
+    from tensorquill import evidence as ev
+
+    clean = record(tmp_path, note())
+    bad = record(tmp_path, note(range(5)), note(labels=None))
+    rows = [dict(clean, attempt=101, step=0), dict(bad, attempt=101, step=1, step_skipped=True),
+            dict(bad, attempt=101, step=900, schema_version=2, record="scalars", seq=0, scalars={"x": 1.}),
+            dict(clean, attempt=77, step=1)]
+    judge = ev.RankJudge()
+    for end, row in enumerate(rows, 1):
+        if judge.feed([row]) == "start_over":
+            judge = ev.RankJudge()
+            judge.feed(rows[:end])
+        expected = tq.build_evidence(rows[:end])
+        assert judge.evidence() == expected
+        replay = ev.RankJudge()
+        replay.feed_all(lambda: iter([rows[:1], rows[1:end]]))
+        assert replay.evidence() == expected
+        if end in (2, 3):
+            hit = hits(expected)[POSITION]
+            assert hit["step"] == 1 and hit["attempt"] == 101 and hit["step_skipped"]
+            hit.clear()
+            assert hits(judge.evidence())[POSITION]["violations"] == 2
+    assert not hits(expected) and not gaps(expected)
+    old = dict(clean, data={"batches": 1})
+    assert all(tq.build_evidence([old])["kind_checks"][k]["value"] == "not_configured" for k in (POSITION, FIRST, PAD))
+
+
+def test_packed_readers_keep_the_affected_note(tmp_path):
+    from tensorquill import evidence as ev, judge, mcp_server
+
+    row = record(tmp_path, note(), note(range(5)))
+    path = tmp_path / "packed.rank0.jsonl"
+    path.write_text(json.dumps(row) + "\n")
+    result = tq.build_evidence(path)
+    report = judge.report_from_evidence(result, attempt=row["attempt"], last_step=0, steps=1)
+    for text in (report["incidents"][0]["sentence"], ev.incident_summary(result)):
+        assert all(word in text for word in ("rank 0", "step 0", "microbatch 1", str(row["attempt"]), "reset"))
+    target = tmp_path / "packed.evidence.json"
+    updates = []
+    ev.watch(path, target, polls=1, on_update=lambda fresh, _: updates.append(fresh))
+    assert hits(updates[0]) == hits(result)
+    source = mcp_server.Source(target)
+    detail = mcp_server.get_incident(source, {"id": POSITION + "@0"})
+    assert detail["incident"] == hits(result)[POSITION]
+    folder = tmp_path / "packed" / "rank=0"
+    part = folder / f"attempt={row['attempt']}"
+    part.mkdir(parents=True)
+    (part / "part-00000000-00000000.parquet").touch()
+    report["checked"].remove(POSITION)
+    (folder / "incidents.json").write_bytes(judge.report_body(report))
+    assert ev.read_server_report(folder)["state"] == "unusable"
+
+
+def test_packed_real_store_and_duplicate_delivery(tmp_path, monkeypatch):
+    from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
+    from tensorquill import flight
+    from test_scalar_store_seams import _Server
+    from test_judge_worker import _rank_differences
+
+    if not (HAS_BINARY and HAS_PYARROW):
+        pytest.skip("needs the server binary and pyarrow")
+    monkeypatch.delenv("TENSORQUILL_TOKEN", raising=False)
+    records = tmp_path / "records"
+    records.mkdir()
+    faulty = padded([7, 8, 9, 10, 2, 2, X])
+    faulty["batch"]["position_ids"] = torch.arange(7).view(1, 7)
+    row = record(records, note(), faulty, note(packed={"position_policy": "reset"}))
+    path = next(records.glob("*.jsonl")).rename(records / "packed.rank0.jsonl")
+    store = tmp_path / "flight"
+    server = _Server(store)
+    try:
+        for delivery in range(2):
+            if delivery:
+                flight.offset_path(path).unlink()
+            assert flight.send_file(path, server.endpoint, "packed", 0, timeout=60)
+    finally:
+        server.close()
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    for origin, destination in ((empty, store), (records, tmp_path / "folder")):
+        served = Served(tmp_path, origin, destination)
+        try:
+            served.wait_for(lambda: judged(served.store, "packed", {0: 0}), "packed note judged")
+            [stored] = tq.load_records(destination / "runs/packed", all_attempts=True)
+            assert stored["data"] == row["data"]
+            assert _rank_differences(served, "packed", 0, path) == []
+            report = served.get("/v1/runs/packed/ranks/0/report")[1]
+            assert set(hits(report)) == {POSITION, FIRST, PAD}
+            assert all(i["mb"] == i["train_mb"] == 1 for i in hits(report).values())
+            assert gaps(report) == {"packed_layout_missing", "packed_padding_unknown"}
+        finally:
+            assert served.stop() == 0, served.said()
+
+
+def test_phase_rank_and_attempt_are_local(tmp_path):
+    from tensorquill import evidence as ev
+    from tensorquill.trigger import Trigger
+
+    sinks = [tq.MemorySink(), tq.MemorySink()]
+    with tq.init(torch.nn.Linear(2, 1), run_id="packed", sink=sinks[0], auto_step=False) as a, \
+            tq.init(torch.nn.Linear(2, 1), run_id="packed", sink=sinks[1], auto_step=False) as b:
+        a.data([1], **note())
+        with a.phase("eval"):
+            a.data([2], **note(range(5)))
+        with b.not_a_step():
+            b.data([0], **note(range(5)))
+        b.data([0], **note())
+        a.data([3], **note(packed={"position_policy": "reset"}))
+        a.data([4], **note(range(5), labels=[7, 8, 9, 10, 2]))
+        b.step()
+        a.step(skipped=True)
+    one = tq.build_evidence([dict(sinks[0].records[0], rank=1, attempt=101)])
+    other = tq.build_evidence([dict(sinks[1].records[0], rank=0, attempt=202)])
+    assert not hits(other) and not gaps(other)
+    assert set(hits(one)) == {POSITION, FIRST}
+    assert all((i["mb"], i["train_mb"], i["step_skipped"]) == (3, 2, True) for i in hits(one).values())
+    groups = ev.combine_rank_evidence({0: other, 1: one})["incident_groups"]
+    assert {(g["incident"]["attempt"], g["incident_rank"]) for g in groups if g["kind"] in hits(one)} == {(101, 1)}
+    assert {u["kind"] for u in Trigger(command="unused")._collect(one, None)} >= {POSITION, FIRST}
+
+
+def test_unavailable_inputs_do_not_override_other_comparisons(tmp_path):
+    wrong = note(labels=[7, 8, 9, 10, 2])
+    wrong["batch"]["position_ids"] = torch.ones(1, 5)
+    mask = note(loss_mask=[1, 1, 1, 2, 1])
+    no_shift = note(shift_labels=[8, 9, 10, 2, X])
+    no_shift["batch"]["shift_labels"] = None
+    unknown = dict(note(), shift_labels=None)
+    row = record(tmp_path, wrong, mask, no_shift, unknown, note(attention_mask=[0., 0., 0., 0., 0.]))
+    a, b, c, d, e = row["data"]["packed"]
+    assert a["position"]["reasons"] == ["packed_positions_invalid"]
+    assert a["first_token"]["violations"] == 1
+    for item in b, c, d:
+        assert item["first_token"]["reasons"] == ["packed_targets_invalid"]
+        assert item["position"]["checked"] == 5
+    assert e["padding"]["reasons"] == ["packed_attention_invalid"]
+    assert set(hits(tq.build_evidence([row]))) == {FIRST}
+
+
+def test_partial_rows_keep_measurable_sites(tmp_path):
+    value = note(range(5), labels=[7, 8, 9, 10, 2])
+    value["batch"] = {k: v.repeat(2, 1) for k, v in value["batch"].items()}
+    row = record(tmp_path, value)
+    [item] = row["data"]["packed"]
+    assert item["position"] == dict(checked=5, violations=2, reasons=["packed_layout_missing"])
+    assert item["first_token"] == dict(checked=1, violations=1, reasons=["packed_layout_missing"])
+    assert item["padding"]["reasons"] == ["packed_padding_unknown"]
+    assert set(hits(tq.build_evidence([row]))) == {POSITION, FIRST}
+
+
+def test_only_the_planted_slot_adds_cross_entropy(tmp_path):
+    logits = torch.zeros(1, 5, 16)
+    control = note()
+    fn = torch.nn.functional.cross_entropy
+    for labels, started in (([7, 8, 9, X, 2], False), ([7, 8, 9, 10, 2], True)):
+        batch = note(labels=labels)
+        losses = fn(logits[:, :-1].flatten(0, 1), batch["batch"]["labels"][0, 1:], reduction="none")
+        assert (losses > 0).tolist() == [True, True, started, True]
+        result = tq.build_evidence([record(tmp_path, control, batch)])
+        assert (FIRST in hits(result)) == started

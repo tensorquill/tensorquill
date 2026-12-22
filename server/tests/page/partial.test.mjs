@@ -54,6 +54,30 @@ function degraded(checks) {
 }
 
 export const tests = {
+  "packed checks keep independent gaps beside findings"() {
+    const kinds = ["packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"];
+    const codes = ["note_missing", "identity_invalid", "layout_missing", "layout_untrusted", "layout_invalid",
+      "policy_unknown", "positions_missing", "positions_invalid", "targets_missing", "targets_invalid",
+      "target_conflict", "padding_unknown", "attention_invalid", "padding_conflict", "capture_unavailable", "record_invalid"];
+    for (const kind of kinds) {
+      const hit = { kind, rank: 1, attempt: 101, step: 7, mb: 3, train_mb: 2, reason: "wrong reset" };
+      equal(L.classOf(hit), "invariant");
+      equal(L.seriesFor(hit), L.seriesFor({ kind: "loss_mask_empty" }));
+      for (const text of ["1", "101", "7", "microbatch 2", "wrong reset"]) check(L.incidentSentence(hit).includes(text), text);
+      const gaps = codes.map(code => ({ check: "packed_" + code, reason: "missing " + code, kinds: [kind] }));
+      const clean = { rank: 0, kind_checks: Object.fromEntries(kinds.map(k => [k, { value: "checked" }])) };
+      const mixed = { rank: 1, kind_checks: { ...clean.kind_checks, [kind]: { value: "unavailable" } }, not_checked: gaps };
+      const parts = L.checkedParts([clean, mixed], []);
+      equal(parts.clear.includes(kind), false);
+      const fired = L.checkedParts([clean, mixed], [hit]).fired[0];
+      for (const gap of gaps) {
+        check(parts.notChecked[0].reason.includes(gap.reason), gap.check);
+        check(fired.reason.includes(gap.reason), gap.check);
+      }
+      check(parts.outdated, "an incomplete report cannot show a healthy verdict");
+      equal(L.checkedParts([clean, { rank: 1, kind_checks: {} }], []).clear, []);
+    }
+  },
   "loss_weighting_requires_current_reports_and_shows_every_refusal"() {
     const kind = "loss_weighting_mismatch";
     const hit = { kind, step: 2, observed: 1.25, expected: 1.85, objective: "token_mean", tolerance: 0.0000026, name: "<b>nll</b>" };

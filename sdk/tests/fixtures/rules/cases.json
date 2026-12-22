@@ -53655,6 +53655,65 @@
     "step": 0
    }
   },
+  "packed_missing_reset": {
+   "expected": {
+    "incident": {
+     "affected_microbatches": 1,
+     "alignment": "model",
+     "attempt": 101,
+     "checked": 5,
+     "kind": "packed_position_mismatch",
+     "mb": 0,
+     "position_policy": "reset",
+     "rank": 1,
+     "reason": "positions disagree with the reset policy",
+     "step": 7,
+     "step_skipped": null,
+     "total_violations": 2,
+     "train_mb": 0,
+     "violations": 2
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "attempt": 101,
+     "data": {
+      "batches": 1,
+      "packed": [
+       {
+        "alignment": "model",
+        "first_token": {
+         "checked": 1,
+         "reasons": [],
+         "violations": 0
+        },
+        "mb": 0,
+        "padding": {
+         "checked": 0,
+         "reasons": [],
+         "violations": 0
+        },
+        "padding_side": "none",
+        "position": {
+         "checked": 5,
+         "reasons": [],
+         "violations": 2
+        },
+        "position_policy": "reset",
+        "source": "lengths",
+        "train_mb": 0
+       }
+      ],
+      "train_batches": 1
+     },
+     "microbatches": 1,
+     "rank": 1,
+     "step": 7
+    }
+   ],
+   "says": "The second span starts at column 3. Positions 3 and 4 should be 0 and 1."
+  },
   "score_above": {
    "expected": {
     "display": "score 49.6",

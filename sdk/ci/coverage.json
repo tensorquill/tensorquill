@@ -13898,7 +13898,34 @@
       "tests/test_incident_batches.py::test_truncation_markers_must_match_the_retained_identity_and_note_total",
       "tests/test_incident_batches.py::test_mcp_preserves_an_unreadable_stop_and_the_last_stored_step",
       "tests/test_incident_batches.py::test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit",
-      "tests/test_incident_batches.py::test_conflicting_saved_batches_withhold_only_the_ambiguous_rank"
+      "tests/test_incident_batches.py::test_conflicting_saved_batches_withhold_only_the_ambiguous_rank",
+      "tests/test_packed_targets.py::test_missing_reset_uses_original_lengths",
+      "tests/test_packed_targets.py::test_position_offsets_need_independent_origin",
+      "tests/test_packed_targets.py::test_first_token_is_ineligible",
+      "tests/test_packed_targets.py::test_shifted_targets_are_read_once",
+      "tests/test_packed_targets.py::test_padding_uses_real_extent",
+      "tests/test_packed_targets.py::test_mask_conflict_is_local",
+      "tests/test_packed_targets.py::test_packed_capture_isolated",
+      "tests/test_packed_targets.py::test_partial_note_keeps_other_findings",
+      "tests/test_packed_targets.py::test_corrupt_counts_cannot_hide_independent_checks",
+      "tests/test_packed_targets.py::test_packed_batch_read_failure_does_not_escape",
+      "tests/test_packed_targets.py::test_packed_prefixes_and_rollback",
+      "tests/test_packed_targets.py::test_packed_readers_keep_the_affected_note",
+      "tests/test_packed_targets.py::test_phase_rank_and_attempt_are_local",
+      "tests/test_packed_targets.py::test_unavailable_inputs_do_not_override_other_comparisons",
+      "tests/test_packed_targets.py::test_partial_rows_keep_measurable_sites",
+      "tests/test_packed_targets.py::test_only_the_planted_slot_adds_cross_entropy",
+      "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[packed control]",
+      "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[packed violations]",
+      "tests/test_golden.py::test_the_python_detectors_still_give_the_golden_file[packed unavailable]",
+      "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[packed control]",
+      "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[packed violations]",
+      "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[packed unavailable]",
+      "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[packed control]",
+      "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[packed violations]",
+      "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[packed unavailable]",
+      "tests/test_detector_rules_cases.py::test_an_evidence_case_gives_what_the_page_expects[packed_missing_reset]",
+      "tests/test_capture_never_raises.py::test_unreadable_batch_keeps_the_next_note_and_partial_coverage"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -15053,7 +15080,8 @@
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
-        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery"
+        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
       ]
     },
     {
@@ -16977,7 +17005,8 @@
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
-        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery"
+        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
       ]
     },
     {
@@ -18332,7 +18361,8 @@
         "tests/test_run_manifest.py::test_dataset_reader_plan_reaches_run_detail",
         "tests/test_resume_progress.py::test_restored_progress_survives_the_real_store",
         "tests/test_training_loss.py::test_training_loss_survives_the_real_store",
-        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery"
+        "tests/test_loss_weighting.py::test_real_store_weighting_and_duplicate_flight_delivery",
+        "tests/test_packed_targets.py::test_packed_real_store_and_duplicate_delivery"
       ]
     },
     {

@@ -483,6 +483,18 @@ def evidence_cases():
     other = [{**r, "rank": 1, **({"grads_not_read": {"c": "a nested tensor"}} if r["step"] == 0 else {})}
              for r in ({k: v for k, v in r.items() if k != "grads_not_read"} for r in unread)]
     return {
+        "packed_missing_reset": {
+            "part": "evidence", "says": "The second span starts at column 3. Positions 3 and 4 should be 0 and 1.",
+            "records": [dict(step=7, rank=1, attempt=101, microbatches=1,
+                             data=dict(batches=1, train_batches=1, packed=[
+                                 dict(mb=0, train_mb=0, source="lengths", position_policy="reset", padding_side="none",
+                                      alignment="model", position=dict(checked=5, violations=2, reasons=[]),
+                                      first_token=dict(checked=1, violations=0, reasons=[]),
+                                      padding=dict(checked=0, violations=0, reasons=[]))]))],
+            "expected": {"incident": dict(kind="packed_position_mismatch", rank=1, attempt=101, step=7,
+                                          step_skipped=None, mb=0, train_mb=0, position_policy="reset",
+                                          alignment="model", checked=5, violations=2, affected_microbatches=1,
+                                          total_violations=2, reason="positions disagree with the reset policy")}},
         "loss_weighting_mean_of_means": {
             "part": "evidence", "says": "100 targets at 0.5 and 900 at 2 have mean 1.85. Equal microbatch weights give 1.25.",
             "records": [{"step": 1, "training_loss": {"name": "nll", "value": 1.25, "contributions": 2},

@@ -81,3 +81,26 @@ def test_completion_only_sequences_under_the_sequence_end_policy():
     batch = DataCollatorForLanguageModeling(pad_token_id=PAD)([kept, masked])
     got = counts(batch, spec)
     assert (got["eligible"], got["supervised"], got["masked"]) == (2, 1, 1)
+
+
+def test_packed_targets_use_the_collator_input_lengths(tmp_path):
+    from transformers import DataCollatorWithFlattening
+    from test_packed_targets import POSITION, hits, gaps, record
+    import tensorquill as tq
+
+    examples = [{"input_ids": [1, 2, 3]}, {"input_ids": [4, 5]}]
+    lengths = [len(row["input_ids"]) for row in examples]
+    flat = DataCollatorWithFlattening(return_flash_attn_kwargs=True)(examples)
+    packed = DataCollatorForLanguageModeling(pad_token_id=5, padding_free=True)(
+        [{"input_ids": [1, 2, 3, 4, 5], "seq_lengths": lengths}])
+    assert "seq_lengths" not in packed and "attention_mask" not in packed
+    control = {"position_policy": "reset", "offsets": [flat["cu_seq_lens_q"].tolist()],
+               "offset_source": "independent"}
+    bad = {"position_policy": "reset", "lengths": [lengths]}
+    assert not gaps(tq.build_evidence([record(tmp_path, dict(batch=flat, packed=control))]))
+    packed["position_ids"][0, 3:] += 3
+    row = record(tmp_path, dict(batch=flat, packed=control), dict(batch=packed, packed=bad),
+                 dict(batch=packed, packed={"position_policy": "reset"}))
+    result = tq.build_evidence([row])
+    assert set(hits(result)) == {POSITION} and hits(result)[POSITION]["mb"] == 1
+    assert "packed_layout_untrusted" in gaps(result)

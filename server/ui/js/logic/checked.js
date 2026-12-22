@@ -1,5 +1,5 @@
 import { formatStep, plural, rankList } from "./words.js";
-import { CLASSES, classOf } from "./kinds.js";
+import { CLASSES, classOf, PACKED_KINDS } from "./kinds.js";
 import { currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, unreportedRanks, withEarlier } from "./reports.js";
 
 export function checkedShapes(fired) {
@@ -105,6 +105,7 @@ export function checkedParts(reports, incidents, status) {
   };
   describe(weighting, "Loss weighting, ");
   const weightGaps = new Set();
+  const packedGaps = new Map();
   const mismatch = "loss_weighting_mismatch";
   for (const gap of weighting?.not_checked || []) {
     weightGaps.add(reasonOf(gap) + " at step " + gap.step + (Array.isArray(gap.ranks) && gap.ranks.length ? " (" + rankList(gap.ranks) + ")" : ""));
@@ -118,6 +119,10 @@ export function checkedParts(reports, incidents, status) {
   const note = (kind, rank, value, reason) => {
     if (!kinds.has(kind)) kinds.set(kind, { kind, values: new Map() });
     const entry = kinds.get(kind);
+    if (PACKED_KINDS.includes(kind) && value !== "checked" && value !== "not_configured") {
+      if (!packedGaps.has(kind)) packedGaps.set(kind, new Set());
+      packedGaps.get(kind).add(reason || "Packed evidence is incomplete.");
+    }
     if (!entry.values.has(rank) || value !== "checked") entry.values.set(rank, { value, reason });
   };
   reports.forEach((report, at) => {
@@ -153,6 +158,12 @@ export function checkedParts(reports, incidents, status) {
       for (const kind of Array.isArray(entry && entry.kinds) ? entry.kinds : []) note(kind, rank, "not_checked", reasonOf(entry));
     }
   });
+  for (const kind of PACKED_KINDS) {
+    if (!kinds.has(kind)) continue;
+    reports.forEach((report, at) => {
+      if (!report?.kind_checks?.[kind]) note(kind, report?.rank ?? at, "unknown", "Packed checks are absent from a rank report.");
+    });
+  }
   if (kinds.has(mismatch)) reports.forEach((report, at) => {
     if (report && !report.kind_checks?.[mismatch]) note(mismatch, report.rank ?? at, "unknown", "The report predates the loss weighting check.");
   });
@@ -167,6 +178,7 @@ export function checkedParts(reports, incidents, status) {
       if (kind === "non_finite" && lossGaps.size) entry.reason = [...lossGaps].join("; ");
       if (kind === "non_finite" && laterLosses.length) entry.detail = laterLosses.join("; ");
       if (kind === mismatch && weightGaps.size) entry.reason = [...weightGaps].join("; ");
+      if (packedGaps.has(kind)) entry.reason = [...packedGaps.get(kind)].join("; ");
       fired.push(entry);
       continue;
     }
@@ -178,12 +190,14 @@ export function checkedParts(reports, incidents, status) {
     const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[entry.value] || entry.value.replace(/_/g, " ")))];
     if (kind === "non_finite") for (const reason of lossGaps) if (!reasons.includes(reason)) reasons.push(reason);
     if (kind === mismatch) for (const reason of weightGaps) if (!reasons.includes(reason)) reasons.push(reason);
+    for (const reason of packedGaps.get(kind) || []) if (!reasons.includes(reason)) reasons.push(reason);
     const ranks = off.map(([rank]) => rank).sort((a, b) => a - b);
     notChecked.push({ kind, reason: reasons.join("; "), value: off[0][1].value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
   const byName = (a, b) => (a.kind || a).localeCompare(b.kind || b);
   return { fired: fired.sort(byName), clear: clear.sort(byName), notChecked: notChecked.sort(byName),
     ...(details.length ? { weighting: details } : {}),
+    ...(packedGaps.size ? { outdated: "Packed checks have incomplete evidence." } : {}),
     ...(outdated ? { outdated: "The report predates the training loss verdict." } : {}) };
 }
 

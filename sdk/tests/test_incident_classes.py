@@ -27,6 +27,7 @@ WATCHDOG_RS = Path(__file__).resolve().parents[2] / "server" / "src" / "watchdog
 EXPECTED = {
     "invariant": [
         "stalled_weights", "repeated_steps", "loss_scale_trouble", "data_stalled", "epoch_order_repeated",
+        "packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised",
         "loss_mask_empty", "frozen_weights_changed", "reply_terminator_masked", "duplicate_batches", "non_finite", "loss_weighting_mismatch", "replica_drift", "hardware_errors",
         "collective_hang", "collective_desync", "traincheck_violation", "replica_activation_mismatch",
     ],
@@ -58,7 +59,7 @@ def test_every_kind_has_the_class_its_rule_supports():
 
 def test_the_table_has_every_kind_reported_and_no_other():
     every = set(ev.SERVER_KINDS) | STREAM_KINDS | PYTHON_ONLY
-    assert len(every) == 40
+    assert len(every) == 43
     assert set(ev.INCIDENT_CLASSES) == every
 
 

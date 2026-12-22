@@ -873,6 +873,12 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
             f"Empty loss mask at step {incident['step']} on {mb_text}{conv}{rev}: "
             f"real input tokens had 0 effective supervised targets ({scope_text}){more}"
         )
+    if kind in ("packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"):
+        skipped = " (update skipped)" if incident.get("step_skipped") else ""
+        return (f"Packed data on rank {incident.get('rank')}, attempt {incident.get('attempt')}, "
+                f"step {incident.get('step')}{skipped}, training microbatch {incident.get('train_mb')} "
+                f"(note {incident.get('mb')}): {incident.get('reason')} "
+                f"({incident.get('violations')} of {incident.get('checked')} sites)")
     if kind == "reply_terminator_masked":
         where = (f" (microbatch {incident['first_microbatch']})"
                  if isinstance(incident.get("first_microbatch"), int) else "")
