@@ -963,3 +963,25 @@ def test_an_exception_from_a_signal_handler_comes_out_of_the_call_and_capture_go
     # Every step but the one the exception cut short (taken back, its count with it), whose record is not written.
     expected = list(range(6 if call == "record_grads" else 5))
     assert [r["step"] for r in sink.records if "seq" not in r] == expected
+
+
+def test_unreadable_batch_keeps_the_next_note_and_partial_coverage():
+    class Broken(dict):
+        def get(self, name, default=None):
+            if name == "labels":
+                raise RuntimeError("private batch contents")
+            return super().get(name, default)
+
+    sink = tensorquill.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with tensorquill.init(nn.Linear(1, 1), sink=sink, auto_step=False, quiet=True) as session:
+            session.data([0], batch=Broken())
+            session.data([1], batch={"labels": torch.tensor([[1, 2]])})
+            session.step()
+    [row] = sink.records
+    assert row["data"]["batches"] == 2
+    assert row["data"]["batches_counted"] == row["data"]["loss_tokens"] == 1
+    assert row["data"]["coverage_complete"] is False
+    assert "private batch contents" not in str(row)
+    assert tensorquill.build_evidence([row])["kind_checks"]["loss_mask_empty"]["value"] == "unavailable"

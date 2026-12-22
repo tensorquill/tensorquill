@@ -3008,13 +3008,16 @@ class Session:
                     defer_device=True,
                 )
             elif batch is not None:
-                stats = batch_token_stats(
-                    batch,
-                    shift_labels=shift_labels,
-                    ignore_index=ignore_index,
-                    pad_token_id=pad_token_id,
-                    defer_device=True,
-                )
+                try:
+                    stats = batch_token_stats(
+                        batch,
+                        shift_labels=shift_labels,
+                        ignore_index=ignore_index,
+                        pad_token_id=pad_token_id,
+                        defer_device=True,
+                    )
+                except Exception:
+                    _warn("TensorQuill could not read token counts for this batch.", stacklevel=3)
         ref: Mapping[str, Any] | None = None
         if isinstance(batch_ref, Mapping):
             ref = dict(batch_ref)
