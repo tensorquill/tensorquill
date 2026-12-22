@@ -35,7 +35,12 @@ pub(super) struct Shared {
     fd: std::os::fd::RawFd,
 }
 
+/// What an HTTP/2 client sends first (RFC 9113, section 3.4).
+const HTTP2_PREFACE: &[u8] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
+
 struct ConnState {
+    /// How many of the connection's first bytes are [`HTTP2_PREFACE`]'s; none once one is not.
+    http2: Option<usize>,
     /// Requests whose answer has not been written to the socket yet (taken whole and flushed).
     in_flight: usize,
     /// When the connection last became idle: at its accept, and at each answer's end.
@@ -78,6 +83,19 @@ struct ConnState {
 }
 
 impl ConnState {
+    /// Whether the client has now sent the whole of [`HTTP2_PREFACE`], `bytes` being the next it sent: from there
+    /// axum's `serve` would speak HTTP/2 (hyper-util 0.1.21, `server/conn/auto/mod.rs`, `ReadVersion`), since tonic
+    /// builds hyper-util with it. The read API does not: the phases here are those of an HTTP/1.1 connection, and
+    /// until Dec 22, 2026 an HTTP/2 client that took nothing was never closed, and one that was gone kept its place.
+    fn starts_http2(&mut self, bytes: &[u8]) -> bool {
+        self.http2 = self.http2.and_then(|seen| {
+            let rest = &HTTP2_PREFACE[seen..];
+            let n = rest.len().min(bytes.len());
+            (bytes[..n] == rest[..n]).then_some(seen + n)
+        });
+        self.http2 == Some(HTTP2_PREFACE.len())
+    }
+
     /// A request is owed that the service has not begun: a head read whole and not begun, or one begun.
     fn head_owed(&self) -> bool {
         self.in_head || self.heads_read > self.heads_begun
@@ -355,6 +373,7 @@ impl TimedIo {
             #[cfg(unix)]
             fd: std::os::fd::AsRawFd::as_raw_fd(&stream),
             state: std::sync::Mutex::new(ConnState {
+                http2: Some(0),
                 in_flight: 0,
                 idle_since: now,
                 head_since: None,
@@ -433,6 +452,12 @@ impl AsyncRead for TimedIo {
                         return Poll::Pending;
                     }
                 } else {
+                    if state.starts_http2(&buf.filled()[before..]) {
+                        return Poll::Ready(Err(std::io::Error::new(
+                            std::io::ErrorKind::InvalidData,
+                            "HTTP/2, which the read API does not speak",
+                        )));
+                    }
                     state.count_heads(&buf.filled()[before..]);
                     if state.in_flight == 0 && state.head_since.is_none() {
                         state.head_since = Some(Instant::now());

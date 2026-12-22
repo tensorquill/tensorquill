@@ -141,7 +141,8 @@
 //! Content-Security-Policy in place of the bare `frame-ancestors 'none'` one. Without it those paths are `404` as
 //! before.
 //!
-//! The stack is axum 0.8.9 with `http1` and `tokio` only (D9): one fallback handler routes every request
+//! The stack is axum 0.8.9 with `http1` and `tokio` only (D9), and HTTP/1.1 is all it speaks: a client that starts
+//! HTTP/2 without TLS is closed with no answer (`connection.rs`). One fallback handler routes every request
 //! by its path, the query string is read with `url::form_urlencoded` and JSON is written by serde_json (`read::Json`).
 //! A request hyper cannot parse at all is answered by hyper itself, without the JSON error or the framing
 //! headers.
