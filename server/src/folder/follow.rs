@@ -112,6 +112,7 @@ use std::time::{Duration, Instant};
 
 use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
 use arrow::record_batch::RecordBatch;
+use aws_lc_rs::digest::{Context, SHA256};
 use futures::FutureExt;
 use serde_json::{json, Value};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
@@ -435,8 +436,8 @@ fn read_range(file: &mut std::fs::File, from: u64, to: u64) -> std::io::Result<V
     Ok(data)
 }
 
-/// Feeds `[from, to)` of `file` to `fingerprint`, a block at a time, nothing kept.
-fn feed_range(file: &mut std::fs::File, from: u64, to: u64, fingerprint: &mut Fingerprint) -> std::io::Result<()> {
+/// Gives `[from, to)` of `file` to `feed` a block at a time, nothing kept.
+fn feed_range(file: &mut std::fs::File, from: u64, to: u64, mut feed: impl FnMut(&[u8])) -> std::io::Result<()> {
     use std::io::{Seek, SeekFrom};
     file.seek(SeekFrom::Start(from))?;
     let mut block = vec![0u8; 1024 * 1024];
@@ -447,7 +448,7 @@ fn feed_range(file: &mut std::fs::File, from: u64, to: u64, fingerprint: &mut Fi
         if got == 0 {
             break;
         }
-        fingerprint.feed(&block[..got]);
+        feed(&block[..got]);
         at += got as u64;
     }
     Ok(())
@@ -515,7 +516,7 @@ fn read_from(
         }
         Some(at) if at + 1 - offset <= max_line => Ok(Read::Lines(read_range(file, offset, at + 1)?)),
         Some(at) => {
-            feed_range(file, offset, at + 1, &mut fingerprint)?;
+            feed_range(file, offset, at + 1, |block| fingerprint.feed(block))?;
             Ok(Read::Oversize(at + 1, fingerprint))
         }
     }
@@ -1063,7 +1064,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// The records file's `source_id` (lane S2, `proof.rs`): the hex SHA-256 of its first unit, its first line with
-    /// its newline (plain) or its first member's bytes (gzip), read once per epoch.
+    /// its newline (plain) or its first member's bytes (gzip), read once per epoch, a block at a time: a first line may
+    /// be one longer than `max_line_bytes`, left out and never held.
     /// `whole` for a gzip form whose members are all there: a first one that is cut is a unit too.
     async fn source_id(&mut self, whole: bool) -> Result<String, String> {
         if let Some((epoch, source)) = &self.source {
@@ -1083,7 +1085,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     find_newline(&mut file, 0, size)?.map(|at| at + 1)
                 };
                 let Some(end) = end else { return Ok(None) };
-                Ok(Some(hex(&sha256(&read_range(&mut file, 0, end)?))))
+                let mut hash = Context::new(&SHA256);
+                feed_range(&mut file, 0, end, |block| hash.update(block))?;
+                Ok(Some(hex(hash
+                    .finish()
+                    .as_ref()
+                    .try_into()
+                    .expect("a SHA-256 is 32 bytes"))))
             })
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?
@@ -1822,7 +1830,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     gz::MEMBER_MOST_BYTES,
                 )?;
                 if read.end > offset {
-                    feed_range(&mut file, offset, read.end, &mut fingerprint)?;
+                    feed_range(&mut file, offset, read.end, |block| fingerprint.feed(block))?;
                     return Ok((read, fingerprint, None));
                 }
                 let searched = offset::fingerprint_of(&mut file, size)?;
