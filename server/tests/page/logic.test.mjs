@@ -818,6 +818,27 @@ export const tests = {
       { dot: false, text: "Stalled, read 3 s ago, read again every 5 s while this tab shows" });
   },
 
+  "the judge's last word on a run is in once its reports reach the stored steps and the status holds what follows them"() {
+    const rank = (n, last, report) => ({ rank: n, last_step: last, report });
+    const owes = (ranks, status) => L.judgeOwes(L.joinRanks(ranks, { ranks: ranks.map(({ rank, last_step }) => ({ rank, last_step, attempt: 1 })), ...status }), status);
+    const whole = [rank(0, 9, { attempt: 1, last_step: 9 }), rank(1, 7, { attempt: 1, last_step: 7 })];
+    const unknown = (...ranks) => ({ run_state: { state: "unknown", reasons: [{ code: "ranks_unknown", state: "unknown", ranks }] } });
+    equal([owes(whole, {}), owes([], {}), owes([rank(0, null, null)], {})], [false, false, false]);
+    for (const behind of [[whole[0], rank(1, 7, { attempt: 1, last_step: 6 })], [whole[0], rank(1, 7, null)], [whole[0], rank(1, 7, { attempt: 0, last_step: 7 })]]) {
+      equal(owes(behind, {}), true, JSON.stringify(behind));
+    }
+    // The server writes its status after it took a report. A rank it never saw is no word that is still to come.
+    equal([owes(whole, unknown(0, 1)), owes(whole, unknown(1, 2)), owes(whole, unknown(2))], [true, true, false]);
+    // So it does with the judge's comparison of the ranks, which follows the reports.
+    const compared = (covers) => ({ replica: { covers } });
+    equal([owes(whole, compared({ 0: [1, 9], 1: [1, 6] })), owes(whole, compared({ 0: [1, 9] })), owes(whole, compared({ 0: [1, 9], 1: [1, 7] }))], [true, true, false]);
+    // A rank whose capture stopped has no current report, and its stored steps are judged like any other's.
+    const stopped = { capture_stopped: { reason: "disk" }, rank: 0, attempt: 1 };
+    equal([5, 9].map((last) => L.judgeOwes([{ ...rank(0, 9, { attempt: 1, last_step: last }), entry: stopped }], unknown(0))), [true, false]);
+    const behind = [rank(0, 9, null)];
+    equal([L.waitsForJudge(behind, null, 0), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS - 1), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS)], [true, true, false]);
+  },
+
   "the read line never says live while reads fail"() {
     const now = 1_000_000;
     let words = L.freshnessWords({ state: "active", live: true, readMs: now - 3000, now });

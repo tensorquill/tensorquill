@@ -289,4 +289,56 @@ export const tests = {
     const ranks = await page.open({ view: "ranks", run: "raised" }, { polls: false });
     equal(ranks.text(".rank-state"), "Finished, closed by an exception (RuntimeError)");
   }),
+
+  "an open page reads a run that has finished on until the judge's reports reach its last stored step": onOpenPage(async (page) => {
+    const late = { ...NAN, step: 7, sentence: "NaN at step 7 in the total gradient norm." };
+    const news = { run: [".verdict", /^Unhealthy: /], runs: [".headline", /^1 of 1 run needs a look/], incident: [".ribbon", /NaN/] };
+    for (const view of Object.keys(news)) {
+      const run = "judged-late-" + view;
+      const seen = view === "incident" ? [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }] : [];
+      // The judge is five steps behind when the run ends, as every judge is a little.
+      let judge = { judged: 4, incidents: seen };
+      const listed = () => ({ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: judge.judged, incidents: {} });
+      page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [listed()] } : runAnswers(run, { state: "finished", ...judge })(path));
+      const { shell, text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+      const line = text(".freshness");
+      judge = { judged: 9, incidents: [...seen, late], runState: "unhealthy" };
+      const [place, said] = news[view];
+      await page.until(() => said.test(text(place)), () => "the judge has reported a NaN at step 7 since the run finished; the open " + view + " view still shows " +
+        JSON.stringify(text(place)));
+      check(line.includes("read again every 5 s while this tab shows"), view + " view, before: " + line);
+      await page.until(() => !shell.shown().live, () => view + " view still reads a run that is judged whole");
+      check(!text(".freshness").includes("read again"), view + " view, after: " + text(".freshness"));
+    }
+  }),
+
+  "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
+    const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
+    for (const view of ["run", "runs", "incident"]) {
+      const run = "judged-never-" + view;
+      const route = { view, run, key: L.incidentKeys(seen)[0] };
+      let judged = null;
+      page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: judged, incidents: {} }] }
+        : runAnswers(run, { state: "finished", judged, incidents: seen })(path));
+      let opened;
+      const at = (minutes, body) => atFixedClock(NOW + minutes * 60000, body);
+      const wanted = (goesOn, what) => {
+        equal(Boolean(opened.shell.shown().live), goesOn, view + " view, " + what);
+        equal(opened.text(".freshness").includes("read again"), goesOn, view + " view, " + what + ", says that it is read again");
+      };
+      await at(0, async () => { opened = await page.open(route, { polls: false }); });
+      wanted(true, "opened");
+      await at(9, () => opened.shell.refresh());
+      wanted(true, "9 min after");
+      judged = 6;
+      await at(9.5, () => opened.shell.refresh());
+      await at(19, () => opened.shell.refresh());
+      wanted(true, "9.5 min after a report");
+      await at(20, () => opened.shell.refresh());
+      wanted(false, "10.5 min after a report");
+      await at(21, async () => { opened = await page.open(route, { polls: false }); });
+      wanted(true, "opened anew");
+    }
+  }),
 };

@@ -70,6 +70,24 @@ export function runStanding(options) {
   return { look, partial, why, judged, behind, reported, unreported, omitted, runState, stopped, mark, words };
 }
 
+// Whether the judge's last word on a run is still to come: a rank's report does not reach its last stored step, or the status does
+// not hold yet what follows the reports, the ranks judged in the run's state (`ranks_unknown`) and the ranks compared (`covers`).
+export function judgeOwes(ranks, status) {
+  const stored = (ranks || []).filter((rank) => typeof rank.last_step === "number");
+  if (!stored.every((rank) => reportMatchesAttempt(rank) && rank.report.last_step >= rank.last_step)) return true;
+  const unknown = reasonsOf(status).find((entry) => entry.code === "ranks_unknown");
+  if (unknown && stored.some((rank) => hasCurrentReport(rank) && (unknown.ranks || []).includes(rank.rank))) return true;
+  const covers = status?.replica?.covers;
+  return Boolean(covers) && stored.some(({ rank, report }) => String(covers[rank]) !== [report.attempt ?? 0, report.last_step].join());
+}
+
+export const JUDGE_WAIT_MS = 10 * 60 * 1000;
+
+// An open page reads a run that is over on for that word, until none of it has come for ten minutes.
+export function waitsForJudge(ranks, status, waitedMs) {
+  return waitedMs < JUDGE_WAIT_MS && judgeOwes(ranks, status);
+}
+
 export function verdictLines(options) {
   const { incidents, parts, first, last } = options;
   const standing = runStanding(options);

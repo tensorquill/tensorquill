@@ -2,11 +2,11 @@ import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankText, ribbonCaptionText, routeHash, serverLines,
-  stepText, verdictLines, judgeHint, lastKnown, readsAgain, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  stepText, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
-import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, unchanged } from "./common.js";
+import { breakable, capital, drawFreshness, failed, freshness, loading, markLastKnown, markShape, readsOn, unchanged } from "./common.js";
 
 const FIRST_ROWS = 10;
 const opened = new Set();
@@ -25,14 +25,14 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const goesOn = readsAgain(data.summary.state, data.status);
+  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again);
   if (again && unchanged(target, "run/" + route.run, signature(data))) {
-    ctx.read(goesOn);
+    ctx.read(data.readsOn);
     return;
   }
   if (!again) unchanged(target, "run/" + route.run, signature(data));
   draw(target, data, route, null);
-  ctx.read(goesOn);
+  ctx.read(data.readsOn);
 }
 
 let lastDrawn = null;
@@ -81,12 +81,12 @@ export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
-    readsAgain(data.summary.state, data.status), raisedLines(data.status), notStoredLines(data.status)];
+    data.readsOn, raisedLines(data.status), notStoredLines(data.status)];
 }
 
 function build(data, route, live, known, expanded) {
   const parts = checkedParts(data.reports, data.incidents, data.status);
-  const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, readsAgain(data.summary.state, data.status))];
+  const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
     status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading });
   out.push(h("h1", { class: "verdict" }, known.lead(verdict.lead)));

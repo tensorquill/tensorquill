@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, readsAgain, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
-import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
+import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
 const details = new Map();
@@ -36,20 +36,27 @@ export async function render(target, route, ctx, again) {
 
 async function fill(target, ctx, again) {
   const runs = pages.runs;
-  if (!again) draw(target, ctx, runs, null);
+  if (!again) {
+    pages.readsOn = goesOn(runs, again);
+    draw(target, ctx, runs, null);
+  }
   await readDetails(runs);
   if (!ctx.current()) return;
+  pages.readsOn = goesOn(runs, again);
   const rows = runs.map((run) => rowOf(run, null, details));
-  const shown = rows.map(({ run, view }) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, view, goesOn(run, details), pages.token]);
+  const shown = rows.map(({ run, view }) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, view, pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
-  if (!unchanged(target, "runs", [shown, failures]) || !again) draw(target, ctx, runs, null);
+  if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
   else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
-  ctx.read(runs.some((run) => goesOn(run, details)));
+  ctx.read(pages.readsOn);
 }
 
-function goesOn(run, reads) {
-  const kept = reads.get(run.run_id);
-  return readsAgain(run.state, kept && kept.status);
+function goesOn(runs, again) {
+  const each = runs.map((run) => {
+    const { summary, status } = details.get(run.run_id) || {};
+    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again);
+  });
+  return each.includes(true);
 }
 
 function readDetails(runs) {
@@ -146,7 +153,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
   lastDrawn = { ctx, runs };
   const known = lastKnown(stale, Date.now());
   const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
-  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, runs.some((run) => goesOn(run, reads || details)))];
+  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, pages.readsOn)];
   const rounding = target.querySelector("details.rounding") || roundingPanel();
   if (!rows.length) {
     view.push(
