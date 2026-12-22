@@ -409,7 +409,8 @@ pub struct WatchdogConfig {
     pub silent_floor: Duration,
     /// 0, or a finite number above 1: see [`check_silent_factor`], which the binary applies.
     pub silent_factor: f64,
-    /// A rank quiet for longer than this is `critical`; between the threshold and this it is a `warning`.
+    /// A stopped rank quiet for longer than this, or than `CRITICAL_THRESHOLDS` of its own thresholds if that is
+    /// longer, is `critical`; until then it is a `warning`. The status gives it as set, in `critical_seconds`.
     pub critical: Duration,
     /// A pause (a phase other than training) with no sign of work counts as a suspected hang
     /// after this long. A pause whose work counter moves is not limited.
