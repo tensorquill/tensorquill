@@ -195,10 +195,12 @@ export function checkedParts(reports, incidents, status) {
     notChecked.push({ kind, reason: reasons.join("; "), value: off[0][1].value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
   const byName = (a, b) => (a.kind || a).localeCompare(b.kind || b);
+  const missing = [];
+  if (outdated) missing.push("The report predates the training loss verdict.");
+  if (packedGaps.size) missing.push("Packed checks have incomplete evidence.");
   return { fired: fired.sort(byName), clear: clear.sort(byName), notChecked: notChecked.sort(byName),
     ...(details.length ? { weighting: details } : {}),
-    ...(packedGaps.size ? { outdated: "Packed checks have incomplete evidence." } : {}),
-    ...(outdated ? { outdated: "The report predates the training loss verdict." } : {}) };
+    ...(missing.length ? { outdated: missing.join(" ") } : {}) };
 }
 
 export function groupNotChecked(notChecked) {

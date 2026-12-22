@@ -61,6 +61,8 @@ export const tests = {
     const historical = L.checkedParts([old], []);
     equal(historical.notChecked.map(entry => entry.kind).sort(), [...kinds].sort());
     check(historical.outdated, "a legacy report cannot prove complete packed coverage");
+    const both = L.checkedParts([{ ...old, training_loss: {} }], []);
+    check(both.outdated.includes("Packed") && both.outdated.includes("training loss"), "retain both coverage gaps");
     const rank = { rank: 0, attempt: 1, last_step: 4, report: { attempt: 1, last_step: 2 } };
     const lag = L.runStanding({ parts: historical, incidents: [], ranks: [rank], status: { run_state: { state: "healthy" } }, last: 4 });
     check(lag.partial && lag.why.includes("3 to 4") && lag.why.includes("Packed"), "show incomplete coverage and lag");
