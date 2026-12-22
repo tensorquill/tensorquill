@@ -162,6 +162,7 @@ class _Moves:
 
     def __init__(self) -> None:
         self.parts: list[torch.Tensor] = []
+        self.pinned_only: set[int] = set()
 
     def add(self, tensor: torch.Tensor) -> int:
         self.parts.append(tensor)
@@ -333,23 +334,29 @@ def _scalars_to_cpu(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 def _data_gather(
     rows: list[Any], moves: _Moves, *, pinned: bool = True
 ) -> tuple[list[Any], list[int], list[tuple[int, list[tuple[int, int, str]]]]]:
-    """Each device's deferred token-count scalars stacked into one `int64` tensor and added to `moves`."""
-    by_device: dict[torch.device, list[tuple[int, int, str, torch.Tensor]]] = {}
+    """Stack deferred counts by device and whether a blocking fallback is allowed."""
+    by_device: dict[tuple[torch.device, bool], list[tuple[int, int, str, torch.Tensor]]] = {}
     deferred_rows: list[int] = []
     for i, row in enumerate(rows):
         if row is not None and hasattr(row, "deferred_tensors") and hasattr(row, "finalize"):
             deferred_rows.append(i)
             for mb, field, tensor in row.deferred_tensors():
-                if field.startswith("packed.") and not pinned:
-                    continue
-                by_device.setdefault(tensor.device, []).append((i, mb, field, tensor))
-    plan = [
-        (
-            moves.add(torch.stack([t.to(torch.int64).reshape(()) for _, _, _, t in entries])),
-            [(i, mb, field) for i, mb, field, _ in entries],
-        )
-        for entries in by_device.values()
-    ]
+                packed = field.startswith("packed.")
+                if not packed or pinned:
+                    by_device.setdefault((tensor.device, packed), []).append((i, mb, field, tensor))
+    # Keep packed reductions separable if staging fails after this gather. Both
+    # stacks travel in the same pinned copy on the normal path.
+    plan = []
+    for (_, packed), entries in by_device.items():
+        try:
+            index = moves.add(torch.stack([t.to(torch.int64).reshape(()) for _, _, _, t in entries]))
+        except Exception:
+            if not packed:
+                raise
+            continue  # unresolved packed keys settle as unavailable
+        if packed:
+            moves.pinned_only.add(index)
+        plan.append((index, [(i, mb, field) for i, mb, field, _ in entries]))
     return list(rows), deferred_rows, plan
 
 

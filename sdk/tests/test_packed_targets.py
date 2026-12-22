@@ -384,3 +384,37 @@ def test_only_the_planted_slot_adds_cross_entropy(tmp_path):
         assert (losses > 0).tolist() == [True, True, started, True]
         result = tq.build_evidence([record(tmp_path, control, batch)])
         assert (FIRST in hits(result)) == started
+
+
+def test_failed_pinned_copy_skips_packed_device_counts(monkeypatch):
+    from tensorquill import capture, capture_transfer
+    from test_pinned_flush import FakeCopies
+
+    # The stand-in exposes one ordinary and one packed device reduction to the same flush.
+    class Note:
+        def deferred_tensors(self):
+            return [(0, "loss_tokens", torch.tensor(3)), (0, "packed.position.violations", torch.tensor(101))]
+
+        def finalize(self, resolved):
+            return resolved
+
+    original = capture._cpu_copy
+    reads = []
+
+    def blocking(part):
+        reads.extend(part.tolist())
+        return original(part)
+
+    monkeypatch.setattr(capture, "_cpu_copy", blocking)
+    for failure in ("fail_buffer", "fail_copy"):
+        copier = FakeCopies(**{failure: lambda _: True})
+        monkeypatch.setattr(capture, "_pinned_backend", lambda device: copier)
+        with tq.init(torch.nn.Linear(1, 1), pinned_flush=True, quiet=True, sink=tq.MemorySink()) as session:
+            moves = capture_transfer._Moves()
+            gathered = capture_transfer._data_gather([Note()], moves)
+            with pytest.warns(RuntimeWarning, match="pinned"):
+                transferred = session._launch(moves)
+            assert reads == [3]
+            reads.clear()
+            assert capture_transfer._data_settle(gathered, transferred.take(None)) == [{(0, "loss_tokens"): 3}]
+

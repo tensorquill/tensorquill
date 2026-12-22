@@ -4630,8 +4630,13 @@ class Session:
         with a blocking copy, as `_flush_ring` reads it; a failure here turns it off, said once."""
         parts = moves.parts
         copier = self._copier
+        def fallback():
+            # Empty CPU slots leave the corresponding optional counts unresolved.
+            return _Transfer([torch.empty(0, device="cpu") if index in moves.pinned_only else _cpu_copy(part)
+                              for index, part in enumerate(parts)])
+
         if not (self.pinned_flush and copier is not None and os.getpid() == self._pid):
-            return _Transfer([_cpu_copy(part) for part in parts])
+            return fallback()
         layout: list[Any] = []
         packed: list[tuple[int, torch.Tensor]] = []
         size = 0
@@ -4661,7 +4666,7 @@ class Session:
                 raise
         except Exception as error:  # noqa: BLE001  never into training: this flush and the rest read now
             self._say_pinned_off(f"a copy to pinned host memory could not be made ({_short(error)})", now=True)
-            return _Transfer([_cpu_copy(part) for part in parts])
+            return fallback()
         return _Transfer(layout, event=event, buffer=buffer, kept=kept, staging=staging, pool=self._pool)
 
     def _gather_scalar_records(self, moves: _Moves) -> tuple[list[dict[str, Any]], Any] | None:
