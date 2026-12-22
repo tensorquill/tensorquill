@@ -1160,4 +1160,21 @@ export const tests = {
     const spike = { kind: "activation_spike", class: "anomaly", step: 4, rank: 0 };
     equal(L.verdictLines(Object.assign(options(reading(1, [], 2)), { incidents: [spike] })).lead, "Unhealthy: 1 anomaly, the first at step 4.");
   },
+
+  "what the server did not store is said for each count above zero, with its ranks and why"() {
+    const said = (...ranks) => L.notStoredLines({ ranks: ranks.map((entry, rank) => ({ rank, ...entry })) });
+    equal([L.notStoredLines(null), said({}, { rows_not_newer: 0, dropped_rows: null, lines_skipped: "3" })], [[], []]);
+    equal(said({}, { rows_not_newer: 1 }, { lines_skipped: 1 }), [
+      "The server skipped and did not store 1 line of the records of rank 2: not a JSON object, or of another run.",
+      "The server received and did not store 1 row of rank 1: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 1 is not a number of steps lost."]);
+    equal(said({ rows_not_newer: 40, late_steps_confirmed: 12 }, { rows_not_newer: 10 }), [
+      "The server received and did not store 50 rows of ranks 0, 1: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 50 is not a number of steps lost, but at least 12 steps came late and are not in the store."]);
+    equal(said({ dropped_rows: 3, dropped_row_keys: { step: 3 } }, { dropped_rows: 4, dropped_row_keys: { run_id: 1, unsupported_schema_version: 3 } }), [
+      "The server received and did not store at most 7 rows of ranks 0, 1: a null run_id, a null step, an unsupported schema version. A row sent again is counted again."]);
+    equal(said({ dropped_rows: 1, refused_batches: 1 }), [
+      "The server received and did not store at most 1 row of rank 0: a null key. A row sent again is counted again.",
+      "The server refused and did not store 1 batch of rows of rank 0: a key column is missing or of another type."]);
+  },
 };

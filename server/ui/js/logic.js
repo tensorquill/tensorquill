@@ -6,7 +6,7 @@ export {
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  isLive, knownRanks, LIVE_STATES, livenessLead, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence, readsAgain, STATE_WORDS,
+  isLive, knownRanks, LIVE_STATES, livenessLead, notStoredLines, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence, readsAgain, STATE_WORDS,
   stateWords,
 } from "./logic/ranks.js";
 export {

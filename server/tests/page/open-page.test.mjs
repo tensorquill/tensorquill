@@ -207,4 +207,29 @@ export const tests = {
     await opened.shell.refresh();
     equal(state(), "Live, liveness not checked");
   }),
+
+  "the open run view says how many lines and rows the server did not store, of which ranks and why": onOpenPage(async (page) => {
+    const wrong = [];
+    for (const [entry, wanted] of [
+      [{ lines_skipped: 50 }, "The server skipped and did not store 100 lines of the records of ranks 0, 1: not a JSON object, or of another run."],
+      [{ lines_left_out: 600 }, "The server left out and did not store 1,200 lines of the records of ranks 0, 1: a rank, attempt or step it cannot store, " +
+        "another rank than the file's, a line too long, or content that ingest refused."],
+      [{ rows_not_newer: 25 }, "The server received and did not store 50 rows of ranks 0, 1: the step was not above one already kept for the attempt. " +
+        "A row sent again is counted again, so 50 is not a number of steps lost."],
+      [{ dropped_rows: 5, dropped_row_keys: { step: 5 } }, "The server received and did not store at most 10 rows of ranks 0, 1: a null step. A row sent again is counted again."],
+      [{ refused_batches: 1, refused_batch_keys: { step: 1 } }, "The server refused and did not store 2 batches of rows of ranks 0, 1: a key column is missing or of another type (step)."],
+    ]) {
+      const run = "not-stored-" + Object.keys(entry)[0];
+      page.serve(runAnswers(run, { ranks: [0, 1] }));
+      const { shell, text } = await page.open({ view: "run", run }, { polls: false });
+      const lead = text(".verdict");
+      equal(text(".under-verdict"), "", "with nothing left out");
+      // The count alone changes.
+      page.serve(runAnswers(run, { ranks: [0, 1], entry }));
+      await shell.refresh();
+      if (text(".under-verdict") !== wanted) wrong.push(JSON.stringify(entry) + " in each rank's entry: the page says " + JSON.stringify(text(".verdict") + " " + text(".under-verdict")));
+      equal(text(".verdict"), lead, "a count is no verdict");
+    }
+    check(!wrong.length, wrong.join("; "));
+  }),
 };

@@ -1,4 +1,4 @@
-import { capital, formatStep, joinWords, plural } from "./words.js";
+import { capital, formatStep, joinWords, plural, rankList } from "./words.js";
 
 export const LIVE_STATES = ["active", "starting", "paused"];
 const ATTENTION_STATES = ["silent", "unresponsive", "reconnecting", "lost", "capture_stopped"];
@@ -48,6 +48,43 @@ export function rankNotes(watched) {
   if (watched && watched.liveness === "not_checked") notes.push("liveness not checked");
   if (watched && watched.ended && watched.ended.state && watched.ended.state !== "closed") notes.push(String(watched.ended.state).replace(/_/g, " "));
   return notes;
+}
+
+// What the server counts in the ranks' entries of what it got and did not store: a count only, from which no state follows.
+const NOT_STORED = [
+  ["lines_skipped", "skipped and did not store", ["line of the records", "lines of the records"], () => "not a JSON object, or of another run."],
+  ["lines_left_out", "left out and did not store", ["line of the records", "lines of the records"],
+    () => "a rank, attempt or step it cannot store, another rank than the file's, a line too long, or content that ingest refused."],
+  ["rows_not_newer", "received and did not store", ["row", "rows"], (held, count) => {
+    const late = counted(held, "late_steps_confirmed");
+    return "the step was not above one already kept for the attempt. A row sent again is counted again, so " + formatStep(count) +
+      " is not a number of steps lost" + (late ? ", but at least " + plural(late, "step", "steps") + " came late and " + (late === 1 ? "is" : "are") + " not in the store." : ".");
+  }],
+  ["dropped_rows", "received and did not store at most", ["row", "rows"], (held) => {
+    const keys = keysOf(held, "dropped_row_keys").map((key) => (key === "unsupported_schema_version" ? "an unsupported schema version" : "a null " + key));
+    return (keys.join(", ") || "a null key") + ". A row sent again is counted again.";
+  }],
+  ["refused_batches", "refused and did not store", ["batch of rows", "batches of rows"], (held) => {
+    const keys = keysOf(held, "refused_batch_keys");
+    return "a key column is missing or of another type" + (keys.length ? " (" + keys.join(", ") + ")" : "") + ".";
+  }],
+];
+
+function counted(ranks, key) {
+  return ranks.reduce((total, rank) => total + (typeof rank[key] === "number" && rank[key] > 0 ? rank[key] : 0), 0);
+}
+
+function keysOf(ranks, key) {
+  return [...new Set(ranks.flatMap((rank) => Object.keys(rank[key] || {})))].sort();
+}
+
+export function notStoredLines(status) {
+  const ranks = status && Array.isArray(status.ranks) ? status.ranks : [];
+  return NOT_STORED.flatMap(([key, verb, [one, many], why]) => {
+    const held = ranks.filter((rank) => counted([rank], key));
+    const count = counted(held, key);
+    return count ? ["The server " + verb + " " + plural(count, one, many) + " of " + rankList(held.map((rank) => rank.rank)) + ": " + why(held, count)] : [];
+  });
 }
 
 export function rankColumns(ranks) {
