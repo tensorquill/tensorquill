@@ -751,11 +751,12 @@ def test_a_rank_between_a_part_and_its_report_is_no_news_but_is_not_left_stuck_o
 
 
 def test_a_change_of_status_alone_is_written(tmp_path):
-    run = Run(tmp_path, *FAST, *QUICK_STATUS, "--silent-seconds", "1", "--silent-factor", "0")
+    run = Run(tmp_path, *FAST, *QUICK_STATUS, "--silent-seconds", "3", "--silent-factor", "0")
+    # Three seconds: a slow machine needs more than one to open both streams before the first look.
     senders = [run.keep_open(rank, steady(60)) for rank in range(2)]
     try:
         seen = []
-        watch(run.folder, tmp_path / "all.json", interval=0.25, polls=14, rank="all",
+        watch(run.folder, tmp_path / "all.json", interval=0.25, polls=26, rank="all",
               on_update=lambda evidence, path: seen.append([i["kind"] for i in evidence["run_incidents"]]))
     finally:
         for sender in senders:
