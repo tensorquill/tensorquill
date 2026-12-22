@@ -61,20 +61,22 @@ export function onOpenPage(body) {
   };
 }
 
-// The answers of one judged run, as the read API gives them. `entry`, `status` and `summary` lay keys over each rank's
-// entry of the status, the status and the run's summary.
+// The answers of one judged run, as the read API gives them; with `state: null`, of a run whose status is not written yet.
+// `entry`, `status` and `summary` lay keys over each rank's entry of the status, the status and the run's summary.
 export function runAnswers(run, options = {}) {
   const { state = "active", last = 9, ranks = [0], attempt = 1, judged = last, incidents = [], runState = "healthy", reasons = [] } = options;
+  const known = state !== null;
   const rankState = state === "finished" ? "finished" : "active";
   const report = judged === null ? null : { attempt, last_step: judged };
   const entries = ranks.map((rank) => ({ rank, attempt, state: rankState, last_step: last, ...options.entry }));
-  const listed = entries.map((entry) => ({ rank: entry.rank, attempt, state: entry.state, last_step: last, report }));
+  const listed = entries.map((entry) => ({ rank: entry.rank, attempt: known ? attempt : null, state: known ? entry.state : null,
+    last_step: known ? last : null, report }));
   const status = { summary: state, run_state: { state: runState, reasons }, incidents: [], ranks: entries, written_at_ms: Date.now(), ...options.status };
   const checks = { non_finite: { value: "checked" }, grad_spike: { value: "checked" } };
   return (path) => {
     const at = path.replace("./v1/runs/" + run, "");
-    if (at === "") return { run_id: run, state, last_step: last, world_size: null, ranks: listed, ...options.summary };
-    if (at === "/status") return status;
+    if (at === "") return { run_id: run, state, last_step: known ? last : null, world_size: null, ranks: listed, ...options.summary };
+    if (at === "/status") return known ? status : NONE;
     if (at === "/incidents") return { incidents };
     if (at.startsWith("/ranks?")) return { ranks: listed };
     if (at.endsWith("/report")) return { rank: Number(at.split("/")[2]), ...report, incidents, not_checked: [], kind_checks: checks };

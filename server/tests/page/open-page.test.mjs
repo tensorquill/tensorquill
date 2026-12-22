@@ -87,19 +87,17 @@ export const tests = {
     for (const [what, before] of early) {
       for (const view of Object.keys(news)) {
         const run = "again-" + what.replace(/ /g, "-") + "-" + view;
-        const seen = view === "incident" ? [{ ...NAN, kind: "grad_spike", class: "observation" }] : [];
+        const seen = view === "incident" ? [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }] : [];
         const listing = (state, incidents) => ({ runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: state && 1, incidents }] });
         let list = listing(before.state, {});
         let answers = runAnswers(run, { ...before, incidents: seen });
-        let status = before.state === null ? NONE : null;
-        page.serve((path) => path.startsWith("./v1/runs?") ? list : status && path.endsWith("/status") ? status : answers(path));
+        page.serve((path) => path.startsWith("./v1/runs?") ? list : answers(path));
         const { text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
         const line = text(".freshness");
         const row = text(".run-cell");
         // The run trains on, and the judge reports a NaN.
         list = listing("active", { invariant: 1 });
         answers = runAnswers(run, { last: 12, incidents: [...seen, NAN], runState: "unhealthy" });
-        status = null;
         const [place, said] = news[view];
         await page.until(() => said.test(text(place)), () => what + ": the server says that the run is active, unhealthy and at step 12; the open " +
           view + " view still shows " + JSON.stringify(text(place)));
