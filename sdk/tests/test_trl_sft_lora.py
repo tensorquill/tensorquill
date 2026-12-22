@@ -376,9 +376,10 @@ class Block:
             raise AssertionError("unexpected optional import: " + name)
 sys.meta_path.insert(0, Block())
 import tensorquill
+assert callable(tensorquill.init)
 print(tensorquill.__file__)
 """
-    result = subprocess.run([sys.executable, "-B", "-S", "-c", source], cwd=tmp_path, capture_output=True,
+    result = subprocess.run([sys.executable, "-B", "-W", "error", "-c", source], cwd=tmp_path, capture_output=True,
                             text=True, env=dict(os.environ, PYTHONPATH=str(SDK / "src")))
     assert result.returncode == 0, result.stderr
     assert Path(result.stdout.strip()).resolve() == SDK / "src/tensorquill/__init__.py"
