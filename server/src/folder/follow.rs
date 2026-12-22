@@ -15,8 +15,9 @@
 //! modification time, device or inode, or it vanished and came back) and every `verify_interval` (30 s)
 //! otherwise; a file whose bytes there differ is read again from byte 0, on new rows. The cost: at most 68 KiB
 //! read and two SHA-256s a rank at each such pass, so a file that grows at every poll of 1 s costs 68 KiB a
-//! second (from the page cache, as a rule). A new session's attempt written over the old bytes changes the first
-//! record, and so the head's hash: no record is parsed for its attempt.
+//! second (from the page cache, as a rule), and as much again while its last line has no newline (see "Lines"). A
+//! new session's attempt written over the old bytes changes the first record, and so the head's hash: no record is
+//! parsed for its attempt.
 //!
 //! **Positions.** A batch's positions (`start_byte_offset`, `end_byte_offset`) are the file's own offsets, as the SDK's
 //! sender's are. An acknowledgement moves the offset only on the rows it was told on: rows given up and a file read
@@ -27,7 +28,9 @@
 //! offset at each, and ingest counted bytes sent again as new ones.
 //!
 //! **Lines.** A last line with no newline is never read; how far the bytes after the offset hold no newline is
-//! kept, so a later look searches only bytes that came since, and a look with nothing new reads nothing. A line
+//! kept, so a later look searches only bytes that came since, and a look with nothing new reads nothing. It is kept
+//! with the identity of the bytes searched, compared where the offset's is: a torn line that went (cut off, or the
+//! file written again) has what stands in its place read, also in a file no longer than it was. A line
 //! longer than `max_line_bytes` (64 MiB, the network listener's message limit in `server.rs`, past which a
 //! sender's batch of that one line could not be taken either) is never held in memory: its bytes are passed over
 //! once its newline comes, it is left out and counted, and Progress says so while it is being written. A line
@@ -241,8 +244,8 @@ struct FileSig {
 enum Read {
     /// Bytes from the offset holding at least one complete line.
     Lines(Vec<u8>),
-    /// No newline from the offset to the end: searched to this offset.
-    NoNewline(u64),
+    /// No newline from the offset to the end: searched to this offset, and the identity of the file's bytes before it.
+    NoNewline(u64, Option<offset::Identity>),
     /// A line longer than `max_line_bytes`, passed over: its end (after the newline), and the fingerprint fed with
     /// its bytes.
     Oversize(u64, Fingerprint),
@@ -278,8 +281,11 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     stored: Option<(u64, Saved)>,
     sig: Option<FileSig>,
     verified_at: Instant,
-    /// Bytes from `read_to` to here are known to hold no newline.
+    /// Bytes from `read_to` to here are known to hold no newline (in a gzip form, no complete member).
     no_newline_until: u64,
+    /// The identity the file's bytes before `no_newline_until` had then, when that is past `read_to`: the mark is of
+    /// those bytes, and other bytes written in their place are read.
+    searched: Option<offset::Identity>,
     /// A stretch of bytes known to hold a line ingest refuses, halved when the offset reaches it.
     suspect: Option<(u64, u64)>,
     /// Ingest not taking rows now: the rank waits (see the module's "Refused lines").
@@ -486,7 +492,11 @@ fn read_from(
         search = window_end;
     }
     match find_newline(file, search, size)? {
-        None => Ok(Read::NoNewline(size.max(search))),
+        None => {
+            let searched = size.max(search);
+            let found = offset::fingerprint_of(file, searched)?;
+            Ok(Read::NoNewline(searched, found.map(|found| found.identity())))
+        }
         Some(at) if at + 1 - offset <= max_line => Ok(Read::Lines(read_range(file, offset, at + 1)?)),
         Some(at) => {
             feed_range(file, offset, at + 1, &mut fingerprint)?;
@@ -802,6 +812,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             sig: None,
             verified_at: Instant::now(),
             no_newline_until: 0,
+            searched: None,
             suspect: None,
             wait: None,
             first_line: None,
@@ -1397,10 +1408,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let now = std::time::SystemTime::now();
         let racy = is_racy(sig.modified, now) || is_racy(sig.changed, now);
         let mut file = Some(file);
-        if self.read_to > 0 && (changed || verify_due || racy) {
-            let (mut handle, offset) = (file.take().expect("opened"), self.read_to);
-            let (now, handle) = self
-                .blocking(move || (offset::fingerprint_of(&mut handle, offset), handle))
+        if self.no_newline_until > 0 && (changed || verify_due || racy) {
+            let (mut handle, offset, mark) = (file.take().expect("opened"), self.read_to, self.no_newline_until);
+            let (now, searched, handle) = self
+                .blocking(move || {
+                    let now = offset::fingerprint_of(&mut handle, offset);
+                    let searched = (mark > offset).then(|| offset::fingerprint_of(&mut handle, mark));
+                    (now, searched, handle)
+                })
                 .await?;
             file = Some(handle);
             self.verified_at = Instant::now();
@@ -1412,6 +1427,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     "its bytes before the offset are not the ones read"
                 };
                 self.read_again(why).await;
+            } else if let Some(searched) = searched {
+                let searched = searched.ok().flatten().map(|found| found.identity());
+                if searched.is_none() || searched != self.searched {
+                    self.no_newline_until = self.read_to;
+                    self.ended = None;
+                }
             }
         }
         self.sig = Some(sig);
@@ -1653,8 +1674,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?;
         let data = match read {
-            Read::NoNewline(searched) => {
+            Read::NoNewline(searched, identity) => {
                 self.no_newline_until = searched;
+                self.searched = identity;
                 if searched - self.read_to > max_line {
                     self.note(Some(format!(
                         "a line of more than {max_line} bytes is being written at byte {}; it will be left out",
@@ -1683,6 +1705,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let (chunk, data) = self.convert(data, lines).await?;
         if chunk.consumed == 0 {
             self.no_newline_until = self.read_to + data.len() as u64;
+            self.searched = None;
             return Ok(Step::CaughtUp);
         }
         let start = self.read_to;
@@ -1706,8 +1729,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         };
         let (batch_bytes, max_line) = (self.config.batch_bytes, self.config.max_line_bytes);
         let mut fingerprint = self.fingerprint.clone();
-        let (read, fingerprint) = self
-            .blocking(move || -> std::io::Result<(gz::MembersRead, Fingerprint)> {
+        let (read, fingerprint, searched) = self
+            .blocking(move || -> std::io::Result<(gz::MembersRead, Fingerprint, _)> {
                 let read = gz::read_members(
                     &mut file,
                     offset,
@@ -1719,13 +1742,16 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 )?;
                 if read.end > offset {
                     feed_range(&mut file, offset, read.end, &mut fingerprint)?;
+                    return Ok((read, fingerprint, None));
                 }
-                Ok((read, fingerprint))
+                let searched = offset::fingerprint_of(&mut file, size)?;
+                Ok((read, fingerprint, searched.map(|found| found.identity())))
             })
             .await?
             .map_err(|error| format!("{}: {error}", self.name.file))?;
         if read.end <= offset {
             self.no_newline_until = size;
+            self.searched = searched;
             return Ok(Step::CaughtUp);
         }
         let end = read.end;

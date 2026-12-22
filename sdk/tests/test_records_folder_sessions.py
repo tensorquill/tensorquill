@@ -212,3 +212,32 @@ def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_ha
     assert (rank["attempt"], rank["state"], end.get("exception")) == (2, "finished", "OutOfMemoryError"), \
         f"15 s after session 2 ended in OutOfMemoryError its rank reads {rank['state']} (attempt {rank['attempt']}, " \
         f"its end {end})"
+
+
+# --- A file cut or written again -------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("way", ["cut_and_appended_to", "deleted_and_written_again"])
+def test_lines_written_where_a_longer_torn_line_stood_are_stored(tmp_path, way):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "cut.rank0.jsonl"
+    whole = lines("cut", range(3)) if way == "cut_and_appended_to" else ""
+    torn = '{"schema_version":1,"run_id":"cut","rank":0,"attempt":1,"step":3,"pad":"' + "x" * 20000
+    path.write_text(whole + torn)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1 and records(server)["bytes_present"] == len(whole + torn))
+        if way == "cut_and_appended_to":
+            os.truncate(path, len(whole))
+            assert until(lambda: records(server)["bytes_present"] == len(whole))
+            with path.open("a") as out:
+                out.write(lines("cut", range(3, 20), attempt=2))
+        else:
+            path.unlink()
+            path.write_text(lines("cut", range(20), attempt=2))
+        end_marker(folder, "cut", path.stat().st_size, attempt=2)
+        until(lambda: len(stored(store, "cut")) == 20, 15)
+        found, state, read = stored(store, "cut"), rank_of(store, "cut")["state"], records(server)
+    assert found == list(range(20)), \
+        f"stored {found} of 20 steps, the rank {state}, caught_up {read['caught_up']}, behind {read['behind']}, " \
+        f"bytes read {read['bytes_read']} of {read['bytes_present']}"

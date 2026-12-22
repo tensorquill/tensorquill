@@ -370,6 +370,31 @@ async fn a_member_being_written_waits_and_a_cut_one_is_one_line_skipped_after_a_
     assert_eq!(saved.lines_skipped, 1);
 }
 
+/// A cut member is looked at again once the file is longer than it was. When it goes and whole members are written in
+/// its place, they are read in a file that is no longer than it was too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn members_written_where_a_cut_one_stood_are_read_whatever_the_new_length() {
+    let dir = tempfile::tempdir().unwrap();
+    let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&folder).unwrap();
+    let path = folder.join("gz-over.rank0.jsonl.gz");
+    let whole = member(lines("gz-over", 0..4).as_bytes());
+    let cut = member(lines("gz-over", 4..400).as_bytes());
+    let after = member(lines("gz-over", 4..7).as_bytes());
+    let kept = after.len() + 60;
+    assert!(kept < cut.len());
+    std::fs::write(&path, [&whole[..], &cut[..kept]].concat()).unwrap();
+    let ingest = ingest_on(&store);
+    let mut f = follower(&folder, "gz-over.rank0.jsonl.gz", ingest.clone(), &store);
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(f.read_to(), whole.len() as u64);
+    std::fs::write(&path, [&whole[..], &after[..]].concat()).unwrap();
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(f.read_to(), std::fs::metadata(&path).unwrap().len());
+    to_the_end(&mut f, &path).await;
+    assert_eq!(steps_stored(&store, "gz-over"), (0..7).collect::<Vec<_>>());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_resumes_at_the_saved_member_start() {
     let dir = tempfile::tempdir().unwrap();

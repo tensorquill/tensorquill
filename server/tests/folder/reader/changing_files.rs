@@ -28,6 +28,42 @@ async fn a_torn_last_line_waits_for_its_newline() {
     assert_eq!(f.read_to(), size(&path));
 }
 
+/// A torn last line is searched for its newline once, and only what comes after it from then on. When it goes (cut off
+/// by hand, or the file written again), the lines in its place are read: in a file shorter than it was, in one of the
+/// same length, and in a longer one whose last line is still being written past the place searched to.
+#[tokio::test]
+async fn lines_written_where_a_torn_line_stood_are_read_whatever_the_new_length() {
+    let line = |step| records_line("fr-over", 1, step);
+    for kept in [2, 0] {
+        let whole: String = (0..kept).map(line).collect();
+        let lines: String = (kept..kept + 3).map(line).collect();
+        let torn = "x".repeat(lines.len() + 40);
+        for (what, after) in [
+            ("shorter", lines.clone()),
+            ("as long", format!("{lines}{}", "y".repeat(40))),
+            ("longer", format!("{lines}{}", "y".repeat(80))),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("fr-over.rank0.jsonl");
+            std::fs::write(&path, format!("{whole}{torn}")).unwrap();
+            let sink = Arc::new(StandIn::default());
+            let mut f = follower(
+                dir.path(),
+                "fr-over",
+                sink.clone(),
+                Arc::new(Memory::default()),
+                500,
+                None,
+            );
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+            std::fs::write(&path, format!("{whole}{after}")).unwrap();
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+            let want: Vec<i64> = (0..kept + 3).collect();
+            assert_eq!(sink.steps(), want, "{kept} lines before it, {what}");
+        }
+    }
+}
+
 #[tokio::test]
 async fn killed_job_torn_tail_then_a_new_session() {
     // Through the real ingest, in this process.
