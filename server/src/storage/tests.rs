@@ -782,6 +782,121 @@ async fn the_seq_watermark_is_read_from_the_names_and_a_footer_only_for_a_name_t
     assert_eq!(storage.stored_attempts("r", 0).await.unwrap(), [1]);
 }
 
+/// A rank listed without its attempts' ledger entries gives every other object below its folder, as the listing of the
+/// whole folder does, on a disk and in memory: what lies beside the attempts, a folder another tool left in an attempt
+/// with whatever it holds, and a folder `ledger/` that is no attempt's, also inside a folder that is no attempt. A part
+/// in a folder left in an attempt counts for the step watermark, as it did when the whole folder was listed.
+#[tokio::test]
+async fn a_rank_listed_without_its_ledgers_gives_every_other_object() {
+    let kept = [
+        "attempts.json",
+        "part-00000000-00000001.parquet",
+        "ledger/part-00000002-00000003.parquet",
+        "old/attempt=1/ledger/00000000000000000000.json",
+        "old/ledger/part-00000004-00000005.parquet",
+        "attempt=old/ledger/part-00000006-00000007.parquet",
+        "attempt=1/part-00000000-00000009.parquet",
+        "attempt=1/scalars-00000000-00000004.parquet",
+        "attempt=1/moved/part-00000010-00000019.parquet",
+        "attempt=1/moved/ledger/scalars-00000005-00000006.parquet",
+    ];
+    let tmp = tempfile::tempdir().unwrap();
+    let disk: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(tmp.path()).unwrap());
+    for store in [disk, Arc::new(InMemory::new())] {
+        let storage = Storage::new(store.clone(), Path::from("root"));
+        let dir = storage.rank_dir("r", 0);
+        let mut names: Vec<String> = kept.map(String::from).to_vec();
+        names.extend((2..20).map(|attempt| format!("attempt={attempt}/part-00000020-00000029.parquet")));
+        let entries = (1..20).map(|attempt| format!("attempt={attempt}/ledger/00000000000000000000.json"));
+        for (size, name) in names.iter().cloned().chain(entries).enumerate() {
+            let path = Path::from(format!("{dir}/{name}"));
+            store.put(&path, PutPayload::from(vec![b'x'; size + 1])).await.unwrap();
+        }
+        let whole = |below: Path| {
+            let (store, dir, names) = (store.clone(), dir.clone(), names.clone());
+            async move {
+                let mut listed: Vec<ObjectMeta> = store.list(Some(&below)).try_collect().await.unwrap();
+                listed.retain(|object| {
+                    names
+                        .iter()
+                        .any(|name| object.location.as_ref() == format!("{dir}/{name}"))
+                });
+                listed.sort_by(|a, b| a.location.cmp(&b.location));
+                listed
+            }
+        };
+        let mut listed = list_rank(store.as_ref(), &dir).await.unwrap();
+        listed.sort_by(|a, b| a.location.cmp(&b.location));
+        assert_eq!(listed.len(), names.len(), "{store}: {listed:?}");
+        assert_eq!(listed, whole(dir.clone()).await, "{store}");
+        let attempt = storage.attempt_dir("r", 0, 1);
+        let mut listed = listing::list_attempt(store.as_ref(), &attempt).await.unwrap();
+        listed.sort_by(|a, b| a.location.cmp(&b.location));
+        assert_eq!(listed, whole(attempt).await, "{store}");
+        assert_eq!(storage.max_step("r", 0, 1).await.unwrap(), Some(19), "{store}");
+        assert_eq!(storage.max_seq("r", 0, 1).await.unwrap(), Some(6), "{store}");
+        assert_eq!(
+            storage.attempts_with_rows("r", 0).await.unwrap(),
+            (0..20).collect::<Vec<i64>>(),
+            "{store}"
+        );
+        assert!(list_rank(store.as_ref(), &storage.rank_dir("r", 1))
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+/// A folder that can be listed but not searched (mode 644) hides what it holds: the disk's listing passes every entry
+/// over, so an attempt's folder or a rank's of that mode reads as empty. The rank is refused, as the walk of the whole
+/// folder refuses it where a folder is below, and not read without the attempt.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_lists_but_cannot_be_searched_is_refused_and_not_read_as_empty() {
+    use crate::read::{Query, RowsQuery, StoreReader};
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(tmp.path()).unwrap());
+    let storage = Storage::new(store.clone(), Path::from("root"));
+    let reader = StoreReader::new(store.clone(), Path::from("root"));
+    let rows = RowsQuery::parse(&Query::parse(Some("columns=payload"))).unwrap();
+    for attempt in [1, 2] {
+        let steps = (attempt - 1) * 10..attempt * 10;
+        let (first, last) = (steps.start, steps.end - 1);
+        storage
+            .write_part("r", 0, attempt, &[make_batch(steps, 8)], first, last)
+            .await
+            .unwrap();
+        let entry = storage
+            .attempt_dir("r", 0, attempt)
+            .join("ledger")
+            .join("00000000000000000000.json");
+        store.put(&entry, PutPayload::from_static(b"{}")).await.unwrap();
+    }
+    let rank = storage.rank_dir("r", 0);
+    assert_eq!(list_rank(store.as_ref(), &rank).await.unwrap().len(), 2);
+    assert_eq!(storage.max_step("r", 0, 2).await.unwrap(), Some(19));
+    assert!(reader.rows("r", 0, &rows, None).await.unwrap().contains("\"step\":19"));
+    for folder in [storage.attempt_dir("r", 0, 2), rank.clone()] {
+        let on_disk = tmp.path().join(folder.as_ref());
+        let mode = |bits: u32| std::fs::set_permissions(&on_disk, std::fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o644);
+        let searched = on_disk.join(".").exists();
+        let listed = list_rank(store.as_ref(), &rank).await;
+        let step = storage.max_step("r", 0, 2).await;
+        let newest = storage.newest_part("r", 0).await;
+        let read = reader.rows("r", 0, &rows, None).await;
+        mode(0o755);
+        if searched {
+            return;
+        }
+        assert!(listed.is_err(), "{folder}: {listed:?}");
+        assert!(step.is_err(), "{folder}: {step:?}");
+        assert!(newest.is_err(), "{folder}: {newest:?}");
+        assert_eq!(read.map_err(|error| error.status), Err(503), "{folder}");
+    }
+}
+
 /// Lane S1 (Dec 4, 2026): a create that meets an object compares its rows, not only its `seq` range (until then
 /// `a_scalars_object_is_created_once_and_a_create_that_meets_one_reads_its_seq_range`, which held the range).
 #[tokio::test]

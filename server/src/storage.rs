@@ -31,6 +31,7 @@ pub use attempts::{AttemptEntry, AttemptOrder, PlacedBy, ATTEMPTS_FILE};
 pub use create::{CreateRefused, Created, Outcome, PROBE_PREFIX};
 pub use documents::{INCIDENTS_FILE, MANIFEST_FILE, STATUS_FILE};
 pub(crate) use footer::{leaf_index, FooterSuffixFetch, ObjectFile, FOOTER_PREFETCH_BYTES};
+pub(crate) use listing::list_rank;
 pub use listing::{ObjectFamily, RankObject, StoredPart, StoredParts};
 pub(crate) use names::{attempt_of, is_part, is_scalars, name_seqs, name_steps};
 pub use proofs::{PartProofs, ProofPlace, ProofRow, PLACE_COLUMNS, RECORD_SHA256};
