@@ -266,6 +266,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     started: bool,
     rows: Option<S::Rows>,
     rows_fresh: bool,
+    /// The run's manifest as it was last read: its file then (none when it was not there), and the world size it names.
+    manifest: Option<(Option<FileSig>, Option<i64>)>,
     epoch: u64,
     read_to: u64,
     fingerprint: Fingerprint,
@@ -368,14 +370,17 @@ fn open_records(path: &std::path::Path, stamp: StampFn) -> Result<(std::fs::File
     if !found.is_file() {
         return Err("it is not a regular file".to_string());
     }
-    let stamped = stamp(&found);
-    let sig = FileSig {
+    Ok((file, file_sig(&found, stamp)))
+}
+
+fn file_sig(found: &std::fs::Metadata, stamp: StampFn) -> FileSig {
+    let stamped = stamp(found);
+    FileSig {
         len: stamped.len,
         modified: stamped.modified,
         changed: stamped.changed,
-        id: file_id(&found),
-    };
-    Ok((file, sig))
+        id: file_id(found),
+    }
 }
 
 /// The first newline at or after `from` and before `to`, read through `file` a block at a time and nothing kept.
@@ -547,20 +552,36 @@ fn first_line_attempt(path: &std::path::Path, stamp: StampFn, cached: Option<Fir
     Some((found(value.get("attempt").and_then(Value::as_i64), true), true))
 }
 
-/// The run manifest `<run_id>.run.json` of the folder, as the sender sends it on rank 0's streams
-/// (`manifest.manifest_to_send`): whole when small enough, else without its `config`, else none.
-pub fn manifest_to_send(folder: &std::path::Path, run_id: &str) -> Option<Value> {
-    let path = folder.join(format!("{run_id}{MANIFEST_SUFFIX}"));
-    let found = std::fs::metadata(&path).ok()?;
+/// The run manifest at `path` (`<run_id>.run.json`), whole; none for a file that is not one, or of more than 16 MiB.
+fn run_manifest(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+    let found = std::fs::metadata(path).ok()?;
     if !found.is_file() || found.len() > 16 * 1024 * 1024 {
         return None;
     }
-    let super::beside::Small::Bytes(bytes) = read_manifest(&path) else {
+    let Small::Bytes(bytes) = read_manifest(path) else {
         return None;
     };
-    let Value::Object(whole) = serde_json::from_slice(&bytes).ok()? else {
+    match serde_json::from_slice(&bytes).ok()? {
+        Value::Object(whole) => Some(whole),
+        _ => None,
+    }
+}
+
+/// The world size a run's manifest names, as `python -m tensorquill send` reads it: none from a manifest that names
+/// another run, and none past what the watchdog uses, since ingest refuses a batch that claims more ranks than it
+/// takes.
+fn world_size_of(manifest: &serde_json::Map<String, Value>, run_id: &str) -> Option<i64> {
+    let named = manifest.get("run_id").filter(|named| !named.is_null());
+    if named.is_some_and(|named| named.as_str() != Some(run_id)) {
         return None;
-    };
+    }
+    let size = manifest.get("world_size").and_then(Value::as_i64)?;
+    crate::watchdog::world_size_used(size).then_some(size)
+}
+
+/// The run manifest as the sender sends it on rank 0's streams (`manifest.manifest_to_send`): whole when small
+/// enough, else without its `config`, else none.
+fn manifest_to_send(whole: serde_json::Map<String, Value>) -> Option<Value> {
     let size =
         |document: &serde_json::Map<String, Value>| serde_json::to_vec(document).map_or(usize::MAX, |text| text.len());
     if size(&whole) <= MANIFEST_SEND_BYTES {
@@ -770,6 +791,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             started: false,
             rows: None,
             rows_fresh: false,
+            manifest: None,
             epoch: 0,
             read_to: 0,
             fingerprint: Fingerprint::default(),
@@ -1046,6 +1068,33 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
+    /// What the run's manifest gives a batch, as a sender's batches have it: the job's world size on every rank's, by
+    /// which the watchdog names the ranks that left no file in the folder, and the manifest itself on the first batch
+    /// of rank 0's rows. One `stat` a batch, and the file read again when that shows it changed.
+    async fn add_manifest(&mut self, metadata: &mut Value) {
+        let first = std::mem::take(&mut self.rows_fresh) && self.key.rank == 0;
+        let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", self.key.run_id));
+        let (stamp, seen) = (self.config.stamp, self.manifest.as_ref().map(|(sig, _)| *sig));
+        let found = self
+            .blocking(move || {
+                let sig = std::fs::metadata(&path).ok().map(|found| file_sig(&found, stamp));
+                (first || seen != Some(sig)).then(|| (sig, run_manifest(&path)))
+            })
+            .await;
+        if let Ok(Some((sig, manifest))) = found {
+            let world_size = manifest
+                .as_ref()
+                .and_then(|manifest| world_size_of(manifest, &self.key.run_id));
+            self.manifest = Some((sig, world_size));
+            if let Some(manifest) = manifest.filter(|_| first).and_then(manifest_to_send) {
+                metadata["run_manifest"] = manifest;
+            }
+        }
+        if let Some((_, Some(world_size))) = self.manifest {
+            metadata["world_size"] = json!(world_size);
+        }
+    }
+
     /// Puts one batch, a panic in the sink caught; on an error the rows are given up.
     async fn put(&mut self, batch: RecordBatch, mut metadata: Value) -> Result<(), SinkError> {
         if let Err(error) = self.ensure_rows().await {
@@ -1054,12 +1103,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Err(SinkError::Busy(why));
         }
         let with_rows = batch.num_rows() > 0;
-        if std::mem::take(&mut self.rows_fresh) && self.key.rank == 0 {
-            let (folder, run_id) = (self.folder.clone(), self.key.run_id.clone());
-            if let Ok(Some(manifest)) = self.blocking(move || manifest_to_send(&folder, &run_id)).await {
-                metadata["run_manifest"] = manifest;
-            }
-        }
+        self.add_manifest(&mut metadata).await;
         let rows = self.rows.as_mut().expect("opened above");
         let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
             .catch_unwind()

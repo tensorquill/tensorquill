@@ -1345,6 +1345,7 @@ fn session_file(path: &Path, attempt: i64, steps: std::ops::Range<i64>, pad: usi
 mod changing_files;
 mod end_and_beats;
 mod listing_and_budget;
+mod manifest;
 mod names_and_default_store;
 mod refused_lines;
 mod start;
