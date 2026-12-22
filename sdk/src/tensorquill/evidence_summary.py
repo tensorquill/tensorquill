@@ -1148,7 +1148,8 @@ def _batch_lines(incident, group=None, rank=None):
             continue
         b = batches.get(number)
         if b is None:
-            lines.append(f"{indent}Rank {number if number is not None else 0}. {_ev_common._BATCH_UNAVAILABLE}")
+            who = f"Rank {number}. " if number is not None else ""
+            lines.append(f"{indent}{who}{_ev_common._BATCH_UNAVAILABLE}")
             continue
         label = f"Batch for rank {number}, attempt {b['attempt']}, step {b['step']}"
         if b["step_skipped"]:

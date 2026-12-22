@@ -551,6 +551,11 @@ def test_saved_batches_need_the_affected_rank_step_and_complete_shape(tmp_path):
     answer = mcp.get_all_ranks_status(source, {"rank": 1})
     assert "batch" not in hit(answer["rank"]["last_report"])
 
+    unassigned = tq.build_evidence([row(10, **BAD)])
+    del unassigned["rank"]
+    summary = ev.incident_summary(unassigned)
+    assert "Batch attribution unavailable" in summary and "Rank 0." not in summary
+
 
 def test_a_malformed_phase_cannot_suppress_the_incident_or_authorize_a_batch():
     class Ambiguous:
