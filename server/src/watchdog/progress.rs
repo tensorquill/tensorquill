@@ -841,7 +841,8 @@ impl Progress {
 
     /// A rank as a restarted server takes it up, from its entry in a status written at `written_at_ms`
     /// (`entry`) and its `carry`. See the module notes for the rules. `None` when a field is missing or
-    /// not a plausible number.
+    /// not a plausible number. `world_size` is the run's: a new attempt with no batch yet has not said it, and it can be
+    /// that of the job before.
     pub(super) fn restored(
         run_id: &str,
         entry: &Value,
@@ -857,6 +858,7 @@ impl Progress {
         let since_progress = seconds(&entry["seconds_since_progress"])?;
         let since_change = seconds(&carry["since_change_seconds"])?;
         let stepped = carry["stepped"].as_bool().unwrap_or(false);
+        let without_steps = carry["attempt_without_steps"].as_bool().unwrap_or(false);
         let work_still = seconds(&carry["work_still_seconds"])?;
         let phase_seconds = seconds(&entry["phase_seconds"])?;
         let change_age = if stream == "finished" || stream == "dropped" {
@@ -921,11 +923,11 @@ impl Progress {
                 Stream::Dropped
             },
             world_size,
-            sized_by: world_size.and(entry["attempt"].as_i64()),
+            sized_by: world_size.filter(|_| !without_steps).and(entry["attempt"].as_i64()),
             status_ms: written_at_ms,
             restarted: None,
             fresh: None,
-            attempt_since: carry["attempt_without_steps"].as_bool().unwrap_or(false).then_some(now),
+            attempt_since: without_steps.then_some(now),
             order: AttemptOrder::default(),
             order_loaded: false,
             superseded_rows: carry["superseded_rows"].as_u64().unwrap_or(0),

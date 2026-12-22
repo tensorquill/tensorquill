@@ -1233,8 +1233,7 @@ impl Watchdog {
     /// can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch with none says the size only while no
     /// batch of the owner has said one. A size that covers the rank is not taken back by one that does not: a session's
     /// world size stands while it lasts, and its last rows, read once the job was started again with fewer ranks, come
-    /// with the size the newer job's run manifest names. An attempt with no batch yet has said none: the size a rank
-    /// taken up from a status has is the run's then, which can be that of the job before.
+    /// with the size the newer job's run manifest names.
     pub fn batch(&self, key: &Key, attempt: i64, new_last: Option<i64>, world_size: Option<i32>, now: Instant) {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
@@ -1246,8 +1245,7 @@ impl Watchdog {
             }
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
-            let said = p.sized_by == Some(attempt) && p.attempt_since.is_none();
-            let taken_back = said && covers(p.world_size) && !covers(size);
+            let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
                 p.world_size = size;
                 p.sized_by = Some(attempt);
