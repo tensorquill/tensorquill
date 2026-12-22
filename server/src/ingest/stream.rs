@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::decode::{DecodedFlightData, DecodedPayload};
 use arrow_flight::FlightData;
+use bytes::Bytes;
 use futures::StreamExt;
 use tonic::{Status, Streaming};
 
@@ -318,8 +319,8 @@ impl Ingest {
         ack.keepalive.offer(put_result(&reply));
     }
 
-    /// Writes `runs/<run_id>/run.json` when the manifest is new for this run or differs from
-    /// the one last written (a run started again under its run ID). The folder comes from the
+    /// Writes `runs/<run_id>/run.json`, the manifest's text as it was sent, when it is new for this run or differs
+    /// from the one last written (a run started again under its run ID). The folder comes from the
     /// stream's descriptor, never from the manifest. One that is not an object, names another
     /// run or is too large is left out with a line on stderr, and so is a failed write, which
     /// the next stream's first batch tries again.
@@ -347,20 +348,20 @@ impl Ingest {
             crate::say_err!("tensorquill-server: the run manifest sent for {run_id} names another run; not stored");
             return;
         }
-        let text = manifest.to_string();
-        if text.len() > MANIFEST_MAX_BYTES {
+        let compact = manifest.to_string().len();
+        if compact > MANIFEST_MAX_BYTES {
             crate::say_err!(
-                "tensorquill-server: the run manifest of {run_id} is {} bytes (limit {MANIFEST_MAX_BYTES}); not stored",
-                text.len()
+                "tensorquill-server: the run manifest of {run_id} is {compact} bytes (limit {MANIFEST_MAX_BYTES}); not stored"
             );
             return;
         }
-        if locked(&self.manifests).get(run_id) == Some(&text) {
+        if locked(&self.manifests).get(run_id).is_some_and(|last| last == raw_text) {
             return;
         }
-        match self.storage.write_manifest(run_id, &manifest).await {
+        let text = Bytes::copy_from_slice(raw_text.as_bytes());
+        match self.storage.write_manifest_text(run_id, text).await {
             Ok(()) => {
-                locked(&self.manifests).insert(run_id.to_string(), text);
+                locked(&self.manifests).insert(run_id.to_string(), raw_text.to_string());
             }
             Err(error) => crate::say_err!("tensorquill-server: cannot write the run manifest of {run_id}: {error}"),
         }

@@ -711,3 +711,33 @@ async fn ten_batches_sent_again_after_a_failed_flush_are_not_counted_as_not_newe
     while put.ack().await.unwrap() < 1000 {}
     assert_eq!(not_newer(), serde_json::Value::Null);
 }
+
+/// A config's integer past 64 bits (a 128-bit seed, as numpy's `SeedSequence().entropy` gives) is in `run.json` digit for
+/// digit, so two runs whose seeds differ by one read as different. Until Dec 22, 2026 the server wrote the manifest
+/// again from its parsed form, where such an integer is a float, and both files held the same one.
+#[tokio::test]
+async fn a_manifests_integers_past_64_bits_are_stored_digit_for_digit() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), manual(), None).await;
+    let path = dir.path().join("runs").join(RUN).join("run.json");
+    for (n, seed) in [
+        "22063635845461458547828473732655931990",
+        "22063635845461458547828473732655931991",
+        "-9223372036854775809",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let manifest =
+            format!("{{\"schema_version\":1,\"run_id\":\"{RUN}\",\"config\":{{\"seed\":{seed},\"lr\":0.001}}}}");
+        let (first, end) = (5 * n as i64, 5 * n as i64 + 5);
+        let rows = proved(&batch(0, first..end), first, end);
+        // As text: a test that built it from parsed JSON would round the seed itself.
+        let metadata = v3_metadata(RUN, 0, first, end, 5).to_string();
+        let metadata = format!("{},\"run_manifest\":{manifest}}}", metadata.strip_suffix('}').unwrap());
+        let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+        put.send_meta(rows, &metadata).await;
+        put.finish().await;
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
+    }
+}
