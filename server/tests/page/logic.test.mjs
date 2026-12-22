@@ -1190,4 +1190,23 @@ export const tests = {
       "The training record of step 1,200 on rank 3 holds no scalar. One logged at that step as a record of its own is not shown here.");
     equal(L.noScalarSentence(7, 0, null), "The store gives no training record of step 7 on rank 0, so no scalar of the step is shown here.");
   },
+
+  "ranks that never connected are counted with the others and named after those that stopped"() {
+    const rank = (n, state) => ({ rank: n, state, last_step: 5 });
+    const headline = (ranks, status, more) => L.ranksHeadline(ranks, { ranks, ...status }, more);
+    equal(headline([rank(0, "active"), rank(1, "active")], { missing_ranks: [2] }), "2 of 3 ranks are live; rank 2 never connected.");
+    equal(headline([rank(0, "active"), rank(1, "lost")], { missing_ranks: [2, 3, 4, 5, 6, 7], missing_ranks_omitted: 992 }),
+      "1 of 1,000 ranks is live; rank 1 was lost at step 5 and ranks 2, 3, 4, 5, 6 and 993 more never connected.");
+    // A rank the store holds has connected before, whatever a server started again has seen; and a status may name none.
+    equal(headline([rank(0, "finished"), rank(1, "finished")], { missing_ranks: [1] }), "All 2 ranks finished.");
+    equal(headline([rank(0, "finished")], { missing_ranks: null }), "Its one rank finished.");
+    equal(L.ranksHeadline([rank(0, "finished")], { ranks: [rank(0, "finished")], missing_ranks: [9] }, true),
+      "All of the 1 rank listed finished; rank 9 never connected; the run holds more ranks.");
+    equal(headline([rank(0, "odd")], { missing_ranks: [1] }), "1 rank is in no state the server names; rank 1 never connected.");
+    // The run page's lead counts them too.
+    equal(L.livenessLead({ summary: "active", incidents: [], missing_ranks: [2, 3] }, [rank(0, "finished"), rank(1, "lost")]),
+      "Rank 1 was lost at step 5; 1 of 4 ranks finished; ranks 2, 3 never connected.");
+    const silent = { kind: "rank_silent", step: 9, ranks: [{ rank: 0, last_step: 5, state: "silent" }], missing_ranks: [4], missing_ranks_omitted: 1 };
+    equal(L.incidentSentence(silent), "Rank silent at step 9: rank 0 stopped at step 5 (silent); ranks 4 and 1 more never connected.");
+  },
 };

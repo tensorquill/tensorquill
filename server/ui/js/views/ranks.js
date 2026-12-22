@@ -1,6 +1,6 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
+import { formatStep, isLive, knownRanks, lastKnown, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
 import { capital, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -24,7 +24,7 @@ export async function render(target, route, ctx, again) {
   if (!ctx.current()) return;
   const model = { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, goesOn(model)]) && again) {
+  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model)]) && again) {
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
     return;

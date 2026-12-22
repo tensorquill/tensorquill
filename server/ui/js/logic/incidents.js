@@ -1,7 +1,7 @@
 import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
 import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
 import { currentWeighting, reportMatchesAttempt } from "./reports.js";
-import { stateWords } from "./ranks.js";
+import { neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
   return Array.isArray(values) ? values.filter((value) => typeof value === "number" && Number.isFinite(value)) : [];
@@ -75,7 +75,7 @@ export function incidentSentence(incident) {
       (incident.step_skipped ? " (update skipped)" : ""));
   }
   if (LIVENESS_KINDS.includes(incident.kind)) {
-    const stops = stoppedRanks(incident);
+    const stops = [stoppedRanks(incident), neverConnected(incident).words].filter(Boolean).join("; ");
     if (stops) return kindWords(incident.kind) + " at step " + formatStep(incident.step) + ": " + stops + ".";
   }
   const span = incidentSpan(incident);

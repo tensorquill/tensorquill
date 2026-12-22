@@ -255,4 +255,22 @@ export const tests = {
     const { text } = await page.open({ view: "incident", run: "own-record", key: L.incidentKey(incident) }, { polls: false });
     equal(text(".at-step"), "The training record of step 40 on rank 0 holds no scalar. One logged at that step as a record of its own is not shown here.");
   }),
+
+  "the ranks that never connected are named on the run page and counted in the ranks' headline": onOpenPage(async (page) => {
+    const answers = (run, missing) => runAnswers(run, { state: "finished", ranks: [0, 2], runState: "unknown",
+      reasons: [{ code: "status_summary", state: "unknown", detail: "the server's status says \"degraded\"" }],
+      status: { summary: "degraded", world_size: 4, missing_ranks: missing, incidents: missing.length ? [{ kind: "rank_silent", class: "observation", severity: "warning",
+        step: 9, ranks: [], missing_ranks: missing, world_size: 4, assessment: "ranks_never_connected" }] : [] },
+      summary: { state: "degraded", world_size: 4 } });
+    page.serve(answers("missing", [1, 3]));
+    const { text } = await page.open({ view: "run", run: "missing" }, { polls: false });
+    equal(text(".incident-row .sentence"), "Rank silent at step 9: ranks 1, 3 never connected.");
+    // The open ranks view says it too, though nothing of the ranks it lists changes.
+    page.serve(answers("missing", []));
+    const ranks = await page.open({ view: "ranks", run: "missing" }, { polls: false });
+    equal(ranks.text(".headline"), "All 2 ranks finished.");
+    page.serve(answers("missing", [1, 3]));
+    await ranks.shell.refresh();
+    equal(ranks.text(".headline"), "2 of 4 ranks finished; ranks 1, 3 never connected.");
+  }),
 };

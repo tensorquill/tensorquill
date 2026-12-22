@@ -105,8 +105,18 @@ function troubleWords(ranks, states) {
   return named;
 }
 
-function countWords(ranks) {
-  const total = ranks.length;
+// The ranks that the server expects and has not seen, as a status and its incidents name them: the lowest listed, the others
+// counted. `seen` are ranks known otherwise, as those the store lists.
+export function neverConnected(source, seen) {
+  const known = new Set((seen || []).map((rank) => rank.rank));
+  const listed = (source && Array.isArray(source.missing_ranks) ? source.missing_ranks : []).filter((rank) => typeof rank === "number" && !known.has(rank));
+  const omitted = source && typeof source.missing_ranks_omitted === "number" ? source.missing_ranks_omitted : 0;
+  const count = listed.length + omitted;
+  return { count, words: count ? (listed.length ? rankList(listed, omitted) : plural(omitted, "more rank", "more ranks")) + " never connected" : "" };
+}
+
+function countWords(ranks, missing) {
+  const total = ranks.length + missing;
   const live = ranks.filter((rank) => LIVE_STATES.includes(rank.state)).length;
   const finished = ranks.filter((rank) => rank.state === "finished").length;
   const parts = [];
@@ -127,7 +137,8 @@ export function livenessLead(status, ranks) {
   if (!stalled && !named.length) return null;
   const steps = (ranks || []).map((rank) => rank.last_step).filter((step) => typeof step === "number");
   const step = stall && typeof stall.step === "number" ? stall.step : steps.length ? Math.max(...steps) : null;
-  const body = [joinWords(named), countWords(ranks || [])].filter(Boolean).join("; ");
+  const missing = neverConnected(status, ranks);
+  const body = [joinWords(named), countWords(ranks || [], missing.count), missing.words].filter(Boolean).join("; ");
   if (!stalled) return capital(body) + ".";
   return "Stalled" + (step === null ? "" : " at step " + formatStep(step)) + (body ? ": " + lowerFirst(body) : "") + ".";
 }
@@ -145,12 +156,12 @@ export function knownRanks(listed, status) {
 
 export function ranksHeadline(listed, status, more) {
   const ranks = knownRanks(listed, status);
-  return ranksSentence(ranks, more && ranks.length === listed.length);
+  return ranksSentence(ranks, more && ranks.length === listed.length, neverConnected(status, ranks));
 }
 
-export function ranksSentence(ranks, more) {
-  const total = ranks.length;
-  if (total === 0) return "No rank of this run has been seen yet.";
+export function ranksSentence(ranks, more, missing = { count: 0, words: "" }) {
+  if (ranks.length === 0) return "No rank of this run has been seen yet.";
+  const total = ranks.length + (more ? 0 : missing.count);
   const counted = more ? "the " + plural(total, "rank", "ranks") + " listed" : plural(total, "rank", "ranks");
   const all = more ? "All of " + counted : total === 1 ? "Its one rank" : "All " + counted;
   const count = (states) => ranks.filter((rank) => states.includes(rank.state)).length;
@@ -171,8 +182,9 @@ export function ranksSentence(ranks, more) {
     return "rank " + rank.rank + verb + at;
   });
   if (troubled.length > 3) named.push(plural(troubled.length - 3, "more", "more"));
-  const others = total - live - finished - troubled.length;
+  const others = ranks.length - live - finished - troubled.length;
   if (others > 0 && parts.length === 0 && named.length === 0) parts.push(plural(others, "rank is", "ranks are") + " in no state the server names");
+  if (missing.words) named.push(missing.words);
   let sentence = parts.join(", ");
   if (named.length) sentence = sentence ? sentence + "; " + joinWords(named) : capital(joinWords(named));
   return sentence + (more ? "; the run holds more ranks." : ".");

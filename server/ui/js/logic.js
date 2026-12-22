@@ -6,8 +6,8 @@ export {
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  isLive, knownRanks, LIVE_STATES, livenessLead, notStoredLines, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence, readsAgain, STATE_WORDS,
-  stateWords,
+  isLive, knownRanks, LIVE_STATES, livenessLead, neverConnected, notStoredLines, rankColumns, rankMark, rankNotes, ranksHeadline, ranksSentence,
+  readsAgain, STATE_WORDS, stateWords,
 } from "./logic/ranks.js";
 export {
   batchDisplay, capSentence, findIncident, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
