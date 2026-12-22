@@ -505,20 +505,21 @@ async fn a_beat_refused_for_a_moment_is_handed_on_again_with_no_change_in_the_fo
 }
 
 /// Lines read while a session goes on hold its beats back no longer than its place in the rank's order asks: a beat
-/// waits for a row of its own session, not for the end of the backlog, whether the reader had read the file to its end
-/// before (`caught_up`) or has just been started on it. A later session's beat, read with its rows still to come, waits
-/// for the first of them.
+/// waits for a row of its own session, not for the end of the backlog, whether this reader had read the file to its end
+/// before or goes on where a server that stopped had read to (`resumed`). A later session's beat, read with its rows
+/// still to come, waits for the first of them.
 #[tokio::test]
 async fn a_beat_waits_in_a_backlog_for_the_first_row_of_its_session_alone() {
-    for caught_up in [true, false] {
+    for resumed in [false, true] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("fr-end.rank0.jsonl");
         write_records(&path, "fr-end", 0..1);
         beat_file(&path, 1, 1, json!({}));
-        let sink = Arc::new(StandIn::default());
-        let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
-        if caught_up {
-            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        let (sink, offsets) = (Arc::new(StandIn::default()), Arc::new(Memory::default()));
+        let mut f = follower(dir.path(), "fr-end", sink.clone(), offsets.clone(), 1, None);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        if resumed {
+            f = follower(dir.path(), "fr-end", sink.clone(), offsets, 1, None);
         }
         let backlog = (1..4).map(|step| records_line("fr-end", 1, step));
         let later = (4..7).map(|step| records_line("fr-end", 2, step));
@@ -537,14 +538,45 @@ async fn a_beat_waits_in_a_backlog_for_the_first_row_of_its_session_alone() {
                 .map(|body| (body["attempt"].as_i64(), body["beat"].as_i64()));
             before.push((*sink.steps().last().unwrap(), newest));
         }
-        let (first, second) = (Some((Some(1), Some(2))), Some((Some(2), Some(1))));
-        let at_first = if caught_up { vec![] } else { vec![(0, None)] };
-        let after = [(1, first), (2, first), (3, first), (4, first), (5, second), (6, second)];
-        assert_eq!(
-            before,
-            [at_first, after.to_vec()].concat(),
-            "caught up before: {caught_up}"
+        let (old, first, second) = (
+            Some((Some(1), Some(1))),
+            Some((Some(1), Some(2))),
+            Some((Some(2), Some(1))),
         );
+        let at_first = (1, if resumed { old } else { first });
+        let after = [(2, first), (3, first), (4, first), (5, second), (6, second)];
+        assert_eq!(before, [&[at_first], &after[..]].concat(), "resumed: {resumed}");
+    }
+}
+
+/// A beat goes stale when none follows it, however long its file still takes to read. So one waits until the file is
+/// read when none may follow it: the beat of a rank read here for the first time, which has no beat to go stale yet and
+/// may end meanwhile, and the last one of a rank whose end the folder gives (`ended`).
+#[tokio::test]
+async fn a_beat_that_none_may_follow_waits_until_the_file_is_read() {
+    for ended in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("fr-end.rank0.jsonl");
+        write_records(&path, "fr-end", 0..1);
+        let sink = Arc::new(StandIn::default());
+        let mut f = follower(dir.path(), "fr-end", sink.clone(), Arc::new(Memory::default()), 1, None);
+        if ended {
+            assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+        }
+        let backlog: String = (1..4).map(|step| records_line("fr-end", 1, step)).collect();
+        append(&path, &backlog);
+        beat_file(&path, 1, 2, json!({}));
+        if ended {
+            end_marker(&path, "closed", size(&path));
+        }
+        while sink.steps().len() < 4 {
+            f.look_now().await;
+            assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+            let read = sink.steps().len();
+            assert_eq!(sink.beats().len(), 0, "ended: {ended}, {read} lines of 4 read");
+        }
+        catch_up(&mut f).await;
+        assert_eq!(sink.beats().len(), 1, "ended: {ended}, the file is read");
     }
 }
 

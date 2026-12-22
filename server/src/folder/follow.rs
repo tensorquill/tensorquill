@@ -71,10 +71,12 @@
 //! line counts only when they differ from what was last handed on, so a rank whose files do not change makes no
 //! call at all. While lines of the file are still to be read, the beat waits for a row of its session (a beat names its
 //! session's attempt, which placed before the file's older attempts' rows would be placed ahead of them) and is handed
-//! on from then on, so a rank whose process goes on reads as live however long its backlog is. A rank that waits on
-//! ingest before that has its beat and its end handed on when the file's first line names their attempt (then the
-//! file's only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet reads as
-//! ended with its beat rather than starting. A beat file the server cannot
+//! on from then on, so a rank whose process goes on reads as live however long its backlog is. A beat that none follows
+//! goes stale, so one that may be the last waits for the whole file: that of a rank read here for the first time (it has
+//! no beat to go stale yet, and may end while its lines are read), and that of a rank whose end the folder gives. A rank
+//! that waits on ingest before that has its beat and its end handed on when the file's first line names their attempt
+//! (then the file's only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet
+//! reads as ended with its beat rather than starting. A beat file the server cannot
 //! read (`ingest::read_beat_file`: its marker, version, run, rank, or more than 64 KiB) is no beat file for
 //! liveness, said with that reason, until one is read. The rows are closed once the folder says the rank ended and
 //! everything is acknowledged, and opened again when the file grows past that end or is replaced.
@@ -270,6 +272,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     stop: watch::Receiver<bool>,
     _stop_sender: Option<watch::Sender<bool>>,
     started: bool,
+    /// The rank was read before this follower was made: it began at a saved offset.
+    resumed: bool,
     rows: Option<S::Rows>,
     rows_fresh: bool,
     /// The run's manifest as it was last read: its file then (none when it was not there), and the world size it names.
@@ -811,6 +815,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             stop,
             _stop_sender: Some(sender),
             started: false,
+            resumed: false,
             rows: None,
             rows_fresh: false,
             manifest: None,
@@ -929,6 +934,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if let Some(why) = &resume.not_taken {
             self.say("resume", format!("read again from its start: {why}"));
         }
+        self.resumed |= self.stored.is_none() && resume.offset > 0;
         self.read_to = resume.offset;
         self.no_newline_until = resume.offset;
         self.fingerprint = resume.fingerprint;
@@ -1324,7 +1330,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let attempt =
             crate::ingest::read_beat_file(bytes, &self.key.run_id, self.key.rank).and_then(|beat| beat.attempt);
         if unread {
-            let placed = attempt.is_some_and(|attempt| self.placed.contains(&attempt));
+            let followed = (self.caught_up_once || self.resumed) && found.end.is_none();
+            let placed = followed && attempt.is_some_and(|attempt| self.placed.contains(&attempt));
             if !placed && (self.wait.is_none() || !self.names_first_attempt(attempt).await) {
                 return;
             }
