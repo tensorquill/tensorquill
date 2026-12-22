@@ -8,6 +8,7 @@ import subprocess
 import sys
 
 import pytest
+import torch
 
 import tensorquill as tq
 from tensorquill.evidence import resolve_attempts
@@ -75,3 +76,107 @@ def test_published_trl_recipe(tmp_path):
         assert [r["step"] for r in history] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
         assert [r["step"] for r in history if "load" in r.get("checkpoint", {})] == [3]
         assert _steps(resolve_attempts(history)) == history[:3] + history[6:]
+
+
+DRIVER = Path(__file__).with_name("_trl_sft_run.py")
+ORDER = [6, 2, 8, 1, 7, 0, 5, 3, 4, 9, 10]
+ADAPTERS = {f"base_model.model.model.layers.{block}.self_attn.{projection}_proj.lora_{matrix}.default.weight"
+            for block in range(2) for projection in "qv" for matrix in "AB"}
+
+
+def _trace(folder, mode, case):
+    _run(folder, DRIVER, mode, case)
+    return torch.load(folder / f"{case}.pt", map_location="cpu", weights_only=True)
+
+
+def _same(left, right):
+    torch.testing.assert_close(left, right, atol=0, rtol=0, equal_nan=True)
+
+
+def _check_training(trace, start, stop):
+    assert trace["steps"] == list(range(start, stop + 1))
+    assert set(trace["trainable"]) == ADAPTERS
+    weights = trace["weights"]
+    assert len(weights) == stop - start + 1
+    assert sum(weights[0][key].numel() for key in ADAPTERS) == 896
+    frozen = weights[0].keys() - ADAPTERS
+    assert frozen
+    for before, after, grads in zip(weights[:-1], weights[1:], trace["gradients"], strict=True):
+        assert set(grads) == ADAPTERS
+        assert all(torch.isfinite(g).all() for g in grads.values())
+        assert any(g.any() for g in grads.values())
+        assert all(torch.equal(before[k], after[k]) for k in frozen)
+        assert any(not torch.equal(before[k], after[k]) for k in ADAPTERS), "LoRA did not update"
+        assert all(torch.isfinite(after[k]).all() for k in ADAPTERS)
+    assert all(not torch.equal(weights[0][k], weights[-1][k]) for k in ADAPTERS)
+    indices = range(2 * start, min(2 * stop, len(ORDER)))
+    for index, batch in zip(indices, trace["batches"], strict=True):
+        t = ORDER[index]
+        assert batch["ids"].tolist() == [[3, 8 + t // 8, 16 + t % 8, 4, 6, 7, 2]]
+        assert batch["mask"].tolist() == [[1] * 7]
+        assert batch["labels"].tolist() == [[-100] * 4 + [6, 7, 2]]
+        assert batch["step"] == index // 2
+        assert batch["count"] == (3 if index == 10 else 6)
+        assert batch["targets"].tolist() == [[False] * 3 + [True] * 3]
+        assert len(batch["backward"]) == 1 and batch["backward"][0] == 1
+        expected = -batch["log_probs"][0, -3:].double().sum().item() / int(batch["count"])
+        assert batch["loss"].item() == pytest.approx(expected, abs=1e-6, rel=1e-6)
+
+
+def _metrics(rows, name):
+    return [(r["step"], r["scalars"][name]) for r in rows
+            if r.get("seq") is not None and name in r["scalars"]]
+
+
+def test_trl_lora_training_and_resume(tmp_path):
+    _dependencies()
+    from safetensors.torch import load_file
+
+    pairs = []
+    for mode in ("off", "on"):
+        folder = tmp_path / mode
+        first = _trace(folder, mode, "first")
+        _check_training(first, 0, 6)
+        selected = folder / "first/checkpoint-3"
+        for name in ("optimizer.pt", "scheduler.pt", "rng_state.pth", "trainer_state.json"):
+            assert (selected / name).is_file()
+        assert json.loads((selected / "trainer_state.json").read_text())["global_step"] == 3
+        saved = load_file(selected / "adapter_model.safetensors")
+        _same(saved, {k.replace(".default.", "."): first["weights"][3][k] for k in ADAPTERS})
+        resumed = _trace(folder, mode, "restarted")
+        _check_training(resumed, 3, 6)
+        for key, offset in (("weights", 3), ("gradients", 3), ("batches", 6)):
+            _same(resumed[key], first[key][offset:])
+        assert resumed["history"] == first["history"]
+        pairs.append((first, resumed))
+    for off, on in zip(*pairs, strict=True):
+        for key in ("weights", "gradients", "batches", "history"):
+            _same(off[key], on[key])
+    assert not (tmp_path / "off" / RECORDS).exists()
+    rows = _rows(tmp_path / "on")
+    steps = _steps(rows)
+    assert [r["step"] for r in steps] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
+    assert {r["run_id"] for r in rows} == {"trl-sft-lora"}
+    a, b = steps[0]["attempt"], steps[6]["attempt"]
+    assert a != b and [r["attempt"] for r in steps] == [a] * 6 + [b] * 3
+    assert [(r["step"], r["checkpoint"]["load"]["folder"]) for r in steps
+            if "load" in r.get("checkpoint", {})] == [(3, str(selected))]
+    assert [(r["step"], r["resume_position"]) for r in steps if "resume_position" in r] == [
+        (3, {"source": "trainer", "trainer_next_step": 3, "next_step": 3})]
+    assert _steps(resolve_attempts(rows)) == steps[:3] + steps[6:]
+    assert not tq.build_evidence(rows)["incidents"]
+    for attempt, start in ((a, 0), (b, 3)):
+        part = [r for r in rows if r["attempt"] == attempt]
+        assert _metrics(part, "eval/loss") == [(j, first["history"]["eval"][j // 3])
+                                                for j in range(start + 2, 6, 3)]
+        assert _metrics(part, "trainer/loss") == list(enumerate(first["history"]["loss"][start:], start))
+        for row in _steps(part):
+            j = row["step"]
+            indices = range(2 * j, min(2 * j + 2, 11))
+            data = row["data"]
+            assert row["microbatches"] == data["batches_counted"] == len(indices)
+            assert data["batch_hash"] == tq.batch_hash(*([i] for i in indices))
+            assert (data["input_tokens"], data["loss_tokens"]) == (7 * len(indices), 3 * len(indices))
+            value = sum(first["batches"][i]["loss"] for i in indices).item()
+            assert tq.training_loss(row) == dict(name="train/loss", contributions=len(indices), value=value)
+            assert row["scalars"]["train/loss"] == first["history"]["loss"][j] == value
