@@ -94,7 +94,8 @@
 //! or `batch_bytes` bytes of text, at least one member; one while ingest is waited on), hands their lines to the
 //! converter unchanged, and moves the offset to the end of the last member once the put is taken. The fingerprint is
 //! fed the members' own bytes. A member not complete yet is no new line, as a last line with no newline is; a cut
-//! member passed over is one line skipped and counted (`gz::CUT_LINE`). A line of a member longer than
+//! member passed over is one line skipped and counted (`gz::CUT_LINE`), and so is a last one still not complete when the
+//! folder says the rank ended at the file's size: nothing will complete it. A line of a member longer than
 //! `max_line_bytes` is left out and counted. A typed refusal of a batch of members' lines is not halved: its lines are
 //! put one at a time, each in a batch that claims its member with the member's other lines skipped by index, each
 //! refused alone left out and counted, and the offset moves to the members' end once every member is claimed, stored at
@@ -1032,7 +1033,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// The records file's `source_id` (lane S2, `proof.rs`): the hex SHA-256 of its first unit, its first line with
     /// its newline (plain) or its first member's bytes (gzip), read once per epoch.
-    async fn source_id(&mut self) -> Result<String, String> {
+    /// `whole` for a gzip form whose members are all there: a first one that is cut is a unit too.
+    async fn source_id(&mut self, whole: bool) -> Result<String, String> {
         if let Some((epoch, source)) = &self.source {
             if *epoch == self.epoch {
                 return Ok(source.clone());
@@ -1044,7 +1046,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 let mut file = std::fs::File::open(&path)?;
                 let size = file.metadata()?.len();
                 let end = if gzip {
-                    let read = gz::read_members(&mut file, 0, size, None, Some(1), false, gz::MEMBER_MOST_BYTES)?;
+                    let read = gz::read_members(&mut file, 0, size, None, Some(1), whole, gz::MEMBER_MOST_BYTES)?;
                     read.units.first().map(|unit| unit.end)
                 } else {
                     find_newline(&mut file, 0, size)?.map(|at| at + 1)
@@ -1489,6 +1491,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             .as_ref()
             .filter(|found| found.size == Some(sig.len))
             .and_then(|found| found.end.clone());
+        if self.gzip && end.is_some() && self.read_to < sig.len {
+            return self.read_and_send_members(file, sig, true).await;
+        }
         drop(file);
         match end {
             Some(end) => return self.end(end, sig.len).await,
@@ -1532,7 +1537,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     async fn send_lines(&mut self, chunk: Chunk, data: Vec<u8>) -> Result<Result<u64, SinkError>, String> {
         let start = self.read_to;
         let end = start + chunk.consumed as u64;
-        let source_id = self.source_id().await?;
+        let source_id = self.source_id(false).await?;
         let places = plain_places(&data, start);
         let given: Vec<usize> = (0..places.len()).collect();
         let (batch, others, skipped) = with_proof(
@@ -1660,7 +1665,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// Reads from the offset through the pass's handle, converts what it read, and sends it.
     async fn read_and_send(&mut self, file: std::fs::File, sig: FileSig) -> Result<Step, String> {
         if self.gzip {
-            return self.read_and_send_members(file, sig).await;
+            return self.read_and_send_members(file, sig, false).await;
         }
         let mut file = file;
         if let Some((start, end)) = self.suspect.filter(|(start, _)| *start == self.read_to) {
@@ -1726,8 +1731,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// The gzip form's pass (see the module): whole members from the offset read through the pass's handle, their
-    /// lines converted and sent, and the offset moved to the members' end once the put is taken.
-    async fn read_and_send_members(&mut self, file: std::fs::File, sig: FileSig) -> Result<Step, String> {
+    /// lines converted and sent, and the offset moved to the members' end once the put is taken. With `whole`, nothing
+    /// will complete a last member that is not complete: it is a cut one.
+    async fn read_and_send_members(&mut self, file: std::fs::File, sig: FileSig, whole: bool) -> Result<Step, String> {
         let mut file = file;
         let (offset, size) = (self.read_to, sig.len);
         let lines = if self.wait.is_some() {
@@ -1745,7 +1751,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     size,
                     Some(batch_bytes),
                     Some(lines),
-                    false,
+                    whole,
                     gz::MEMBER_MOST_BYTES,
                 )?;
                 if read.end > offset {
@@ -1796,7 +1802,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let count = data.iter().filter(|byte| **byte == b'\n').count();
         let (chunk, data) = self.convert(data, count.max(1)).await?;
         let start = self.read_to;
-        let source_id = self.source_id().await?;
+        let source_id = self.source_id(whole).await?;
         let empty: Vec<(u64, u64)> = read
             .units
             .iter()

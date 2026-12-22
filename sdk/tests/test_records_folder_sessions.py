@@ -1,6 +1,7 @@
 """What the real server makes of a records folder (`--records`) whose files change between its looks: a job whose other
-ranks left no file, a session started again under its run ID, and a file cut or written again. Where a sender of the same
-file says the same thing to the server, `send_file` and `python -m tensorquill send` are held to it as well."""
+ranks left no file, a session started again under its run ID, a file cut or written again, and a last write cut short.
+Where a sender of the same file says the same thing to the server, `send_file` and `python -m tensorquill send` are held
+to it as well."""
 import json
 import os
 import signal
@@ -241,6 +242,36 @@ def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_ha
     assert (rank["attempt"], rank["state"], end.get("exception")) == (2, "finished", "OutOfMemoryError"), \
         f"15 s after session 2 ended in OutOfMemoryError its rank reads {rank['state']} (attempt {rank['attempt']}, " \
         f"its end {end})"
+
+
+# --- A last write cut short -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("how", ["plain_cut", "gzip_cut", "gzip_damaged"])
+def test_the_lines_lost_with_a_rank_s_last_write_are_counted_as_the_sdk_counts_them(tmp_path, how):
+    from tensorquill import evidence, sink
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = folder / ("r.rank0.jsonl" + ("" if how == "plain_cut" else ".gz"))
+    out = sink.JsonlSink(path)
+    for at in range(0, 100, 10):
+        out.write([json.loads(text) for text in lines("r", range(at, at + 10)).splitlines()])
+    out.close()
+    if how == "gzip_damaged":
+        data = bytearray(path.read_bytes())
+        data[-6] ^= 1
+        path.write_bytes(data)
+    else:
+        os.truncate(path, path.stat().st_size - 30)
+        sink.JsonlSink(path).close()  # the job started again, and ended before its first step
+    sink.write_end_marker(path, run_id="r", rank=0, attempt=1)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: rank_of(store, "r")["state"] == "finished" and records(server)["bytes_stored"] > 0)
+        until(lambda: rank_of(store, "r").get("lines_skipped"), 10)
+        skipped, steps, read = rank_of(store, "r").get("lines_skipped"), len(stored(store, "r")), records(server)
+    assert (steps, evidence.build_evidence(path)["lines_left_out"]) == (99 if how == "plain_cut" else 90, 1)
+    assert skipped == 1, f"{steps} of 100 steps stored, the rank finished, and lines_skipped {skipped}"
+    assert (read["bytes_stored"], read["behind"]) == (read["bytes_present"], [])
 
 
 # --- A file cut or written again -------------------------------------------------------------------------------------------

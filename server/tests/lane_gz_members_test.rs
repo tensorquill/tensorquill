@@ -370,6 +370,50 @@ async fn a_member_being_written_waits_and_a_cut_one_is_one_line_skipped_after_a_
     assert_eq!(saved.lines_skipped, 1);
 }
 
+/// A last member cut short or damaged may still be written, so it waits; once the folder says the rank ended at the
+/// file's size it is one line skipped, as the SDK reads a whole file, also when it is the file's only member. A session
+/// that appends after it has its lines read, and the cut member is counted once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_last_member_not_whole_when_the_rank_ends_is_one_line_skipped() {
+    let one = member(lines("gz-last", 4..9).as_bytes());
+    let mut damaged = one.clone();
+    let at = damaged.len() - 6;
+    damaged[at] ^= 1;
+    let first = member(lines("gz-last", 0..4).as_bytes());
+    for (what, before, last) in [
+        ("cut", &first[..], &one[..one.len() - 30]),
+        ("damaged", &first[..], &damaged[..]),
+        ("damaged and alone", &[][..], &damaged[..]),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let (folder, store) = (dir.path().join("records"), dir.path().join("store"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = "gz-last.rank0.jsonl.gz";
+        let path = folder.join(file);
+        let size = || std::fs::metadata(&path).unwrap().len();
+        std::fs::write(&path, [before, last].concat()).unwrap();
+        let mut f = follower(&folder, file, ingest_on(&store), &store);
+        assert_eq!(catch_up(&mut f).await, Step::CaughtUp, "{what}");
+        assert_eq!(f.read_to(), before.len() as u64, "{what}: it waits");
+        to_the_end(&mut f, &path).await;
+        let offsets = OffsetStore::local(&store).unwrap();
+        let saved = offsets.read(file).await.unwrap();
+        let saved = saved.map(|saved| (saved.offset, saved.lines_skipped));
+        assert_eq!(saved, Some((size(), 1)), "{what}: the offset and the lines skipped");
+        let kept: Vec<i64> = (0..4).filter(|_| !before.is_empty()).collect();
+        assert_eq!(steps_stored(&store, "gz-last"), kept, "{what}");
+        append(&path, &member(lines("gz-last", 9..12).as_bytes()));
+        to_the_end(&mut f, &path).await;
+        let saved = offsets.read(file).await.unwrap().unwrap();
+        assert_eq!((saved.offset, saved.lines_skipped), (size(), 1), "{what}");
+        assert_eq!(
+            steps_stored(&store, "gz-last"),
+            [&kept[..], &[9, 10, 11]].concat(),
+            "{what}"
+        );
+    }
+}
+
 /// A cut member is looked at again once the file is longer than it was. When it goes and whole members are written in
 /// its place, they are read in a file that is no longer than it was too.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
