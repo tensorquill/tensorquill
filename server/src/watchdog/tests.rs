@@ -1218,6 +1218,50 @@ fn the_time_to_the_first_batch_sets_the_cadence_and_the_critical_point_scales() 
     assert_eq!(rank_field(&dog, at(t0, 400 + 6100), "severity"), "critical");
 }
 
+/// A critical time below three silence thresholds does not make a rank that has stored a batch critical sooner than
+/// those: 12 s here, not 6. The status gives the time as set.
+#[test]
+fn a_critical_time_below_three_silence_thresholds_waits_for_them() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(WatchdogConfig {
+        critical: Duration::from_secs(6),
+        silent_factor: 0.0,
+        ..config(4)
+    });
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(4), Some(1), t0);
+    let severity = |second| rank_field(&dog, at(t0, second), "severity");
+    assert_eq!(severity(4), Value::Null);
+    assert_eq!([5, 7, 12].map(severity), ["warning"; 3]);
+    assert_eq!(severity(13), "critical");
+    assert_eq!(dog.statuses(at(t0, 13), true)["run"]["critical_seconds"], 6.0);
+}
+
+/// The start limit comes before the critical time only for a rank that turned silent before its first training step,
+/// also once its stream has dropped. One whose stream drops while it is `starting` is lost, and critical by the
+/// ordinary rule: later than with the start limit (12 s, not 9) or sooner (9 s, not 12).
+#[test]
+fn a_rank_lost_before_its_first_step_is_not_given_the_start_limit_unless_it_had_gone_silent() {
+    let t0 = Instant::now();
+    for (silent, critical, dropped, last_warning) in [(4, 6, 0, 12), (1, 9, 0, 9), (4, 6, 5, 9), (1, 9, 5, 12)] {
+        let dog = Watchdog::new(WatchdogConfig {
+            critical: Duration::from_secs(critical),
+            start_limit: Duration::from_secs(3),
+            silent_factor: 0.0,
+            ..config(silent)
+        });
+        dog.stream_opened(&key(0), t0);
+        dog.stream_ended(&key(0), false, at(t0, dropped));
+        let severity = |second| rank_field(&dog, at(t0, second), "severity");
+        assert_eq!(states(&dog, at(t0, last_warning + 1)), ["lost"]);
+        assert_eq!(
+            (severity(last_warning), severity(last_warning + 1)),
+            (json!("warning"), json!("critical")),
+            "silent {silent}, critical {critical}, dropped at {dropped}"
+        );
+    }
+}
+
 #[test]
 fn a_pause_is_bounded_unless_its_work_counter_moves() {
     let t0 = Instant::now();
