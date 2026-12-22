@@ -534,9 +534,9 @@ pub struct Progress {
     lines_left_out: u64,
     /// A stream of the rank was opened on this server (`Watchdog::open_with_no_stream`). Not carried.
     stream_seen: bool,
-    /// What a stream's opening changed on a rank with none open that was finished or dropped, put back when every
+    /// What a stream's opening changed on a rank that was finished, or dropped with no stream open, put back when every
     /// stream opened since turns out to be an earlier attempt's (`Watchdog::stream_superseded`). Gone once a stream
-    /// that counts ends or a newer attempt owns the rank. Not carried.
+    /// opened since ends or a newer attempt owns the rank. Not carried.
     before_open: Option<BeforeOpen>,
 }
 
@@ -548,6 +548,9 @@ struct BeforeOpen {
     fresh: Option<(Instant, RankState)>,
     held: Option<(RankState, Instant)>,
     ended: Option<RankEnd>,
+    /// The streams still counted that were open then: connections of a finished rank whose end came on another one
+    /// (half open after an outage, until the server finds them dead).
+    open_streams: usize,
 }
 
 /// The last beat seen in a rank's beat file, and when, by this server's clock.
@@ -708,13 +711,14 @@ impl Watchdog {
     /// finished run whose file was sent again read stalled, and critical, until the stream ended).
     pub fn stream_opened(&self, key: &Key, now: Instant) {
         self.with(key, now, |p| {
-            if p.open_streams == 0 {
+            if p.open_streams == 0 || p.stream == Stream::Finished {
                 p.before_open = (p.stream != Stream::Open).then(|| BeforeOpen {
                     stream: p.stream,
                     last_change: p.last_change,
                     fresh: p.fresh,
                     held: p.held,
                     ended: p.ended.clone(),
+                    open_streams: p.open_streams,
                 });
             }
             if p.stream == Stream::Finished {
@@ -753,11 +757,17 @@ impl Watchdog {
     /// or not, changes nothing. Otherwise, when it was the rank's last open stream, the rank's stream is
     /// finished (a clean close from a sender older than the end message) or dropped (an error, or a declared
     /// end that did not come, `ended` `without_notice`). All in one change of the rank, so no status reads
-    /// the stream finished without its end.
+    /// the stream finished without its end. While connections older than the rank's end are counted, a stream that
+    /// ends without one is taken as one of them, and what the rank was is still kept (`before_open`).
     pub fn stream_closed(&self, key: &Key, close: StreamClose, now: Instant) {
         let config = &self.config;
         self.with(key, now, |p| {
-            p.before_open = None;
+            match &mut p.before_open {
+                Some(before) if before.open_streams > 0 && !matches!(close, StreamClose::Clean(Some(_))) => {
+                    before.open_streams -= 1;
+                }
+                _ => p.before_open = None,
+            }
             let clean = matches!(close, StreamClose::Clean(_));
             let before = p.state(now, config);
             let was_open = p.stream == Stream::Open;
@@ -964,7 +974,7 @@ impl Watchdog {
 
     /// A stream counted as the rank's turned out to belong to an attempt that does not own the rank
     /// (its first batch named it, or a newer attempt was claimed while it was open): it no longer
-    /// counts. Its open is undone: when no other stream of the rank is open, a rank that was
+    /// counts. Its open is undone: when no other stream opened since is counted, a rank that was
     /// finished or dropped when it opened is that again, with its end and its clocks as they were
     /// (`before_open`; until Dec 22, 2026 a finished rank read `reconnecting` and then `lost` for
     /// good). Any other rank is a stream not open yet: `reconnecting` and then `lost` as a drop is,
@@ -974,7 +984,8 @@ impl Watchdog {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
             p.open_streams = p.open_streams.saturating_sub(1);
-            if p.open_streams > 0 || p.stream != Stream::Open {
+            let open_before = p.before_open.as_ref().map_or(0, |before| before.open_streams);
+            if p.open_streams > open_before || p.stream != Stream::Open {
                 return;
             }
             if let Some(before) = p.before_open.take() {

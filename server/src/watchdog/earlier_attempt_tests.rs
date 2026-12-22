@@ -56,6 +56,44 @@ fn an_earlier_attempts_stream_leaves_a_finished_rank_finished() {
     }
 }
 
+/// The owner reconnected after an outage and closed over its second connection, while its first is still counted: the
+/// rank is finished again when the earlier attempt's stream has gone, whether the first connection ends after that or
+/// before that stream's first batch names its attempt.
+#[test]
+fn an_earlier_attempts_stream_leaves_a_rank_finished_whose_first_connection_is_still_counted() {
+    let t0 = Instant::now();
+    let finished = || {
+        let dog = started_again(t0);
+        dog.stream_opened(&key(0), at(t0, 11));
+        dog.stream_closed(&key(0), closed(), at(t0, 12));
+        dog
+    };
+    let read = |dog: &Watchdog, seconds: u64| {
+        let rank = status(dog, at(t0, seconds))["ranks"][0].clone();
+        json!([rank["state"], rank["ended"]["state"]])
+    };
+    let expected = json!(["finished", "closed"]);
+    for together in [1, 2] {
+        let dog = finished();
+        assert_eq!(read(&dog, 13), expected);
+        earlier_streams(&dog, together, at(t0, 20));
+        let after = read(&dog, 21);
+        dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 30));
+        assert_eq!(
+            (after, read(&dog, 31), read(&dog, 1000)),
+            (expected.clone(), expected.clone(), expected.clone()),
+            "{together} streams of attempt 100 came and went"
+        );
+    }
+
+    let dog = finished();
+    dog.stream_opened(&key(0), at(t0, 20));
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 21));
+    assert!(!dog.attempt_seen(&key(0), 100, at(t0, 22)));
+    dog.stream_superseded(&key(0), at(t0, 22));
+    assert_eq!((read(&dog, 23), read(&dog, 1000)), (expected.clone(), expected));
+}
+
 /// A rank that was lost is not given a new wait, and the run is given up when it would have been.
 #[test]
 fn an_earlier_attempts_stream_leaves_a_lost_rank_s_clocks_alone() {
@@ -108,6 +146,22 @@ fn what_the_owner_did_while_an_earlier_attempts_stream_was_open_stands() {
         "reconnecting",
         "the owner came back and its stream dropped"
     );
+
+    let dog = started_again(t0);
+    dog.stream_opened(&key(0), at(t0, 11));
+    dog.stream_closed(&key(0), closed(), at(t0, 12));
+    dog.stream_opened(&key(0), at(t0, 20));
+    dog.stream_opened(&key(0), at(t0, 21));
+    dog.batch(&key(0), 200, Some(19), Some(1), at(t0, 22));
+    dog.stream_superseded(&key(0), at(t0, 23));
+    assert_eq!(
+        state(&dog, 24),
+        "active",
+        "the owner came back while its first connection was counted"
+    );
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 25));
+    dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 26));
+    assert_eq!(state(&dog, 27), "reconnecting", "both of the owner's streams dropped");
 
     let dog = started_again(t0);
     dog.stream_closed(&key(0), closed(), at(t0, 11));
