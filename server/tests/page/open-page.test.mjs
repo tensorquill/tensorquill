@@ -486,4 +486,33 @@ export const tests = {
     }
     await again("parts-hidden", 2);
   }),
+
+  "the ranks that \"Show more ranks\" added stay, and are read again with the others": onOpenPage(async (page) => {
+    let last = 100;
+    let busy = false;
+    const some = (from, to) => Array.from({ length: to - from }, (_, n) => ({ rank: from + n, attempt: 1, state: "active", last_step: last, report: null }));
+    page.serve((path) => {
+      if (!path.includes("/ranks?")) return runAnswers("added", { last })(path);
+      if (path.includes("page_token=")) return busy ? BUSY : { ranks: some(1000, 1005) };
+      return { ranks: some(0, 1000), next_page_token: "more" };
+    });
+    const { main, shell, text } = await page.open({ view: "ranks", run: "added" }, { polls: false });
+    const rows = () => main.querySelectorAll(".rank-state").length;
+    const steps = () => [...new Set(Array.from(main.querySelectorAll(".step-num"), (cell) => cell.textContent))].join(", ");
+    equal(rows(), 1000, "ranks listed as opened");
+    await main.querySelector(".more").listeners.click[0]();
+    equal(rows(), 1005, "ranks listed after the press");
+    last += 1;
+    await shell.refresh();
+    equal(rows(), 1005, "ranks listed after the next read");
+    equal(steps(), "101", "the steps of all of them");
+    equal(text(".more"), "", "the button for ranks that are shown");
+    busy = true;
+    last += 1;
+    await shell.refresh();
+    check(text(".read-trouble").includes("page_token=more answered 503") && rows() === 1005, "a read of the added ranks that failed: " + text(".read-trouble"));
+    // Opened anew, the page lists the first ranks again.
+    const anew = await page.open({ view: "ranks", run: "added" }, { polls: false });
+    equal(anew.main.querySelectorAll(".rank-state").length, 1000, "ranks listed as opened anew");
+  }),
 };

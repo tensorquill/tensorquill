@@ -4,16 +4,33 @@ import { formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnect
 import { capital, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
+let shown = 0;
+
+// The listing's first page, and with it the pages that hold the ranks already added to it: a rank's step moves in every page.
+async function readRanks(run) {
+  const listed = { ranks: [], token: null };
+  do {
+    const page = await read(ranksPath(run, listed.token));
+    listed.ranks = listed.ranks.concat(Array.isArray(page.ranks) ? page.ranks : []);
+    listed.token = page.next_page_token || null;
+  } while (listed.token && listed.ranks.length < shown);
+  return listed;
+}
+
+function ranksPath(run, token) {
+  return apiPath("runs", run, "ranks") + "?limit=" + PAGE + (token ? "&page_token=" + encodeURIComponent(token) : "");
+}
 
 export async function render(target, route, ctx, again) {
   ctx.crumbs([{ text: "Runs", href: "#/runs" }, { text: route.run, code: true, href: routeHash({ view: "run", run: route.run }), title: route.run },
     { text: "Ranks" }]);
   if (!again && !target.childElementCount) loading(target, "Reading the ranks of run " + route.run + " ...");
+  if (!again) shown = 0;
   let listed;
   let status;
   try {
     [listed, status] = await Promise.all([
-      read(apiPath("runs", route.run, "ranks") + "?limit=" + PAGE),
+      readRanks(route.run),
       read(apiPath("runs", route.run, "status"), { missing: true }),
     ]);
   } catch (error) {
@@ -22,7 +39,7 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const model = { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status };
+  const model = { ...listed, status };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model)]) && again) {
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
@@ -83,9 +100,10 @@ export function draw(target, model, route, stale) {
       more.disabled = true;
       more.textContent = "Reading more ranks ...";
       try {
-        const next = await read(apiPath("runs", route.run, "ranks") + "?limit=" + PAGE + "&page_token=" + encodeURIComponent(model.token));
+        const next = await read(ranksPath(route.run, model.token));
         model.ranks = model.ranks.concat(Array.isArray(next.ranks) ? next.ranks : []);
         model.token = next.next_page_token || null;
+        shown = model.ranks.length;
         drawList();
         if (!model.token) more.remove();
         more.textContent = "Show more ranks";
