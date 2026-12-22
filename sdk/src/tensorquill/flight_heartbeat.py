@@ -29,6 +29,7 @@ from .manifest import _say
 
 
 HEARTBEAT_SECONDS = 15.0
+_SHORTEST_BEAT_SECONDS = 0.01
 BEAT_TIMEOUT_SECONDS = 10.0
 LAST_BEAT_SECONDS = 1.5
 FIRST_BEAT_HOLD_SECONDS = 2.0
@@ -70,13 +71,14 @@ def thread_stacks() -> list[dict[str, Any]]:
 
 
 def _beat_seconds(value: Any) -> float:
-    """`value` (`init(heartbeat_seconds=)`) as the seconds between two beats: a real number above 0 and no longer than a
-    thread can wait. Anything else (a negative number, NaN, infinity, a text, a bool) is said once here, and
-    `HEARTBEAT_SECONDS` used: the thread would send without a pause, or end at its first wait."""
+    """`value` (`init(heartbeat_seconds=)`) as the seconds between two beats: a real number no shorter than
+    `_SHORTEST_BEAT_SECONDS` (a hundred beats a second) and no longer than a thread can wait. Anything else (a negative
+    number, one too small to be a pause, NaN, infinity, a text, a bool) is said once here, and `HEARTBEAT_SECONDS` used:
+    the thread would flood the server (1e-9 sent 6,889 beats in 1.5 s to a local one), or end at its first wait."""
     try:
         if isinstance(value, numbers.Real) and not isinstance(value, bool):
             seconds = float(value)
-            if 0 < seconds <= threading.TIMEOUT_MAX:
+            if _SHORTEST_BEAT_SECONDS <= seconds <= threading.TIMEOUT_MAX:
                 return seconds
     except Exception:  # noqa: BLE001  a number no float holds
         pass
@@ -84,9 +86,9 @@ def _beat_seconds(value: Any) -> float:
         shown = f"{value!r:.80}"
     except Exception:  # noqa: BLE001  an integer too long to print, or a repr that raises
         shown = f"<{type(value).__name__}>"
-    _say(f"tensorquill: heartbeat_seconds={shown} is not a number of seconds above 0 that a thread can wait, so "
-         f"the server is told that this rank is alive every {HEARTBEAT_SECONDS:g} s, as by default (None turns the "
-         "heartbeat off).", stacklevel=4)
+    _say(f"tensorquill: heartbeat_seconds={shown} is not a number of seconds, {_SHORTEST_BEAT_SECONDS:g} or more, that "
+         f"a thread can wait, so the server is told that this rank is alive every {HEARTBEAT_SECONDS:g} s, as by "
+         "default (None turns the heartbeat off).", stacklevel=4)
     return HEARTBEAT_SECONDS
 
 

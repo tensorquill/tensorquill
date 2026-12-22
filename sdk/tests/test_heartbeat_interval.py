@@ -1,7 +1,8 @@
 """The interval `init(heartbeat_seconds=)` gives the heartbeat's thread: a number it can wait, or the default, said once.
 
 Until Dec 22, 2026 the value was used as it came: -1 sent beats with no wait between them (4,282 in 2 s against a local
-server), infinity and a text ended the thread at its first wait, and NaN had the server refuse every beat."""
+server), 1e-9 sent as many, infinity and a text ended the thread at its first wait, and NaN had the server refuse every
+beat."""
 from __future__ import annotations
 
 import json
@@ -47,7 +48,8 @@ def _until(condition, timeout: float = 30.0) -> None:
         time.sleep(0.02)
 
 
-UNUSABLE = {"negative": -1, "a negative fraction": -0.5, "infinity": math.inf, "nan": math.nan, "text": "15", "bool": True,
+UNUSABLE = {"negative": -1, "a negative fraction": -0.5, "a billionth": 1e-9, "the least float": 5e-324,
+            "a thousandth": 0.001, "infinity": math.inf, "nan": math.nan, "text": "15", "bool": True,
             "longer than a wait": 1e300, "past a float": 10**400, "past what python prints": 10**5000, "list": [15],
             "complex": 15j}
 
@@ -71,8 +73,8 @@ def test_an_interval_that_is_no_wait_is_said_once_and_the_default_used(server, s
         beat.close()
 
 
-@pytest.mark.parametrize("seconds", [30, 0.25, Fraction(1, 4), 1e6], ids=str)
-def test_a_number_of_seconds_above_zero_is_kept(server, seconds):
+@pytest.mark.parametrize("seconds", [30, 0.25, 0.01, Fraction(1, 4), 1e6], ids=str)
+def test_a_number_of_seconds_a_beat_can_keep_to_is_kept(server, seconds):
     with nothing_said():
         beat = flight.Heartbeat(server.endpoint, "run", 0, interval=seconds, stack_seconds=None)
     try:
