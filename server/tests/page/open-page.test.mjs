@@ -379,8 +379,38 @@ export const tests = {
     const { shell, text } = await page.open({ view: "runs" });
     equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
     busy = false;
-    await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the server answers again; the open page still says " + JSON.stringify(text(".headline")));
+    // The page's timers are fast and its clock is not: the 5 s that it waits after a failed read are given.
+    await atFixedClock(Date.now() + 5000, () => page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.",
+      () => "the server answers again; the open page still says " + JSON.stringify(text(".headline"))));
     check(!shell.shown().live, "a run that is over and read is read again");
+  }),
+
+  "a run whose reads go on failing is read again after 5 s, then after 10, 20 and 30 s, and at once when the runs page is opened anew": onOpenPage(async (page) => {
+    let busy = true;
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "busy-long", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
+      : busy ? BUSY : runAnswers("busy-long", { state: "finished" })(path));
+    let opened;
+    const read = [];
+    const at = async (seconds, body) => {
+      asked.length = 0;
+      await atFixedClock(NOW + seconds * 1000, body);
+      if (asked.includes("./v1/runs/busy-long")) read.push(seconds);
+    };
+    const open = async () => { opened = await page.open({ view: "runs" }, { polls: false }); };
+    await at(0, open);
+    for (let seconds = 5; seconds <= 100; seconds += 5) {
+      await at(seconds, () => opened.shell.refresh());
+      check(opened.shell.shown().live, "the list is not read again after " + seconds + " s, with a run that could not be read");
+    }
+    equal(read.join(), "0,5,15,35,65,95", "the seconds at which the run was read");
+    read.length = 0;
+    await at(101, open);
+    for (const seconds of [106, 111]) await at(seconds, () => opened.shell.refresh());
+    equal(opened.text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+    busy = false;
+    await at(116, () => opened.shell.refresh());
+    equal(read.join(), "101,106,116", "the seconds at which the run was read, opened anew");
+    equal(opened.text(".headline"), "No run needs a look. 1 run, 0 live.");
   }),
 
   "a run last read before the others keeps its own age when the server stops answering": onOpenPage(async (page) => {

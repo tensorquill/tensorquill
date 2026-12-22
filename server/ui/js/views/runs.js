@@ -2,10 +2,11 @@ import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
   checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
-  runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
+  retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
+import { POLL_MS } from "../shell.js";
 import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
@@ -45,7 +46,7 @@ async function fill(target, ctx, again, listed) {
     pages.readsOn = goesOn(runs, again);
     draw(target, ctx, runs, null);
   }
-  await readDetails(runs);
+  await readDetails(runs, again);
   if (!ctx.current()) return;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
@@ -73,15 +74,23 @@ function goesOn(runs, again) {
   return !runs.length || each.includes(true);
 }
 
-function readDetails(runs) {
+// Whether a run whose latest read failed has waited as long as the shell waits after a failed read of its own.
+function waited(run) {
+  const { failed } = details.get(run.run_id) || {};
+  return !failed || Date.now() - failed.at >= retryDelay(failed.tries, POLL_MS);
+}
+
+function readDetails(runs, again) {
   const tasks = runs
+    .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
       return !kept || kept.failed || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
     })
     .map((run) => () => readRun(run).catch((error) => {
       const before = details.get(run.run_id) || {};
-      details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now() } }));
+      const tries = again && before.failed ? before.failed.tries + 1 : 1;
+      details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
     }));
   return limited(tasks, 3);
 }
