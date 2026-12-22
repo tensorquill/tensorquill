@@ -356,3 +356,66 @@ fn a_page_over_a_thousand_parts_reads_their_footers() {
     println!("THOUSAND estimate of a page over 1,000 parts: {took:?}");
     assert!(took.iter().all(|(_, reserved)| *reserved < 4 * 1024 * 1024), "{took:?}");
 }
+
+/// `runs` runs whose statuses hold 512 entries each under `key`, and one rank under `ranks` when `key` is another;
+/// the bytes of all the statuses.
+fn listed_runs(dir: &std::path::Path, runs: usize, key: &str) -> usize {
+    let entries: Vec<serde_json::Value> = (0..512)
+        .map(|rank| {
+            serde_json::json!({
+                "attempt": 0, "heartbeat_age_seconds": 3.25, "last_step": 120_000 + rank % 3, "phase": "train",
+                "phase_seconds": 0.2, "rank": rank, "seconds_since_progress": 0.2, "severity": null,
+                "state": "active", "stream": "open", "work": 120_000,
+            })
+        })
+        .collect();
+    let mut bytes = 0;
+    for run in 0..runs {
+        let folder = dir.join(format!("runs/run-{run:05}"));
+        std::fs::create_dir_all(&folder).unwrap();
+        let mut status = serde_json::json!({
+            "schema_version": 1, "written_at_ms": 1_797_900_000_000u64 + run as u64, "summary": "active",
+            "world_size": 512, "ranks": entries[..1],
+        });
+        status[key] = serde_json::json!(entries);
+        let text = serde_json::to_vec(&status).unwrap();
+        bytes += text.len();
+        std::fs::write(folder.join("watchdog.json"), text).unwrap();
+        std::fs::write(folder.join("run.json"), br#"{"project": "p", "name": "n"}"#).unwrap();
+    }
+    bytes
+}
+
+/// A page of one run, from a store of 200 runs of 512 ranks and no catalog: the listing reads every status and holds
+/// no run's ranks but those it is reading, so it holds as little as over statuses whose same bytes are under a key
+/// it passes over. Until Dec 22, 2026 it kept the ranks of every run until it cut to the page: 102 MiB held for 19 MiB
+/// of statuses. The bound is twelve times what `http.rs` states for a listing's digests
+/// (`read::DIGESTS_AT_ONCE_BYTES`, 2.5 MiB), so that a digest a little larger does not fail this.
+#[test]
+fn a_page_of_one_run_does_not_hold_the_ranks_of_every_run() {
+    let _alone = alone();
+    let runtime = runtime();
+    let mut seen = Vec::new();
+    for key in ["passed_over", "ranks"] {
+        let (dir, store) = store();
+        let statuses = listed_runs(dir.path(), 200, key);
+        let reader = StoreReader::new(store, "".into());
+        let query = tensorquill_server::read::RunsQuery {
+            limit: 1,
+            ..Default::default()
+        };
+        let before = LIVE.load(Ordering::Relaxed);
+        PEAK.store(before, Ordering::Relaxed);
+        let page = runtime.block_on(async { reader.runs_page(&query).await.unwrap() });
+        let held = PEAK.load(Ordering::Relaxed) - before;
+        assert_eq!(page.items.len(), 1);
+        println!("LISTING {key}: {statuses} bytes of statuses, held {held}");
+        seen.push((key, held, statuses));
+    }
+    for (key, held, statuses) in seen {
+        assert!(
+            held < 32 * 1024 * 1024,
+            "{key}: a page of one run of 200 held {held} bytes for {statuses} bytes of statuses"
+        );
+    }
+}
