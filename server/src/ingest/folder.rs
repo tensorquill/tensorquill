@@ -16,8 +16,8 @@ use tokio::sync::mpsc;
 use tonic::Status;
 
 use super::{
-    batch_metadata, decoded_rows, folder_key, AckSender, Comeback, DecodedRows, Heartbeat, Ingest, Key, StreamTally,
-    NEXT_ACK,
+    batch_metadata, decoded_rows, folder_key, refuse_other_ranks, AckSender, Comeback, DecodedRows, Heartbeat, Ingest,
+    Key, StreamTally, NEXT_ACK,
 };
 use crate::ledger::{Ledger, Writer};
 use crate::watchdog::{FolderBeat, RankEnd};
@@ -225,8 +225,8 @@ impl FolderRows {
     /// number, the session's start on the host's clock, says the opposite after that clock was set back, so a lower one
     /// is placed as the claim of a stream's `sender_attempt` is. Where the newest attempt known has no row before it in
     /// this file (its rows came from another file or a stream, or its beat was read ahead of the file), the number
-    /// decides, as it does for a sender that names none. Rows that `decoded_rows` drops or refuses place nothing, as a
-    /// stream's do not.
+    /// decides, as it does for a sender that names none. Rows that `decoded_rows` drops or refuses place nothing, nor does
+    /// a batch with a row of another run or rank, as in a stream.
     async fn place_in_file_order(&mut self, batch: &RecordBatch, source_id: Option<&str>) -> Result<(), Status> {
         let named = batch
             .column_by_name("attempt")
@@ -235,9 +235,16 @@ impl FolderRows {
         if named.all(|attempt| self.seen.contains(&attempt)) {
             return Ok(());
         }
-        let Ok(DecodedRows { attempts, .. }) = decoded_rows(batch.clone()) else {
+        let Ok(DecodedRows {
+            pieces,
+            scalar_pieces,
+            attempts,
+            ..
+        }) = decoded_rows(batch.clone())
+        else {
             return Ok(());
         };
+        refuse_other_ranks(&self.key, pieces.iter().chain(&scalar_pieces).map(|(_, rows)| rows))?;
         for attempt in attempts {
             if self.seen.contains(&attempt) {
                 continue;

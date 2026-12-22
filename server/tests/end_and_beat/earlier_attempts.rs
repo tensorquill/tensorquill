@@ -501,3 +501,32 @@ async fn a_folders_row_that_is_not_stored_gives_its_attempt_no_place() {
         "{rank}"
     );
 }
+
+/// The same of a batch refused for a row of another run, which the folder's reader leaves out before it: the reader
+/// begins again from the offset acknowledged.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folders_batch_refused_for_a_row_of_another_run_places_nothing() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "foreign-row");
+    let server = start(dir.path(), config()).await;
+    let foreign = [batch_of(run, 0, ATTEMPT, 3..4), batch_of("other", 0, RESUMED, 4..5)];
+    let foreign = arrow::compute::concat_batches(&foreign[0].schema(), &foreign).unwrap();
+    for (batch, steps, refused) in [
+        (batch_of(run, 0, ATTEMPT, 0..3), 0..3, false),
+        (foreign, 3..5, true),
+        (batch_of(run, 0, ATTEMPT, 3..6), 3..6, false),
+    ] {
+        let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        let put = rows.put(batch, metadata.as_bytes()).await;
+        let code = put.err().map(|status| status.code());
+        assert_eq!(code, refused.then_some(tonic::Code::InvalidArgument), "{steps:?}");
+        rows.close().await.unwrap();
+    }
+    assert_eq!(stored_steps(dir.path(), run), [0, 1, 2, 3, 4, 5]);
+    let rank = entry(&server, run);
+    assert_eq!(
+        json!([rank["attempt"], rank["last_step"], rank["superseded_rows"]]),
+        json!([ATTEMPT, 5, null]),
+        "{rank}"
+    );
+}
