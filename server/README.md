@@ -110,8 +110,10 @@ Limits:
   until the server is started again or lets the run go.
 - A part the ledger names that is deleted from the store is not stored again: a replay of its rows
   is told `gap`, and the sender's `close()` returns False. Nothing of the server's deletes a part.
-- A ledger folder that cannot be listed when the server takes the rank up stops that rank until the
-  server is started again; nothing is acknowledged meanwhile and no row is lost.
+- A ledger folder that lists its entries but does not let them be read (mode 644, say) when the
+  server takes the rank up is taken as empty, and stops that rank until the server is started again.
+  One that cannot be listed stops the rank only until it can be. Nothing is acknowledged meanwhile and
+  no row is lost.
 - Any other error of the store is `UNAVAILABLE`, and nothing is acknowledged on the strength of it.
 - Comparing every replayed row costs CPU on a whole-file resend, and each part a batch meets is read
   whole.
