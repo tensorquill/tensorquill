@@ -74,6 +74,32 @@ def test_a_key_the_server_does_not_read_is_kept_over_a_restart(tmp_path):
         assert (again.get("cross_rank_unread"), again["duplicate_batches"]) == (UNREAD, DUPLICATES)
 
 
+def nested(depth):
+    value = 1
+    for _ in range(depth):
+        value = [value]
+    return value
+
+
+def test_a_key_nested_too_deep_for_the_status_is_refused_by_name(tmp_path):
+    """A status holds a key the server does not read, and `duplicate_batches` in its incidents, one level deeper than the object
+    does. The server reads 127 levels of either: one level more was answered 204, and the server could not read its own status."""
+    store = tmp_path / "store"
+    with Server(store, tmp_path / "state", judge=True) as server:
+        finished(server, store, "r")
+        for key, value in (("later", nested(126)), ("duplicate_batches", {**DUPLICATES, "x": nested(125)})):
+            code, answer = give(server, "r", {**OBJECT, key: value})
+            assert (code, listed(server, "r")["state"]) == (400, "finished"), (key, answer)
+            assert f"`{key}`" in answer["error"]["message"], answer
+        replica = {"steps": [], "replica_drift": [], "tolerance": 0.1, "x": nested(125)}
+        deepest = {"later": nested(125), "duplicate_batches": {**DUPLICATES, "x": nested(124)}, "ranks_compared": [0, 1], "replica": replica}
+        assert give(server, "r", deepest) == (204, b"")
+        page = listed(server, "r")
+        assert (page["state"], status(store, "r")["cross_rank_unread"]) == ("finished", {"later": nested(125)})
+    with Server(store, tmp_path / "state", judge=True) as server:
+        assert listed(server, "r") == page
+
+
 @pytest.mark.parametrize("kind", ["job_stalled", None, 7])
 def test_a_kind_in_duplicate_batches_is_refused_by_name(tmp_path, kind):
     """The status lists the object as the `duplicate_batches` incident, and a `kind` of its own took that one's place: a
