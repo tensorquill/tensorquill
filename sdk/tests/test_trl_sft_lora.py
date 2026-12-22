@@ -23,7 +23,8 @@ RECORDS = "records/trl-sft-lora.rank0.jsonl"
 def _dependencies():
     for name in ("trl", "peft", "datasets", "transformers", "accelerate"):
         if importlib.util.find_spec(name) is None:
-            pytest.skip(f"could not import '{name}': No module named '{name}'")
+            pytest.importorskip(name, reason=f"could not import '{name}': No module named '{name}'")
+        importlib.import_module(name)
 
 
 def _run(folder, script, *args, disabled=False):
