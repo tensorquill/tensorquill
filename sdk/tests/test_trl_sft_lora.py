@@ -143,9 +143,24 @@ def _metrics(rows, name):
             if r.get("seq") is not None and name in r["scalars"]]
 
 
+def _check_checkpoint(folder, step, weights):
+    from safetensors.torch import load_file
+
+    checkpoint = folder / f"checkpoint-{step}"
+    assert json.loads((checkpoint / "trainer_state.json").read_text())["global_step"] == step
+    assert (checkpoint / "rng_state.pth").stat().st_size > 0
+    assert (checkpoint / "adapter_config.json").is_file()
+    scheduler = torch.load(checkpoint / "scheduler.pt", map_location="cpu", weights_only=True)
+    optimizer = torch.load(checkpoint / "optimizer.pt", map_location="cpu", weights_only=True)
+    assert scheduler["last_epoch"] == step
+    assert len(optimizer["state"]) == len(ADAPTERS)
+    assert all(int(state["step"]) == step for state in optimizer["state"].values())
+    saved = load_file(checkpoint / "adapter_model.safetensors")
+    _same(saved, {k.replace(".default.", "."): weights[k] for k in ADAPTERS})
+
+
 def test_trl_lora_training_and_resume(tmp_path):
     _dependencies()
-    from safetensors.torch import load_file
 
     pairs = []
     for mode in ("off", "on"):
@@ -153,16 +168,14 @@ def test_trl_lora_training_and_resume(tmp_path):
         first = _trace(folder, mode, "first")
         _check_training(first, 0, 6)
         selected = folder / "first/checkpoint-3"
-        for name in ("optimizer.pt", "scheduler.pt", "rng_state.pth", "trainer_state.json"):
-            assert (selected / name).is_file()
-        assert json.loads((selected / "trainer_state.json").read_text())["global_step"] == 3
-        saved = load_file(selected / "adapter_model.safetensors")
-        _same(saved, {k.replace(".default.", "."): first["weights"][3][k] for k in ADAPTERS})
+        for step in (3, 6):
+            _check_checkpoint(folder / "first", step, first["weights"][step])
         if mode == "on":
             assert len(_steps(_rows(folder))) == 6
             (folder / "first.end.json").write_bytes((folder / RECORDS).with_suffix(".end.json").read_bytes())
         resumed = _trace(folder, mode, "restarted")
         _check_training(resumed, 3, 6)
+        _check_checkpoint(folder / "restarted", 6, resumed["weights"][-1])
         for key, offset in (("weights", 3), ("gradients", 3), ("batches", 6)):
             _same(resumed[key], first[key][offset:])
         assert resumed["history"] == first["history"]
