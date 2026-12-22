@@ -857,8 +857,7 @@ class RankJudge:
                 entry["reason"] += (f"; a gathered spread over the tolerance was seen at step"
                                     f"{'s' if len(withheld) != 1 else ''} {', '.join(map(str, withheld))}"
                                     + (f" and {more} more, the last at step {last}," if more > 0 else "")
-                                    + " and not raised, since the record's extra_json, which can hold the spread read"
-                                    " in its place, could not be read")
+                                    + " and not raised because unreadable extra_json may override the spread")
         if self.weighting.found:
             incidents.append(copy.deepcopy(self.weighting.found))
         counts = self.inputs.result()
