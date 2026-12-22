@@ -16,7 +16,7 @@ use tonic::Status;
 use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refused_at,
-    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer,
+    rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed, RankBuffer, Refused,
     StreamTally, Taken,
 };
 use crate::lock::locked;
@@ -106,11 +106,13 @@ impl Ingest {
                 .or_else(|| self.watchdog.owner(key));
             if known.is_none() && !dropped_rows.is_empty() {
                 proving::abandon(&mut buffer);
-                return Err(Status::invalid_argument(
-                    "a row of this batch cannot be stored and no attempt is known to record it under: the batch \
-                     names no sender_attempt, none of its rows names one, and the rank has none yet; the batch is \
-                     refused",
-                ));
+                return Err(rows_refused(Refused {
+                    column: None,
+                    status: Status::invalid_argument(
+                        "no row of this batch can be stored and no attempt is known to record them under: the batch \
+                         names no sender_attempt and the rank has none yet; the batch is refused",
+                    ),
+                }));
             }
             let attempt = known.unwrap_or(0);
             match self
