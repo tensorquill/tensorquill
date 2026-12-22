@@ -61,6 +61,10 @@ export const tests = {
   "a batch from a reused step cannot replace the selected attempt or show a rounded sample identifier"() {
     const next = { ...incident, batch: { ...batch, attempt: 77 } };
     assert.equal(L.findIncident([next], L.incidentKey(incident)), -1);
+    const unsafe = (attempt) => ({ ...incident, batch: { ...batch, attempt } });
+    assert.equal(L.findIncident([unsafe(2 ** 53 + 2)], L.incidentKey(unsafe(2 ** 53))), -1);
+    assert.equal(L.findIncident([next], L.incidentKey({ ...incident, batch: undefined })), -1);
+    assert.ok(!batchText(unsafe(2 ** 53), data().ranks).includes(batch.batch_hash));
     for (const field of [{ rank: 3 }, { step: 8 }]) {
       const text = detail.fieldsPart({ ...incident, batch: { ...batch, ...field } }, data().ranks).textContent;
       assert.ok(!text.includes(batch.batch_hash));

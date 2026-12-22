@@ -100,6 +100,11 @@ function ownsBatch(incident) {
   return BATCH_KINDS.includes(incident.kind) && b && b.rank === incident.rank && b.step === incident.step;
 }
 
+function impreciseBatchKey(incident) {
+  const b = incident.batch;
+  return ownsBatch(incident) && ![b.rank, b.attempt, b.step].every(Number.isSafeInteger);
+}
+
 // Both views use the incident's own batch, even if the rank has since restarted.
 // The rows fetched for charts may now describe a different attempt.
 export function batchDisplay(incident, ranks) {
@@ -115,6 +120,9 @@ export function batchDisplay(incident, ranks) {
     coverage = " This may be an earlier report. Current coverage is unknown.";
   }
   const { batch: b, ...rest } = incident;
+  if (impreciseBatchKey(incident)) {
+    return { record: rest, text: "Batch attribution unavailable because of numeric precision." + coverage };
+  }
   if (!ownsBatch(incident) || !Array.isArray(b.references) || !Array.isArray(b.incomplete)) {
     return { record: rest, text: "Batch attribution unavailable in this report." + coverage };
   }
@@ -234,11 +242,11 @@ export function incidentKeys(incidents) {
 }
 
 export function findIncident(incidents, key) {
-  const exact = incidents.findIndex((incident) => incidentKey(incident) === key);
+  const exact = incidents.findIndex((incident) => !impreciseBatchKey(incident) && incidentKey(incident) === key);
   if (exact >= 0 || /~\d+$/.test(key)) return exact;
   const named = [];
   incidents.forEach((incident, at) => {
-    if (addressKey(incident) === key) named.push(at);
+    if (!ownsBatch(incident) && addressKey(incident) === key) named.push(at);
   });
   return named.length === 1 ? named[0] : -1;
 }
