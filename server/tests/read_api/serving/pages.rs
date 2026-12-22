@@ -2,6 +2,7 @@
 //! rows held by the ingest.
 
 use super::*;
+use crate::support::{Counting, Counts};
 
 // --- Lane AN-2, round two: the findings of the review of round one, each a test written before its fix.
 
@@ -233,6 +234,102 @@ async fn a_run_id_no_run_can_have_is_not_found() {
     ] {
         let (status, body) = get_closed(address, &format!("/v1/runs/{id}")).await;
         assert_eq!((status, code(&body)), (404, json!("run_not_found")), "{id}: {body}");
+    }
+}
+
+/// A run with a status that names ranks 0 and 1 and a folder of rank 2 alone, a run with a folder of rank 0 and no
+/// status, and a run's folder with nothing in it.
+fn runs_with_ranks_missing() -> Store {
+    let store = store();
+    put(
+        store.dir.path(),
+        "runs/an-run/watchdog.json",
+        r#"{"written_at_ms": 5, "summary": "active", "ranks": [{"rank": 0}, {"rank": 1}]}"#,
+    );
+    put(
+        store.dir.path(),
+        "runs/an-run/rank=2/incidents.json",
+        r#"{"attempt": 1}"#,
+    );
+    put(
+        store.dir.path(),
+        "runs/no-status/rank=0/incidents.json",
+        r#"{"attempt": 1}"#,
+    );
+    std::fs::create_dir_all(store.dir.path().join("runs/empty")).unwrap();
+    store
+}
+
+/// A rank that is not there is told from a run that is not, by each read of one rank; a run with no status from
+/// neither.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_one_rank_says_whether_the_rank_or_the_run_is_missing() {
+    let store = runs_with_ranks_missing();
+    let address = listen(&store).await;
+    let no_run = |run: &str| format!("the store holds no run {run:?}");
+    let no_rank = |run: &str, rank: i32| format!("run {run:?} has no rank {rank}");
+    for read in ["report", "series?kind=grad_norm", "rows", "router?name=r"] {
+        for (run, rank, code, message) in [
+            ("an-run", 9, "rank_not_found", no_rank("an-run", 9)),
+            ("no-status", 9, "rank_not_found", no_rank("no-status", 9)),
+            ("empty", 0, "run_not_found", no_run("empty")),
+            ("no-run", 0, "run_not_found", no_run("no-run")),
+        ] {
+            let (status, body) = get_closed(address, &format!("/v1/runs/{run}/ranks/{rank}/{read}")).await;
+            let wanted = json!({"error": {"code": code, "message": message}}).to_string();
+            assert_eq!((status, body), (404, wanted), "{read} of rank {rank} of {run}");
+        }
+        for (run, rank) in [("an-run", 0), ("an-run", 2), ("no-status", 0)] {
+            let (status, body) = get_closed(address, &format!("/v1/runs/{run}/ranks/{rank}/{read}")).await;
+            if (read, rank) == ("report", 0) && run == "an-run" {
+                assert_eq!((status, code(&body)), (404, json!("not_found")), "{body}");
+            } else {
+                assert_eq!(status, 200, "{read} of rank {rank} of {run}: {body}");
+            }
+        }
+    }
+    for (run, code, message) in [
+        (
+            "no-status",
+            "not_found",
+            "run \"no-status\" has no watchdog.json yet".to_string(),
+        ),
+        ("empty", "run_not_found", no_run("empty")),
+        ("no-run", "run_not_found", no_run("no-run")),
+    ] {
+        let (status, body) = get_closed(address, &format!("/v1/runs/{run}/status")).await;
+        let wanted = json!({"error": {"code": code, "message": message}}).to_string();
+        assert_eq!((status, body), (404, wanted), "the status of {run}");
+    }
+}
+
+/// A run's folder has an entry for every rank, so that the reads of its ranks, one after another, would list all of
+/// them as many times as there are ranks: neither a read of a rank that is there nor one of the status lists it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_of_one_rank_or_of_the_status_does_not_list_the_runs_folder() {
+    let store = runs_with_ranks_missing();
+    let counts = Arc::new(Counts::default());
+    let counting: Arc<dyn ObjectStore> = Arc::new(Counting {
+        inner: store.store.clone(),
+        counts: counts.clone(),
+    });
+    let address = listen_on(quick(), counting);
+    for read in [
+        "status",
+        "ranks/2/report",
+        "ranks/2/series?kind=grad_norm",
+        "ranks/2/rows",
+        "ranks/2/router?name=r",
+        "ranks/0/rows",
+    ] {
+        counts.folders.lock().unwrap().clear();
+        let (status, body) = get_closed(address, &format!("/v1/runs/an-run/{read}")).await;
+        assert_eq!(status, 200, "{read}: {body}");
+        let folders = counts.folders.lock().unwrap().clone();
+        assert!(
+            !folders.contains(&"runs/an-run".to_string()),
+            "{read} listed {folders:?}"
+        );
     }
 }
 

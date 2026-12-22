@@ -378,10 +378,10 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
             api.read(
                 || async move { Ok((STREAM_COST, ())) },
                 |(), _| async move {
-                    if reader.run_folders(run_id).await?.is_none() {
-                        return Err(ReadError::run_not_found(run_id));
-                    }
                     if !reader.has_rank(run_id, rank).await? {
+                        if reader.run_folders(run_id).await?.is_none() {
+                            return Err(ReadError::run_not_found(run_id));
+                        }
                         return Err(ReadError::rank_not_found(run_id, rank));
                     }
                     reader
@@ -401,10 +401,10 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
             let router = &router;
             api.read(
                 || async move {
-                    if reader.run_folders(run_id).await?.is_none() {
-                        return Err(ReadError::run_not_found(run_id));
-                    }
                     if !reader.has_rank(run_id, rank).await? {
+                        if reader.run_folders(run_id).await?.is_none() {
+                            return Err(ReadError::run_not_found(run_id));
+                        }
                         return Err(ReadError::rank_not_found(run_id, rank));
                     }
                     let prepared = reader.router_estimate(run_id, rank, router).await?;
@@ -421,10 +421,10 @@ async fn run_path(api: &Api, run_id: &str, rest: &[&str], query: &Query) -> Resu
         ["ranks", rank, what @ ("series" | "rows")] => {
             let rank = parse_rank(rank)?;
             let checked = || async move {
-                if reader.run_folders(run_id).await?.is_none() {
-                    return Err(ReadError::run_not_found(run_id));
-                }
                 if !reader.has_rank(run_id, rank).await? {
+                    if reader.run_folders(run_id).await?.is_none() {
+                        return Err(ReadError::run_not_found(run_id));
+                    }
                     return Err(ReadError::rank_not_found(run_id, rank));
                 }
                 Ok(())
