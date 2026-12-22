@@ -65,7 +65,8 @@ impl Ingest {
     /// and its next stream's first batch claims to begin there) and RS10's restart rule; a claim is not checked against
     /// what other streams were told. A claim that is not below E is not taken (S is 0).
     /// What the stream was told and claimed of one file says nothing of another it goes on with: that file's first batch,
-    /// refused, is named from 0.
+    /// refused, is named from 0, and a batch of a file it left for another from what it was told of that file
+    /// (`AckSender::left`), from 0 when that was nothing or is among those forgotten (`SOURCES_KEPT`).
     ///
     /// One exception reads what other streams of the rank were told, and it holds a sender back and never moves it: when
     /// another stream sending the same source (`source_id`) was
@@ -99,9 +100,16 @@ impl Ingest {
         if self.flush(key, &mut buffer).await.is_err() {
             return;
         }
+        let told_of = |name: &str| {
+            buffer
+                .told_by_source
+                .iter()
+                .find(|(of, _)| of == name)
+                .map(|(_, told)| *told)
+        };
         let mut owed = buffer.owed.iter().filter(|owed| owed.ack.same_channel(ack));
         let (told, claimed) = match owed.any(|owed| owed.is_of_another_file(source)) {
-            true => (-1, 0),
+            true => (source.and_then(|source| told_of(&ack.left(source))).unwrap_or(-1), 0),
             false => (
                 ack.tally.told.load(Ordering::SeqCst),
                 ack.tally.claimed.load(Ordering::SeqCst),
@@ -110,9 +118,7 @@ impl Ingest {
         let (held, start) = if told >= 0 {
             (told, told)
         } else if (0..end_byte_offset).contains(&claimed) {
-            let held_past = source
-                .and_then(|source| buffer.told_by_source.iter().find(|(of, _)| of == source))
-                .is_some_and(|(_, told)| *told >= end_byte_offset);
+            let held_past = source.and_then(told_of).is_some_and(|told| told >= end_byte_offset);
             (0, if held_past { end_byte_offset } else { claimed })
         } else {
             (0, 0)
