@@ -513,7 +513,8 @@ async fn what_is_written_where_a_link_leads_is_read() {
 }
 
 /// What the read API shows of the reader (`Progress::summary`) is of the file there now: a rank whose file was
-/// replaced is behind until the new one has been read, and a file that is gone has no bytes present.
+/// replaced, or was added to by more than a batch, is behind until that has been read, and a file that is gone has no
+/// bytes present.
 #[tokio::test]
 async fn progress_is_of_the_file_there_now() {
     let dir = tempfile::tempdir().unwrap();
@@ -530,7 +531,10 @@ async fn progress_is_of_the_file_there_now() {
         Arc::new(StandIn::default()),
         Arc::new(Memory::default()),
         shared(),
-        read_config(1),
+        ReadConfig {
+            batch_bytes: 200,
+            ..read_config(1)
+        },
         progress.clone(),
         None,
     );
@@ -552,6 +556,16 @@ async fn progress_is_of_the_file_there_now() {
     assert_eq!(f.pass().await.unwrap(), Step::Vanished);
     assert_eq!(progress.summary(50).bytes_present, 0, "the file is gone");
     std::fs::rename(&away, &path).unwrap();
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    assert_eq!(now(), (1, 0, size(&path)));
+    // A line added is read at the next look and leaves the rank caught up; more than a batch of them is a backlog.
+    append(&path, &records_line("fr-now", 1, 14));
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (1, 0, size(&path)));
+    let backlog: String = (15..20).map(|step| records_line("fr-now", 1, step)).collect();
+    append(&path, &backlog);
+    assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    assert_eq!(now(), (0, 1, size(&path)), "one line of the five added read");
     assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
     assert_eq!(now(), (1, 0, size(&path)));
 }

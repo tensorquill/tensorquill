@@ -171,7 +171,8 @@ pub struct RankProgress {
     pub bytes_stored: u64,
     pub lines_skipped: u64,
     pub lines_left_out: u64,
-    /// Every complete line has been read at least once.
+    /// Every complete line has been read at least once, but for what was added since the last look when that is no more
+    /// than a batch.
     pub caught_up: bool,
     /// The end the folder says, sent as the stream's end.
     pub ended: Option<serde_json::Value>,

@@ -1490,6 +1490,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.hand_on_beat().await;
         }
         if sig.len > self.read_to.max(self.no_newline_until) {
+            if sig.len - self.read_to > self.config.batch_bytes as u64 {
+                self.progress
+                    .rank(&self.key, &self.name.file, |rank| rank.caught_up = false);
+            }
             return self.read_and_send(file, sig).await;
         }
         let first = !std::mem::replace(&mut self.caught_up_once, true);
