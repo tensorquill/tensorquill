@@ -123,6 +123,8 @@ pub(crate) struct Shared {
     pub built_at_ms: AtomicI64,
     /// Run ID to (drops not applied, the number of the last). The empty ID is the store's listing.
     pub stale_runs: Mutex<BTreeMap<String, (u64, u64)>>,
+    /// The start's resync has not listed the runs yet, so any row may be behind the store.
+    pub unlisted: AtomicBool,
     /// Runs listed by a build or resync and not applied yet.
     pub pending: Mutex<std::collections::BTreeSet<String>>,
 }

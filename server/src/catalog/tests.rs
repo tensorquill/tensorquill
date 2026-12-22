@@ -237,6 +237,8 @@ struct Flaky {
     fail_puts: AtomicBool,
     /// Every get fails.
     fail_gets: AtomicBool,
+    /// Every get of a status waits.
+    hold_statuses: AtomicBool,
     /// A put of a key that ends so fails.
     fail_suffix: Mutex<Option<String>>,
 }
@@ -248,6 +250,7 @@ impl Flaky {
             reads: AtomicUsize::new(0),
             fail_puts: AtomicBool::new(false),
             fail_gets: AtomicBool::new(false),
+            hold_statuses: AtomicBool::new(false),
             fail_suffix: Mutex::new(None),
         })
     }
@@ -293,6 +296,9 @@ impl ObjectStore for Flaky {
         self.reads.fetch_add(1, Ordering::SeqCst);
         if self.fail_gets.load(Ordering::SeqCst) {
             return Err(Self::refused());
+        }
+        while location.as_ref().ends_with("watchdog.json") && self.hold_statuses.load(Ordering::SeqCst) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         self.inner.get_opts(location, options).await
     }
@@ -405,6 +411,35 @@ async fn a_transaction_that_keeps_failing_is_tried_once_a_tick_and_the_store_is_
     assert!(reads >= 6, "it was tried at least once: {reads} reads");
     assert!(catalog.status().stale > 0, "still behind");
     catalog.stop().await;
+}
+
+/// A resync reads every run's status before it lists the runs it will read again: until then, too, a run the
+/// file holds from the last server is not answered from the file, which may be behind the store. Until Dec 22,
+/// 2026 it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_servers_rows() {
+    let status = |written: i64, summary: &str| json!({"written_at_ms": written, "summary": summary, "ranks": []});
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    let tick = std::time::Duration::from_secs(60);
+    let (first, plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+    fed.write_status("r", &status(1, "active")).await.unwrap();
+    let state = |catalog: &super::Catalog| catalog.reader().run("r").unwrap().and_then(|run| run.summary.state);
+    tokio::task::block_in_place(|| wait("the status", &|| state(&first).is_some()));
+    first.halt().await;
+    plain.write_status("r", &status(2, "finished")).await.unwrap();
+    store.hold_statuses.store(true, Ordering::SeqCst);
+    let (second, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+    assert_eq!(second.action(), super::StartAction::Resync);
+    let building = second.reader().is_building("r").unwrap();
+    store.hold_statuses.store(false, Ordering::SeqCst);
+    assert!(building, "answered from the file, which says {:?}", state(&second));
+    tokio::task::block_in_place(|| wait("resynced", &|| ready(&second)));
+    assert!(!second.reader().is_building("r").unwrap());
+    assert_eq!(state(&second).as_deref(), Some("finished"));
+    assert_eq!(second.status().stale, 0);
+    second.stop().await;
 }
 
 /// The stop takes what follows it in the same handful, and a sweep's `Done` there ends the sweep, so

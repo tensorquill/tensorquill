@@ -189,7 +189,11 @@ fn run(setup: WriterSetup, reply: oneshot::Sender<Result<Opened, OpenError>>) {
         ended: false,
     };
     match action {
-        StartAction::Build(_) | StartAction::Resync => writer.start_sweep(Sweep::All),
+        StartAction::Build(_) => writer.start_sweep(Sweep::All),
+        StartAction::Resync => {
+            writer.shared.unlisted.store(true, Ordering::Release);
+            writer.start_sweep(Sweep::All);
+        }
         StartAction::Open => {
             let built: Option<i64> = writer
                 .connection
@@ -341,7 +345,10 @@ impl Writer {
 
     fn control(&mut self, message: Message) {
         match message {
-            Message::Listed(runs) => locked(&self.shared.pending).extend(runs),
+            Message::Listed(runs) => {
+                locked(&self.shared.pending).extend(runs);
+                self.shared.unlisted.store(false, Ordering::Release);
+            }
             Message::Done { full, drops_through } => {
                 self.sweeping = false;
                 if full {
