@@ -142,6 +142,24 @@ pub struct Storage {
     run_names: Arc<tokio::sync::OnceCell<run_names::RunNames>>,
 }
 
+/// The folder of a store path with `..` in it, made: the folder `store_lock` holds the lock of and the catalog is kept
+/// away from (`real_path`, which takes `..` out by the path's text). A `..` over a link, or over a folder that is not
+/// there, names another folder to a program that follows the path as written, as the judge and the SDK's readers do;
+/// such a path is refused, since the one store would be written in one folder and looked for in another.
+fn folder_named_through_a_parent(path: &std::path::Path) -> Result<std::path::PathBuf, Error> {
+    let folder = crate::catalog::place::real_path(path);
+    std::fs::create_dir_all(&folder)?;
+    if path.canonicalize().ok().as_ref() != Some(&folder) {
+        return Err(format!(
+            "the store path {} goes back (`..`) over a link, or over a folder that is not there; name the store's \
+             folder without it",
+            path.display()
+        )
+        .into());
+    }
+    Ok(folder)
+}
+
 impl Storage {
     pub fn new(store: Arc<dyn ObjectStore>, root: Path) -> Self {
         Self {
@@ -203,7 +221,10 @@ impl Storage {
         let url = match url::Url::parse(location) {
             Ok(url) if url.scheme().len() > 1 => url,
             _ => {
-                let dir = std::path::absolute(location)?;
+                let mut dir = std::path::absolute(location)?;
+                if dir.components().any(|part| part == std::path::Component::ParentDir) {
+                    dir = folder_named_through_a_parent(&dir)?;
+                }
                 std::fs::create_dir_all(&dir)?;
                 url::Url::from_directory_path(&dir).map_err(|_| format!("bad store path {location}"))?
             }
