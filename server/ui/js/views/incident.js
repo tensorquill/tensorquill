@@ -2,7 +2,7 @@ import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, readsAgain, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
+  locationText, noScalarSentence, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -254,7 +254,7 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
         (failure.path || "the read") + (failure.status ? " answered " + failure.status : " had no answer") + ")."));
       return;
     }
-    place.replaceChildren(h("p", { class: "soft prose" }, "No scalar was logged at step " + formatStep(incident.step) + " on rank " + rank + "."));
+    place.replaceChildren(h("p", { class: "soft prose" }, noScalarSentence(incident.step, rank, row)));
     return row;
   }
   const medians = scalars.some((scalar) => scalar.before !== "");

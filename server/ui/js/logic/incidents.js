@@ -114,6 +114,14 @@ export function scalarRows(logged, reported) {
   });
 }
 
+// Said of the training row alone: a scalar logged at a step of its own (`log` with `step=`) is a record that the rows do not
+// give, and the read API lists no names by which to ask for it.
+export function noScalarSentence(step, rank, row) {
+  const at = "step " + formatStep(step) + " on rank " + rank;
+  return row ? "The training record of " + at + " holds no scalar. One logged at that step as a record of its own is not shown here."
+    : "The store gives no training record of " + at + ", so no scalar of the step is shown here.";
+}
+
 const BATCH_KINDS = ["non_finite", "grad_spike", "activation_spike", "update_spike"];
 
 function ownsBatch(incident) {

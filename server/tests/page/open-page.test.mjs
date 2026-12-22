@@ -246,4 +246,13 @@ export const tests = {
     // With no scalar in the row the report's context is all there is, and it carries a value that is not finite as null.
     equal(await table("not-finite-reported", {}), "loss | not finite | 1; reward | not finite | 2", "from the report");
   }),
+
+  "the incident view does not deny a scalar when only the step's training record holds none": onOpenPage(async (page) => {
+    const incident = { rank: 0, kind: "non_finite", class: "invariant", step: 40, gradients: ["<total>"], sentence: "NaN or Inf at step 40 in <total>" };
+    // The store also holds eval/loss at step 40, in a record of its own, which the training rows do not show.
+    const answers = runAnswers("own-record", { state: "finished", last: 59, incidents: [incident], runState: "unhealthy" });
+    page.serve((path) => path.includes("/rows?columns=") ? { rows: [{ rank: 0, attempt: 1, step: 40, scalars: null }] } : answers(path));
+    const { text } = await page.open({ view: "incident", run: "own-record", key: L.incidentKey(incident) }, { polls: false });
+    equal(text(".at-step"), "The training record of step 40 on rank 0 holds no scalar. One logged at that step as a record of its own is not shown here.");
+  }),
 };

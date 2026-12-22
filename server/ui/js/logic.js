@@ -11,7 +11,7 @@ export {
 } from "./logic/ranks.js";
 export {
   batchDisplay, capSentence, findIncident, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
-  locationText, mergeIncidents, rankText, scalarRows, SENTENCE_CAP, stoppedRanks,
+  locationText, mergeIncidents, noScalarSentence, rankText, scalarRows, SENTENCE_CAP, stoppedRanks,
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";
 export {

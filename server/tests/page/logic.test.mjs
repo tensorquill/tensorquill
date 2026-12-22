@@ -1184,4 +1184,10 @@ export const tests = {
       [["a", "NaN", "2"], ["b", "inf", ""], ["c", "0.25", ""], ["d", "true", ""], ["e", "3", ""], ["f", "not finite", ""], ["g", "", ""]]);
     equal(L.scalarRows({}, {}), []);
   },
+
+  "a step with no scalar to show is said for what was read: its training record, or none"() {
+    equal(L.noScalarSentence(1200, 3, { step: 1200, scalars: null }),
+      "The training record of step 1,200 on rank 3 holds no scalar. One logged at that step as a record of its own is not shown here.");
+    equal(L.noScalarSentence(7, 0, null), "The store gives no training record of step 7 on rank 0, so no scalar of the step is shown here.");
+  },
 };
