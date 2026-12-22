@@ -88,7 +88,7 @@ struct Args {
     /// Listen beyond loopback with no token check.
     #[arg(long)]
     allow_unauthenticated: bool,
-    /// Cap on buffered Arrow bytes across all streams, in MiB.
+    /// Cap on buffered Arrow bytes across all streams, in MiB (1 or more).
     #[arg(long, default_value_t = DEFAULT_QUOTA_BYTES / (1024 * 1024))]
     quota_mib: usize,
     /// Write a rank's Parquet part once it holds this many steps.
@@ -681,6 +681,13 @@ async fn run(mut args: Args, listen_given: bool, ingest_flags: Vec<String>) -> R
         }
         _ => None,
     };
+    if args.quota_mib == 0 {
+        return Err(
+            "--quota-mib 0 leaves no room to hold a rank's rows beside another's, so ranks that write at once would \
+             take turns and fall behind: give 1 or more"
+                .into(),
+        );
+    }
     let config = IngestConfig {
         quota_bytes: args.quota_mib.checked_mul(1024 * 1024).ok_or_else(|| {
             format!(

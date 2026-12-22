@@ -1,5 +1,5 @@
 //! The server's start and stop around the read API: the grace at a stop, SIGTERM's last flush, and
-//! `--catalog` refused at start.
+//! `--catalog` and `--quota-mib` refused at start.
 
 use super::*;
 
@@ -215,5 +215,53 @@ fn a_catalog_flag_with_a_trailing_slash_or_empty_is_refused() {
             .map(|e| e.file_name())
             .collect();
         assert!(left.is_empty(), "--catalog {flag:?} left {left:?}");
+    }
+}
+
+/// `--quota-mib 0` is refused at start in one line, with nothing made or printed: with no room for a row beside
+/// another, ranks that write at once were taken one at a time (Dec 22, 2026: four ranks of a records folder that wrote a
+/// line every 0.25 s had 77, 0, 0 and 0 of their 81 steps stored when they ended, and 42 each with 1).
+#[test]
+fn a_quota_of_zero_is_refused_and_nothing_is_made() {
+    for ingest in ["--listen", "--records"] {
+        let dir = tempfile::tempdir().unwrap();
+        let state = tempfile::tempdir().unwrap();
+        let records = dir.path().join("records");
+        std::fs::create_dir(&records).unwrap();
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_tensorquill-server"))
+            .env("XDG_STATE_HOME", state.path())
+            .env("XDG_CACHE_HOME", state.path())
+            .env("TMPDIR", state.path())
+            .env_remove("TENSORQUILL_TOKEN")
+            .arg(ingest)
+            .arg(if ingest == "--listen" {
+                "127.0.0.1:0".as_ref()
+            } else {
+                records.as_os_str()
+            })
+            .args(["--quota-mib", "0", "--store"])
+            .arg(dir.path().join("store"))
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // A server that starts is stopped after ten seconds: it was not refused.
+        let began = Instant::now();
+        while child.try_wait().unwrap().is_none() && began.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let _ = child.kill();
+        let output = child.wait_with_output().unwrap();
+        let (said, printed) = (
+            String::from_utf8_lossy(&output.stderr),
+            String::from_utf8_lossy(&output.stdout),
+        );
+        assert_eq!(output.status.code(), Some(1), "{ingest}: not refused: {printed}{said}");
+        assert!(
+            said.starts_with("tensorquill-server: --quota-mib 0 ") && said.contains("give 1 or more"),
+            "{ingest}: {said}"
+        );
+        assert_eq!((said.lines().count(), printed.as_ref()), (1, ""), "{ingest}: {said}");
+        assert!(!dir.path().join("store").exists(), "{ingest}: the store was made");
     }
 }
