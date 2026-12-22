@@ -426,6 +426,20 @@ async fn status(server: &Server, root: &Path, run: &str) -> Value {
     written(root, run)
 }
 
+/// The status once no stream of the run is open: the server takes a stream as over only after its sender saw the call end.
+async fn status_once_closed(server: &Server, root: &Path, run: &str) -> Value {
+    until("the close of the streams", || {
+        let status = &server.ingest.watchdog_statuses()[run];
+        status["ranks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rank| rank["stream"] != "open")
+    })
+    .await;
+    status(server, root, run).await
+}
+
 fn entry(status: &Value, rank: i32) -> Value {
     status["ranks"]
         .as_array()
@@ -533,7 +547,7 @@ async fn ao02_a_batch_cut_at_its_scalar_rows_leaves_the_rank_at_its_last_step() 
     // A later batch, after the cut one.
     put.send(&steps(run, 0, 200, 10..13, 0), 28).await;
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(200), json!(12), false), "{now}");
     assert_eq!(now["summary"], "finished", "{now}");
     assert!(only_unjudged(&now), "{}", now["run_state"]);
@@ -565,7 +579,7 @@ async fn ao02_a_batch_cut_at_its_second_attempt_leaves_the_rank_at_its_last_step
     let mut put = open(&server.address, run, 0).await;
     put.send(&cut, 25).await;
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(200), json!(9), false), "{now}");
     assert_eq!(entry(&now, 0)["superseded_rows"], 10, "{now}");
     assert!(entry(&now, 0).get("rows_not_newer").is_none(), "{now}");
@@ -598,7 +612,7 @@ async fn ao02_a_batch_cut_after_a_row_not_newer_counts_that_row_once_when_sent_a
     put.send(&cut, 25).await;
     assert_eq!(put.reply().await.expect("the batch sent again is accepted"), 25);
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(200), json!(9), false), "{now}");
     assert_eq!(entry(&now, 0)["rows_not_newer"], 1, "{now}");
     server.ingest.shutdown().await.unwrap();
@@ -631,7 +645,7 @@ async fn ao02_a_batch_cut_after_its_scalar_rows_counts_neither_kind_kept_again()
     put.send(&cut, 25).await;
     assert_eq!(put.reply().await.expect("the batch sent again is accepted"), 25);
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(200), json!(9), false), "{now}");
     let rank = entry(&now, 0);
     assert!(rank.get("rows_not_newer").is_none(), "{now}");
@@ -684,7 +698,7 @@ async fn ao02_a_batch_cut_by_a_failed_scalars_write_leaves_the_rank_at_its_last_
     put.send(&cut, 5).await;
     assert_eq!(put.reply().await.unwrap(), 5);
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(1), json!(2), false), "{now}");
     assert!(only_unjudged(&now), "{}", now["run_state"]);
     server.ingest.shutdown().await.unwrap();
@@ -718,12 +732,15 @@ async fn three_pieces(cut: bool) -> (Value, Value) {
     holder.finish().await;
     let mut put = open(&server.address, run, 0).await;
     put.send(&rows, 30).await;
-    // Taken: the batch's rows wait in the buffer (1,000 steps), so the watermark tells it.
+    // Taken: its rows wait in the buffer (1,000 steps), and the watchdog is told of the owner's last step after that.
     let ingest = server.ingest.clone();
-    until("rank 0's batch is taken", || ingest.buffered_bytes() >= 10 * PAD).await;
+    until("rank 0's batch is taken", || {
+        entry(&ingest.watchdog_statuses()[run], 0)["last_step"] == 19
+    })
+    .await;
     let open_status = status(&server, root, run).await;
     put.finish().await;
-    let closed = status(&server, root, run).await;
+    let closed = status_once_closed(&server, root, run).await;
     server.ingest.shutdown().await.unwrap();
     (open_status, closed)
 }
@@ -833,7 +850,7 @@ async fn ao02_a_failed_scalars_write_at_the_batchs_last_flush_left_the_status_ri
     put.send(&sent, 4).await;
     assert_eq!(put.reply().await.unwrap(), 4);
     put.finish().await;
-    let now = status(&server, root, run).await;
+    let now = status_once_closed(&server, root, run).await;
     assert_eq!(progress(&now), (json!(1), json!(2), false), "{now}");
     assert!(only_unjudged(&now), "{}", now["run_state"]);
     server.ingest.shutdown().await.unwrap();

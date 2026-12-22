@@ -295,6 +295,13 @@ fn entry(server: &Server, run: &str) -> Value {
     server.ingest.watchdog_statuses()[run]["ranks"][0].clone()
 }
 
+/// Rank 0's entry once its stream has closed: the server takes a stream that gave no end as over only after its sender saw
+/// the call end.
+async fn closed_entry(server: &Server, run: &str) -> Value {
+    until("the close of the stream", || entry(server, run)["stream"] != "open").await;
+    entry(server, run)
+}
+
 async fn until(what: &str, mut ready: impl FnMut() -> bool) {
     let deadline = Instant::now() + BOUND;
     while !ready() {

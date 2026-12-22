@@ -73,7 +73,7 @@ async fn every_end_case_reads_as_the_case_says_on_a_stream() {
             assert!(ended.is_none(), "{name}: the call ended with {ended:?}");
             assert!(!acks.is_empty(), "{name}: nothing acknowledged");
         }
-        let got = entry(&server, &run);
+        let got = closed_entry(&server, &run).await;
         assert_eq!(got["state"], expect["state"], "{name}: {got}");
         match expect.get("ended") {
             Some(ended) => assert_eq!(&got["ended"], ended, "{name}: {got}"),
@@ -113,7 +113,7 @@ async fn a_stream_from_an_older_sender_reads_as_before_with_no_new_key() {
     let (acks, ended) = put(&server.address, messages(run, batch(run, 0..3), &text, true)).await;
     assert!(ended.is_none());
     assert_eq!(acks, [30]);
-    let got = entry(&server, run);
+    let got = closed_entry(&server, run).await;
     assert_eq!(got["state"], "finished");
     assert_eq!(got["stream"], "finished");
     for key in NEW_KEYS {
@@ -215,7 +215,7 @@ async fn an_end_that_cannot_be_read_is_no_end() {
         // Taken as any batch is: the metadata's other keys are read, and the stream is answered.
         assert!(ended.is_none(), "{name}: {ended:?}");
         assert_eq!(acks.last(), Some(&30), "{name}");
-        let got = entry(&server, name);
+        let got = closed_entry(&server, name).await;
         assert_eq!(got["state"], "reconnecting", "{name}: {got}");
         assert_eq!(
             got["ended"],
@@ -241,7 +241,7 @@ async fn an_end_version_of_any_value_but_null_declares_the_end_message() {
         let (acks, ended) = put(&server.address, messages(name, batch(name, 0..3), &text, true)).await;
         assert!(ended.is_none(), "{name}: {ended:?}");
         assert_eq!(acks, [30], "{name}");
-        let got = entry(&server, name);
+        let got = closed_entry(&server, name).await;
         if declared {
             assert_eq!(got["state"], "reconnecting", "{name}: {got}");
             assert_eq!(got["ended"]["state"], "without_notice", "{name}: {got}");
@@ -439,7 +439,7 @@ async fn no_value_of_the_end_keys_refuses_a_batch_the_base_took() {
         assert!(ended.is_none(), "{run}: refused {ended:?}");
         assert_eq!(acks, [30], "{run}");
         assert_eq!(stored_steps(dir.path(), run), [0, 1, 2], "{run}");
-        let got = entry(&server, run);
+        let got = closed_entry(&server, run).await;
         assert_eq!(got["state"], "reconnecting", "{run}: {got}");
         assert_eq!(got["ended"]["state"], "without_notice", "{run}: {got}");
     }
@@ -487,7 +487,7 @@ async fn no_value_of_the_end_keys_refuses_a_batch_the_base_took() {
         assert!(ended.is_none(), "{run}: refused {ended:?}");
         assert_eq!(acks.last(), Some(&30), "{run}");
         assert_eq!(stored_steps(dir.path(), run), [0, 1, 2], "{run}");
-        let got = entry(&server, run);
+        let got = closed_entry(&server, run).await;
         assert_eq!(got["state"], "reconnecting", "{run}: {got}");
         assert_eq!(got["ended"]["state"], "without_notice", "{run}: {got}");
     }
