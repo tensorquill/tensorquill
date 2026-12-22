@@ -808,7 +808,7 @@ impl Watchdog {
                     p.held = None;
                 } else if was_open {
                     p.held = matches!(before, RankState::Silent | RankState::Unresponsive)
-                        .then(|| (before, ago(now, p.quiet_seconds(before, now))));
+                        .then(|| (before, ago(now, p.quiet_seconds(before, now, config))));
                 }
                 p.stream = if clean { Stream::Finished } else { Stream::Dropped };
                 p.last_change = now;

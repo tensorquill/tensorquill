@@ -1247,6 +1247,90 @@ fn a_pause_is_bounded_unless_its_work_counter_moves() {
     assert_eq!(states(&dog, at(t0, 399)), ["silent"]);
 }
 
+/// The first second from `from` on whose status gives the rank a severity, with its state and severity, and the first
+/// it is critical at, `beat` told each second before the look.
+fn first_severity_and_critical(
+    dog: &Watchdog,
+    t0: Instant,
+    from: u64,
+    beat: impl Fn(u64),
+) -> ((u64, String, String), u64) {
+    let mut first = None;
+    for second in from..5_000 {
+        beat(second);
+        let entry = dog.statuses(at(t0, second), true)["run"]["ranks"][0].clone();
+        let Some(severity) = entry["severity"].as_str() else {
+            assert!(first.is_none(), "well again at {second} s: {entry}");
+            continue;
+        };
+        let state = entry["state"].as_str().unwrap().to_string();
+        first.get_or_insert((second, state, severity.to_string()));
+        if severity == "critical" {
+            return (first.unwrap(), second);
+        }
+    }
+    panic!("never critical: {first:?}");
+}
+
+/// A declared pause that hangs is a warning first, and critical as long after that as a hung training step is: the
+/// silence threshold (60 s here) and the critical time (180 s) are 120 s apart. A pause that worked until its counter
+/// stopped is counted from there; one that never showed any work from its limit (600 s), when it is first called
+/// silent; and one whose heartbeats stop, unresponsive 30 s later, from its last heartbeat. Until Dec 22, 2026 each of
+/// them was counted from the last step stored before the pause, and was critical at once.
+#[test]
+fn a_pause_that_hangs_is_a_warning_first_and_critical_as_late_as_a_hung_step() {
+    let t0 = Instant::now();
+    let warning = |second: u64, state: &str| (second, state.to_string(), "warning".to_string());
+    let hangs = |beat: &dyn Fn(&Watchdog, u64)| {
+        let dog = Watchdog::new(config(60));
+        dog.stream_opened(&key(0), t0);
+        dog.heartbeat(&key(0), "train", 5.0, Some(1), None, t0);
+        dog.batch(&key(0), 1, Some(9), Some(1), t0);
+        first_severity_and_critical(&dog, t0, 1, |second| beat(&dog, second))
+    };
+    let training = hangs(&|dog, second| dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, second)));
+    assert_eq!(training, (warning(61, "silent"), 181));
+    let worked_until_400 = hangs(&|dog, second| {
+        let work = 1 + second.min(400) as i64;
+        dog.heartbeat(&key(0), "eval", 5.0, Some(work), None, at(t0, second));
+    });
+    assert_eq!(
+        worked_until_400,
+        (warning(461, "silent"), 581),
+        "its counter stopped at 400 s"
+    );
+    let showed_no_work = hangs(&|dog, second| dog.heartbeat(&key(0), "eval", 5.0, None, None, at(t0, second)));
+    assert_eq!(
+        showed_no_work,
+        (warning(602, "silent"), 722),
+        "its limit passed at 601 s"
+    );
+    let froze_at_400 = hangs(&|dog, second| {
+        if second <= 400 {
+            dog.heartbeat(&key(0), "eval", 5.0, None, None, at(t0, second));
+        }
+    });
+    assert_eq!(
+        froze_at_400,
+        (warning(431, "unresponsive"), 581),
+        "its last heartbeat came at 400 s"
+    );
+}
+
+/// The same before the rank's first stored batch, once its counter has shown a training step.
+#[test]
+fn a_pause_that_hangs_before_the_first_batch_is_a_warning_first() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.heartbeat(&key(0), "train", 5.0, Some(0), None, t0);
+    dog.heartbeat(&key(0), "train", 5.0, Some(1), None, at(t0, 1));
+    let found = first_severity_and_critical(&dog, t0, 2, |second| {
+        dog.heartbeat(&key(0), "checkpoint", 5.0, Some(1), None, at(t0, second));
+    });
+    assert_eq!(found, ((603, "silent".to_string(), "warning".to_string()), 723));
+}
+
 /// The status as a file holds it: written as JSON and read back.
 fn as_file(status: &Value) -> Value {
     serde_json::from_slice(&serde_json::to_vec_pretty(status).unwrap()).unwrap()
