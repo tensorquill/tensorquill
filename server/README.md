@@ -230,7 +230,8 @@ The quota of decoded rows (`--quota-mib`) is apart from that budget.
 **Stopping with its parent.** `--exit-with-parent` (Unix) makes the server stop as at SIGTERM (its
 last flush stored, every status saying it stopped, the store's lock freed) within about a second of
 the process that started it ending. `python -m tensorquill serve` gives it with its own pid, so a
-supervisor killed with SIGKILL leaves no server running.
+supervisor killed with SIGKILL leaves no server running. A read that never returns, as on a network
+mount that stopped answering, keeps the process a few seconds more, however it was stopped.
 
 ## Following a records folder
 

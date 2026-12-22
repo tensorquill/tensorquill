@@ -1300,6 +1300,12 @@ fn hold_stop_signals(hold: bool) {
 #[cfg(not(unix))]
 fn hold_stop_signals(_hold: bool) {}
 
+/// How long the process, once everything in it has stopped, waits for calls that still block a thread: a read of the
+/// records folder left at the stop (`folder::STOP_WITHIN`), a file operation on a mount that hangs. No answer waits for
+/// one by then. The runtime's drop waits for them without a limit (tokio 1.54.1, `runtime/runtime.rs`), and until
+/// Dec 22, 2026 a server whose read never returned said it had stopped, freed its store's lock and stayed.
+const LEFT_CALLS: Duration = Duration::from_secs(1);
+
 fn main() -> ExitCode {
     hold_stop_signals(true);
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
@@ -1309,7 +1315,9 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    runtime.block_on(start_main())
+    let ended = runtime.block_on(start_main());
+    runtime.shutdown_timeout(LEFT_CALLS);
+    ended
 }
 
 /// The flags an ingest server reads and a viewer never does (its own are --store, --http-listen, --ui, --allow-host,
