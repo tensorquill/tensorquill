@@ -562,7 +562,6 @@ impl Progress {
         }
         critical.max(CRITICAL_THRESHOLDS * self.threshold(config))
     }
-    /// Seconds since the stream dropped or finished, none while a stream is open.
     /// The stall the rank was in when its stream dropped, while `state` is what a dropped stream
     /// reads (wave AH, P1-1): the state it had then.
     pub(super) fn held_as(&self, state: RankState) -> Option<RankState> {
@@ -571,11 +570,18 @@ impl Progress {
             .map(|(was, _)| was)
     }
 
+    /// Seconds since the stream dropped or finished, none while a stream is open or a folder's look says how the rank
+    /// is. A rank only heartbeats told of reads an open stream and has none: the seconds since it was last heard of.
     pub(super) fn disconnected_seconds(&self, now: Instant) -> Option<f64> {
-        match self.stream {
-            Stream::Open => None,
-            _ => Some(now.saturating_duration_since(self.last_change).as_secs_f64()),
-        }
+        let since = if self.stream != Stream::Open {
+            self.last_change
+        } else if self.open_streams > 0 || self.beat_file.is_some() || self.liveness_not_checked.is_some() {
+            return None;
+        } else {
+            let heard = self.last_change.max(self.last_progress);
+            self.last_heartbeat.map_or(heard, |at| heard.max(at))
+        };
+        Some(now.saturating_duration_since(since).as_secs_f64())
     }
 
     /// A heartbeat from the rank's own process, or a beat seen in its beat file: it is alive, in `phase`.

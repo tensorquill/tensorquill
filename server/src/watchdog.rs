@@ -111,7 +111,8 @@
 //!   The cost: a hang or a killed job that spans a restart is called later by the time it had
 //!   already been quiet, and a stalled run reads healthy for the window.
 //! - A run is abandoned when it has no open stream and every rank has been disconnected or
-//!   finished for `abandon`: it is not restored and its status is no longer refreshed.
+//!   finished for `abandon` (a rank only heartbeats told of: not heard of for as long): it is not
+//!   restored and its status is no longer refreshed.
 //! - A rank first seen after the last status was written (the server was killed before the next)
 //!   is in no status, and its folder is in the store: it is taken up from its order of attempts
 //!   and its newest part ([`Watchdog::take_up_stored`]), with its last stored step, as a rank whose

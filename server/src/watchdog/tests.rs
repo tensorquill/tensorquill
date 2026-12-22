@@ -2300,6 +2300,37 @@ fn a_run_is_let_go_of_only_once_it_is_finished_or_abandoned() {
     assert!(dog.run_ids().is_empty());
 }
 
+/// A run known only by heartbeats has no stream open, though its rank waits as one whose stream is open does: it is given
+/// up once nothing has been heard of it for `abandon`, as one whose stream dropped is, and not while it still beats. A
+/// rank read from a records folder is heard of through its beat file, or has no liveness to judge.
+#[test]
+fn a_run_that_only_ever_beat_is_given_up_once_nothing_is_heard_of_it() {
+    let t0 = Instant::now();
+    let abandoned = |dog: &Watchdog, seconds: u64| dog.statuses(at(t0, seconds), true)["run"]["abandoned"] == true;
+    let dog = Watchdog::new(config(60));
+    dog.heartbeat(&key(0), "train", 15.0, Some(0), None, t0);
+    dog.heartbeat(&key(0), "train", 15.0, Some(0), None, at(t0, 5000));
+    assert!(
+        !abandoned(&dog, 10_999),
+        "last heard of at 5,000 s, with an abandon time of 6,000 s"
+    );
+    assert!(!dog.evict("run", at(t0, 10_999)));
+    assert!(abandoned(&dog, 11_000), "{}", dog.statuses(at(t0, 11_000), true)["run"]);
+    assert!(dog.evict("run", at(t0, 11_000)));
+
+    let streaming = Watchdog::new(config(60));
+    streaming.heartbeat(&key(0), "train", 15.0, Some(0), None, t0);
+    streaming.stream_opened(&key(0), at(t0, 1));
+    let folder = Watchdog::new(config(60));
+    folder.folder_liveness(&key(0), Some("no beat file"), t0);
+    for (dog, what) in [
+        (&streaming, "its stream is open"),
+        (&folder, "its liveness is not judged"),
+    ] {
+        assert!(!abandoned(dog, 100_000), "{what}");
+    }
+}
+
 /// RUST-13. The merged pauses' `last_seconds` is the pause that ended last, of any rank; it was
 /// the highest rank's.
 #[test]
