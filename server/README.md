@@ -443,11 +443,13 @@ read API's listener:
   written into every status of the run, the first of them before the answer. Keys the intake does
   not read are kept as given.
 
-Each answers `204` when taken, `400` naming the key that is wrong, `404` for a run or rank with no
-stored part, `409` for a report before the one held or ahead of the store, `413` past 64 MiB and
-`503` when the store refuses the write. A report must be JSON every reader of the server reads
-(valid UTF-8, no lone surrogate escape, no number a double does not hold, nesting no deeper than
-127). One body is handled at a time: another call waits 2 s for it, then `503 busy`.
+Each answers `204` when taken, `400` naming the key that is wrong, or the stored run whose folder it
+is when the run ID differs from that run's only in the case of a letter on a disk that folds case,
+`404` for a run or rank with no stored part, `409` for a report before the one held or ahead of the
+store, `413` past 64 MiB and `503` when the store refuses the write. A report must be JSON every
+reader of the server reads (valid UTF-8, no lone surrogate escape, no number a double does not hold,
+nesting no deeper than 127). One body is handled at a time: another call waits 2 s for it, then `503
+busy`.
 
 At a start, and when a run comes back, the stored reports that are current are taken up again, so a
 run judged before a restart reads judged with no judge running.
