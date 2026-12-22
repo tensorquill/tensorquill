@@ -2,14 +2,14 @@
 a `schema_version` it does not read, and no beat file. Ingest refuses a batch of such lines alone, as no attempt is known to count
 them under. The reader leaves such lines out, counted (`lines_left_out`), and reads on; those it sends with a line that is taken are
 dropped and counted under that line's attempt (`dropped_rows`). Before Dec 22, 2026 it took the refusal for one that passes and tried
-the first line again for ever, so the lines after them were never stored. With a beat file that names their attempt every one of them
-is dropped and counted under it, by its reason."""
+the first line again for ever, so the lines after them were never stored. With a beat file or an end marker that names their attempt
+every one of them is dropped and counted under it, by its reason."""
 import json
 
 import pytest
 
 from _row_stream import Server, needs_server, until
-from _store_server import beat
+from _store_server import beat, end_marker
 
 pytestmark = needs_server
 
@@ -19,13 +19,18 @@ def lines(version, steps, attempt=1):
                                "grad_norm": 1.0}) + "\n" for step in steps)
 
 
-@pytest.mark.parametrize("unread", [1, 120])
-def test_lines_of_an_unread_version_beside_their_beat_file_are_dropped_and_counted_by_reason(tmp_path, unread):
-    """A newer SDK's folder. 120 lines are more than one batch of the reader's 50."""
+@pytest.mark.parametrize("unread, beside", [(1, "beat"), (120, "beat"), (1, "end"), (120, "end")])
+def test_lines_of_an_unread_version_beside_a_file_of_their_attempt_are_dropped_and_counted_by_reason(tmp_path, unread, beside):
+    """A newer SDK's folder, live with its beat file or finished with its end marker alone. 120 lines are more than one batch of the
+    reader's 50."""
     folder = tmp_path / "records"
     folder.mkdir()
-    (folder / "r.rank0.jsonl").write_text(lines(3, range(unread)))
-    beat(folder, "r")
+    records = folder / "r.rank0.jsonl"
+    records.write_text(lines(3, range(unread)))
+    if beside == "beat":
+        beat(folder, "r")
+    else:
+        end_marker(folder, "r", records.stat().st_size)
     with Server(tmp_path, "--flush-seconds", 0.2, "--watchdog-seconds", 0.2, records=folder) as server:
         def rank():
             return ((server.status("r") or {}).get("ranks") or [{}])[0]

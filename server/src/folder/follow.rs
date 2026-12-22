@@ -1569,6 +1569,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if unread || !self.caught_up_once {
             self.hand_on_beat(true).await;
         }
+        if self.wait.is_some() {
+            self.end_while_waiting().await;
+        }
         if unread {
             if sig.len - self.read_to > self.config.batch_bytes as u64 {
                 self.progress
