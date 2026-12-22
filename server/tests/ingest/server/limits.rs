@@ -577,3 +577,87 @@ async fn a_message_larger_than_the_budget_is_read_and_said_once_a_stream() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(lines(&child.said()), 2, "{}", child.said());
 }
+
+/// An ingest served under `limits`, its address, its budget to watch, and what stops it when dropped.
+async fn served_under(limits: Limits) -> (SocketAddr, ReceiveBudget, oneshot::Sender<()>) {
+    let ingest = Ingest::new(Storage::new(TestStore::new(), "".into()), manual());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let budget = ReceiveBudget::new(&limits);
+    let watched = budget.clone();
+    let (stop, stopped) = oneshot::channel::<()>();
+    tokio::spawn(async move {
+        serve_limited(
+            listener,
+            ingest,
+            None,
+            None,
+            Keepalive::default(),
+            limits,
+            budget,
+            async {
+                let _ = stopped.await;
+            },
+        )
+        .await
+        .unwrap();
+    });
+    (address, watched, stop)
+}
+
+/// A message that stops coming gives its share of the budget back though its connection stays and answers pings, one
+/// that stops at once and one of which a byte comes now and then alike, and another sender's batch is taken. Until
+/// Dec 22, 2026 it held its share for as long as its connection stood: two such messages refused every other sender's
+/// batch of 16 KiB or more.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_stops_coming_gives_its_share_of_the_budget_back() {
+    const BUDGET: usize = 4 * 1024 * 1024;
+    let (address, budget, _stop) = served_under(Limits {
+        receive_bytes: BUDGET as u32,
+        wait: Duration::from_secs(1),
+        ..Limits::default()
+    })
+    .await;
+    for trickles in [false, true] {
+        let part = Bytes::from(vec![7u8; 512 * 1024]);
+        let mut held = sent_in_part(address, 1, 1, BUDGET as u32 - 5, &part, None).await;
+        until("the budget taken", || budget.free() == 0).await;
+        let started = std::time::Instant::now();
+        while budget.free() != BUDGET {
+            assert!(
+                started.elapsed() < SLOW_BOUND,
+                "the message still holds the whole budget (a byte of it now and then: {trickles})"
+            );
+            if trickles {
+                let _ = held[0].1[0].send_data(Bytes::from_static(&[7]), false);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let rank = i32::from(trickles);
+        let mut put = open_at(&format!("http://{address}"), RUN, rank, None).await;
+        put.send(batch_with(rank, 0..30, &"z".repeat(70_000)), 30).await;
+        assert_eq!(put.finish().await, [30]);
+        drop(held);
+    }
+}
+
+/// A message that comes slowly keeps its share, however long it takes: here twice as long as one that stops is waited
+/// for.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_comes_slowly_keeps_its_share() {
+    const BUDGET: usize = 4 * 1024 * 1024;
+    let (address, budget, _stop) = served_under(Limits {
+        receive_bytes: BUDGET as u32,
+        wait: Duration::from_secs(2),
+        ..Limits::default()
+    })
+    .await;
+    let piece = Bytes::from(vec![7u8; 128 * 1024]);
+    let mut held = sent_in_part(address, 1, 1, BUDGET as u32 - 5, &piece, None).await;
+    until("the budget taken", || budget.free() == 0).await;
+    for _ in 0..16 {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(budget.free(), 0, "the message was given up while it came");
+        held[0].1[0].send_data(piece.clone(), false).unwrap();
+    }
+}

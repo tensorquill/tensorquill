@@ -22,6 +22,11 @@
 //!   has been refused), and a stream asks for its share only when it holds none, so no stream waits holding any. A
 //!   stream that waits holds its connection's window, though: a stream beside it on the same connection that holds a
 //!   share cannot finish its message until the one waiting is refused. A sender of the SDK has one stream a connection.
+//! - A message that holds a share and of which less than a 64th of the share comes in twice `wait` (20 s) is refused in
+//!   the same way and gives its share back; twice, so that a message held up by one waiting beside it is not. A message
+//!   that stops holds its share for 20 s at most, then, and one of 64 MiB that comes as slowly as is let 21 minutes.
+//!   Until Dec 22, 2026 it held it for as long as its connection answered pings: two of 64 MiB that had stopped, each
+//!   100 bytes in, had every other sender's batch refused.
 //!
 //! So what senders' messages hold at once is at most `receive_bytes` (or one message larger than it, read alone),
 //! plus, per connection, its window unread, plus,
@@ -253,6 +258,11 @@ impl ReceiveBudget {
         }
     }
 
+    /// How long a message that holds a share may bring less than a 64th of it.
+    fn stall(&self) -> Duration {
+        2 * self.wait
+    }
+
     /// Bytes of the budget not held by a message now.
     pub fn free(&self) -> usize {
         self.free.available_permits()
@@ -291,6 +301,14 @@ where
 
 type Taking = Pin<Box<dyn Future<Output = Result<OwnedSemaphorePermit, AcquireError>> + Send>>;
 
+/// The share of the message being read, when the message is refused unless more of it comes, and how many of its bytes
+/// were still to come when that was set.
+struct Share {
+    permits: OwnedSemaphorePermit,
+    until: Pin<Box<tokio::time::Sleep>>,
+    left: usize,
+}
+
 /// A request's body, read message by message (gRPC's frames: a flag byte, a length of four bytes, the message)
 /// under the budget.
 struct Receiving {
@@ -304,8 +322,7 @@ struct Receiving {
     /// The share the message being read needs and has not taken yet, its taking, and when it is refused.
     owed: Option<u32>,
     taking: Option<(Taking, Pin<Box<tokio::time::Sleep>>)>,
-    /// The share of the message being read.
-    held: Option<OwnedSemaphorePermit>,
+    held: Option<Share>,
     /// The shares of messages read whole, given back when the stream asks for more.
     done: Vec<OwnedSemaphorePermit>,
     /// Whether a message larger than the whole budget has been said on this stream ([`Receiving::too_large`]).
@@ -389,8 +406,8 @@ impl Receiving {
     fn whole(&mut self) {
         self.have = 0;
         self.owed = None;
-        if let Some(held) = self.held.take() {
-            self.done.push(held);
+        if let Some(share) = self.held.take() {
+            self.done.push(share.permits);
         }
     }
 }
@@ -427,12 +444,36 @@ impl http_body::Body for Receiving {
             };
             this.taking = None;
             this.owed = None;
-            this.held = Some(taken.map_err(|_| Status::internal("the receive budget was closed"))?);
+            this.held = Some(Share {
+                permits: taken.map_err(|_| Status::internal("the receive budget was closed"))?,
+                until: Box::pin(tokio::time::sleep(this.budget.stall())),
+                left: this.left,
+            });
         }
-        let frame = ready!(Pin::new(&mut this.inner).poll_frame(cx));
+        let Poll::Ready(frame) = Pin::new(&mut this.inner).poll_frame(cx) else {
+            if let Some(share) = &mut this.held {
+                ready!(share.until.as_mut().poll(cx));
+                this.held = None;
+                return Poll::Ready(Some(Err(Status::resource_exhausted(format!(
+                    "a message stopped coming, {} bytes before its end: it held its share of the server's budget for \
+                     messages being received (--receive-mib) and brought next to nothing for {:.0} s: send the message \
+                     again",
+                    this.left,
+                    this.budget.stall().as_secs_f64()
+                )))));
+            }
+            return Poll::Pending;
+        };
         if let Some(Ok(frame)) = &frame {
             if let Some(data) = frame.data_ref() {
                 this.read(data);
+            }
+        }
+        if let Some(share) = &mut this.held {
+            if share.left - this.left >= share.permits.num_permits() / 64 {
+                share.left = this.left;
+                let until = tokio::time::Instant::now() + this.budget.stall();
+                share.until.as_mut().reset(until);
             }
         }
         Poll::Ready(frame)
