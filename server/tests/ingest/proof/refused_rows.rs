@@ -280,9 +280,17 @@ async fn a_refusal_s_sentence_holds_the_beginning_alone_of_a_long_name_or_type()
         }
         RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap()
     };
-    // A name twice in the schema is refused before the rows are looked at, so nothing is recorded of them.
+    let twice = Fields::from(vec![Field::new(&long, DataType::Int64, true); 2]);
+    // A name twice in the schema is refused before the rows are looked at, and a proof column of another type leaves the
+    // rows without their places, so nothing is recorded of them.
     for (sent, says, recorded) in [
-        (replaced(&rows, "step", wide), "column `step` is Struct(", ROWS),
+        (replaced(&rows, "step", wide.clone()), "column `step` is Struct(", ROWS),
+        (
+            replaced(&rows, "source_start", wide),
+            "column `source_start` is Struct(",
+            0,
+        ),
+        (beside(&[&long], DataType::Struct(twice)), "field `nnnn", 0),
         (
             beside(&[&long], DataType::Interval(IntervalUnit::MonthDayNano)),
             "column `nnnn",
