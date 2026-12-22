@@ -892,6 +892,13 @@ export const tests = {
     const next = look({ written_at_ms: at + 30000 }, "unknown", at + 3605000, first);
     equal([first.old, next.old], [true, false]);
     equal([60000, 60001].map((ms) => look({ written_at_ms: at + 30000 }, "active", at + 3605000 + ms, next).old), [false, true]);
+    // Old by a clock alone until the page has waited as long itself; the run is read on until then, whatever its state.
+    const over = { summary: "degraded", ranks: [{ rank: 0, state: "finished" }] };
+    const ahead = look(over, "degraded", at + 90000);
+    const waited = [60000, 60001].map((ms) => look(over, "degraded", at + 90000 + ms, ahead));
+    equal([ahead, ...waited].map((seen) => [seen.old, seen.byClock]), [[true, true], [true, true], [true, false]]);
+    equal([ahead, waited[1], null].map((seen) => L.readsAgain("degraded", over, seen?.byClock)), [true, false, false]);
+    equal([look({}, "active", at + 90000), next].map((seen) => seen.byClock), [false, false]);
     // One that came while the page did not look, as a hidden tab does not, may itself be old.
     equal([60000, 60001].map((ms) => look({ written_at_ms: at + 30000 }, "unknown", at + 3600000 + ms, first).old), [false, true]);
     // A status that is not written again says so of nobody.

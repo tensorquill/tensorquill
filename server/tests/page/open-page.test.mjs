@@ -819,6 +819,37 @@ export const tests = {
     }
   }),
 
+  "a viewer whose clock is ahead is not left with word that the server of a run with no live rank is gone": onOpenPage(async (page) => {
+    // The page's clock is 90 s ahead of the server's, which writes the status every 30 s. One rank finished and the other never connected.
+    const gone = /server no longer writes this run's status/;
+    for (const killed of [false, true]) {
+      for (const view of ["run", "runs", "ranks"]) {
+        const run = (killed ? "gone-" : "ahead-") + view;
+        const what = view + " view, the server " + (killed ? "killed: " : "running: ");
+        let seconds = 0;
+        const at = (s, body) => {
+          seconds = s;
+          return atFixedClock(NOW + 90000 + s * 1000, body);
+        };
+        page.serve((path) => {
+          const written = NOW + (killed ? 0 : Math.floor(seconds / 30) * 30000);
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "degraded", last_step: 9, ranks: 1, status_written_ms: written, incidents: {} }] };
+          return runAnswers(run, { state: "degraded", runState: "unknown", entry: { state: "finished" },
+            reasons: [{ code: "status_summary", state: "unknown", detail: "the server's status says \"degraded\"" }],
+            status: { server_running: true, refresh_seconds: 30, written_at_ms: written, world_size: 2, missing_ranks: [1] } })(path);
+        });
+        let opened;
+        await at(10, async () => { opened = await page.open({ view, run }, { polls: false }); });
+        const { main, shell } = opened;
+        // As the shell's poll does, for as long as the view asks to be read again.
+        while (shell.shown().live && seconds < 200) await at(seconds + 5, () => shell.refresh());
+        equal(gone.test(main.textContent), killed, what + "at " + seconds + " s it says " + JSON.stringify(main.textContent.slice(0, 400)) + "; that the server is gone");
+        // Until the next status, or until none has come for twice the time it is written in.
+        equal(seconds, killed ? 75 : 30, what + "the last read, in seconds");
+      }
+    }
+  }),
+
   "an open page no longer calls a run live once its status has stopped coming": onOpenPage(async (page) => {
     // The page's clock is an hour behind the server's, so that only the page's own wait can tell.
     const written = Date.now() + 3600 * 1000;

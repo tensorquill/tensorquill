@@ -19,6 +19,11 @@ export function statusOld(runId, status, state) {
   return Boolean(looks.get(runId)?.old);
 }
 
+// Whether that status is called old by a clock alone so far.
+export function oldByClock(runId) {
+  return Boolean(looks.get(runId)?.byClock);
+}
+
 export async function loadRun(runId, options) {
   const withReports = !options || options.reports !== false;
   const withAttempts = Boolean(options && options.attempts);
