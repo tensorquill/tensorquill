@@ -33,6 +33,9 @@ export const tests = {
     assert.doesNotMatch(target.textContent, /earlier attempt|no judge has looked|has not yet reported|No step judged|Not judged yet/);
     assert.match(target.textContent, /no current report/i);
     assert.equal(L.hasCurrentReport(current.ranks[0]), false);
+    current.ranks.push({ rank: 1, report: null });
+    run.draw(target, current, { view: "run", run: "r" }, null);
+    assert.match(target.querySelector(".verdict").textContent, /rank 1/i);
 
     run.draw(target, data({ ...stopped, attempt: 77 }), { view: "run", run: "r" }, null);
     assert.match(target.textContent, /earlier attempt/);

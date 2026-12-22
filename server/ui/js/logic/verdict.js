@@ -76,14 +76,16 @@ export function verdictLines(options) {
   const clause = standing.behind ? "; steps " + formatStep(standing.judged + 1) + " to " + formatStep(last) + " not judged yet." : null;
   const withClause = (sentence) => (clause ? sentence.replace(/[.]$/, "") + clause : sentence);
   const stored = earlierReports(options.ranks);
-  const noJudge = (options.ranks || []).some(reportMatchesAttempt)
-    ? "Capture stopped. No rank has a current report from the judge. Later coverage is unknown."
-    : stored.length
+  const noJudge = stored.length
     ? "No rank has a current report from the judge (" + rankList(stored) + " " + (stored.length === 1 ? "has a report" : "have reports") +
       " of an earlier attempt), so nothing here says whether the run is healthy."
     : "No judge has reported on this run, so nothing here says whether it is healthy.";
   let detector;
-  if (!standing.reported) detector = noJudge;
+  if (!standing.reported && (options.ranks || []).some(reportMatchesAttempt)) {
+    const peers = options.ranks.filter((rank) => !reportMatchesAttempt(rank)).map((rank) => rank.rank);
+    detector = "Capture stopped. No rank has a current report from the judge. Later coverage is unknown.";
+    if (peers.length) detector += " No matching report for " + rankList(peers) + ".";
+  } else if (!standing.reported) detector = noJudge;
   else if (detected.length) {
     detector = withClause(verdictSentence({ incidents: detected, parts, first, last }));
     if (standing.unreported.length) detector += " " + capital(plural(standing.unreported.length, "rank has", "ranks have")) +
