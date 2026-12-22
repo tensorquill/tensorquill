@@ -161,7 +161,13 @@ def test_forwarded_rows_are_never_steps_and_leave_the_evidence_as_it_is_without_
         folder = tmp_path / f"records-{metrics}"
         monkeypatch.setenv("TENSORQUILL_DIR", str(folder))
         monkeypatch.setenv("TENSORQUILL_QUIET", "1")
-        _fit(tmp_path / str(metrics), metrics=metrics, every=1)
+        # A late asynchronous save of step 0 can share the final save's record,
+        # changing the checkpoint record count independently of metric forwarding.
+        trainer = _fit(tmp_path / str(metrics), metrics=metrics, every=1, start=False)
+        trainer.callbacks["checkpointer"].save_async = False
+        trainer.fit()
+        assert [(r["step"], r["checkpoint"]["save"]["after_step"]) for r in _records(folder)
+                if "save" in r.get("checkpoint", {})] == [(1, 0), (STEPS, STEPS)]
         assert [r["step"] for r in _records(folder)] == list(range(1, STEPS + 1))
         assert any(r.get("seq") is not None for r in _rows(folder)) is metrics
         evidence[metrics] = tensorquill.build_evidence(_rows(folder))
