@@ -4,7 +4,7 @@ import {
   atLastStatus, formatStep, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
   unwatched, unwatchedLine,
 } from "../logic.js";
-import { statusOld } from "../run-data.js";
+import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -43,7 +43,7 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
-  const model = { ...listed, status, old: statusOld(route.run, status) };
+  const model = { ...listed, status, old: statusOld(route.run, status), byClock: oldByClock(route.run) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
@@ -64,7 +64,7 @@ function anyLive(model) {
 }
 
 function goesOn(model) {
-  return anyLive(model) || readsAgain(model.status && model.status.summary, model.status);
+  return anyLive(model) || readsAgain(model.status && model.status.summary, model.status, model.byClock);
 }
 
 let lastDrawn = null;

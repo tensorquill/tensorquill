@@ -1,5 +1,6 @@
 import { h, shape } from "../dom.js";
 import { ago, freshnessWords, isLastKnownText, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
+import { oldByClock } from "../run-data.js";
 
 export function freshness(state, live, note, stale, again) {
   const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), note: note || "" }),
@@ -126,7 +127,7 @@ const waits = new Map();
 // Whether a view that has just read a run goes on reading it. `waits` holds how far each rank of a run that is over was judged and
 // since when no further. A view that is opened waits anew.
 export function readsOn(run, state, status, ranks, again) {
-  if (readsAgain(state, status)) {
+  if (readsAgain(state, status, oldByClock(run))) {
     waits.delete(run);
     return true;
   }
