@@ -4,7 +4,8 @@ import hashlib
 import json
 import os
 
-from _store_server import Server, get, lines, needs_server, stored, until
+from _store_server import Server, get, lines, needs_server, rank_of, status, stored, until
+from tensorquill import sink
 
 pytestmark = needs_server
 
@@ -43,3 +44,62 @@ def peak_mib(tmp_path, run, before):
 def test_a_first_line_past_the_cap_is_not_held_in_memory(tmp_path):
     second, first = peak_mib(tmp_path, "second", lines("second", [0])), peak_mib(tmp_path, "first", "")
     assert first < second + 64, f"peak {first} MiB with the line of 128 MiB first, {second} MiB with it second"
+
+
+# --- The end marker and the stop notice -------------------------------------------------------------------------------
+
+
+def notice(size, **fields):
+    return {"marker": "tensorquill_capture_stopped", "version": 1, "run_id": "r", "rank": 0, "attempt": 1, "records_bytes": size,
+            "reason": "sink_error", **fields}
+
+
+def test_an_end_is_read_as_the_sdk_reads_it(tmp_path):
+    """Python's `json` reads `NaN`, a number past every float and half of a surrogate pair, in a key no reader has a use for
+    or in the exception's name; it is refused what is no JSON, no UTF-8 or nested more than 100 deep."""
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    odd = {"plain": "", "nan": ', "x": NaN', "infinity": ', "x": [-Infinity]', "past_every_float": ', "x": 1e400',
+           "half_a_pair": ', "x": "\\ud800"', "half_a_pair_in_the_name": ', "exception": "\\ud800"', "not_json": ', "x": nan',
+           "no_utf8": ', "x": "\udcff"', "too_deep": ', "x": ' + "[" * 100 + "]" * 100}
+    for kind in ("end", "stop"):
+        for name, more in odd.items():
+            path = folder / f"{kind}_{name}.rank0.jsonl"
+            path.write_text(lines(f"{kind}_{name}", range(3)))
+            size = path.stat().st_size
+            said = notice(size, step=2) if kind == "stop" else {
+                "marker": "tensorquill_run_end", "version": 1, "attempt": 1, "closed_at": 1.0, "records_bytes": size, "outcome": "raised"}
+            text = json.dumps(said)[:-1] + more + "}"
+            path.with_name(f"{kind}_{name}.rank0.{kind}.json").write_bytes(text.encode("utf-8", "surrogateescape"))
+    runs = [f"{kind}_{name}" for kind in ("end", "stop") for name in odd]
+    word = {"closed": "finished", "capture_stopped": "capture_stopped"}
+    sdk = {run: word.get(sink.read_end_marker(folder / f"{run}.rank0.jsonl")["state"], "active") for run in runs}
+    assert list(sdk.values()) == ["finished"] * 6 + ["active"] * 3 + ["capture_stopped"] * 6 + ["active"] * 3
+
+    def server():
+        return {run: rank_of(store, run)["state"] for run in runs}
+
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: all(len(stored(store, run)) == 3 for run in runs) and server())
+        until(lambda: server() == sdk, 30)
+        found = server()
+    differ = {run: (sdk[run], found[run]) for run in runs if sdk[run] != found[run]}
+    assert not differ, f"the SDK's word and the server's: {differ}"
+
+
+def test_a_stop_notice_with_no_step_to_read_is_not_said_to_be_before_any_step(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    steps = {"none_committed": {"step": None}, "missing": {}, "text": {"step": "2"}, "fraction": {"step": 2.5}, "below_zero": {"step": -1}}
+    for run, fields in steps.items():
+        path = folder / f"{run}.rank0.jsonl"
+        path.write_text(lines(run, range(3)))
+        path.with_name(f"{run}.rank0.stop.json").write_text(json.dumps(notice(path.stat().st_size, **fields)))
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: all(rank_of(store, run)["state"] == "capture_stopped" for run in steps))
+        for run in steps:
+            rank = rank_of(store, run)
+            read = "step" in sink.read_end_marker(folder / f"{run}.rank0.jsonl")
+            assert ("step" in rank["capture_stopped"], "step" in rank["ended"]) == (read, read), f"{run}: {rank}"
+            why = next(reason["detail"] for reason in status(store, run)["run_state"]["reasons"] if reason["code"] == "capture_stopped")
+            assert ("before committing any step" in why) == read == (run == "none_committed"), f"{run}: {why}"
