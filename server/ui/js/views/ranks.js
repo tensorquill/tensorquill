@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { ago, formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
-import { capital, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
+import { formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
+import { capital, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 1000;
 
@@ -25,11 +25,17 @@ export async function render(target, route, ctx, again) {
   const model = { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown]) && again) {
+    redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
     return;
   }
   draw(target, model, route, null);
   ctx.read(goesOn(model));
+}
+
+function heardAt(watched, status) {
+  return watched && typeof watched.seconds_since_progress === "number" && typeof status.written_at_ms === "number"
+    ? status.written_at_ms - watched.seconds_since_progress * 1000 : null;
 }
 
 function anyLive(model) {
@@ -47,7 +53,6 @@ export function draw(target, model, route, stale) {
   const known = lastKnown(stale, Date.now());
   const { status } = model;
   const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-  const written = status && typeof status.written_at_ms === "number" ? status.written_at_ms : null;
   const live = known.live(anyLive(model));
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
@@ -62,7 +67,7 @@ export function draw(target, model, route, stale) {
     hostNote.textContent = hosts ? "" : "Host not given by any rank.";
     list.replaceChildren(
       h("div", { class: "rank-row rank-head", role: "row" }, heads.map((text) => h("span", { role: "columnheader" }, text))),
-      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, written, hosts, known)));
+      ...ranks.map((rank) => row(rank, statusRanks.get(rank.rank), furthest, status, hosts, known)));
   };
   drawList();
   const view = [
@@ -103,13 +108,12 @@ function mark(state, known) {
   return markShape(known, kind, null);
 }
 
-function row(rank, watched, furthest, written, hosts, known) {
+function row(rank, watched, furthest, status, hosts, known) {
   const state = (watched && watched.state) || rank.state;
   const last = typeof rank.last_step === "number" ? rank.last_step : null;
   const share = last !== null && furthest > 0 ? Math.max(0.004, last / furthest) : last === 0 ? 0.004 : 0;
   const fill = h("span", { class: "bar-fill" + (state === "lost" ? " lost" : isLive(state) && last !== null && last < furthest ? " behind" : "") });
   fill.style.width = (share * 100).toFixed(2) + "%";
-  const since = watched && typeof watched.seconds_since_progress === "number" && written !== null ? written - watched.seconds_since_progress * 1000 : null;
   const attemptText = typeof rank.attempt === "number" && rank.attempt > 1e11
     ? "started " + new Date(rank.attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : typeof rank.attempt === "number" ? String(rank.attempt) : "unknown";
@@ -121,5 +125,5 @@ function row(rank, watched, furthest, written, hosts, known) {
       h("span", { class: "step-num num" }, last === null ? "none" : formatStep(last))),
     h("span", { role: "cell", class: "soft num attempt", title: typeof rank.attempt === "number" ? "Attempt " + rank.attempt + (rank.attempt > 1e11 ? ", started " + new Date(rank.attempt).toLocaleString() : "") : null }, attemptText),
     hosts ? h("span", { role: "cell", class: "host code" }, typeof rank.host === "string" && rank.host ? rank.host : h("span", { class: "soft" }, "not given")) : null,
-    h("span", { role: "cell", class: "soft", title: since ? new Date(since).toString() : null }, since ? ago(since, Date.now()) : ""));
+    drawAge(h("span", { role: "cell", class: "soft" }), rank.rank, heardAt(watched, status)));
 }

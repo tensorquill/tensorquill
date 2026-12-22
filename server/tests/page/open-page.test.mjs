@@ -1,6 +1,7 @@
 // What the open page says, in its own shell and against a stand-in read API (open-page.mjs), of runs and ranks past the
 // first page of a listing, and as the server's answers change while it stays open.
 
+import { atFixedClock } from "./fake-dom.mjs";
 import { NONE, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
 
@@ -12,6 +13,7 @@ function equal(actual, expected, what) {
   if (actual !== expected) throw new Error((what ? what + ": " : "") + "got " + JSON.stringify(actual) + ", wanted " + JSON.stringify(expected));
 }
 
+const NOW = Date.UTC(2026, 11, 22, 6, 0, 0);
 const NAN = { rank: 0, kind: "non_finite", class: "invariant", step: 3, sentence: "NaN at step 3 in the total gradient norm." };
 
 export const tests = {
@@ -139,5 +141,41 @@ export const tests = {
     written += 1000;
     await headline("No run is known to need a look, but of 1 run 1 is not judged whole.", "the rank has no current report");
     equal(text(".counts"), "no current report");
+  }),
+
+  "the ages of the runs list and the ranks view keep up with the clock while a live rank takes no step": onOpenPage(async (page) => {
+    const cells = { runs: (main) => main.querySelector(".moved"), ranks: (main) => Array.from(main.querySelectorAll(".rank-row")[1].children).pop() };
+    for (const route of [{ view: "runs" }, { view: "ranks", run: "hangs" }]) {
+      // A read `seconds` after the rank's last step.
+      const serve = (seconds) => page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: "hangs", state: "active", last_step: 9, ranks: 1, status_written_ms: Date.now(), incidents: {} }] }
+        : runAnswers("hangs", { entry: { seconds_since_progress: seconds } })(path));
+      let opened;
+      let cell;
+      const cellOf = () => cells[route.view](opened.main);
+      const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+      await at(2, async () => {
+        serve(2);
+        opened = await page.open(route, { polls: false });
+        cell = cellOf();
+        equal(cell.textContent, "2 s ago", route.view);
+      });
+      await at(3, () => {
+        opened.shell.tick();
+        equal(cell.textContent, "3 s ago", route.view + " at the next tick");
+      });
+      await at(125, async () => {
+        serve(125);
+        await opened.shell.refresh();
+        equal(cell.textContent, "2 min ago", route.view + " at a read that found the same");
+        check(cellOf() === cell, route.view + ": the view was built again");
+      });
+      // Progress that shows in nothing else, as of a rank behind the furthest.
+      await at(130, async () => {
+        serve(1);
+        await opened.shell.refresh();
+        equal(cell.textContent, "1 s ago", route.view + " after progress");
+      });
+    }
   }),
 };

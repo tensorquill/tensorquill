@@ -1,6 +1,6 @@
 import { h, reporter } from "./dom.js";
 import { drawTroubleText, failureReport, retryDelay, troubleText } from "./logic.js";
-import { drawFreshness, forgetDrawn, retimeLastKnownIn } from "./views/common.js";
+import { drawFreshness, forgetDrawn, retimeAgesIn, retimeLastKnownIn } from "./views/common.js";
 
 export const POLL_MS = 5000;
 
@@ -174,6 +174,7 @@ export function makeShell(options) {
     tick: () => {
       if (!shown) return;
       if ((shown.failures || shown.drawFailures) && typeof shown.lastGood === "number") retimeLastKnownIn(shown.target, shown.lastGood, Date.now());
+      retimeAgesIn(shown.target, Date.now());
       redrawFreshness(shown);
     },
     leave: () => shown && leave(shown),

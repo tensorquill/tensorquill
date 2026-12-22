@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, readsAgain, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import { CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, readsAgain, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
-import { breakable, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
+import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
 
 const PAGE = 100;
 const details = new Map();
@@ -39,10 +39,11 @@ async function fill(target, ctx, again) {
   if (!again) draw(target, ctx, runs, null);
   await readDetails(runs);
   if (!ctx.current()) return;
-  const shown = runs.map((run) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, rowOf(run, null, details).view,
-    goesOn(run, details), pages.token]);
+  const rows = runs.map((run) => rowOf(run, null, details));
+  const shown = rows.map(({ run, view }) => [run.run_id, run.state, run.last_step, run.ranks, run.incidents, view, goesOn(run, details), pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures]) || !again) draw(target, ctx, runs, null);
+  else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
   ctx.read(runs.some((run) => goesOn(run, details)));
 }
 
@@ -200,7 +201,6 @@ function rowElement(row, known) {
   }
   if (!countCell.childElementCount) countCell.append(h("span", { class: "soft" }, view.counts));
   const failure = view.note ? h("span", { class: "sub failed-read" }, view.note) : null;
-  const moved = typeof row.moved === "number" ? row.moved : null;
   return h("tr", null,
     h("td", { class: "mark-cell" }, markShape(known, view.mark, view.words)),
     h("td", { class: "run-cell" },
@@ -212,7 +212,7 @@ function rowElement(row, known) {
     h("td", { "data-label": "Incidents" }, countCell),
     h("td", { class: "num-cell", "data-label": "Last step" }, formatStep(run.last_step)),
     h("td", { class: "num-cell", "data-label": "Ranks" }, formatStep(run.ranks)),
-    h("td", { class: "moved", "data-label": "Last moved", title: moved ? new Date(moved).toString() : null }, moved ? ago(moved, Date.now()) : ""),
+    drawAge(h("td", { class: "moved", "data-label": "Last moved" }), run.run_id, row.moved),
   );
 }
 

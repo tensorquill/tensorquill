@@ -1,5 +1,5 @@
 import { h, shape } from "../dom.js";
-import { freshnessWords, isLastKnownText, retimeLastKnown } from "../logic.js";
+import { ago, freshnessWords, isLastKnownText, retimeLastKnown } from "../logic.js";
 
 export function freshness(state, live, note, stale, again) {
   const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), note: note || "" }),
@@ -44,6 +44,36 @@ export function retimeLastKnownIn(target, lastGood, now) {
       }
     }
   }
+}
+
+export function drawAge(element, key, ms) {
+  element.setAttribute("data-age-of", String(key));
+  if (typeof ms === "number") {
+    element.setAttribute("data-age-ms", String(ms));
+    element.setAttribute("title", new Date(ms).toString());
+  } else {
+    element.removeAttribute("data-age-ms");
+    element.removeAttribute("title");
+  }
+  retimeAge(element, Date.now());
+  return element;
+}
+
+function retimeAge(element, now) {
+  const ms = element.getAttribute("data-age-ms");
+  const text = ms === null ? "" : ago(Number(ms), now);
+  if (text !== element.textContent) element.textContent = text;
+}
+
+export function redrawAgesIn(target, times) {
+  for (const element of target.querySelectorAll("[data-age-of]")) {
+    const key = element.getAttribute("data-age-of");
+    drawAge(element, key, times.get(key));
+  }
+}
+
+export function retimeAgesIn(target, now) {
+  for (const element of target.querySelectorAll("[data-age-of]")) retimeAge(element, now);
 }
 
 export function markShape(known, kind, label) {
