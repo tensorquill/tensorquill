@@ -659,6 +659,41 @@ export const tests = {
     equal(Number(main.querySelector(".mini-ribbon").querySelector(".span-invariant").getAttribute("x")), 16, "the runs list");
   }),
 
+  "the incident page says that a rank's first row was refused, and reads it again until it is answered": onOpenPage(async (page) => {
+    // Rank 0's records begin at step 60 and rank 1's, with the incident at step 10, at step 0.
+    const nan = { ...NAN, rank: 1, step: 10, sentence: "NaN at step 10 in the total gradient norm." };
+    let busy = true;
+    const open = async (run, state) => {
+      const answers = runAnswers(run, { state, ranks: [0, 1], last: 99, incidents: [nan], runState: "unhealthy" });
+      const asked = page.serve((path) => {
+        const rank = path.match(/\/ranks\/(\d)\/rows\?page_size=1$/);
+        return !rank ? answers(path) : rank[1] === "0" ? { rows: [{ step: 60, attempt: 1 }], stored_through: { attempt: 1, step: 99 } } : busy ? BUSY : answers(path);
+      });
+      const { main, text } = await page.open({ view: "incident", run, key: L.incidentKey(nan) });
+      const trouble = main.querySelector(".read-trouble");
+      return { asked, text, steps: () => main.querySelector(".ribbon").getAttribute("aria-label").split(",")[0], said: () => (trouble.hidden ? "" : trouble.textContent) };
+    };
+    const refused = "ranks/1/rows?page_size=1 answered 503";
+    // Refused as the page of a run that is over opens: what is known is drawn, and the row is asked for until it comes.
+    const over = await open("refused-first", "finished");
+    equal(over.text(".headline") + " " + over.steps(), nan.sentence + " The run's steps 60 to 99");
+    check(over.said().includes(refused), "the refused row is not said: " + JSON.stringify(over.said()));
+    const reads = () => over.asked.filter((path) => path.endsWith("/ranks/1/rows?page_size=1")).length;
+    await page.until(() => reads() > 2, () => "the refused row was read " + reads() + " times");
+    check(over.said().includes(refused), "no longer said: " + JSON.stringify(over.said()));
+    busy = false;
+    await page.until(() => !over.said(), () => "still said: " + over.said());
+    equal(over.steps(), "The run's steps 0 to 99");
+    check(over.asked.some((path) => path.includes("/ranks/1/series?") && path.includes("from_step=0&")), "the chart's read: " + over.asked.join(" "));
+    // Refused at a later read of a run that goes on: the range read before stays.
+    const live = await open("refused-later", "active");
+    equal(live.said() + live.steps(), "The run's steps 0 to 99");
+    busy = true;
+    await page.until(() => live.said(), () => "the refused row is not said");
+    check(live.said().includes(refused), "said: " + live.said());
+    equal(live.steps(), "The run's steps 0 to 99", "after the refusal");
+  }),
+
   "a kind that one rank's report does not cover is not checked and clear for the run": onOpenPage(async (page) => {
     const answers = runAnswers("uncovered", { state: "finished", ranks: [0, 1, 2],
       report: (rank) => (rank === 1 ? { kind_checks: { grad_spike: { value: "checked" } } } : {}) });

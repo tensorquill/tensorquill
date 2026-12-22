@@ -48,13 +48,13 @@ export async function loadRun(runId, options) {
 }
 
 // Where the ranks that tell a run's beginning (`firstStepRanks`) begin, the lowest numbered first: { rank, step, through } of each, or
-// null for one with no row. The lowest one's row is needed; another's that cannot be read only leaves the beginning as far as known.
+// null for one with no row. The lowest one's row is needed; another's that cannot be read is { rank, failed }, and is left out.
 export function firstRows(runId, ranks, incidents, shown) {
   const begin = async (rank) => {
     const page = await read(apiPath("runs", runId, "ranks", rank, "rows") + "?page_size=1", { missing: true });
     return page && Array.isArray(page.rows) && page.rows.length ? { rank, step: page.rows[0].step, through: page.stored_through?.step } : null;
   };
-  return Promise.all(firstStepRanks(ranks, incidents, shown).map((rank, at) => (at ? begin(rank).catch(() => null) : begin(rank))));
+  return Promise.all(firstStepRanks(ranks, incidents, shown).map((rank, at) => (at ? begin(rank).catch((failed) => ({ rank, failed })) : begin(rank))));
 }
 
 function unread(total) {

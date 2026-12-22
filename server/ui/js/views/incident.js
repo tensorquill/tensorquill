@@ -72,8 +72,11 @@ export async function render(target, route, ctx, again) {
     { text: "Incident" }]);
   if (!again && !target.childElementCount) loading(target, "Reading the incident of run " + route.run + " ...");
   let data;
+  let refused;
   try {
     data = await loadRun(route.run, { reports: false, incident: route.key });
+    refused = data.starts.find((row) => row?.failed)?.failed;
+    if (again && refused) throw refused;
   } catch (error) {
     if (ctx.current() && !again) failed(target, "Run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
@@ -156,6 +159,8 @@ export async function render(target, route, ctx, again) {
   charted = true;
   await drawSeries();
   ctx.read(data.readsOn);
+  // Drawn from the first rows that were read. The shell says which was not, and reads the run again until it is.
+  if (refused) ctx.failedRead(refused);
 }
 
 export function kicker(incident, cls, known) {
