@@ -202,6 +202,69 @@ async fn a_beat_through_ingest_keeps_the_file_s_attempt_order() {
     assert_eq!(stored(&store, "fr-beat").len(), 6);
 }
 
+/// The order a store keeps of one rank's attempts.
+async fn order_kept(store: &Path, run_id: &str) -> Vec<i64> {
+    let objects = object_store::local::LocalFileSystem::new_with_prefix(store).unwrap();
+    let storage = Storage::new(Arc::new(objects), "".into());
+    storage.read_attempts(run_id, 0).await.unwrap().unwrap().attempts()
+}
+
+/// An attempt is numbered by its session's start on the host's clock, so a clock set back between two sessions gives
+/// the later one the lower number. The order kept is the file's all the same, however the reader cuts its batches, and
+/// a row the first session wrote late begins no new one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn attempts_are_kept_in_the_order_the_file_holds_them_whatever_their_numbers() {
+    for batch_lines in [1, 2, 3, 500] {
+        let dir = tempfile::tempdir().unwrap();
+        let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+        std::fs::create_dir_all(&records).unwrap();
+        let path = records.join("fr-back.rank0.jsonl");
+        let text: String = [300, 100, 200, 50]
+            .iter()
+            .flat_map(|attempt| (0..2).map(move |step| records_line("fr-back", *attempt, step)))
+            .chain([records_line("fr-back", 300, 2)])
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        let marker = json!({"marker": "tensorquill_run_end", "attempt": 50, "records_bytes": size(&path)});
+        write_beside(&records.join("fr-back.rank0.end.json"), &marker.to_string());
+        let sink = Arc::new(Fr4Sink::new(ingest_on(&store, 500)));
+        let offsets = Arc::new(OffsetStore::local(&store).unwrap());
+        let mut f = follower(&records, "fr-back", sink, offsets, batch_lines, None);
+        assert_eq!(catch_up(&mut f).await, Step::Ended);
+        assert_eq!(
+            order_kept(&store, "fr-back").await,
+            vec![300, 100, 200, 50],
+            "{batch_lines} lines a batch"
+        );
+        assert_eq!(stored(&store, "fr-back").len(), 9);
+    }
+}
+
+/// A session known by its beat alone holds no place in the file yet. An older session's rows, read after that beat
+/// while ingest was waited on, go before it, by their number as before.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rows_read_after_a_later_session_s_beat_go_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir_all(&records).unwrap();
+    let path = records.join("fr-ahead.rank0.jsonl");
+    std::fs::write(&path, records_line("fr-ahead", 1, 0)).unwrap();
+    let ingest = ingest_on(&store, 500);
+    let sink = Arc::new(Fr4Sink::new(ingest.clone()));
+    let offsets = Arc::new(OffsetStore::local(&store).unwrap());
+    let mut f = follower(&records, "fr-ahead", sink.clone(), offsets, 500, None);
+    catch_up(&mut f).await;
+    beat_file(&path, 3, 1, json!({}));
+    let bytes = std::fs::read(records.join("fr-ahead.rank0.beat.json")).unwrap();
+    assert_eq!(sink.beat(&f.key, &bytes).await, Ok(true));
+    append(
+        &path,
+        &[records_line("fr-ahead", 2, 0), records_line("fr-ahead", 3, 0)].concat(),
+    );
+    catch_up(&mut f).await;
+    assert_eq!(order_kept(&store, "fr-ahead").await, vec![1, 2, 3]);
+}
+
 // --- The end, the beats and the liveness handed on ----------------------------------------------------------
 
 #[tokio::test]

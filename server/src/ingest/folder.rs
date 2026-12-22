@@ -9,6 +9,7 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
+use arrow::array::{Array, Int64Array};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::PutResult;
 use tokio::sync::mpsc;
@@ -159,6 +160,7 @@ impl Ingest {
             },
             acks,
             named: false,
+            seen: Vec::new(),
         })
     }
 }
@@ -183,6 +185,8 @@ pub struct FolderRows {
     ack: AckSender,
     acks: mpsc::UnboundedReceiver<Result<PutResult, Status>>,
     named: bool,
+    /// The attempts the rows put so far name.
+    seen: Vec<i64>,
 }
 
 impl FolderRows {
@@ -194,10 +198,48 @@ impl FolderRows {
         tally.batches.fetch_add(1, Ordering::SeqCst);
         tally.rows.fetch_add(batch.num_rows() as u64, Ordering::SeqCst);
         tally.bytes.fetch_add(app_metadata.len() as u64, Ordering::SeqCst);
+        self.place_in_file_order(&batch).await?;
         self.ingest
             .take_batch(&self.key, None, &mut self.named, batch, app_metadata, &self.ack)
             .await
             .map(|_| ())
+    }
+
+    /// Gives each attempt the batch's rows name first its place in the rank's order, in the order of the rows: a records
+    /// file holds a rank's sessions one after another, so an attempt met after another's rows is the later one. Its
+    /// number, the session's start on the host's clock, says the opposite after that clock was set back, so a lower one
+    /// is placed as the claim of a stream's `sender_attempt` is. Only where the newest attempt known has no row yet (its
+    /// beat, or its end, was read ahead of the file) does the number decide, as it does for a sender that names none.
+    async fn place_in_file_order(&mut self, batch: &RecordBatch) -> Result<(), Status> {
+        let attempts = batch
+            .column_by_name("attempt")
+            .and_then(|column| column.as_any().downcast_ref::<Int64Array>());
+        for attempt in attempts.into_iter().flatten().flatten() {
+            if self.seen.contains(&attempt) {
+                continue;
+            }
+            self.ingest.place(&self.key, None, &[]).await?;
+            let order = self.ingest.watchdog.order(&self.key);
+            let after = match order.newest() {
+                Some(newest) if attempt < newest && !order.contains(attempt) => {
+                    self.seen.contains(&newest) || self.has_rows(newest).await?
+                }
+                _ => false,
+            };
+            self.ingest
+                .place(&self.key, after.then_some(attempt), &[attempt])
+                .await?;
+            self.seen.push(attempt);
+        }
+        Ok(())
+    }
+
+    /// Whether the store holds a row of `attempt`.
+    async fn has_rows(&self, attempt: i64) -> Result<bool, Status> {
+        let stored = self.ingest.storage.attempts_with_rows(&self.key.0, self.key.1).await;
+        stored
+            .map(|stored| stored.contains(&attempt))
+            .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))
     }
 
     /// The highest offset acknowledged so far (every row before it stored), none before the first. The

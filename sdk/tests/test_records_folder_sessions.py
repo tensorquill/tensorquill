@@ -49,3 +49,114 @@ def test_ranks_with_no_file_are_missing_from_a_folder_whose_manifest_names_more(
     assert (found["world_size"], found["missing_ranks"], found["summary"]) == (4, [2, 3], "degraded"), \
         f"world_size {found['world_size']}, missing_ranks {found['missing_ranks']}, summary {found['summary']}, " \
         f"run_state {found['run_state']}"
+
+
+# --- Which session is the later one ------------------------------------------------------------------------------------
+
+
+def two_sessions(folder, run):
+    """One rank's file: steps 0 to 99 of the first session, then 100 to 149 of one whose attempt number is lower."""
+    folder.mkdir()
+    path = folder / f"{run}.rank0.jsonl"
+    path.write_text(lines(run, range(100), attempt=FIRST) + lines(run, range(100, 150), attempt=SECOND))
+    return path
+
+
+def owner(store, run):
+    rank = rank_of(store, run)
+    return rank["attempt"], rank["last_step"]
+
+
+@pytest.mark.parametrize("beats", [True, False], ids=["with_a_beat_file", "without_one"])
+def test_the_session_a_file_holds_last_owns_its_rank_though_its_number_is_lower(tmp_path, beats):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    if beats:
+        beat(folder, "r", attempt=SECOND)
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: rank_of(store, "r")["state"] == "finished" and owner(store, "r") == (SECOND, 149), 15)
+        found, state = owner(store, "r"), rank_of(store, "r")["state"]
+    assert order(store, "r") == [FIRST, SECOND], f"the order kept is {order(store, 'r')}: the later session is taken for the older"
+    assert (found, state) == ((SECOND, 149), "finished")
+
+
+def test_a_session_appended_while_the_server_was_down_comes_after_the_one_it_had_read(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    whole = path.read_text()
+    path.write_text(lines("r", range(100), attempt=FIRST))
+    first = Server(store, tmp_path / "state", records=folder)
+    with first:
+        assert until(lambda: len(stored(store, "r")) == 100)
+        stop(first)
+    path.write_text(whole)
+    with Server(store, tmp_path / "state", records=folder):
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+
+
+def test_a_file_read_again_from_its_start_by_a_server_started_again_keeps_the_sessions_order(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    first = Server(store, tmp_path / "state", records=folder)
+    with first:
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        stop(first)
+    assert order(store, "r") == [FIRST, SECOND]
+    (store / "folder" / "r.rank0.jsonl.json").unlink()  # its offset: the file is read from byte 0 again
+    with Server(store, tmp_path / "state", records=folder) as again:
+        assert until(lambda: records(again)["caught_up"] == 1 and records(again)["bytes_stored"] == path.stat().st_size)
+        until(lambda: owner(store, "r") == (SECOND, 149) and status(store, "r")["summary"] == "finished", 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+    assert stored(store, "r") == list(range(150))
+
+
+@pytest.mark.parametrize("way", ["send_file", "send", "send_of_a_gzip_file"])
+def test_a_file_sent_later_keeps_its_sessions_in_the_order_it_holds_them(tmp_path, way):
+    from tensorquill.flight import send_file
+    from tensorquill.sink import gzip_member
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    split = len(lines("r", range(100), attempt=FIRST))
+    first, second = path.read_bytes()[:split], path.read_bytes()[split:]
+    if way == "send_of_a_gzip_file":
+        path.unlink()
+        path = folder / "r.rank0.jsonl.gz"
+        first, second = gzip_member(first), gzip_member(second)
+
+    def sent(server):
+        if way == "send_file":
+            assert send_file(path, server.endpoint, "r", timeout=30)
+            return
+        done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    with Server(store, tmp_path / "state") as server:
+        path.write_bytes(first)
+        sent(server)
+        path.write_bytes(first + second)  # the second session's rows go from the offset saved after the first send
+        sent(server)
+        assert until(lambda: len(stored(store, "r")) == 150)
+        until(lambda: owner(store, "r") == (SECOND, 149), 15)
+        assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
+
+
+def test_the_end_of_the_session_a_file_holds_last_is_sent_though_its_number_is_lower(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    path = two_sessions(folder, "r")
+    end_marker(folder, "r", path.stat().st_size, attempt=SECOND)
+    with Server(store, tmp_path / "state") as server:
+        done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+        until(lambda: rank_of(store, "r")["state"] == "finished", 15)
+        rank = rank_of(store, "r")
+    assert (order(store, "r"), rank["attempt"], rank["last_step"], rank["state"]) == ([FIRST, SECOND], SECOND, 149, "finished"), \
+        f"{rank['state']}, attempt {rank['attempt']}; the command said: {done.stdout.strip()}"
