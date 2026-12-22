@@ -79,10 +79,11 @@ export const tests = {
     check(text(".facts").startsWith("Ranks1,150, each rank's state"), text(".facts"));
   }),
 
-  "an open page reads a run again while one of its ranks is live, and before its first status, so that later news reaches it": onOpenPage(async (page) => {
+  "an open page reads a run again while one of its ranks is live or can still come back, and before its first status, so that later news reaches it": onOpenPage(async (page) => {
     const early = [
       ["degraded", { state: "degraded", ranks: [0, 1], runState: "unknown" }],
       ["stalled", { state: "stalled", runState: "unknown", entry: { state: "silent" } }],
+      ["lost", { state: "stalled", runState: "unknown", entry: { state: "lost" }, status: { abandoned: false } }],
       ["no status yet", { state: null, judged: null }],
     ];
     const news = { run: [".verdict", /^Unhealthy: /], runs: [".headline", /^1 of 1 run needs a look/], ranks: [".rank-row", /12/], incident: [".ribbon", /NaN/] };
@@ -110,16 +111,33 @@ export const tests = {
   }),
 
   "a run that is over is not read again": onOpenPage(async (page) => {
-    for (const [state, entry] of [["finished", "finished"], ["degraded", "finished"], ["stalled", "lost"], ["capture_stopped", "capture_stopped"],
-      ["server_stopped", "active"]]) {
+    // Of the run whose one rank is lost the server says that it has given it up.
+    for (const [state, entry, status] of [["finished", "finished"], ["degraded", "finished"], ["stalled", "lost", { abandoned: true }],
+      ["capture_stopped", "capture_stopped"], ["server_stopped", "active"]]) {
       const run = "over-" + state;
       const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
-        : runAnswers(run, { state, entry: { state: entry } })(path));
+        : runAnswers(run, { state, entry: { state: entry }, status })(path));
       for (const view of ["run", "runs"]) {
         const { shell, text } = await page.open({ view, run });
         check(asked.length > 0 && !shell.shown().live, state + ", " + view + " view is read again");
         check(!text(".freshness").includes("read again"), state + ", " + view + " view: " + text(".freshness"));
       }
+    }
+  }),
+
+  "an open page stops reading a run that the server gives up, and no longer says that it reads it again": onOpenPage(async (page) => {
+    const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
+    for (const view of ["run", "runs", "ranks", "incident"]) {
+      const run = "given-up-" + view;
+      let abandoned = false;
+      page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "stalled", last_step: 9, ranks: 1, status_written_ms: abandoned ? 2 : 1, incidents: {} }] }
+        : runAnswers(run, { state: "stalled", runState: "unknown", incidents: seen, entry: { state: "lost" }, status: { abandoned } })(path));
+      const { shell, text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+      check(text(".freshness").includes("read again every 5 s"), view + " view, before: " + text(".freshness"));
+      abandoned = true;
+      await page.until(() => !shell.shown().live, () => view + " view still reads the run");
+      check(!text(".freshness").includes("read again"), view + " view no longer reads the run and says: " + text(".freshness"));
     }
   }),
 

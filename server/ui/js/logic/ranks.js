@@ -26,11 +26,12 @@ export function isLive(state) {
 }
 
 // Whether an open page reads a run again. A run with no state has no status yet, and one degraded or stalled can still train
-// on while a rank of it is live; a status that names another state was read as the run changed.
+// on while a rank of it is live, or is lost and the server has not given the run up: the sender of a lost rank tries again
+// without end, and a new step recovers the rank. A status that names another state was read as the run changed.
 export function readsAgain(state, status) {
   if (!state || isLive(state)) return true;
   if (state !== "degraded" && state !== "stalled") return false;
-  return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state));
+  return !status || status.summary !== state || (status.ranks || []).some((rank) => isLive(rank.state) || (rank.state === "lost" && !status.abandoned));
 }
 
 export function rankMark(state) {
