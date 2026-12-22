@@ -37,6 +37,21 @@ async fn sent(server: &Server, run: &str, attempt: i64, steps: std::ops::Range<i
     assert!(ended.is_none(), "{ended:?}");
 }
 
+/// The messages of `steps` of rank 0 from `attempt`, the first of its stream when `first`.
+fn rows_of(run: &str, attempt: i64, steps: std::ops::Range<i64>, first: bool) -> Vec<FlightData> {
+    let metadata = meta_of(run, 0, &steps, 10 * steps.end, attempt, None);
+    msgs_of(run, 0, batch_of(run, 0, attempt, steps), &metadata, first)
+}
+
+/// Sends one more batch on `stream` and waits until it is acknowledged.
+async fn send(stream: &mut Open, messages: Vec<FlightData>) {
+    for message in messages {
+        stream.sender.send(Ok(message)).unwrap();
+    }
+    let reply = tokio::time::timeout(BOUND, stream.acks.next()).await;
+    reply.expect("no acknowledgement").unwrap().unwrap();
+}
+
 /// A run whose attempt `ATTEMPT` stored steps 0 to 4 and whose attempt `RESUMED` stored steps 5 to 7 and closed, then as
 /// `way` says.
 async fn finished(root: &Path, run: &str, way: &str) -> Server {
@@ -98,6 +113,62 @@ async fn a_stream_of_an_earlier_attempt_leaves_a_finished_run_finished() {
         );
         assert_eq!(status["summary"], "finished", "{way}");
         assert!(server.ingest.open_with_no_stream().is_empty(), "{way}");
+    }
+}
+
+/// The owner closed over a second connection while its first is still open on the server, as after an outage: the earlier
+/// attempt's stream comes and goes, then the first connection.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_of_an_earlier_attempt_leaves_a_run_finished_whose_first_connection_is_still_open() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "first-connection");
+    let server = start(dir.path(), config()).await;
+    sent(&server, run, ATTEMPT, 0..3, false).await;
+    let first = open_stream(&server.address, rows_of(run, RESUMED, 3..5, true), 1).await;
+    sent(&server, run, RESUMED, 5..8, true).await;
+    let finished = json!(["finished", RESUMED, 7, "closed"]);
+    until("the owner's end", || shown(&entry(&server, run)) == finished).await;
+    sent(&server, run, ATTEMPT, 3..5, true).await;
+    assert_eq!(
+        shown(&entry(&server, run)),
+        finished,
+        "after the earlier attempt's stream"
+    );
+    first.fail(run).await;
+    assert_eq!(shown(&entry(&server, run)), finished, "after the first connection");
+}
+
+/// The earlier attempt's stream was open, with nothing sent, when the owner closed. It sends its first rows once the owner,
+/// or a job started after it, has a stream open again: that stream is the rank's.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_of_an_earlier_attempt_open_since_before_the_end_leaves_the_rank_that_came_back_open() {
+    for comes_back in [RESUMED, RESUMED + 1] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "open-before-the-end");
+        let server = &start(dir.path(), config()).await;
+        let stream_is = |stream: &'static str| until(stream, move || entry(server, run)["stream"] == stream);
+        sent(server, run, ATTEMPT, 0..3, false).await;
+        stream_is("dropped").await;
+        let mut opening = rows_of(run, ATTEMPT, 3..5, true);
+        let late = opening.split_off(1);
+        let mut earlier = open_stream(&server.address, opening, 0).await;
+        stream_is("open").await;
+        sent(server, run, RESUMED, 3..5, true).await;
+        stream_is("finished").await;
+
+        let mut opening = rows_of(run, comes_back, 5..6, true);
+        let first = opening.split_off(1);
+        let mut back = open_stream(&server.address, opening, 0).await;
+        stream_is("open").await;
+        let read = || {
+            let rank = entry(server, run);
+            json!([rank["stream"], rank["attempt"], rank["last_step"], rank["ended"]])
+        };
+        send(&mut earlier, late).await;
+        assert_eq!(read(), json!(["open", RESUMED, 4, null]), "attempt {comes_back}");
+        send(&mut back, first).await;
+        assert_eq!(read(), json!(["open", comes_back, 5, null]));
+        back.fail(run).await;
+        assert_eq!(read(), json!(["dropped", comes_back, 5, null]));
+        earlier.fail(run).await;
     }
 }
 

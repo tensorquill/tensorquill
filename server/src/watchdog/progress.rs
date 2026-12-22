@@ -282,6 +282,7 @@ impl Progress {
             lines_skipped: 0,
             lines_left_out: 0,
             stream_seen: false,
+            owner_streams: 0,
             before_open: None,
         }
     }
@@ -882,6 +883,7 @@ impl Progress {
             lines_skipped: entry["lines_skipped"].as_u64().unwrap_or(0),
             lines_left_out: entry["lines_left_out"].as_u64().unwrap_or(0),
             stream_seen: false,
+            owner_streams: 0,
             before_open: None,
         })
         .map(|mut progress| {

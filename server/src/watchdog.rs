@@ -539,6 +539,8 @@ pub struct Progress {
     lines_left_out: u64,
     /// A stream of the rank was opened on this server (`Watchdog::open_with_no_stream`). Not carried.
     stream_seen: bool,
+    /// How many of `open_streams` have named the attempt that owns the rank (`Watchdog::owner_streams`). Not carried.
+    owner_streams: usize,
     /// What a stream's opening changed on a rank that was finished, or dropped with no stream open, put back when every
     /// stream opened since turns out to be an earlier attempt's (`Watchdog::stream_superseded`). Gone once a stream
     /// opened since ends or a newer attempt owns the rank. Not carried.
@@ -553,9 +555,10 @@ struct BeforeOpen {
     fresh: Option<(Instant, RankState)>,
     held: Option<(RankState, Instant)>,
     ended: Option<RankEnd>,
-    /// The streams still counted that were open then: connections of a finished rank whose end came on another one
-    /// (half open after an outage, until the server finds them dead).
-    open_streams: usize,
+    /// The owner's streams still counted that were open then: connections of a finished rank whose end came on another
+    /// one (half open after an outage, until the server finds them dead). One that had named no attempt is not among
+    /// them: it can be an earlier attempt's.
+    owner_streams: usize,
 }
 
 /// The last beat seen in a rank's beat file, and when, by this server's clock.
@@ -714,6 +717,15 @@ impl Watchdog {
         }))
     }
 
+    /// How many of the rank's counted streams have named the attempt that owns it, told before any other news of the
+    /// rank: a stream that opens on a finished rank tells the owner's older connections from streams that have named
+    /// nobody by it. A rank not held is left alone.
+    pub fn owner_streams(&self, key: &Key, streams: usize) {
+        if let Some(p) = locked(&self.ranks).get_mut(key) {
+            p.owner_streams = streams;
+        }
+    }
+
     /// A stream of the rank opened. The clocks of one that had finished start at the opening, as at the withdrawal of a
     /// folder's end (`folder_end`): the time it had been finished is not time without progress (until Dec 22, 2026 a
     /// finished run whose file was sent again read stalled, and critical, until the stream ended).
@@ -726,7 +738,7 @@ impl Watchdog {
                     fresh: p.fresh,
                     held: p.held,
                     ended: p.ended.clone(),
-                    open_streams: p.open_streams,
+                    owner_streams: p.owner_streams,
                 });
             }
             if p.stream == Stream::Finished {
@@ -765,14 +777,14 @@ impl Watchdog {
     /// or not, changes nothing. Otherwise, when it was the rank's last open stream, the rank's stream is
     /// finished (a clean close from a sender older than the end message) or dropped (an error, or a declared
     /// end that did not come, `ended` `without_notice`). All in one change of the rank, so no status reads
-    /// the stream finished without its end. While connections older than the rank's end are counted, a stream that
-    /// ends without one is taken as one of them, and what the rank was is still kept (`before_open`).
+    /// the stream finished without its end. While connections of the owner older than the rank's end are counted, a
+    /// stream that ends without one is taken as one of them, and what the rank was is still kept (`before_open`).
     pub fn stream_closed(&self, key: &Key, close: StreamClose, now: Instant) {
         let config = &self.config;
         self.with(key, now, |p| {
             match &mut p.before_open {
-                Some(before) if before.open_streams > 0 && !matches!(close, StreamClose::Clean(Some(_))) => {
-                    before.open_streams -= 1;
+                Some(before) if before.owner_streams > 0 && !matches!(close, StreamClose::Clean(Some(_))) => {
+                    before.owner_streams -= 1;
                 }
                 _ => p.before_open = None,
             }
@@ -982,8 +994,8 @@ impl Watchdog {
 
     /// A stream counted as the rank's turned out to belong to an attempt that does not own the rank
     /// (its first batch named it, or a newer attempt was claimed while it was open): it no longer
-    /// counts. Its open is undone: when no other stream opened since is counted, a rank that was
-    /// finished or dropped when it opened is that again, with its end and its clocks as they were
+    /// counts. Its open is undone: when no other stream is counted but the owner's from before, a rank that
+    /// was finished or dropped when it opened is that again, with its end and its clocks as they were
     /// (`before_open`; until Dec 22, 2026 a finished rank read `reconnecting` and then `lost` for
     /// good). Any other rank is a stream not open yet: `reconnecting` and then `lost` as a drop is,
     /// and while the owner has stored nothing, under the start window from now (RS01's open case;
@@ -992,7 +1004,7 @@ impl Watchdog {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
             p.open_streams = p.open_streams.saturating_sub(1);
-            let open_before = p.before_open.as_ref().map_or(0, |before| before.open_streams);
+            let open_before = p.before_open.as_ref().map_or(0, |before| before.owner_streams);
             if p.open_streams > open_before || p.stream != Stream::Open {
                 return;
             }

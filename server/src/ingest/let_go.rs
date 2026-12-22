@@ -69,12 +69,19 @@ impl Ingest {
     /// news is told before any pass can let the run go again (`telling`, which `evict_runs` holds for writing).
     /// So news that found its rank held and then waited on the store (placing its attempt) while a pass let the
     /// run go brings it back whole (round 6 of lane FR-4: until then the rank was taken up alone). Nothing is
-    /// awaited.
+    /// awaited. The watchdog hears first how many of the rank's streams are the owner's: those counted that have named
+    /// an attempt, since one that names another is no longer counted (`Ingest::reconcile_streams`).
     pub(super) fn told<R>(&self, key: &Key, how: Comeback, tell: impl FnOnce() -> R) -> R {
         let _telling = self.telling.read().unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.watchdog.holds(key) {
             self.come_back(key, how);
         }
+        let of_the_owner = locked(&self.streams).get(key).map_or(0, |open| {
+            open.iter()
+                .filter(|open| open.counted && open.attempt.is_some())
+                .count()
+        });
+        self.watchdog.owner_streams(key, of_the_owner);
         tell()
     }
 

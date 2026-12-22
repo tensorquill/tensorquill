@@ -66,6 +66,7 @@ fn an_earlier_attempts_stream_leaves_a_rank_finished_whose_first_connection_is_s
         let dog = started_again(t0);
         dog.stream_opened(&key(0), at(t0, 11));
         dog.stream_closed(&key(0), closed(), at(t0, 12));
+        dog.owner_streams(&key(0), 1);
         dog
     };
     let read = |dog: &Watchdog, seconds: u64| {
@@ -92,6 +93,47 @@ fn an_earlier_attempts_stream_leaves_a_rank_finished_whose_first_connection_is_s
     assert!(!dog.attempt_seen(&key(0), 100, at(t0, 22)));
     dog.stream_superseded(&key(0), at(t0, 22));
     assert_eq!((read(&dog, 23), read(&dog, 1000)), (expected.clone(), expected));
+}
+
+/// Attempt 100's stream was open, its attempt not named yet, when the owner closed. It names it once the owner, or a job
+/// started after it, has a stream open again: that stream is the rank's, whether its first batch came before or after.
+#[test]
+fn an_earlier_attempts_stream_open_since_before_the_end_leaves_the_rank_that_came_back_open() {
+    for (comes_back, first_batch) in [(200, 21), (200, 23), (300, 21), (300, 23)] {
+        let t0 = Instant::now();
+        let dog = started_again(t0);
+        dog.stream_opened(&key(0), at(t0, 11));
+        dog.stream_closed(&key(0), closed(), at(t0, 12));
+        dog.stream_opened(&key(0), at(t0, 20));
+        let mut read = Vec::new();
+        for second in 21..=24 {
+            if second == first_batch {
+                assert!(dog.attempt_seen(&key(0), comes_back, at(t0, second)));
+                dog.batch(&key(0), comes_back, Some(10), Some(1), at(t0, second));
+            }
+            if second == 22 {
+                assert!(!dog.attempt_seen(&key(0), 100, at(t0, 22)));
+                dog.stream_superseded(&key(0), at(t0, 22));
+            }
+            if second == 24 {
+                dog.stream_closed(&key(0), StreamClose::Dropped, at(t0, 24));
+            }
+            let rank = status(&dog, at(t0, second))["ranks"][0].clone();
+            read.push(json!([rank["state"], rank["ended"]]));
+        }
+        read.push(status(&dog, at(t0, 1000))["ranks"][0]["state"].clone());
+        assert_eq!(
+            json!(read),
+            json!([
+                ["active", null],
+                ["active", null],
+                ["active", null],
+                ["reconnecting", null],
+                "lost"
+            ]),
+            "attempt {comes_back} came back at 20 s, its first batch at {first_batch} s"
+        );
+    }
 }
 
 /// A rank that was lost is not given a new wait, and the run is given up when it would have been.
@@ -150,6 +192,7 @@ fn what_the_owner_did_while_an_earlier_attempts_stream_was_open_stands() {
     let dog = started_again(t0);
     dog.stream_opened(&key(0), at(t0, 11));
     dog.stream_closed(&key(0), closed(), at(t0, 12));
+    dog.owner_streams(&key(0), 1);
     dog.stream_opened(&key(0), at(t0, 20));
     dog.stream_opened(&key(0), at(t0, 21));
     dog.batch(&key(0), 200, Some(19), Some(1), at(t0, 22));
