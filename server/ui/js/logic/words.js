@@ -31,6 +31,11 @@ export function plural(count, one, many) {
   return formatStep(count) + " " + (count === 1 ? one : many);
 }
 
+// Said under what a view draws only the first `cap` of.
+export function moreText(count, cap, one, many) {
+  return count > cap ? "and " + plural(count - cap, one, many) : "";
+}
+
 export function ago(ms, now) {
   if (typeof ms !== "number" || !Number.isFinite(ms)) return "";
   const seconds = Math.max(0, Math.round((now - ms) / 1000));

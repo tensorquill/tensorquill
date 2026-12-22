@@ -2,7 +2,7 @@ import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
+  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -333,14 +333,20 @@ function valueOf(value, depth) {
   }
   if (typeof value === "object" && depth < 2 && !Array.isArray(value)) {
     const inner = h("dl", { class: "fields" });
-    for (const [key, item] of Object.entries(value).slice(0, LIST_CAP)) inner.append(h("dt", null, fieldLabel(key)), h("dd", null, valueOf(item, depth + 1)));
-    return inner;
+    const entries = Object.entries(value);
+    for (const [key, item] of entries.slice(0, LIST_CAP)) inner.append(h("dt", null, fieldLabel(key)), h("dd", null, valueOf(item, depth + 1)));
+    return [inner, leftOut(moreText(entries.length, LIST_CAP, "more", "more"))];
   }
   return h("span", { class: "code" }, JSON.stringify(value));
 }
 
+function leftOut(text) {
+  return text ? h("p", { class: "list-more small" }, text) : null;
+}
+
 function objectTable(rows) {
-  const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))].slice(0, 8);
+  const fields = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+  const columns = fields.slice(0, LIST_CAP);
   const cell = (value) => {
     if (typeof value === "number") return h("td", { class: "num-cell" }, formatNumber(value));
     if (value === null || value === undefined) return h("td", null, "");
@@ -351,7 +357,7 @@ function objectTable(rows) {
     h("thead", null, h("tr", null, columns.map((column) => h("th", { scope: "col" }, fieldLabel(column))))),
     h("tbody", null, rows.slice(0, LIST_CAP).map((row) => h("tr", null, columns.map((column) => cell(row[column]))))));
   return h("div", { class: "object-table" }, table,
-    rows.length > LIST_CAP ? h("p", { class: "list-more small" }, "and " + plural(rows.length - LIST_CAP, "more row", "more rows")) : null);
+    leftOut(moreText(rows.length, LIST_CAP, "more row", "more rows")), leftOut(moreText(fields.length, LIST_CAP, "more column", "more columns")));
 }
 
 

@@ -1,4 +1,4 @@
-export { ago, formatNumber, formatStep, joinWords, plural, stepText } from "./logic/words.js";
+export { ago, formatNumber, formatStep, joinWords, moreText, plural, stepText } from "./logic/words.js";
 export {
   CLASS_HEADINGS, CLASS_WORDS, CLASSES, classOf, classWords, countsByClass, fieldLabel, KIND_CLASS, KIND_WORDS,
   kindWords, PROVEN_LABELS, provenLabel, recordLabel,
