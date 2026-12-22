@@ -1,11 +1,23 @@
 import { capital, formatStep, plural, rankList, stepText } from "./words.js";
+import { leftOut } from "./ranks.js";
 
 export function joinRanks(ranks, status) {
   const entries = new Map();
   for (const entry of status && Array.isArray(status.ranks) ? status.ranks : []) {
     if (entry && typeof entry.rank === "number" && !entries.has(entry.rank)) entries.set(entry.rank, entry);
   }
-  return (ranks || []).map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
+  return (ranks || []).filter((rank) => !leftOut(rank?.rank, entries.has(rank?.rank), status))
+    .map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
+}
+
+// How many ranks of the run its summary leaves out. It lists the lowest that the store holds and counts the others, those of an earlier,
+// larger job (`leftOut`) among them.
+export function omittedRanks(summary, status) {
+  const omitted = summary && summary.ranks_omitted > 0 ? summary.ranks_omitted : 0;
+  if (!omitted || typeof status?.world_size !== "number") return omitted;
+  const next = Math.max(...summary.ranks.map((rank) => rank.rank)) + 1;
+  const size = Math.max(status.world_size, next);
+  return Math.min(omitted, size - next + (status.ranks || []).filter((entry) => entry.rank >= size).length);
 }
 
 export function hasCurrentReport(rank) {

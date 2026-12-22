@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, reportMatches, stateNow, statusLook,
+  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -28,17 +28,18 @@ export async function loadRun(runId, options) {
     read(apiPath("runs", runId, "incidents")),
   ]);
   const old = statusOld(runId, status, summary.state);
-  const ranks = joinRanks(Array.isArray(summary.ranks) ? summary.ranks : [], status);
+  const held = Array.isArray(summary.ranks) ? summary.ranks : [];
+  const ranks = joinRanks(held, status);
   const judgedRanks = ranks.filter(hasCurrentReport);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
-    ranks.map((rank) => ({ ...rank.report, rank: rank.rank })));
+    held.map((rank) => ({ ...rank.report, rank: rank.rank })));
   const shown = options && options.incident ? incidents[findIncident(incidents, options.incident)] : null;
   const starts = await firstRows(runId, ranks, incidents, shown);
   const lowest = starts[0] || null;
   const lastStep = typeof summary.last_step === "number" ? summary.last_step : lowest?.through || lowest?.step || 0;
   const base = {
     runId,
-    summary: { ...summary, state: stateNow(summary.state, status, old) },
+    summary: { ...summary, state: stateNow(summary.state, status, old), ranks_omitted: omittedRanks(summary, status) },
     status,
     old,
     ranks,

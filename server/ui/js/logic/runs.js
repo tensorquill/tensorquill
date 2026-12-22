@@ -1,5 +1,5 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
-import { joinRanks } from "./reports.js";
+import { joinRanks, omittedRanks } from "./reports.js";
 import { runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
@@ -26,7 +26,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: kept.summary.ranks_omitted, parts: kept.parts, old: options.old }) : null;
+    status: kept.status, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, old: options.old }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";
@@ -62,7 +62,7 @@ export function rowView(options) {
 // one report tells it of all: such a judge first judges again each rank whose report lacks a check of its own.
 export function reportsAsked(run, kept) {
   if (rowView({ run, kept }).mark !== "clear") return [];
-  const ranks = kept.summary.ranks.map((rank) => rank.rank);
+  const ranks = joinRanks(kept.summary.ranks, kept.status).map((rank) => rank.rank);
   const { covers, made_with: made } = kept.status.replica || {};
   return made?.loss_weighting === 1 && ranks.every((rank) => covers?.[rank]) ? ranks.slice(0, 1) : ranks;
 }

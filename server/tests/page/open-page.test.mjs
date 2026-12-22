@@ -79,6 +79,48 @@ export const tests = {
     check(text(".facts").startsWith("Ranks1,150, each rank's state"), text(".facts"));
   }),
 
+  "a job started again with fewer ranks is shown by its own ranks, and what was found on the others stays": onOpenPage(async (page) => {
+    // Three ranks were killed and rank 0 was started again alone. The status leaves ranks 1 and 2 out, and the store still lists them:
+    // rank 1 with its report of the killed job, rank 2, which no judge reported on, with none.
+    const older = (rank, report) => ({ rank, attempt: null, state: null, last_step: null, report });
+    const left = [older(1, { attempt: 1, last_step: 4 }), older(2, null)];
+    const serve = (run, options) => {
+      const answers = runAnswers(run, { state: "finished", attempt: 2, ...options, status: { world_size: 1 }, summary: { world_size: 1 } });
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 3, status_written_ms: 1, incidents: {} }] };
+        if (path.endsWith("/ranks/2/report")) return NONE;
+        const body = answers(path);
+        return path.endsWith("/" + run) || path.includes("/ranks?") ? { ...body, ranks: [...body.ranks, ...left] } : body;
+      });
+    };
+    const said = {};
+    for (const view of ["run", "runs", "ranks"]) {
+      serve("resized", {});
+      const { shell, text } = await page.open({ view, run: "resized" }, { polls: false });
+      said[view] = text(view === "run" ? ".verdict" : ".headline");
+      if (view === "ranks") said.states = text(".rank-state");
+      if (view === "run") said.facts = text(".facts").split("World size")[0];
+      check(!shell.shown().live, view + " view: the run is read on");
+    }
+    equal(JSON.stringify(said), JSON.stringify({ run: "Nothing fired in 2 kinds checked over steps 0 to 9.", facts: "Ranks1, each rank's state",
+      runs: "No run needs a look. 1 run, 0 live.", ranks: "Its one rank finished.", states: "Finished | Unknown, not of the run's newest job | Unknown, not of the run's newest job" }));
+    // An incident of the killed job, and one that the judge found by comparing every report that the store holds.
+    const weighting = { kind: "loss_weighting_mismatch", class: "invariant", step: 4, sentence: "The ranks weight their losses differently at step 4." };
+    serve("resized-nan", { incidents: [{ ...NAN, rank: 1 }], runState: "unhealthy" });
+    const compared = globalThis.fetch;
+    globalThis.fetch = async (path) => {
+      const response = await compared(path);
+      if (!String(path).endsWith("/status")) return response;
+      const status = await response.json();
+      status.replica = { covers: { 0: [2, 9], 1: [1, 4], 2: [1, 4] }, made_with: { loss_weighting: 1 }, loss_weighting: { check: { value: "checked", records: 1 },
+        compared: 1, missing: 0, last: { ranks: [0, 1, 2] }, incidents: [weighting], not_checked: [] } };
+      return { ...response, json: async () => status };
+    };
+    left[1] = older(2, { attempt: 1, last_step: 4 });
+    const { text } = await page.open({ view: "run", run: "resized-nan" }, { polls: false });
+    equal(text(".verdict"), "Unhealthy: 2 invariants broken, the first at step 3.");
+  }),
+
   "an open page reads a run again while one of its ranks is live or can still come back, and before its first status, so that later news reaches it": onOpenPage(async (page) => {
     const early = [
       ["degraded", { state: "degraded", ranks: [0, 1], runState: "unknown" }],

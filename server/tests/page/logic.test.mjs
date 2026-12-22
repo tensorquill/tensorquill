@@ -861,6 +861,24 @@ export const tests = {
       { dot: false, text: "Stalled, read 3 s ago, read again every 5 s while this tab shows" });
   },
 
+  "a rank past the world size that the status does not name is not one of the run, and no other is left out"() {
+    const listed = [0, 1, 2, 3].map((rank) => ({ rank, attempt: 1, state: null, last_step: 9, report: { attempt: 1, last_step: 9 } }));
+    const status = (world_size, ...ranks) => ({ world_size, ranks: ranks.map((rank) => ({ rank, attempt: 1, state: "finished", last_step: 9 })) });
+    const kept = (given) => [L.joinRanks(listed, given), L.knownRanks(listed, given)].map((ranks) => ranks.map((rank) => rank.rank).join());
+    equal(kept(status(2, 0, 1)), ["0,1", "0,1"]);
+    // Below the size it is one that the server has not seen; past it, one that the server names is judged, as of processes that each say a world of one.
+    equal(kept(status(2, 0)), ["0,1", "0,1"]);
+    equal(L.unreportedRanks(L.joinRanks(listed, status(2, 0))), [1]);
+    equal(kept(status(1, 0, 1, 2, 3)), ["0,1,2,3", "0,1,2,3"]);
+    equal(kept(status(1, 0, 3)), ["0,3", "0,3"]);
+    for (const given of [null, status(null, 0), status(undefined, 0)]) equal(kept(given), ["0,1,2,3", "0,1,2,3"], JSON.stringify(given));
+    // The summary lists the lowest ranks and counts the others: here 4 of 10.
+    const omitted = (given, left = 6) => L.omittedRanks({ ranks: listed, ranks_omitted: left }, given);
+    equal([status(10, 0), status(null, 0), null, status(2, 0, 1), status(4, 0), status(6, 0), status(1, 0, 1, 2, 3, 4, 8), status(20, 0)].map((given) => omitted(given)),
+      [6, 6, 6, 0, 0, 2, 2, 6]);
+    equal([0, null].map((left) => omitted(status(10, 0), left)), [0, 0]);
+  },
+
   "a status is old once it has not come for twice the time its server writes it in, by the server's clock and then by the page's wait"() {
     const at = Date.UTC(2026, 11, 22, 12);
     const status = { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: at };

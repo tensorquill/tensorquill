@@ -66,6 +66,12 @@ export function rankMark(state, past) {
   return "unknown";
 }
 
+// Whether a rank that the store holds is none of the run's newest job. The server judges a job started again with fewer ranks by its own
+// world size, and leaves the ranks of the larger one before it out of the status; a rank past that size that it does judge it names.
+export function leftOut(rank, named, status) {
+  return !named && typeof status?.world_size === "number" && rank >= status.world_size;
+}
+
 export function rankNotes(watched) {
   const notes = [];
   if (watched && watched.liveness === "not_checked") notes.push("liveness not checked");
@@ -196,7 +202,8 @@ function lowerFirst(text) {
 
 export function knownRanks(listed, status) {
   const watched = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
-  const ranks = listed.map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
+  const ranks = listed.filter((rank) => !leftOut(rank.rank, watched.has(rank.rank), status))
+    .map((rank) => Object.assign({}, rank, { state: (watched.get(rank.rank) || rank).state }));
   for (const rank of listed) watched.delete(rank.rank);
   return [...ranks, ...watched.values()];
 }
