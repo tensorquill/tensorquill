@@ -55,6 +55,8 @@ export const tests = {
       assert.ok(stopped.includes(batch.batch_hash));
       assert.match(batchText({ ...one, batch: { ...one.batch, batch_hash: null } }, data().ranks), /Incomplete/);
     }
+    const subset = { ...batch, train_batches: 2, incomplete: ["count_mismatch", "references_partial"] };
+    assert.match(batchText({ ...incident, batch: subset }, data().ranks), /Hash of noted subset only/);
     assert.equal(batchText({ ...incident, kind: "activation_drift" }, data().ranks), null);
   },
 

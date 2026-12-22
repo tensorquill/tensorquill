@@ -137,8 +137,10 @@ export function batchDisplay(incident, ranks) {
   const total = batch.microbatches;
   const n = batch.references.length;
   const skipped = batch.step_skipped ? " (update skipped)" : "";
+  const subset = batch.batch_hash && batch.train_batches != null && (total == null || batch.train_batches < total);
   let text = "Batch for rank " + batch.rank + ", attempt " + batch.attempt + ", step " + batch.step + skipped +
-    ". Training notes " + (batch.train_batches ?? "unknown") + ". Hash " + (batch.batch_hash || "unavailable") +
+    ". Training notes " + (batch.train_batches ?? "unknown") +
+    (subset ? ". Hash of noted subset only " : ". Hash ") + (batch.batch_hash || "unavailable") +
     ". References for " + n + (total == null ? " microbatches (total unknown)" : " of " + total + " microbatches") + ".";
   if (batch.incomplete.length) text += " Incomplete (" + batch.incomplete.join(", ") + ").";
   else if (!batch.batch_hash || !n || n !== total || total !== batch.train_batches || precision) text += " Incomplete.";

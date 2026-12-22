@@ -1156,7 +1156,9 @@ def _batch_lines(incident, group=None, rank=None):
         refs = b["references"]
         count = f"{len(refs)} of {total} microbatches" if total is not None else f"{len(refs)} microbatches (total unknown)"
         scope = f"{noted} training notes" if noted is not None else "Training notes unknown"
-        line = f"{indent}{label}. {scope}. Hash {b['batch_hash'] or 'unavailable'}. References for {count}."
+        subset = b["batch_hash"] and noted is not None and (total is None or noted < total)
+        label_hash = "Hash of noted subset only" if subset else "Hash"
+        line = f"{indent}{label}. {scope}. {label_hash} {b['batch_hash'] or 'unavailable'}. References for {count}."
         if b["incomplete"]:
             line += " Incomplete (" + ", ".join(b["incomplete"]) + ")."
         if refs:

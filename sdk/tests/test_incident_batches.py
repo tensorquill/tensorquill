@@ -146,6 +146,7 @@ def test_an_evaluations_notes_cannot_identify_a_training_batch():
     subset = batch_of(old)
     assert subset["train_batches"] == 1 and subset["batch_hash"] == "v2:6e558a3c5f8bbef7"
     assert subset["incomplete"] == ["count_mismatch", "references_partial"]
+    assert "Hash of noted subset only" in ev.incident_summary(tq.build_evidence([dict(old, **BAD)]))
     old["data"]["train_batches"] = 0
     assert batch_of(old)["incomplete"] == ["invalid_evidence", *missing]
 
