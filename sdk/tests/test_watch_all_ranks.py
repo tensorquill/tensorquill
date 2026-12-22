@@ -156,7 +156,19 @@ def healthy_run(tmp_path: Path, ranks: int = 4, *server_args: str, steps: int = 
     run = Run(tmp_path, *(server_args or FAST))
     for rank in range(ranks):
         run.send(rank, steady(steps))
+    if ranks > 1:
+        settled(run, {rank: (1, steps - 1) for rank in range(ranks)})
     return run
+
+
+def settled(run: Run, last: dict[int, tuple[int, int]]) -> None:
+    """Return once the run's status compares each rank at its attempt and step in `last`. The judge gives that
+    comparison just after the reports `send` waits for, and the server writes it into the status at once: a change of
+    its own to a watcher that looked between the two."""
+    def compared(status):
+        covers = (status.get("replica") or {}).get("covers") or {}
+        return all(covers.get(str(rank)) == list(at) for rank, at in last.items())
+    wait_for_status(run, compared)
 
 
 def look(run: Run, tmp_path: Path, **options) -> tuple[dict, str]:
@@ -467,6 +479,7 @@ def test_a_new_attempt_that_ends_where_the_last_one_did_is_a_change(tmp_path):
             # Rank 1 starts over: attempt 2 runs the same 60 steps, so its last step and its step count are
             # what they were, and only the attempt (and the server's rebuild) say that the report moved on.
             run.send(1, steady(60, attempt=2))
+            settled(run, {1: (2, 59)})
 
     watch(run.folder, tmp_path / "all.json", interval=0.0, polls=4, rank="all", on_update=on_update)
     assert len(seen) == 2
@@ -687,6 +700,7 @@ def test_nothing_is_written_again_until_something_changes_and_then_once(tmp_path
     def more(n):
         if n == 1:
             run.send(1, steady(110)[60:])
+            settled(run, {1: (1, 109)})
 
     seen = count_writes(run, tmp_path, 6, between=more)
     # Six looks, one change (rank 1 sent 50 more steps): the first look and that change.
@@ -726,6 +740,7 @@ def test_a_rank_between_a_part_and_its_report_is_no_news_but_is_not_left_stuck_o
     def more(n):
         if n == 1:
             run.send(2, steady(110)[60:])  # a change on another rank, found on the next look
+            settled(run, {2: (1, 109)})
 
     seen = count_writes(run, tmp_path / "b", 5, between=more)
     assert len(seen) == 2
@@ -736,11 +751,12 @@ def test_a_rank_between_a_part_and_its_report_is_no_news_but_is_not_left_stuck_o
 
 
 def test_a_change_of_status_alone_is_written(tmp_path):
-    run = Run(tmp_path, *FAST, *QUICK_STATUS, "--silent-seconds", "1", "--silent-factor", "0")
+    run = Run(tmp_path, *FAST, *QUICK_STATUS, "--silent-seconds", "3", "--silent-factor", "0")
+    # Three seconds: a slow machine needs more than one to open both streams before the first look.
     senders = [run.keep_open(rank, steady(60)) for rank in range(2)]
     try:
         seen = []
-        watch(run.folder, tmp_path / "all.json", interval=0.25, polls=14, rank="all",
+        watch(run.folder, tmp_path / "all.json", interval=0.25, polls=26, rank="all",
               on_update=lambda evidence, path: seen.append([i["kind"] for i in evidence["run_incidents"]]))
     finally:
         for sender in senders:

@@ -43,3 +43,14 @@ def test_the_watcher_of_one_rank_writes_again_when_only_that_changes(tmp_path, e
     seen = _watch_one(run, tmp_path / "one.json", lambda: None, lambda: _write_status(run, changed), lambda: None)
     said = seen[-1][1]["watchdog"]
     assert set(ev._rank_dropped_rows_said(changed, 0)) <= set(said), sorted(said)
+
+
+def test_a_session_that_closed_in_the_ordinary_way_is_no_news_to_the_watcher_of_one_rank(tmp_path):
+    run = _run(tmp_path)
+    _part(run, 0, 1, 0, 9)
+    _write_report(run, _report(0, 1, 9))
+    status = _status([{"rank": 0, "attempt": 1, "last_step": 9}])
+    _write_status(run, status)
+    closed = {**status, "ranks": [{**status["ranks"][0], "ended": {"state": "closed", "outcome": "finished"}}]}
+    seen = _watch_one(run, tmp_path / "one.json", lambda: None, lambda: _write_status(run, closed), lambda: None)
+    assert len(seen) == 1, [evidence["watchdog"] for _, evidence in seen]

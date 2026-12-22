@@ -412,9 +412,7 @@ async fn restoring_many_runs_is_one_listing_and_one_a_run_and_concurrent_small_r
     store.knobs.delay_ms.store(25, Ordering::SeqCst);
     store.knobs.lists.store(0, Ordering::SeqCst);
     let ingest = Ingest::new(Storage::new(store.clone(), "".into()), IngestConfig::default());
-    let started = std::time::Instant::now();
     assert_eq!(ingest.restore_watchdog().await.unwrap(), 160);
-    let took = started.elapsed();
     assert_eq!(
         store.knobs.lists.load(Ordering::SeqCst),
         1 + 160,
@@ -428,8 +426,16 @@ async fn restoring_many_runs_is_one_listing_and_one_a_run_and_concurrent_small_r
     // And one small read per rank taken up, of its `attempts.json` (contract 1): none of these
     // ranks has one, so none is listed now; that waits for the rank's first beat or batch.
     assert_eq!(store.knobs.order_gets.load(Ordering::SeqCst), 160 * 8);
-    // 160 listings and 160 + 1,280 reads of 25 ms one after another would take 40 s; 32 at a time, about 1.3 s.
-    assert!(took < Duration::from_millis(3000), "{took:?}");
+    // Each kind goes 32 at a time. That is counted and not timed: this test takes about 1.6 s, but on the slow cores
+    // of a busy Mac it took 2 to 16 s, and 215 s once, with the counts right.
+    for (what, most) in [
+        ("status reads", &store.knobs.max_gets_in_flight),
+        ("order reads", &store.knobs.max_order_gets_in_flight),
+        ("listings", &store.knobs.max_lists_in_flight),
+    ] {
+        let most = most.load(Ordering::SeqCst);
+        assert!(most >= 16, "at most {most} {what} at once");
+    }
     assert_eq!(ingest.watchdog_statuses().len(), 160);
 }
 

@@ -509,6 +509,20 @@ pub fn with_attempt_order(mut text: Vec<u8>, kind: &str) -> Vec<u8> {
 /// The keys of a cross-rank object that the server reads (I6).
 pub const CROSS_RANK_KEYS: [&str; 3] = ["duplicate_batches", "ranks_compared", "replica"];
 
+/// The most lists and objects within each other that a value of a cross-rank object may have where the run's status
+/// holds it one level deeper than it was given: `duplicate_batches`, in the status's `incidents`, and a key the server
+/// does not read, in `cross_rank_unread`. The status is read back only if it has no more than 127 (`serde_json`'s limit).
+const DEEPEST: usize = 125;
+
+/// How many lists and objects are within each other in `value`, itself among them.
+fn depth(value: &Value) -> usize {
+    match value {
+        Value::Array(items) => 1 + items.iter().map(depth).max().unwrap_or(0),
+        Value::Object(members) => 1 + members.values().map(depth).max().unwrap_or(0),
+        _ => 0,
+    }
+}
+
 /// The shape a cross-rank object must have (I6), in the shapes a status carries them and its readers read
 /// them (`_ranks_compared`, `detect_watchdog_incidents` and `_replica_from_status` in `evidence.py`): a JSON
 /// object with [`CROSS_RANK_KEYS`]; `duplicate_batches` an object or null, with no `kind` of its own but that
@@ -516,7 +530,8 @@ pub const CROSS_RANK_KEYS: [&str; 3] = ["duplicate_batches", "ranks_compared", "
 /// ranks (integers from 0); `replica` null or an object with `steps` and `replica_drift` lists and a finite
 /// number `tolerance` (a `replica` without them is one Python's reader calls unreadable). The first key wrong
 /// is named. Any other key is taken as it is and kept apart from what the server reads
-/// (`cross_rank_unread` in the status), as a rank's report keeps the keys the server does not read.
+/// (`cross_rank_unread` in the status), as a rank's report keeps the keys the server does not read. One nested
+/// deeper than the status can hold it (125 levels), or a `duplicate_batches` that is, is refused.
 pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
     let Some(members) = object.as_object() else {
         return Err(Refusal::bad("the cross-rank object is not a JSON object"));
@@ -535,6 +550,15 @@ pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
             "`kind` in `duplicate_batches` must be \"duplicate_batches\" where it is given: the status lists the object as \
              that incident",
         ));
+    }
+    // A status holds `replica` no deeper than it was given.
+    if let Some((key, _)) = members
+        .iter()
+        .find(|(key, value)| *key != "replica" && depth(value) > DEEPEST)
+    {
+        return Err(Refusal::bad(format!(
+            "`{key}` is nested more than {DEEPEST} levels deep, which the run's status cannot hold"
+        )));
     }
     let ranks_ok = object["ranks_compared"].as_array().is_some_and(|ranks| {
         ranks.iter().all(|rank| {

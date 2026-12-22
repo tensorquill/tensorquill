@@ -544,6 +544,8 @@ struct RankBuffer {
     /// [`SOURCES_KEPT`] of them. Read only to hold a refusal back: a refused batch that ends at or below
     /// what the server holds of its own file is named as an empty range at its end, which confirms nothing
     /// (`confirm_refusal`). A batch of a source forgotten is named from its own claim, as after a restart.
+    /// Two more entries stand here: what a stream itself was told of a file it left for another (`AckSender::left`), and
+    /// 0 for a folder's file refused once with no attempt known (`rows_of_no_attempt`).
     told_by_source: Vec<(String, i64)>,
     /// The highest step kept for the buffered attempt when the buffered part began (L30): a row not
     /// stored for a step above it, and not one the part kept, arrived out of order inside the part.

@@ -68,11 +68,13 @@ fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Pr
     )
 }
 
-/// The attempt of the run that was started again last, and the one it replaced, on a rank its own size covers.
+/// The attempt of the run that was started again last, and the one it replaced, on a rank its own size covers. A world
+/// of one does not count: processes that share no process group each say it, and one of them started again alone leaves
+/// the same files as a larger job started again on one rank. The others may be training, so they are judged.
 fn started_again(members: &[(i32, &Progress)]) -> Option<(i64, i64)> {
     let covered = members
         .iter()
-        .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| *rank < own));
+        .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| own > 1 && *rank < own));
     covered
         .filter_map(|(_, p)| match p.order.entries.as_slice() {
             [.., replaced, newest] => Some((newest.first_seen_ms, newest.attempt, replaced.attempt)),

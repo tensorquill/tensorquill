@@ -53,18 +53,18 @@ def test_ranks_with_no_file_are_missing_from_a_folder_whose_manifest_names_more(
         f"run_state {found['run_state']}"
 
 
-@pytest.mark.parametrize("world", [2, 1])
 @pytest.mark.parametrize("way", ["records", "send"])
-def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size(tmp_path, way, world):
-    """Four ranks killed, then `world` of them started again under the run ID and closed. The folder holds one run manifest,
-    the newer job's, so what is read of the old ranks says its world size too."""
+def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size(tmp_path, way):
+    """Four ranks killed, then two of them started again under the run ID and closed. The folder holds one run manifest,
+    the newer job's, so what is read of the old ranks says its world size too. The status looked at is the one written
+    at the stop: one written before the last old rows were judged can say the same."""
     folder, store = tmp_path / "rec", tmp_path / "store"
     folder.mkdir()
-    (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": world}))
+    (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": 2}))
     for rank in range(4):
         path = folder / f"job.rank{rank}.jsonl"
         path.write_text(lines("job", range(20), rank=rank, attempt=FIRST + rank))
-        if rank < world:
+        if rank < 2:
             with path.open("a") as out:
                 out.write(lines("job", range(20, 40), rank=rank, attempt=FIRST + 600_000 - rank))
             end_marker(folder, "job", path.stat().st_size, attempt=FIRST + 600_000 - rank, rank=rank)
@@ -79,15 +79,17 @@ def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its
             done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
                                   capture_output=True, text=True, timeout=120)
             assert done.returncode == 0, done.stdout + done.stderr
-        assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [40] * world + [20] * (4 - world))
+        assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [40, 40, 20, 20])
         until(lambda: said()[0] == "finished", 10)
-        assert said() == ("finished", world, list(range(world)), [])
+        stop(server)
+    assert said() == ("finished", 2, [0, 1], [])
 
 
 @pytest.mark.parametrize("way", ["records", "send"])
 def test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run(tmp_path, way):
     """The server read the job of four live and was stopped before its ranks 2 and 3 wrote their last lines. What was left
-    is read, or sent, once two ranks started again have closed: beside a run manifest that says a world of two."""
+    is read, or sent, once two ranks started again have closed: beside a run manifest that says a world of two. The
+    status looked at is the one written at the stop, as above."""
     folder, store = tmp_path / "rec", tmp_path / "store"
     folder.mkdir()
 
@@ -121,7 +123,8 @@ def test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_
             assert done.returncode == 0, done.stdout + done.stderr
         assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [40, 40, 25, 25])
         until(lambda: said()[0] == "finished", 10)
-        assert said() == ("finished", 2, [0, 1])
+        stop(server)
+    assert said() == ("finished", 2, [0, 1])
 
 
 def test_the_manifest_of_a_session_started_after_a_killed_one_is_stored_with_its_rows(tmp_path):
