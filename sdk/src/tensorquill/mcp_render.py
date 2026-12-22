@@ -240,6 +240,11 @@ def _rank_counts(evidence: Mapping[str, Any]) -> dict[str, Any]:
 def _rank_entry(evidence: Mapping[str, Any], rank: int) -> dict[str, Any]:
     for entry in evidence.get("ranks") or ():
         if isinstance(entry, dict) and entry.get("rank") == rank:
+            previous = entry.get("last_report")
+            if isinstance(previous, dict) and isinstance(previous.get("incidents"), list):
+                incidents = [_ev_common._checked_batch_incident(item, rank) if isinstance(item, dict) else item
+                             for item in previous["incidents"]]
+                return {**entry, "last_report": {**previous, "incidents": incidents}}
             return entry
     known = _ranges(e.get("rank") for e in evidence.get("ranks") or () if isinstance(e, dict))
     raise ToolError(f"rank {rank} is not in this run. Its ranks are: {known or 'none yet'}.")

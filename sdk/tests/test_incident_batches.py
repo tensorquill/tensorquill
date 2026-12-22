@@ -537,6 +537,14 @@ def test_saved_batches_need_the_affected_rank_step_and_complete_shape(tmp_path):
     status = mcp.get_all_ranks_status(mcp.Source(folder), {"rank": 1})
     assert "987654" not in json.dumps(status)
 
+    # A saved all-ranks document bypasses the server's report reader.
+    saved = ev.all_ranks_evidence(folder)
+    earlier = next(r for r in saved["ranks"] if r["rank"] == 1)["last_report"]
+    hit(earlier)["batch"] = hit(report)["batch"]
+    source = mcp.Source(ev.write_evidence(saved, tmp_path / "earlier.evidence.json"))
+    answer = mcp.get_all_ranks_status(source, {"rank": 1})
+    assert "batch" not in hit(answer["rank"]["last_report"])
+
 
 def test_a_malformed_phase_cannot_suppress_the_incident_or_authorize_a_batch():
     class Ambiguous:
