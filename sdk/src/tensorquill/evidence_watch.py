@@ -55,17 +55,18 @@ def _status_stamp(status: Mapping[str, Any] | None, status_age: float | None) ->
 _STATUS_SHOWN = ("world_size", "silent_floor_seconds", "critical_seconds")
 
 _RANK_SAID = ("dropped_rows", "dropped_row_keys", "refused_batches", "refused_batch_keys", "rows_not_newer",
-              "late_steps_confirmed", "lines_skipped", "lines_left_out", "scalars_not_newer", "ended")
+              "late_steps_confirmed", "lines_skipped", "lines_left_out", "scalars_not_newer")
 
 
 def _not_stored_stamp(status: Mapping[str, Any] | None) -> tuple[Any, ...]:
     """What each rank's entry in a status says of rows the server did not store (dropped for a null
-    key, batches refused, rows not newer) and of a capture stop, for the watchers' stamps: these reach
-    the evidence (`watchdog.dropped_rows` and the like, `capture_stopped`) and are news at once, also
-    inside the wait for a lagging report. A stop is stamped by its reason and step as every reader
-    takes them (`capture_stopped_in`), not by the entry itself, whose `seconds` grows at every write
-    of the status. Nothing for a status whose ranks say none of them, so a heartbeat, which moves only
-    the status's clocks, stays quiet."""
+    key, batches refused, rows not newer), of a session an exception closed and of a capture stop, for
+    the watchers' stamps: these reach the evidence (`watchdog.dropped_rows` and the like,
+    `closed_by_exception`, `capture_stopped`) and are news at once, also inside the wait for a lagging
+    report. An ordinary end says nothing there and is none. A stop is stamped by its reason and step
+    as every reader takes them (`capture_stopped_in`), not by the entry itself, whose `seconds` grows
+    at every write of the status. Nothing for a status whose ranks say none of them, so a heartbeat,
+    which moves only the status's clocks, stays quiet."""
     entries = status.get("ranks") if isinstance(status, Mapping) else None
     said: list[Any] = []
     for entry in entries if isinstance(entries, list) else ():
@@ -73,6 +74,8 @@ def _not_stored_stamp(status: Mapping[str, Any] | None) -> tuple[Any, ...]:
             said.append((json.dumps(entry.get("rank"), default=str),
                          json.dumps({name: entry[name] for name in _RANK_SAID if name in entry}, sort_keys=True,
                                     default=str)))
+    if raised := _ev_status._closed_by_exception_said(entries, ranges=True):
+        said.append(("closed_by_exception", json.dumps(raised, sort_keys=True)))
     if stopped := _ev_status.capture_stopped_in(status):
         said.append(("capture_stopped", json.dumps(stopped, sort_keys=True, default=str)))
     return tuple(said)
