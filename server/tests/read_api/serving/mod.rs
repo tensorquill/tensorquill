@@ -120,7 +120,8 @@ async fn wide_blob_rows(store: &Store) {
 // --- Lane AN-2, round four: the second review of the read API. Each test was run failing on the round-three tree
 // (`554c310`) before its fix, but where the report says otherwise.
 
-/// A store whose reads of `watchdog.json` take `delay`: a request that reads a run's status is slow.
+/// A store whose reads of `watchdog.json` take `delay`, not the question of its size: a request that reads a run's
+/// status is slow, once.
 #[derive(Debug)]
 struct Slow {
     inner: Arc<dyn ObjectStore>,
@@ -171,7 +172,7 @@ impl ObjectStore for Slow {
         'life1: 'async_trait,
         Self: 'async_trait,
     {
-        let delay = if location.as_ref().ends_with("watchdog.json") {
+        let delay = if location.as_ref().ends_with("watchdog.json") && !options.head {
             self.delay
         } else {
             Duration::ZERO

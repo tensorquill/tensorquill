@@ -820,6 +820,7 @@ async fn odd_stores_give_the_same_bytes_on_both_paths() {
         "/v1/runs/stray",
         "/v1/runs/stray/ranks",
         "/v1/runs/stray/incidents",
+        "/v1/runs/stray/status",
         "/v1/runs/has%20space",
     ] {
         let (status, body) = get(plain, path).await;
