@@ -262,3 +262,19 @@ fn a_column_is_refused_exactly_when_parquet_cannot_write_its_type() {
     assert_eq!(wrong, Vec::<String>::new());
     assert!(refused > 0, "no type was refused");
 }
+
+/// Of the sources a rank's streams were told offsets of, those told last are kept, each with the highest it was told.
+#[test]
+fn the_source_told_longest_ago_is_forgotten_first() {
+    let mut buffer = RankBuffer::default();
+    for source in 0..SOURCES_KEPT {
+        buffer.note_told(&source.to_string(), 10);
+    }
+    buffer.note_told("0", 5);
+    buffer.note_told("another", 1);
+    let told = &buffer.told_by_source;
+    assert_eq!(told.len(), SOURCES_KEPT);
+    assert_eq!(told[0], ("2".to_string(), 10));
+    assert_eq!(told[SOURCES_KEPT - 2], ("0".to_string(), 10));
+    assert_eq!(told[SOURCES_KEPT - 1], ("another".to_string(), 1));
+}

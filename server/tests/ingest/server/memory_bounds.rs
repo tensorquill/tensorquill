@@ -4,6 +4,7 @@
 
 use serde_json::json;
 use tensorquill_server::ingest::decode_put;
+use tensorquill_server::proof::{hex, sha256};
 use tensorquill_server::server::{serve_limited, Keepalive, Limits, ReceiveBudget};
 
 use super::*;
@@ -320,4 +321,35 @@ async fn a_row_waiting_after_its_batch_was_cut_by_attempt_keeps_nothing_of_the_r
         "the row waiting keeps the 8 MiB of the row stored"
     );
     assert!(server.ingest.buffered_bytes() < 16 << 10);
+}
+
+/// What the server remembers of the sources a rank's streams named has a bound. Until Dec 22, 2026 each source named
+/// by a batch took 117 bytes for as long as the server held the run, the stream ended or not.
+#[tokio::test]
+async fn sources_named_by_batches_of_no_row_are_not_remembered_without_a_bound() {
+    const BATCHES: usize = 2000;
+    let server = start_on(TestStore::new(), manual(), None).await;
+    let empty = proved(&RecordBatch::new_empty(schema()), 0, 0);
+    for new_source_each in [false, true] {
+        let mut folder = server.ingest.folder_rows(RUN, 0).unwrap();
+        let mut before = 0;
+        for n in 0..BATCHES {
+            if n == BATCHES / 2 {
+                before = thread_memory::held();
+            }
+            let mut metadata = v3_metadata(RUN, 0, 50, 50, 0);
+            if new_source_each {
+                metadata["source_id"] = json!(hex(&sha256(format!("source {n}").as_bytes())));
+            }
+            let metadata = metadata.to_string();
+            folder.put(empty.clone(), metadata.as_bytes()).await.unwrap();
+            assert_eq!(folder.acknowledged(), Some(50));
+        }
+        folder.close().await.unwrap();
+        let kept = (thread_memory::held() - before) / (BATCHES as isize / 2);
+        assert!(
+            kept < 8,
+            "{kept} bytes kept for each batch (a new source each: {new_source_each})"
+        );
+    }
 }

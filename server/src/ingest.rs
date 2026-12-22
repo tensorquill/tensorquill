@@ -165,6 +165,9 @@ pub const DEFAULT_LET_GO_BYTES: usize = 64 * 1024 * 1024;
 const FLUSH_CONCURRENCY: usize = 16;
 /// Runs whose status is read at startup at once (see `restore_watchdog`).
 const RESTORE_CONCURRENCY: usize = 32;
+/// The most sources a rank keeps the offset told of (`RankBuffer::told_by_source`), the one told longest ago forgotten
+/// first. A rank has a few: its records file, a compressed copy of it, the file of the job that took its place.
+const SOURCES_KEPT: usize = 16;
 /// A stream error is written to stderr at most this often; the ones between are counted in the next line.
 const STREAM_ERROR_LOG_INTERVAL: Duration = Duration::from_secs(10);
 
@@ -527,10 +530,11 @@ struct RankBuffer {
     sealed: bool,
     /// The highest offset told a stream of the rank whose batches name the source `source_id` (lane S2, round 5),
     /// one entry per source sent to the rank (a plain file and its `.jsonl.gz` copy are two sources: the SDK hashes the
-    /// first line of the one and the first gzip member of the other). Read only to hold a refusal back: a refused batch that ends at or below
+    /// first line of the one and the first gzip member of the other), the source told last at the end, and at most
+    /// [`SOURCES_KEPT`] of them. Read only to hold a refusal back: a refused batch that ends at or below
     /// what the server holds of its own file is named as an empty range at its end, which confirms nothing
-    /// (`confirm_refusal`).
-    told_by_source: HashMap<String, i64>,
+    /// (`confirm_refusal`). A batch of a source forgotten is named from its own claim, as after a restart.
+    told_by_source: Vec<(String, i64)>,
     /// The highest step kept for the buffered attempt when the buffered part began (L30): a row not
     /// stored for a step above it, and not one the part kept, arrived out of order inside the part.
     part_base: Option<i64>,
@@ -583,6 +587,19 @@ impl RankBuffer {
             first_step: self.min_step,
             last_step: self.max_step,
         });
+    }
+
+    /// Notes that a stream of the source `source` was told `offset` (`told_by_source`).
+    fn note_told(&mut self, source: &str, offset: i64) {
+        let told = &mut self.told_by_source;
+        let (source, highest) = match told.iter().position(|(of, _)| of == source) {
+            Some(at) => told.remove(at),
+            None => (source.to_string(), offset),
+        };
+        if told.len() == SOURCES_KEPT {
+            told.remove(0);
+        }
+        told.push((source, highest.max(offset)));
     }
 
     /// The buffered part holds a row of `attempt` at `step`. Its batches' steps rise from one row to

@@ -103,8 +103,8 @@ impl Ingest {
             (told, told)
         } else if (0..end_byte_offset).contains(&claimed) {
             let held_past = source
-                .and_then(|source| buffer.told_by_source.get(source))
-                .is_some_and(|told| *told >= end_byte_offset);
+                .and_then(|source| buffer.told_by_source.iter().find(|(of, _)| of == source))
+                .is_some_and(|(_, told)| *told >= end_byte_offset);
             (0, if held_past { end_byte_offset } else { claimed })
         } else {
             (0, 0)

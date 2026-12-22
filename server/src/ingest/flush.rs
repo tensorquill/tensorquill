@@ -104,8 +104,7 @@ impl Ingest {
                 buffer.proofs.reconcile_unacknowledged(&self.used);
             }
             if let Some(source) = &stream.source {
-                let told = buffer.told_by_source.entry(source.clone()).or_insert(offset);
-                *told = (*told).max(offset);
+                buffer.note_told(source, offset);
             }
         }
         if told {
