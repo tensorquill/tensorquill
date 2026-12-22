@@ -433,6 +433,10 @@ fn flag(name: &str, seconds: f64) -> Result<Duration, String> {
 /// and killed the process with nothing written, or was dropped while the handler was being
 /// registered and the server went on running.
 ///
+/// They are SIGTERM, SIGINT (Ctrl-C) and SIGHUP, which a terminal that is closed or an ssh session that ends sends:
+/// until Dec 22, 2026 SIGHUP met the default action, with no last flush and every status left as it was. A server
+/// started with it ignored ([`hangup_ignored`]) goes on.
+///
 /// With `--exit-with-parent` the parent this process had when the signals were asked for is noted (or, with
 /// `--exit-with-parent=PID`, the parent it is to have), and a change (the parent ended and this process was given to
 /// another, init or a subreaper) is a stop as well. The parent is read by `getppid` (`std::os::unix::process::parent_id`) at once and again every 250 ms;
@@ -443,6 +447,8 @@ struct StopSignals {
     terminate: tokio::signal::unix::Signal,
     #[cfg(unix)]
     interrupt: tokio::signal::unix::Signal,
+    #[cfg(unix)]
+    hangup: Option<tokio::signal::unix::Signal>,
     #[cfg(unix)]
     parent: Option<u32>,
 }
@@ -455,6 +461,11 @@ impl StopSignals {
             Ok(Self {
                 terminate: signal(SignalKind::terminate())?,
                 interrupt: signal(SignalKind::interrupt())?,
+                hangup: if hangup_ignored() {
+                    None
+                } else {
+                    Some(signal(SignalKind::hangup())?)
+                },
                 parent: exit_with_parent.map(|given| match libc::pid_t::try_from(given) {
                     Ok(pid) if pid > 0 => given,
                     _ => std::os::unix::process::parent_id(),
@@ -468,22 +479,41 @@ impl StopSignals {
         }
     }
 
-    /// Whether a SIGTERM or Ctrl-C has come since `register`, without waiting.
+    /// Whether a signal to stop has come since `register`, without waiting.
     fn came(&mut self) -> bool {
         use futures::FutureExt;
         self.received().now_or_never().is_some()
     }
 
-    /// Returns at the first SIGTERM or Ctrl-C since `register`.
+    /// Returns at the first SIGTERM, Ctrl-C or SIGHUP since `register`.
     async fn received(&mut self) {
+        #[cfg(unix)]
+        let hangup = async {
+            match self.hangup.as_mut() {
+                Some(hangup) => hangup.recv().await,
+                None => std::future::pending().await,
+            }
+        };
         #[cfg(unix)]
         tokio::select! {
             _ = self.terminate.recv() => {}
             _ = self.interrupt.recv() => {}
+            _ = hangup => {}
             _ = parent_gone(self.parent) => {}
         }
         #[cfg(not(unix))]
         let _ = tokio::signal::ctrl_c().await;
+    }
+}
+
+/// Whether this process was started with SIGHUP ignored, as `nohup` starts one so that it outlives its terminal.
+#[cfg(unix)]
+fn hangup_ignored() -> bool {
+    // SAFETY: with no new action `sigaction` only writes the one in force into the struct given, which lives for the
+    // call and is made of integers and a pointer that may be null.
+    unsafe {
+        let mut now: libc::sigaction = std::mem::zeroed();
+        libc::sigaction(libc::SIGHUP, std::ptr::null(), &mut now) == 0 && now.sa_sigaction == libc::SIG_IGN
     }
 }
 
@@ -1278,20 +1308,21 @@ async fn bind_ports(
     }
 }
 
-/// SIGTERM and SIGINT blocked from the first instruction of `main` until the server's own handlers are registered
-/// (`run`), so a signal that comes during the start is held, not taken by the default action, and is then an
+/// SIGTERM, SIGINT and SIGHUP blocked from the first instruction of `main` until the server's own handlers are
+/// registered (`run`), so a signal that comes during the start is held, not taken by the default action, and is then an
 /// ordinary stop; every thread the runtime starts has them blocked too, and the main thread takes them once they
 /// are let through. A signal that comes before `main` runs at all (the first milliseconds after the process is
 /// made) still meets the default action: nothing in the program can be earlier.
 #[cfg(unix)]
 fn hold_stop_signals(hold: bool) {
-    // SAFETY: a signal set made empty and given two signals, then passed to pthread_sigmask for this thread; all
+    // SAFETY: a signal set made empty and given three signals, then passed to pthread_sigmask for this thread; all
     // values are plain integers and the pointers outlive the calls.
     unsafe {
         let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
+        libc::sigaddset(&mut set, libc::SIGHUP);
         let how = if hold { libc::SIG_BLOCK } else { libc::SIG_UNBLOCK };
         libc::pthread_sigmask(how, &set, std::ptr::null_mut());
     }
