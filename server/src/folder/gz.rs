@@ -226,6 +226,9 @@ fn member_at<R: Read + Seek>(file: &mut R, at: u64, size: u64, most: usize) -> s
 }
 
 /// The first complete member with the SDK's fixed header that starts at or after `after`: its text, start and end.
+/// Each is read no further than the next such header, so no byte is inflated for two of them, whatever lengths the
+/// headers declare. A member the SDK writes holds none in its data: its text is ASCII JSON, and the header's ten fixed
+/// bytes come up by chance in compressed data at one place in 2^80.
 fn next_member<R: Read + Seek>(
     file: &mut R,
     after: u64,
@@ -233,10 +236,11 @@ fn next_member<R: Read + Seek>(
     most: usize,
 ) -> std::io::Result<Option<(Vec<u8>, u64, u64)>> {
     let mut pos = after;
+    let mut last = None;
     while pos < size {
         let window = read_at(file, pos, (size - pos).min(READ_BLOCK))?;
         if window.len() < TQ_MAGIC.len() {
-            return Ok(None);
+            break;
         }
         for found in 0..=window.len() - TQ_MAGIC.len() {
             if window[found..found + TQ_MAGIC.len()] != TQ_MAGIC {
@@ -245,15 +249,22 @@ fn next_member<R: Read + Seek>(
             let start = pos + found as u64;
             let header = read_at(file, start, TQ_HEADER as u64)?;
             if header.len() == TQ_HEADER && header[10..16] == TQ_EXTRA {
-                if let Member::Done(text, end) = member_at(file, start, size, most)? {
-                    return Ok(Some((text, start, end)));
+                if let Some(before) = last.replace(start) {
+                    if let Member::Done(text, end) = member_at(file, before, start, most)? {
+                        return Ok(Some((text, before, end)));
+                    }
                 }
             }
         }
         if pos + window.len() as u64 >= size {
-            return Ok(None);
+            break;
         }
         pos += (window.len() - (TQ_MAGIC.len() - 1)) as u64;
+    }
+    if let Some(start) = last {
+        if let Member::Done(text, end) = member_at(file, start, size, most)? {
+            return Ok(Some((text, start, end)));
+        }
     }
     Ok(None)
 }
