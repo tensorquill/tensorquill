@@ -2300,6 +2300,32 @@ fn a_run_is_let_go_of_only_once_it_is_finished_or_abandoned() {
     assert!(dog.run_ids().is_empty());
 }
 
+/// The time a rank had been finished is no time it was quiet: when its own session's stream opens again (a finished
+/// run's file sent again), it is judged from the opening, and silent once nothing comes for the threshold after it.
+#[test]
+fn a_finished_rank_whose_stream_opens_again_is_judged_from_the_opening() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config(60));
+    dog.stream_opened(&key(0), t0);
+    dog.batch(&key(0), 1, Some(9), Some(1), at(t0, 1));
+    dog.stream_ended(&key(0), true, at(t0, 2));
+    dog.stream_opened(&key(0), at(t0, 1000));
+    let read = |seconds: u64| {
+        let status = &dog.statuses(at(t0, seconds), true)["run"];
+        json!([
+            status["summary"],
+            status["ranks"][0]["state"],
+            status["ranks"][0]["severity"]
+        ])
+    };
+    assert_eq!(
+        read(1001),
+        json!(["active", "active", null]),
+        "it was finished for 998 s, not quiet"
+    );
+    assert_eq!(read(1061), json!(["stalled", "silent", "warning"]));
+}
+
 /// A run known only by heartbeats has no stream open, though its rank waits as one whose stream is open does: it is given
 /// up once nothing has been heard of it for `abandon`, as one whose stream dropped is, and not while it still beats. A
 /// rank read from a records folder is heard of through its beat file, or has no liveness to judge.

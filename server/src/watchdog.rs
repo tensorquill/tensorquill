@@ -703,6 +703,9 @@ impl Watchdog {
         }))
     }
 
+    /// A stream of the rank opened. The clocks of one that had finished start at the opening, as at the withdrawal of a
+    /// folder's end (`folder_end`): the time it had been finished is not time without progress (until Dec 22, 2026 a
+    /// finished run whose file was sent again read stalled, and critical, until the stream ended).
     pub fn stream_opened(&self, key: &Key, now: Instant) {
         self.with(key, now, |p| {
             if p.open_streams == 0 {
@@ -713,6 +716,9 @@ impl Watchdog {
                     held: p.held,
                     ended: p.ended.clone(),
                 });
+            }
+            if p.stream == Stream::Finished {
+                p.restarted = Some(now);
             }
             p.open_streams += 1;
             p.stream_seen = true;
