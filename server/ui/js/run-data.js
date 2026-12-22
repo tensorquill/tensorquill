@@ -313,6 +313,8 @@ export function rowsProbe(readFn, runId, rank) {
 }
 
 const MOST_ATTEMPTS = 64;
+// More than halving any range of steps takes. From 2^53 on a step plus one can be the same number, and the range may not get smaller.
+const MOST_TURNS = 64;
 
 export async function rankAttempts(probe, hints) {
   const hint = hints || { starts: [], ends: [] };
@@ -357,7 +359,7 @@ async function firstChange(probe, from, lastStep, hinted) {
   let low = from.step + 1;
   let high = lastStep;
   let found = null;
-  while (low <= high) {
+  for (let turn = 0; low <= high && turn < MOST_TURNS; turn += 1) {
     const mid = low + Math.floor((high - low) / 2);
     const row = await probe.resolved(mid);
     if (!row) high = mid - 1;
@@ -382,7 +384,7 @@ async function replacedIn(probe, segment, end, hinted) {
   let last = first.step;
   let low = first.step + 1;
   let high = end - 1;
-  while (low <= high) {
+  for (let turn = 0; low <= high && turn < MOST_TURNS; turn += 1) {
     const mid = low + Math.floor((high - low) / 2);
     const row = await probe.all(mid, end);
     if (row && row.attempt !== segment.attempt) {

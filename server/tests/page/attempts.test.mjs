@@ -197,6 +197,22 @@ export const tests = {
     equal(near.segments[1], { attempt: 2, first: 401, replaced: { first: 401, last: 499 } }, "a step past the hint");
   },
 
+  async "the attempts of a rank at very large steps are found in a bounded number of reads"() {
+    // From 2^53 on a step plus one can be the same number, so the halving of a range of steps may not get on.
+    for (const first of [2 ** 53, 2 ** 53 + 2, 2 ** 60]) {
+      const gap = first === 2 ** 60 ? 256 : 2;
+      const steps = [0, 1, 2, 3].map((n) => first + n * gap);
+      const model = rankModel([{ attempt: 1, steps }, { attempt: 2, steps: steps.slice(1) }]);
+      const probe = counted(model);
+      const read = async (path) => {
+        if (probe.count >= 200) throw new Error("no end after 200 reads of steps " + first + " to " + steps[3] + ", the last " + path);
+        return probe.read(path);
+      };
+      const segments = await data.rankAttempts(data.rowsProbe(read, "r", 0), { starts: [], ends: [] });
+      equal(segments[0], { attempt: 1, first, replaced: null });
+    }
+  },
+
   async "every rank's report is read, a page at a time, two at once, with no read of a rank overlapping another of it"() {
     data.forgetReaders();
     const ranks = summaryRanks(40);
