@@ -802,6 +802,21 @@ export const tests = {
     equal(L.runsSentence([{ look: true }, { unread: true }], true), "1 of the 2 runs listed needs a look; 1 is not read yet; the store holds more runs.");
   },
 
+  "a run is read again while a rank of it is live and before its first status, and not once it is over"() {
+    const status = (summary, ...states) => ({ summary, ranks: states.map((state, rank) => ({ rank, state })) });
+    for (const [state, given] of [["active", status("active", "finished")], [null, null], [undefined, null], ["degraded", status("degraded", "finished", "active")],
+      ["stalled", status("stalled", "silent")], ["stalled", status("stalled", "lost", "reconnecting")], ["degraded", null], ["degraded", status("finished", "finished")]]) {
+      equal(L.readsAgain(state, given), true, JSON.stringify([state, given]));
+    }
+    for (const [state, given] of [["finished", status("finished", "finished")], ["finished", null], ["degraded", status("degraded", "finished")],
+      ["stalled", status("stalled", "lost")], ["capture_stopped", status("capture_stopped", "capture_stopped")], ["server_stopped", status("server_stopped", "active")]]) {
+      equal(L.readsAgain(state, given), false, JSON.stringify([state, given]));
+    }
+    // Read again is said without the dot of a live run.
+    equal(L.freshnessWords({ state: "stalled", live: false, again: true, readMs: 0, now: 3000 }),
+      { dot: false, text: "Stalled, read 3 s ago, read again every 5 s while this tab shows" });
+  },
+
   "the read line never says live while reads fail"() {
     const now = 1_000_000;
     let words = L.freshnessWords({ state: "active", live: true, readMs: now - 3000, now });

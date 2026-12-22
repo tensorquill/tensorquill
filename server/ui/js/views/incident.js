@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, fieldLabel, findIncident, incidentKeys, lastKnown, readsAgain, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
   locationText, plural, provenLabel, rankText, routeHash, routerFor, seriesFor, seriesQuery, stepText,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -65,21 +65,22 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const live = isLive(data.summary.state);
+  const goesOn = readsAgain(data.summary.state, data.status);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
   if (again && seen) {
-    ctx.read(live);
+    ctx.read(goesOn);
     return;
   }
   const index = findIncident(data.incidents, route.key);
   const incident = index >= 0 ? data.incidents[index] : null;
   release(kept);
   if (!incident) {
-    target.replaceChildren(freshness(data.summary.state, live),
+    target.replaceChildren(freshness(data.summary.state, live, "", null, goesOn),
       h("h1", { class: "headline" }, "No incident of this run has this identity now."),
       h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, breakable(route.key)),
         ". The run's reports may have changed since this address was made; this page shows no other incident in its place."),
       h("p", { class: "prose" }, h("a", { href: routeHash({ view: "run", run: route.run }) }, "The run's incidents (" + plural(data.incidents.length, "incident", "incidents") + ")")));
-    ctx.read(live);
+    ctx.read(goesOn);
     return;
   }
   const cls = classOf(incident);
@@ -88,7 +89,7 @@ export async function render(target, route, ctx, again) {
   const rank = typeof incident.rank === "number" ? incident.rank : firstRank(incident, data);
   let spec = seriesFor(incident);
   const view = [
-    freshness(data.summary.state, live),
+    freshness(data.summary.state, live, "", null, goesOn),
     kicker(incident, cls, lastKnown(null, 0)),
     h("h1", { class: "headline" }, breakable(incidentSentence(incident))),
     h("p", { class: "incident-meta" },
@@ -128,7 +129,7 @@ export async function render(target, route, ctx, again) {
       step: incident.step, ctx });
   }
   await chart(chartPart, { route, data, incident, cls, span, spec, rank, ribbon, ctx, kept });
-  ctx.read(live);
+  ctx.read(goesOn);
 }
 
 export function kicker(incident, cls, known) {

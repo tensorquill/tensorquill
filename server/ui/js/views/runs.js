@@ -1,6 +1,6 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
-import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
+import { ago, CLASSES, countsByClass, firstStepRank, formatStep, isLive, lastKnown, mergeIncidents, readsAgain, roundingLines, routeHash, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { breakable, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
 
@@ -43,7 +43,12 @@ async function fill(target, ctx, again) {
     details.get(run.run_id).incidents, pages.token]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures]) || !again) draw(target, ctx, runs, null);
-  ctx.read(runs.some((run) => isLive(run.state)));
+  ctx.read(runs.some((run) => goesOn(run, details)));
+}
+
+function goesOn(run, reads) {
+  const kept = reads.get(run.run_id);
+  return readsAgain(run.state, kept && kept.status);
 }
 
 function readDetails(runs) {
@@ -140,7 +145,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
   lastDrawn = { ctx, runs };
   const known = lastKnown(stale, Date.now());
   const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
-  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale)];
+  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, runs.some((run) => goesOn(run, reads || details)))];
   const rounding = target.querySelector("details.rounding") || roundingPanel();
   if (!rows.length) {
     view.push(

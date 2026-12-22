@@ -2,6 +2,7 @@
 // first page of a listing, and as the server's answers change while it stays open.
 
 import { NONE, onOpenPage, runAnswers } from "./open-page.mjs";
+import * as L from "../../ui/js/logic.js";
 
 function check(ok, what) {
   if (!ok) throw new Error(what);
@@ -74,5 +75,51 @@ export const tests = {
     page.serve(runAnswers("counted", { state: "finished", ranks: [0, 1], summary: { ranks_omitted: 1148 } }));
     const { text } = await page.open({ view: "run", run: "counted" }, { polls: false });
     check(text(".facts").startsWith("Ranks1,150, each rank's state"), text(".facts"));
+  }),
+
+  "an open page reads a run again while one of its ranks is live, and before its first status, so that later news reaches it": onOpenPage(async (page) => {
+    const early = [
+      ["degraded", { state: "degraded", ranks: [0, 1], runState: "unknown" }],
+      ["stalled", { state: "stalled", runState: "unknown", entry: { state: "silent" } }],
+      ["no status yet", { state: null, judged: null }],
+    ];
+    const news = { run: [".verdict", /^Unhealthy: /], runs: [".headline", /^1 of 1 run needs a look/], ranks: [".rank-row", /12/], incident: [".ribbon", /NaN/] };
+    for (const [what, before] of early) {
+      for (const view of Object.keys(news)) {
+        const run = "again-" + what.replace(/ /g, "-") + "-" + view;
+        const seen = view === "incident" ? [{ ...NAN, kind: "grad_spike", class: "observation" }] : [];
+        const listing = (state, incidents) => ({ runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: state && 1, incidents }] });
+        let list = listing(before.state, {});
+        let answers = runAnswers(run, { ...before, incidents: seen });
+        let status = before.state === null ? NONE : null;
+        page.serve((path) => path.startsWith("./v1/runs?") ? list : status && path.endsWith("/status") ? status : answers(path));
+        const { text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+        const line = text(".freshness");
+        const row = text(".run-cell");
+        // The run trains on, and the judge reports a NaN.
+        list = listing("active", { invariant: 1 });
+        answers = runAnswers(run, { last: 12, incidents: [...seen, NAN], runState: "unhealthy" });
+        status = null;
+        const [place, said] = news[view];
+        await page.until(() => said.test(text(place)), () => what + ": the server says that the run is active, unhealthy and at step 12; the open " +
+          view + " view still shows " + JSON.stringify(text(place)));
+        check(line.includes("read again every 5 s while this tab shows"), what + ", " + view + " view: " + line);
+        check(!/\blive\b/.test(row + line), what + ", " + view + " view calls the run live: " + row + line);
+      }
+    }
+  }),
+
+  "a run that is over is not read again": onOpenPage(async (page) => {
+    for (const [state, entry] of [["finished", "finished"], ["degraded", "finished"], ["stalled", "lost"], ["capture_stopped", "capture_stopped"],
+      ["server_stopped", "active"]]) {
+      const run = "over-" + state;
+      const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: run, state, last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
+        : runAnswers(run, { state, entry: { state: entry } })(path));
+      for (const view of ["run", "runs"]) {
+        const { shell, text } = await page.open({ view, run });
+        check(asked.length > 0 && !shell.shown().live, state + ", " + view + " view is read again");
+        check(!text(".freshness").includes("read again"), state + ", " + view + " view: " + text(".freshness"));
+      }
+    }
   }),
 };

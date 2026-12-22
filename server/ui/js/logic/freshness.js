@@ -68,7 +68,7 @@ export function retimeLastKnown(text, lastGood, now) {
 }
 
 export function freshnessWords(options) {
-  const { state, live, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
+  const { state, live, again, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
   const lead = state ? capital(stateWords(state)) + ", " : "";
   if (failing) {
     const when = typeof lastGood === "number" ? "the last good read was at " + (lastGoodClock || "") + " (" + ago(lastGood, now) + ")" : "no read has succeeded yet";
@@ -76,6 +76,6 @@ export function freshnessWords(options) {
     const lead = drawFailed ? "The latest reads could not be drawn; " : "The server is not answering; ";
     return { dot: false, text: lead + when + known + (note ? "; " + note : "") };
   }
-  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + (live ? ", read again every 5 s while this tab shows" : "") + (note ? "; " + note : "");
+  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + (live || again ? ", read again every 5 s while this tab shows" : "") + (note ? "; " + note : "");
   return { dot: Boolean(live), text };
 }

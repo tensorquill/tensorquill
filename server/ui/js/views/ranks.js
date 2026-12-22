@@ -1,6 +1,6 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
-import { ago, formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, routeHash, stateWords } from "../logic.js";
+import { ago, formatStep, isLive, knownRanks, lastKnown, rankColumns, rankMark, rankNotes, ranksHeadline, readsAgain, routeHash, stateWords } from "../logic.js";
 import { capital, failed, freshness, liveDot, loading, markLastKnown, markShape, unchanged } from "./common.js";
 
 const PAGE = 1000;
@@ -22,13 +22,22 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
+  const model = { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown]) && again) {
-    ctx.read(Array.isArray(listed.ranks) && listed.ranks.some((rank) => isLive(rank.state)));
+    ctx.read(goesOn(model));
     return;
   }
-  draw(target, { ranks: Array.isArray(listed.ranks) ? listed.ranks : [], token: listed.next_page_token || null, status }, route, null);
-  ctx.read(Array.isArray(listed.ranks) && listed.ranks.some((rank) => isLive(rank.state)));
+  draw(target, model, route, null);
+  ctx.read(goesOn(model));
+}
+
+function anyLive(model) {
+  return knownRanks(model.ranks, model.status).some((rank) => isLive(rank.state));
+}
+
+function goesOn(model) {
+  return anyLive(model) || readsAgain(model.status && model.status.summary, model.status);
 }
 
 let lastDrawn = null;
@@ -39,7 +48,7 @@ export function draw(target, model, route, stale) {
   const { status } = model;
   const statusRanks = new Map((status && Array.isArray(status.ranks) ? status.ranks : []).map((rank) => [rank.rank, rank]));
   const written = status && typeof status.written_at_ms === "number" ? status.written_at_ms : null;
-  const live = known.live(knownRanks(model.ranks, status).some((rank) => isLive(rank.state)));
+  const live = known.live(anyLive(model));
   const headline = h("h1", { class: "headline" });
   const list = h("div", { class: "rank-list", role: "table", "aria-label": "Ranks" });
   const hostNote = h("p", { class: "soft small host-note" });
@@ -57,7 +66,7 @@ export function draw(target, model, route, stale) {
   };
   drawList();
   const view = [
-    freshness(null, live, "", stale),
+    freshness(null, live, "", stale, goesOn(model)),
     headline,
     h("p", { class: "prose soft small rank-note" }, "States are the server's, from what it receives: active, starting, paused, silent, unresponsive, reconnecting, lost, finished and capture stopped."),
     list,
