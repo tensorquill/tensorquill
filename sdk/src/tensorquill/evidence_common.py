@@ -204,6 +204,24 @@ _BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")
 _BATCH_UNAVAILABLE = "Batch attribution unavailable in this report."
 
 
+def _batch_coverage(total, trained, digest, refs, reasons):
+    """The reasons implied by the visible counts and identity must agree on write and read."""
+    if total is None:
+        reasons.add("microbatches_unknown")
+    if trained is not None and total is not None and trained != total:
+        reasons.add("count_mismatch")
+    if digest is None:
+        reasons.add("hash_unavailable")
+    if not refs:
+        reasons.add("references_unavailable")
+    elif len(refs) < (total if total is not None else trained):
+        reasons.add("references_partial")
+    order = ("unreadable_evidence", "invalid_evidence", "microbatches_unknown", "no_batch_notes",
+             "phase_unknown", "non_training_notes", "count_mismatch", "hash_unavailable",
+             "references_unavailable", "references_partial", "references_limited")
+    return [reason for reason in order if reason in reasons]
+
+
 def _without_batch_references(batch):
     reasons = [r for r in batch["incomplete"] if r not in ("references_partial", "references_limited")]
     return {**batch, "references": [], "incomplete": [*reasons, "references_unavailable", "references_limited"]}
@@ -227,10 +245,14 @@ def _saved_batch(batch, rank, step):
             or not isinstance(reasons, list) or not all(isinstance(reason, str) for reason in reasons)
             or not isinstance(refs, list) or len(refs) > 16):
         return None
-    if refs and _batch_references({"microbatches": refs}, batch["train_batches"] or 0, set()) != refs:
+    total, trained = batch["microbatches"], batch["train_batches"]
+    withheld = {"unreadable_evidence", "no_batch_notes", "phase_unknown", "non_training_notes"}
+    if (digest or refs) and (not trained or (total is not None and trained > total) or withheld.intersection(reasons)):
         return None
-    if not reasons and (not digest or not refs or len(refs) != batch["microbatches"]
-                        or len(refs) != batch["train_batches"]):
+    flags = set(reasons).intersection(withheld | {"invalid_evidence", "references_limited"})
+    if refs and _batch_references({"microbatches": refs}, trained, flags) != refs:
+        return None
+    if _batch_coverage(total, trained, digest, refs, flags) != reasons:
         return None
     return batch
 
@@ -366,8 +388,6 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
     trained = count(data, "train_batches")
     if "train_batches" not in data:
         trained = noted if noted else 0 if batches == 0 else None
-    if total is None:
-        reasons.add("microbatches_unknown")
     if ("data" in record and "data_json" not in columns and batches is None
             or noted is not None and (not noted or trained != noted)
             or trained is not None and "data_json" not in columns and (batches is None or trained > batches)):
@@ -382,9 +402,6 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
         reasons.add("non_training_notes")
     elif batches and trained is None and not reasons.intersection({"invalid_evidence", "unreadable_evidence"}):
         reasons.add("phase_unknown")
-    if trained is not None and total is not None and trained != total:
-        reasons.add("count_mismatch")
-
     digest, refs = None, []
     if (trained and trained == batches and (total is None or trained <= total)
             and not reasons.intersection({"invalid_evidence", "unreadable_evidence", "non_training_notes"})):
@@ -394,20 +411,11 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
         elif value is not None:
             reasons.add("invalid_evidence")
         refs = _batch_references(data, trained, reasons)
-    if digest is None:
-        reasons.add("hash_unavailable")
-    if not refs:
-        reasons.add("references_unavailable")
-    elif len(refs) < (total if total is not None else trained):
-        reasons.add("references_partial")
-    order = ("unreadable_evidence", "invalid_evidence", "microbatches_unknown", "no_batch_notes",
-             "phase_unknown", "non_training_notes", "count_mismatch", "hash_unavailable",
-             "references_unavailable", "references_partial", "references_limited")
     skip = record.get("step_skipped")
     return {"rank": record.get("rank", 0), "attempt": record.get("attempt", 0), "step": record["step"],
             "step_skipped": skip if type(skip) is bool else None, "microbatches": total,
             "train_batches": trained, "batch_hash": digest, "references": refs,
-            "incomplete": [reason for reason in order if reason in reasons]}
+            "incomplete": _batch_coverage(total, trained, digest, refs, reasons)}
 
 
 def _object(record: Mapping[str, Any], field: str) -> Mapping[str, Any]:

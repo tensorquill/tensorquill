@@ -505,6 +505,12 @@ def test_saved_batches_need_the_affected_rank_step_and_complete_shape(tmp_path):
     expected = batch_of(row(10, sample=987654))
     for index, bad in enumerate((dict(expected, rank=1), dict(expected, step=11),
                                  dict(expected, rank=False), dict(expected, attempt=None),
+                                 dict(expected, incomplete=["non_training_notes"]),
+                                 dict(expected, incomplete=["unreadable_evidence"]),
+                                 dict(expected, incomplete=["phase_unknown"]),
+                                 dict(expected, microbatches=0, incomplete=["count_mismatch"]),
+                                 dict(expected, incomplete=["references_unavailable"]),
+                                 dict(expected, incomplete=["hash_unavailable"]),
                                  {"rank": 0, "step": 10}, dict(expected, incomplete=[None]),
                                  dict(expected, references=[{"mb": 0, "ref": {"text": "987654"}}]))):
         evidence = tq.build_evidence([row(10, **BAD)])
