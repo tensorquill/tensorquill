@@ -568,3 +568,32 @@ def test_watching_a_sealed_sampler_preserves_the_loader_and_its_errors():
         session.close()
     assert type(loader.batch_sampler) is Sealed
     assert "batch_hash" not in sink.records[0]["data"]
+
+
+def test_a_sampler_that_refuses_restoration_is_only_wrapped_once():
+    import warnings
+
+    class Once:
+        def __setattr__(self, key, value):
+            if key == "__class__" and value is Once:
+                raise RuntimeError("cannot switch back")
+            super().__setattr__(key, value)
+
+        def __iter__(self):
+            yield [0]
+            yield [1]
+
+    sampler = Once()
+    loader = DataLoader([0, 1], batch_sampler=sampler)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, quiet=True)
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            for _ in range(2):
+                for batch in session.watch_loader(loader, batch_refs=True):
+                    session.step()
+    finally:
+        session.close()
+    assert [r["data"]["microbatches"][0]["ref"]["indices"] for r in sink.records] == [[0], [1], [0], [1]]
+    assert list(sampler) == [[0], [1]]

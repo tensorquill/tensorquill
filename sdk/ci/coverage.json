@@ -13885,7 +13885,8 @@
       "tests/test_trigger.py::test_trigger_does_not_forward_batch_references",
       "tests/test_incident_batches.py::test_a_later_writing_can_continue_the_previous_steps_gradient_excursion",
       "tests/test_incident_batches.py::test_incident_detail_limits_stop_coverage_to_the_selected_rank",
-      "tests/test_incident_batches.py::test_large_references_in_a_lagging_report_are_omitted_whole"
+      "tests/test_incident_batches.py::test_large_references_in_a_lagging_report_are_omitted_whole",
+      "tests/test_data_progress.py::test_a_sampler_that_refuses_restoration_is_only_wrapped_once"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

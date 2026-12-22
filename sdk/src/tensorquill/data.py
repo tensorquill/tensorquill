@@ -1264,7 +1264,11 @@ def _swap_in(target: Any) -> bool:
             return True
         base = type(target)
         try:
-            target.__class__ = _recording_class(base)
+            # If a previous pass could not restore the class, reuse its single wrapper.
+            if _recording_classes.get(base.__base__) is base:
+                base = base.__base__
+            else:
+                target.__class__ = _recording_class(base)
         except Exception:  # The sampler can refuse subclassing or assignment with its own exception.
             return False
         _swapped[id(target)] = [target, base, 1]
