@@ -1,5 +1,5 @@
 import { formatStep, joinWords, plural, stepText } from "./words.js";
-import { classOf, kindWords } from "./kinds.js";
+import { classOf, KIND_CLASS, kindWords } from "./kinds.js";
 import { currentWeighting, reportMatchesAttempt } from "./reports.js";
 import { stateWords } from "./ranks.js";
 
@@ -297,6 +297,73 @@ export function findIncident(incidents, key) {
     if (!ownsBatch(incident) && addressKey(incident) === key) named.push(at);
   });
   return named.length === 1 ? named[0] : -1;
+}
+
+// Missing references can limit a whole-update hash's explanation without limiting its scope.
+function supportingBatch(incident) {
+  const b = incident.batch;
+  if (!ownsBatch(incident) || !displayableBatch(b) || incident.class !== KIND_CLASS[incident.kind] ||
+      Object.hasOwn(incident, "severity") || (Object.hasOwn(incident, "attempt") && incident.attempt !== b.attempt) ||
+      (Object.hasOwn(incident, "step_skipped") && incident.step_skipped !== b.step_skipped) ||
+      !b.batch_hash || !/^(?:v[23]:)?[0-9a-fA-F]{16}$/.test(b.batch_hash) ||
+      !Number.isSafeInteger(b.microbatches) || b.microbatches !== b.train_batches) return null;
+
+  const reasons = [];
+  if (!b.references.length) reasons.push("references_unavailable");
+  else if (b.references.length < b.microbatches) reasons.push("references_partial");
+  const refs = [];
+  for (const { mb, ref } of b.references) {
+    const fields = Object.entries(ref).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0);
+    for (const [name, value] of fields) {
+      if (name.endsWith("_truncated") && !b.incomplete.includes("references_limited")) return null;
+      for (const item of Array.isArray(value) ? value : [value]) {
+        if (typeof item === "number" ? !Number.isSafeInteger(item) :
+          Array.from(item).length === 128 && !b.incomplete.includes("references_limited")) return null;
+      }
+    }
+    refs.push([mb, fields]);
+  }
+  if (b.incomplete.includes("references_limited")) reasons.push("references_limited");
+  if (JSON.stringify(reasons) !== JSON.stringify(b.incomplete)) return null;
+  return JSON.stringify([b.batch_hash, b.microbatches, b.step_skipped, refs, reasons]);
+}
+
+// A repeated writing has no occurrence ID. Only the first twenty repeated steps are listed.
+function ambiguousStep(repeat, step) {
+  if (!repeat) return false;
+  const list = repeat.steps;
+  return !Array.isArray(list) || !list.length || list[0] !== repeat.step || list.length !== repeat.repeated ||
+    !list.every((n, i) => Number.isSafeInteger(n) && n >= 0 && (!i || n > list[i - 1])) || list.includes(step);
+}
+
+export function incidentRows(run, incidents) {
+  const repeats = new Map();
+  const updates = new Map();
+  for (const incident of incidents) {
+    if (incident.kind === "repeated_steps") repeats.set(incident.rank, incident);
+    if (!BATCH_KINDS.includes(incident.kind)) continue;
+    const coordinate = [incident.rank, incident.batch?.attempt, incident.step];
+    if (!coordinate.every((n) => Number.isSafeInteger(n) && n >= 0)) continue;
+    const id = JSON.stringify(coordinate);
+    if (!updates.has(id)) updates.set(id, []);
+    updates.get(id).push(incident);
+  }
+
+  const grouped = new Map();
+  for (const members of updates.values()) {
+    if (members.length < 2 || new Set(members.map((item) => item.kind)).size !== members.length) continue;
+    const first = members[0];
+    if (ambiguousStep(repeats.get(first.rank), first.step)) continue;
+    const support = new Set(members.map(supportingBatch));
+    if (support.size !== 1 || support.has(null)) continue;
+    const b = first.batch;
+    const key = JSON.stringify([run, b.rank, b.attempt, b.step, b.batch_hash, b.microbatches]);
+    const label = members.length + " findings share this update and batch hash. Cause unknown.";
+    for (const other of members.slice(1)) grouped.set(other, null);
+    members.sort((a, b) => CLASS_RANK[a.class] - CLASS_RANK[b.class] || (a.kind < b.kind ? -1 : 1));
+    grouped.set(first, { key, members, label });
+  }
+  return incidents.map((item) => grouped.has(item) ? grouped.get(item) : { key: null, members: [item], label: null }).filter(Boolean);
 }
 
 export function rankText(incident) {
