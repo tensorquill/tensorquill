@@ -41,7 +41,9 @@
 //! of an earlier, larger job past it are neither listed nor waited for (since Dec 22, 2026; until
 //! then the largest size any rank last said stood, and a job started again with fewer ranks read
 //! degraded, and stalled at its end, for the ranks it no longer had). Where the newest attempt
-//! says none, the largest stands. The thresholds are not
+//! says none, the largest stands. The size a status gives stands for every attempt first seen before
+//! it was written: a run taken up from it (a restart, or a run let go of that comes back) is not
+//! judged by a rank of the larger job that sends its last rows or a beat only then. The thresholds are not
 //! calibrated: set `--silent-seconds` above the longest evaluation or checkpoint pause.
 //!
 //! # The limit of ranks a run
@@ -456,6 +458,9 @@ pub struct Progress {
     /// The world size last said by a batch of an attempt that owned the rank then, and that attempt.
     world_size: Option<i32>,
     sized_by: Option<i64>,
+    /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
+    /// rank taken up from none.
+    status_ms: i64,
     /// After a restart, when the server took the rank up. No verdict clock starts before it (see
     /// `from`): the rank has a fresh window, as a rank seen for the first time has. The clocks the
     /// status shows (`seconds_since_progress`, `phase_seconds`, ...) are kept as they were.
@@ -634,6 +639,7 @@ impl Watchdog {
             .as_i64()
             .filter(|size| world_size_used(*size))
             .and_then(|size| i32::try_from(size).ok());
+        let written_at_ms = status["written_at_ms"].as_i64().unwrap_or(0);
         let mut carries: HashMap<i64, &Value> = HashMap::new();
         for carry in carried {
             if let Some(rank) = carry["rank"].as_i64() {
@@ -650,7 +656,9 @@ impl Watchdog {
             let rank = i32::try_from(rank).ok().filter(|rank| *rank >= 0).ok_or_else(bad)?;
             let carry = carries.get(&i64::from(rank)).copied();
             let progress = carry
-                .and_then(|carry| Progress::restored(run_id, entry, carry, world_size, now, &self.config))
+                .and_then(|carry| {
+                    Progress::restored(run_id, entry, carry, world_size, written_at_ms, now, &self.config)
+                })
                 .ok_or_else(bad)?;
             restored.push(((run_id.to_string(), rank), progress));
         }
@@ -1291,7 +1299,7 @@ impl Watchdog {
                         continue;
                     }
                     held.sort_by_key(|(rank, _)| *rank);
-                    let status = run_status(run_id, held, now, 0, &self.config, true);
+                    let status = run_status(run_id, held, now, epoch_ms(), &self.config, true);
                     let written = as_written.is_none_or(|keys| keys.get(run_id) == Some(&status_key(&status)));
                     if written && (status["summary"] == "finished" || status["abandoned"] == true) {
                         evicted.insert(run_id.clone(), Some(status));
@@ -1333,6 +1341,7 @@ impl Watchdog {
             .as_i64()
             .filter(|size| world_size_used(*size))
             .and_then(|size| i32::try_from(size).ok());
+        let written_at_ms = status["written_at_ms"].as_i64().unwrap_or(0);
         let mut carries: HashMap<i64, &Value> = HashMap::new();
         for carry in status["restart"].as_array().map_or(&[][..], Vec::as_slice) {
             if let Some(rank) = carry["rank"].as_i64() {
@@ -1352,7 +1361,9 @@ impl Watchdog {
             let Some(carry) = carries.get(&i64::from(rank)) else {
                 continue;
             };
-            let Some(mut progress) = Progress::restored(&key.0, entry, carry, world_size, now, &self.config) else {
+            let Some(mut progress) =
+                Progress::restored(&key.0, entry, carry, world_size, written_at_ms, now, &self.config)
+            else {
                 continue;
             };
             if !resume {

@@ -334,6 +334,96 @@ fn ranks_past_a_world_size_that_says_nothing_of_them_are_still_judged() {
     );
 }
 
+/// The status, written at 20,000 ms, of the smaller job after the larger one: while it trains, or with both its ranks
+/// closed.
+fn smaller_job(t0: Instant, closed: bool) -> Value {
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        steps(&dog, rank, 200, 9_000 + i64::from(rank), Some(2), at(t0, 300));
+        if closed {
+            dog.stream_ended(&key(rank), true, at(t0, 302));
+        }
+    }
+    let mut written = status(&dog, at(t0, 303));
+    let summary = if closed { "finished" } else { "active" };
+    assert_eq!(read(&written), json!([summary, 2, [0, 1], []]));
+    written["written_at_ms"] = json!(20_000);
+    written
+}
+
+/// A run of the smaller job that this server let go of, or found finished at a start: a late stream, or a late beat, of
+/// a rank only the larger job had. The orders of the ranks its status names have not been read then.
+#[test]
+fn a_late_rank_of_the_larger_job_leaves_a_finished_run_taken_up_again_finished() {
+    let t0 = Instant::now();
+    let settled = smaller_job(t0, true);
+    let mut found = Vec::new();
+    for streams in [true, false] {
+        let again = Watchdog::new(config());
+        again.take_up(RUN, &settled, true, Some(3), at(t0, 400));
+        if streams {
+            steps(&again, 3, 100, 1_003, Some(4), at(t0, 400));
+            again.stream_ended(&key(3), true, at(t0, 401));
+        } else {
+            claimed(&again, 3, 100, 1_003, at(t0, 400));
+            again.heartbeat(&key(3), "train", 15.0, Some(9), None, at(t0, 400));
+        }
+        found.push(read(&status(&again, at(t0, 1000))));
+    }
+    assert_eq!(
+        found,
+        [json!(["finished", 2, [0, 1], []]), json!(["finished", 2, [0, 1], []])],
+        "a late stream, a late beat"
+    );
+}
+
+/// On a run taken up from a status, a rank past its size that has only beaten is left out only as one that status left
+/// out: not when its attempt was first seen after the newest's or after the status was written, nor when the status
+/// names it.
+#[test]
+fn a_rank_past_the_size_first_seen_since_the_status_or_named_in_it_is_still_judged() {
+    let t0 = Instant::now();
+    for closed in [false, true] {
+        let written = smaller_job(t0, closed);
+        let ranks = |seen_ms: i64| {
+            let again = Watchdog::new(config());
+            if closed {
+                again.take_up(RUN, &written, true, Some(3), at(t0, 400));
+            } else {
+                assert_eq!(again.restore(RUN, &written, at(t0, 400)), Ok(true));
+                for rank in 0..2 {
+                    claimed(&again, rank, 200, 9_000 + i64::from(rank), at(t0, 400));
+                }
+            }
+            claimed(&again, 3, 300, seen_ms, at(t0, 400));
+            read(&status(&again, at(t0, 401)))[2].clone()
+        };
+        assert_eq!(ranks(1_003), json!([0, 1]), "closed: {closed}");
+        assert_eq!(ranks(20_000), json!([0, 1, 3]), "closed: {closed}");
+        if !closed {
+            assert_eq!(
+                ranks(9_500),
+                json!([0, 1, 3]),
+                "the first of a larger job, told after the status was made"
+            );
+        }
+    }
+
+    let mut named = status(&killed_job_of_four(t0, None), at(t0, 20));
+    named["written_at_ms"] = json!(20_000);
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &named, at(t0, 400)), Ok(true));
+    for rank in 0..4 {
+        claimed(&again, rank, 100, 1_000 + i64::from(rank), at(t0, 400));
+    }
+    steps(&again, 0, 200, 30_000, Some(2), at(t0, 400));
+    assert_eq!(
+        read(&status(&again, at(t0, 401)))[2],
+        json!([0, 1, 2, 3]),
+        "the status names ranks whose job said no size"
+    );
+}
+
 /// What was found in the stored rows of a rank left out is still the run's, as the SDK's reader has it.
 #[test]
 fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {

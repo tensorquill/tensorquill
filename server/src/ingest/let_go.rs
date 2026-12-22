@@ -388,8 +388,8 @@ impl Drop for Pinned<'_> {
 }
 
 /// What is remembered of one settled run let go of (`Ingest::let_go`): each rank's digest, compared against a
-/// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`world_size`,
-/// `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
+/// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`written_at_ms`,
+/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
 pub(super) struct Remembered {
     ranks: HashMap<i32, crate::watchdog::LetGo>,
     status: String,
@@ -400,6 +400,7 @@ impl Remembered {
     pub(super) fn of(status: &serde_json::Value) -> Option<Self> {
         let ranks = crate::watchdog::let_go_ranks(status)?;
         let kept = serde_json::json!({
+            "written_at_ms": status["written_at_ms"],
             "world_size": status["world_size"],
             "ranks": status["ranks"],
             "restart": status["restart"],

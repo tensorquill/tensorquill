@@ -261,6 +261,7 @@ impl Progress {
             stream: Stream::Open,
             world_size: None,
             sized_by: None,
+            status_ms: 0,
             restarted: None,
             fresh: None,
             attempt_since: None,
@@ -291,9 +292,14 @@ impl Progress {
     }
 
     /// When the server first saw the attempt that owns the rank, in Unix milliseconds by its order: 0, before every
-    /// other, for one stored before the store kept an order, and while the order has not been read.
+    /// other, for one stored before the store kept an order, and while the order has not been read. A rank taken up
+    /// from a status whose order has not been read says what that status says of every attempt seen before it was
+    /// written: then, no earlier.
     pub(super) fn owner_first_seen_ms(&self) -> i64 {
-        self.order.entries.last().map_or(0, |entry| entry.first_seen_ms)
+        self.order
+            .entries
+            .last()
+            .map_or(self.status_ms, |entry| entry.first_seen_ms)
     }
 
     /// What the attempt that owns the rank says of its job's world size: none until a batch of it has come, and none
@@ -756,14 +762,15 @@ impl Progress {
         progress
     }
 
-    /// A rank as a restarted server takes it up, from its entry in a status (`entry`) and its
-    /// `carry`. See the module notes for the rules. `None` when a field is missing or not a
-    /// plausible number.
+    /// A rank as a restarted server takes it up, from its entry in a status written at `written_at_ms`
+    /// (`entry`) and its `carry`. See the module notes for the rules. `None` when a field is missing or
+    /// not a plausible number.
     pub(super) fn restored(
         run_id: &str,
         entry: &Value,
         carry: &Value,
         world_size: Option<i32>,
+        written_at_ms: i64,
         now: Instant,
         config: &WatchdogConfig,
     ) -> Option<Self> {
@@ -838,6 +845,7 @@ impl Progress {
             },
             world_size,
             sized_by: world_size.and(entry["attempt"].as_i64()),
+            status_ms: written_at_ms,
             restarted: None,
             fresh: None,
             attempt_since: carry["attempt_without_steps"].as_bool().unwrap_or(false).then_some(now),
