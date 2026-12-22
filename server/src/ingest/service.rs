@@ -7,7 +7,7 @@
 use super::heartbeat::kept_stack;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use arrow_flight::flight_service_server::FlightService;
 use arrow_flight::{
@@ -24,6 +24,11 @@ use super::{
     integer_over, over_the_limit, AckSender, Heartbeat, Ingest, KeepaliveSlot, Key, StreamTally, NEXT_ACK, STREAM_FAULT,
 };
 use crate::watchdog::StreamClose;
+
+/// How long a sender is held at its rank's end for the status that has it: on a store that takes the write in less, the
+/// end is there when the call ends. Below what the SDK's sender waits for a call's end (`CALL_END_SECONDS`, 2 s) and for
+/// its whole close (`CLOSE_TIMEOUT`, 5 s), so that a store that does not answer costs a training process no more.
+const END_HOLDS: Duration = Duration::from_secs(1);
 
 /// How a `DoPut` stream ends whose request ended without error and whose response the transport dropped before its
 /// end (`AckResponse`): as a stream whose connection closed.
@@ -214,12 +219,22 @@ impl FlightService for IngestService {
                     if let Some(key) = &end.key {
                         ingest.detach(key, &ack).await;
                     }
+                    // An end the sender gave counts whatever becomes of the response, so it is told, and the run's
+                    // status written with it, before the call ends: a server killed then has the rank finished. The
+                    // write goes on by itself when it takes longer than the sender is held for.
+                    let given = matches!(close, StreamClose::Clean(Some(_)));
+                    if let Some(key) = end.key.as_ref().filter(|_| given) {
+                        ingest.stream_ended(key, stream_id, close.clone());
+                        let (ingest, run_id) = (ingest.clone(), key.0.clone());
+                        let written = tokio::spawn(async move { ingest.status_written(&run_id).await });
+                        let _ = tokio::time::timeout(END_HOLDS, written).await;
+                    }
                     drop(ack);
                     let result = match (response_ended.await, close) {
                         (Ok(true), close) | (_, close @ StreamClose::Clean(Some(_))) => Ok(close),
                         _ => Err(Status::unavailable(CONNECTION_GONE)),
                     };
-                    if let Some(key) = &end.key {
+                    if let Some(key) = end.key.as_ref().filter(|_| !given) {
                         ingest.stream_ended(
                             key,
                             stream_id,

@@ -296,6 +296,15 @@ async fn killed_job_of_three(server: &Server, run: &str) {
     for rank in 0..3 {
         late_steps(server, run, rank, 0..2).await;
     }
+    until("the close of the killed job's streams", || {
+        let status = server.ingest.watchdog_statuses()[run].clone();
+        status["ranks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|rank| rank["stream"] != "open")
+    })
+    .await;
 }
 
 /// `steps` of `rank` from attempt `ATTEMPT`, whose job has three ranks, on a stream that then ends with no end message.

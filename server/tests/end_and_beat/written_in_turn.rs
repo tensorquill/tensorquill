@@ -1,14 +1,15 @@
 //! What the judge gives while a status pass is writing: a status made before it never lands on the one that has it, the
 //! judge is answered once its cross-rank object is on the store, and the pass that lets a finished run go keeps the run
-//! until what the judge gave is in its status.
+//! until what the judge gave is in its status. And what a sender waits for at its end when the store does not take the
+//! status that has it.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
 use object_store::{
-    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
-    PutOptions, PutPayload,
+    CopyOptions, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, PutMultipartOptions, PutOptions,
+    PutPayload,
 };
 use tensorquill_server::judge::JudgeIntake;
 use tokio::sync::Notify;
@@ -228,4 +229,28 @@ async fn a_cross_rank_object_given_while_a_pass_lets_the_run_go_is_in_its_status
         !ingest.watchdog_statuses().contains_key(run),
         "the run is never let go of"
     );
+}
+
+/// A rank's end is on the store when its sender is answered, but a store that does not take the status does not hold the
+/// sender: it is answered while the write still stands, and when it was refused. The next status has the end all the
+/// same. The SDK's `close()` waits five seconds for all of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_that_is_not_written_does_not_hold_a_sender_at_its_end() {
+    for (what, refused) in [("the write stands still", false), ("the store refuses it", true)] {
+        let (store, run) = (Arc::new(HeldStatus::default()), "ended-unwritten");
+        let server = start_over(store.clone(), let_go_config()).await;
+        store.hold_next.store(!refused, Ordering::SeqCst);
+        store.refuse.store(refused, Ordering::SeqCst);
+        tokio::time::timeout(Duration::from_secs(10), finish_rank(&server, run, 0, ATTEMPT))
+            .await
+            .unwrap_or_else(|_| panic!("{what}: the sender still waits for its end"));
+        assert_eq!(entry(&server, run)["state"], "finished", "{what}");
+        let storage = Storage::new(store.clone(), "".into());
+        assert_eq!(storage.read_status(run).await.unwrap(), None, "{what}");
+        store.refuse.store(false, Ordering::SeqCst);
+        store.through.notify_one();
+        server.ingest.write_watchdog().await;
+        let status = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(status["ranks"][0]["ended"]["state"], "closed", "{what}: {status}");
+    }
 }
