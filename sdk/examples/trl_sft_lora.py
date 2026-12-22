@@ -15,6 +15,7 @@ from trl import SFTConfig, SFTTrainer
 
 
 def build_trainer(output_dir, *, capture=True, cuda_bf16=False):
+    """The CLI uses CPU. cuda_bf16 is reserved for the unverified manual hardware check."""
     model = tiny_lm()
     inputs = sft_inputs([6, 2, 8, 1, 7, 0, 5, 3, 4, 9, 10, 11, 12])
     conversations = inputs["train_dataset"]
