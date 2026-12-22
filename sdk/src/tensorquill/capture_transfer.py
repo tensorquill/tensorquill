@@ -332,7 +332,7 @@ def _scalars_to_cpu(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def _data_gather(
-    rows: list[Any], moves: _Moves, *, pinned: bool = True
+    rows: list[Any], moves: _Moves, *, pinned: bool = True, from_signal: Callable[[BaseException], bool] | None = None
 ) -> tuple[list[Any], list[int], list[tuple[int, list[tuple[int, int, str]]]]]:
     """Stack deferred counts by device and whether a blocking fallback is allowed."""
     by_device: dict[tuple[torch.device, bool], list[tuple[int, int, str, torch.Tensor]]] = {}
@@ -350,8 +350,8 @@ def _data_gather(
     for (_, packed), entries in by_device.items():
         try:
             index = moves.add(torch.stack([t.to(torch.int64).reshape(()) for _, _, _, t in entries]))
-        except Exception:
-            if not packed:
+        except Exception as error:
+            if not packed or (from_signal is not None and from_signal(error)):
                 raise
             continue  # unresolved packed keys settle as unavailable
         if packed:

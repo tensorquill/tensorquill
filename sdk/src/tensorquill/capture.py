@@ -3021,8 +3021,10 @@ class Session:
                         pad_token_id=pad_token_id,
                         defer_device=True,
                     )
-                except Exception:
-                    _warn("TensorQuill could not read token counts for this batch.", stacklevel=3)
+                except Exception as error:
+                    if _from_signal_handler(error):
+                        raise
+                    _warn("TensorQuill could not read token counts for this batch.")
         ref: Mapping[str, Any] | None = None
         if isinstance(batch_ref, Mapping):
             ref = dict(batch_ref)
@@ -3042,6 +3044,14 @@ class Session:
         reply = reply_counts
         if reply is None and reply_endings is not None:
             reply = reply_endings_for(batch, reply_endings, pad_token_id=pad_token_id)
+        observation = None
+        if self._phase == "train" and packed is not None and not self._stopped:
+            from ._packed import measure
+
+            observation = measure(
+                batch, packed, shift_labels, ignore_index, self._data_step.batches,
+                self._data_step.trained, self.device if self.pinned_flush else None, _from_signal_handler,
+            )
         self._data_step.add(
             indices,
             data_fields(epoch=epoch, sampler_epoch=sampler_epoch, shuffle=shuffle, data_rank=data_rank,
@@ -3053,13 +3063,8 @@ class Session:
             reply=reply,
         )
         if self._phase == "train":
-            if packed is not None and not self._stopped:
-                from ._packed import measure
-
-                self._data_step.packed.append(measure(
-                    batch, packed, shift_labels, ignore_index, self._data_step.batches - 1,
-                    self._data_step.trained, self.device if self.pinned_flush else None,
-                ))
+            if observation is not None:
+                self._data_step.packed.append(observation)
             self._data_step.trained += 1
 
     def watch_loader(
@@ -4504,8 +4509,10 @@ class Session:
         scalar_rows = self._step_scalar_rows()
         scalars = _scalars_gather(scalar_rows, moves)
         checkpoints = _checkpoints_gather(checkpoint_rows, moves)
-        data_rows = _data_gather(raw_data_rows, moves, pinned=self.pinned_flush and self._copier is not None
-                                 and os.getpid() == self._pid)
+        data_rows = _data_gather(
+            raw_data_rows, moves, from_signal=_from_signal_handler,
+            pinned=self.pinned_flush and self._copier is not None and os.getpid() == self._pid,
+        )
         records = self._gather_scalar_records(moves) if include_records else None
         no_optimizer, grad_seen, weight_seen = self._ring_no_optimizer, self._ring_grad_seen, self._ring_weight_seen
         steps, lrs, stamps, waits, probes = (self._steps, self._ring_lr, self._ring_ts,

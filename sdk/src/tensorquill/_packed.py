@@ -24,7 +24,7 @@ def _row(values, row, rows):
     return list(items)
 
 
-def _spans(batch, layout, side, row, rows, width):
+def _spans(batch, layout, side, row, rows, width, from_signal):
     """Absolute start columns and the exclusive end. Never read a position value here."""
     lengths = layout.get("lengths")
     offsets = layout.get("offsets")
@@ -53,7 +53,9 @@ def _spans(batch, layout, side, row, rows, width):
             raise ValueError
         origin = width - ends[-1] if side == "left" else 0
         return [origin + i for i in ends], source
-    except ValueError:
+    except ValueError as exc:
+        if from_signal(exc):
+            raise
         return None, "packed_layout_invalid"
 
 
@@ -178,11 +180,13 @@ def _padding(counts, attention, shape, row, spans, columns):
     return pads if declared is None else pads & declared
 
 
-def _targets(result, batch, shape, row, spans, caller, ignore_index, device):
+def _targets(result, batch, shape, row, spans, caller, ignore_index, device, from_signal):
     first, padding = result["first_token"], result["padding"]
     try:
         targets, error = _eligibility(batch, shape, row, caller, ignore_index, device)
-    except Exception:
+    except Exception as exc:
+        if from_signal(exc):
+            raise
         targets, error = None, "packed_capture_unavailable"
     if error:
         if spans is not None:
@@ -210,12 +214,14 @@ def _targets(result, batch, shape, row, spans, caller, ignore_index, device):
         pads = _padding(padding, attention, shape, row, spans, columns)
         if targets is not None:
             _check_targets(padding, pads, targets)
-    except Exception:
+    except Exception as exc:
+        if from_signal(exc):
+            raise
         _gap(padding, "packed_capture_unavailable")
 
 
 @torch.no_grad()
-def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
+def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device, from_signal):
     result = dict(mb=mb, train_mb=train_mb, source="unknown", position_policy=None,
                   padding_side=None, alignment="model", position=_counts(), first_token=_counts(), padding=_counts())
     try:
@@ -230,7 +236,7 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
         caller = True if "shift_labels" in batch else not shift_labels if type(shift_labels) is bool else None
         result["alignment"] = None if caller is None else "caller" if caller else "model"
         for row in range(rows):
-            spans, source = _spans(batch, layout, side, row, rows, width)
+            spans, source = _spans(batch, layout, side, row, rows, width, from_signal)
             if spans is None:
                 _gap(result["position"], source)
                 _gap(result["first_token"], source)
@@ -241,14 +247,20 @@ def measure(batch, layout, shift_labels, ignore_index, mb, train_mb, device):
                     result["source"] = "both"
                 try:
                     _positions(result["position"], batch.get("position_ids"), ids.shape, row, spans, policy, device)
-                except Exception:
+                except Exception as exc:
+                    if from_signal(exc):
+                        raise
                     _gap(result["position"], "packed_capture_unavailable")
             try:
-                _targets(result, batch, ids.shape, row, spans, caller, ignore_index, device)
-            except Exception:
+                _targets(result, batch, ids.shape, row, spans, caller, ignore_index, device, from_signal)
+            except Exception as exc:
+                if from_signal(exc):
+                    raise
                 _gap(result["first_token"], "packed_capture_unavailable")
                 _gap(result["padding"], "packed_capture_unavailable")
-    except Exception:
+    except Exception as exc:
+        if from_signal(exc):
+            raise
         for field in _FIELDS:
             _gap(result[field], "packed_capture_unavailable")
     return result

@@ -162,7 +162,8 @@ def test_packed_capture_isolated(tmp_path):
     batch = note(loss_mask=[1, 1, 1, 0, 1], attention_mask=[1] * 5)["batch"]
     step = DataStep()
     step.add(None, {})
-    step.packed.append(_packed.measure({k: v.to(device) for k, v in batch.items()}, RESET, True, X, 0, 0, device))
+    step.packed.append(_packed.measure({k: v.to(device) for k, v in batch.items()}, RESET, True, X, 0, 0,
+                                       device, lambda error: False))
     assert step.snapshot() is step
     pending = step.deferred_tensors()
     assert pending and all(t.device == device and t.ndim == 0 for _, _, t in pending)
@@ -427,7 +428,6 @@ def test_failed_pinned_copy_skips_packed_device_counts(monkeypatch):
             assert capture_transfer._data_settle(gathered, transferred.take(None)) == [{(0, "loss_tokens"): 3}]
 
 
-
 def test_corrupt_metadata_is_local_to_the_dependent_comparison(tmp_path):
     faulty = padded([7, 8, 9, 10, 2, 2, X])
     faulty["batch"]["position_ids"] = torch.arange(7).view(1, 7)
@@ -508,3 +508,31 @@ def test_disabled_and_stopped_sessions_ignore_packed_declarations():
         session.data(batch=Trap(), packed=Trap())
     assert reads == []
 
+
+def test_batch_capture_preserves_job_signal_exceptions():
+    import signal
+
+    def timeout(*_):
+        raise TimeoutError("training deadline")
+
+    class Interrupt(dict):
+        def get(self, name, default=None):
+            if name == key:
+                signal.raise_signal(signal.SIGUSR1)
+            return super().get(name, default)
+
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, quiet=True) as session:
+        previous = signal.signal(signal.SIGUSR1, timeout)
+        try:
+            for key in ("labels", "position_policy", "position_ids", "loss_mask", "attention_mask"):
+                with pytest.raises(TimeoutError, match="training deadline"):
+                    session.data([0], batch=Interrupt(note()["batch"]), packed=Interrupt(RESET),
+                                 input_tokens=None if key == "labels" else 5)
+        finally:
+            signal.signal(signal.SIGUSR1, previous)
+        session.data([1], **note())
+        session.step()
+    [row] = sink.records
+    assert row["data"]["batches"] == row["data"]["train_batches"] == 1
+    assert row["data"]["packed"][0]["mb"] == 0
