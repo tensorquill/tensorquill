@@ -277,10 +277,13 @@ fn open(path: &Path, store_id: &str, last_start: Option<&str>) -> Result<(Connec
     }
     schema::settle(&connection).map_err(|error| passing("cannot set up the catalog", &error))?;
     match action {
-        StartAction::Build(why) => schema::make_schema(&mut connection, store_id, why.as_str())
-            .map_err(|error| passing("cannot make the catalog's tables in", &error))?,
-        StartAction::Resync | StartAction::Open => schema::mark_running(&connection, action.why().unwrap_or("none"))
-            .map_err(|error| passing("cannot write to the catalog", &error))?,
+        StartAction::Build(_) | StartAction::Resync => {
+            schema::make_schema(&mut connection, store_id, action.why().unwrap_or("none"))
+                .map_err(|error| passing("cannot make the catalog's tables in", &error))?
+        }
+        StartAction::Open => {
+            schema::mark_running(&connection, "none").map_err(|error| passing("cannot write to the catalog", &error))?
+        }
     }
     Ok((connection, Opened { action, moved_aside }))
 }

@@ -442,6 +442,51 @@ async fn a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_serv
     second.stop().await;
 }
 
+/// A start that reads every run again ends with what the store holds and nothing else: what was taken out of the
+/// store since (a run, a rank's report, a rank) is gone from the catalog too. Until Dec 22, 2026 each stayed as the
+/// last server had left it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_resync_leaves_nothing_the_store_no_longer_holds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Flaky::new();
+    let tick = std::time::Duration::from_secs(60);
+    let (first, _plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&first)));
+    let report = json!({"incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]});
+    let part = fed.write_part("r", 1, 7, &[steps(0..2)], 0, 1).await.unwrap();
+    fed.write_incidents("r", 0, &report).await.unwrap();
+    fed.write_status("r", &json!({"written_at_ms": 1, "ranks": []}))
+        .await
+        .unwrap();
+    fed.write_incidents("gone", 0, &report).await.unwrap();
+    let reader = first.reader();
+    tokio::task::block_in_place(|| {
+        wait("the last event", &|| {
+            reader
+                .run("gone")
+                .unwrap()
+                .is_some_and(|run| !run.summary.incidents_by_class.is_empty())
+        })
+    });
+    assert_eq!(reader.run("r").unwrap().unwrap().summary.ranks, 2);
+    first.halt().await;
+    for taken in [
+        "root/runs/r/rank=0/incidents.json",
+        part.as_ref(),
+        "root/runs/gone/rank=0/incidents.json",
+    ] {
+        store.inner.delete(&Path::from(taken)).await.unwrap();
+    }
+    let (second, _plain, _fed) = start(dir.path(), store.clone(), tick).await;
+    assert_eq!(second.action(), super::StartAction::Resync);
+    tokio::task::block_in_place(|| wait("resynced", &|| ready(&second)));
+    let reader = second.reader();
+    let left = reader.run("r").unwrap().unwrap().summary;
+    assert_eq!((left.ranks, left.incidents_by_class.len()), (0, 0), "{left:?}");
+    assert!(reader.run("gone").unwrap().is_none());
+    second.stop().await;
+}
+
 /// The stop takes what follows it in the same handful, and a sweep's `Done` there ends the sweep, so
 /// the clean stop is written; an offer after the stop finds the channel closed and is counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

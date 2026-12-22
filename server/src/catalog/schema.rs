@@ -216,7 +216,9 @@ pub enum StartAction {
     /// The last server did not stop cleanly, or another was started on the store after it
     /// (`super::LAST_START_FILE`): every run is read again from the store, finished ones too (section 1.5
     /// says every run not finished or abandoned; an event lost in the channel at a crash is on no list, and
-    /// a finished run can still be written to, so none is passed over).
+    /// a finished run can still be written to, so none is passed over). The tables are made again first, as for a
+    /// build, so that nothing the store no longer holds is left in them; until Dec 22, 2026 they were kept, and a run
+    /// taken out of the store stayed listed.
     Resync,
     /// Open the file as it is.
     Open,
@@ -402,8 +404,8 @@ pub(crate) fn durably(
 
 /// `clean_stop = 0` at the open of a file that is not built again, durably: under `synchronous =
 /// NORMAL` a power cut could roll it back to the last server's 1, and the next start would then open the
-/// file with no resync and miss this whole session. (A build's own `clean_stop = 0` needs no such care:
-/// rolled back, the file is as it was, and the next start builds it again.)
+/// file with no resync and miss this whole session. (The `clean_stop = 0` of a build or a resync needs no such
+/// care: rolled back, the file is as it was, and the next start builds or resyncs it again.)
 pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Result<()> {
     durably(connection, |connection| {
         set_key(connection, "clean_stop", "0")?;

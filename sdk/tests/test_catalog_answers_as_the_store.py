@@ -1,7 +1,8 @@
 """The catalog answers what the store holds, on the real server: after a start of the server that wrote the store without this catalog,
-for a run whose manifest was written again with another world size, and once the catalog's file is gone
-from under the running server."""
+for a run whose manifest was written again with another world size, after a crash and a run taken out of the store, and once the
+catalog's file is gone from under the running server."""
 import collections
+import shutil
 import threading
 
 import pytest
@@ -51,6 +52,25 @@ def test_a_manifest_written_again_changes_the_world_size_the_catalog_gives(tmp_p
         with_catalog, from_store = (get(s, "/v1/runs/elastic")[1]["world_size"] for s in (server, viewer))
     assert from_store == 4
     assert with_catalog == 4, f"the catalog gives world_size {with_catalog} beside a manifest that says 4"
+
+
+def test_a_start_that_reads_every_run_again_lists_only_the_runs_the_store_holds(tmp_path):
+    """Until Dec 22, 2026 a run taken out of the store by hand stayed in the listing, with its state and its incidents, at every
+    start after a crash, though that start says it reads every run again from the store."""
+    store, state = tmp_path / "store", tmp_path / "state"
+    with Server(store, state) as server:
+        assert catalog_ready(server)
+        for run in ("kept", "gone"):
+            put(server.endpoint, run, 0, range(10))
+        assert until(lambda: len(listed(server)) == 2 and stored(store, "gone"))
+        server.kill()
+    shutil.move(store / "runs" / "gone", tmp_path / "gone")
+    with Server(store, state) as server:
+        assert "reading every run again from the store" in server.said()
+        assert catalog_ready(server)
+        runs, gone = sorted(listed(server)), get(server, "/v1/runs/gone")[0]
+    assert runs == ["kept"], f"every run was read again from the store, which holds only 'kept', and the list is {runs}"
+    assert gone == 404
 
 
 def test_reads_at_once_are_answered_after_the_catalogs_file_is_deleted(tmp_path):
