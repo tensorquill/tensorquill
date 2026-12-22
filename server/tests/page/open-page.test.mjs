@@ -2,7 +2,7 @@
 // first page of a listing, and as the server's answers change while it stays open.
 
 import { atFixedClock } from "./fake-dom.mjs";
-import { NONE, onOpenPage, runAnswers } from "./open-page.mjs";
+import { BUSY, NONE, onOpenPage, runAnswers } from "./open-page.mjs";
 import * as L from "../../ui/js/logic.js";
 
 function check(ok, what) {
@@ -351,5 +351,16 @@ export const tests = {
     runs = [{ run_id: "first", state: "active", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }];
     await page.until(() => text(".run-cell").includes("first"), () => "the server lists a run; the open page still says " + JSON.stringify(text(".headline")));
     check(line.includes("read again every 5 s while this tab shows"), "before: " + line);
+  }),
+
+  "a run whose reads failed is read again on the runs page, though every run is over": onOpenPage(async (page) => {
+    let busy = true;
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "unread", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
+      : busy ? BUSY : runAnswers("unread", { state: "finished" })(path));
+    const { shell, text } = await page.open({ view: "runs" });
+    equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+    busy = false;
+    await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the server answers again; the open page still says " + JSON.stringify(text(".headline")));
+    check(!shell.shown().live, "a run that is over and read is read again");
   }),
 };

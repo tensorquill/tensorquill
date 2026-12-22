@@ -53,8 +53,8 @@ async function fill(target, ctx, again) {
 
 function goesOn(runs, again) {
   const each = runs.map((run) => {
-    const { summary, status } = details.get(run.run_id) || {};
-    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again);
+    const { summary, status, failed } = details.get(run.run_id) || {};
+    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again) || Boolean(failed);
   });
   return !runs.length || each.includes(true);
 }
