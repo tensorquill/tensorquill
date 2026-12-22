@@ -403,3 +403,39 @@ async fn an_end_marker_of_an_earlier_attempt_leaves_a_run_as_it_settled() {
         }
     }
 }
+
+/// Two sessions that wrote one records file at once: the first rows the server takes of the rank end with one of the
+/// earlier session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_newest_attempts_last_step_is_shown_whichever_rows_end_the_first_batch() {
+    for earlier_last in [true, false] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "interleaved");
+        let server = start(dir.path(), config()).await;
+        let mut pieces = vec![batch_of(run, 0, ATTEMPT, 0..3), batch_of(run, 0, RESUMED, 3..8)];
+        if earlier_last {
+            pieces.push(batch_of(run, 0, ATTEMPT, 8..9));
+        }
+        let batch = arrow::compute::concat_batches(&pieces[0].schema(), &pieces).unwrap();
+        let steps = 0..batch.num_rows() as i64;
+        let mut rows = server.ingest.folder_rows(run, 0).unwrap();
+        let metadata = fmeta(run, 0, &steps, 10 * steps.end);
+        rows.put(batch, metadata.as_bytes()).await.unwrap();
+        rows.close().await.unwrap();
+        assert_eq!(stored_steps(dir.path(), run), steps.clone().collect::<Vec<_>>());
+        let read = |server: &Server| {
+            let rank = entry(server, run);
+            json!([rank["attempt"], rank["last_step"], rank["superseded_rows"]])
+        };
+        let expected = json!([RESUMED, 7, steps.end - 5]);
+        assert_eq!(
+            read(&server),
+            expected,
+            "a row of the earlier session last: {earlier_last}"
+        );
+        server.ingest.write_watchdog().await;
+        drop(server);
+        let again = start(dir.path(), config()).await;
+        assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+        assert_eq!(read(&again), expected, "after a restart: {earlier_last}");
+    }
+}

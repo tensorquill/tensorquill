@@ -150,7 +150,7 @@ impl Ingest {
                 }
             }
         }
-        let owner = self.watchdog.owner(key);
+        let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());
         let mut taken = Taken::default();
         if let Err(status) = self
             .take_pieces(

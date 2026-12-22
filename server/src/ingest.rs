@@ -651,9 +651,9 @@ struct Taken {
 
 impl Taken {
     /// The attempt the batch is told for: the owner attempt's progress, else the owner, else the attempt of
-    /// the rows it kept, else the buffered attempt. A rank of a run let go of has no owner here (the watchdog
-    /// does not hold it), and scalar-only rows bring no progress: they are news of their own attempt, which
-    /// `come_back` compares with the one the rank settled with. (Until Dec 3, 2026 such rows were told as
+    /// the rows it kept, else the buffered attempt. The owner of a rank the watchdog does not hold (its first batch, or
+    /// one of a run let go of) is the newest attempt of its order, the batch's own placed: `come_back` compares it with
+    /// the one the rank settled with, and scalar-only rows bring no progress. (Until Dec 3, 2026 such rows were told as
     /// news of the buffered attempt, 0 in a buffer made afresh, and brought the run back as a resume: the
     /// rank was watched afresh and read `last_step` null for good.)
     fn attempt(&self, owner: Option<i64>, buffered: i64) -> i64 {
