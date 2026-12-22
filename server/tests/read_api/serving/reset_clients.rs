@@ -199,8 +199,10 @@ async fn no_more_reads_run_than_max_reads_when_clients_reset() {
     for path in READS {
         let (_store, gated, api, server, address) = gated(2).await;
         let mut most = 0;
-        for _ in 0..6 {
-            let reached = ask_and_reset(address, path, &gated, Duration::from_secs(2)).await;
+        for asked in 0..6 {
+            // The first two must reach the store, however slow the machine; a third must not.
+            let patience = Duration::from_secs(if asked < 2 { 20 } else { 2 });
+            let reached = ask_and_reset(address, path, &gated, patience).await;
             most = most.max(gated.reading.load(Ordering::SeqCst));
             if !reached {
                 break;
