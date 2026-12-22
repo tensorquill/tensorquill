@@ -3,13 +3,14 @@ attempt it is in and, once work has stood still, where its threads are (`thread_
 of `flight.py`, which still exports every name defined here. It stays beside the package's other modules, not in a
 folder of its own: `_PACKAGE` is this file's folder, which marks the frames of TensorQuill's own code.
 
-Imports `flight_endpoint`, `flight_errors`, `flight_proxy`, `flight_auth` and `_flight_shutdown` (which follows this
-thread at the interpreter's exit), never `flight_sender` or `flight`, which import it. `pyarrow` is imported only inside the functions that need it.
+Imports `flight_endpoint`, `flight_errors`, `flight_proxy`, `flight_auth`, `manifest` (for `_say`) and
+`_flight_shutdown` (which follows this thread at the interpreter's exit), never `flight_sender` or `flight`, which import it. `pyarrow` is imported only inside the functions that need it.
 """
 
 from __future__ import annotations
 
 import json
+import numbers
 import os
 import sys
 import threading
@@ -24,6 +25,7 @@ from .flight_proxy import (
     proxy_unusable_words,
 )
 from .flight_auth import TOKEN_ENV, _read_tls_root_certs, _say_cleartext_token, served_token
+from .manifest import _say
 
 
 HEARTBEAT_SECONDS = 15.0
@@ -65,6 +67,27 @@ def thread_stacks() -> list[dict[str, Any]]:
         threads.append({"name": name[:80], "main": ident == main, "frames": frames})
     threads.sort(key=lambda t: (not t["main"], t["name"]))
     return threads[:STACK_THREADS]
+
+
+def _beat_seconds(value: Any) -> float:
+    """`value` (`init(heartbeat_seconds=)`) as the seconds between two beats: a real number above 0 and no longer than a
+    thread can wait. Anything else (a negative number, NaN, infinity, a text, a bool) is said once here, and
+    `HEARTBEAT_SECONDS` used: the thread would send without a pause, or end at its first wait."""
+    try:
+        if isinstance(value, numbers.Real) and not isinstance(value, bool):
+            seconds = float(value)
+            if 0 < seconds <= threading.TIMEOUT_MAX:
+                return seconds
+    except Exception:  # noqa: BLE001  a number no float holds
+        pass
+    try:
+        shown = f"{value!r:.80}"
+    except Exception:  # noqa: BLE001  an integer too long to print, or a repr that raises
+        shown = f"<{type(value).__name__}>"
+    _say(f"tensorquill: heartbeat_seconds={shown} is not a number of seconds above 0 that a thread can wait, so "
+         f"the server is told that this rank is alive every {HEARTBEAT_SECONDS:g} s, as by default (None turns the "
+         "heartbeat off).", stacklevel=4)
+    return HEARTBEAT_SECONDS
 
 
 class Heartbeat:
@@ -118,7 +141,7 @@ class Heartbeat:
     ) -> None:
         import pyarrow.flight  # noqa: F401  fail at init, as the sender does, when pyarrow is missing
 
-        self.interval = interval
+        self.interval = _beat_seconds(interval)
         self.stack_seconds = stack_seconds
         self._work: int | None = None
         self._work_moved = time.monotonic()
