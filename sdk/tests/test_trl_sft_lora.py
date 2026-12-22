@@ -60,30 +60,54 @@ def _steps(rows):
     return [row for row in rows if row.get("seq") is None]
 
 
+def _check_resume(rows, selected):
+    steps = _steps(rows)
+    assert [r["step"] for r in steps] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
+    assert {r["run_id"] for r in rows} == {"trl-sft-lora"}
+    assert not any({"save", "more_saves"}.intersection(r.get("checkpoint", {})) for r in rows)
+    a, b = steps[0]["attempt"], steps[6]["attempt"]
+    assert a != b and [r["attempt"] for r in steps] == [a] * 6 + [b] * 3
+    assert [r for r in rows if "load" in r.get("checkpoint", {})] == [steps[6]]
+    assert steps[6]["checkpoint"]["load"]["folder"] == str(selected)
+    assert [r for r in rows if "resume_position" in r] == [steps[6]]
+    assert steps[6]["resume_position"] == {"source": "trainer", "trainer_next_step": 3, "next_step": 3}
+    assert _steps(resolve_attempts(rows)) == steps[:3] + steps[6:]
+    evidence = tq.build_evidence(rows)
+    assert not evidence["incidents"]
+    assert evidence["kind_checks"]["resume_data_mismatch"]["value"] == "checked"
+    assert not any(item["check"] == "resume_data" for item in evidence.get("not_checked", []))
+    return a, b
+
+
 def test_published_trl_recipe(tmp_path):
     _dependencies()
     for mode in ("on", "off", "disabled"):
         folder = tmp_path / mode
         first = folder / "first"
-        _run(folder, EXAMPLE, "--output-dir", first, *(["--no-capture"] if mode == "off" else []),
-             disabled=mode == "disabled")
+        selected = first / "checkpoint-3"
+        flags = ["--no-capture"] if mode == "off" else []
+        _run(folder, EXAMPLE, "--output-dir", first, *flags, disabled=mode == "disabled")
         assert json.loads((first / "checkpoint-6/trainer_state.json").read_text())["global_step"] == 6
-        if mode != "on":
+        if mode == "on":
+            rows = _rows(folder)
+            steps = _steps(rows)
+            assert [r["step"] for r in steps] == list(range(6))
+            assert [tq.training_loss(r)["contributions"] for r in steps] == [2, 2, 2, 2, 2, 1]
+            assert [step for step, _ in _metrics(rows, "eval/loss")] == [2, 5]
+            assert [step for step, _ in _metrics(rows, "trainer/loss")] == list(range(6))
+        else:
             with pytest.raises(AssertionError, match="training completed without TensorQuill records"):
                 _rows(folder)
             assert not list((folder / "records").glob("*.jsonl"))
-            continue
-        rows = _rows(folder)
-        steps = _steps(rows)
-        assert [r["step"] for r in steps] == list(range(6))
-        assert [tq.training_loss(r)["contributions"] for r in steps] == [2, 2, 2, 2, 2, 1]
-        assert [r["step"] for r in rows if "eval/loss" in r.get("scalars", {})] == [2, 5]
-        selected = first / "checkpoint-3"
-        _run(folder, EXAMPLE, "--output-dir", folder / "restarted", "--resume-from-checkpoint", selected)
-        history = _steps(_rows(folder))
-        assert [r["step"] for r in history] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
-        assert [r["step"] for r in history if "load" in r.get("checkpoint", {})] == [3]
-        assert _steps(resolve_attempts(history)) == history[:3] + history[6:]
+            if mode == "disabled":
+                continue
+        restarted = folder / "restarted"
+        _run(folder, EXAMPLE, "--output-dir", restarted, "--resume-from-checkpoint", selected, *flags)
+        assert json.loads((restarted / "checkpoint-6/trainer_state.json").read_text())["global_step"] == 6
+        if mode == "on":
+            _check_resume(_rows(folder), selected)
+        else:
+            assert not list((folder / "records").glob("*.jsonl"))
 
 
 DRIVER = Path(__file__).with_name("_trl_sft_run.py")
@@ -168,7 +192,6 @@ def test_trl_lora_training_and_resume(tmp_path):
         folder = tmp_path / mode
         first = _trace(folder, mode, "first")
         _check_training(first, 0, 6)
-        selected = folder / "first/checkpoint-3"
         for step in (3, 6):
             _check_checkpoint(folder / "first", step, first["weights"][step])
         if mode == "on":
@@ -186,18 +209,7 @@ def test_trl_lora_training_and_resume(tmp_path):
             _same(off[key], on[key])
     assert not (tmp_path / "off" / RECORDS).exists()
     rows = _rows(tmp_path / "on")
-    steps = _steps(rows)
-    assert [r["step"] for r in steps] == [0, 1, 2, 3, 4, 5, 3, 4, 5]
-    assert {r["run_id"] for r in rows} == {"trl-sft-lora"}
-    assert not any({"save", "more_saves"}.intersection(r.get("checkpoint", {})) for r in rows)
-    a, b = steps[0]["attempt"], steps[6]["attempt"]
-    assert a != b and [r["attempt"] for r in steps] == [a] * 6 + [b] * 3
-    assert [(r["step"], r["checkpoint"]["load"]["folder"]) for r in steps
-            if "load" in r.get("checkpoint", {})] == [(3, str(selected))]
-    assert [(r["step"], r["resume_position"]) for r in steps if "resume_position" in r] == [
-        (3, {"source": "trainer", "trainer_next_step": 3, "next_step": 3})]
-    assert _steps(resolve_attempts(rows)) == steps[:3] + steps[6:]
-    assert not tq.build_evidence(rows)["incidents"]
+    a, b = _check_resume(rows, tmp_path / "on/first/checkpoint-3")
     for attempt, start in ((a, 0), (b, 3)):
         part = [r for r in rows if r["attempt"] == attempt]
         assert _metrics(part, "eval/loss") == [(j, first["history"]["eval"][j // 3])
