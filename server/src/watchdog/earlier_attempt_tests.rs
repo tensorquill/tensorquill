@@ -566,6 +566,31 @@ fn processes_that_each_say_a_world_of_one_are_all_judged_after_they_are_started_
     );
 }
 
+/// A job of four was started again as four processes that each say a world of one, and the server was started again when
+/// their attempts were claimed and none had sent a batch: the size its status gives them is that of the job before.
+#[test]
+fn the_size_a_status_gives_a_new_attempt_does_not_stand_over_the_one_its_first_batch_says() {
+    let t0 = Instant::now();
+    for last in [0, 3] {
+        let before = killed_job_of_four(t0, Some(4));
+        for rank in 0..4 {
+            claimed(&before, rank, 200, 9_000 + i64::from(rank == last), at(t0, 11));
+        }
+        let again = Watchdog::new(config());
+        assert_eq!(again.restore(RUN, &status(&before, at(t0, 12)), at(t0, 13)), Ok(true));
+        for rank in 0..4 {
+            again.load_order(&key(rank), before.order(&key(rank)), at(t0, 13));
+            again.stream_opened(&key(rank), at(t0, 13));
+            again.batch(&key(rank), 200, Some(9), Some(1), at(t0, 14));
+        }
+        assert_eq!(
+            read(&status(&again, at(t0, 15))),
+            json!(["active", 1, [0, 1, 2, 3], []]),
+            "the attempt of rank {last} was seen last"
+        );
+    }
+}
+
 /// The status, written at 20,000 ms, of the smaller job after the larger one: while it trains, or with both its ranks
 /// closed.
 fn smaller_job(t0: Instant, closed: bool) -> Value {
