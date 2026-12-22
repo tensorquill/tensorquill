@@ -395,12 +395,18 @@ pub fn check_tiling(
                 ));
             };
             cover.seen.sort_unstable();
-            let whole = cover.seen.len() == lines as usize
-                && cover.seen.iter().enumerate().all(|(index, line)| *line == index as i32);
-            if !whole {
+            let (seen, lines) = (&cover.seen, lines as usize);
+            let in_place = (0..lines).zip(seen).take_while(|(at, line)| **line as usize == *at);
+            let first = in_place.count();
+            let fault = match seen.get(first) {
+                None if first == lines => None,
+                Some(line) if (*line as usize) < first => Some(format!("line {line} is there more than once")),
+                Some(line) if first == lines => Some(format!("line {line} is past the last")),
+                _ => Some(format!("line {first} is missing")),
+            };
+            if let Some(fault) = fault {
                 return Err(format!(
-                    "the lines of [{from}, {to}) sent and skipped are {:?}, not each of 0 to {} once",
-                    cover.seen,
+                    "the lines of [{from}, {to}) sent and skipped are not each of 0 to {} once: {fault}",
                     lines - 1
                 ));
             }
@@ -747,7 +753,7 @@ mod tests {
             Ok(())
         );
         let missing = check_tiling([member(0, 50, 0, 3), member(0, 50, 2, 3)], &[], 0, 50).unwrap_err();
-        assert!(missing.contains("[0, 2]"), "{missing}");
+        assert!(missing.contains("line 1 is missing"), "{missing}");
         let lines = check_tiling([member(0, 50, 0, 3), member(0, 50, 1, 2)], &[], 0, 50).unwrap_err();
         assert!(lines.contains("3 and 2 lines"), "{lines}");
         let only_skipped = check_tiling([], &skipped, 0, 50).unwrap_err();
@@ -774,6 +780,39 @@ mod tests {
                     end: 9,
                     line: 2
                 }
+        assert!(refused.contains("line 1 is missing"), "{refused}");
+    }
+
+    /// The refusal of a member names the first line at fault and is as short for a long member as for a short one: its
+    /// sender reads it in a header, of which gRPC's C core takes 8 KiB. Until Dec 22, 2026 it listed every line.
+    #[test]
+    fn a_member_whose_lines_do_not_add_up_is_refused_naming_the_first_line_at_fault() {
+        let lines = |sent: Vec<i32>| {
+            let places = sent.into_iter().map(|line| member(0, 50, line, 5000));
+            check_tiling(places, &[], 0, 50).unwrap_err()
+        };
+        let all = || (0..5000).collect::<Vec<i32>>();
+        let without = |line: i32| all().into_iter().filter(|held| *held != line).collect::<Vec<i32>>();
+        assert!(
+            lines(without(17)).ends_with("line 17 is missing"),
+            "{:.200}",
+            lines(without(17))
+        );
+        assert!(lines(without(4999)).ends_with("line 4999 is missing"));
+        assert!(lines([all(), vec![17]].concat()).ends_with("line 17 is there more than once"));
+        assert!(lines([all(), vec![4999]].concat()).ends_with("line 4999 is there more than once"));
+        assert!(lines(without(17)).len() < 200);
+        let past = |lines: i32, sent: &[i32], line: i32| {
+            let (start, end) = (0, 50);
+            let skipped = [Skipped::Line { start, end, line }];
+            check_tiling(sent.iter().map(|at| member(0, 50, *at, lines)), &skipped, 0, 50).unwrap_err()
+        };
+        assert!(
+            past(2, &[0, 1], 7).ends_with("line 7 is past the last"),
+            "{}",
+            past(2, &[0, 1], 7)
+        );
+        assert!(past(2, &[0], 7).ends_with("line 1 is missing"), "{}", past(2, &[0], 7));
             ]
         );
         assert_eq!(parse_skipped(None).unwrap(), vec![]);
