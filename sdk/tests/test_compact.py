@@ -26,6 +26,24 @@ def _size(evidence) -> int:
     return len(json.dumps(evidence, separators=(",", ":"))) + 1
 
 
+def _packed_check_bytes(evidence):
+    """Account for exactly the fixed cost of the three new checks in both files."""
+    expected = {
+        kind: {"value": "not_configured", "needs": f"declared packed {needs}", "records": 0,
+               "records_needed": 1, "enough_history": False}
+        for kind, needs in (
+            ("packed_position_mismatch", "positions"),
+            ("packed_first_token_supervised", "first-token targets"),
+            ("packed_padding_supervised", "padding targets"),
+        )
+    }
+    checks = evidence["kind_checks"]
+    assert {k: v for k, v in checks.items() if k.startswith("packed_")} == expected
+    added = _size(checks) - _size({k: v for k, v in checks.items() if k not in expected})
+    assert added == 454
+    return added
+
+
 def _without_replica_steps(evidence):
     """`evidence` with the two replica lists compact shortens besides `samples` set aside:
     `replica.steps`, and `kind_checks.replica_drift.coverage`'s `not_compared` with its
@@ -119,7 +137,7 @@ def test_a_10000_step_moe_run_gives_a_compact_file_under_1_mb(granite_run, tmp_p
     assert nothing["compute_at_risk"] is None
     assert nothing["run_state"] == {"state": "healthy", "reasons": []}
     assert nothing["compact"]["moe_starved"] == {"samples": 0, "last_step": None}
-    assert _size(nothing) < 12_000
+    assert _size(nothing) - _packed_check_bytes(nothing) < 12_000
 
 
 # --- Small runs: the window's edges, and what each reader of samples says ---------------------
@@ -303,8 +321,11 @@ def test_the_cli_writes_the_compact_file_instead_of_the_full_one(tmp_path, monke
     small = json.loads(small_path.read_text())
     assert small["compact"]["samples"] == {"total": 200, "kept": 11, "omitted": 189}
     assert small["compact"]["window"] == 5 and small["compact"]["kept_steps"] == [[95, 105]]
-    # (What was checked, `kind_checks`, is about 3 KB of either file: a tenth was the bound before it.)
-    assert len(small["samples"]) == 11 and small_path.stat().st_size < len(full_bytes) / 5
+    # Keep the same compression target after accounting for the identical new metadata.
+    small_checks = _packed_check_bytes(small)
+    full_checks = _packed_check_bytes(json.loads(full_bytes))
+    assert len(small["samples"]) == 11
+    assert small_path.stat().st_size - small_checks < (len(full_bytes) - full_checks) / 5
 
     # --compact-window implies --compact; -o names the file.
     full_path.unlink()
