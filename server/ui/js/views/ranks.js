@@ -45,7 +45,7 @@ export async function render(target, route, ctx, again) {
   if (!ctx.current()) return;
   const model = { ...listed, status, old: statusOld(route.run, status), byClock: oldByClock(route.run) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
-  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
+  if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
     lastDrawn.model.status = status;
     redrawAgesIn(target, new Map(((status && status.ranks) || []).map((rank) => [String(rank.rank), heardAt(rank, status)])));
     ctx.read(goesOn(model));
