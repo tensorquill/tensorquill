@@ -603,6 +603,9 @@ pub(super) struct AttemptProof {
     unreadable: HashSet<Path>,
     /// The line count of each gzip member taken in part, by source and range, fixed by the first batch that named it.
     members: HashMap<(Arc<str>, i64, i64), i32>,
+    /// The lines received of each gzip member not received whole, by source and range: the `receipt_lines` of the ledger's
+    /// state and of `pending`, so that a line is looked up, and its member's lines counted, without a walk of them all.
+    lines: HashMap<String, HashMap<(i64, i64), HashSet<i64>>>,
     /// The files the attempt's ledger names, by name, with their family and key range: read once, at the first row
     /// about to be told gap or late (`Ingest::ask_named`, round 6).
     named: Option<Named>,
@@ -1012,10 +1015,11 @@ fn received(held: &AttemptProof, source: &str, place: Place) -> bool {
         .any(|ranges| proof::inside(ranges, place.start, place.end));
     ranged
         || (place.lines > 1
-            && [state.receipt_lines.get(source), held.pending.receipt_lines.get(source)]
-                .into_iter()
-                .flatten()
-                .any(|lines| lines.contains(&place.triple())))
+            && held
+                .lines
+                .get(source)
+                .and_then(|members| members.get(&(place.start, place.end)))
+                .is_some_and(|lines| lines.contains(&i64::from(place.line))))
 }
 
 /// Adds the receipt of `place` of `source` to the attempt's pending additions, unless one holds it: a range for a
@@ -1031,25 +1035,22 @@ fn add_receipt(held: &mut AttemptProof, source: &str, place: Place) {
         );
         return;
     }
-    let lines = held.pending.receipt_lines.entry(source.to_string()).or_default();
-    lines.push(place.triple());
-    let state = held.ledger.state();
-    let mut of_member: Vec<i64> = [state.receipt_lines.get(source), held.pending.receipt_lines.get(source)]
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|line| line[0] == place.start && line[1] == place.end)
-        .map(|line| line[2])
-        .collect();
-    of_member.sort_unstable();
-    of_member.dedup();
+    held.pending
+        .receipt_lines
+        .entry(source.to_string())
+        .or_default()
+        .push(place.triple());
+    let member = (place.start, place.end);
+    let members = held.lines.entry(source.to_string()).or_default();
+    let of_member = members.entry(member).or_default();
+    of_member.insert(i64::from(place.line));
     let count = held
         .members
         .get(&(Arc::from(source), place.start, place.end))
         .copied()
         .unwrap_or(place.lines);
-    let every = (0..i64::from(count)).all(|line| of_member.binary_search(&line).is_ok());
-    if count > 0 && of_member.len() == count as usize && every {
+    if count > 0 && of_member.len() == count as usize && (0..i64::from(count)).all(|line| of_member.contains(&line)) {
+        members.remove(&member);
         held.members.remove(&(Arc::from(source), place.start, place.end));
         add_range(
             held.pending.receipts.entry(source.to_string()).or_default(),
@@ -1297,6 +1298,13 @@ impl Ingest {
                     .map(move |member| ((source.clone(), member[0], member[1]), member[2] as i32))
             })
             .collect();
+        let mut lines: HashMap<String, HashMap<(i64, i64), HashSet<i64>>> = HashMap::new();
+        for (source, held) in &ledger.state().receipt_lines {
+            let members = lines.entry(source.clone()).or_default();
+            for line in held {
+                members.entry((line[0], line[1])).or_default().insert(line[2]);
+            }
+        }
         let folder = self.storage.attempt_dir(&key.0, key.1, attempt);
         let held = vacant.insert(AttemptProof {
             ledger,
@@ -1311,6 +1319,7 @@ impl Ingest {
                 .map(|name| folder.clone().join(name.as_str()))
                 .collect(),
             members,
+            lines,
             named: None,
             gone: HashSet::new(),
         });
@@ -2790,6 +2799,7 @@ mod tests {
             known: HashSet::new(),
             unreadable: HashSet::new(),
             members: HashMap::new(),
+            lines: HashMap::new(),
             named: None,
             gone: HashSet::new(),
         };
@@ -2843,6 +2853,7 @@ mod tests {
             known: HashSet::new(),
             unreadable: HashSet::new(),
             members: HashMap::new(),
+            lines: HashMap::new(),
             named: None,
             gone: HashSet::new(),
         };

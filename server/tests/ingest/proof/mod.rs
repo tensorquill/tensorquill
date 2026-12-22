@@ -5,6 +5,7 @@ mod byte_offsets;
 mod differs_and_races;
 mod folder_replay;
 mod matrix;
+mod member_cost;
 mod not_newer;
 mod refusal_offsets;
 mod refused_rows;
