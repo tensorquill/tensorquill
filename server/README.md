@@ -249,11 +249,12 @@ and the server's work waits with it.
   stream until it reads one, and ends the stream with `RESOURCE_EXHAUSTED` when it reads none for 10
   s. The SDK reads them on a thread of its own.
 
-The quota of the rows waiting to be stored (`--quota-mib`, 128) is apart from that budget. It counts
-the memory their batches keep, about 2 KB for a batch of one row, a batch still being taken once the
-message after it is read, and 89 bytes for each row not acknowledged yet, by which the row is
-recognised when it is sent again. What is known of a sender that went gives way when a batch needs
-the room; a row of it sent again after that is counted in `rows_not_newer`, and stored once.
+The quota of the rows waiting to be stored (`--quota-mib`, 128) is apart from that budget. It
+counts the memory their batches keep, about 2 KB for a batch of one row (some 22 KB when the row
+is a line read from a records folder), a batch still being taken once the message after it is
+read, and 89 bytes for each row not acknowledged yet, by which the row is recognised when it is
+sent again. What is known of a sender that went gives way when a batch needs the room; a row of
+it sent again after that is counted in `rows_not_newer`, and stored once.
 
 **Stopping with its parent.** `--exit-with-parent` (Unix) makes the server stop as at SIGTERM (its
 last flush stored, every status saying it stopped, the store's lock freed) within about a second of
