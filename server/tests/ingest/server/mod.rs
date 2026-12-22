@@ -136,12 +136,17 @@ async fn open_at(address: &str, run_id: &str, rank: i32, token: Option<&str>) ->
 /// Opens a stream whose batches have `schema` and the five proof columns of batch metadata version 3 after it
 /// (`lane_aa3_support::proved`), which `Put::send_with_metadata` gives each batch.
 async fn open_with(address: &str, run_id: &str, rank: i32, token: Option<&str>, schema: Arc<Schema>) -> Put {
-    let schema = proved(&RecordBatch::new_empty(schema), 0, 0).schema();
     let channel = Channel::from_shared(address.to_string())
         .unwrap()
         .connect()
         .await
         .unwrap();
+    open_over(channel, run_id, rank, token, schema).await
+}
+
+/// [`open_with`] over the connection `channel`.
+async fn open_over(channel: Channel, run_id: &str, rank: i32, token: Option<&str>, schema: Arc<Schema>) -> Put {
+    let schema = proved(&RecordBatch::new_empty(schema), 0, 0).schema();
     let mut client = FlightClient::new(channel);
     if let Some(token) = token {
         client.add_header("authorization", &format!("Bearer {token}")).unwrap();

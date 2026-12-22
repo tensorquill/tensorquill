@@ -381,6 +381,11 @@ struct StreamTally {
     faults: AtomicU64,
     /// What the quota holds for the batch the stream is taking.
     in_hand: Mutex<InHand>,
+    /// The acknowledgements given to the stream's response that the transport has not taken yet, and what wakes the
+    /// stream when it takes one (`service::AckResponse`): the stream reads no further while too many wait
+    /// (`stream::acknowledgements_taken`). Not counted down for a folder's rows, which have no such response.
+    untaken: AtomicUsize,
+    taken: tokio::sync::Notify,
 }
 
 /// What the quota holds for the batch a stream is taking, whose message is in memory until it is taken whole: `charge`,
@@ -446,6 +451,7 @@ impl AckSender {
 
     /// Acknowledges `offset`, counted as acknowledged only if the response is still open; whether it was.
     fn acknowledge(&self, offset: i64, result: PutResult) -> bool {
+        self.tally.untaken.fetch_add(1, Ordering::SeqCst);
         let sent = self.responses.send(Ok(result)).is_ok();
         if sent {
             self.tally.acknowledged.fetch_max(offset, Ordering::SeqCst);

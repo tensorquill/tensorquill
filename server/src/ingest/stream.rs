@@ -34,6 +34,33 @@ impl Drop for TakenWhole<'_> {
     }
 }
 
+/// The most acknowledgements that wait on a stream's response before nothing more of the stream is read, and how long
+/// they may all wait before the stream is ended: it holds its last message's share of the receive budget meanwhile.
+const UNTAKEN_MOST: usize = 1024;
+const UNTAKEN_WAIT: Duration = Duration::from_secs(10);
+
+/// Waits while [`UNTAKEN_MOST`] acknowledgements of the stream wait to be sent: its sender reads none, so HTTP/2's
+/// window for them is full. An error when it takes none of them in [`UNTAKEN_WAIT`]. Until Dec 22, 2026 the stream was
+/// read on and an answer kept for every batch, 100,000 for as many store questions.
+async fn acknowledgements_taken(ack: &AckSender) -> Result<(), Status> {
+    let tally = &ack.tally;
+    let room = async {
+        while tally.untaken.load(Ordering::SeqCst) >= UNTAKEN_MOST {
+            tally.taken.notified().await;
+        }
+    };
+    tokio::select! {
+        biased;
+        () = room => Ok(()),
+        () = ack.responses.closed() => Ok(()),
+        () = tokio::time::sleep(UNTAKEN_WAIT) => Err(Status::resource_exhausted(format!(
+            "{UNTAKEN_MOST} acknowledgements wait to be sent and the sender took none in {} s: read them while sending; \
+             what they cover is stored, and what follows is to be sent again",
+            UNTAKEN_WAIT.as_secs()
+        ))),
+    }
+}
+
 impl Ingest {
     /// A `DoPut` stream ended, with `status` (`None`: cleanly, once the request had ended). One line
     /// on stderr per ended stream (lane AD2; until Nov 21, 2026 only a stream that ended in an error
@@ -154,6 +181,9 @@ impl Ingest {
         let mut queued_charge = Reservation::default();
         let mut ended = false;
         loop {
+            if !ended {
+                acknowledgements_taken(ack).await?;
+            }
             let message = match queued.take() {
                 Some(message) => {
                     queued_charge.release();

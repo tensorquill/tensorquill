@@ -497,3 +497,58 @@ async fn a_batch_refused_for_the_quota_forgets_no_row_that_comes_again() {
         assert!(entry.get("rows_not_newer").is_none(), "stored: {stored}: {entry}");
     }
 }
+
+/// `sent` store questions, each of which the server answers, on a stream whose sender reads no answer, with an
+/// HTTP/2 window of 64 KiB, so that few answers are on their way to it; given back once the server reads no more.
+async fn questions_unread(server: &TestServer, sent: usize) -> Put {
+    let endpoint = Channel::from_shared(server.address.clone()).unwrap();
+    let channel = endpoint.initial_stream_window_size(65_535).connect().await.unwrap();
+    let put = open_over(channel, RUN, 0, None, schema()).await;
+    let question = v3_metadata(RUN, 0, 0, 0, 0).to_string();
+    for _ in 0..sent {
+        send_empty(&put, question.clone());
+    }
+    let (mut read, mut since) = (0, std::time::Instant::now());
+    while read <= sent as u64 && since.elapsed() < Duration::from_secs(2) {
+        let now = server.ingest.messages_received();
+        if now > read {
+            (read, since) = (now, std::time::Instant::now());
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    put
+}
+
+/// The server reads no more of a sender that reads none of its acknowledgements once enough of them wait, and goes on
+/// when the sender reads, with every batch answered. Until Dec 22, 2026 it read on and kept an answer for every batch.
+#[tokio::test]
+async fn a_sender_that_reads_no_acknowledgement_is_read_no_further_until_it_does() {
+    const SENT: usize = 6000;
+    let server = start_on(TestStore::new(), manual(), None).await;
+    let put = questions_unread(&server, SENT).await;
+    let read = server.ingest.messages_received() as usize;
+    assert!(
+        read < SENT / 2,
+        "{read} messages read of a sender that reads no answer, an answer kept for each"
+    );
+    assert_eq!(put.finish().await, vec![0; SENT]);
+}
+
+/// A sender that goes on reading none of its acknowledgements is ended with a status that says so, after those that
+/// wait, so that its stream does not hold its share of the receive budget for good.
+#[tokio::test]
+async fn a_sender_that_never_reads_its_acknowledgements_is_ended() {
+    const SENT: usize = 6000;
+    let server = start_on(TestStore::new(), manual(), None).await;
+    let mut put = questions_unread(&server, SENT).await;
+    until_within("the stream's end", SLOW_BOUND, || server.ingest.stream_errors() == 1).await;
+    let mut answers = 0;
+    let ended = loop {
+        match put.ack().await {
+            Ok(_) => answers += 1,
+            Err(code) => break code,
+        }
+    };
+    assert_eq!(ended, Code::ResourceExhausted);
+    assert!((1000..SENT / 2).contains(&answers), "{answers} answers");
+}

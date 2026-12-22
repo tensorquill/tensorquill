@@ -45,6 +45,7 @@ struct AckResponse {
     keepalive: Arc<KeepaliveSlot>,
     ended: Option<oneshot::Sender<bool>>,
     held: Arc<AtomicBool>,
+    tally: Arc<StreamTally>,
 }
 
 impl futures::Stream for AckResponse {
@@ -64,6 +65,10 @@ impl futures::Stream for AckResponse {
                 };
             }
         };
+        if let Some(Ok(_)) = &next {
+            self.tally.untaken.fetch_sub(1, Ordering::SeqCst);
+            self.tally.taken.notify_one();
+        }
         if next.is_none() {
             if let Some(ended) = self.ended.take() {
                 let _ = ended.send(true);
@@ -163,23 +168,25 @@ impl FlightService for IngestService {
         let (ended, response_ended) = oneshot::channel();
         let response_held = Arc::new(AtomicBool::new(true));
         let keepalive: Arc<KeepaliveSlot> = Arc::default();
+        let tally = Arc::new(StreamTally {
+            acknowledged: std::sync::atomic::AtomicI64::new(-1),
+            told: std::sync::atomic::AtomicI64::new(-1),
+            claimed: std::sync::atomic::AtomicI64::new(-1),
+            accepted: std::sync::atomic::AtomicI64::new(-1),
+            ..StreamTally::default()
+        });
         let response = AckResponse {
             acks: UnboundedReceiverStream::new(acks),
             keepalive: keepalive.clone(),
             ended: Some(ended),
             held: response_held.clone(),
+            tally: tally.clone(),
         };
         let ack = AckSender {
             id: NEXT_ACK.fetch_add(1, Ordering::SeqCst),
             responses,
             keepalive,
-            tally: Arc::new(StreamTally {
-                acknowledged: std::sync::atomic::AtomicI64::new(-1),
-                told: std::sync::atomic::AtomicI64::new(-1),
-                claimed: std::sync::atomic::AtomicI64::new(-1),
-                accepted: std::sync::atomic::AtomicI64::new(-1),
-                ..StreamTally::default()
-            }),
+            tally,
             idle_release: false,
         };
         tokio::spawn(async move {
