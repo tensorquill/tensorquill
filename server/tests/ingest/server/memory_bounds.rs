@@ -296,3 +296,28 @@ fn a_decoded_batch_keeps_nothing_of_the_message_around_its_body() {
     assert_eq!(decoded[0].step_rows[0].1, rows);
     assert!(message.is_unique(), "the rows keep the message their body came in");
 }
+
+/// The rows of a batch that belong to another attempt keep nothing of the rows stored already: here one small row after
+/// one of 8 MiB. Until Dec 22, 2026 each was a slice of the batch, so the small row kept all of it, charged 305 bytes.
+#[tokio::test]
+async fn a_row_waiting_after_its_batch_was_cut_by_attempt_keeps_nothing_of_the_rows_stored() {
+    let server = start_on(TestStore::new(), manual(), None).await;
+    let rows = attempt_batch(&[(1, 0), (2, 0)]);
+    let mut columns = rows.columns().to_vec();
+    let text = StringArray::from(vec!["x".repeat(8 << 20), "{}".to_string()]);
+    let wide = text.values().clone();
+    *columns.last_mut().unwrap() = Arc::new(text);
+    let rows = proved(&RecordBatch::try_new(attempt_schema(), columns).unwrap(), 0, 20);
+    let mut folder = server.ingest.folder_rows(RUN, 0).unwrap();
+    folder
+        .put(rows, v3_metadata(RUN, 0, 0, 20, 2).to_string().as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(server.ingest.held(RUN, 0).map(|held| held.rows), Some(1));
+    assert_eq!(
+        wide.strong_count(),
+        1,
+        "the row waiting keeps the 8 MiB of the row stored"
+    );
+    assert!(server.ingest.buffered_bytes() < 16 << 10);
+}
