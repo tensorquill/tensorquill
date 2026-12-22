@@ -18,7 +18,7 @@
 //! tick, so a store or a disk that keeps failing is read once a tick and not in a loop. A panic is
 //! caught there, so the thread lives on; the server joins the thread when it stops.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -574,6 +574,8 @@ fn apply_event(
     Ok(())
 }
 
+/// A run as read from the store. An object whose name gives no range is passed over: no server wrote it, and the store
+/// path does not count it.
 fn apply_snapshot(transaction: &Transaction<'_>, memo: &mut Memo, snapshot: &RunSnapshot) -> rusqlite::Result<()> {
     let stamp = Stamp {
         seq: snapshot.read_seq,
@@ -596,10 +598,10 @@ fn apply_snapshot(transaction: &Transaction<'_>, memo: &mut Memo, snapshot: &Run
             put_report(transaction, memo, run_id, rank.rank, report, stamp)?;
         }
         for object in &rank.objects {
-            let last_step = match object.family {
-                ObjectFamily::Part => object.range.map(|(_, last)| last),
-                ObjectFamily::Scalars => None,
+            let Some((_, last)) = object.range else {
+                continue;
             };
+            let last_step = (object.family == ObjectFamily::Part).then_some(last);
             put_file(
                 transaction,
                 object.location.as_ref(),
@@ -665,7 +667,8 @@ fn put_manifest(
 
 /// The run's status and its ranks' entries, when its message comes later than the one held. An entry
 /// whose rank is not a number in the range of an `i32` (every rank the server takes is below 100,000) is
-/// left out, so one bad entry cannot fail a page of runs or ranks.
+/// left out, so one bad entry cannot fail a page of runs or ranks; of two entries of one rank the last stands. The
+/// run's last step is that of the entries kept, as the store path gives it.
 fn put_status(
     transaction: &Transaction<'_>,
     memo: &mut Memo,
@@ -678,11 +681,14 @@ fn put_status(
         return Ok(());
     }
     let written = integer(status.get("written_at_ms"));
-    let ranks = status.get("ranks").and_then(Json::as_array).unwrap_or(&[]);
-    let last_step = ranks
+    let ranks: BTreeMap<i32, &Json> = status
+        .get("ranks")
+        .and_then(Json::as_array)
+        .unwrap_or(&[])
         .iter()
-        .filter_map(|rank| rank.get("last_step").and_then(Json::as_exact_i64))
-        .max();
+        .filter_map(|entry| Some((i32::try_from(integer(entry.get("rank"))?).ok()?, entry)))
+        .collect();
+    let last_step = ranks.values().filter_map(|entry| integer(entry.get("last_step"))).max();
     transaction
         .prepare_cached(
             "INSERT INTO runs (run_id, world_size, state, last_step, status_written_ms) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -706,14 +712,7 @@ fn put_status(
         "INSERT OR REPLACE INTO ranks (run_id, rank, state, severity, owner_attempt, last_step, end_state, host, status_json)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
     )?;
-    for (at, entry) in ranks.iter().enumerate() {
-        let Some(rank) = entry
-            .get("rank")
-            .and_then(Json::as_exact_i64)
-            .and_then(|rank| i32::try_from(rank).ok())
-        else {
-            continue;
-        };
+    for (rank, entry) in ranks {
         statement.execute(params![
             run_id,
             rank,
@@ -723,7 +722,7 @@ fn put_status(
             integer(entry.get("last_step")),
             as_text(entry.get("end_state")),
             string(entry.get("host")),
-            document.entry_text("ranks", at).unwrap_or_else(|| entry.text())
+            entry.text()
         ])?;
     }
     Ok(())

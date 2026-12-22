@@ -19,6 +19,7 @@ use crate::read::Json;
 
 use super::events::{now_ms, Message, Shared};
 use crate::storage::{RankObject, Storage};
+use crate::watchdog::MAX_RANKS;
 
 /// Bound on cached `watchdog.json` documents held across runs while `sweep` sorts newest-first.
 /// Above this byte budget, `sweep` keeps only `(run_id, written_at_ms)` and re-reads the status when streaming that run.
@@ -228,7 +229,8 @@ pub(crate) async fn sweep(storage: Storage, sender: mpsc::Sender<Message>, share
     let _ = sender.send(Message::Done { full, drops_through }).await;
 }
 
-/// One run's objects, its status already read.
+/// One run's objects, its status already read. A folder of a rank no run can have is passed over, as the store path
+/// passes over it.
 async fn read_run(
     storage: &Storage,
     shared: &Shared,
@@ -244,6 +246,9 @@ async fn read_run(
         .map(|(doc, _)| doc);
     let mut ranks = Vec::new();
     for rank in storage.list_ranks(run_id).await? {
+        if !(0..MAX_RANKS).contains(&rank) {
+            continue;
+        }
         ranks.push(RankSnapshot {
             rank,
             report: read_doc(storage, &["runs", run_id, &format!("rank={rank}"), "incidents.json"])

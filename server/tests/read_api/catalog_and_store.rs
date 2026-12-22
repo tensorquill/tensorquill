@@ -832,6 +832,97 @@ async fn odd_stores_give_the_same_bytes_on_both_paths() {
     catalog.stop().await;
 }
 
+/// What only a store edited by hand holds gives the same bytes on both paths: a status entry with no rank or one that
+/// names a rank a second time, the folder of a rank no run can have, a Parquet object whose name gives no range, an
+/// empty run folder. Until Dec 22, 2026 the catalog counted each of the first three, and answered `200` for the last
+/// where the store answers `404`.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let store_dir = dir.path().join("store");
+    std::fs::create_dir_all(&store_dir).unwrap();
+    std::fs::write(store_dir.join("store.json"), br#"{"store_id": "0123abcd"}"#).unwrap();
+    let status = |run: &str, ranks: Value| {
+        put(
+            &store_dir,
+            &format!("runs/{run}/watchdog.json"),
+            &json!({"written_at_ms": 5, "summary": "finished", "ranks": ranks}),
+        );
+    };
+    let object = |relative: &str| {
+        let path = store_dir.join(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, b"").unwrap();
+    };
+    status("no-rank", json!([{"rank": 0, "last_step": 5}, {"last_step": 99}]));
+    status(
+        "rank-twice",
+        json!([{"rank": 0, "last_step": 99}, {"rank": 0, "last_step": 5}]),
+    );
+    status("ranks-no-run-has", json!([{"rank": 0, "last_step": 5}]));
+    for rank in [-1, 100_000] {
+        put(
+            &store_dir,
+            &format!("runs/ranks-no-run-has/rank={rank}/incidents.json"),
+            &json!({"attempt": 1, "last_step": 9, "incidents": [{"kind": "non_finite", "class": "critical", "step": 1}]}),
+        );
+    }
+    status("no-range", json!([]));
+    object("runs/no-range/rank=3/attempt=1/part-x.parquet");
+    object("runs/no-range/rank=4/attempt=1/scalars-1.parquet");
+    std::fs::create_dir_all(store_dir.join("runs/empty")).unwrap();
+    let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(local.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&store_dir))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let indexed =
+        listen(Api::new(config(), local.clone(), "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader()))))
+            .await;
+    let plain = listen(Api::new(config(), local.clone(), "".into())).await;
+    let mut differ = Vec::new();
+    for run in ["no-rank", "rank-twice", "ranks-no-run-has", "no-range", "empty"] {
+        for path in ["", "/ranks", "/incidents"].map(|below| format!("/v1/runs/{run}{below}")) {
+            let (from_catalog, from_store) = (
+                raw_status_body(indexed, &path).await,
+                raw_status_body(plain, &path).await,
+            );
+            if from_catalog != from_store {
+                differ.push(format!("{path}: catalog {from_catalog:?}, store {from_store:?}"));
+            }
+        }
+    }
+    let (from_catalog, from_store) = (get(indexed, "/v1/runs").await, get(plain, "/v1/runs").await);
+    catalog.stop().await;
+    assert!(differ.is_empty(), "{differ:#?}");
+    assert_eq!(from_catalog, from_store);
+    let brief: Vec<Value> = from_store.1["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|run| json!([run["run_id"], run["ranks"], run["last_step"], run["incidents"]]))
+        .collect();
+    assert_eq!(
+        json!(brief),
+        json!([
+            ["no-range", 0, null, {}],
+            ["no-rank", 1, 5, {}],
+            ["rank-twice", 1, 5, {}],
+            ["ranks-no-run-has", 1, 5, {}],
+            ["empty", 0, null, {}],
+        ])
+    );
+}
+
 /// Round six, item 10: what a store holds that cannot be read as what a route needs gives the same bytes
 /// on both paths, and never a 500: a truncated watchdog.json, a broken incidents.json, a part that is not
 /// Parquet, a part and a run folder that are symbolic links.

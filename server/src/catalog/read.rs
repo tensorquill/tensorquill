@@ -403,6 +403,9 @@ impl CatalogReader {
     /// `/v1/runs/{run_id}`; none for a run the catalog does not hold.
     pub fn run(&self, run_id: &str) -> Result<Option<RunDetail>, ReadError> {
         self.read(|transaction| {
+            if !has_run(transaction, run_id)? {
+                return Ok(None);
+            }
             let Some(summary) = run_summary(transaction, run_id)? else {
                 return Ok(None);
             };
@@ -521,9 +524,18 @@ fn checked_limit(name: &'static str, limit: usize, default: usize, max: usize) -
     }
 }
 
+/// Whether the catalog holds anything of the run beside its name. Of one it knows by name alone (an empty folder under
+/// `runs/`, a rank whose `attempts.json` came first) the store says whether it is a run; the listing names it either
+/// way, as the store path's does.
 fn has_run(transaction: &rusqlite::Transaction<'_>, run_id: &str) -> rusqlite::Result<bool> {
     transaction
-        .prepare_cached("SELECT 1 FROM runs WHERE run_id = ?1")?
+        .prepare_cached(
+            "SELECT 1 FROM runs WHERE run_id = ?1
+               AND (manifest_json IS NOT NULL OR state IS NOT NULL OR status_written_ms IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM ranks WHERE run_id = ?1)
+                    OR EXISTS (SELECT 1 FROM reports WHERE run_id = ?1)
+                    OR EXISTS (SELECT 1 FROM files WHERE run_id = ?1))",
+        )?
         .query_row([run_id], |_| Ok(()))
         .optional()
         .map(|found| found.is_some())
