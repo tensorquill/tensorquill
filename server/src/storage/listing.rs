@@ -9,7 +9,7 @@ use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
 use futures::{StreamExt, TryStreamExt};
 use object_store::path::Path;
-use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
+use object_store::{ListResult, ObjectMeta, ObjectStore, ObjectStoreExt};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
 use crate::ledger::LEDGER_FOLDER;
@@ -70,12 +70,19 @@ pub struct RankObject {
 const FOLDERS_AT_ONCE: usize = 8;
 
 /// Every object under a rank's folder `dir` but its attempts' ledger entries (`attempt=<a>/ledger/`), which are about
-/// as many as its parts and which no caller takes: the rank's folder listed alone, then each folder in it by
-/// [`list_attempt`].
+/// as many as its parts and which no caller takes: the rank's folder listed alone, then each attempt's folder in it by
+/// [`list_attempt`] and any other whole.
 pub(crate) async fn list_rank(store: &dyn ObjectStore, dir: &Path) -> Result<Vec<ObjectMeta>, object_store::Error> {
-    let listed = store.list_with_delimiter(Some(dir)).await?;
+    let listed = list_alone(store, dir).await?;
     let below: Vec<Vec<ObjectMeta>> = futures::stream::iter(listed.common_prefixes)
-        .map(|folder| async move { list_attempt(store, &folder).await })
+        .map(|folder| async move {
+            let attempt = folder.filename().and_then(|name| name.strip_prefix("attempt="));
+            if attempt.is_some_and(|attempt| attempt.parse::<i64>().is_ok()) {
+                list_attempt(store, &folder).await
+            } else {
+                store.list(Some(&folder)).try_collect().await
+            }
+        })
         .buffered(FOLDERS_AT_ONCE)
         .try_collect()
         .await?;
@@ -87,7 +94,7 @@ pub(crate) async fn list_rank(store: &dyn ObjectStore, dir: &Path) -> Result<Vec
 /// Every object under an attempt's folder `dir` but those of its `ledger/`: the folder listed alone, then any other
 /// folder in it whole.
 pub(super) async fn list_attempt(store: &dyn ObjectStore, dir: &Path) -> Result<Vec<ObjectMeta>, object_store::Error> {
-    let listed = store.list_with_delimiter(Some(dir)).await?;
+    let listed = list_alone(store, dir).await?;
     let mut objects = listed.objects;
     for folder in listed.common_prefixes {
         if folder.filename() != Some(LEDGER_FOLDER) {
@@ -95,6 +102,16 @@ pub(super) async fn list_attempt(store: &dyn ObjectStore, dir: &Path) -> Result<
         }
     }
     Ok(objects)
+}
+
+/// What lies directly in the folder `dir`. One that lists as empty is listed whole as well: on a local disk a folder
+/// that can be listed but not searched (mode 644) lists as empty, and only the walk into a folder below it fails.
+async fn list_alone(store: &dyn ObjectStore, dir: &Path) -> Result<ListResult, object_store::Error> {
+    let mut listed = store.list_with_delimiter(Some(dir)).await?;
+    if listed.objects.is_empty() && listed.common_prefixes.is_empty() {
+        listed.objects = store.list(Some(dir)).try_collect().await?;
+    }
+    Ok(listed)
 }
 
 impl Storage {
