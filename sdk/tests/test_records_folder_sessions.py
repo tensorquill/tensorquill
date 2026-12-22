@@ -7,6 +7,7 @@ import os
 import signal
 import subprocess
 import sys
+import time
 
 import pytest
 
@@ -81,6 +82,46 @@ def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its
         assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [40] * world + [20] * (4 - world))
         until(lambda: said()[0] == "finished", 10)
         assert said() == ("finished", world, list(range(world)), [])
+
+
+@pytest.mark.parametrize("way", ["records", "send"])
+def test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run(tmp_path, way):
+    """The server read the job of four live and was stopped before its ranks 2 and 3 wrote their last lines. What was left
+    is read, or sent, once two ranks started again have closed: beside a run manifest that says a world of two."""
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+
+    def wrote(rank, steps, attempt, world):
+        (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": world}))
+        with (folder / f"job.rank{rank}.jsonl").open("a") as out:
+            out.write(lines("job", steps, rank=rank, attempt=attempt))
+
+    def said():
+        found = status(store, "job")
+        return found["summary"], found["world_size"], [rank["rank"] for rank in found["ranks"]]
+
+    quick = "--silent-seconds 2 --critical-seconds 4 --start-seconds 2 --silent-factor 0".split()
+    first = int(time.time() * 1000)  # as a session's attempt is taken: the server sees it live a moment later
+    for rank in range(4):
+        wrote(rank, range(20), first + rank, 4)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [20] * 4 and len(said()[2]) == 4)
+        stop(server)
+    assert said()[1] == 4
+    for rank in (2, 3):
+        wrote(rank, range(20, 25), first + rank, 4)
+    second = int(time.time() * 1000)
+    for rank in (0, 1):
+        wrote(rank, range(20, 40), second + rank, 2)
+        end_marker(folder, "job", (folder / f"job.rank{rank}.jsonl").stat().st_size, attempt=second + rank, rank=rank)
+    with Server(store, tmp_path / "state", *quick, records=folder if way == "records" else None) as server:
+        if way == "send":
+            done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(folder), "--endpoint", server.endpoint],
+                                  capture_output=True, text=True, timeout=120)
+            assert done.returncode == 0, done.stdout + done.stderr
+        assert until(lambda: [len(stored(store, "job", rank)) for rank in range(4)] == [40, 40, 25, 25])
+        until(lambda: said()[0] == "finished", 10)
+        assert said() == ("finished", 2, [0, 1])
 
 
 def test_the_manifest_of_a_session_started_after_a_killed_one_is_stored_with_its_rows(tmp_path):

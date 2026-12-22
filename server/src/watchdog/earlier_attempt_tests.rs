@@ -493,6 +493,36 @@ fn an_old_ranks_file_sent_again_leaves_the_finished_smaller_job_finished() {
     assert_eq!(read(&status(&again, at(t0, 1000))), json!(["finished", 2, [0, 1], []]));
 }
 
+/// The server watched the larger job and had not read the last lines of its ranks 2 and 3 when it was killed, or was itself
+/// stopped then. They are read once the folder holds the smaller job's run manifest, so their batch says its size.
+#[test]
+fn the_last_rows_of_a_rank_of_the_larger_job_do_not_take_back_the_size_it_said() {
+    let t0 = Instant::now();
+    let killed = Watchdog::new(config());
+    for (rank, attempt) in (0..4).zip(FIRST) {
+        steps(&killed, rank, attempt, attempt + 2_000, Some(4), at(t0, 1));
+        killed.stream_ended(&key(rank), false, at(t0, 10));
+    }
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &status(&killed, at(t0, 11)), at(t0, 12)), Ok(true));
+    for rank in 0..4 {
+        again.load_order(&key(rank), killed.order(&key(rank)), at(t0, 12));
+    }
+    for (dog, stopped) in [(killed, false), (again, true)] {
+        for (rank, attempt) in (0..4).zip(FIRST).skip(2) {
+            dog.batch(&key(rank), attempt, Some(14), Some(2), at(t0, 13));
+        }
+        for (rank, attempt) in (0..2).zip(SECOND) {
+            steps(&dog, rank, attempt, attempt + 2_000, Some(2), at(t0, 14));
+        }
+        assert_eq!(
+            read(&status(&dog, at(t0, 15))),
+            json!(["active", 2, [0, 1], []]),
+            "the server was stopped in between: {stopped}"
+        );
+    }
+}
+
 /// Processes that share no process group each say a world of one. All of them started again, their files read after both
 /// sessions, and one of them started again while the server watched the others go on: every one is still judged.
 #[test]
