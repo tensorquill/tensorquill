@@ -339,7 +339,10 @@ function ambiguousStep(repeat, step) {
 export function incidentRows(run, incidents) {
   const repeats = new Map();
   const updates = new Map();
+  const keyCounts = new Map();
   for (const incident of incidents) {
+    const key = incidentKey(incident);
+    keyCounts.set(key, (keyCounts.get(key) || 0) + 1);
     if (incident.kind === "repeated_steps") repeats.set(incident.rank, incident);
     if (!BATCH_KINDS.includes(incident.kind)) continue;
     const coordinate = [incident.rank, incident.batch?.attempt, incident.step];
@@ -352,6 +355,7 @@ export function incidentRows(run, incidents) {
   const grouped = new Map();
   for (const members of updates.values()) {
     if (members.length < 2 || new Set(members.map((item) => item.kind)).size !== members.length) continue;
+    if (members.some((item) => keyCounts.get(incidentKey(item)) !== 1)) continue;
     const first = members[0];
     if (ambiguousStep(repeats.get(first.rank), first.step)) continue;
     const support = new Set(members.map(supportingBatch));

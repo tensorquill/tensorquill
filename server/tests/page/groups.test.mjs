@@ -193,5 +193,9 @@ export const tests = {
     }
     assert.equal(rows(activation, finding("hardware_errors"), finding("grad_spike", { step: 11 })).length, 3);
     assert.equal(rows(activation, { ...gradient, batch: undefined }).length, 2);
+    const named = { ...gradient, parameter: "9:z" };
+    const collision = { rank: 0, kind: "grad_spike:10", step: 9, parameter: "z~attempt=101" };
+    assert.equal(L.incidentKey(named), L.incidentKey(collision));
+    assert.equal(rows(collision, activation, named).length, 3);
   },
 };
