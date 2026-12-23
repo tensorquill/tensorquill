@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import time
 from pathlib import Path
 
@@ -286,13 +289,18 @@ def test_overlapping_unbound_watches_do_not_assign_another_models_loss():
     assert sum("ambiguous" in str(w.message) for w in caught) == 1
 
 
+_ONE_OF_TWO_SKIPPED = {"planned": 2, "attempted": 2, "before_session": 0, "recorded": 2,
+                       "applied": 1, "skipped": 1, "partly_skipped": 0, "unknown": 0}
+
+
 def test_accelerate_scaled_boundaries():
     accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
     accelerator.scaler = torch.amp.GradScaler("cpu", init_scale=16.)
     model = nn.Linear(1, 1)
     model, opt = accelerator.prepare(model, torch.optim.SGD(model.parameters(), lr=0.1))
     sink = tensorquill.MemorySink()
-    with tensorquill.init(model, sink=sink, scaler=accelerator.scaler) as session:
+    with tensorquill.init(model, sink=sink, scaler=accelerator.scaler,
+                          batch_plan={"microbatches": 2, "tail": "flush", "updates": 2}) as session:
         watch_accelerator(session, loss_name=None)
         for i in range(4):
             with accelerator.accumulate(model):
@@ -303,6 +311,31 @@ def test_accelerate_scaled_boundaries():
                 assert session.next_step == (i + 1) // 2
                 assert torch.equal(before, model.weight) == (i != 3)
     assert [r["step_skipped"] for r in sink.records] == [True, False]
+    block = ev.build_evidence(sink.records)["batch_plan"]
+    assert block["updates"] == _ONE_OF_TWO_SKIPPED
+    assert block["categories"]["grouping"]["not_checked"] == ["batch_count_unknown"]  # an unbound watch counts nothing
+    assert block["categories"]["grouping"]["state"] == "unavailable"
+    assert "batch_plan_mismatch" not in [i["kind"] for i in ev.build_evidence(sink.records)["incidents"]]
+
+
+def test_accelerate_sync_is_not_an_applied_update():
+    """A loop that reports every sync as an applied update does not hide the one its scaler skipped."""
+    accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
+    accelerator.scaler = torch.amp.GradScaler("cpu", init_scale=16.)
+    model = nn.Linear(1, 1)
+    model, opt = accelerator.prepare(model, torch.optim.SGD(model.parameters(), lr=0.1))
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, auto_step=False, scaler=accelerator.scaler,
+                          batch_plan={"microbatches": 2, "tail": "flush", "updates": 2}) as session:
+        for i in range(4):
+            with accelerator.accumulate(model):
+                accelerator.backward(model(torch.ones(1, 1)).sum() * (float("inf") if i == 0 else 1.))
+                opt.step()
+                if accelerator.sync_gradients:
+                    session.step(skipped=False, microbatches=2)
+                opt.zero_grad()
+    assert [(r["step_skipped"], r.get("step_skipped_by")) for r in sink.records] == [(True, "scaler"), (False, None)]
+    assert ev.build_evidence(sink.records)["batch_plan"]["updates"] == _ONE_OF_TWO_SKIPPED
 
 
 def test_accelerate_bound_backward_count():
@@ -310,7 +343,8 @@ def test_accelerate_bound_backward_count():
     other, second, opt = _setup(accumulate=2)
     sink, peer = tensorquill.MemorySink(), tensorquill.MemorySink()
     loader = accel.prepare(torch.utils.data.DataLoader(torch.randn(5, 4), batch_size=1))
-    with tensorquill.init(model, sink=sink) as session, tensorquill.init(second, sink=peer) as two:
+    plan = {"microbatches": 2, "tail": "flush", "rows": 2, "updates": 3}
+    with tensorquill.init(model, sink=sink, batch_plan=plan) as session, tensorquill.init(second, sink=peer) as two:
         watch_accelerator(session, accelerator=accel, count_microbatches=True, loss_name=None)
         watch_accelerator(two, accelerator=other)
         with session.not_a_step():
@@ -323,6 +357,160 @@ def test_accelerate_bound_backward_count():
     assert [r.get("microbatches") for r in sink.records] == [2, 2, 1]
     assert all("train/loss" not in r.get("scalars", {}) for r in sink.records)
     assert len(peer.records) == 1 and "microbatches" not in peer.records[0]
+    # Counts alone settle the total. They name no rows, and no end of a pass for the short last update.
+    block = ev.build_evidence(sink.records)["batch_plan"]
+    assert block["categories"]["total_updates"]["state"] == "matched"
+    assert block["categories"]["grouping"]["not_checked"] == ["batch_pass_unknown"]
+    assert block["categories"]["units"]["not_checked"] == ["batch_units_unknown"]
+    assert {block["categories"][name]["state"] for name in ("grouping", "units")} == {"unavailable"}
+    assert "batch_plan_mismatch" not in [i["kind"] for i in ev.build_evidence(sink.records)["incidents"]]
+    assert (block["observed"]["microbatches"], block["observed"]["rows"]) == (5, None)
+
+
+def _plan_pair(tmp_path, case):
+    """The records files of an Accelerate loop under a declared plan and of its plain twin."""
+    worker = Path(__file__).with_name("_accelerate_plan.py").resolve()
+    env = os.environ.copy()
+    env["PYTHONPATH"] = os.pathsep.join([str(worker.parents[1] / "src"), env.get("PYTHONPATH", "")])
+    actual, plain = (tmp_path / side / "twins.rank0.jsonl" for side in ("accelerate", "plain"))
+    subprocess.run([sys.executable, worker, case, actual, plain], cwd=tmp_path, env=env, check=True, timeout=120)
+    return actual, plain
+
+
+# `groups` holds the microbatches, rows, examples and proven pass end of each update. `observed` is the first three in
+# all. `unlike` names each comparison that is not matched, by its state or by why it was not made.
+_WHOLE_PASS = [(2, 4, None, False), (2, 4, None, False), (1, 1, None, True)]
+_PLAN_CASES = {
+    "declared": dict(microbatches=[2, 2, 1], groups=_WHOLE_PASS, observed=[5, 9, None], outcomes={"unknown": 3}),
+    "scaled": dict(microbatches=[2, 2, 1], groups=_WHOLE_PASS, observed=[5, 9, None],
+                   outcomes={"applied": 2, "skipped": 1}, skipped=[True, False, False]),
+    "restored": dict(microbatches=[2, 1], groups=_WHOLE_PASS[1:], observed=[3, 5, None], outcomes={"unknown": 2},
+                     before=1),
+    "packed": dict(microbatches=[2, 2, 1], groups=[(2, 4, 8, False), (2, 4, 8, False), (1, 1, 3, True)],
+                   observed=[5, 9, 19], outcomes={"unknown": 3}),
+    "stopped": dict(microbatches=[2, 1], groups=[(2, 4, None, False), (1, 2, None, False)], observed=[3, 6, None],
+                    outcomes={"unknown": 2}, incidents=[("total_updates", 3, 2)],
+                    unlike={"grouping": ["batch_pass_unknown"], "units": ["batch_pass_unknown"],
+                            "total_updates": "mismatch"}),
+    "counted": dict(microbatches=[2, 2, 1], groups=[], observed=[5, None, None], outcomes={"unknown": 3},
+                    unlike={"grouping": ["batch_pass_unknown"], "units": ["batch_units_unknown"]}),
+}
+
+
+@pytest.mark.parametrize("case", _PLAN_CASES)
+def test_accelerate_declared_plan_matches_plain_loop(tmp_path, case):
+    """Under one declared plan an Accelerate loop and a plain one write the same records, in order and in every field,
+    and both readers of the file judge the plan alike. Without a scaler's verdict a sync is an update whose outcome is
+    unknown, never an applied one."""
+    from tensorquill.mcp_source import Source
+    from test_integration_twins import assert_same_records
+
+    expected = _PLAN_CASES[case]
+    before, count = expected.get("before", 0), len(expected["microbatches"])
+    actual, plain = _plan_pair(tmp_path, case)
+    rows = assert_same_records(actual, plain)
+    assert [row["step"] for row in rows] == list(range(before, before + count))
+    assert [row["microbatches"] for row in rows] == expected["microbatches"]
+    assert all("microbatches_noted" not in row for row in rows)
+    assert [row.get("step_skipped") for row in rows] == expected.get("skipped", [None] * count)
+    assert [(group["n"], group["rows"], group["examples"], group.get("end", False))
+            for row in rows for group in row["batch_units"]["groups"]] == expected["groups"]
+
+    evidence = ev.build_evidence(actual)
+    block = evidence["batch_plan"]
+    assert Source(actual).capture_evidence(actual, 0)["batch_plan"] == block
+    assert block["updates"] == {
+        "planned": 3, "attempted": before + count, "before_session": before, "recorded": count,
+        "applied": 0, "skipped": 0, "partly_skipped": 0, "unknown": 0, **expected["outcomes"]}
+    unlike = expected.get("unlike", {})
+    assert {name: found.get("not_checked", found["state"]) for name, found in block["categories"].items()} == {
+        "grouping": "matched", "units": "matched", "total_updates": "matched", "plan_inconsistent": "matched", **unlike}
+    # The codes of a gap stay when its category reads mismatch, so the state is asserted apart from them. The real
+    # mismatch of a stopped loop's total hides no gap.
+    assert {found["state"] for found in block["categories"].values() if "not_checked" in found} == (
+        {"unavailable"} if unlike else set())
+    assert evidence["kind_checks"]["batch_plan_mismatch"]["value"] == ("unavailable" if unlike else "checked")
+    assert [block["observed"][unit] for unit in ("microbatches", "rows", "examples")] == expected["observed"]
+    assert block["tails"] == {"legitimate": int(not unlike), "unresolved": int(bool(unlike))}
+    assert [(found["category"], found["planned"], found["observed"]) for found in evidence["incidents"]
+            if found["kind"] == "batch_plan_mismatch"] == expected.get("incidents", [])
+
+    if case == "restored":
+        assert rows[0]["resume_position"]["source"] == "tensorquill" and "load" in rows[0]["checkpoint"]
+        first = actual.with_name("prefix.jsonl")
+        prefix, = assert_same_records(first, plain.with_name("prefix.jsonl"))
+        assert (prefix["step"], prefix["microbatches"]) == (0, 2) and "save" in prefix["checkpoint"]
+        both = ev.build_evidence(ev.load_records(first) + ev.load_records(actual))["batch_plan"]
+        assert both["updates"] == {**block["updates"], "recorded": 3, "unknown": 3}
+        assert {found["state"] for found in both["categories"].values()} == {"matched"}
+
+
+def test_accelerate_look_ahead_is_not_counted_as_trained(tmp_path):
+    """Accelerate's loader reads one batch ahead. Noted there, the first update holds a batch that it did not train: the
+    twin differs, and the evidence compares neither the groups nor the rows of that update."""
+    from test_integration_twins import assert_same_records
+
+    actual, plain = _plan_pair(tmp_path, "prefetched")
+    with pytest.raises(AssertionError, match="record 0"):
+        assert_same_records(actual, plain)
+    first = ev.load_records(actual)[0]
+    assert (first["microbatches"], first["microbatches_noted"]) == (2, 3)
+    evidence = ev.build_evidence(actual)
+    categories = evidence["batch_plan"]["categories"]
+    assert categories["grouping"]["not_checked"] == ["batch_counts_disagree", "batch_pass_unknown"]
+    assert categories["units"]["not_checked"] == ["batch_counts_disagree", "batch_units_unknown"]
+    # Those codes stay when the update is compared all the same, so what the reader says of it is asserted apart.
+    assert {name: found["state"] for name, found in categories.items()} == {
+        "grouping": "unavailable", "units": "unavailable", "total_updates": "matched", "plan_inconsistent": "matched"}
+    assert not [found for found in evidence["incidents"] if found["kind"] == "batch_plan_mismatch"]
+    assert evidence["kind_checks"]["batch_plan_mismatch"]["value"] == "unavailable"
+    assert evidence["run_state"]["state"] == "degraded"
+
+
+def test_accelerate_prepared_loader_counts_samples_but_not_rows():
+    """A batch with no two-dimensional `input_ids` states no rows. PyTorch's own DataLoader is known to make one row of
+    each sample index, and the wrapper Accelerate prepares is not. Under the wrapper the groups, samples and pass end
+    are those of a plain loop, and the rows are unknown, never a mismatch."""
+    from torch.utils.data import DataLoader
+
+    data, plan = torch.randn(9, 4), {"microbatches": 2, "tail": "flush", "rows": 4, "updates": 3}
+    sink, twin = tensorquill.MemorySink(), tensorquill.MemorySink()
+    accel, model, optimizer = _setup(accumulate=2)
+    prepared = accel.prepare(DataLoader(data, batch_size=2))
+    assert isinstance(prepared, DataLoader) and type(prepared) is not DataLoader  # it reports PyTorch's class
+    with tensorquill.init(model, sink=sink, batch_plan=plan) as session:
+        watch_accelerator(session, accelerator=accel, count_microbatches=True, loss_name=None)
+        _loop(accel, model, optimizer, session.watch_loader(prepared))
+
+    plain = nn.Linear(4, 1)
+    sgd = torch.optim.SGD(plain.parameters(), lr=0.01)
+    with tensorquill.init(plain, sink=twin, batch_plan=plan) as session:
+        for index, batch in enumerate(session.watch_loader(DataLoader(data, batch_size=2))):
+            plain(batch).pow(2).mean().backward()
+            session.record_microbatches(index % 2 + 1)
+            if index in (1, 3, 4):
+                sgd.step()
+                sgd.zero_grad()
+
+    groups, known = ([group for r in s.records for group in r["batch_units"]["groups"]] for s in (sink, twin))
+    assert [(g["n"], g["rows"], g["indices"], g.get("end", False)) for g in known] == [
+        (2, 4, 4, False), (2, 4, 4, False), (1, 1, 1, True)]
+    assert groups == [{**group, "rows": None} for group in known]
+    assert [r["microbatches"] for r in sink.records] == [r["microbatches"] for r in twin.records] == [2, 2, 1]
+    assert [r["data"]["batch_hash"] for r in sink.records] == [r["data"]["batch_hash"] for r in twin.records]
+
+    for records, units, codes, rows, check in (
+            (sink.records, "unavailable", ["batch_units_unknown"], None, "unavailable"),
+            (twin.records, "matched", None, 9, "checked")):
+        evidence = ev.build_evidence(records)
+        block = evidence["batch_plan"]
+        assert {name: found["state"] for name, found in block["categories"].items()} == {
+            "grouping": "matched", "units": units, "total_updates": "matched", "plan_inconsistent": "matched"}
+        assert block["categories"]["units"].get("not_checked") == codes
+        assert [block["observed"][unit] for unit in ("microbatches", "rows", "indices")] == [5, rows, 9]
+        assert block["tails"] == {"legitimate": 1, "unresolved": 0}
+        assert evidence["kind_checks"]["batch_plan_mismatch"]["value"] == check
+        assert "batch_plan_mismatch" not in [found["kind"] for found in evidence["incidents"]]
 
 
 def test_accelerate_explicit_log_rows(monkeypatch):
