@@ -178,12 +178,12 @@ def test_capture_adds_no_logit_sized_memory():
     full = 512 * 32768 * 2
 
     def memory(size, peak):
-        return dict(base=4096, peak=peak + 4096,
+        return dict(base=4096, peak=peak + 4096, peaks=[peak + 4096],
                     events=[dict(action="snapshot"), dict(action="alloc", size=size), dict(action="snapshot")])
 
     off, on, ordinary = memory(1024, 2048), memory(1024, 2048 + full//8), memory(full, 2048 + full)
     check_memory([off]*3, on, ordinary)
-    for bad in (memory(full, 2048), memory(2048, 2049 + full//8), dict(on, events=on["events"][:-1])):
+    for bad in (memory(full, 2048), memory(2048, 2049 + full//8), dict(on, peaks=[full, on["peak"]]), dict(on, events=on["events"][:-1])):
         with pytest.raises(AssertionError):
             check_memory([off]*3, bad, ordinary)
     with pytest.raises(AssertionError):
@@ -312,7 +312,7 @@ def test_capture_off_on_match_loss_gradients_updates():
 
     _, terms, grads, weights, *_ = plain()
     trace = dict(losses=terms, gradients=grads, weights=weights, inputs=[1, 2], history=[1],
-                 optimizer=[1], compiles=[0], waits={}, callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu")
+                 optimizer=[1], compiles=[0], waits={}, callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[])
     compare(trace, copy.deepcopy(trace))
     for key in trace:
         changed = copy.deepcopy(trace)
@@ -347,7 +347,7 @@ def test_capture_adds_no_breaks_or_recompiles():
     from _axolotl_cce_run import compare
 
     trace = dict(losses=[1.], weights=[1.], gradients=[1.], optimizer=[1.], inputs=[1], history=[1.],
-                 callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu",
+                 callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[],
                  compiles=[({}, {}, 1)], waits={("rank0/update/1", "cudaStreamSynchronize"): 1})
     for change in (dict(compiles=[({}, {}, 2)]), dict(compiles=[({}, {"new break": 1}, 1)]),
                    dict(waits={("rank0/update/2", "cudaStreamSynchronize"): 1})):

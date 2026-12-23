@@ -13,7 +13,7 @@ in the reports before drawing conclusions about overhead.
 import argparse
 import base64
 from collections import Counter
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import copy
 import hashlib
 from importlib import import_module, metadata, util
@@ -23,6 +23,7 @@ from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from unittest.mock import patch
 
 SDK = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
@@ -141,6 +142,85 @@ def check_weighting(rows, requested):
         assert all("loss_weighting" not in r for r in rows)
 
 
+@contextmanager
+def peaks_across_resets():
+    """Axolotl resets CUDA high water marks when it logs memory."""
+    peaks = []
+    original = torch.cuda.reset_peak_memory_stats
+
+    def reset(device=None):
+        peaks.append(torch.cuda.max_memory_allocated(device))
+        original(device)
+
+    with patch.object(torch.cuda, "reset_peak_memory_stats", reset):
+        yield peaks
+        peaks.append(torch.cuda.max_memory_allocated())
+
+
+def consumed(batch, index, large):
+    """Compare on the model device. Keep just three flags until after training."""
+    ids = batch["input_ids"]
+    n = 512 if large else (24, 40)[index % 2]
+    start = 4 + index * (512 if large else 40)
+    expected = torch.arange(start, start + n, device=ids.device)[None]
+    labels = expected.clone()
+    labels[:, :4] = -100
+    mask = batch["attention_mask"]
+    assert ids.shape == mask.shape == batch["labels"].shape == (1, n)
+    return torch.stack((ids.eq(expected).all(), mask.eq(1).all(), batch["labels"].eq(labels).all()))
+
+
+def stable_history(logs):
+    assert [r["step"] for r in logs if "loss" in r] == list(range(1, 6))
+    assert [r["step"] for r in logs if "train_loss" in r] == [5] and "train_loss" in logs[-1]
+    return [{k: v for k, v in row.items() if k != "train_runtime" and "per_sec" not in k
+             and not k.startswith("memory/")} for row in logs]
+
+
+def check_xformers(operator, sample):
+    result = operator(sample, sample, sample)
+    torch.testing.assert_close(result, sample, rtol=0, atol=0)
+
+
+@contextmanager
+def watch_sort(trace):
+    """Observe Inductor's returned callable without replacing the fork's compiled function."""
+    from cut_cross_entropy import cce
+
+    wrapper = torch._TorchCompileInductorWrapper
+    original = wrapper.__call__
+
+    def compile_graph(self, gm, inputs, **kw):
+        sorts = [n for n in gm.graph.nodes if n.op == "call_function" and n.target is torch.argsort]
+        if not sorts:
+            return original(self, gm, inputs, **kw)
+        node, = sorts
+        stack = node.meta["stack_trace"]
+        assert cce.__file__ in stack and "sort_logit_avg" in stack
+        graph_id = len(trace["sort_graphs"])
+        trace["sort_graphs"].append(trace["active_backward"])
+        trace["sort_sources"].append((stack, gm.code))
+        run = original(self, gm, inputs, **kw)
+
+        def returned(*args):
+            result = run(*args)
+            indices, = result
+            assert indices.dtype == torch.int32 and indices.ndim == 1
+            trace["sort_returns"].append((trace["active_backward"], graph_id, indices.numel()))
+            return result
+        return returned
+
+    with patch.object(wrapper, "__call__", compile_graph):
+        yield
+
+
+def check_sorts(trace, vocab):
+    assert trace["sort_graphs"] == [0], "missing or repeated sort compilation"
+    assert trace["sort_returns"] == [(i, 0, vocab) for i in range(10)], "missing compiled sort execution"
+    assert len(trace["compiles"]) == 5
+    assert all(frames.get("ok", 0) > 0 and unique > 0 for frames, _, unique in trace["compiles"])
+
+
 def check_memory(controls, captured, ordinary):
     assert len(controls) == 3
     peaks = []
@@ -151,7 +231,7 @@ def check_memory(controls, captured, ordinary):
         allocations = [e["size"] for e in events if e["action"] == "alloc"]
         assert allocations and min(allocations) > 0
         assert (max(allocations) >= LOGITS) == (arm is ordinary), "unexpected logits-sized allocation"
-        assert arm["peak"] > arm["base"] >= 0
+        assert arm["peak"] == max(arm["peaks"]) and arm["peak"] > arm["base"] >= 0
         peaks.append(arm["peak"] - arm["base"])
     assert peaks[4] - max(peaks[:3]) >= LOGITS, "ordinary CE allocation control was not visible"
     assert peaks[3] - min(peaks[:3]) <= LOGITS // 8
@@ -196,6 +276,34 @@ def cuda_evidence(file, *, fused, probe):
                 left, previous, _ = phases[f"rank0/checkpoint/{i+1}"]
                 assert end <= left
         assert previous <= phases["rank0/close"][0]
+        # Include logging, callback and loader gaps between the nested ranges.
+        window = phases["rank0/init"][0], phases["rank0/close"][1], phases["rank0/init"][2]
+        attribution = []
+        for table in ("CUPTI_ACTIVITY_KIND_RUNTIME", "CUPTI_ACTIVITY_KIND_DRIVER", "OSRT_API"):
+            host = table == "OSRT_API"
+            correlation = "NULL" if host else "r.correlationId"
+            chains = "OSRT_CALLCHAINS" if host else "CUDA_CALLCHAINS"
+            for name, start, stop, tid, cid, chain in db.execute(
+                f"SELECT s.value,r.start,r.end,r.globalTid,{correlation},r.callchainId FROM {table} r "
+                "JOIN StringIds s ON s.id=r.nameId WHERE r.end>? AND r.start<? AND r.globalTid=?", window
+            ):
+                if not ("Synchronize" in name or "wait" in name.lower() or "mutex_lock" in name
+                        or ("Memcpy" in name and "Async" not in name)):
+                    continue
+                assert host or cid is not None, "missing CUDA correlation"
+                stack = tuple(row[0] for row in db.execute(
+                    f"SELECT s.value FROM {chains} c JOIN StringIds s ON c.symbol=s.id "
+                    "WHERE c.id=? ORDER BY c.stackDepth", (chain,)))
+                assert stack and all(stack), "missing host call site"
+                inside = [(b-a, label) for label, (a, b, _) in phases.items() if a <= start and stop <= b]
+                if inside:
+                    label = min(inside)[1]
+                else:
+                    previous = [(b, label) for label, (_, b, _) in phases.items() if b <= start]
+                    label = "after/" + max(previous, default=(0, "start"))[1]
+                attribution.append(dict(phase=label, api=table, call=name, stack=stack, globalTid=tid,
+                                        process=tid >> 24, correlationId=cid, start=start, end=stop))
+                waits[label, table, name, stack] += 1
         for label, (start, stop, tid) in phases.items():
             params = start, stop, tid
             kernels = list(db.execute(
@@ -214,15 +322,14 @@ def cuda_evidence(file, *, fused, probe):
             if label == "rank0/probe" and isinstance(probe, str):
                 assert kernels
                 assert any("_cce_lse_forward_kernel" in k for _, k in kernels) == (probe == "labelled")
-            for table in ("CUPTI_ACTIVITY_KIND_RUNTIME", "CUPTI_ACTIVITY_KIND_DRIVER", "OSRT_API"):
-                for name, in db.execute(f"SELECT s.value FROM {table} r JOIN StringIds s ON s.id=r.nameId "
-                                        "WHERE r.start>=? AND r.end<=? AND r.globalTid=?", params):
-                    if ("Synchronize" in name or "wait" in name.lower() or "mutex_lock" in name
-                            or ("Memcpy" in name and "Async" not in name)):
-                        waits[label, name] += 1
+            if label.startswith(("rank0/forward/", "rank0/backward/", "rank0/probe")):
+                for cid, name in kernels:
+                    attribution.append(dict(phase=label, kernel=name, correlationId=cid, globalTid=tid,
+                                            process=tid >> 24))
             for _, name in kernels:
                 if "nccl" in name.lower():
                     waits[label, name] += 1
+        file.with_suffix(".calls.json").write_text(json.dumps(attribution, indent=2))
         return dict(waits)
     finally:
         db.close()
@@ -235,7 +342,7 @@ def same(a, b):
 def compare(off, on):
     for key in ("losses", "weights", "gradients", "optimizer"):
         same(off[key], on[key])
-    for key in ("inputs", "history", "compiles", "callbacks", "trainer", "dtype", "device"):
+    for key in ("inputs", "history", "compiles", "callbacks", "trainer", "dtype", "device", "sort_graphs", "sort_returns"):
         assert off[key] == on[key], key
     assert not Counter(on["waits"]) - Counter(off["waits"]), "new training wait or collective"
 
@@ -276,7 +383,6 @@ def __getattr__(name):
             # The next plugin is the example. Add only diagnostic options to
             # its public constructor call, keeping the actual callback class.
             from tensorquill.integrations import huggingface as hf
-            from unittest.mock import patch
 
             create = hf.TensorQuillCallback
 
@@ -317,7 +423,6 @@ def observe(trainer, options, trace):
     from tensorquill.integrations.huggingface import TensorQuillCallback
     from torch._dynamo.utils import counters, get_compilation_metrics
     from transformers import LlamaForCausalLM, TrainerCallback
-    from unittest.mock import patch
 
     model = trainer.model
     assert isinstance(model, PeftModelForCausalLM)
@@ -333,7 +438,7 @@ def observe(trainer, options, trace):
     callbacks = trainer.callback_handler.callbacks
     callback, = [c for c in callbacks if type(c) is TensorQuillCallback]
     memory, cuda = options["memory"], torch.cuda.is_available()
-    trace.update(inputs=[], batches=[], gradients=[], weights=[], optimizer=[], losses=[], compiles=[],
+    trace.update(inputs=[], consumed=[], sort_graphs=[], sort_returns=[], sort_sources=[], batches=[], gradients=[], weights=[], optimizer=[], losses=[], compiles=[],
                  callbacks=[type(c).__qualname__ for c in callbacks], trainer=type(trainer).__qualname__,
                  patched=base.forward.__func__ is cce_forward, device=str(head.weight.device),
                  dtype=str(head.weight.dtype), completed=[], waits={})
@@ -358,6 +463,10 @@ def observe(trainer, options, trace):
             assert inputs[0].shape[:2] == (1, 1)
             trace["hidden"] = inputs[0].detach().clone()
             trace["head_weight"] = module.weight.detach().clone()
+
+    def at_model(module, args, kwargs):
+        if module.training:
+            trace["consumed"].append(consumed(kwargs, len(trace["consumed"]), memory))
 
     def forward(module, args, kwargs, output):
         if module.training:
@@ -388,7 +497,14 @@ def observe(trainer, options, trace):
         if node is not None:
             assert node.params.batch_shape == inputs["labels"].shape and node.params.shift == 1
             assert node.params.reduction == ("sum" if num_items_in_batch is not None else "mean")
-            node.register_hook(lambda *_: batch.update(node_backward=True))
+            assert node.params.filter_eps is not None
+
+            def returned(*_):
+                assert trace.pop("active_backward") == i
+                batch["node_backward"] = True
+
+            node.register_prehook(lambda *_: trace.update(active_backward=i))
+            node.register_hook(returned)
         if not memory:
             def scaled(grad):
                 trace["losses"].append(loss.detach() * grad.detach())
@@ -449,7 +565,10 @@ def observe(trainer, options, trace):
             torch.cuda.reset_peak_memory_stats()
             allocated = torch.cuda.memory_allocated()
         try:
-            with base.register_forward_hook(forward, with_kwargs=True), head.register_forward_pre_hook(count_head), \
+            peaks_context = peaks_across_resets() if memory else nullcontext()
+            sorts = watch_sort(trace) if options["fused"] and cuda else nullcontext()
+            with peaks_context as peaks, sorts, base.register_forward_pre_hook(at_model, with_kwargs=True), \
+                    base.register_forward_hook(forward, with_kwargs=True), head.register_forward_pre_hook(count_head), \
                     patch.object(trainer, "data_collator", collator), patch.object(trainer, "compute_loss", compute), \
                     patch.object(trainer, "_save_checkpoint", save):
                 return train(*args, **kwargs)
@@ -462,14 +581,14 @@ def observe(trainer, options, trace):
             trainer.remove_callback(start)
             del trainer.train
             if memory:
-                peak = torch.cuda.max_memory_allocated()
+                peak = max(peaks)
                 torch.cuda.memory._snapshot()
                 events = torch.cuda.memory._snapshot()["device_traces"][0]
                 torch.cuda.memory._record_memory_history(None)
-                trace["allocator"] = dict(base=allocated, peak=peak, events=events)
-            trace["history"] = [{k: v for k, v in r.items() if "per_sec" not in k and not k.startswith("memory/")}
-                                for r in trainer.state.log_history if "loss" in r]
-            trace["history"] = json.loads(json.dumps(trace["history"], default=float))
+                trace["allocator"] = dict(base=allocated, peak=peak, peaks=peaks, events=events)
+            trace["raw_history"] = json.loads(json.dumps(trainer.state.log_history, default=float))
+            if "exception" not in trace:
+                trace["history"] = stable_history(trace["raw_history"])
             trace["compile_errors"] = [str(m.fail_reason) for m in get_compilation_metrics() if m.fail_type]
             torch.save(trace, "training.pt")
 
@@ -519,7 +638,9 @@ def launch(root, name, *, cuda, capture, fused, probe=None, memory=False, notes=
         env["TENSORQUILL_DISABLED"] = "1"
     cmd = ["axolotl", "train", "train.yaml", "--launcher", "accelerate"]
     if cuda:
-        cmd = ["nsys", "profile", "--trace=cuda,nvtx,osrt", "--export=sqlite", "-o", "cuda", *cmd]
+        cmd = ["nsys", "profile", "--trace=cuda,nvtx,osrt", "--sample=process-tree",
+               "--cudabacktrace=all:0", "--python-backtrace=cuda", "--osrt-backtrace-threshold=1000",
+               "--export=sqlite", "-o", "cuda", *cmd]
     else:
         env["CUDA_VISIBLE_DEVICES"] = ""
         cmd.extend(["--", "--cpu"])
@@ -553,10 +674,14 @@ def validate(folder, trace, *, capture, fused, probe=None, memory=False, notes=T
     assert trace["patched"] == fused and not trace["compile_errors"] and len(trace["batches"]) == 10
     assert trace["completed"] == list(range(1, 11))
     assert trace["inputs"] == [digest(example(i, memory)) for i in range(10)]
-    assert len(trace["history"]) == len(trace["compiles"]) == 5
+    assert len(trace["consumed"]) == 10 and torch.stack(trace["consumed"]).all(), "changed model inputs"
+    assert trace["history"] == stable_history(trace["raw_history"])
+    intervals = [r for r in trace["history"] if "loss" in r]
+    assert len(trace["compiles"]) == 5
     assert all(frames.get("total", 0) == frames.get("ok", 0) for frames, _, _ in trace["compiles"])
     if fused:
         check_dispatch(trace["batches"])
+        check_sorts(trace, 32768 if memory else 512)
     else:
         for i, batch in enumerate(trace["batches"]):
             n = len(example(i, memory)["labels"])
@@ -602,7 +727,7 @@ def validate(folder, trace, *, capture, fused, probe=None, memory=False, notes=T
         if not memory:
             value = (trace["losses"][2*i] + trace["losses"][2*i+1]).item()
             assert tq.training_loss(r) == dict(name="train/loss", contributions=2, value=value)
-            assert trace["history"][i]["loss"] == value
+            assert intervals[i]["loss"] == value
             for key, gradient in trace["gradients"][i].items():
                 torch.testing.assert_close(r["grad_norms"][key], gradient.double().norm().item(),
                                            rtol=1e-5, atol=1e-6)
@@ -705,6 +830,10 @@ def main():
         pins["torchao"] = "0.18.0"
         for package in ("torchao", "xformers.ops", "bitsandbytes", "liger_kernel"):
             import_module(package)
+        ops = import_module("xformers.ops")
+        assert import_module("xformers._cpp_lib")._cpp_library_load_exception is None
+        check_xformers(ops.memory_efficient_attention,
+                       torch.ones((1, 16, 1, 64), dtype=torch.bfloat16, device="cuda"))
         with (root / "gpu.txt").open("w") as f:
             subprocess.run(["nvidia-smi"], check=True, stdout=f)
     else:
