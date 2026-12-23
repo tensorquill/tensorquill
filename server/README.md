@@ -43,11 +43,15 @@ for it and naming `python -m tensorquill serve`.
 
 Each attempt's folder holds its training steps as Parquet parts (`part-*.parquet`) and its
 scalar-only records as `scalars-*.parquet` objects of their own, which are never read as training
-steps. Beside them, each rank's folder holds `incidents.json` (the rank's report from the judge) and
-`attempts.json` (the order of the job's attempts, which decides which attempt owns the rank after a
-restart: the order in which they were first seen, and for the sessions of one records file, read
-from a folder or sent later, the order in which the file holds them). The run's `watchdog.json` says
-whether each rank is making progress ("Rank states").
+steps. Each rank's folder also holds `incidents.json` (the rank's report from the judge) and
+`attempts.json` (the order of attempts that decides which one owns the rank after a restart).
+The run's `watchdog.json` says whether each rank is making progress ("Rank states").
+
+The server records live attempts as it first sees them. For a records file read from a folder or
+sent later, the first accepted rows of each session give their order. Known sessions keep their
+relative order. To place a new prefix before a known session, the folder reader or SDK may scan
+ahead through the rest of the file. Use a [matching SDK and server](../sdk/README.md#sending-a-run-later)
+so uploading history cannot take over an open trainer's rank or end its session.
 
 At the store root the server keeps `store.json`, which names the store with a random ID written
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
@@ -64,15 +68,16 @@ folder").
 
 A run has at most 100,000 ranks. A stream, a batch or a heartbeat past that is refused with
 `INVALID_ARGUMENT` and nothing of it is stored; the SDK checks the same limit before it streams. A
-status names at most the lowest 1,000 ranks that never connected in `missing_ranks` and counts the
-others in `missing_ranks_omitted`. The ranks a run is expected to have follow the world size its
-newest attempt declares: a job started again with fewer ranks is judged by its own, and the ranks of
-the larger job before it are left out of the status. They are still judged, and the run can read
-`stalled`, when the job was started again on one rank and its files are read only after that:
-separate processes that each say a world of one leave the same files. So can they be in two more
-cases: the larger job, or its newest attempt, had sent only heartbeats when the smaller one took its
-place, or the server was started again after the smaller job had logged scalars and before its first
-step.
+status names at most the lowest 1,000 missing ranks in `missing_ranks` and counts the others in
+`missing_ranks_omitted`. The newest job's declared world size determines which ranks must return.
+An earlier job's clean close cannot finish a missing rank. A smaller job can still show an incident
+from a rank it no longer needs if that rank's stored report is current.
+
+The optional `declared_size` and `previous_job` fields in `watchdog.json`'s `restart` entries preserve
+a size reported before the first step and identify retained ranks from the previous job. Older
+files remain readable, though a missing transition can be impossible to reconstruct. In particular,
+when the server first reads the files after a restart on one rank, separate processes that each
+declare a world of one can leave the same files. The server may still watch the other ranks.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
@@ -167,13 +172,18 @@ afresh. After a restart of the server every unfinished rank gets a fresh window.
 end counts once the stream has ended without error and its rows are stored, and the server writes it
 in the rank's entry as `ended`, which the read API gives as JSON text in the rank's `end_state`. A
 closed end reads `finished`; a capture stopped reads `capture_stopped` with its reason and step. A
-stream that closed cleanly with no end the server can read is a dropped stream: `reconnecting` and
-then `lost`. `ended` is cleared when a stream of the rank opens again or a newer attempt owns the
+stream that declared `end_version` but closed without a readable end counts as dropped
+(`reconnecting`, then `lost`). A clean close without that declaration still counts as finished.
+`ended` is cleared when a stream of the rank opens again or a newer attempt owns the
 rank, is put back when that stream turns out to be an earlier attempt's, and is kept over a restart.
-When a rank gives its end, its run's status is written before the sender is answered, so the end
-outlives a server that is killed just after; the sender is held for that for one second at most, and
-on a store that takes longer or refuses, the end is written by the next status pass
-(`--watchdog-seconds`).
+When a rank gives its end, the server starts writing the status before answering the sender.
+It waits up to one second. A slower write continues in the background. If the write fails, the
+next status pass (`--watchdog-seconds`) can still save the end.
+
+With `--watchdog-seconds 0` the server writes no `watchdog.json`. It saves a clean close in the
+optional `end` field of the rank's existing `attempts.json`. The server can also save an end
+there during shutdown. On restart, the close counts only if it still matches the owner and the
+latest stored step. A newer status takes precedence.
 
 **A rank read from a records folder.** With `--records` a rank has no stream: its liveness is its
 beat file, judged by this server's own clock. Once no beat has been seen for three of the file's
@@ -215,6 +225,10 @@ files.
 The server warns at startup when it cannot enforce the lock. On a filesystem without locks
 or across machines on a network filesystem, run only one ingest server per store.
 
+On a store that folds case, run IDs such as `Run` and `run` share a folder, so only one spelling
+can write to it. If the server cannot determine whether the store folds case, startup fails.
+Retry once the store is readable.
+
 A write to a local store goes into a staging file beside the object (`<object name>#<n>`) and is
 renamed into place. A server killed in the middle of one leaves the staging file, which nothing
 lists or reads; the next ingest server removes them at start and says how many.
@@ -251,10 +265,10 @@ and the server's work waits with it.
 
 The quota of the rows waiting to be stored (`--quota-mib`, 128) is apart from that budget. It
 counts the memory their batches keep, about 2 KB for a batch of one row (some 22 KB when the row
-is a line read from a records folder), a batch still being taken once the message after it is
-read, and 89 bytes for each row not acknowledged yet, by which the row is recognised when it is
-sent again. What is known of a sender that went gives way when a batch needs the room; a row of
-it sent again after that is counted in `rows_not_newer`, and stored once.
+is a line read from a records folder). When the server reads ahead during a store write, the quota
+also covers the data and metadata still held. Each unacknowledged row takes another 89 bytes to
+recognise it on a retry. When a batch needs the room, the server can forget those rows for a
+disconnected sender. A row sent again after that is counted in `rows_not_newer` and stored once.
 
 **Stopping with its parent.** `--exit-with-parent` (Unix) makes the server stop as at SIGTERM (its
 last flush stored, every status saying it stopped, the store's lock freed) within about a second of
@@ -457,6 +471,11 @@ reader of the server reads (valid UTF-8, no lone surrogate escape, no number a d
 nesting no deeper than 127). One body is handled at a time: another call waits 2 s for it, then `503
 busy`.
 
+If a comparison write fails, the server returns `503` and keeps the last accepted comparison.
+Resubmit the comparison after the store recovers. With `--watchdog-seconds 0`, rank reports still
+work, but a valid comparison for a stored run gets `503 watchdog_disabled`. Enable status writes
+before retrying it.
+
 At a start, and when a run comes back, the stored reports that are current are taken up again, so a
 run judged before a restart reads judged with no judge running.
 
@@ -478,7 +497,11 @@ same bodies.
 
 The catalog is only an index: deleting it loses nothing, also while the server runs (what it can no
 longer read there it answers from the store), and the server rebuilds it from the store at the next
-start. After a clean stop the next server opens the catalog as the last one left it and
+start. Older v3 catalogs rebuild once to include large statuses. A stored `watchdog.json` larger
+than 128 MiB leaves the catalog stale during a build or resync. The API then reads from the store
+until a resync succeeds, which can make reads slower.
+
+After a clean stop the next server normally opens the catalog as the last one left it and
 does not read the store again, unless another ingest server was started on the store in between, with
 `--catalog off`, another state folder or on another machine: it then reads every run again. A store
 changed by hand while no server ran is listed as it was. Delete the catalog file, which the start line
