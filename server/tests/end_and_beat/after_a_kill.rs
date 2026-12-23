@@ -480,6 +480,53 @@ async fn the_end_of_a_reopened_run_survives_a_server_clock_set_back() {
 }
 
 #[tokio::test]
+async fn a_damaged_report_from_an_earlier_rank_is_retried_after_restart() {
+    use super::earlier_attempts::{finished_rank, judge_rank};
+    for directory in [false, true] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "smaller");
+        let first = start(dir.path(), by_hand()).await;
+        for rank in 0..3 {
+            finished_rank(&first.ingest, run, rank, 3, ATTEMPT, 0).await;
+        }
+        judge_rank(&first.ingest, run, 1, ATTEMPT, 0, true).await;
+        started_again(&first, run, 0, 1).await;
+        judge_rank(&first.ingest, run, 0, RESUMED, 7, false).await;
+        let previous = written(&first, dir.path(), run).await;
+        assert_eq!(previous["run_state"]["state"], "unhealthy");
+        assert_eq!(previous["ranks"].as_array().unwrap().len(), 1);
+        drop(first);
+
+        let path = dir.path().join("runs/smaller/rank=1/incidents.json");
+        let saved = std::fs::read(&path).unwrap();
+        if directory {
+            std::fs::rename(&path, path.with_extension("saved")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::write(&path, "{").unwrap();
+        }
+        let again = start(dir.path(), by_hand()).await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let partial = written(&again, dir.path(), run).await;
+        assert_eq!(partial["run_state"]["state"], "unhealthy");
+        assert!(partial["run_state"].to_string().contains("reports_unavailable"));
+        assert!(partial["run_state"].to_string().contains("update_spike"));
+
+        // Rank 2 has never been judged. A retry must read only rank 1's report.
+        std::fs::create_dir(dir.path().join("runs/smaller/rank=2/incidents.json")).unwrap();
+        if directory {
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::write(&path, &saved).unwrap();
+        let recovered = written(&again, dir.path(), run).await;
+        assert_eq!(recovered["run_state"]["state"], "unhealthy");
+        assert!(recovered["run_state"].to_string().contains("update_spike"));
+        assert!(!recovered["run_state"].to_string().contains("reports_unavailable"));
+        judge_rank(&again.ingest, run, 1, ATTEMPT, 0, false).await;
+        assert_eq!(written(&again, dir.path(), run).await["run_state"]["state"], "healthy");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_while_recording_is_off_survives_an_unreadable_status_at_start() {
     use super::earlier_attempts::finished_rank;
     for beat_first in [false, true] {
@@ -567,6 +614,14 @@ async fn a_failed_recheck_keeps_the_previous_status_until_the_store_recovers() {
             assert_eq!(std::fs::read(document).unwrap(), b"{");
             assert!(marker.exists());
         }
+        std::fs::rename(document, document.with_extension("saved")).unwrap();
+        std::fs::create_dir(document).unwrap();
+        let failed = start(dir.path(), by_hand()).await;
+        let error = failed.ingest.restore_watchdog().await.unwrap_err();
+        assert!(error.to_string().contains(run), "{error}");
+        drop(failed);
+        assert!(marker.exists());
+        std::fs::remove_dir(document).unwrap();
         std::fs::write(document, &saved).unwrap();
     }
     let disabled = start(dir.path(), config()).await;
