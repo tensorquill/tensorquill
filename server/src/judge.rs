@@ -19,6 +19,7 @@
 //! `Authorization: Bearer <token>`, compared in constant time ([`JudgeToken::matches`]); a wrong or missing
 //! token is `401`. The token is never logged or written into an answer.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -133,8 +134,77 @@ pub trait JudgeIntake: Send + Sync {
     }
 }
 
+/// The body read once, into what `serde_json::Value` reads of it, but for [`RESERVED_KEY`]: a `Value` reads an object
+/// that begins with that key as the value its text holds, so the object given is not the one kept. Here the key is
+/// refused by name wherever it is written, an earlier copy of a repeated key among the places.
 pub(crate) fn read_cross_rank(text: &[u8]) -> Result<Value, Refusal> {
-    serde_json::from_slice(text).map_err(|error| Refusal::bad(format!("the body is not JSON: {error}")))
+    let reserved = Cell::new(false);
+    let mut deserializer = serde_json::Deserializer::from_slice(text);
+    Plain(&reserved)
+        .deserialize(&mut deserializer)
+        .and_then(|value| deserializer.end().map(|()| value))
+        .map_err(|error| {
+            if reserved.get() {
+                reserved_key()
+            } else {
+                Refusal::bad(format!("the body is not JSON: {error}"))
+            }
+        })
+}
+
+/// Any JSON value built as `serde_json::Value` builds it (the same numbers, a repeated key's last value kept), every
+/// object's keys read as keys; set when one of them is [`RESERVED_KEY`], which ends the reading.
+#[derive(Clone, Copy)]
+struct Plain<'a>(&'a Cell<bool>);
+
+impl<'de> DeserializeSeed<'de> for Plain<'_> {
+    type Value = Value;
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Value, D::Error> {
+        deserializer.deserialize_any(self)
+    }
+}
+
+impl<'de> Visitor<'de> for Plain<'_> {
+    type Value = Value;
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+    fn visit_bool<E: de::Error>(self, value: bool) -> Result<Value, E> {
+        Ok(Value::Bool(value))
+    }
+    fn visit_i64<E: de::Error>(self, value: i64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_u64<E: de::Error>(self, value: u64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_f64<E: de::Error>(self, value: f64) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_str<E: de::Error>(self, value: &str) -> Result<Value, E> {
+        Ok(Value::from(value))
+    }
+    fn visit_unit<E: de::Error>(self) -> Result<Value, E> {
+        Ok(Value::Null)
+    }
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Value, A::Error> {
+        let mut items = Vec::new();
+        while let Some(item) = seq.next_element_seed(self)? {
+            items.push(item);
+        }
+        Ok(Value::Array(items))
+    }
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Value, A::Error> {
+        let mut members = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            if key == RESERVED_KEY {
+                self.0.set(true);
+                return Err(de::Error::custom("a key the reader keeps for itself"));
+            }
+            members.insert(key, map.next_value_seed(self)?);
+        }
+        Ok(Value::Object(members))
+    }
 }
 
 /// What the intake keeps of a report's text once it passes [`read_report`]: where it stops, and what the run
@@ -557,6 +627,29 @@ fn too_deep(key: &str) -> Refusal {
     ))
 }
 
+/// The key `serde_json` keeps for itself (its `raw_value` feature): its reader takes an object that begins with this
+/// key for text holding another value. A status sorts its keys, which puts this one first, so the server could not
+/// read back a status that held it.
+const RESERVED_KEY: &str = "$serde_json::private::RawValue";
+
+fn reserved_key() -> Refusal {
+    Refusal::bad(format!(
+        "`{RESERVED_KEY}` is a key the server's JSON reader keeps for itself: the run's status cannot hold it"
+    ))
+}
+
+/// Refuses a cross-rank object given as a value, not as text ([`read_cross_rank`] refuses the text), with
+/// [`RESERVED_KEY`] among its keys or those of a value within it, before it is taken. A status written before is not
+/// asked: one that was read back is read back again.
+pub(crate) fn check_reserved_key(value: &Value) -> Result<(), Refusal> {
+    match value {
+        Value::Array(items) => items.iter().try_for_each(check_reserved_key),
+        Value::Object(members) if members.contains_key(RESERVED_KEY) => Err(reserved_key()),
+        Value::Object(members) => members.values().try_for_each(check_reserved_key),
+        _ => Ok(()),
+    }
+}
+
 /// The shape a cross-rank object must have (I6), in the shapes a status carries them and its readers read
 /// them (`_ranks_compared`, `detect_watchdog_incidents` and `_replica_from_status` in `evidence.py`): a JSON
 /// object with [`CROSS_RANK_KEYS`]; `duplicate_batches` an object or null, with no `kind` of its own but that
@@ -727,6 +820,26 @@ mod tests {
             let value = deepest(&|text| serde_json::from_slice::<Value>(text).is_ok());
             assert_eq!(value, deepest(&|text| read_report(text, "r", 0).is_ok()));
             assert!(value.is_some_and(|depth| depth > 120 && depth < 130), "{value:?}");
+            assert_eq!(value, deepest(&|text| read_cross_rank(text).is_ok()));
+            // The cross-rank object's reader keeps what a `Value` keeps of the same text, and refuses what it refuses.
+            for text in bad.iter().chain(&good).map(|value| place(value)) {
+                assert_eq!(read_cross_rank(&text).ok(), serde_json::from_slice::<Value>(&text).ok());
+            }
+        }
+        for text in [
+            r#"{"a":[18446744073709551615,18446744073709551616,-9223372036854775808,-9223372036854775809,-0,0.1,1E2]}"#,
+            r#"{"a":1,"a\u0062":{"x":1,"x":[true,null,"\n"]},"a":{"":{}}} "#,
+            r#"{"$serde_json::private::Number":"123","b":[{"$serde_json::private::Number":"x"}]}"#,
+            "[1] ",
+            "7",
+            "{} {}",
+            r#"{"a":NaN}"#,
+            r#"{"a":1,}"#,
+            r#"{1:2}"#,
+            "",
+        ] {
+            let value = serde_json::from_str::<Value>(text).ok();
+            assert_eq!(read_cross_rank(text.as_bytes()).ok(), value, "{text}");
         }
     }
 

@@ -103,6 +103,12 @@ def test_integer_extensions_keep_their_exact_values_after_a_kill_and_rewrite(tmp
         check(server)
         for invalid in (2**64 + 1, {"$serde_json::private::Number": "1"}, 1.0):
             assert give(server, "r", {**body, "ranks_compared": [invalid]})[0] == 400
+        # The server's JSON reader keeps this name for itself. A status that held it was answered 204 and not read back, and
+        # the write after a restart dropped the whole comparison; held alone, its object was replaced by the number in its text.
+        reserved = {"$serde_json::private::RawValue": "123"}
+        for held in ({**body, **reserved}, {**body, "later": {"ids": numbers, **reserved}}, {**body, "later": reserved}):
+            code, answer = give(server, "r", held)
+            assert code == 400 and "`$serde_json::private::RawValue`" in answer["error"]["message"], (code, answer)
         assert request(server.http, "PUT", path, headers, text.replace(b"0.1", b"1e999"))[0] == 400
         check(server)
         server.kill()

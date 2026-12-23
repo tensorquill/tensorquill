@@ -491,8 +491,10 @@ read API's listener:
   `incidents.json`, so the catalog, `GET .../report` and `/incidents` read it, and the run state in
   `watchdog.json` judges the rank by it. Keys the intake does not read are kept as given.
 - `PUT /v1/judge/runs/{run_id}/cross-rank`: `{"duplicate_batches", "ranks_compared", "replica"}`,
-  written into every status of the run, the first of them before the answer. Keys the intake does
-  not read are kept as given.
+  written into every status of the run, the first of them before the answer. The intake keeps
+  unknown keys as given, with one exception. If a comparison uses `$serde_json::private::RawValue`
+  as an object key, even in a nested object, the server returns `400` and keeps the last accepted
+  comparison. The same text is allowed as a string value.
 
 Each answers `204` when taken, `400` naming the key that is wrong, or the stored run whose folder it
 is when the run ID differs from that run's only in the case of a letter on a disk that folds case,
