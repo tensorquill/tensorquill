@@ -411,12 +411,36 @@ async fn restoring_many_runs_is_one_listing_and_one_a_run_and_concurrent_small_r
     write_unfinished_runs(&store, 160).await;
     store.knobs.delay_ms.store(25, Ordering::SeqCst);
     store.knobs.lists.store(0, Ordering::SeqCst);
+    store.knobs.listed.lock().unwrap().clear();
     let ingest = Ingest::new(Storage::new(store.clone(), "".into()), IngestConfig::default());
     assert_eq!(ingest.restore_watchdog().await.unwrap(), 160);
+    // Each listing by the folder it lists, so that one more of any kind fails under its own name.
+    let mut listed: BTreeMap<String, usize> = BTreeMap::new();
+    for prefix in store.knobs.listed.lock().unwrap().iter() {
+        *listed.entry(prefix.clone()).or_default() += 1;
+    }
+    assert_eq!(
+        listed.remove("runs"),
+        Some(1),
+        "one delimiter listing of runs/ finds every run"
+    );
+    // Since Dec 22, 2026 a start also asks which runs are marked to be looked at again although their status reads
+    // finished or abandoned (`Storage::statuses_to_recheck`): one listing of the markers' folder however many runs
+    // and markers there are, here none. The markers are in no run's folder, so the listing of runs/ cannot find them.
+    assert_eq!(
+        listed.remove("watchdog-recheck"),
+        Some(1),
+        "one listing of watchdog-recheck/, for the runs marked to be looked at again"
+    );
+    let folders: BTreeMap<String, usize> = (0..160).map(|run| (format!("runs/run-{run}"), 1)).collect();
+    assert_eq!(
+        listed, folders,
+        "one listing of each unfinished run's folder, for ranks its status does not name, and no other listing"
+    );
     assert_eq!(
         store.knobs.lists.load(Ordering::SeqCst),
-        1 + 160,
-        "one delimiter listing of runs/, and one of each unfinished run's folder, for ranks its status does not name"
+        1 + 1 + 160,
+        "every listing counted is one of those named above"
     );
     assert_eq!(
         store.knobs.gets.load(Ordering::SeqCst),
