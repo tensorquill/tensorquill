@@ -103,6 +103,17 @@ impl Storage {
         }))
     }
 
+    /// A failed staging write can leave an empty folder whose spelling survives restart.
+    /// LocalFileSystem returns an OS error for a missing path, but a synthetic NotFound for a directory.
+    pub(crate) async fn run_folder_absent(&self, run_id: &str) -> bool {
+        let folder = self.root.clone().join("runs").join(run_id);
+        matches!(
+            self.store.head(&folder).await,
+            Err(object_store::Error::NotFound { source, .. })
+                if source.downcast_ref::<std::io::Error>().is_none_or(|e| e.raw_os_error().is_some())
+        )
+    }
+
     /// Drop an unused stream's progress without racing a heartbeat or another writer of its run.
     pub(crate) fn if_unowned(&self, run_id: &str, forget: impl FnOnce()) {
         if let Some(Some(names)) = self.run_names.get() {

@@ -378,7 +378,7 @@ def test_the_first_known_session_places_an_entire_prefix(tmp_path, batch_steps, 
 
 
 @needs_server
-@pytest.mark.parametrize("batch_steps", [1, 50])
+@pytest.mark.parametrize("batch_steps", [1, 2, 3, 50])
 def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_steps):
     from _held_stream import Sender
     from _store_server import until
@@ -399,6 +399,78 @@ def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_step
             assert rank_of(store, RUN)["state"] == "active"
         finally:
             trainer.kill()
+
+    # Its rows at the front of a file leave the sessions after them where every batch cut puts them.
+    seed, store = tmp_path / "seed.jsonl", tmp_path / "seeded"
+    seed.write_text(line(RUN, 0, attempt=100))
+    path.write_text("".join(line(RUN, step, attempt=a) for a, step in [(300, 9), (300, 10), (200, 1), (100, 2)]))
+    with Server(store, tmp_path / "seeded-state", "--flush-steps", "1") as server:
+        assert FlightSender(seed, server.endpoint, RUN).close(30)
+        trainer = Sender(server.endpoint, RUN, attempt=300)
+        try:
+            trainer.batch([8], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 8))
+            archive = FlightSender(path, server.endpoint, RUN, batch_steps=batch_steps)
+            assert archive.close(30), archive.last_error
+            assert order(store, RUN) == [200, 100, 300]
+            trainer.batch([11], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 11))
+            assert rank_of(store, RUN)["state"] == "active"
+        finally:
+            trainer.kill()
+
+
+@needs_server
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_conflict_cannot_place_the_next_session(tmp_path, resume):
+    from test_records_folder_sessions import order, owner, stop
+
+    # Step 1 is either a changed copy of the stored step or a late step with no stored copy.
+    for verdict, seed in [("conflict", 1), ("late", 3)]:
+        folder = tmp_path / verdict
+        folder.mkdir()
+        path, other, store = folder / "a.jsonl", folder / "b.jsonl", folder / "store"
+        other.write_text(line(RUN, seed, attempt=200))
+        prefix = line(RUN, 0, attempt=100) + line(RUN, 1, attempt=200, loss=42.0)
+        path.write_text(prefix)
+        with Server(store, folder / "state") as server:
+            assert FlightSender(other, server.endpoint, RUN).close(30)
+            sender = FlightSender(path, server.endpoint, RUN)
+            assert not sender.close(30)
+            assert (sender.verdicts["stored"], sender.verdicts[verdict]) == (1, 1)
+            assert order(store, RUN) == [100, 200]
+            stop(server)
+        if not resume:
+            offset_path(path).unlink()
+        path.write_text(prefix + line(RUN, 2, attempt=300))
+        with Server(store, folder / "state") as server:
+            sender = FlightSender(path, server.endpoint, RUN)
+            assert not sender.close(30)
+            assert sender.verdicts_in_file[verdict] == 1
+            assert sender.verdicts["stored"] == 1
+            assert sender.verdicts[verdict] == sender.verdicts["replayed"] == int(not resume)
+            assert sender.verdicts["dropped"] == 0
+            stop(server)
+        assert stored(store, RUN) == sorted([0, seed, 2])
+        assert (order(store, RUN), owner(store, RUN)) == ([100, 300, 200], (200, seed))
+
+    # A conflict at the front of a file is no anchor either: the next session goes where a resumed file puts it.
+    path, other, store = tmp_path / "c.jsonl", tmp_path / "d.jsonl", tmp_path / "front"
+    other.write_text(line(RUN, 1, attempt=200))
+    prefix = line(RUN, 1, attempt=200, loss=42.0)
+    path.write_text(prefix)
+    with Server(store, tmp_path / "front-state") as server:
+        assert FlightSender(other, server.endpoint, RUN).close(30)
+        assert not FlightSender(path, server.endpoint, RUN).close(30)
+        if not resume:
+            offset_path(path).unlink()
+        path.write_text(prefix + line(RUN, 2, attempt=300))
+        sender = FlightSender(path, server.endpoint, RUN)
+        assert not sender.close(30)
+        assert sender.verdicts_in_file["conflict"] == 1
+        stop(server)
+    assert stored(store, RUN) == [1, 2]
+    assert (order(store, RUN), owner(store, RUN)) == ([200, 300], (300, 2))
 
 
 @needs_server

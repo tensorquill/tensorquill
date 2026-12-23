@@ -1514,6 +1514,46 @@ impl Ingest {
         self.read_candidates(attempt, key, named, held, recent).await
     }
 
+    /// Ask the same buffer and store as `judge` whether this row at or below the watermark
+    /// is a changed copy or a late arrival. A gap still has a receipt from an earlier send.
+    pub(super) async fn rejected_copy(
+        &self,
+        key: &Key,
+        attempt: i64,
+        (family, value): (ObjectFamily, i64),
+        sent: [u8; 32],
+        place: Option<(&str, Place)>,
+        buffer: &mut RankBuffer,
+    ) -> Result<bool, Status> {
+        let RankBuffer {
+            proofs,
+            batches,
+            attempt: buffered_attempt,
+            scalars,
+            ..
+        } = buffer;
+        let held_batches: &[RecordBatch] = match family {
+            ObjectFamily::Part if *buffered_attempt == attempt => batches,
+            ObjectFamily::Scalars if scalars.attempt == attempt => &scalars.batches,
+            _ => &[],
+        };
+        if let Some((index, at)) = find_held(held_batches, family, value) {
+            let columns = proof::proof_columns(&held_batches[index]).ok().flatten();
+            let stored = columns.as_ref().and_then(|columns| columns.hash(at));
+            return Ok(stored.is_some_and(|stored| stored != sent));
+        }
+        self.attempt_proof(key, attempt, proofs).await?;
+        let Proofs { attempts, recent, .. } = &mut *proofs;
+        let held = attempts.get_mut(&attempt).expect("opened above");
+        Ok(
+            match self.find_stored(key, attempt, family, value, held, recent).await? {
+                Found::At(object, at) => object.proofs.rows[at].sha256.is_some_and(|stored| stored != sent),
+                Found::Nothing => !place.is_some_and(|(source, place)| received(held, source, place)),
+                Found::Unreadable(_) => false,
+            },
+        )
+    }
+
     /// The first of `candidates` (stored objects) that holds `(attempt, key)`, read in turn (`find_stored`).
     async fn read_candidates(
         &self,

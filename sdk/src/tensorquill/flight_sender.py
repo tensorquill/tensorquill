@@ -1373,12 +1373,20 @@ class FlightSender:
                 eligible = _readable_attempts(batch, self.rank)
                 if not eligible:
                     return
+                alone = all(attempt == owner for attempt in eligible)
+                if answered.is_set() and alone:
+                    return
                 first_session = False
                 if self.path.stat().st_size <= end:
                     return
                 if not answered.is_set():
                     ask_store()
-                if owner is not None and owner not in eligible:
+                    alone = all(attempt == owner for attempt in eligible)
+                if alone:
+                    # The owner may be an open trainer, whose archived rows place nothing: the server
+                    # still needs to know what follows the first session after them.
+                    first_session = True
+                elif owner is not None and eligible[-1] != owner:
                     for following in self._file_sessions({owner}, end, schema):
                         write(metadata_for(0, [], asking=True, before=following))
 

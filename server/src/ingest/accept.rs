@@ -18,7 +18,7 @@ use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refuse_other_ranks,
     refused_at, rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, FileOrder, Ingest, Key, Owed,
-    RankBuffer, Refused, Reservation, StreamTally, Taken, SOURCES_KEPT,
+    RankBuffer, Refused, Reservation, SelectedRows, StreamTally, Taken, SOURCES_KEPT,
 };
 use crate::ledger::{Ledger, Writer};
 use crate::lock::locked;
@@ -233,10 +233,8 @@ impl Ingest {
         if let Some(file) = file {
             // A gzip member with a conflicting line count refuses the entire batch above.
             let mut next = file.clone();
-            if let Err(status) = self
-                .place_batch(key, sender, &attempts, Some((&mut next, &checked)))
-                .await
-            {
+            let sent = Some((&mut next, &checked, rows.as_ref(), &mut *buffer));
+            if let Err(status) = self.place_batch(key, sender, &attempts, sent).await {
                 proving::abandon(&mut buffer);
                 return Err(status);
             }
@@ -770,6 +768,47 @@ impl Ingest {
         })
     }
 
+    /// Whether the first run of this session consists only of changed copies or late rows.
+    /// Neither gives the file a receipt or a same-bytes moved line for `stored_before` to find on resume.
+    async fn rejected_only(
+        &self,
+        key: &Key,
+        attempt: i64,
+        sent: &SelectedRows,
+        source: Option<&str>,
+        buffer: &mut RankBuffer,
+    ) -> Result<bool, Status> {
+        let column = |name: &str| {
+            let column = sent.batch.column_by_name(name)?;
+            column.as_any().downcast_ref::<Int64Array>()
+        };
+        let (steps, seqs) = (column("step"), column(super::SEQ_COLUMN));
+        let hashes = crate::proof::proof_columns(&sent.batch).ok().flatten();
+        let mut seen = false;
+        for row in super::rows::first_run(sent, attempt) {
+            seen = true;
+            let (family, keys) = match (seqs.filter(|seqs| seqs.is_valid(row)), steps) {
+                (Some(seqs), _) => (ObjectFamily::Scalars, seqs),
+                (None, Some(steps)) => (ObjectFamily::Part, steps),
+                (None, None) => return Ok(false),
+            };
+            let Some(hash) = hashes.as_ref().and_then(|hashes| hashes.hash(row)) else {
+                return Ok(false);
+            };
+            let value = keys.value(row);
+            let place = source.zip(hashes.as_ref().and_then(|hashes| hashes.place(row)));
+            let watermark = self.watermark(key, attempt, family, buffer).await?;
+            if watermark.is_none_or(|mark| value > mark)
+                || !self
+                    .rejected_copy(key, attempt, (family, value), hash, place, buffer)
+                    .await?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(seen)
+    }
+
     /// Gives every attempt not known yet its place in the rank's order (contract 1): `claim`, the
     /// attempt a process names as its own, after every attempt known; `rows`, attempts seen only in
     /// rows that `claim`'s process sent, just before it. A new place is written to `attempts.json`
@@ -786,7 +825,12 @@ impl Ingest {
         key: &Key,
         claim: Option<i64>,
         rows: &[i64],
-        file: Option<(&mut FileOrder, &proving::BatchProof)>,
+        file: Option<(
+            &mut FileOrder,
+            &proving::BatchProof,
+            Option<&SelectedRows>,
+            &mut RankBuffer,
+        )>,
     ) -> Result<(), Status> {
         let mut reservation = self
             .storage
@@ -803,7 +847,7 @@ impl Ingest {
         let mut prefix = None;
         let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
-        if let Some((file, proof)) = file {
+        if let Some((file, proof, sent, buffer)) = file {
             let live = previous.filter(|&owner| {
                 locked(&self.streams).get(key).is_some_and(|streams| {
                     streams
@@ -839,7 +883,20 @@ impl Ingest {
                 .take_if(|(id, _)| !rows.is_empty() || file.source.as_ref().is_some_and(|source| source != id))
                 .filter(|(id, _)| Some(id) == file.source.as_ref())
                 .map(|(_, id)| id);
-            changed |= order.place_file(rows, &mut file.latest, before, live, now_ms);
+            // A known session the file has not reached is in it only by a row the store can vouch for.
+            let reached = file.latest.filter(|a| Some(*a) != live).and_then(|a| order.position(a));
+            let mut unproven = Vec::new();
+            for &attempt in rows.iter().filter(|a| Some(**a) != live && Some(**a) != claim) {
+                if let Some(sent) = sent.filter(|_| order.position(attempt).is_some_and(|at| Some(at) > reached)) {
+                    if self
+                        .rejected_only(key, attempt, sent, proof.source_id.as_deref(), buffer)
+                        .await?
+                    {
+                        unproven.push(attempt);
+                    }
+                }
+            }
+            changed |= order.place_file(rows, &mut file.latest, before, live, &unproven, now_ms);
             if order.newest() != previous {
                 prefix = file.new_owner;
                 file.new_owner = order.newest();
@@ -858,7 +915,8 @@ impl Ingest {
         if let Err(error) = self.storage.write_attempts(&key.0, key.1, &order).await {
             // A failed put may still have landed. Only a definite absence frees the name.
             if let Some(name) = &mut reservation {
-                name.keep = !self.storage.attempts_absent(&key.0, key.1).await;
+                name.keep =
+                    !self.storage.attempts_absent(&key.0, key.1).await || !self.storage.run_folder_absent(&key.0).await;
             }
             return Err(Status::unavailable(format!(
                 "cannot write the attempt order of {} rank {}: {error}",
