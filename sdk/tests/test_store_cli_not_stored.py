@@ -36,6 +36,17 @@ def _not_stored(text):
     return [line for line in text.splitlines() if line.startswith("Not stored")]
 
 
+def _check_not_stored(text, name, wanted):
+    lines = _not_stored(text)
+    assert len(lines) == 1, text
+    line = lines[0]
+    assert line.startswith(wanted) and len(line) > len(wanted) + 40, text
+    if name == "lines_skipped":
+        assert "not JSON objects" in line
+    elif name == "lines_left_out":
+        assert "rank, attempt or step cannot be stored" in line
+
+
 @pytest.mark.parametrize("name", COUNTS)
 def test_the_text_of_every_rank_says_each_count_with_its_ranks_and_why(tmp_path, capsys, monkeypatch, name):
     entry, wanted, _ = COUNTS[name]
@@ -43,7 +54,7 @@ def test_the_text_of_every_rank_says_each_count_with_its_ranks_and_why(tmp_path,
     monkeypatch.setattr(sys, "argv", ["tensorquill", str(run), "--rank", "all", "-o", str(tmp_path / "all.json")])
     ev.main()
     said = capsys.readouterr().out
-    assert [line.startswith(wanted) and len(line) > len(wanted) + 40 for line in _not_stored(said)] == [True], said
+    _check_not_stored(said, name, wanted)
     assert "Run state: healthy" in said, "a count changes no verdict"
 
 
@@ -53,7 +64,7 @@ def test_the_text_of_one_rank_s_report_says_its_own_counts(tmp_path, name):
     seen = []
     ev.watch(_store(tmp_path, entry) / "rank=0", tmp_path / "one.json", interval=0.0, polls=1,
              on_update=lambda evidence, _path: seen.append(ev.incident_summary(evidence)))
-    assert [line.startswith(wanted) and len(line) > len(wanted) + 40 for line in _not_stored(seen[0])] == [True], seen[0]
+    _check_not_stored(seen[0], name, wanted)
 
 
 def test_nothing_is_said_of_a_run_whose_every_row_was_stored(tmp_path, capsys, monkeypatch):
