@@ -95,7 +95,6 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow::array::{Array, ArrayData, BooleanArray, Int32Array, Int64Array};
-use arrow::compute::filter_record_batch;
 use arrow::datatypes::{DataType, Field, IntervalUnit, Schema};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::{FlightDescriptor, PutResult};
@@ -1304,7 +1303,7 @@ fn unstorable_type(column: &Arc<Field>) -> Option<String> {
     ))
 }
 
-fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, DroppedRows), Refused> {
+fn drop_unstorable_rows(batch: RecordBatch) -> Result<(SelectedRows, Dropped, DroppedRows), Refused> {
     check_unique_fields(&batch).map_err(|status| Refused { column: None, status })?;
     let schema = batch.schema();
     if let Some((column, why)) = schema
@@ -1396,7 +1395,7 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
         dropped.push((SEQ_COLUMN, rows));
     }
     if dropped.is_empty() {
-        return Ok((batch, dropped, Vec::new()));
+        return Ok((SelectedRows { batch, keep: None }, dropped, Vec::new()));
     }
     let dropped_rows: DroppedRows = keep
         .iter()
@@ -1404,11 +1403,11 @@ fn drop_unstorable_rows(batch: RecordBatch) -> Result<(RecordBatch, Dropped, Dro
         .filter(|(_, kept)| !**kept)
         .map(|(row, _)| (row, reasons[row].unwrap_or(SEQ_COLUMN)))
         .collect();
-    let batch = filter_record_batch(&batch, &BooleanArray::from(keep)).map_err(|error| Refused {
-        column: None,
-        status: Status::internal(error.to_string()),
-    })?;
-    Ok((batch, dropped, dropped_rows))
+    let rows = SelectedRows {
+        batch,
+        keep: Some(BooleanArray::from(keep)),
+    };
+    Ok((rows, dropped, dropped_rows))
 }
 
 /// The status a stream ends with when Arrow's IPC reader cannot decode one of its record batches (AQ5-R1: a
@@ -1453,13 +1452,17 @@ fn batch_metadata(key: &Key, app_metadata: &[u8]) -> Result<BatchMetadata, Statu
     Ok(metadata)
 }
 
-/// A data batch's rows as `accept` takes them apart before anything of the batch is placed or kept:
-/// the step rows and the scalar-only rows, each cut where the attempt changes, the rows dropped, and
-/// the attempts of the rows kept in the order they first appear.
+/// Select valid rows without copying the columns across a wait for the store.
+struct SelectedRows {
+    batch: RecordBatch,
+    keep: Option<BooleanArray>,
+}
+
+/// A data batch checked before placement. Keep step and scalar rows together until the proof
+/// has finished using the original columns.
 #[derive(Default)]
 struct DecodedRows {
-    pieces: rows::AttemptRuns,
-    scalar_pieces: rows::AttemptRuns,
+    rows: Option<SelectedRows>,
     dropped: Dropped,
     attempts: Vec<i64>,
     /// The rows dropped, by their place in the batch as given, with the key each lacked.
