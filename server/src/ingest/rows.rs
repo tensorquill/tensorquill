@@ -338,8 +338,8 @@ fn refuse_negative_steps(batch: &RecordBatch) -> Result<(), Status> {
     }
 }
 
-/// Validate the whole batch before placement, but only copy a run when it is taken.
-/// A slice kept in a buffer would hold every other run's bytes until the buffer flushed.
+/// Validate the whole batch before placement. Borrow each run until the preceding one has been
+/// stored, then copy only the rows the buffer keeps so they do not pin the other runs.
 #[derive(Default)]
 pub(super) struct AttemptRuns {
     pub(super) batch: Option<RecordBatch>,
@@ -347,12 +347,12 @@ pub(super) struct AttemptRuns {
 }
 
 impl Iterator for AttemptRuns {
-    type Item = Result<(i64, RecordBatch), Status>;
+    type Item = (i64, RecordBatch);
 
     fn next(&mut self) -> Option<Self::Item> {
         let batch = self.batch.as_ref()?;
         let Some(attempts) = batch.column_by_name("attempt") else {
-            return Some(Ok((0, self.batch.take()?)));
+            return Some((0, self.batch.take()?));
         };
         let attempts = attempts
             .as_any()
@@ -363,13 +363,11 @@ impl Iterator for AttemptRuns {
             .next()?;
         let attempt = run[0];
         if run.len() == batch.num_rows() {
-            return Some(Ok((attempt, self.batch.take()?)));
+            return Some((attempt, self.batch.take()?));
         }
-        let end = self.start + run.len();
-        let rows = (self.start..end).collect::<Vec<_>>();
-        self.start = end;
-        let copy = crate::proof::take_rows(batch, &rows).map_err(Status::internal);
-        Some(copy.map(|rows| (attempt, rows)))
+        let slice = batch.slice(self.start, run.len());
+        self.start += run.len();
+        Some((attempt, slice))
     }
 }
 

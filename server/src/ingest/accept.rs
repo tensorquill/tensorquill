@@ -17,7 +17,7 @@ use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refuse_other_ranks,
     refused_at, rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, FileOrder, Ingest, Key, Owed,
-    RankBuffer, Refused, StreamTally, Taken, SOURCES_KEPT,
+    RankBuffer, Refused, Reservation, StreamTally, Taken, SOURCES_KEPT,
 };
 use crate::ledger::{Ledger, Writer};
 use crate::lock::locked;
@@ -62,6 +62,41 @@ fn rows_of_no_attempt(buffer: &mut RankBuffer, source: Option<&str>, ack: &AckSe
 }
 
 impl Ingest {
+    /// A run cut from a larger batch needs its own copy and charge. Drop a copy that does not fit
+    /// before waiting for a flush, while the original batch still holds the rows for the retry.
+    async fn reserve_piece(
+        &self,
+        key: &Key,
+        buffer: &mut RankBuffer,
+        batch: RecordBatch,
+        slice: bool,
+        tally: &StreamTally,
+    ) -> Result<(RecordBatch, Reservation), Status> {
+        let reserve = |proofs: &mut proving::Proofs| {
+            let copy = if slice {
+                let rows = (0..batch.num_rows()).collect::<Vec<_>>();
+                Some(crate::proof::take_rows(&batch, &rows).map_err(Status::internal)?)
+            } else {
+                None
+            };
+            let bytes = batch_bytes(copy.as_ref().unwrap_or(&batch));
+            let charge = if slice {
+                self.reserve_out_of(&mut Reservation::default(), bytes, Some(proofs))
+            } else {
+                self.reserve_rows(bytes, tally, proofs)
+            };
+            Ok::<_, Status>(charge.map(|charge| (copy, charge)))
+        };
+        let (copy, charge) = match reserve(&mut buffer.proofs)? {
+            Some(held) => held,
+            None => {
+                self.flush(key, buffer).await?;
+                reserve(&mut buffer.proofs)?.ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
+            }
+        };
+        Ok((copy.unwrap_or(batch), charge))
+    }
+
     pub(super) async fn accept(
         &self,
         key: &Key,
@@ -189,6 +224,7 @@ impl Ingest {
                 }
             }
         }
+        drop(sent_batch);
         if let Some(file) = file {
             // A gzip member with a conflicting line count refuses the entire batch above.
             let mut next = file.clone();
@@ -336,18 +372,27 @@ impl Ingest {
         &self,
         key: &Key,
         owner: Option<i64>,
-        pieces: super::rows::AttemptRuns,
-        scalar_pieces: super::rows::AttemptRuns,
+        mut pieces: super::rows::AttemptRuns,
+        mut scalar_pieces: super::rows::AttemptRuns,
         buffer: &mut RankBuffer,
         taken: &mut Taken,
         checked: &proving::BatchProof,
         tally: &StreamTally,
     ) -> Result<(), Status> {
-        for run in pieces {
-            let (attempt, batch) = run?;
+        // A whole batch moves out of the iterator. If it remains, this run borrows its buffers.
+        while let Some((attempt, batch)) = pieces.next() {
             let mut kept = None;
             let judged = self
-                .accept_attempt(key, attempt, batch, buffer, checked, &mut kept, tally)
+                .accept_attempt(
+                    key,
+                    attempt,
+                    batch,
+                    pieces.batch.is_some(),
+                    buffer,
+                    checked,
+                    &mut kept,
+                    tally,
+                )
                 .await;
             taken.kept |= kept.is_some();
             if let Some((last, rows)) = kept {
@@ -360,11 +405,19 @@ impl Ingest {
             }
             taken.not_newer += judged?;
         }
-        for run in scalar_pieces {
-            let (attempt, batch) = run?;
+        while let Some((attempt, batch)) = scalar_pieces.next() {
             let mut kept = false;
             let judged = self
-                .accept_scalars(key, attempt, batch, buffer, checked, &mut kept, tally)
+                .accept_scalars(
+                    key,
+                    attempt,
+                    batch,
+                    scalar_pieces.batch.is_some(),
+                    buffer,
+                    checked,
+                    &mut kept,
+                    tally,
+                )
                 .await;
             taken.kept |= kept;
             if kept {
@@ -453,6 +506,7 @@ impl Ingest {
         key: &Key,
         attempt: i64,
         batch: RecordBatch,
+        slice: bool,
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
         kept: &mut Option<(i64, usize)>,
@@ -490,15 +544,7 @@ impl Ingest {
             {
                 self.flush(key, buffer).await?;
             }
-            let bytes = batch_bytes(&batch);
-            let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
-                Some(reserved) => reserved,
-                None => {
-                    self.flush(key, buffer).await?;
-                    self.reserve_rows(bytes, tally, &mut buffer.proofs)
-                        .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
-                }
-            };
+            let (batch, reserved) = self.reserve_piece(key, buffer, batch, slice, tally).await?;
             #[cfg(test)]
             injected::here(&key.0, injected::Point::Reserved);
             if buffer.batches.is_empty() {
@@ -531,6 +577,7 @@ impl Ingest {
                     checked,
                 )
                 .await?;
+            drop(sent);
             self.hold_judgements(key, ObjectFamily::Part, holding, buffer).await?;
             return Ok(not_newer);
         }
@@ -563,6 +610,7 @@ impl Ingest {
         key: &Key,
         attempt: i64,
         batch: RecordBatch,
+        slice: bool,
         buffer: &mut RankBuffer,
         checked: &proving::BatchProof,
         kept: &mut bool,
@@ -598,15 +646,7 @@ impl Ingest {
         {
             self.flush(key, buffer).await?;
         }
-        let bytes = batch_bytes(&batch);
-        let reserved = match self.reserve_rows(bytes, tally, &mut buffer.proofs) {
-            Some(reserved) => reserved,
-            None => {
-                self.flush(key, buffer).await?;
-                self.reserve_rows(bytes, tally, &mut buffer.proofs)
-                    .ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
-            }
-        };
+        let (batch, reserved) = self.reserve_piece(key, buffer, batch, slice, tally).await?;
         #[cfg(test)]
         injected::here(&key.0, injected::Point::Reserved);
         buffer.seq_watermarks.insert(attempt, Some(last));
@@ -640,6 +680,7 @@ impl Ingest {
                 checked,
             )
             .await?;
+        drop(sent);
         self.hold_judgements(key, ObjectFamily::Scalars, holding, buffer)
             .await?;
         Ok(not_newer)
