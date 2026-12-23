@@ -1781,6 +1781,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             }
             let step = self.read_and_send(file, sig).await?;
             self.tail_met = step == Step::CaughtUp;
+            if self.read_to == sig.len || self.tail_met {
+                if let Some(rows) = &mut self.rows {
+                    rows.caught_up();
+                }
+            }
             return Ok(step);
         }
         let first = !std::mem::replace(&mut self.caught_up_once, true);

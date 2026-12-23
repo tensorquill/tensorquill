@@ -62,6 +62,7 @@ export function ribbonLayout(options) {
 }
 
 export function ribbonJudged(options) {
+  if (options.stepsChanged && options.judged === options.last) return options.first - 1;
   return options.judged === null || options.judged === undefined ? options.first - 1 : options.judged;
 }
 
@@ -78,6 +79,7 @@ export function ribbonCaptionText(options) {
     " no current report (the dashed outline).";
   else if (judged !== null && judged < last) text = "Judged through step " + formatStep(judged) + "; the dashed outline is not judged yet.";
   else if (omitted) text = "Judged through step " + formatStep(judged === null ? last : judged) + " on the ranks read; " + omittedWords(omitted) + ".";
+  else if (options.stepsChanged) text = "The reads do not yet agree on the steps judged.";
   else text = "Every stored step judged.";
   const resumes = options.resumes ? resumeCaption(options.resumes.notches, options.resumes.reading) : "";
   if (resumes) text += " " + resumes;

@@ -11,7 +11,7 @@ import time
 
 import pytest
 
-from _store_server import Server, beat, end_marker, get, lines, needs_server, rank_of, status, stored, until
+from _store_server import Server, beat, end_marker, get, judge_put, lines, needs_server, rank_of, report, status, stored, until
 
 pytestmark = needs_server
 
@@ -125,6 +125,65 @@ def test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_
         until(lambda: said()[0] == "finished", 10)
         stop(server)
     assert said() == ("finished", 2, [0, 1])
+
+
+@pytest.mark.parametrize("batch_steps", [1, 50])
+@pytest.mark.parametrize("prefix", ["", "bad line\n"], ids=["valid", "skipped"])
+def test_a_split_archive_does_not_start_a_new_job(tmp_path, batch_steps, prefix):
+    from tensorquill.flight import FlightSender
+
+    store = tmp_path / "store"
+    with Server(store, tmp_path / "state") as server:
+        for rank, attempts in [(1, [SECOND + 1]), (0, [FIRST, SECOND])]:
+            path = tmp_path / f"job.rank{rank}.jsonl"
+            rows = "".join(lines("job", [step], rank=rank, attempt=a) for step, a in enumerate(attempts))
+            path.write_text(rows if rank else prefix + rows)
+            assert FlightSender(path, server.endpoint, "job", rank, world_size=2, batch_steps=batch_steps).close(30)
+        stop(server)
+    found = status(store, "job")
+    assert found["summary"] == "finished"
+    assert [r["attempt"] for r in found["ranks"]] == [SECOND, SECOND + 1]
+
+
+def test_a_folder_retry_needs_each_rank_to_return_even_after_restart(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": 2}))
+
+    def append(rank, attempt, step, close=True):
+        path = folder / f"job.rank{rank}.jsonl"
+        with path.open("a") as out:
+            out.write(lines("job", [step], rank=rank, attempt=attempt))
+        if close:
+            end_marker(folder, "job", path.stat().st_size, attempt=attempt, rank=rank)
+
+    def start():
+        return Server(store, tmp_path / "state", "--silent-seconds", "2", records=folder, judge=True)
+
+    def missing():
+        retry = status(store, "job")
+        return retry["summary"] == "degraded" and retry["missing_ranks"] == [1]
+
+    append(0, FIRST, 0, close=False)
+    append(1, FIRST + 1, 0)
+    with start() as server:
+        assert until(lambda: len(status(store, "job")["ranks"]) == 2 and rank_of(store, "job", 0)["last_step"] == 0
+                     and rank_of(store, "job", 1)["state"] == "finished")
+        append(0, SECOND, 9)
+        assert until(lambda: rank_of(store, "job")["last_step"] == 9 and rank_of(store, "job")["state"] == "finished")
+        assert judge_put(server, "job", 0, report("job", 0, SECOND, 9)) == 204
+        assert judge_put(server, "job", 1, report("job", 1, FIRST + 1, 0)) == 204
+        retry = status(store, "job")
+        assert (retry["summary"], retry["run_state"]["state"]) == ("active", "unknown")
+        assert [r["rank"] for r in retry["ranks"]] == [0]
+        assert until(missing)
+    with start() as server:
+        assert until(missing)
+        append(1, SECOND + 1, 9)
+        assert until(lambda: any(r["rank"] == 1 and r["last_step"] == 9 for r in status(store, "job")["ranks"]))
+        assert judge_put(server, "job", 1, report("job", 1, SECOND + 1, 9)) == 204
+        assert until(lambda: status(store, "job")["summary"] == "finished"
+                     and status(store, "job")["run_state"]["state"] == "healthy")
 
 
 def test_the_manifest_of_a_session_started_after_a_killed_one_is_stored_with_its_rows(tmp_path):

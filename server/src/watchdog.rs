@@ -961,6 +961,10 @@ impl Watchdog {
     /// whatever its number (until Nov 19, 2026 a lower number was ignored only until the new
     /// attempt's first batch, and a higher one always took the rank: RS05).
     pub fn attempt_seen(&self, key: &Key, attempt: i64, now: Instant) -> bool {
+        self.attempt_after_prefix(key, attempt, None, now)
+    }
+
+    pub(crate) fn attempt_after_prefix(&self, key: &Key, attempt: i64, prefix: Option<i64>, now: Instant) -> bool {
         let window = self.config.start_limit;
         self.with(key, now, |p| {
             p.order.place_claim(attempt, epoch_ms());
@@ -968,6 +972,10 @@ impl Watchdog {
                 return false;
             }
             if attempt != p.attempt {
+                // Splitting a single upload between sessions does not start a retry.
+                if p.member == prefix && p.stream == Stream::Open {
+                    p.member = None;
+                }
                 p.take_attempt(attempt, now, window);
             }
             true
@@ -1354,7 +1362,8 @@ impl Watchdog {
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
             let replacing = p.member.is_some_and(|member| member != attempt);
-            if p.member != Some(attempt) {
+            // A store query or a skipped prefix can arrive before any attempt owns this rank.
+            if p.member != Some(attempt) && p.order.newest().is_some() {
                 let mut jobs = locked(&self.jobs);
                 let job = jobs.entry(key.0.clone()).or_default();
                 // A late batch of a rank left out of the status does not join it to this job.

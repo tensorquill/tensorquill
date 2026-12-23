@@ -78,7 +78,7 @@ export function stateNow(state, status, old) {
 }
 
 export function lastKnown(stale, now) {
-  if (!stale) return { stale: false, lead: (text) => text, fact: (text) => text, mark: (mark) => mark, live: (live) => live };
+  if (!stale) return { stale: false, lead: (text) => text, fact: (text) => text, mark: (mark) => mark, live: (live, pending) => live && !pending };
   const age = typeof stale.lastGood === "number" ? ", " + lastKnownAge(stale.lastGood, now) : "";
   return {
     stale: true,

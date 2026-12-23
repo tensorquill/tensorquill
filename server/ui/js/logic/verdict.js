@@ -86,6 +86,14 @@ function unlistedSteps(ranks, status) {
   return (status?.ranks || []).filter((entry) => !listed.has(entry.rank) && !entry.attempt_without_steps && Number.isFinite(entry.last_step));
 }
 
+export function stepsChanged(summary, status, ranks, listing) {
+  if (listing && listing.last_step !== summary.last_step) return true;
+  if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;
+  return ranks.some((rank) => hasCurrentReport(rank) && (
+    (Number.isFinite(rank.attempt) && rank.attempt !== rank.report.attempt) ||
+    (rank.entry.last_step !== undefined && rank.last_step !== rank.entry.last_step)));
+}
+
 // Whether the judge's last word on a run is still to come: a rank's report does not reach its last stored step, or the status does
 // not hold yet what follows the reports, the ranks judged in the run's state (`ranks_unknown`) and the ranks compared (`covers`).
 export function judgeOwes(ranks, status) {
@@ -149,7 +157,7 @@ export function verdictLines(options) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
   } else if (options.pending) {
-    detector = READS_PENDING;
+    detector = withClause(READS_PENDING);
   } else if (parts?.outdated) {
     detector = withClause(parts.outdated);
   } else if (readingWhy(options.reading)) {
