@@ -64,6 +64,10 @@ impl RankRows for Fr4Rows {
         self.0.known_attempts().await.map_err(sink_error)
     }
 
+    fn caught_up(&mut self) {
+        self.0.caught_up();
+    }
+
     fn before(&mut self, source: &str, attempt: i64) {
         self.0.before(source, attempt);
     }

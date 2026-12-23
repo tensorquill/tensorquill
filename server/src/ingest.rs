@@ -358,6 +358,8 @@ struct StreamSource {
 struct FileOrder {
     source: Option<Arc<str>>,
     latest: Option<i64>,
+    // An owner first placed during this read may still be a prefix of the same upload.
+    new_owner: Option<i64>,
     before: Option<(Arc<str>, i64)>,
 }
 
