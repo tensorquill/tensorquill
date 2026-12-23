@@ -315,6 +315,9 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     /// An end naming only discarded rows of this file, already checked. It is not handed on; while the file is as it
     /// was then, its attempt is the one rows ingest cannot store are counted under (`RankRows::count_under`).
     discarded_end: Option<(FileSig, i64)>,
+    /// The file and the end's attempt a reader begun at a saved offset last asked that for while it waited
+    /// (`Self::whose_after_resume`): asked once for both, not at each look.
+    resume_asked: Option<(FileSig, Option<i64>)>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
     ended: Option<u64>,
@@ -902,6 +905,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             source: None,
             placed: HashSet::new(),
             discarded_end: None,
+            resume_asked: None,
             first_line_reads: 0,
             ended: None,
             caught_up_once: false,
@@ -1635,6 +1639,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// waiting reads active with its last step, its beat handed on (`Self::hand_on_beat`), never finished early.
     async fn end_while_waiting(&mut self) {
         if self.read_to > 0 {
+            self.whose_after_resume().await;
             return;
         }
         let Some(end) = self.last_look.as_ref().and_then(|found| found.end.clone()) else {
@@ -1644,6 +1649,31 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             if let Ok(Some(verified)) = self.matching_end(sig).await {
                 self.say_end(Some(&verified)).await;
             }
+        }
+    }
+
+    /// A reader begun at a saved offset past byte 0 that waits on ingest with no attempt placed: the end the folder
+    /// says is not handed on (see `Self::end_while_waiting`), it is only asked whose the file's rows are. When the
+    /// first line names its attempt and the file shows that attempt only by rows that are not stored,
+    /// `Self::matching_end` keeps it as the one to count them under (`discarded_end`), as it does from byte 0. Asked
+    /// once for the file as the last pass saw it and the attempt the end names (the file is read through at most
+    /// once for both), and again only when the answer could not be had.
+    async fn whose_after_resume(&mut self) {
+        if !self.resumed || !self.placed.is_empty() {
+            return;
+        }
+        let (Some(seen), Some(end)) = (self.sig, self.last_look.as_ref().and_then(|found| found.end.clone())) else {
+            return;
+        };
+        if self.resume_asked == Some((seen, end.attempt)) {
+            return;
+        }
+        let asked = match self.names_first_attempt(end.attempt).await {
+            Some(sig) => self.matching_end(sig).await.is_ok(),
+            None => true,
+        };
+        if asked {
+            self.resume_asked = Some((seen, end.attempt));
         }
     }
 

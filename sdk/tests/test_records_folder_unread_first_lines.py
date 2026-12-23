@@ -71,3 +71,38 @@ def test_lines_of_an_unread_version_do_not_hold_up_the_lines_after_them(tmp_path
 
         assert until(lambda: counted() == unread), f"{counted()} of the {unread} lines are counted"
         assert not (server.store / "runs/r/rank=0/attempt=0").exists()
+
+
+def test_lines_of_an_unread_version_appended_while_the_server_was_stopped_are_counted_by_reason_too(tmp_path):
+    """A server started again reads on from its saved offset, past the file's first line: the lines appended since, of the same
+    attempt and beside its end marker written anew, are dropped and counted by reason as the ones before them were, each once."""
+    folder = tmp_path / "records"
+    folder.mkdir()
+    records = folder / "r.rank0.jsonl"
+    offset = tmp_path / "store/folder/r.rank0.jsonl.json"
+    options = ("--flush-seconds", 0.2, "--watchdog-seconds", 0.2)
+
+    def told(server):
+        entry = ((server.status("r") or {}).get("ranks") or [{}])[0]
+        return ({key: entry.get(key) for key in ("dropped_rows", "dropped_row_keys", "lines_left_out")},
+                (entry.get("attempt"), entry.get("state"), entry.get("ended"), server.stored("r")),
+                (server.store / "runs/r/rank=0/attempts.json").exists())
+
+    def read_through():
+        return offset.exists() and json.loads(offset.read_text()).get("offset") == records.stat().st_size
+
+    def counted(count):
+        return ({"dropped_rows": count, "dropped_row_keys": {"unsupported_schema_version": count}, "lines_left_out": None},
+                (0, "active", None, []), False)
+
+    records.write_text(lines(3, range(3), attempt=48))
+    end_marker(folder, "r", records.stat().st_size, attempt=48)
+    with Server(tmp_path, *options, records=folder) as server:
+        assert until(read_through, 60)
+        assert until(lambda: told(server) == counted(3)), told(server)
+    with records.open("a") as more:
+        more.write(lines(3, range(3, 123), attempt=48))
+    end_marker(folder, "r", records.stat().st_size, attempt=48)
+    with Server(tmp_path, *options, records=folder) as server:
+        assert until(read_through, 60)
+        assert until(lambda: told(server) == counted(123)), told(server)
