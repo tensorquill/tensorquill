@@ -327,6 +327,11 @@ impl Ingest {
             }
             *named = true;
             self.reconcile_streams(key);
+            if stream_id.is_some() && self.watchdog.has_stored_end(key, sender) {
+                self.store_end(key)
+                    .await
+                    .map_err(|error| Status::unavailable(format!("cannot withdraw the previous end: {error}")))?;
+            }
         }
         let question = batch.num_rows() == 0 && metadata.end_byte_offset == 0;
         self.accept(key, batch, &metadata, ack).await?;

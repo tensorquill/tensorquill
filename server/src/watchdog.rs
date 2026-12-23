@@ -764,6 +764,24 @@ impl Watchdog {
         }))
     }
 
+    /// The end of this owner and the stored step it ends. Kept separately only with the status file off.
+    pub(crate) fn rank_end(&self, key: &Key) -> Option<Value> {
+        let ranks = locked(&self.ranks);
+        let p = ranks.get(key)?;
+        if p.stream != Stream::Finished || p.owner() != p.attempt {
+            return None;
+        }
+        Some(serde_json::json!({"attempt": p.attempt, "last_step": p.last_step,
+            "world_size": p.declared_size().flatten(), "ended": p.ended.as_ref().map(RankEnd::to_json)}))
+    }
+
+    /// A new stream named the owner again after its clean end with the status file off.
+    pub(crate) fn has_stored_end(&self, key: &Key, attempt: i64) -> bool {
+        locked(&self.ranks)
+            .get(key)
+            .is_some_and(|p| p.owner() == attempt && p.order.end.is_some())
+    }
+
     /// How many of the rank's counted streams have named the attempt that owns it, told before any other news of the
     /// rank: a stream that opens on a finished rank tells the owner's older connections from streams that have named
     /// nobody by it. A rank not held is left alone.
@@ -947,6 +965,16 @@ impl Watchdog {
                     p.take_attempt(newest, now, window);
                 }
             }
+        }
+    }
+
+    /// A rank in an older status may have closed while status recording was off.
+    pub(crate) fn restore_end(&self, key: &Key, newest: Option<(i64, i64)>, now: Instant) {
+        if let Some(p) = locked(&self.ranks).get_mut(key) {
+            let last = newest
+                .filter(|(attempt, _)| *attempt == p.attempt)
+                .map(|(_, step)| step);
+            p.restore_end(now, last);
         }
     }
 
