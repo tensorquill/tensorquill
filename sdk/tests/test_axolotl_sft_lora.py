@@ -121,9 +121,9 @@ def check_activation(layer, first, last):
         torch.testing.assert_close(layer[key], value.item(), atol=1e-6, rtol=1e-5)
 
 
-def check_ranges(phases, start, stop):
+def check_ranges(phases, start, stop, *, save_every=2):
     expected = {"initialization", "close", *(f"update-{i}" for i in range(start, stop))}
-    expected.update(f"checkpoint-{i}" for i in (2, 4, 5) if start < i <= stop)
+    expected.update(f"checkpoint-{i}" for i in range(start + 1, stop + 1) if i % save_every == 0 or i == 5)
     assert expected <= phases, expected - phases
 
 
@@ -141,7 +141,14 @@ def check_loss(rows, terms, faults):
     assert evidence["kind_checks"]["non_finite"]["records"] == 5
     judge = RankJudge()
     assert judge.feed(rows) == "ok" and judge.max_step == 4
-    assert judge.evidence()["training_loss"]["known"] == 5
+    late = next(r for r in rows if r.get("seq") is not None and "eval/loss" in r["scalars"])
+    future = dict(late, step=1000, seq=1 + max(r["seq"] for r in rows if r.get("seq") is not None),
+                  scalars={"forecast": "inf"})
+    assert judge.feed([future]) == "ok" and judge.max_step == 4
+    result = judge.evidence()
+    assert result["training_loss"]["known"] == 5
+    for key in ("training_loss", "kind_checks", "incidents"):
+        assert result[key] == plain[key]
     hits = [i for i in evidence["incidents"] if i["kind"] == "non_finite"]
     if faults:
         first, = hits
@@ -343,12 +350,14 @@ def check_returns(trace, *, padded=False):
     for call, graph, shapes in trace["returned"]:
         assert 0 <= graph < len(compiled) and compiled[graph] <= call < 10, "call before compilation"
         ops = trace["regions"][graph]
-        if "linear" in ops and "silu" in ops:
+        if (ops.count("linear"), ops.count("scaled_dot_product_attention"), ops.count("silu")) == (22, 2, 2):
             n = 64 if padded else (24, 40)[call % 2]
             assert [1, n, 128] in shapes, "missing compiled training shape"
             observed.append((call, ops))
     assert [i for i, _ in observed] == list(range(10)), "missing compiled training shape"
     assert all(ops == observed[0][1] for _, ops in observed), "different model regions"
+    returned = {(call, graph) for call, graph, _ in trace["returned"]}
+    assert all((call, graph) in returned for graph, call in enumerate(compiled)), "compiled graph did not return"
 
 
 def check_frames(trace):
@@ -394,7 +403,7 @@ def check_graphs(first, *controls):
 
 def graph_trace():
     return dict(dynamic=None, frames={"total": 2, "ok": 2}, compiled=[0, 1],
-                regions=[("linear", "silu")] * 2,
+                regions=[("linear",) * 22 + ("scaled_dot_product_attention", "silu") * 2] * 2,
                 returned=[(i, i % 2, [[1, n, 128]]) for i, n in enumerate((24, 40)*5)])
 
 
@@ -492,9 +501,11 @@ except SystemExit as e:
 import tensorquill
 assert Path(tensorquill.__file__).resolve() == Path(probe).parents[1] / "src/tensorquill/__init__.py"
 """
+    clean = tmp_path / "clean"
+    clean.mkdir()
     for path in ("", str(tmp_path)):
         subprocess.run([sys.executable, "-c", script, str(Path(__file__).with_name("_axolotl_sft_probe.py"))],
-                       cwd=tmp_path, env=dict(os.environ, PYTHONPATH=path), check=True)
+                       cwd=clean, env=dict(os.environ, PYTHONPATH=path), check=True)
 
 
 def test_axolotl_live_activation_and_owner_evidence():

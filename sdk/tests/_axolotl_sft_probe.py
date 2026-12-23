@@ -283,9 +283,9 @@ def observe(cfg, trainer):
             observer.end_update()
             if failing_session is not None:
                 del failing_session.data
-            for callback in captured:
-                if callback.session is not None:
-                    with phase("close"):
+            if "exception" in trace:
+                with phase("close"):
+                    for callback in captured:
                         callback.close()
             if args.device.type == "cuda":
                 trainer.remove_callback(start_close)
@@ -445,7 +445,7 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
         with sqlite3.connect(f"file:{folder}/cuda.sqlite?mode=ro", uri=True) as db:
             phases = db.execute("SELECT COALESCE(n.text,s.value) FROM NVTX_EVENTS n "
                                 "LEFT JOIN StringIds s ON n.textId=s.id WHERE n.end>n.start")
-            check_ranges({row[0] for row in phases}, start, stop)
+            check_ranges({row[0] for row in phases}, start, stop, save_every=1 if len(faults or {}) == 3 else 2)
             assert db.execute("SELECT 1 FROM CUPTI_ACTIVITY_KIND_RUNTIME r JOIN CUPTI_ACTIVITY_KIND_KERNEL k "
                               "ON r.correlationId=k.correlationId WHERE r.globalTid IS NOT NULL LIMIT 1").fetchone()
 
@@ -547,7 +547,9 @@ def history(trace):
 def compare(off, on):
     for key in ("weights", "gradients", "states", "batches"):
         same(off[key], on[key])
-    for key in ("callbacks", "plugins", "dynamic", "backend", "compiled", "frames", "breaks", "regions"):
+    if off["compiled"] or on["compiled"]:
+        assert off["regions"] == on["regions"]
+    for key in ("callbacks", "plugins", "dynamic", "backend", "compiled", "frames", "breaks"):
         assert off[key] == on[key], (key, off[key], on[key])
     # Graph operands also include parameters and capture buffers. Keep the
     # graph IDs but do not prescribe which cached graph serves a revisit.
