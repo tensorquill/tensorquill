@@ -32,7 +32,8 @@ Nothing here runs, and no file is written or read, unless `resume_config=` is gi
   field. Nothing of the framework's checkpoint is opened or changed, and no pickle is ever read.
 - **The comparison** (`compare`) is over the fields both sides hold: a field one side lacks is listed
   (`only_saved`, `only_current`), never compared with a default. Lists of per-group values are equal when every
-  group is. Declared changes (`allowed`) are listed with both values and are not differences.
+  group is. Declared changes (`allowed`) are listed with both values and are not differences. Two snapshots with no
+  field in common compare nothing (`fields_compared` 0), which the judge reads as not compared, never as matched.
 """
 
 from __future__ import annotations
