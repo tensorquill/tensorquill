@@ -402,6 +402,36 @@ def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_step
 
 
 @needs_server
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_live_session_in_the_saved_prefix_does_not_move_the_files_position(tmp_path, resume):
+    from _held_stream import Sender
+    from _store_server import until
+    from test_records_folder_sessions import order, owner
+
+    path, other, store = tmp_path / "a.jsonl", tmp_path / "b.jsonl", tmp_path / "store"
+    prefix = line(RUN, 0, attempt=100) + line(RUN, 2, attempt=300)
+    path.write_text(prefix)
+    other.write_text(line(RUN, 1, attempt=200))
+    with Server(store, tmp_path / "state", "--flush-steps", "1") as server:
+        for upload in (path, other):
+            assert FlightSender(upload, server.endpoint, RUN).close(30)
+        assert order(store, RUN) == [100, 200, 300]
+        trainer = Sender(server.endpoint, RUN, attempt=300)
+        try:
+            trainer.batch([8], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 8))
+            if not resume:
+                offset_path(path).unlink()
+            path.write_text(prefix + line(RUN, 3, attempt=400))
+            assert FlightSender(path, server.endpoint, RUN).close(30)
+            assert order(store, RUN) == [100, 400, 200, 300]
+            trainer.batch([9], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 9))
+        finally:
+            trainer.kill()
+
+
+@needs_server
 def test_a_member_refused_for_a_changed_line_count_places_no_session(tmp_path):
     from tensorquill import flight
     from test_sender_record_proof import RUN as run, _put

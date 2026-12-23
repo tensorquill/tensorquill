@@ -786,21 +786,6 @@ impl Ingest {
         let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
         if let Some((file, proof)) = file {
-            // A batch skipping an entire line or member has no source. It is still the same file.
-            if proof.source_id.is_some() && file.source != proof.source_id {
-                file.source.clone_from(&proof.source_id);
-                file.latest = None;
-                // A different file may have added sessions since this offset was saved.
-                // Recover the furthest place reached by this file, just as a replay from zero would.
-                if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
-                    for entry in order.entries.iter().rev() {
-                        if self.stored_before(key, entry.attempt, source, start).await? {
-                            file.latest = Some(entry.attempt);
-                            break;
-                        }
-                    }
-                }
-            }
             let live = previous.filter(|&owner| {
                 locked(&self.streams).get(key).is_some_and(|streams| {
                     streams
@@ -808,6 +793,21 @@ impl Ingest {
                         .any(|open| open.counted && !open.replay && open.attempt == Some(owner))
                 })
             });
+            // A batch skipping an entire line or member has no source. It is still the same file.
+            if proof.source_id.is_some() && file.source != proof.source_id {
+                file.source.clone_from(&proof.source_id);
+                file.latest = None;
+                // A different file may have added sessions since this offset was saved.
+                // Recover the furthest place reached by this file, just as a replay from zero would.
+                if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
+                    for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
+                        if self.stored_before(key, entry.attempt, source, start).await? {
+                            file.latest = Some(entry.attempt);
+                            break;
+                        }
+                    }
+                }
+            }
             // Only accepted rows use the hint. A batch may have skipped or dropped every row.
             let before = file
                 .before
