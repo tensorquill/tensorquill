@@ -102,7 +102,7 @@ CREATE TABLE kind_checks (
 );
 ";
 
-/// The table names of schema 3, in the order [`TABLES`] makes them.
+/// The table names in the order [`TABLES`] makes them.
 pub const TABLE_NAMES: [&str; 7] = [
     "catalog",
     "runs",
