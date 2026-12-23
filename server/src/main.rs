@@ -52,10 +52,12 @@ struct Args {
     /// streams live (endpoint=) and a folder read cannot feed one server in this version.
     #[arg(long, value_name = "DIR")]
     records: Option<PathBuf>,
-    /// Serve the read API (HTTP/1.1, JSON, GET only) on this address, beside the Flight listener: the
-    /// runs, their reports and status, a bounded series and a paged scan of a rank's stored rows. Off
-    /// unless given. Loopback only (127.0.0.0/8 or ::1) until reads have a token; a store on local disk
-    /// only. 127.0.0.1:0 takes a free port; the address taken is printed. Without --listen and without --records
+    /// Serve the read API (HTTP/1.1, JSON; its paths take GET and HEAD) on this address, beside the Flight listener:
+    /// the runs, their reports and status, a bounded series and a paged scan of a rank's stored rows. With
+    /// TENSORQUILL_JUDGE_TOKEN set, an ingest server serves the judge's intake here as well, two paths that take PUT
+    /// and no other method (server/README.md, "The judge's intake"). Off unless given. Loopback only (127.0.0.0/8 or
+    /// ::1) until reads have a token; a store on local disk only. 127.0.0.1:0 takes a free port; the address taken is
+    /// printed. Without --listen and without --records
     /// the server is a viewer: it binds no Flight port, takes no ingest lock and never writes to the store, and an
     /// ingest server started beside it, before or after, takes the store.
     #[arg(long, value_name = "ADDR")]
@@ -139,16 +141,18 @@ struct Args {
     store_retry_seconds: f64,
     /// Do not sync what is written to a store on local disk before its rows are acknowledged. By default every part,
     /// scalars object, status and report is synced to the disk with its folder before the write returns, so a row
-    /// acknowledged survives a power loss; on an Apple M1 Pro's SSD that cost 2.5 to 6 times the ingest rate
-    /// (server/README.md). S3 and GCS are not affected.
+    /// acknowledged survives a power loss. Without the sync an Apple M1 Pro's SSD stored one rank's steps about 2.5
+    /// times as fast and 64 ranks' 5 to 6 times as fast (measured Dec 2, 2026; not measured on Linux). S3 and GCS are
+    /// not affected.
     #[arg(long)]
     no_fsync: bool,
-    /// Flight connections open at once; one more is closed as soon as it is accepted, and its sender tries again at its
-    /// backoff. A rank of the SDK holds two (its stream and its heartbeat). By default, what the process may open (its
+    /// Flight connections open at once (1 or more); one more is closed as soon as it is accepted, and its sender tries
+    /// again at its backoff. A rank of the SDK holds two (its stream and its heartbeat). By default, what the process may open (its
     /// soft limit on descriptors, raised to the hard one at start) less 256 kept back for the store, the catalog and
     /// the read API, at least 16 and at most 8,192 (65,536 until Dec 4, 2026); the number is said at start. A
-    /// connection of one stream can hold about 0.75 MB the server has not taken yet (server/README.md). A number given
-    /// may be above 8,192, and is taken as at most what the process may open less what is kept back.
+    /// connection can hold up to 1 MiB (its HTTP/2 window) that the server has not taken yet; 1,000 connections of one
+    /// stream held about 0.75 MB each (measured Dec 2, 2026). A number given may be above 8,192, and is taken as at
+    /// most what the process may open less what is kept back.
     #[arg(long)]
     max_connections: Option<usize>,
     /// Bytes of Flight messages being received at once, across every stream, in MiB (1 to 4095). A message of 16 KiB
@@ -1597,6 +1601,42 @@ mod tests {
         ] {
             assert!(help.contains(said), "{said}: {help}");
         }
+    }
+
+    /// A help that sends its reader to server/README.md sends them to what the page holds: each figure of a sentence
+    /// that names the page is on the page, and so is a section it names. The helps of `--max-connections` and
+    /// `--no-fsync` gave 0.75 MB and 2.5 to 6 times as the page's, which lost both when it was shortened on Dec 14,
+    /// 2026 (found Dec 23, 2026).
+    #[test]
+    fn a_help_that_names_the_servers_readme_gives_what_the_page_holds() {
+        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+        let mut missing = Vec::new();
+        for flag in Args::command().get_arguments() {
+            let Some(help) = flag.get_long_help().or(flag.get_help()) else {
+                continue;
+            };
+            let help = help.to_string();
+            for sentence in help
+                .split(". ")
+                .filter(|sentence| sentence.contains("server/README.md"))
+            {
+                let figures = sentence
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
+                    .filter(|figure| figure.len() > 1)
+                    .filter(|figure| figure.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ','));
+                let section = sentence
+                    .split("server/README.md, \"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next());
+                for said in figures.chain(section) {
+                    if !page.contains(said) {
+                        missing.push(format!("--{}: {said}", flag.get_id().as_str().replace('_', "-")));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not in server/README.md: {missing:?}");
     }
 
     #[test]
