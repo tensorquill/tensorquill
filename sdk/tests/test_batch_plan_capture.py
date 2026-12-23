@@ -1,6 +1,9 @@
 """What a session with `init(batch_plan=...)` records: the plan on an attempt's first record, and on every record how
 many training microbatches, rows, examples and sample indices its update held, by pass over the data."""
 import ast
+import contextlib
+import copy
+import inspect
 import itertools
 import json
 import queue
@@ -11,7 +14,7 @@ import warnings
 
 import pytest
 import torch
-from torch.utils.data import DataLoader, Dataset, DistributedSampler, IterableDataset, Subset
+from torch.utils.data import BatchSampler, DataLoader, Dataset, DistributedSampler, IterableDataset, Subset
 
 import tensorquill as tq
 from tensorquill.send import _rank_end
@@ -613,19 +616,20 @@ class Embedded(torch.nn.Module):
         return {"loss": torch.nn.functional.cross_entropy(self.net(input_ids).flatten(0, 1), labels.flatten())}
 
 
-def trainer_records(tmp_path, dataset, plan, trained=None, **options):
+def trainer_records(tmp_path, dataset, plan, trained=None, resume=None, **options):
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     from tensorquill.integrations.huggingface import TensorQuillCallback
 
     sink = tq.MemorySink()
     callback = TensorQuillCallback(sink=sink, run_id="hf", quiet=True, batch_plan=plan)
-    args = transformers.TrainingArguments(output_dir=str(tmp_path), report_to="none", save_strategy="no",
-                                          disable_tqdm=True, use_cpu=True, **options)
+    args = transformers.TrainingArguments(**{"output_dir": str(tmp_path), "report_to": "none", "save_strategy": "no",
+                                             "disable_tqdm": True, "use_cpu": True, **options})
     model = Embedded()
     if trained is not None:
         model.register_forward_pre_hook(lambda module, inputs: trained.append(1) if module.training else None)
-    transformers.Trainer(model=model, args=args, train_dataset=dataset, callbacks=[callback]).train()
+    trainer = transformers.Trainer(model=model, args=args, train_dataset=dataset, callbacks=[callback])
+    trainer.train(resume_from_checkpoint=resume)
     return [r for r in sink.records if r.get("seq") is None]
 
 
@@ -745,3 +749,370 @@ def test_exhaustion_after_explicit_flush_reaches_the_file_and_sender(tmp_path):
     del held["batch_pass_end"]
     marker.write_text(json.dumps(held))
     assert reader.capture_evidence(path, 0)["batch_plan"]["categories"]["grouping"]["state"] == "unavailable"
+
+
+# --- A loop that fetches batches ahead of training them: session.loader_pass ---
+
+
+def recorded(records):
+    """What each step's record says of its batches."""
+    return [{key: r.get(key) for key in ("step", "data", "microbatches", "batch_plan", "batch_units")} for r in records]
+
+
+def units(records, stream=False):
+    """Each step's number and `batch_units`. A `stream` has no sample indices, and a watched or tapped sampler counts the
+    placeholders its loader draws for them, so that count is left out there."""
+    return [(r["step"], {**r["batch_units"], "groups": [
+        {key: value for key, value in g.items() if not (stream and key == "indices")}
+        for g in r["batch_units"]["groups"]]}) for r in records]
+
+
+def states(records):
+    return {name: held["state"] for name, held in tq.build_evidence(records)["batch_plan"]["categories"].items()}
+
+
+def prefetched(session, loader, model=None, every=2, skip=0, updates=None, late=False, **fields):
+    """Fetch each update's microbatches before any of them is trained, and note each one where it is trained. A short
+    fetch says that the loader ran out, or with `late` only the empty one after the last update. `skip` batches were
+    trained before a resume, and `updates` stops the loop before the loader runs out."""
+    passed, stream = session.loader_pass(loader), isinstance(loader.dataset, IterableDataset)
+    indices = None if stream else list(loader.batch_sampler)
+    batches = itertools.islice(enumerate(loader), skip, None)
+    for _ in itertools.count() if updates is None else range(updates):
+        held = list(itertools.islice(batches, every))
+        for at, batch in held:
+            if model is not None:
+                model(batch).sum().backward()
+            passed.data(None if stream else indices[at], inputs=batch, batch_index=at, **fields)
+        out = len(held) < every and not (late and held)
+        if out:
+            passed.exhausted()
+        if held:
+            session.step()
+        if out:
+            return
+
+
+def test_a_prefetching_loop_records_what_a_loop_over_a_watched_loader_does():
+    held = []
+    for ahead in (False, True):
+        model, session = start({**FLUSH, "rows": 4})
+        loader = DataLoader(Points(), batch_size=2)
+        for epoch in range(2):
+            if ahead:
+                prefetched(session, loader, model, epoch=epoch, shuffle=False)
+            else:
+                loop(session, session.watch_loader(loader, epoch=epoch), model)
+        held.append(steps(session))
+    assert recorded(held[0]) == recorded(held[1])
+    assert groups(held[1]) == [[(2, 4, False)], [(2, 4, False)], [(1, 2, True)]] * 2
+    assert [r["batch_units"]["groups"][0]["pass"] for r in held[1]] == ["loader:1"] * 3 + ["loader:2"] * 3
+
+
+@pytest.mark.parametrize("options", [{}, {"num_workers": 3}, {"drop_last": True}],
+                         ids=["no worker", "3 workers", "drop_last"])
+def test_a_prefetched_stream_shows_its_workers_ends_as_a_watched_one_does(options):
+    held = []
+    for ahead in (False, True):
+        _, session = start({"microbatches": 1, "rows": 4})
+        loader = DataLoader(Texts(9), batch_size=4, **options)
+        if ahead:
+            prefetched(session, loader, every=1)
+        else:
+            loop(session, session.watch_loader(loader), None, every=1)
+        held.append(steps(session))
+    assert units(held[0], stream=True) == units(held[1], stream=True) and groups(held[1])[-1][0][2]
+
+
+def test_a_loader_found_empty_after_the_flush_ends_its_pass_on_the_next_record():
+    model, session = start()
+    for _ in range(2):
+        prefetched(session, DataLoader(Stream(5), batch_size=1), model, late=True)
+    records = steps(session)
+    assert groups(records) == [[(2, None, False)], [(2, None, False)], [(1, None, False)],
+                               [(2, None, False)], [(2, None, False)], [(1, None, True)]]
+    assert [r["batch_units"].get("ended") for r in records] == [None, None, None, ["loader:1"], None, None]
+    assert states(records)["grouping"] == "matched"
+
+
+@pytest.mark.parametrize("every,found", [(2, "matched"), (3, "mismatch")])
+def test_a_prefetching_loop_is_held_to_its_plan(every, found):
+    model, session = start({**FLUSH, "rows": 4})
+    prefetched(session, DataLoader(Points(), batch_size=2), model, every=every)
+    held = states(steps(session))
+    assert (held["grouping"], held["units"]) == (found, found)
+
+
+def test_a_batch_fetched_and_never_trained_is_in_no_record():
+    _, session = start()
+    loader = DataLoader(Points(), batch_size=2)
+    passed, fetched = session.loader_pass(loader), list(zip(loader.batch_sampler, loader))
+    for at, (indices, batch) in enumerate(fetched[:3]):
+        passed.data(indices, inputs=batch, batch_index=at)
+        if at:
+            session.step()
+    assert type(loader.batch_sampler) is BatchSampler, "the loop gives the indices, so no sampler is tapped"
+    records = steps(session)
+    assert groups(records) == [[(2, 4, False)], [(1, 2, False)]]
+    assert not any("ended" in r["batch_units"] for r in records)
+
+
+def test_training_that_fails_after_the_last_fetch_shows_no_end():
+    """The last microbatch and the end of its pass belong to an update that never came."""
+    _, session = start()
+    loader = DataLoader(Points(6), batch_size=2)
+    passed = session.loader_pass(loader)
+    with pytest.raises(KeyError), session:
+        for at, (indices, batch) in enumerate(zip(loader.batch_sampler, loader)):
+            passed.data(indices, inputs=batch, batch_index=at)
+            if at == 1:
+                session.step()
+        passed.exhausted()
+        raise KeyError("training failed")
+    [record] = steps(session)
+    assert groups([record]) == [[(2, 4, False)]] and "ended" not in record["batch_units"]
+
+
+def test_a_step_taken_back_leaves_its_prefetched_microbatches_out():
+    _, session = start({"microbatches": 1})
+    passed = session.loader_pass(DataLoader(Points(6), batch_size=2))
+    passed.data([0, 1], batch_index=0)
+    session._step_account.take_back_step()
+    passed.data([2, 3], batch_index=1)
+    session.step()
+    assert groups(steps(session)) == [[(1, 2, False)]]
+
+
+def test_a_resumed_loop_goes_on_from_its_place_in_the_pass():
+    _, session = start(start_step=1)
+    prefetched(session, DataLoader(Points(), batch_size=2), skip=2)
+    records = steps(session)
+    assert groups(records) == [[(2, 4, False)], [(1, 2, True)]]
+    assert [r["step"] for r in records] == [1, 2] and records[0]["batch_plan"]["completed"] == 1
+
+
+def test_the_next_pass_fetched_before_this_one_is_trained_keeps_its_own_count():
+    _, session = start({"microbatches": 2, "tail": "carry"})
+    loader, trained = DataLoader(Points(6), batch_size=2), itertools.count(1)
+    fetched = [(session.loader_pass(loader), list(zip(loader.batch_sampler, loader))) for _ in range(2)]
+    for passed, held in fetched:
+        for at, (indices, batch) in enumerate(held):
+            passed.data(indices, inputs=batch, batch_index=at)
+            if next(trained) % 2 == 0:
+                session.step()
+    records = steps(session)
+    assert groups(records) == [[(2, 4, False)], [(1, 2, True), (1, 2, False)], [(2, 4, True)]]
+    assert [[g["pass"] for g in r["batch_units"]["groups"]] for r in records] == [
+        ["loader:1"], ["loader:1", "loader:2"], ["loader:2"]]
+    assert states(records)["grouping"] == "matched"
+
+
+def test_watched_and_prefetched_passes_of_a_session_share_one_numbering():
+    model, session = start()
+    loader = DataLoader(Points(4), batch_size=2)
+    loop(session, session.watch_loader(loader), model)
+    prefetched(session, loader, model)
+    loop(session, session.watch_loader(loader), model)
+    assert [r["batch_units"]["groups"][0]["pass"] for r in steps(session)] == ["loader:1", "loader:2", "loader:3"]
+
+
+def test_only_the_pass_trained_last_can_be_said_to_have_ended_and_once():
+    _, session = start({"microbatches": 1})
+    loader = DataLoader(Stream(9), batch_size=1)
+    older, newer, unused, evaluated = (session.loader_pass(loader) for _ in range(4))
+    for passed in (older, newer):
+        passed.data()
+        session.step()
+    with session.phase("eval"):
+        evaluated.data()
+    for passed in (older, unused, evaluated, newer, newer):
+        passed.exhausted()
+    for _ in range(2):
+        session.data(epoch=0)
+        session.step()
+    assert [r["batch_units"].get("ended") for r in steps(session)] == [None, None, ["loader:2"], None]
+
+
+def test_batches_another_thread_drew_are_counted_where_the_loop_trains_them():
+    _, session = start({**FLUSH, "rows": 8})
+    loader = DataLoader(Points(32), batch_size=4)
+    passed, indices = session.loader_pass(loader), list(loader.batch_sampler)
+    for at, batch in enumerate(drawn_ahead(loader)):
+        passed.data(indices[at], inputs=batch, batch_index=at)
+        if at % 2:
+            session.step()
+    records = steps(session)
+    assert groups(records) == [[(2, 8, False)]] * 3 + [[(2, 8, True)]]
+    held = states(records)
+    assert (held["grouping"], held["units"]) == ("matched", "matched")
+
+
+def test_what_a_loop_states_of_a_prefetched_microbatch_wins_over_what_its_loader_shows():
+    _, session = start({"rows": 2})
+    passed = session.loader_pass(DataLoader(Points(4), batch_size=2))
+    passed.data([0, 1], batch_index=0, batch_units={"rows": 5, "examples": 9, "pass_end": True})
+    session.step()
+    passed.data([2, 3], batch_index=1, batch_units={"pass_end": False})
+    session.step()
+    stream = session.loader_pass(DataLoader(Texts(9), batch_size=4))
+    stream.data(inputs=ids_collate(4), batch_units={"rows": 2})
+    session.step()
+    assert [g for r in steps(session) for g in r["batch_units"]["groups"]] == [
+        {"pass": "loader:1", "n": 1, "rows": 5, "examples": 9, "indices": 2, "end": True},
+        {"pass": "loader:1", "n": 1, "rows": 2, "examples": None, "indices": 2},
+        {"pass": "loader:2", "n": 1, "rows": 2, "examples": None, "indices": None},
+    ], "the stream gave a whole batch, so fewer rows stated for it do not prove that the stream ended"
+
+
+NOTE = _batch_plan.BatchNote("loader:9", 4, 4, 4, True)
+
+
+@pytest.mark.parametrize("ahead,given,wrong", [
+    (False, 7, "a mapping, not int"), (False, NOTE, "a mapping, not BatchNote"),
+    (True, 7, "a mapping, not int"), (True, [("rows", 4)], "a mapping, not list"),
+    (True, NOTE, "a mapping, not BatchNote"), (True, {"rows": "4"}, "a whole number"),
+], ids=["session number", "session note", "pass number", "pass pairs", "pass note", "pass text"])
+def test_batch_units_that_cannot_be_read_are_refused_with_nothing_in_their_place(ahead, given, wrong):
+    """Neither the shape nor the count of indices stands for rows the loop tried to state, and the package's own note is
+    no way around the mapping."""
+    _, session = start({"rows": 4})
+    passed = session.loader_pass(DataLoader(Points(40), batch_size=4)) if ahead else None
+    with pytest.warns(RuntimeWarning, match=wrong) as said:
+        for at in range(3):
+            if ahead:
+                passed.data([0, 1, 2, 3], inputs=ids_collate(4), batch_index=at, batch_units=given)
+            else:
+                session.data([0, 1, 2, 3], batch=ids_collate(4), batch_units=given)
+    assert len(said) == 1 and said[0].filename == __file__
+    session.step()
+    [record] = steps(session)
+    assert record["batch_units"]["groups"] == [
+        {"pass": "loader:1" if ahead else None, "n": 3, "rows": None, "examples": None, "indices": 12}]
+
+
+@pytest.mark.parametrize("place", [torch.zeros((), device="meta", dtype=torch.long), True, 1.0, "1"],
+                         ids=["tensor", "bool", "float", "text"])
+def test_a_place_that_is_no_whole_number_shows_no_end_and_raises_nothing(place):
+    """The loader's second batch is its last. A meta tensor raises when its value is read."""
+    _, session = start()
+    passed = session.loader_pass(DataLoader(Points(4), batch_size=2))
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        passed.data([2, 3], batch_index=place)
+    session.step()
+    assert groups(steps(session)) == [[(1, 2, False)]]
+
+
+def test_a_place_or_indices_left_out_are_not_inferred():
+    """The second note of a loader of two batches need not be its last, and a batch size is no count of rows."""
+    _, session = start({**FLUSH, "rows": 4})
+    loader = DataLoader(Points(4), batch_size=2)
+    passed = session.loader_pass(loader)
+    for indices, batch in zip(loader.batch_sampler, loader):
+        passed.data(indices, inputs=batch)
+    session.step()
+    passed.data(inputs=torch.zeros(2, 2), batch_index=0)
+    session.step()
+    assert groups(steps(session)) == [[(2, 4, False)], [(1, None, False)]]
+
+
+def test_a_note_that_fails_does_not_touch_the_one_after_it():
+    class Broken:
+        def __iter__(self):
+            raise ValueError("no indices")
+
+    _, session = start({"microbatches": 1})
+    passed = session.loader_pass(DataLoader(Points(2), batch_size=2))
+    with contextlib.suppress(ValueError):
+        passed.data(Broken(), batch_index=0)
+    session.data([5], epoch=3)
+    session.step()
+    [record] = steps(session)
+    assert record["batch_units"]["groups"][-1] == {
+        "pass": "epoch:3", "n": 1, "rows": None, "examples": None, "indices": 1}
+
+
+def test_inputs_are_read_for_their_shape_alone_whatever_iterable_gave_them():
+    """No token is counted, and a meta tensor raises when its values are read."""
+    inputs, held = {"input_ids": torch.zeros(4, 3, device="meta", dtype=torch.long)}, []
+    for ahead in (False, True):
+        _, session = start({"rows": 4})
+        if ahead:
+            passed = session.loader_pass(iter([inputs]))
+            passed.data([0, 1, 2, 3], inputs=inputs, batch_index=0)
+            passed.exhausted()
+        else:
+            session.data([0, 1, 2, 3])
+        session.step()
+        held.append(steps(session))
+    assert held[0][0]["data"] == held[1][0]["data"] and groups(held[1]) == [[(1, 4, True)]]
+
+
+def test_a_pass_without_a_plan_adds_nothing_to_session_data(monkeypatch):
+    called = []
+    work = ("noted", "add_note", "rows_of", "index_count", "one_row_an_index", "stream_batches", "pass_length")
+    for module, name in itertools.product((_batch_plan, tq.capture, tq.data), work):
+        if hasattr(module, name):
+            monkeypatch.setattr(module, name, lambda *_, name=name, **__: called.append(name))
+    batch = {"input_ids": torch.tensor([[1, 2, 0], [3, 0, 0]]), "labels": torch.tensor([[1, 2, -100], [3, -100, -100]])}
+    fields, held = {"epoch": 0, "batch": batch, "batch_index": 0, "batch_ref": True, "pad_token_id": 0}, []
+    for ahead in (False, True):
+        _, session = start(None)
+        if ahead:
+            passed = session.loader_pass(DataLoader(Points(2), batch_size=2))
+            passed.data([0, 1], inputs=batch, **fields)
+            passed.exhausted()
+        else:
+            session.data([0, 1], **fields)
+        session.step()
+        held.append(recorded(steps(session)))
+    assert held[0] == held[1] and held[1][0]["data"]["input_tokens"] == 6 and called == []
+
+
+def test_a_disabled_session_s_pass_takes_the_same_calls_and_neither_shows_a_plan():
+    def shown(passed):
+        public = {name: inspect.signature(getattr(passed, name)) for name in dir(passed) if not name.startswith("_")}
+        return {name: [(p.name, p.kind, p.default) for p in call.parameters.values()] for name, call in public.items()}
+
+    _, session = start()
+    disabled = tq.init(torch.nn.Linear(2, 1), enabled=False, quiet=True, batch_plan=FLUSH)
+    real, inert = session.loader_pass(DataLoader(Points(4), batch_size=2)), disabled.loader_pass(object())
+    session.close()
+    assert shown(real) == shown(inert) and shown(real).keys() == {"data", "exhausted"}
+    assert inert.data([1], inputs=object(), batch_index="x", batch_units=7) is None and inert.exhausted() is None
+
+
+def test_a_pass_does_nothing_once_its_session_is_closed():
+    _, session = start()
+    loader = DataLoader(Points(4), batch_size=2)
+    passed = session.loader_pass(loader)
+    passed.data([0, 1], batch_index=0)
+    session.step()
+    before = copy.deepcopy(steps(session))
+    for late in (passed, session.loader_pass(loader)):
+        late.data([2, 3], batch_index=1)
+        late.exhausted()
+    assert steps(session) == before and groups(before) == [[(1, 2, False)]]
+
+
+@pytest.mark.parametrize("dataset,size,every,options,passes", [
+    (Text(10), 2, 2, {"num_train_epochs": 2}, [{}, {}]),
+    (Text(10), 2, 2, {"max_steps": 2}, [{"updates": 2}]),
+    (Text(10), 2, 2, {"num_train_epochs": 1}, [{"skip": 2}]),
+    (TextStream(), 1, 1, {"max_steps": 7}, [{}, {"updates": 2}]),
+], ids=["two epochs", "stopped early", "resumed", "stream found empty"])
+def test_a_real_trainer_and_a_prefetching_loop_say_the_same_of_their_batches(
+        tmp_path, dataset, size, every, options, passes):
+    plan, stream = {"microbatches": every, "tail": "flush", "rows": size * every}, isinstance(dataset, IterableDataset)
+    options = {"per_device_train_batch_size": size, "gradient_accumulation_steps": every, **options}
+    resumed = "skip" in passes[0]
+    if resumed:
+        trainer_records(tmp_path, dataset, plan, max_steps=1, save_strategy="steps", save_steps=1, **options)
+    folder = str(tmp_path / "checkpoint-1") if resumed else None
+    trained = trainer_records(tmp_path, dataset, plan, resume=folder, **options)
+    _, session = start(plan, start_step=int(resumed))
+    for how in passes:
+        prefetched(session, DataLoader(dataset, batch_size=size), every=every, **how)
+    looped = steps(session)
+    assert units(looped, stream) == units(trained, stream) and looped[0]["batch_plan"] == trained[0]["batch_plan"]
+    assert not any("input_tokens" in r["data"] for r in trained + looped)

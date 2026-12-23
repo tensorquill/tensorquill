@@ -37,11 +37,16 @@ What it reads:
   name, the number of places. More places than listed fails, and so does a name not listed; fewer places than listed
   fails until the number is lowered, and an entry with no place fails until it is removed. Only synthetic cases may
   have allowances. The real tree must have none.
+- The batch plan's internals are private under any name: what _batch_plan.py holds, and loader_plan and
+  end_loader_pass of data.py, which reach a session's plan. A named import, an attribute of a module of the package and
+  a getattr with a literal name are followed through the modules that hand the thing on, by a named import or a plain
+  assignment, to where it is made. session.loader_pass(loader) is the public call.
 
 Limits, each shown by a case below that passes unseen: a name built at run time; a private name read through
 vars(x)["_y"] or x.__dict__; a module outside integrations/ that imports its framework only inside a function, or only
 under "if TYPE_CHECKING:", which is not seen as an integration at all; a class of an integration that inherits from a
-core class and reaches an inherited private name through self; and a module under readers/ (as any other core module)
+core class and reaches an inherited private name through self; a core function that wraps one of the batch plan's
+internals under a name of its own; and a module under readers/ (as any other core module)
 that uses a private name of the core, since it is the core and its uses are not read. An integration's own attribute
 that has the name of a core private and is reached through another name than self or cls is counted as the core's. If
 the core later binds a name that a framework also uses as its private (_orig_mod, say), this test fails for the
@@ -57,7 +62,7 @@ from __future__ import annotations
 import ast
 import functools
 import sys
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 
 import pytest
@@ -68,6 +73,9 @@ INTEGRATIONS = (
     "integrations/accelerator.py", "integrations/huggingface.py", "integrations/lightning.py", "integrations/olmo_core.py")
 
 ALLOWED: dict[str, dict[str, int]] = {}
+
+PLAN = "_batch_plan"
+PLAN_HELPERS = frozenset({("data", "loader_plan"), ("data", "end_loader_pass")})
 
 _SELF = frozenset({"self", "cls"})
 _ATTRIBUTE_BUILTINS = frozenset({"getattr", "setattr", "hasattr", "delattr"})
@@ -352,6 +360,76 @@ def problems(
     return out
 
 
+def _stands_for(node: ast.AST, bound: Mapping[str, tuple[str, ...]]) -> tuple[str, ...] | None:
+    """The dotted path under the package that a name or an attribute of a module stands for, None for anything else."""
+    if isinstance(node, ast.Name):
+        return bound.get(node.id)
+    owner = _stands_for(node.value, bound) if isinstance(node, ast.Attribute) else None
+    return None if owner is None else (*owner, node.attr)
+
+
+def _bindings(nodes: Iterable[ast.AST], path: str) -> dict[str, tuple[str, ...]]:
+    """The names that the imports and the plain assignments among nodes bind to something of the package, each with the
+    dotted path it stands for."""
+    bound: dict[str, tuple[str, ...]] = {}
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                top, *rest = alias.name.split(".")
+                if top == "tensorquill":
+                    bound[alias.asname or top] = tuple(rest) if alias.asname else ()
+        elif isinstance(node, ast.ImportFrom):
+            for alias, dotted in zip(node.names, _imported_modules(node, path)[1:]):
+                bound[alias.asname or alias.name] = dotted
+        elif isinstance(node, ast.Assign) and (dotted := _stands_for(node.value, bound)) is not None:
+            bound.update((target.id, dotted) for target in node.targets if isinstance(target, ast.Name))
+    return bound
+
+
+@functools.lru_cache(maxsize=None)
+def _handed_on(path: str, text: str) -> Mapping[str, tuple[str, ...]]:
+    return _bindings(_run_time_top_level(_parse(path, text)), path)
+
+
+def _made_at(
+    dotted: tuple[str, ...], modules: Mapping[tuple[str, ...], Mapping[str, tuple[str, ...]]]
+) -> tuple[str, ...]:
+    """Where in the package the thing at a dotted path is made, followed through the modules that hand it on."""
+    seen = set()
+    while dotted not in seen:
+        seen.add(dotted)
+        for i, name in enumerate(dotted):
+            if name in modules.get(dotted[:i], ()):
+                dotted = modules[dotted[:i]][name] + dotted[i + 1:]
+                break
+    return dotted
+
+
+def plan_uses(sources: Mapping[str, str]) -> dict[str, dict[str, list[int]]]:
+    """The batch plan's internals that the modules read for uses take: by path, by the name each is made under, the line
+    of each place."""
+    modules = {_dotted(path): _handed_on(path, text) for path, text in sources.items()}
+    found: dict[str, dict[str, list[int]]] = {}
+    for path in sorted(read_for_uses(sources)):
+        nodes = list(ast.walk(_parse(path, sources[path])))
+        bound = _bindings(nodes, path)
+        for node in nodes:
+            taken: list[tuple[str, ...] | None] = []
+            if isinstance(node, ast.ImportFrom):
+                taken = _imported_modules(node, path)[1:]
+            elif isinstance(node, ast.Attribute):
+                taken = [_stands_for(node, bound)]
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2
+                  and node.func.id in _ATTRIBUTE_BUILTINS and isinstance(node.args[1], ast.Constant)):
+                owner = _stands_for(node.args[0], bound)
+                taken = [None if owner is None else (*owner, node.args[1].value)]
+            for dotted in filter(None, taken):
+                made = _made_at(dotted, modules)
+                if made[:1] == (PLAN,) or made in PLAN_HELPERS:
+                    found.setdefault(path, {}).setdefault(made[-1], []).append(node.lineno)
+    return found
+
+
 @functools.lru_cache(maxsize=None)
 def _real() -> Mapping[str, str]:
     return read_sources(SOURCE)
@@ -383,6 +461,53 @@ def _a_core_name() -> str:
 def test_the_integrations_use_no_private_core_name_but_the_listed_ones():
     assert not ALLOWED, "Integrations must use public core calls without exceptions."
     assert problems(_real(), INTEGRATIONS, ALLOWED) == []
+
+
+def test_the_integrations_use_no_internal_of_the_batch_plan_under_any_name():
+    assert plan_uses(_real()) == {}
+
+
+_RELAYS = {
+    "relay.py": "from ._batch_plan import rows_of as count\nfrom . import _batch_plan as plan, data\n"
+    "same = data.loader_plan\n",
+    "again.py": "from .relay import count as rows\n",
+}
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("from ..data import rows_of", "rows_of"),
+        ("from tensorquill.data import rows_of as count", "rows_of"),
+        ("def f(): from ..data import end_loader_pass as ended", "end_loader_pass"),
+        ("from ..relay import count", "rows_of"),
+        ("from ..again import rows", "rows_of"),
+        ("from ..relay import same", "loader_plan"),
+        ("from ..relay import plan", "_batch_plan"),
+        ("from .. import again; again.rows", "rows_of"),
+        ("import tensorquill.relay; tensorquill.relay.count", "rows_of"),
+        ("import tensorquill as tq; tq.relay.count", "rows_of"),
+        ('from .. import relay; here = relay; getattr(here, "count")', "rows_of"),
+    ],
+    ids=["import", "absolute and renamed", "inside a function", "renamed by the core", "handed on twice",
+         "assigned by the core", "the module renamed", "attribute", "attribute of the module imported",
+         "attribute of the package", "getattr"],
+)
+def test_an_internal_of_the_batch_plan_counts_whatever_it_is_called_and_whoever_hands_it_on(text, name):
+    path = "integrations/accelerator.py"
+    sources, line = _appended(path, text, _RELAYS)
+    assert plan_uses(sources)[path] == {name: [line]}
+
+
+def test_public_calls_are_no_internals_of_the_batch_plan_and_a_wrapper_of_the_core_passes_unseen():
+    path = "integrations/accelerator.py"
+    sources, _ = _appended(
+        path,
+        "from .. import Session, router_registry as registry; from ..data import dataset_info, tap_sampler; "
+        "from ..relay import wrapped; registry.Entry; session.loader_pass(loader).exhausted()",
+        {"relay.py": "from ._batch_plan import rows_of\ndef wrapped(batch):\n    return rows_of(batch)\n"},
+    )
+    assert path not in plan_uses(sources)
 
 
 def test_the_integrations_are_the_four_modules_that_import_a_framework():
