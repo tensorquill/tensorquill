@@ -2,8 +2,8 @@
 the first record of them. A record the rule passes over is no history: one without the run's gradient total (once
 any record holds the pre-clipping `clip_grad_norm` that is the total of the whole run), one the loss scaler skipped,
 one of another attempt than the record before, one that shares no parameter with it. A rule that was given records
-with update sizes and compared no pair is not `checked`: the kind reads `unavailable`, with an `update_pairs` entry
-under `not_checked` that says which records were passed over.
+with update sizes and compared no pair is not `checked`, one record alone among them: the kind reads `unavailable`,
+with an `update_pairs` entry under `not_checked` that says which records were passed over.
 """
 
 from __future__ import annotations
@@ -111,14 +111,75 @@ def test_each_cause_that_leaves_the_rule_no_pair_is_counted_and_said(name):
         "unavailable", "update_pairs", 1, False)
 
 
-def test_a_rule_waiting_for_its_second_record_is_checked_without_enough_history_and_the_run_healthy():
-    """One record with update sizes is a rule that has not been given a pair yet, not one that compared none of
-    the pairs it was given: the kind is checked from its first record, and warming up degrades no run."""
-    found = evidence.build_evidence(_rows(1))
+ONE_RECORD = ("none of the comparisons of update_spike was made, so nothing was judged: of 1 record(s) with update"
+              " sizes, 1 with no record before it to be compared with")
+
+
+def test_one_record_alone_has_compared_nothing_and_reads_unavailable_until_the_second_is_compared():
+    """One record with update sizes and a total is a rule that has compared no pair: the kind is not `checked`,
+    it reads `unavailable` with its history of 1 and an `update_pairs` entry that says the record has none before
+    it. The second record makes the first comparison, and from there the kind is checked and warming up, the run
+    healthy, with nothing said under `not_checked`. The same judge gives each prefix what `build_evidence` does."""
+    rows = _rows(2)
+    judge = evidence.RankJudge()
+    assert judge.feed([dict(rows[0])]) == "ok"
+    first = judge.evidence()
+    assert first == evidence.build_evidence([dict(rows[0])])
+    assert _entry(first) == {"check": "update_pairs", "kinds": ["update_spike"], "records": 1, "compared": 0,
+                             "passed_over": {}, "step": 0, "reason": ONE_RECORD}
+    assert first["kind_checks"]["update_spike"] == {
+        "value": "unavailable", "records": 1, "records_needed": 102, "enough_history": False, "needs": NEEDS,
+        "check": "update_pairs", "reason": ONE_RECORD}
+    assert first["run_state"]["state"] == "degraded"
+    assert judge.feed([dict(rows[1])]) == "ok"
+    both = judge.evidence()
+    assert both == evidence.build_evidence([dict(row) for row in rows])
+    assert _entry(both) is None
+    assert both["kind_checks"]["update_spike"] == {
+        "value": "checked", "records": 2, "records_needed": 102, "enough_history": False, "needs": NEEDS}
+    assert both["run_state"]["state"] == "healthy"
+
+
+def test_the_one_record_of_the_integration_check_is_not_checked():
+    """The record the integration check fed, with no attempt and no time: zero comparisons, so not `checked`."""
+    found = evidence.build_evidence([{"schema_version": 1, "run_id": "one", "rank": 0, "step": 0, "grad_norm": 1.0,
+                                      "update_rms": {"a": 1.0}}])
+    check = found["kind_checks"]["update_spike"]
+    assert (check["value"], check["check"], check["records"], check["enough_history"], check["reason"]) == (
+        "unavailable", "update_pairs", 1, False, ONE_RECORD)
+    assert _entry(found)["compared"] == 0
+
+
+ONE_PASSED_OVER = {
+    "skipped by the loss scaler": (
+        _rows(1, step_skipped=lambda step: True, grad_scale=lambda step: 1024.0), 0, {"skipped": 1},
+        "1 skipped by the loss scaler"),
+    "no finite size": (_rows(1, update_rms=lambda step: {"w": "nan"}), 1, {"no_size": 1}, "1 with no finite size"),
+    "a total that is not finite": (
+        _rows(1, grad_norm=lambda step: "inf"), 1, {"no_total": 1},
+        "1 without a finite grad_norm (the run's gradient total)"),
+}
+
+
+@pytest.mark.parametrize("name", ONE_PASSED_OVER)
+def test_one_record_the_rule_passed_over_reads_unavailable_and_says_why(name):
+    rows, history, passed_over, words = ONE_PASSED_OVER[name]
+    found = evidence.build_evidence(rows)
+    entry = _entry(found)
+    assert (entry["records"], entry["compared"], entry["passed_over"]) == (1, 0, passed_over)
+    assert entry["reason"] == ("none of the comparisons of update_spike was made, so nothing was judged: of"
+                               f" 1 record(s) with update sizes, {words}")
+    check = found["kind_checks"]["update_spike"]
+    assert (check["value"], check["check"], check["records"], check["enough_history"]) == (
+        "unavailable", "update_pairs", history, False)
+
+
+def test_one_record_with_update_sizes_and_no_gradient_total_stays_not_configured():
+    """Update sizes with no total on any record is a capture the kind was never set up for: nothing is said."""
+    found = evidence.build_evidence(_rows(1, grad_norm=lambda step: None))
     assert _entry(found) is None
     assert found["kind_checks"]["update_spike"] == {
-        "value": "checked", "records": 1, "records_needed": 102, "enough_history": False, "needs": NEEDS}
-    assert found["run_state"]["state"] == "healthy"
+        "value": "not_configured", "records": 0, "records_needed": 102, "enough_history": False, "needs": NEEDS}
 
 
 def test_pairs_that_do_not_join_up_are_not_counted_as_the_history_the_rule_needs():
@@ -184,5 +245,39 @@ def test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_
         assert [(i["kind"], i["step"]) for i in reports[1]["incidents"]] == [("update_spike", 200)]
         check = evidence.all_ranks_evidence(served.store / "runs" / "late")["kind_checks"]["update_spike"]
         assert check["value"] == "unavailable" and check["ranks"] == {"checked": [1], "unavailable": [0]}, check
+    finally:
+        assert served.stop() == 0, served.said()
+
+
+@pytest.mark.skipif(not HAS_PYARROW, reason="pyarrow is not installed")
+@pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is not built")
+def test_the_server_shows_a_rank_of_one_record_as_unavailable_and_checked_once_its_second_is_stored(tmp_path):
+    """Through the judge worker, the server's intake and the store readers: rank 0 has written one record and
+    rank 1 two, so rank 0's report holds the `update_pairs` entry of a record with none before it and rank 1's
+    is checked. Rank 0's second record then reaches the server, and its report is checked with nothing said."""
+    from test_judge_worker import _rank_differences, _write
+
+    records = tmp_path / "records"
+    records.mkdir()
+    rows = {0: _rows(1), 1: [{**row, "rank": 1} for row in _rows(2)]}
+    files = {rank: _write(records, "pairs", rank, own) for rank, own in rows.items()}
+    served = Served(tmp_path, records, tmp_path / "store")
+
+    def report(rank: int) -> dict:
+        return json.loads((served.store / "runs" / "pairs" / f"rank={rank}" / "incidents.json").read_text())
+
+    try:
+        served.wait_for(lambda: judged(served.store, "pairs", {0: 0, 1: 1}), "rank 0 judged through step 0, rank 1 step 1")
+        assert [d for rank, path in files.items() for d in _rank_differences(served, "pairs", rank, path)] == []
+        assert _entry(report(0))["reason"] == ONE_RECORD and _entry(report(1)) is None
+        assert [report(rank)["kind_checks"]["update_spike"]["value"] for rank in (0, 1)] == ["unavailable", "checked"]
+        check = evidence.all_ranks_evidence(served.store / "runs" / "pairs")["kind_checks"]["update_spike"]
+        assert check["value"] == "unavailable" and check["ranks"] == {"checked": [1], "unavailable": [0]}, check
+        _write(records, "pairs", 0, _rows(2)[1:], mode="a")
+        served.wait_for(lambda: judged(served.store, "pairs", {0: 1, 1: 1}), "rank 0 judged through step 1")
+        assert _rank_differences(served, "pairs", 0, files[0]) == []
+        assert _entry(report(0)) is None
+        assert report(0)["kind_checks"]["update_spike"] == {
+            "value": "checked", "records": 2, "records_needed": 102, "enough_history": False, "needs": NEEDS}
     finally:
         assert served.stop() == 0, served.said()

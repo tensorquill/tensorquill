@@ -74,7 +74,8 @@ def test_d1_an_update_rms_map_counts_only_when_its_column_holds_an_entry(name):
 def test_d1_both_engines_count_update_spike_records_alike(name, tmp_path):
     sizes, held = UPDATE_MAPS[name]
     python = _judged(_write(tmp_path, [_record(47, grad_norm=1.048992069, update_rms=sizes)]))
-    assert _check(python, "update_spike") == (("checked", 1) if held else ("not_configured", 0))
+    # One record has compared no pair, so the kind it counts toward is not `checked` yet (`update_pairs`, JD-2).
+    assert _check(python, "update_spike") == (("unavailable", 1) if held else ("not_configured", 0))
 
 
 def test_d1_a_refused_map_is_absent_to_the_update_readers_too(tmp_path):

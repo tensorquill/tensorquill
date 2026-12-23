@@ -454,7 +454,8 @@ def kind_checks(
     Every entry also has `records`, `records_needed` (`RECORDS_NEEDED`, with the
     `starve_window` and the `update_window` the run was judged with) and `enough_history`,
     which is `records >= records_needed` whatever the value. A kind is `checked` from its first
-    record, so it is `enough_history` that says whether "nothing found" is a verdict yet. A
+    record, so it is `enough_history` that says whether "nothing found" is a verdict yet
+    (`update_spike` from its first compared pair: before it an `update_pairs` entry names the kind). A
     checked kind whose clean check leaves something open says so under `note` (`KIND_NOTES`).
     `tensorquill-server` gives the same object in its report (`kind_checks`).
 

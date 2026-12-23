@@ -344,6 +344,8 @@ _PASSED_OVER = (
     ("other_attempt", "{n} after a record of another attempt"),
     ("no_shared", "{n} sharing no parameter with the record before"),
 )
+_NO_RECORD_BEFORE = "1 with no record before it to be compared with"
+"""What the `update_pairs` entry says of a first record the rule kept and no later record was compared with."""
 
 
 def _update_spikes_judged(
@@ -383,17 +385,17 @@ class _UpdateSpikes:
         return self.compared + 1 if self.compared else int(self.counted)
 
     def no_pair_entry(self) -> dict[str, Any] | None:
-        """The `update_pairs` entry of `not_checked`: the rule was fed two or more records with update sizes, one
+        """The `update_pairs` entry of `not_checked`: the rule was fed a record with update sizes or more, one
         of them with a gradient total, and compared no pair, so nothing was judged and `update_spike` is
         `unavailable`. `records` counts the records with update sizes, `passed_over` those the rule passed over,
-        by cause, and `step` is the first of them. None while a pair was compared, while one record alone holds
-        update sizes (a rule waiting for its second record is `checked` without enough history), when no record
-        holds a total (the kind is `not_configured`), and when the `clip_groups` entry already says that none of
-        the comparisons was made."""
-        if self.compared or self.not_compared is not None or self.held < 2 or not self.totalled:
+        by cause, and `step` is the first of them. One record alone is such a rule too: it has no record before
+        it, `passed_over` is empty and the reason says so, until the second record makes the first comparison.
+        None once a pair was compared, when no record holds a total (the kind is `not_configured`), and when the
+        `clip_groups` entry already says that none of the comparisons was made."""
+        if self.compared or self.not_compared is not None or not self.held or not self.totalled:
             return None
         causes = "; ".join(words.format(n=self.passed[cause], key=self.key)
-                           for cause, words in _PASSED_OVER if self.passed.get(cause))
+                           for cause, words in _PASSED_OVER if self.passed.get(cause)) or _NO_RECORD_BEFORE
         return {"check": UPDATE_PAIRS_CHECK, "kinds": ["update_spike"], "records": self.held, "compared": 0,
                 "passed_over": {cause: self.passed[cause] for cause, _ in _PASSED_OVER if self.passed.get(cause)},
                 "step": self.first_held,
