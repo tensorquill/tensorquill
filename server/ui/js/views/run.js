@@ -54,7 +54,7 @@ function follow(target, route, ctx) {
 
 export function draw(target, data, route, stale) {
   const known = lastKnown(stale, Date.now());
-  const live = known.live(isLive(data.summary.state));
+  const live = known.live(isLive(data.summary.state), data.pending);
   const expanded = new Set();
   for (const fold of target.querySelectorAll("details.related")) {
     if (fold.open) expanded.add(disclosureKeys.get(fold));
@@ -84,7 +84,7 @@ export function signature(data) {
   const state = data.status && data.status.run_state;
   return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
-    data.readsOn, data.pending, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old)];
+    data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old)];
 }
 
 function build(data, route, live, known, expanded) {
@@ -114,7 +114,7 @@ export function ribbonCaption(target, data, known) {
   const caption = target.querySelector(".ribbon-caption");
   if (!caption) return null;
   const resumes = data.attemptsReading ? { notches: resumeNotches(data.attempts), reading: data.attemptsReading } : null;
-  const text = ribbonCaptionText({ ranks: data.ranks, judged: data.judged, last: data.last, incidents: data.incidents, omitted: data.summary.ranks_omitted, resumes });
+  const text = ribbonCaptionText({ ranks: data.ranks, stepsChanged: data.stepsChanged, judged: data.judged, last: data.last, incidents: data.incidents, omitted: data.summary.ranks_omitted, resumes });
   const words = captionLastKnown(text, known || lastKnown(null, 0));
   caption.textContent = words.caption;
   caption.setAttribute("data-rest", caption.textContent);

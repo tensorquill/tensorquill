@@ -1,6 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
 import { coversReport, hasCurrentReport, omittedRanks } from "./reports.js";
-import { joinRanks, runStanding, unlistedSteps } from "./verdict.js";
+import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
 export function sortRuns(rows) {
@@ -65,8 +65,8 @@ export function rowView(options) {
     if (!failed) words = known.lead(words);
     else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
-  return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null ? standing.judged : first - 1, first, last, incidents,
-    live: known.live(Boolean(options.live)) };
+  return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null && !kept.stepsChanged ? standing.judged : first - 1, first, last, incidents,
+    live: known.live(Boolean(options.live), failed || kept?.pending) };
 }
 
 // The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
@@ -80,17 +80,10 @@ export function reportsAsked(run, kept) {
   return (all ? ranks.slice(0, 1) : ranks).map(({ rank }) => rank);
 }
 
-export function comparisonChanged(summary, status, listing) {
-  if (listing && listing.last_step !== summary.last_step) return true;
+export function comparisonChanged(summary, status, ranks = joinRanks(summary.ranks, status)) {
   const covers = status?.replica?.covers;
-  const ranks = joinRanks(summary.ranks, status);
-  if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;
-  return ranks.some((rank) => {
-    if (!hasCurrentReport(rank)) return false;
-    if (Number.isFinite(rank.attempt) && rank.attempt !== rank.report.attempt) return true;
-    if (rank.entry.last_step !== undefined && rank.last_step !== rank.entry.last_step) return true;
-    return Number.isFinite(rank.last_step) && !coversReport(covers?.[rank.rank], rank.report);
-  });
+  return ranks.some((rank) =>
+    Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
 }
 
 // A moving cursor can skip one known run and reveal another, leaving the count unchanged.

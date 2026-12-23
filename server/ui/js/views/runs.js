@@ -2,7 +2,7 @@ import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
   checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
-  reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
+  reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
@@ -146,7 +146,9 @@ async function readRun(run) {
   } catch (error) {
     first = 0;
   }
+  const ranks = joinRanks(summary.ranks, status);
   const kept = {
+    stepsChanged: stepsChanged(summary, status, ranks, run),
     written: run.status_written_ms,
     last: run.last_step,
     summary,
@@ -158,7 +160,7 @@ async function readRun(run) {
   };
   const reports = [];
   const summaries = new Map((summary.ranks || []).map(({ rank, report }) => [rank, report]));
-  let pending = comparisonChanged(summary, status, run);
+  let pending = kept.stepsChanged || comparisonChanged(summary, status, ranks);
   for (const rank of reportsAsked(run, kept)) {
     const report = await read(apiPath("runs", id, "ranks", rank, "report"));
     if (!reportMatches(report, summaries.get(rank), rank)) {

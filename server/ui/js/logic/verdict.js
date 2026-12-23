@@ -81,9 +81,17 @@ export function runStanding(options) {
   return { look, partial, why, judged, behind, reported, unreported, omitted, runState, stopped, mark, words };
 }
 
-export function unlistedSteps(ranks, status) {
+function unlistedSteps(ranks, status) {
   const listed = new Set((ranks || []).map((rank) => rank.rank));
   return (status?.ranks || []).filter((entry) => !listed.has(entry.rank) && !entry.attempt_without_steps && Number.isFinite(entry.last_step));
+}
+
+export function stepsChanged(summary, status, ranks, listing) {
+  if (listing && listing.last_step !== summary.last_step) return true;
+  if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;
+  return ranks.some((rank) => hasCurrentReport(rank) && (
+    (Number.isFinite(rank.attempt) && rank.attempt !== rank.report.attempt) ||
+    (rank.entry.last_step !== undefined && rank.last_step !== rank.entry.last_step)));
 }
 
 // Whether the judge's last word on a run is still to come: a rank's report does not reach its last stored step, or the status does

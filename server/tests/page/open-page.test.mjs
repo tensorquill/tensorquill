@@ -1343,15 +1343,16 @@ export const tests = {
 
   "stored steps missing from the summary keep both pages waiting even with a comparison mark": onOpenPage(async (page) => {
     for (const view of ["runs", "run"]) {
-      for (const mode of ["missing", "covered", "omitted", "heartbeat"]) {
+      for (const mode of ["missing", "covered", "omitted", "heartbeat", "active"]) {
         const run = "unlisted-" + mode + "-" + view;
+        const state = mode === "active" ? "active" : "finished";
         const stored = mode !== "heartbeat";
         const omitted = mode === "omitted";
         let current = false;
         const asked = page.serve((path) => {
-          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9,
-            ranks: current || omitted ? 2 : 1, status_written_ms: 1 }] };
-          const answer = runAnswers(run, { state: "finished", ranks: [0, 1] })(path);
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state, last_step: 9,
+            ranks: current || omitted ? 2 : 1, status_written_ms: current && state === "active" ? 2 : 1 }] };
+          const answer = runAnswers(run, { state, ranks: [0, 1] })(path);
           if (current) return answer;
           if (path.endsWith("/" + run)) return { ...answer, ranks: answer.ranks.slice(0, 1), ranks_omitted: omitted ? 1 : 0 };
           if (path.endsWith("/status")) {
@@ -1367,10 +1368,14 @@ export const tests = {
         if (!stored || omitted) continue;
         if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
         else check(!text(".facts").includes("up to date"), text(".facts"));
+        equal(main.querySelectorAll(".live-dot").length, 0, run);
+        check(main.querySelector(".open"), "uncertain steps drawn as judged on " + run);
+        if (view === "run") check(!text(".ribbon-caption").includes("Every stored step judged"), text(".ribbon-caption"));
         current = true;
         await shell.refresh();
-        equal(shell.shown().live, false, run);
-        if (view === "runs") equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+        equal(shell.shown().live, state === "active", run);
+        equal(Boolean(main.querySelector(".live-dot")), state === "active", run);
+        if (view === "runs") equal(text(".headline"), "No run needs a look. 1 run, " + (state === "active" ? 1 : 0) + " live.");
         else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
       }
     }
