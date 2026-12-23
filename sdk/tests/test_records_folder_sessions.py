@@ -502,3 +502,52 @@ def test_an_old_beat_does_not_stall_a_smaller_job_after_a_retry(tmp_path):
         assert ranks() == [(0, retry, 39), (1, retry + 1, 39)]
         found = status(store, "job")
         assert (found["summary"], found["incidents"]) == ("finished", [])
+
+
+@pytest.mark.parametrize("prefix,marker", [(1, True), (500, False), (500, True)])
+def test_prepending_history_keeps_the_known_session_even_in_a_later_batch(tmp_path, prefix, marker):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    tail = lines("r", [9], attempt=100)
+    history = lines("r", range(prefix), attempt=300) + tail
+
+    def read(text, attempt):
+        path.write_text(text)
+        if marker:
+            end_marker(folder, "r", path.stat().st_size, attempt=attempt)
+        with Server(store, tmp_path / "state", records=folder) as server:
+            assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+            stop(server)
+
+    read(tail, 100)
+    read(history, 100)
+    assert len(stored(store, "r")) == prefix + 1
+    assert (order(store, "r"), owner(store, "r")) == ([300, 100], (100, 9))
+    if marker:
+        assert rank_of(store, "r")["state"] == "finished"
+    read(history + lines("r", [10], attempt=50), 50)
+    assert (order(store, "r"), owner(store, "r")) == ([300, 100, 50], (50, 10))
+
+
+@pytest.mark.parametrize("compressed", [False, True], ids=["plain", "gzip"])
+def test_only_readable_rows_of_this_rank_can_place_a_prefix_before_a_known_session(tmp_path, compressed):
+    from tensorquill.sink import gzip_member
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / ("r.rank0.jsonl.gz" if compressed else "r.rank0.jsonl")
+
+    def read(*chunks):
+        path.write_bytes(b"".join(gzip_member(text.encode()) if compressed else text.encode() for text in chunks))
+        with Server(store, tmp_path / "state", records=folder) as server:
+            assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+            stop(server)
+
+    tail = lines("r", [8], attempt=100) + lines("r", [9], attempt=200)
+    read(tail)
+    discarded = lines("r", [6], attempt=200, schema_version=3) + lines("r", [7], attempt=200, rank=1)
+    scalar = lines("r", [999], attempt=100, schema_version=2, record="scalars", scalars={"loss": 1.0}, seq=1)
+    read(lines("r", range(500), attempt=300), discarded + scalar + lines("r", [9], attempt=200))
+    assert (order(store, "r"), owner(store, "r")) == ([300, 100, 200], (200, 9))
+    assert rank_of(store, "r")["dropped_rows"] == 1

@@ -771,3 +771,64 @@ async fn file_replay_respects_a_live_claim_of_an_already_stored_session() {
     assert_eq!(rank["state"], "active");
     live.finish().await;
 }
+
+#[tokio::test]
+async fn a_folder_batch_places_all_its_sessions_in_one_write_before_acknowledging_any_row() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    for count in [10, 50] {
+        for descending in [false, true] {
+            let store = TestStore::new();
+            let storage = Storage::new(store.clone(), "".into());
+            let ingest = Ingest::new(storage.clone(), manual());
+            let mut attempts: Vec<_> = (1..=count).collect();
+            if descending {
+                attempts.reverse();
+            }
+            let entries: Vec<_> = attempts.iter().map(|&attempt| (attempt, 0)).collect();
+            let rows = proved(&attempt_batch(&entries), 0, count);
+            let meta = v3_metadata(RUN, 0, 0, count, entries.len()).to_string();
+
+            store.knobs.fail_order_puts.store(1, SeqCst);
+            let mut failed = ingest.folder_rows(RUN, 0).unwrap();
+            let error = failed.put(rows.clone(), meta.as_bytes()).await.unwrap_err();
+            assert_eq!(error.code(), Code::Unavailable);
+            assert_eq!(failed.acknowledged(), None);
+            assert!(storage.read_attempts(RUN, 0).await.unwrap().is_none());
+            drop(failed);
+
+            let writes = store.knobs.order_puts.load(SeqCst);
+            let bytes = store.knobs.order_bytes.load(SeqCst);
+            let mut retry = ingest.folder_rows(RUN, 0).unwrap();
+            retry.put(rows, meta.as_bytes()).await.unwrap();
+            assert_eq!(retry.close().await.unwrap(), Some(count));
+            assert_eq!(
+                storage.read_attempts(RUN, 0).await.unwrap().unwrap().attempts(),
+                attempts
+            );
+            assert_eq!(store.knobs.order_puts.load(SeqCst) - writes, 1);
+            assert!(store.knobs.order_bytes.load(SeqCst) - bytes <= 128 * entries.len());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_folder_batch_with_a_gap_in_its_proof_cannot_place_a_session() {
+    let store = TestStore::new();
+    let ingest = Ingest::new(Storage::new(store.clone(), "".into()), manual());
+    let mut folder = ingest.folder_rows(RUN, 0).unwrap();
+    let first = proved(&attempt_batch(&[(200, 1)]), 0, 30);
+    folder
+        .put(first, v3_metadata(RUN, 0, 0, 30, 1).to_string().as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(folder.flush().await.unwrap(), Some(30));
+    let writes = store.knobs.order_puts.load(std::sync::atomic::Ordering::SeqCst);
+
+    let rows = proved(&attempt_batch(&[(300, 0), (100, 9)]), 30, 50);
+    let metadata = v3_metadata(RUN, 0, 30, 51, 2).to_string();
+    let error = folder.put(rows, metadata.as_bytes()).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(folder.acknowledged(), Some(30));
+    assert_eq!(store.knobs.order_puts.load(std::sync::atomic::Ordering::SeqCst), writes);
+}
