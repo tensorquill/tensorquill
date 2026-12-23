@@ -886,9 +886,11 @@ class DataStep:
         dataset: Mapping[str, str] | None = None,
         world_size: int | None = None,
         reply: Mapping[str, Any] | None = None,
+        identity: tuple[bytes | None, bool] | None = None,
     ) -> None:
+        """`identity` is `_identity(values)` where the caller has read it already."""
         mb = self.batches
-        raw, mixed = _identity(values)
+        raw, mixed = _identity(values) if identity is None else identity
         self._mixed |= mixed
         if raw is None:
             self._known = False
@@ -1337,12 +1339,15 @@ class LoaderPass:
 
     With `init(batch_plan=...)` it adds what the loader shows of each microbatch: its pass, its rows, and whether it is
     the pass's last. The loader is not iterated and its sampler is left alone. Without a plan `data` is `session.data`,
-    and nothing is read."""
+    and nothing is read. Once the session is closed or its capture stopped, a pass does nothing and reads nothing, nor
+    does one asked for then."""
 
     __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_stream")
 
     def __init__(self, session: Any, loader: Any, *, ids: bool = False) -> None:
         self._session, self._plan = session, loader_plan(session)
+        if self._plan is not None and session._closed_call("loader_pass()"):
+            self._plan = None
         if self._plan is not None:
             self._key, self._length = self._plan.new_pass(), pass_length(loader)
             self._one_row, self._stream = not ids and one_row_an_index(loader), stream_batches(loader)
@@ -1353,23 +1358,28 @@ class LoaderPass:
 
         `indices` are the sample indices the loader drew for it. `inputs` is the batch, read for its shape alone (give
         `batch=` to count tokens). `batch_index` is its place in the pass from 0, the batches skipped at a resume
-        included: at the loader's length the pass is known to end. What `batch_units` states comes before what the
-        loader shows."""
-        fields.update(batch_index=batch_index, batch_units=batch_units)
-        if self._plan is None:
+        included: at the loader's length the pass is known to end. One that is no whole number, a tensor too, is left
+        out unread. What `batch_units` states comes before what the loader shows."""
+        place = whole(batch_index)
+        fields.update(batch_index=place, batch_units=batch_units)
+        if self._plan is None or self._session._closed_call("data()"):
             self._session.data(indices, **fields)
             return
+        batch = fields.get("batch") if inputs is None else inputs
         noting = self._plan.noting
         try:
-            batch = fields.get("batch") if inputs is None else inputs
-            rows, count, place = rows_of(batch), index_count(indices), whole(batch_index)
-            if rows is None and self._one_row and stacked(batch) in (None, count):
-                rows = count
-            noting.shown = BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length,
-                                     self._stream)
+            noting.shown = lambda read: self._shown(read, batch, place)
             self._session.data(indices, **fields)
         finally:
             noting.shown = None
+
+    def _shown(self, indices: Any, batch: Any, place: int | None) -> BatchNote:
+        """What the loader shows of a microbatch, from its `indices` as `session.data` read them: an iterator gives its
+        items once."""
+        rows, count = rows_of(batch), index_count(indices)
+        if rows is None and self._one_row and stacked(batch) in (None, count):
+            rows = count
+        return BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length, self._stream)
 
     def exhausted(self) -> None:
         """Say that the loader ran out: after the pass's last microbatch is noted, or when a later fetch finds nothing.

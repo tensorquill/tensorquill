@@ -49,6 +49,7 @@ from .data import (
     DataStep,
     LoaderPass,
     WatchedLoader,
+    _identity,
     batch_reference,
     batch_token_stats,
     checkpoint_manifest,
@@ -3319,15 +3320,23 @@ class Session:
                     count_failed = True
                     _warn("TensorQuill could not read token counts for this batch.")
         ref: Mapping[str, Any] | None = None
-        if isinstance(batch_ref, Mapping):
-            ref = dict(batch_ref)
-        elif batch_ref:
+        try:
             if (
-                indices is not None
+                batch_ref
+                and not isinstance(batch_ref, Mapping)
                 and isinstance(indices, Iterable)
                 and not isinstance(indices, (list, tuple, str, bytes, bytearray, memoryview, torch.Tensor))
             ):
                 indices = list(indices)
+            identity = _identity(indices)
+        except Exception as error:  # noqa: BLE001 - an object's own iteration may raise anything
+            if _from_signal_handler(error):
+                raise
+            indices, identity = None, (None, False)
+            _warn("TensorQuill could not read this batch's sample indices.")
+        if isinstance(batch_ref, Mapping):
+            ref = dict(batch_ref)
+        elif batch_ref:
             ref = batch_reference(indices, batch_index=batch_index, shard=shard, offset=offset)
         ds = dataset if isinstance(dataset, Mapping) else (
             dataset_info(None, revision=dataset_revision, name=dataset_name, session=self)
@@ -3354,6 +3363,7 @@ class Session:
             dataset=ds,
             world_size=_world_size() if stats is not None else None,
             reply=reply,
+            identity=identity,
         )
         if count_failed:
             self._data_step.fields["coverage_complete"] = False
@@ -3367,8 +3377,10 @@ class Session:
     def _note_units(self, units: Any, indices: Any, batch: Any, epoch: Any) -> None:
         """Count one training microbatch against the batch plan. Never raises into training."""
         plan = self._batch_plan
-        shown = getattr(plan.noting, "shown", None)
+        show, shown = getattr(plan.noting, "shown", None), None
         try:
+            if show is not None:
+                shown = show(indices)
             note, wrong = noted(units, indices=indices, batch=batch, epoch=epoch, shown=shown)
         except Exception as error:  # noqa: BLE001
             if _from_signal_handler(error):
@@ -3376,12 +3388,11 @@ class Session:
             note = BatchNote(None if shown is None else shown.pass_key)
             wrong = f"batch_units could not be read ({type(error).__name__})"
         add_note(self._data_step.groups, note)
-        plan.last_pass = note.pass_key
-        plan.drawn()
+        plan.drawn(note.pass_key)
         if wrong is not None and not plan.warned:
             plan.warned = True
             _warn(f"TensorQuill: {wrong}. That unit of the microbatch is recorded as unknown; this is said once.",
-                  stacklevel=3 if shown is None else 4)
+                  stacklevel=3 if show is None else 4)
 
     def watch_loader(
         self,

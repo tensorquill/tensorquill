@@ -8,7 +8,6 @@ the same callback.
 from __future__ import annotations
 
 import atexit
-import collections
 import inspect
 import math
 import os
@@ -850,14 +849,47 @@ def _unwrap_batch_sampler(loader: Any) -> Any:
     return bs if bs is not None else getattr(target_loader, "sampler", None)
 
 
+def _parts(batch: Any) -> list[Any]:
+    """A batch and the values it holds."""
+    values = batch.values() if isinstance(batch, Mapping) else batch if isinstance(batch, (list, tuple)) else ()
+    return [part for part in (batch, *values) if part is not None]
+
+
+def _weak_parts(batch: Any) -> list[Callable[[], Any]]:
+    """Weak references that tell a batch from any other object: one to it or, where its class takes none, as a dict's,
+    one to each of its values that does, as a tensor."""
+    refs: list[Callable[[], Any]] = []
+    for part in _parts(batch):
+        try:
+            refs.append(weakref.ref(part))
+        except TypeError:
+            continue
+        if part is batch:
+            break
+    return refs
+
+
+def _is_fetched(held: Mapping[str, Any], inputs: Any) -> bool:
+    """Whether `inputs` is the object that a fetch gave. Its address alone does not say so, since an object made after
+    that one was freed can have the same address: what the fetched one was told by must all be in `inputs`. Only an
+    object that nothing refers to weakly, such as a number, is told by its address."""
+    if held["id"] != id(inputs):
+        return False
+    if not held["parts"]:
+        return not _weak_parts(inputs)
+    parts = _parts(inputs)
+    return all(any(ref() is part for part in parts) for ref in held["parts"])
+
+
 class _TrainerBatchWatch:
     """Opt-in batch and loss-mask attribution for Hugging Face `Trainer` / TRL `SFTTrainer`.
 
     Hooks `trainer.get_batch_samples` (pairing prefetched/accumulated microbatches with their
     sampler indices in exact yield order, accounting for `DataLoaderShard.skip_batches`) and
     receives inputs from the callback at `trainer.training_step` (noting each microbatch into `session.data(...)` at the exact
-    optimizer step that executes it). Everything is restored on `close()`, and errors never
-    propagate into training.
+    optimizer step that executes it). A trained batch has the indices and the place of a fetched one
+    only when it is that same object. Any other is noted by what it holds, and its pass is not said
+    to have ended. Everything is restored on `close()`, and errors never propagate into training.
     """
 
     def __init__(
@@ -915,8 +947,12 @@ class _TrainerBatchWatch:
         self._resume_skip = _pos_int(skip_batches)
         self._epoch = -1
         self._batch_index = 0
-        self._pending: dict[int, dict[str, Any]] = {}
-        self._pending_order: collections.deque[int] = collections.deque()
+        # The microbatches fetched and not trained yet, in the order fetched. No batch is kept alive by it.
+        self._pending: list[dict[str, Any]] = []
+        self._fetches = 0
+        self._ran_out = False
+        # Whether each microbatch fetched from this pass was trained or still waits, and each one trained was fetched.
+        self._paired = True
         self._pass_of: Callable[[], Any] | None = None
         self._pass_sampler_epoch: Any = None
         self._planned = batch_plan
@@ -968,8 +1004,7 @@ class _TrainerBatchWatch:
         else:
             self._epoch += 1
             resume_skip = 0
-        self._pending.clear()
-        self._pending_order.clear()
+        self._pending, self._paired = [], True
         loader_skip = _pos_int(getattr(self._loader, "skip_batches", 0))
         sampler_skip = _pos_int(getattr(self._sampler_target, "skip_batches", 0))
         effective_skip = resume_skip if resume_skip > 0 else max(loader_skip, sampler_skip)
@@ -988,6 +1023,7 @@ class _TrainerBatchWatch:
         if self._pass_of is not None and self._pass_of() is epoch_iterator:
             return
         self._pass_sampler_epoch = None
+        self._pending, self._paired = [], True
         if self._planned:
             self._pass = self._session.loader_pass(self._loader)
         try:
@@ -1002,33 +1038,26 @@ class _TrainerBatchWatch:
         return self._tap.pop_indices() if self._tap is not None else None
 
     def _on_batch_samples(self, batch_samples: list[Any], asked: Any = None) -> None:
-        """Pair the fetched microbatches with their indices. A fetch that gave fewer than it was `asked` for found the
-        loader exhausted, so its last microbatch is the pass's last, or the one trained before it if it gave none."""
+        """Keep what each fetched microbatch was drawn with until it is trained. A fetch that gave fewer than it was
+        `asked` for found the loader exhausted: the pass ended at the last microbatch trained, if none was left out."""
         if self._epoch < 0:
             self.on_epoch_begin()
-        exhausted = isinstance(asked, int) and len(batch_samples) < asked
-        if exhausted and not batch_samples and self._pass is not None:
-            self._pass.exhausted()
-        while len(self._pending_order) > 512:
-            old = self._pending_order.popleft()
-            self._pending.pop(old, None)
-        for at, batch in enumerate(batch_samples, 1):
+        self._fetches += 1
+        self._ran_out = isinstance(asked, int) and len(batch_samples) < asked
+        # A batch of an earlier fetch that is gone, or can no longer be told from another, was left out.
+        waiting = [held for held in self._pending
+                   if held["parts"] and all(ref() is not None for ref in held["parts"])][-512:]
+        paired = self._paired and len(waiting) == len(self._pending)
+        # Not paired until every batch of this fetch is kept: the caller's `ids` can raise.
+        self._pending, self._paired = waiting, False
+        for batch in batch_samples:
             indices = self._pop_indices(batch)
             bidx = self._batch_index
             self._batch_index += 1
-            stats = None
-            if self._batch_stats and isinstance(batch, Mapping):
-                stats = batch_token_stats(
-                    batch,
-                    shift_labels=self._shift_labels,
-                    ignore_index=self._ignore_index,
-                    pad_token_id=self._pad_token_id,
-                    defer_device=True,
-                )
-            reply = (reply_endings_for(batch, self._reply_endings, pad_token_id=self._pad_token_id)
-                     if self._reply_endings is not None else None)
-            key = id(batch)
-            self._pending[key] = {
+            self._pending.append({
+                "id": id(batch),
+                "parts": _weak_parts(batch),
+                "fetch": self._fetches,
                 "indices": indices,
                 "batch_index": bidx,
                 "epoch": self._epoch,
@@ -1036,30 +1065,29 @@ class _TrainerBatchWatch:
                     self._pass_sampler_epoch if self._pass_of is not None
                     else getattr(self._sampler, "epoch", None) if self._sampler is not None else None
                 ),
-                "stats": stats,
-                "reply": reply,
-                "last": exhausted and at == len(batch_samples),
-            }
-            self._pending_order.append(key)
+            })
+        self._paired = paired
+        if self._ran_out and paired and not self._pending and self._pass is not None:
+            self._pass.exhausted()
 
     def _on_training_step(self, inputs: Any) -> None:
-        meta = self._pending.pop(id(inputs), None)
-        fetched = meta is not None
-        if meta is None and self._pending_order:
-            while self._pending_order:
-                cand = self._pending_order.popleft()
-                meta = self._pending.pop(cand, None)
-                if meta is not None:
-                    break
+        found = [held for held in self._pending if _is_fetched(held, inputs)]
+        # An object that one fetch gave several times is trained in that order. Where two fetches gave it, which of them
+        # this is cannot be told.
+        meta = found[0] if len({held["fetch"] for held in found}) == 1 else None
+        self._pending = [held for held in self._pending if held is not meta]
+        # Not paired until it is noted: reading its counts can raise.
+        paired, self._paired = self._paired and meta is not None, False
         indices = meta["indices"] if meta is not None else (self._ids(inputs) if self._ids is not None else None)
         bidx = meta["batch_index"] if meta is not None else None
         epoch = meta["epoch"] if meta is not None else (self._epoch if self._epoch >= 0 else 0)
+        # The sampler's epoch is read here only for a loop that fetches nothing through `get_batch_samples`.
         sampler_epoch = (
             meta["sampler_epoch"] if meta is not None
-            else (getattr(self._sampler, "epoch", None) if self._sampler is not None else None)
+            else getattr(self._sampler, "epoch", None) if self._pass_of is None else None
         )
-        stats = meta["stats"] if (meta is not None and meta["stats"] is not None) else None
-        if self._batch_stats and stats is None:
+        stats = None
+        if self._batch_stats:
             stats = batch_token_stats(
                 inputs,
                 shift_labels=self._shift_labels,
@@ -1067,14 +1095,13 @@ class _TrainerBatchWatch:
                 pad_token_id=self._pad_token_id,
                 defer_device=True,
             )
-        reply = meta.get("reply") if meta is not None else None
-        if reply is None and self._reply_endings is not None:
-            reply = reply_endings_for(inputs, self._reply_endings, pad_token_id=self._pad_token_id)
+        reply = (reply_endings_for(inputs, self._reply_endings, pad_token_id=self._pad_token_id)
+                 if self._reply_endings is not None else None)
         note, seen = self._session.data, {}
         if self._pass is not None:
-            # Inputs that are not one of the fetched objects have a guessed place, which proves no end. None leaves it
-            # to the place in the pass.
-            end = (meta["last"] or None) if fetched else False
+            # A pass with a microbatch that was not trained, or not fetched, is not said to end. None leaves it to the
+            # place in the pass.
+            end = (self._ran_out or None) if paired and not self._pending else False
             note, seen = self._pass.data, {"inputs": inputs, "batch_units": {"pass_end": end}}
         note(
             indices,
@@ -1089,6 +1116,7 @@ class _TrainerBatchWatch:
             reply_counts=reply,
             **seen,
         )
+        self._paired = paired
 
     def close(self) -> None:
         trainer = self._trainer
@@ -1104,7 +1132,6 @@ class _TrainerBatchWatch:
             self._sampler_target = None
         self._pass_of = None
         self._pending.clear()
-        self._pending_order.clear()
 
 
 _TRAINER_DEFAULTS = {"grad_accum": "gradient_accumulation_steps", "micro_batch_size": "per_device_train_batch_size",

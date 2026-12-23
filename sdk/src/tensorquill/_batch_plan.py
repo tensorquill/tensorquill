@@ -12,13 +12,14 @@ Two record keys come of it, written only by a session with a plan:
   at the group's last microbatch; `ended` names a pass whose exhaustion was seen only after its last microbatch's step
   was recorded, and the close puts `end` on the last record's group, which no later record can name. `stream` is
   `[workers, missing]`, written for a stream that several workers draw from: each may end on one short batch, and
-  `missing` is how many rows the group's batches lack for that, None where nothing proves it. A group that lacks none
-  has no `stream`.
+  `missing` is how many rows the group's batches lack for that, None where nothing proves it, as where the loop states
+  the rows. A group that lacks none has no `stream`.
 
 Only shapes and host numbers are read: no tensor's values, so nothing here waits for a device."""
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import numbers
 import operator
@@ -32,6 +33,7 @@ UNITS = ("rows", "examples")
 COUNTS = ("microbatches", *UNITS, "updates")
 KEYS = (*COUNTS, "tail", "scope")
 MAX_COUNT = 2**63 - 1
+MAX_LOOKED_AT = 256
 
 
 def whole(value: Any) -> int | None:
@@ -144,22 +146,43 @@ def pass_length(loader: Any) -> int | None:
 
 
 def stacked(batch: Any) -> int | None:
-    """The length of a batch's first tensor, which `default_collate` makes one entry a sample. Read from its shape."""
+    """The length of a batch's tensors, which `default_collate` makes one entry a sample, read from their shapes; text
+    before them is passed over. None where no tensor is found, -1 where two differ. A container is read once, also where
+    the batch holds itself, and at most `MAX_LOOKED_AT` entries are followed."""
+    length: int | None = None
+    held = [batch]
+    read: set[int] = set()  # ids, each its own while `held` keeps the entries
     try:
-        while isinstance(batch, (Mapping, list, tuple)):
-            batch = next(iter(batch.values() if isinstance(batch, Mapping) else batch))
-        return whole(batch.shape[0])
+        for entry in held:
+            if isinstance(entry, (Mapping, list, tuple)):
+                if id(entry) in read:
+                    continue
+                read.add(id(entry))
+                inner = itertools.islice(entry.values() if isinstance(entry, Mapping) else entry, MAX_LOOKED_AT)
+                held += [item for item in inner if not isinstance(item, (str, bytes))][:MAX_LOOKED_AT - len(held)]
+                continue
+            shape = getattr(entry, "shape", None)
+            size = whole(shape[0]) if shape and isinstance(shape, tuple) else None
+            if size is not None and length not in (None, size):
+                return -1
+            length = length if size is None else size
     except Exception:  # noqa: BLE001
-        return None
+        pass
+    return length
 
 
 def index_count(indices: Any) -> int | None:
-    """How many sample indices a microbatch was drawn with, repeats included; None when it cannot be told unread."""
+    """How many sample indices a microbatch was drawn with, repeats included; None when it cannot be told unread, or
+    where one is None: PyTorch's sampler for a stream gives a None a place, which names no sample."""
     if indices is None or isinstance(indices, (str, bytes, bytearray, memoryview)):
         return None
-    numel = getattr(indices, "numel", None)
     try:
-        return whole(numel()) if callable(numel) else len(indices)
+        numel = getattr(indices, "numel", None)
+        if callable(numel):
+            return whole(numel())
+        if isinstance(indices, (list, tuple)) and any(index is None for index in indices):
+            return None
+        return len(indices)
     except Exception:  # noqa: BLE001
         return None
 
@@ -168,11 +191,12 @@ class BatchNote:
     """One training microbatch as the plan counts it. A loader pass makes one of what it shows, and `noted` reads the
     caller's `batch_units` into it. It is never taken as `batch_units` itself."""
 
-    __slots__ = ("pass_key", "rows", "examples", "indices", "end", "stream")
+    __slots__ = ("pass_key", "rows", "examples", "indices", "end", "stream", "placed")
 
     def __init__(self, pass_key: str | None = None, rows: int | None = None, examples: int | None = None,
                  indices: int | None = None, end: bool = False, stream: tuple[int, int | None] | None = None) -> None:
         self.pass_key, self.rows, self.examples, self.indices, self.end = pass_key, rows, examples, indices, end
+        self.placed = end  # the end its place in the pass shows, nothing inferred from a short batch
         self.stream: tuple[int, int | None] | None = None
         if stream is not None:
             workers, full = stream
@@ -211,6 +235,10 @@ def noted(units: Any, *, indices: Any, batch: Any, epoch: Any,
     unknown = sorted(str(key) for key in given if key not in (*UNITS, "pass_end"))
     if unknown:
         wrong = f"batch_units has no key {', '.join(unknown)}"
+    if given.get("rows") is not None:
+        # The microbatch may be a part of the loader's batch: fewer rows then prove no end, of the stream or a worker.
+        note.end = note.placed
+        note.stream = note.stream and (note.stream[0], None)
     for unit in UNITS:
         if given.get(unit) is None:
             continue
@@ -253,17 +281,23 @@ def add_note(groups: list[dict[str, Any]], note: BatchNote) -> None:
 
 class SessionPlan:
     """What a session with a plan keeps between steps. `passes` numbers its loader passes, watched or not: a loader
-    wrapped again each epoch always says epoch 0, so the epoch alone would join two passes. `noting.shown` is what a
-    loader pass shows of the microbatch it is handing to `Session.data` on this thread."""
+    wrapped again each epoch always says epoch 0, so the epoch alone would join two passes. `noting.shown` gives what a
+    loader pass shows of the microbatch it is handing to `Session.data` on this thread, from the indices read there.
+
+    `last_pass` is the newest training microbatch's pass, `recorded` what it was at the last step, and `since` the
+    passes noted after that step. `before` is what `step` replaced, for a step that is taken back."""
 
     def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
         self.plan, self.digest = plan, digest(plan)
         self.world_size, self.completed = world_size, completed
         self.passes = 0
         self.last_pass: str | None = None
+        self.recorded: str | None = None
+        self.since: set[str | None] = set()
         self.ended: list[str] = []
         self.last_group: str | None = None
         self.said: tuple[int | None, list[str]] = (None, [])
+        self.before: tuple[str | None, tuple[int | None, list[str]], str | None, set[str | None]] | None = None
         self.drawn_on: list[int] = []
         self.at: int | None = None
         self.launch_written = False
@@ -274,8 +308,10 @@ class SessionPlan:
         self.passes += 1
         return f"loader:{self.passes}"
 
-    def drawn(self) -> None:
-        """A training microbatch was noted on this thread."""
+    def drawn(self, key: str | None) -> None:
+        """A training microbatch of the pass `key` was noted on this thread."""
+        self.last_pass = key
+        self.since.add(key)
         if self.drawn_on[-1:] != [threading.get_ident()]:
             self.drawn_on.append(threading.get_ident())
 
@@ -288,7 +324,7 @@ class SessionPlan:
 
     def pass_ended(self, key: str, groups: list[dict[str, Any]] | None) -> None:
         """A pass's loader said it is exhausted: on the step in progress when its last microbatch is there, else named
-        on the next record. A pass no training microbatch came from says nothing."""
+        on the next record. A pass no training microbatch came from says nothing, nor one whose last was taken back."""
         if key != self.last_pass:
             return
         if groups and groups[-1]["pass"] == key:
@@ -302,7 +338,9 @@ class SessionPlan:
             if group.get("stream", (0, None))[1] == 0:
                 del group["stream"]
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
+        self.before = (self.last_group, self.said, self.recorded, self.since)
         self.last_group = groups[-1]["pass"] if groups else None
+        self.recorded, self.since = self.last_pass, set()
         self.said = (current, self.ended)
         if self.ended:
             units["ended"], self.ended = self.ended, []
@@ -327,7 +365,14 @@ class SessionPlan:
         return {**row, "batch_units": {**units, "groups": [*groups[:-1], {**groups[-1], "end": True}]}}
 
     def take_back(self, step: int) -> None:
-        """The record of `step` is not written: the next one names the ended passes it named."""
-        if self.said[0] == step:
+        """The update in progress is dropped, and the record of `step` where it was made: the next one names the ended
+        passes it named. No record holds the last microbatch of a pass that lost one here, so its end is not told
+        unless it trains another."""
+        lost, self.since = self.since, set()
+        if self.before is not None and self.said[0] == step:
             self.ended = [*self.said[1], *self.ended]
-            self.said = (None, [])
+            self.last_group, self.said, self.recorded, noted_before = self.before
+            self.before, lost = None, lost | noted_before
+        if self.recorded in lost:
+            self.recorded = None
+        self.last_pass = self.recorded
