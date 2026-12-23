@@ -248,13 +248,18 @@ def test_axolotl_capture_lifecycle(monkeypatch):
     assert [r["step"] for r in sink.records] == [0]
 
 
-def check_graphs(trace):
+def check_returns(trace):
     assert trace["dynamic"] is None
-    assert trace["frames"]["total"] == trace["frames"]["ok"] > 0
     assert trace["compiled"] and all(i in (0, 1) for i in trace["compiled"]), "new specialization"
     for i, n in enumerate((24, 40)*5):
         assert any(call == i and graph in range(len(trace["compiled"])) and [1, n] in shapes
                    for call, graph, shapes in trace["returned"]), "missing compiled training shape"
+
+
+def check_graphs(trace):
+    check_returns(trace)
+    frames = trace["frames"]
+    assert frames["total"] == frames["ok"] > 0, ("not all frames converted", frames)
 
 
 def graph_trace():
@@ -265,6 +270,10 @@ def graph_trace():
 def test_axolotl_dynamic_compile_two_lengths():
     trace = graph_trace()
     check_graphs(trace)
+    trace["frames"]["ok"] -= 1
+    with pytest.raises(AssertionError, match="not all frames converted"):
+        check_graphs(trace)
+    trace = graph_trace()
     trace["compiled"].append(2)
     with pytest.raises(AssertionError, match="new specialization"):
         check_graphs(trace)

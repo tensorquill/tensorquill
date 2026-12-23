@@ -57,7 +57,7 @@ def observe(cfg, trainer):
     from accelerate import Accelerator
     from axolotl.integrations.base import PluginManager
     from peft import PeftModel
-    from torch._dynamo.utils import counters
+    from torch._dynamo.utils import counters, get_compilation_metrics
     from transformers import TrainerCallback
 
     model = trainer.model
@@ -184,6 +184,12 @@ def observe(cfg, trainer):
             trace["final_hooks"] = hook_ids()
             trace["frames"] = dict(counters["frames"])
             trace["breaks"] = dict(counters["graph_break"])
+            if args.torch_compile:
+                fields = ("compile_id", "co_filename", "co_firstlineno", "co_name", "fail_type", "fail_reason",
+                          "fail_user_frame_filename", "fail_user_frame_lineno", "graph_op_count", "guard_count")
+                metrics = [{k: getattr(m, k) for k in fields} for m in get_compilation_metrics()]
+                Path("compilation.json").write_text(json.dumps(metrics, default=str, indent=2))
+                trace["failures"] = [m for m in metrics if m["fail_type"]]
             trace["history"] = json.loads(json.dumps(trainer.state.log_history, default=float))
             trainer.remove_callback(observer)
             del trainer.train, trainer.compute_loss
@@ -254,7 +260,7 @@ def launch(root, name, mode, *, faults=None, resume=None, interrupt=False, graph
         cfg["plugins"].append(PLUGIN)
     cfg["plugins"].append("_axolotl_sft_probe.Probe")
     if faults and len(faults) == 3:
-        cfg["save_steps"] = 1
+        cfg.update(save_steps=1, save_total_limit=5)
     if resume:
         cfg["resume_from_checkpoint"] = str(resume)
     (folder / "train.yaml").write_text(yaml.safe_dump(cfg))
@@ -401,12 +407,16 @@ def compare(off, on):
         same(off[key], on[key])
     for key in ("callbacks", "plugins", "dynamic", "backend", "compiled", "frames", "breaks"):
         assert off[key] == on[key], (key, off[key], on[key])
-    assert [(i, shape) for i, _, shape in off["returned"]] == [(i, shape) for i, _, shape in on["returned"]]
+    # Graph operands also include parameters and capture buffers. Keep the
+    # graph IDs but do not prescribe which cached graph serves a revisit.
+    def calls(trace):
+        return [(i, [s for s in shapes if s in ([1, 24], [1, 40])]) for i, _, shapes in trace["returned"]]
+    assert calls(off) == calls(on)
     assert history(off) == history(on)
 
 
 def suite(root, *, cuda=False, compile_only=False):
-    from test_axolotl_sft_lora import FAULTS, check_graphs, check_restart
+    from test_axolotl_sft_lora import FAULTS, check_graphs, check_restart, check_returns
 
     def arm(name, mode, **options):
         trace = launch(root, name, mode, cuda=cuda, **options)
@@ -443,23 +453,25 @@ def suite(root, *, cuda=False, compile_only=False):
     again, _ = arm("compiled-repeat", "off", graph=True)
     captured, _ = arm("compiled-on", "on", graph=True)
     for trace in (first, again, captured):
-        check_graphs(trace)
+        check_returns(trace)
         compare(first, trace)
     padded, _ = arm("padded", "off", graph=True, padded=True)
     try:
-        check_graphs(padded)
+        check_returns(padded)
     except AssertionError as error:
         assert str(error) == "missing compiled training shape"
     else:
         raise AssertionError("accepted a single padded shape")
     restored, _ = arm("restored", "off", graph=True)
-    check_graphs(restored)
+    check_returns(restored)
     compare(first, restored)
     normal, _ = arm("native-off", "off", native=True)
     normal_on, _ = arm("native-on", "on", native=True)
     compare(normal, normal_on)
     for key in ("weights", "gradients", "states", "batches"):
         same(normal[key], first[key])
+    for trace in (first, again, captured, restored):
+        check_graphs(trace)
     print("Inductor numerical and shape controls passed")
 
 
