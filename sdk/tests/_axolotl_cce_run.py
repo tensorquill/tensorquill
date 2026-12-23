@@ -43,7 +43,11 @@ ADAPTERS = {f"base_model.model.model.layers.{layer}.self_attn.{projection}_proj.
 
 def provider(distributions, providers):
     assert list(providers) == [FORK], "ambiguous cut_cross_entropy provider"
-    owners = [d for d in distributions if any(p.parts[0] == PACKAGE for p in d.files or ())]
+    owners = []
+    for dist in distributions:
+        assert (dist.name or "").lower().replace("_", "-") != "cut-cross-entropy", "Apple distribution installed"
+        if any(p.parts[0] == PACKAGE for p in dist.files or ()):
+            owners.append(dist)
     assert len(owners) == 1
     dist = owners[0]
     assert dist.name == FORK and dist.version == "0.3.3"
@@ -195,7 +199,9 @@ def cuda_evidence(file, *, fused, probe):
         for label, (start, stop, tid) in phases.items():
             params = start, stop, tid
             kernels = list(db.execute(
-                "SELECT k.correlationId,s.value FROM CUPTI_ACTIVITY_KIND_RUNTIME r "
+                "SELECT DISTINCT k.correlationId,s.value FROM ("
+                "SELECT start,end,globalTid,correlationId FROM CUPTI_ACTIVITY_KIND_RUNTIME UNION ALL "
+                "SELECT start,end,globalTid,correlationId FROM CUPTI_ACTIVITY_KIND_DRIVER) r "
                 "JOIN CUPTI_ACTIVITY_KIND_KERNEL k ON r.correlationId=k.correlationId "
                 "JOIN StringIds s ON k.demangledName=s.id WHERE r.start>=? AND r.end<=? AND r.globalTid=? "
                 "AND (r.globalTid >> 24)=(k.globalPid >> 24) AND k.deviceId=0", params))
@@ -208,7 +214,7 @@ def cuda_evidence(file, *, fused, probe):
             if label == "rank0/probe" and isinstance(probe, str):
                 assert kernels
                 assert any("_cce_lse_forward_kernel" in k for _, k in kernels) == (probe == "labelled")
-            for table in ("CUPTI_ACTIVITY_KIND_RUNTIME", "OSRT_API"):
+            for table in ("CUPTI_ACTIVITY_KIND_RUNTIME", "CUPTI_ACTIVITY_KIND_DRIVER", "OSRT_API"):
                 for name, in db.execute(f"SELECT s.value FROM {table} r JOIN StringIds s ON s.id=r.nameId "
                                         "WHERE r.start>=? AND r.end<=? AND r.globalTid=?", params):
                     if ("Synchronize" in name or "wait" in name.lower() or "mutex_lock" in name
@@ -695,7 +701,7 @@ def main():
     if args.cuda:
         assert torch.cuda.device_count() == 1 and torch.cuda.is_bf16_supported()
         device = torch.cuda.get_device_properties(0)
-        assert "H100" in device.name and 79e9 <= device.total_memory <= 82e9
+        assert "H100" in device.name and 78 <= device.total_memory / 2**30 <= 81
         pins["torchao"] = "0.18.0"
         for package in ("torchao", "xformers.ops", "bitsandbytes", "liger_kernel"):
             import_module(package)

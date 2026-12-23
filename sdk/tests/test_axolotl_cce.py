@@ -41,6 +41,11 @@ def test_installed_distribution_is_the_axolotl_fork(tmp_path):
         return provider([metadata.PathDistribution(info)], providers)
 
     owned = build()
+    apple = tmp_path / "apple.dist-info"
+    apple.mkdir()
+    (apple / "METADATA").write_text("Name: cut-cross-entropy\nVersion: 0.0.1\n")
+    with pytest.raises(AssertionError):
+        provider([metadata.PathDistribution(info), metadata.PathDistribution(apple)], [fork])
     check_imports(owned, origins, 1)
     for broken in (dict(name="cut-cross-entropy"), dict(release="0.3.2"),
                    dict(providers=[fork, fork]), dict(providers=[fork, "cut-cross-entropy"])):
@@ -106,6 +111,7 @@ def test_cce_launch_correlation_and_phase(tmp_path):
         CREATE TABLE StringIds(id, value);
         CREATE TABLE NVTX_EVENTS(text, textId, start, end, globalTid);
         CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start, end, globalTid, correlationId, nameId);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER(start, end, globalTid, correlationId, nameId);
         CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(correlationId, demangledName, deviceId, globalPid);
         CREATE TABLE OSRT_API(start, end, globalTid, nameId);
         INSERT INTO StringIds VALUES (1,'cudaLaunchKernel'),(2,'_cce_lse_forward_kernel'),
@@ -128,7 +134,8 @@ def test_cce_launch_correlation_and_phase(tmp_path):
                 phase(f"{part}/{i}", begin, 60)
                 for kernel in kernels:
                     correlation = 10*i + kernel
-                    db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (?,?,9,?,1)",
+                    api = "DRIVER" if kernel == 4 else "RUNTIME"
+                    db.execute(f"INSERT INTO CUPTI_ACTIVITY_KIND_{api} VALUES (?,?,9,?,1)",
                                (begin + kernel, begin + kernel + 1, correlation))
                     db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?,?,0,0)", (correlation, kernel))
         db.commit()
@@ -141,6 +148,7 @@ def test_cce_launch_correlation_and_phase(tmp_path):
                       "UPDATE NVTX_EVENTS SET start=60,end=120 WHERE text='rank0/forward/1'",
                       "UPDATE NVTX_EVENTS SET start=2100,end=2110 WHERE text='rank0/checkpoint/5'",
                       "DELETE FROM NVTX_EVENTS WHERE text='rank0/probe'",
+                      "DELETE FROM CUPTI_ACTIVITY_KIND_DRIVER",
                       "DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE demangledName=4"]:
         shutil.copyfile(file, broken)
         with sqlite3.connect(broken) as db:
