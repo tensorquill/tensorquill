@@ -353,6 +353,13 @@ impl Ingest {
             (replay && !question).then_some(&mut source.file),
         )
         .await?;
+        if replay && question && metadata.file_before.is_some() {
+            source.file.before = source
+                .file
+                .before
+                .take()
+                .filter(|(id, _)| Some(id.as_ref()) == metadata.source_id.as_deref());
+        }
         if replay && question && source.file.before.is_none() {
             let hints = metadata
                 .file_before

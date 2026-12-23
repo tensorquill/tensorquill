@@ -308,6 +308,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     source: Option<(u64, String)>,
     /// The attempts of the rows, beats and ends handed on: each has its place in the rank's order.
     placed: HashSet<i64>,
+    /// An end naming only discarded rows of this file, already checked.
+    discarded_end: Option<(FileSig, i64)>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
     ended: Option<u64>,
@@ -684,6 +686,10 @@ fn member_places(read: &gz::MembersRead) -> Vec<LinePlace> {
 /// The converter has checked the run and row keys. Only a row of this rank and
 /// a version ingest accepts can show that a known session follows the prefix.
 fn sessions(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = i64> + '_ {
+    session_rows(batch, rank).filter_map(|(attempt, readable)| readable.then_some(attempt))
+}
+
+fn session_rows(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = (i64, bool)> + '_ {
     let ints = |name| {
         batch
             .column_by_name(name)
@@ -701,10 +707,13 @@ fn sessions(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = i64> + '_ {
         .downcast_ref::<Int64Array>()
         .unwrap();
     (0..batch.num_rows())
-        .filter(move |&row| {
-            ranks.value(row) == rank && crate::ingest::SUPPORTED_ROW_VERSIONS.contains(&versions.value(row))
+        .filter(move |&row| ranks.value(row) == rank)
+        .map(|row| {
+            (
+                attempts.value(row),
+                crate::ingest::SUPPORTED_ROW_VERSIONS.contains(&versions.value(row)),
+            )
         })
-        .map(|row| attempts.value(row))
 }
 
 /// The rows of `batch` of rank `rank` with the five proof columns added, each row's from the line it was made from
@@ -868,6 +877,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             gzip,
             source: None,
             placed: HashSet::new(),
+            discarded_end: None,
             first_line_reads: 0,
             ended: None,
             caught_up_once: false,
@@ -1234,13 +1244,22 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if here.peek().is_none() || here.any(|attempt| known.contains(&attempt)) {
             return Ok(());
         }
-        if let Some(anchor) = self.next_known(end, sig, &known).await.map_err(SinkError::Busy)? {
+        if let Some((anchor, _)) = self
+            .find_session(end, sig, |id, readable| readable && known.contains(&id))
+            .await
+            .map_err(SinkError::Busy)?
+        {
             self.rows.as_mut().expect("opened").before(source, anchor);
         }
         Ok(())
     }
 
-    async fn next_known(&mut self, mut offset: u64, sig: FileSig, known: &HashSet<i64>) -> Result<Option<i64>, String> {
+    async fn find_session(
+        &mut self,
+        mut offset: u64,
+        sig: FileSig,
+        matches: impl Fn(i64, bool) -> bool,
+    ) -> Result<Option<(i64, bool)>, String> {
         let (path, stamp, gzip) = (self.path.clone(), self.config.stamp, self.gzip);
         let (mut file, found) = self
             .blocking(move || open_records(&path, stamp))
@@ -1295,7 +1314,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             offset = next;
             if !data.is_empty() {
                 let (chunk, _) = self.convert(data, usize::MAX).await?;
-                let found = sessions(&chunk.converted.batch, self.key.rank).find(|a| known.contains(a));
+                let found =
+                    session_rows(&chunk.converted.batch, self.key.rank).find(|&(id, readable)| matches(id, readable));
                 if found.is_some() {
                     return Ok(found);
                 }
@@ -1316,10 +1336,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return Err(error);
         }
         let with_rows = batch.num_rows() > 0;
-        let attempts = batch
-            .column_by_name("attempt")
-            .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
-            .cloned();
+        let attempts = with_rows.then(|| sessions(&batch, self.key.rank).collect::<Vec<_>>());
         self.add_manifest(&mut metadata).await;
         let rows = self.rows.as_mut().expect("opened above");
         let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
@@ -1341,7 +1358,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             Err(error) => self.rows_failed(&error.to_string()),
             Ok(()) if with_rows => {
                 self.wait = None;
-                for attempt in attempts.iter().flatten().flatten() {
+                for attempt in attempts.into_iter().flatten() {
                     self.attempt_told(attempt).await;
                 }
             }
@@ -1554,8 +1571,47 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return;
         };
         if self.names_first_attempt(end.attempt).await {
-            self.say_end(Some(&end)).await;
+            let Some(sig) = self.sig else { return };
+            if let Ok(Some(verified)) = self.matching_end(sig).await {
+                self.say_end(Some(&verified)).await;
+            }
         }
+    }
+
+    /// A session that wrote no rows can still end. A session known only from a discarded
+    /// record cannot. An offset from a previous reader may have skipped that record.
+    async fn matching_end(&mut self, sig: FileSig) -> Result<Option<FolderEnd>, String> {
+        let end = self
+            .last_look
+            .as_ref()
+            .filter(|found| found.size == Some(sig.len))
+            .and_then(|found| found.end.clone());
+        let Some(attempt) = end.as_ref().and_then(|end| end.attempt) else {
+            return Ok(end);
+        };
+        if self.placed.contains(&attempt) || sig.len == 0 {
+            return Ok(end);
+        }
+        if self.discarded_end == Some((sig, attempt)) {
+            return Ok(None);
+        }
+        if self.resumed && self.ended.is_none() {
+            self.ensure_rows().await.map_err(|error| error.to_string())?;
+            let rows = self.rows.as_mut().expect("opened");
+            if rows
+                .known_attempts()
+                .await
+                .map_err(|error| error.to_string())?
+                .contains(&attempt)
+            {
+                return Ok(end);
+            }
+        }
+        if let Some((_, false)) = self.find_session(0, sig, |id, _| id == attempt).await? {
+            self.discarded_end = Some((sig, attempt));
+            return Ok(None);
+        }
+        Ok(end)
     }
 
     /// The end the folder says (or none), handed on when it changed.
@@ -1664,11 +1720,11 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         self.sig = Some(sig);
         let file = file.expect("kept");
         if let Some(at) = self.ended {
-            let end = self
-                .last_look
-                .as_ref()
-                .filter(|found| found.size == Some(at) && sig.len == at)
-                .and_then(|found| found.end.clone());
+            let end = if sig.len == at {
+                self.matching_end(sig).await?
+            } else {
+                None
+            };
             if let Some(end) = end {
                 // Said when it is another: a later session that wrote no record ends at the size the one before it did.
                 self.say_end(Some(&end)).await;
@@ -1677,10 +1733,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 self.hand_on_beat(false).await;
                 return Ok(Step::Ended);
             }
-            let gone = self
-                .last_look
-                .as_ref()
-                .is_some_and(|found| found.size == Some(at) && found.end.is_none());
+            let gone = self.last_look.as_ref().is_some_and(|found| found.size == Some(at));
             if sig.len != at || gone {
                 self.ended = None;
                 self.progress.rank(&self.key, &self.name.file, |rank| rank.ended = None);
@@ -1712,11 +1765,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.looked_at = None;
             self.harvest_look();
         }
-        let end = self
-            .last_look
-            .as_ref()
-            .filter(|found| found.size == Some(sig.len))
-            .and_then(|found| found.end.clone());
+        let end = self.matching_end(sig).await?;
         if self.gzip && end.is_some() && self.read_to < sig.len {
             return self.read_and_send_members(file, sig, true).await;
         }
