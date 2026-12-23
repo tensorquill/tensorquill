@@ -677,11 +677,56 @@ def test_a_batch_given_again_in_place_of_another_has_its_own_counts_and_not_the_
     assert _ended(whole) == ["loader:1", "loader:2"] and _ended(twice) == []
 
 
-def test_one_object_drawn_once_that_two_fetches_gave_keeps_its_draw(tmp_path):
+@pytest.mark.parametrize("copied,fetched,places", [
+    (True, _twice, [0, None, 2, None]),
+    (False, _twice, [0, 1, 2, 3]),
+    (True, list, [0, 1, 2, 3]),
+], ids=["copy left out", "one object drawn twice", "copy trained"])
+def test_a_batch_given_again_does_not_take_the_draw_of_one_that_shares_its_tensors(tmp_path, copied, fetched, places):
+    """Each fetch's second draw holds the tensors of its first, in an object of its own or in the same one. Where the
+    fetch gives the first object twice, a second object was left out: the tensors they share do not make it trained, so
+    the second time has its own counts alone and no end is said. Where the loader gave one object for both draws, or
+    both objects are trained, each draw has its indices and its place."""
+    made = []
+    once = {"num_train_epochs": 1, "dataloader_pin_memory": False}  # pinning would copy the object at each draw
+
+    def collate(samples):
+        if len(made) % 2 == 0:
+            made.append(Unmoved({key: torch.stack([sample[key] for sample in samples]) for key in samples[0]}))
+        else:
+            made.append(Unmoved(made[-1]) if copied else made[-1])
+        return made[-1]
+
+    whole, _ = _train_fetched(tmp_path, Text(8), once, **PLANNED)
+    records, _ = _train_fetched(tmp_path, Text(8), once, fetched=fetched, collate=collate, **PLANNED)
+    assert [r["data"]["microbatches"][0].get("ref", {}).get("batch_index") for r in records] == places
+    assert _ended(whole) == ["loader:1"] and _ended(records) == ([] if None in places else ["loader:1"])
+    for record, at in zip(records, places, strict=True):
+        if at is not None:
+            assert (record["data"], record["batch_units"]) == (whole[at]["data"], whole[at]["batch_units"])
+            continue
+        data, [group] = record["data"], record["batch_units"]["groups"]
+        assert (data["batches"], data["input_tokens"]) == (1, 6)
+        assert (group["n"], group["rows"], group["indices"]) == (1, 2, None)
+        assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+
+
+@pytest.mark.parametrize("taken", [False, True], ids=["drawn ids", "ids taken out"])
+def test_one_object_drawn_once_that_two_fetches_gave_keeps_its_draw(tmp_path, taken):
     """The first fetch's second batch still waits to be trained when the next fetch gives it in place of the first one
     that fetch drew. The loader gave that object once, so its ids and its place are those of that draw. The batch it
-    stands in for was never trained, so no end is said at the pass's last place."""
-    fetches, once = [], {"num_train_epochs": 1}
+    stands in for was never trained, so no end is said at the pass's last place. `ids` is asked of it once: one that
+    takes the column it reads out of the batch has nothing to read a second time."""
+    class Named(Text):
+        def __getitem__(self, index):
+            return {**super().__getitem__(index), "id": torch.tensor(index)}
+
+    fetches, read = [], []
+    once = {"num_train_epochs": 1, "remove_unused_columns": not taken}  # the Trainer would take `id` out first
+
+    def ids(batch):
+        read.append(batch)
+        return batch.pop("id")
 
     def fetched(held):
         fetches.append(held)
@@ -690,8 +735,9 @@ def test_one_object_drawn_once_that_two_fetches_gave_keeps_its_draw(tmp_path):
     def trained(held):
         return held[:1] if len(fetches) == 1 else held
 
-    whole, _ = _train_fetched(tmp_path, Text(16), once, **PLANNED)
-    records, _ = _train_fetched(tmp_path, Text(16), once, fetched=fetched, trained=trained, **PLANNED)
+    dataset, options = (Named(16), {**PLANNED, "ids": ids}) if taken else (Text(16), PLANNED)
+    whole, _ = _train_fetched(tmp_path, dataset, once, **options)
+    records, _ = _train_fetched(tmp_path, dataset, once, fetched=fetched, trained=trained, **options)
     assert _ended(whole) == ["loader:1"] and _ended(records) == []
     data, [group] = records[1]["data"], records[1]["batch_units"]["groups"]
     ref = data["microbatches"][0]["ref"]
@@ -699,6 +745,7 @@ def test_one_object_drawn_once_that_two_fetches_gave_keeps_its_draw(tmp_path):
     assert ref["batch_index"] == 1 and data["batch_hash"] == tensorquill.batch_hash(ref["indices"])
     assert [index % 7 for index in ref["indices"]] == fetches[0][1]["input_ids"][:, 0].tolist()
     assert [r["data"] for r in records] == [whole[at]["data"] for at in (0, 1, 3, 4, 5, 6, 7)]
+    assert sum(batch is fetches[0][1] for batch in read) == int(taken)
 
 
 class Unmoved(dict):
