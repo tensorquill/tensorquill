@@ -32,8 +32,9 @@ from __future__ import annotations
 
 import copy
 import math
+import sys
 from statistics import median as _median
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 MEMORY_GROWTH_READINGS = 6
 MEMORY_GROWTH_FRACTION = 0.05
@@ -77,6 +78,20 @@ def _number(value: Any) -> float | None:
     return number if math.isfinite(number) else None
 
 
+def _mean(values: Sequence[float]) -> float:
+    """The mean of `values` (not empty) by `math.fsum`, for any finite numbers. `fsum` raises OverflowError when a
+    partial sum passes the largest float, which the mean of finite numbers never does (a hundred values of 1e308).
+    The mean is then taken of the values each divided by a power of two above their count, an exact division,
+    and multiplied back; where that last rounding would pass the largest float it is the largest float. A sum that
+    fits gives the value it gave before."""
+    try:
+        return math.fsum(values) / len(values)
+    except OverflowError:
+        scale = 2.0 ** len(values).bit_length()
+        mean = math.fsum(value / scale for value in values) / len(values) * scale
+        if math.isinf(mean) and all(math.isfinite(value) for value in values):
+            return math.copysign(sys.float_info.max, mean)
+        return mean
 
 
 def _part(record: Mapping[str, Any], name: str) -> dict[str, Any] | None:

@@ -399,7 +399,7 @@ class _UpdateSpikes:
                 if len(recent) < window:
                     recent.append(change)
                 else:
-                    baseline = math.fsum(recent) / window
+                    baseline = _ev_system._mean(recent)
                     flat = not baseline > was * FLAT_TOLERANCE and was > 0
                     threshold = was / alpha if flat else baseline / alpha if baseline > 0 else None
                     if threshold is None or change <= threshold:
@@ -448,7 +448,10 @@ def _split_totals(
     split: a record without `grad_norms`, a norm there that is not a finite number, no shared
     parameter, or a record whose norms are all 0. A split is a split whatever its factor, 1
     included (a parameter whose norm is 0): whether the pair needs one is read from the records'
-    `grad_norms`, not from the numbers it gives."""
+    `grad_norms`, not from the numbers it gives.
+
+    Norms whose squares sum past the largest float (one norm above about 1.3e154, or several a little below it)
+    give the same share: each is first divided by the record's largest norm, so no square is above 1."""
     if grads is None or grads_before is None or grads.keys() == grads_before.keys():
         return None
     shared = [name for name in grads if name in grads_before]
@@ -457,10 +460,18 @@ def _split_totals(
         values = [_ev_system._number(v) for v in norms.values()]
         if not shared or any(v is None for v in values):
             return None
-        whole = math.fsum(v * v for v in values)
+        own = [_ev_system._number(norms[name]) for name in shared]
+        try:
+            whole = math.fsum(v * v for v in values)
+        except OverflowError:
+            whole = math.inf
+        if math.isinf(whole):
+            largest = max(abs(v) for v in values)
+            values, own = [v / largest for v in values], [v / largest for v in own]
+            whole = math.fsum(v * v for v in values)
         if whole <= 0:
             return None
-        part = math.fsum(norm * norm for norm in (_ev_system._number(norms[name]) for name in shared))
+        part = math.fsum(norm * norm for norm in own)
         sides.append(side * math.sqrt(part / whole))
     return sides[0], sides[1]
 

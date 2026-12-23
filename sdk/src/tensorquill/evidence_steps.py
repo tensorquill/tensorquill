@@ -561,13 +561,15 @@ def overflowed_stats(stats: Mapping[str, Any]) -> list[str]:
     same output, is a finite number at least OVERFLOW_PEAK for that statistic (FIX-overflow, Dec 13, 2026).
 
     A NaN or an infinity in the output makes `abs_max` NaN or infinite, so a finite one proves every value was finite.
+    An integer too large for a float (10**400, which a JSON line keeps) is unreadable there (`_number`) and proves
+    nothing, so it excuses no statistic.
     The peak bound is the arithmetic of a float32 sum over at most 2**63 values: a mean's sum reaches float32's largest
     value only if `abs_max` is at least 3.4e38 / 2**63 (3.7e19), and a spread's sum of squared deviations, each at
     most (2 * abs_max)**2, only if `abs_max` is at least half of sqrt(3.4e38 / 2**63) (3.0e9). Below it a statistic
     that is not finite cannot be an overflow and is raised. Measured on an Apple M1 Pro (PyTorch 2.15.0): 4,096 values
     of 1e35 give a std of 0 and a mean of inf on MPS, and 4,096 values of +-1e18 a mean of 0 and a std of inf."""
-    peak = stats.get("abs_max")
-    if isinstance(peak, bool) or not isinstance(peak, (int, float)) or _ev_common._is_non_finite(peak):
+    peak = _ev_system._number(stats.get("abs_max"))
+    if peak is None:
         return []
     return [name for name in SUMMED_STATS if _ev_common._is_non_finite(stats.get(name)) and abs(peak) >= OVERFLOW_PEAK[name]]
 
