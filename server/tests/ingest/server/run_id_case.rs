@@ -475,6 +475,29 @@ async fn a_failed_first_write_keeps_the_name_if_it_landed() {
     }
 }
 
+#[tokio::test]
+async fn a_store_question_reserves_the_name_only_for_a_sender_that_claims_an_attempt() {
+    for sender in [true, false] {
+        let server = unwatched(Arc::new(Folding::default())).await;
+        let mut put = open(&server, 0).await;
+        let mut metadata = v3_metadata(RUN, 0, 0, 0, 0);
+        if sender {
+            metadata["sender_attempt"] = 7.into();
+        }
+        super::keepalive_answer::send_empty(&put, metadata.to_string());
+        assert_eq!(put.ack().await, Ok(0));
+        assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+        assert!(put.finish().await.is_empty());
+        let alias = send(&server, OTHER, 0..1).await;
+        if sender {
+            assert!(alias.unwrap_err().contains(RUN));
+        } else {
+            alias.unwrap();
+            assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+        }
+    }
+}
+
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
 #[tokio::test]
 async fn where_the_store_tells_cases_apart_both_runs_are_taken() {
