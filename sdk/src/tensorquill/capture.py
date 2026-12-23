@@ -3764,7 +3764,9 @@ class Session:
         nor 1, is never read as applied: the record says the update was skipped and, unless the scaler
         skipped it anyway, why its flag could not be read (`step_skipped_not_read`), and the evidence
         names those steps under `not_checked` (`skip_flag`, which makes `grad_spike` and `update_spike`
-        `unavailable`), so the run reads degraded. A flag that
+        `unavailable`), so the run reads degraded. So is a flag that holds no values to read, told from its
+        device and layout alone (one on `meta`, a sparse one): the step is recorded the same way, with the
+        reason as `step_skipped_not_read`, nothing is raised and capture goes on. A flag that
         cannot be given as `skipped` (an optimizer's that is not a 0-d tensor, say) is told instead by
         `skip_flag_not_read`, a sentence saying why: the update reads the same way, with that sentence as
         `step_skipped_not_read`. It takes a str alone (else `TypeError`) and not with `skipped`

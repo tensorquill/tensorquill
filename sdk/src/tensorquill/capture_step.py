@@ -142,13 +142,30 @@ def _check_skipped(skipped: Any) -> None:
     raise TypeError(f"skipped must be True, False or None, or a 0-d tensor, not {type(skipped).__name__}")
 
 
+def _flag_unread(flag: torch.Tensor) -> str | None:
+    """Why a 0-d `skipped` tensor cannot be kept for the flush, from its device and layout alone (no value read, so
+    no wait for the device), as `log` judges a value; None when it can. Such a flag was taken before: one on `meta`
+    then failed as the block was moved off the device and one that is sparse failed as it was kept, and either
+    stopped capture for the session and lost the steps of the block with it."""
+    if flag.device.type == "meta":
+        return "the tensor is on meta, which holds no values"
+    if flag.is_nested:
+        return "the tensor is a nested tensor"
+    if flag.layout != torch.strided:
+        return f"the tensor is a {str(flag.layout).removeprefix('torch.')} tensor, not a dense one"
+    return None
+
+
 def _kept_skip_flag(flag: torch.Tensor) -> torch.Tensor:
     """An optimizer's skip flag as the step keeps it until the flush: a new float32 0-d tensor on the flag's own
     device, made with device work alone (no sync, nothing moved), so a flag the optimizer overwrites in place later
     leaves it as it was. It holds SKIP_SKIPPED for a flag of 1 (the update was skipped), SKIP_APPLIED for 0,
     SKIP_NOT_FINITE for a NaN or an infinity and SKIP_NEITHER for any other value; a bool tensor is read as 0 or 1.
     Small whole numbers, so they come through the flush's stacking with any other value of the step whatever dtype
-    that is stacked to."""
+    that is stacked to. A flag that holds no values to read (`_flag_unread`: an update reader's on `meta`, say) is
+    kept as SKIP_NEITHER on the CPU, so its update is never read as applied and the flush has nothing to fail on."""
+    if _flag_unread(flag) is not None:
+        return torch.tensor(SKIP_NEITHER)
     value = flag.detach()
     code = torch.where(torch.isfinite(value), SKIP_NEITHER, SKIP_NOT_FINITE).float()
     code = torch.where(value == 1, SKIP_SKIPPED, code)
@@ -1190,6 +1207,12 @@ class _StepAccount:
                     raise TypeError(f"skip_flag_not_read must be a str or None, not {type(skip_flag_not_read).__name__}")
                 if skipped is not None:
                     raise ValueError("pass skipped= or skip_flag_not_read=, not both")
+            if isinstance(skipped, torch.Tensor):
+                unread = _flag_unread(skipped)
+                if unread is not None:
+                    skipped, skip_flag_not_read = None, (
+                        f"the skipped= flag given to the step call could not be read ({unread}), so whether the "
+                        "update was applied is not known; it is read as skipped")
             microbatches = _check_microbatches(microbatches)
             if step is not None:
                 step = _explicit_step(step, "session.step(step=...): step")
