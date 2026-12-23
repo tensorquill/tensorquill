@@ -79,6 +79,15 @@ impl std::io::Read for StreamRead {
 /// digests to null.
 pub(super) struct Digest(pub(super) &'static [&'static str]);
 
+impl Digest {
+    fn read(self, reader: &mut dyn std::io::Read) -> Result<Json, serde_json::Error> {
+        let mut deserializer = serde_json::Deserializer::from_reader(reader);
+        let value = self.deserialize(&mut deserializer)?;
+        deserializer.end()?;
+        Ok(value)
+    }
+}
+
 impl<'de> DeserializeSeed<'de> for Digest {
     type Value = Json;
 
@@ -263,6 +272,14 @@ impl StoreReader {
             Err(error) => return Err(ReadError::store(format!("{location}: {error}"))),
             Ok(got) => got,
         };
+        Self::parse_document(location, got, parse).await.map(Some)
+    }
+
+    async fn parse_document<T: Send + 'static>(
+        location: &Path,
+        got: object_store::GetResult,
+        parse: impl FnOnce(&mut dyn std::io::Read) -> Result<T, serde_json::Error> + Send + 'static,
+    ) -> Result<Result<T, ReadError>, ReadError> {
         let handle = tokio::runtime::Handle::current();
         let location = location.clone();
         blocking(move || {
@@ -292,9 +309,9 @@ impl StoreReader {
                 }
             };
             match parsed {
-                Ok(value) => Ok(Some(Ok(value))),
+                Ok(value) => Ok(Ok(value)),
                 Err(error) if error.is_io() => Err(ReadError::store(format!("{location}: {error}"))),
-                Err(error) => Ok(Some(Err(ReadError::unreadable(&location, error)))),
+                Err(error) => Ok(Err(ReadError::unreadable(&location, error))),
             }
         })
         .await?
@@ -304,14 +321,21 @@ impl StoreReader {
     /// of each kind): none when there is none or it is not JSON, which a summary reads as absent, as the
     /// catalog does.
     async fn digest(&self, location: &Path, keys: &'static [&'static str]) -> Result<Option<Json>, ReadError> {
-        self.read_document(location, move |reader| {
-            let mut deserializer = serde_json::Deserializer::from_reader(reader);
-            let value = serde::de::DeserializeSeed::deserialize(Digest(keys), &mut deserializer)?;
-            deserializer.end()?;
-            Ok(value)
-        })
-        .await
-        .map(|read| self.absent_if_unreadable(read))
+        self.read_document(location, move |reader| Digest(keys).read(reader))
+            .await
+            .map(|read| self.absent_if_unreadable(read))
+    }
+
+    /// A status the catalog has already fetched, streamed with the same keys as a direct read.
+    pub(crate) async fn status_digest(
+        location: &Path,
+        got: object_store::GetResult,
+    ) -> Result<Option<Json>, ReadError> {
+        Ok(
+            Self::parse_document(location, got, |reader| Digest(STATUS_KEYS).read(reader))
+                .await?
+                .ok(),
+        )
     }
 
     /// A document read whole into a tree (a run's `run.json`, which a run's detail gives as it is).

@@ -7,7 +7,7 @@
 //! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
 //! 2026) it was the first manifest's until a status named one, whatever later manifests said.
 //! `runs.active_until_ms` is the time from which a status that says `active` no longer says it of now
-//! (`read::active_until_ms`), null for any other; it came on Dec 22, 2026, before any release, so the number stays 3.
+//! (`read::active_until_ms`), null for any other. An early schema 3 file without it is rebuilt at startup.
 //! `ranks.end_state` is the rank's `ended` in the status, as JSON text; schema 2 took it from a key that no
 //! server writes, so it was null for every rank. Schema 1
 //! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
@@ -382,6 +382,17 @@ pub(crate) fn read_facts(
             Err(error) => Err(error),
         }
     };
+    // Older builds of schema 3 could skip large statuses even with a clean stop. The earliest
+    // also lacked the expiry column. Rebuild these indexes once without changing the store.
+    facts.user_version_ok = key("large_statuses")?.as_deref() == Some("1")
+        && connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_until_ms')",
+            [],
+            |row| row.get(0),
+        )?;
+    if !facts.user_version_ok {
+        return Ok(facts);
+    }
     facts.store_id_ok = key("store_id")?.as_deref() == Some(store_id);
     facts.clean_stop =
         key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
@@ -449,6 +460,7 @@ pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str
     for (key, value) in [
         ("store_id", store_id.to_string()),
         ("built_by", env!("CARGO_PKG_VERSION").to_string()),
+        ("large_statuses", "1".to_string()),
         ("clean_stop", "0".to_string()),
         ("last_rebuild", why.to_string()),
     ] {

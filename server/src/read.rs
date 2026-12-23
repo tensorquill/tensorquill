@@ -30,7 +30,7 @@ use std::sync::{Arc, Mutex};
 use arrow::array::{Array, AsArray};
 use arrow::record_batch::RecordBatch;
 use bytes::Bytes;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use object_store::path::Path;
 use object_store::{ObjectMeta, ObjectStore, ObjectStoreExt};
 
@@ -215,13 +215,6 @@ impl StoreReader {
         match crate::storage::list_rank(self.store.as_ref(), dir).await {
             Err(error) if under_a_file(&error) => Ok(Vec::new()),
             listed => listed.map_err(|error| ReadError::store(format!("listing {dir}: {error}"))),
-        }
-    }
-
-    async fn list_all(&self, prefix: &Path) -> Result<Vec<ObjectMeta>, ReadError> {
-        match self.store.list(Some(prefix)).try_collect().await {
-            Err(error) if under_a_file(&error) => Ok(Vec::new()),
-            listed => listed.map_err(|error| ReadError::store(format!("listing {prefix}: {error}"))),
         }
     }
 }
