@@ -25,7 +25,7 @@ from .jsontext import loads as _json_loads
 from .identity import BOUNDS, MAX_EXPECTED_RANKS, MalformedRecordError, _shown
 from .manifest import METADATA_KEY as MANIFEST_KEY, _say, manifest_to_send
 from .sink import is_gzip_records
-from .flight_rows import SCHEMA_VERSION, SENDER_FIELDS, flight_schema
+from .flight_rows import ROW_VERSION, SCHEMA_VERSION, SENDER_FIELDS, flight_schema
 from .flight_file import (
     HEAD_BYTES, TAIL_BYTES, _count_of, _digest, _left_out_of, _refused_of, _source_in, _source_of, _store_of,
     _verdicts_of, _windows, first_unit_id, offset_path, read_binding, read_units, source_id_of, write_offset,
@@ -1122,6 +1122,27 @@ class FlightSender:
         found = _source_in(self._head, is_gzip_records(self.path))
         return found or _source_of(self._binding) or source_id_of(self.path)
 
+    def _following_sessions(self, owner: int, offset: int, schema: Any):
+        """Read the suffix once, up to the stored owner, one batch at a time. The server can
+        recognise an already known session, but cannot place one on this evidence alone."""
+        limit = self.path.stat().st_size
+        following: dict[int, None] = {}
+        while offset < limit and not self._expired():
+            units, offset, _ = read_units(self.path, offset, self._batch_steps, self._batch_bytes)
+            if not units:
+                break
+            batch = prove_batch(units, self.run_id, schema).batch
+            for attempt in _readable_attempts(batch, self.rank):
+                following[attempt] = None
+                if attempt == owner:
+                    yield list(following)
+                    return
+                if len(following) == 128:
+                    yield list(following)
+                    following.clear()
+        if following:
+            yield list(following)
+
     def _stream(self) -> None:
         """Bound DNS and the initial gRPC handshake separately. DoPut can block before returning a
         writer, then allocate Arrow's schema while unwinding. A closing retry also has an RPC deadline.
@@ -1204,6 +1225,7 @@ class FlightSender:
             answered = threading.Event()
             decided = threading.Event()
             named: list[str | None] = []
+            owner: int | None = None
             chose: list[bool] = []
 
             def read_acks() -> None:
@@ -1225,6 +1247,7 @@ class FlightSender:
 
             def take(buffer: Any) -> bool:
                 """One answer of this stream, taken under `_answers_lock`; False when the reader is to stop."""
+                nonlocal owner
                 life["acks"] += 1
                 self._ever_answered = True
                 self._attempt_outcome = "acked"
@@ -1235,12 +1258,16 @@ class FlightSender:
                     return True
                 offset, store_id = int(document["end_byte_offset"]), _store_of(document)
                 counts = self._counts_of(document)
-                if probing and not answered.is_set():
+                if (probing or offset == 0) and not answered.is_set():
                     named.append(store_id)
+                    known = document.get("owner_attempt")
+                    if type(known) is int:
+                        owner = known
                     answered.set()
-                    decided.wait()
-                    if not chose:
-                        return False
+                    if probing:
+                        decided.wait()
+                        if not chose:
+                            return False
                 refused = document.get("refused")
                 if refused is not None:
                     with self._pending_lock:
@@ -1261,10 +1288,11 @@ class FlightSender:
             _flight_shutdown.start_helper(acks)
             waiting_since: float | None = None
             first_batch = True
+            first_session = True
 
             def metadata_for(end: int, steps: list[int], asking: bool = False, start: int | None = None,
                              ending: Mapping[str, Any] | None = None, skipped: list[list[int]] | None = None,
-                             keepalive: int | None = None) -> bytes:
+                             keepalive: int | None = None, before: list[int] | None = None) -> bytes:
                 """A batch's metadata. The empty batch that asks for the store (`asking`) carries no
                 manifest: that rides on the stream's first batch of rows, as before the question.
                 A batch of rows states where its bytes begin (`start`, RS10, wave AE): a server that
@@ -1279,6 +1307,8 @@ class FlightSender:
                 `keepalive`, its number on this stream from 1."""
                 nonlocal first_batch
                 asking = asking or ending is not None
+                end_state = dict(ending) if ending is not None else None
+                end_attempt = end_state.pop("attempt", None) if end_state and self._attempt is None else None
                 metadata = {
                     "schema_version": SCHEMA_VERSION,
                     "run_id": self.run_id,
@@ -1288,10 +1318,13 @@ class FlightSender:
                     "end_byte_offset": end,
                     "start_byte_offset": start if start is not None and not asking else end,
                     **({"world_size": self.world_size} if self.world_size else {}),
-                    **({"sender_attempt": self._attempt} if self._attempt is not None else {}),
+                    **({"sender_attempt": self._attempt} if self._attempt is not None
+                       else {"file_replay": True} if keepalive is None else {}),
                     **({MANIFEST_KEY: self.manifest} if first_batch and self.manifest and not asking else {}),
                     **({END_VERSION_KEY: END_VERSION} if self._sends_end else {}),
-                    **({RANK_END_KEY: dict(ending)} if ending is not None else {}),
+                    **({RANK_END_KEY: end_state} if end_state is not None else {}),
+                    **({"file_end_attempt": end_attempt} if end_attempt is not None else {}),
+                    **({"file_before": before} if before is not None else {}),
                     **({"source_id": self._source_id, "skipped": skipped or []}
                        if (start is not None and not asking) or self._source_id is not None else {}),
                     **({KEEPALIVE_KEY: keepalive} if keepalive is not None else {}),
@@ -1312,20 +1345,37 @@ class FlightSender:
                     raise TimeoutError("Flight sender closed before writing a batch")
                 writer.write_with_metadata(batch, buffer)
 
+            def ask_store() -> None:
+                write(metadata_for(0, [], asking=True))
+                while not answered.is_set() and not ended.is_set():
+                    if self._closing.is_set() and time.monotonic() >= self._deadline:
+                        break
+                    answered.wait(self._poll_seconds)
+                if not answered.is_set():
+                    if failure:
+                        raise failure[0]
+                    raise ConnectionError(
+                        "the server did not answer the stream's first batch, so the saved offset was not used")
+
+            def check_file_order(batch: Any, end: int) -> None:
+                nonlocal first_session
+                eligible = _readable_attempts(batch, self.rank)
+                if not eligible:
+                    return
+                first_session = False
+                if self.path.stat().st_size <= end:
+                    return
+                if not answered.is_set():
+                    ask_store()
+                if owner is not None and owner not in eligible:
+                    for following in self._following_sessions(owner, end, schema):
+                        write(metadata_for(0, [], asking=True, before=following))
+
             try:
                 if probing:
                     self._source_id = self._source_at_start(saved)
                     try:
-                        write(metadata_for(0, [], asking=True))
-                        while not answered.is_set() and not ended.is_set():
-                            if self._closing.is_set() and time.monotonic() >= self._deadline:
-                                break
-                            answered.wait(self._poll_seconds)
-                        if not answered.is_set():
-                            if failure:
-                                raise failure[0]
-                            raise ConnectionError(
-                                "the server did not answer the stream's first batch, so the saved offset was not used")
+                        ask_store()
                         self._store_id = named[0]
                         reason = self._bound(named[0])
                         if reason is None:
@@ -1372,12 +1422,15 @@ class FlightSender:
                         if proof.refused:
                             self._say_skipped(sent, proof.lines, proof.places, proof.refused,
                                               [r.get("step", MalformedRecordError.ABSENT) for r in proof.records])
-                        attempts = _file_attempts(proof.batch.column("attempt").to_pylist(), attempts)
+                        batch_attempts = proof.batch.column("attempt").to_pylist()
+                        attempts = _file_attempts(batch_attempts, attempts)
                         start = self._sent(raw, end, left_out, attempts)
                         with self._pending_lock:
                             self._batch_rows[end] = proof.batch.num_rows
                         if self._source_id is None:
                             self._source_id = first_unit_id(units, raw, start) or source_id_of(self.path)
+                        if first_session and self._attempt is None:
+                            check_file_order(proof.batch, end)
                         metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units)
                         write(metadata, proof.batch)
                         sent = life["sent"] = end
@@ -1486,6 +1539,11 @@ def _attempts_of(document: Mapping[str, Any]) -> tuple[int, ...]:
     kept = document.get("attempts")
     return tuple(attempt for attempt in (kept if isinstance(kept, list) else ())
                  if isinstance(attempt, int) and not isinstance(attempt, bool))
+
+
+def _readable_attempts(batch: Any, rank: int) -> list[int]:
+    rows = zip(*(batch.column(key).to_pylist() for key in ("attempt", "rank", "schema_version")))
+    return [attempt for attempt, of_rank, version in rows if of_rank == rank and version == ROW_VERSION]
 
 
 def _file_attempts(rows: list[int], before: tuple[int, ...]) -> tuple[int, ...]:

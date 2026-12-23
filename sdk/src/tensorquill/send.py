@@ -236,13 +236,12 @@ def _manifest_of(file: _File) -> dict[str, Any] | None:
 
 def _end_options(told: dict[str, Any] | None) -> dict[str, Any]:
     """The sender's keyword arguments for how the rank's end is told: with an end, the end message is declared
-    (`sends_end`) and the first connection waits for the attempt the end is of (`await_attempt`, set right after the
-    sender is made). Without one (no end marker, one that cannot be read, a file written after its session closed, or
+    (`sends_end`). Without one (no end marker, one that cannot be read, a file written after its session closed, or
     a marker of an earlier attempt than the rank's newest), the end message is declared and none is sent
     (`end_unknown`, since Dec 5, 2026), so the server records the rank as closed without notice instead of reading
     the clean close as finished, as it did for `flight.send_file`'s way of sending a file."""
     if told is not None:
-        return {"sends_end": True, "await_attempt": True}
+        return {"sends_end": True}
     return {"end_unknown": True}
 
 
@@ -437,7 +436,7 @@ def send_one(file: _File, endpoint: str, timeout: float, tls_root_certs: str | N
                               world_size=world_size, hold=hold, **_end_options(told))
         sender.offset_path = flight.scratch
         if told is not None:
-            sender.attempt = attempt
+            told["attempt"] = attempt
         hold.set()
         box: dict[str, bool] = {}
         closed = threading.Event()
