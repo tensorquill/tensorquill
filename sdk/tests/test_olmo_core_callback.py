@@ -1536,11 +1536,18 @@ def _saves(trainer):
     return saved
 
 
-def _only_the_total_is_unknown(path, trained):
+def _only_the_total_is_unknown(path, trained, passed=None):
     """The newest plan says that the count before it is not known, and each of the `trained` updates under a plan is still
-    counted and judged."""
+    counted and judged. Where the records alone hold more updates than the plan, `passed` is the one fault found: the
+    number of updates before the session and in all is not given there either."""
     evidence = tensorquill.build_evidence(path)
-    _total_is_unknown(evidence)
+    if passed:
+        assert found(evidence) == passed and states(evidence)["total_updates"] == "mismatch"
+        counts = evidence["batch_plan"]["updates"]
+        assert (counts["before_session"], counts["attempted"]) == (None, None)
+        assert evidence["run_state"]["state"] == "unhealthy"
+    else:
+        _total_is_unknown(evidence)
     assert [states(evidence)[category] for category in ("grouping", "units")] == ["matched", "matched"]
     block = evidence["batch_plan"]
     assert (block["updates"]["recorded"], block["observed"]["microbatches"], block["observed"]["rows"]) == (
@@ -1573,12 +1580,14 @@ def test_olmo_plan_takes_no_count_from_a_first_step_numbered_0_or_1(tmp_path, ea
     _only_the_total_is_unknown(path, 2)
 
 
-@pytest.mark.parametrize("updates", [5, 6, 7], ids=["five", "six", "seven"])
-def test_olmo_plan_takes_no_count_from_earlier_records_without_a_plan(tmp_path, updates):
+@pytest.mark.parametrize("updates, passed", [(5, {("total_updates", 6): (5, 6)}), (6, None), (7, None)],
+                         ids=["five", "six", "seven"])
+def test_olmo_plan_takes_no_count_from_earlier_records_without_a_plan(tmp_path, updates, passed):
     """One run in one records file, each fit from the checkpoint of the one before: steps 1 to 3 without a plan, then 4 and
     5 with one, then 6. The numbers go on without a gap, but nothing says that steps 1 to 3 were every update attempted,
-    so no total is met, passed or short, in the first planned fit or in the next. The fit without a plan saves the state
-    it always did, and the planned ones save no more than that."""
+    so a plan of no fewer updates than are recorded is neither met nor short, in the first planned fit or in the next.
+    Each record is an update attempted, though: six of them are too many for a plan of five. The fit without a plan
+    saves the state it always did, and the planned ones save no more than that."""
     path, plan, steps = tmp_path / "plan.jsonl", {**PLAN, "updates": updates}, []
     for given, skipped, attempts in ((None, [], [1, 2, 3]), (plan, [2], [4, 5]), (plan, [2], [6])):
         trainer = _skipping(tmp_path, attempts[-1], skipped)
@@ -1593,7 +1602,7 @@ def test_olmo_plan_takes_no_count_from_earlier_records_without_a_plan(tmp_path, 
         if given is None:
             assert not any("batch_plan" in r or "batch_units" in r for r in records)
         else:
-            _only_the_total_is_unknown(path, len(steps) - 3)
+            _only_the_total_is_unknown(path, len(steps) - 3, passed if len(steps) == 6 else None)
 
 
 def test_olmo_plan_counts_on_from_a_number_stated_after_a_fit_without_a_plan(tmp_path):
