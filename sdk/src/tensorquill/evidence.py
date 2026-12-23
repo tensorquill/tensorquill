@@ -56,6 +56,7 @@ from .sink import (
     read_end_marker,
     read_members,
     read_records,
+    records_file_parts,
     records_lines,
     writers_block,
 )
@@ -559,6 +560,11 @@ def _main() -> None:
             in_file := sorted({int(r.get("rank", 0)) for r in every})):
         parser.error(f"{args.input} has records of rank{'s' if len(in_file) > 1 else ''} "
                      f"{_ev_common._rank_ranges(in_file, 8)}, not of rank {rank}: choose a rank it has with --rank N")
+    if whole_file and rank is not None and not every and rank != (
+            (named := records_file_parts(args.input)) or (None, 0))[1]:
+        parser.error(f"{args.input} has no record, and "
+                     f"{f'its name says rank {named[1]}' if named else 'a file not named <run_id>.rank<N>.jsonl is read as rank 0'}"
+                     f", not rank {rank}: nothing is written for a rank it is not of")
     records, scalar_only = _ev_records.set_apart_scalars(every)
     held = sorted({int(r.get("rank", 0)) for r in records})
     if whole_file and rank is None and len(held) > 1:
@@ -575,6 +581,9 @@ def _main() -> None:
     if not whole_file and rank is not None and (here := _store_ranks(args.input, looked)) and rank not in here:
         parser.error(f"{args.input} has rank{'s' if len(here) > 1 else ''} {_ev_common._rank_ranges(here, 8)}, not rank "
                      f"{rank}: choose a rank it has with --rank N, or every rank with --rank all")
+    if not whole_file and rank and not every and not _store_ranks(args.input, looked):
+        parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
+                     "rank it is not known to have")
     evidence = _ev_rank.build_evidence(
         records, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,

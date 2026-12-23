@@ -216,3 +216,133 @@ def test_a_stores_run_folder_with_one_rank_or_with_rank_zero_is_read_as_before(t
     assert done.stdout.splitlines()[0] == ("several ranks here; reading rank 0 (choose another with --rank N, or every rank "
                                            "with --rank all)")
     assert json.loads((tmp_path / "both" / "r3.evidence.json").read_text())["rank"] == 0
+
+
+NO_RECORD = {"empty": "", "torn": TORN, "blank and torn": "\n\n" + TORN + "\n", "not a record": "[1, 2]\n"}
+PRIOR = b'{"written by": "an earlier look"}\n'
+
+
+@pytest.mark.parametrize("name, given, of", [("r.rank0.jsonl", "5", "its name says rank 0"),
+                                             ("r.rank3.jsonl", "0", "its name says rank 3"),
+                                             ("r.rank0.71.jsonl", "5", "its name says rank 0"),
+                                             ("capture.jsonl", "5", "a file not named <run_id>.rank<N>.jsonl is read as rank 0")])
+@pytest.mark.parametrize("content", sorted(NO_RECORD))
+def test_a_rank_a_records_file_with_no_record_is_not_of_is_refused_and_the_evidence_file_is_kept(tmp_path, content, name, given, of):
+    """Until Dec 23, 2026 a file with no whole record was judged for any `--rank N`: exit 0, and the evidence
+    file of an earlier look replaced by an empty one of rank N."""
+    records = tmp_path / name
+    records.write_text(NO_RECORD[content])
+    written = records.with_name(name.replace(".jsonl", ".evidence.json"))
+    written.write_bytes(PRIOR)
+    done = _cli(name, "--rank", given, cwd=tmp_path)
+    assert done.returncode == 2, done.stdout
+    assert f"{name} has no record, and {of}, not rank {given}" in done.stderr
+    assert done.stdout == ""
+    assert written.read_bytes() == PRIOR
+    named = _cli(name, "--rank", given, "-o", "named.json", cwd=tmp_path)
+    assert named.returncode == 2, named.stdout
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted([name, written.name])
+
+
+def test_an_empty_gzip_records_file_is_refused_for_a_rank_its_name_does_not_say(tmp_path):
+    import gzip
+
+    for name, data in (("r.rank0.jsonl.gz", b""), ("s.rank0.jsonl.gz", gzip.compress(b""))):
+        (tmp_path / name).write_bytes(data)
+        written = tmp_path / name.replace(".jsonl.gz", ".evidence.json")
+        written.write_bytes(PRIOR)
+        done = _cli(name, "--rank", "5", cwd=tmp_path)
+        assert done.returncode == 2, done.stdout
+        assert f"{name} has no record, and its name says rank 0, not rank 5" in done.stderr
+        assert written.read_bytes() == PRIOR
+
+
+@pytest.mark.parametrize("name, given", [("r.rank0.jsonl", ("--rank", "0")), ("r.rank3.jsonl", ("--rank", "3")),
+                                         ("capture.jsonl", ("--rank", "0")), ("r.rank0.jsonl", ()), ("r.rank3.jsonl", ()),
+                                         ("capture.jsonl", ())])
+@pytest.mark.parametrize("content", sorted(NO_RECORD))
+def test_a_records_file_with_no_record_is_read_for_its_own_rank_and_with_no_rank_given(tmp_path, content, name, given):
+    (tmp_path / name).write_text(NO_RECORD[content])
+    done = _cli(name, *given, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "Run state: unknown (no step has been judged yet)" in done.stdout
+    written = json.loads((tmp_path / name.replace(".jsonl", ".evidence.json")).read_text())
+    assert written["rank"] == (int(given[1]) if given else None)
+    assert written["incidents"] == []
+
+
+def test_a_rank_that_stopped_with_no_step_is_read_by_its_name_and_no_other_rank_of_its_file_is(tmp_path):
+    """Rank 3 closed before its first step: its file is empty and its end marker is beside it."""
+    from tensorquill.sink import write_end_marker
+
+    records = tmp_path / "r.rank3.jsonl"
+    records.write_text("")
+    assert write_end_marker(records, run_id="r", rank=3, attempt=1, exception=RuntimeError("stopped"))
+    done = _cli(records.name, "--rank", "3", cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "Run end: " in done.stdout and "RuntimeError" in done.stdout
+    assert "not known to have finished" not in done.stdout
+    before = (tmp_path / "r.rank3.evidence.json").read_bytes()
+    assert json.loads(before)["rank"] == 3
+    other = _cli(records.name, "--rank", "5", cwd=tmp_path)
+    assert other.returncode == 2, other.stdout
+    assert "r.rank3.jsonl has no record, and its name says rank 3, not rank 5" in other.stderr
+    assert (tmp_path / "r.rank3.evidence.json").read_bytes() == before
+
+
+def test_a_file_of_scalar_only_records_is_read_for_their_rank_and_refused_for_another(tmp_path):
+    records = tmp_path / "capture.jsonl"
+    records.write_text("".join(json.dumps({
+        "schema_version": 2, "record": "scalars", "run_id": "r", "rank": 5, "attempt": 1, "seq": seq, "step": seq,
+        "ts": 1000.0 + seq, "scalars": {"train/loss": 1.0}}) + "\n" for seq in range(3)))
+    done = _cli(records.name, "--rank", "5", cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    before = (tmp_path / "capture.evidence.json").read_bytes()
+    assert json.loads(before)["rank"] == 5
+    other = _cli(records.name, "--rank", "0", cwd=tmp_path)
+    assert other.returncode == 2, other.stdout
+    assert "capture.jsonl has records of rank 5, not of rank 0" in other.stderr
+    assert (tmp_path / "capture.evidence.json").read_bytes() == before
+
+
+def _empty_store_folders(root: Path) -> dict[str, Path]:
+    """Folders of a store that name no rank and hold no part: nothing says which ranks they have."""
+    folders = {"run folder": root / "a" / "runs" / "r1", "unreadable status": root / "b" / "runs" / "r1",
+               "store": root / "r1", "runs folder": root / "c" / "r1", "no store": root / "d" / "r1"}
+    for folder in folders.values():
+        folder.mkdir(parents=True)
+    (folders["unreadable status"] / "watchdog.json").write_text("{")
+    (folders["store"] / "runs").mkdir()
+    (folders["runs folder"] / "r9").mkdir()
+    return folders
+
+
+@pytest.mark.parametrize("which", ["run folder", "unreadable status", "store", "runs folder", "no store"])
+def test_a_rank_nothing_names_in_a_store_folder_with_no_part_is_refused_and_the_evidence_file_is_kept(tmp_path, which):
+    folder = _empty_store_folders(tmp_path)[which]
+    written = tmp_path / "r1.evidence.json"
+    written.write_bytes(PRIOR)
+    done = _cli(folder, "--rank", "5", cwd=tmp_path)
+    assert done.returncode == 2, done.stdout
+    assert f"{folder} names no rank and nothing of rank 5 was read from it" in done.stderr
+    assert done.stdout == ""
+    assert written.read_bytes() == PRIOR
+    for given in ((), ("--rank", "0")):
+        again = _cli(folder, *given, cwd=tmp_path)
+        assert again.returncode == 0, again.stderr
+        assert json.loads(written.read_text())["rank"] == (0 if given else None)
+        written.write_bytes(PRIOR)
+
+
+def test_an_empty_rank_folder_of_a_store_is_read_for_its_own_rank_only(tmp_path):
+    folder = tmp_path / "store" / "runs" / "r1" / "rank=5"
+    folder.mkdir(parents=True)
+    for target, written in ((folder, "rank=5.evidence.json"), (folder.parent, "r1.evidence.json")):
+        done = _cli(target, "--rank", "5", cwd=tmp_path)
+        assert done.returncode == 0, done.stderr
+        before = (tmp_path / written).read_bytes()
+        assert json.loads(before)["rank"] == 5
+        other = _cli(target, "--rank", "2", cwd=tmp_path)
+        assert other.returncode == 2, other.stdout
+        assert f"{target} has rank 5, not rank 2" in other.stderr
+        assert (tmp_path / written).read_bytes() == before
