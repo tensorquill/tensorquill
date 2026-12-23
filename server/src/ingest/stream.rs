@@ -332,7 +332,7 @@ impl Ingest {
             self.reconcile_streams(key);
         }
         let question = batch.num_rows() == 0 && metadata.end_byte_offset == 0;
-        let replay = metadata.file_replay && !source.named;
+        let replay = (stream_id.is_none() || metadata.file_replay) && !source.named;
         self.accept(
             key,
             batch,

@@ -9,16 +9,12 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
 
-use arrow::array::{Array, Int64Array};
 use arrow::record_batch::RecordBatch;
 use arrow_flight::PutResult;
 use tokio::sync::mpsc;
 use tonic::Status;
 
-use super::{
-    batch_metadata, decoded_rows, folder_key, refuse_other_ranks, AckSender, Comeback, DecodedRows, Heartbeat, Ingest,
-    Key, StreamSource, StreamTally, NEXT_ACK,
-};
+use super::{folder_key, AckSender, Comeback, Heartbeat, Ingest, Key, StreamSource, StreamTally, NEXT_ACK};
 use crate::watchdog::{FolderBeat, RankEnd};
 
 impl Ingest {
@@ -169,8 +165,6 @@ impl Ingest {
             },
             acks,
             source: StreamSource::default(),
-            seen: Vec::new(),
-            began: None,
         })
     }
 }
@@ -195,10 +189,6 @@ pub struct FolderRows {
     ack: AckSender,
     acks: mpsc::UnboundedReceiver<Result<PutResult, Status>>,
     source: StreamSource,
-    /// The attempts the rows kept so far name.
-    seen: Vec<i64>,
-    /// Where in the file the first batch put begins.
-    began: Option<i64>,
 }
 
 impl FolderRows {
@@ -210,62 +200,10 @@ impl FolderRows {
         tally.batches.fetch_add(1, Ordering::SeqCst);
         tally.rows.fetch_add(batch.num_rows() as u64, Ordering::SeqCst);
         tally.bytes.fetch_add(app_metadata.len() as u64, Ordering::SeqCst);
-        let metadata = batch_metadata(&self.key, app_metadata)?;
-        self.began.get_or_insert(metadata.start_byte_offset.unwrap_or(0));
-        self.place_in_file_order(&batch, metadata.source_id.as_deref()).await?;
         self.ingest
             .take_batch(&self.key, None, &mut self.source, batch, app_metadata, &self.ack)
             .await
             .map(|_| ())
-    }
-
-    /// Gives each attempt the batch's rows name first its place in the rank's order, in the order of the rows: a records
-    /// file holds a rank's sessions one after another, so an attempt met after another's rows is the later one. Its
-    /// number, the session's start on the host's clock, says the opposite after that clock was set back, so a lower one
-    /// is placed as the claim of a stream's `sender_attempt` is. Where the newest attempt known has no row before it in
-    /// this file (its rows came from another file or a stream, or its beat was read ahead of the file), the number
-    /// decides, as it does for a sender that names none. Rows that `decoded_rows` drops or refuses place nothing, nor does
-    /// a batch with a row of another run or rank, as in a stream.
-    async fn place_in_file_order(&mut self, batch: &RecordBatch, source_id: Option<&str>) -> Result<(), Status> {
-        let named = batch
-            .column_by_name("attempt")
-            .and_then(|column| column.as_any().downcast_ref::<Int64Array>());
-        let mut named = named.into_iter().flatten().flatten();
-        if named.all(|attempt| self.seen.contains(&attempt)) {
-            return Ok(());
-        }
-        let Ok(DecodedRows {
-            pieces,
-            scalar_pieces,
-            attempts,
-            ..
-        }) = decoded_rows(batch.clone())
-        else {
-            return Ok(());
-        };
-        refuse_other_ranks(&self.key, pieces.iter().chain(&scalar_pieces).map(|(_, rows)| rows))?;
-        for attempt in attempts {
-            if self.seen.contains(&attempt) {
-                continue;
-            }
-            self.ingest.place(&self.key, None, &[]).await?;
-            let order = self.ingest.watchdog.order(&self.key);
-            let after = match order.newest() {
-                Some(newest) if attempt < newest && !order.contains(attempt) => {
-                    self.seen.contains(&newest)
-                        || self
-                            .ingest
-                            .stored_before(&self.key, newest, source_id, self.began)
-                            .await?
-                }
-                _ => false,
-            };
-            self.ingest
-                .place(&self.key, after.then_some(attempt), &[attempt])
-                .await?;
-            self.seen.push(attempt);
-        }
-        Ok(())
     }
 
     /// The highest offset acknowledged so far (every row before it stored), none before the first. The
