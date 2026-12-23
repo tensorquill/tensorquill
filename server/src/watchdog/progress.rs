@@ -826,6 +826,9 @@ impl Progress {
         if self.previous_job(latest) {
             carry["previous_job"] = json!(true);
         }
+        if self.unsized_change {
+            carry["unsized_change"] = json!(true);
+        }
         if self.rows_not_newer > 0 {
             carry["rows_not_newer"] = json!(self.rows_not_newer);
         }
@@ -1022,7 +1025,7 @@ impl Progress {
             world_size: declared.or(world_size),
             member,
             joined: u64::from(carry["previous_job"] != true),
-            unsized_change: false,
+            unsized_change: carry["unsized_change"] == true,
             sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
             restarted: None,

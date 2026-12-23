@@ -1408,6 +1408,7 @@ impl Watchdog {
                     job.changed_at = Some(now);
                 }
                 p.joined = job.retry;
+                p.created = p.attempt_since.unwrap_or(now);
             }
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {

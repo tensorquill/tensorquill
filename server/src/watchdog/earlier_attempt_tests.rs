@@ -713,8 +713,15 @@ fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
 #[test]
 fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
     let t0 = Instant::now();
-    for (old_size, sized_late) in [(2, false), (4, false), (2, true), (4, true)] {
-        let dog = Watchdog::new(config());
+    for (old_size, sized_late, restarted) in [
+        (2, false, false),
+        (4, false, false),
+        (2, true, false),
+        (4, true, false),
+        (2, true, true),
+        (4, true, true),
+    ] {
+        let mut dog = Watchdog::new(config());
         for rank in 0..old_size {
             steps(
                 &dog,
@@ -729,6 +736,15 @@ fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
         if sized_late {
             // The first batch of the retry's owner says no size; its second does.
             steps(&dog, 0, 200, 9000, None, at(t0, 299));
+            if restarted {
+                let again = Watchdog::new(config());
+                assert_eq!(again.restore(RUN, &status(&dog, at(t0, 299)), at(t0, 299)), Ok(true));
+                for rank in 0..old_size {
+                    again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 299));
+                }
+                again.stream_opened(&key(0), at(t0, 299));
+                dog = again;
+            }
             dog.batch(&key(0), 200, Some(10), Some(2), at(t0, 300));
         } else {
             steps(&dog, 0, 200, 9000, Some(2), at(t0, 300));
