@@ -601,3 +601,95 @@ def validate(folder, trace, *, capture, fused, probe=None, memory=False, notes=T
     (folder / "evidence.json").write_text(json.dumps(dict(
         weighting="independent numerator unavailable", recorded=result["kind_checks"]["loss_weighting_mismatch"],
         head=result.get("head_trends"), training_loss=result["training_loss"]), indent=2))
+
+
+def check_step_zero(ordinary, fused):
+    """Sanity against CE only. Repeated fused arms still have to match exactly."""
+    assert ordinary["inputs"] == fused["inputs"]
+    same(ordinary["weights"][0], fused["weights"][0])
+
+    def relative(reference, actual, bound):
+        norm = reference.double().norm()
+        if norm == 0:
+            same(reference, actual)
+        else:
+            assert (reference.double() - actual.double()).norm() / norm < bound
+
+    relative(sum(ordinary["losses"][:2]), sum(fused["losses"][:2]), .02)
+    a, b = ordinary["gradients"][0], fused["gradients"][0]
+    assert a and a.keys() == b.keys()
+    for key in a:
+        relative(a[key], b[key], .05)
+
+
+def suite(root, cuda):
+    def matched(memory=False):
+        prefix = "memory" if memory else "train"
+        options = dict(cuda=cuda, fused=cuda, memory=memory)
+        controls = [launch(root, f"{prefix}-off-{i}", capture=False, **options) for i in range(3)]
+        observed = launch(root, f"{prefix}-on", capture=True, **options)
+        for control in controls:
+            compare(controls[0], control)
+            compare(control, observed)
+        if memory:
+            ordinary = launch(root, "memory-ordinary", cuda=True, fused=False, capture=False, memory=True)
+            assert ordinary["inputs"] == observed["inputs"]
+            check_memory([t["allocator"] for t in controls], observed["allocator"], ordinary["allocator"])
+        return observed
+
+    trained = matched()
+    unknown = launch(root, "no-notes", capture=True, cuda=cuda, fused=cuda, notes=False)
+    ordinary = launch(root, "ordinary", capture=True, cuda=cuda, fused=False, probe="unlabelled")
+    for key in ("losses", "gradients", "weights", "optimizer"):
+        same(trained[key], unknown[key])
+    if not cuda:
+        compare(trained, ordinary)
+        launch(root, "hardware-refusal", capture=True, cuda=False, fused=True)
+        return
+    check_step_zero(ordinary, trained)
+    for kind in ("labelled", "unlabelled"):
+        diagnostic = launch(root, kind, capture=True, cuda=True, fused=True, probe=kind)
+        for key in ("losses", "gradients", "weights", "optimizer"):
+            same(trained[key], diagnostic[key])
+    fixture(root / "large", True)
+    matched(memory=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("--cuda", action="store_true")
+    args = parser.parse_args()
+    root = args.output.resolve()
+    root.mkdir()
+    os.environ.update(HF_HUB_OFFLINE="1", HF_DATASETS_OFFLINE="1", DO_NOT_TRACK="1", AXOLOTL_DO_NOT_TRACK="1")
+    assert sys.platform == "linux" and sys.version_info[:3] == (3, 12, 3)
+    pins = {"torch": "2.15.0+cu130" if args.cuda else "2.15.0+cpu", "axolotl": "0.22.0",
+            "transformers": "5.27.0", "trl": "1.19.0", "accelerate": "1.16.0", "peft": "0.22.0",
+            "datasets": "5.2.0", "tokenizers": "0.23.3", "huggingface-hub": "2.4.0", "fsspec": "2026.9.0",
+            "pyarrow": "26.0.1", "numpy": "2.3.5", "pytest": "9.2.0", FORK: "0.3.3",
+            "bitsandbytes": "0.50.2", "liger-kernel": "0.8.5"}
+    if args.cuda:
+        assert torch.cuda.device_count() == 1 and torch.cuda.is_bf16_supported()
+        device = torch.cuda.get_device_properties(0)
+        assert "H100" in device.name and 79e9 <= device.total_memory <= 82e9
+        pins["torchao"] = "0.18.0"
+        for package in ("torchao", "xformers.ops", "bitsandbytes", "liger_kernel"):
+            import_module(package)
+        with (root / "gpu.txt").open("w") as f:
+            subprocess.run(["nvidia-smi"], check=True, stdout=f)
+    else:
+        assert not torch.cuda.is_available()
+    for package, expected in pins.items():
+        assert metadata.version(package) == expected, (package, metadata.version(package), expected)
+    subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
+    with (root / "versions.txt").open("w") as f:
+        subprocess.run([sys.executable, "-m", "pip", "freeze", "--all"], check=True, stdout=f)
+    (root / "origins.json").write_text(json.dumps(installation(), indent=2))
+    fixture(root / "tiny", False)
+    suite(root, args.cuda)
+    print("Training checks passed. Independent token-loss numerator unavailable.")
+
+
+if __name__ == "__main__":
+    main()

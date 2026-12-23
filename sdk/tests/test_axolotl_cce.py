@@ -292,3 +292,36 @@ def test_capture_off_on_match_loss_gradients_updates():
         changed[key] = [0.05]
         with pytest.raises(AssertionError):
             compare(trace, changed)
+
+
+def test_cce_matches_ordinary_ce_at_step_zero():
+    from _axolotl_cce_run import check_step_zero
+
+    raw = dict(losses=[torch.tensor(.5)]*2, gradients=[{"a": torch.zeros(4), "b": torch.ones(4)}],
+               weights=[{"x": torch.ones(4)}], inputs=["one", "two"])
+    check_step_zero(raw, copy.deepcopy(raw))
+    for kind in ("zero", "nonzero", "loss", "inputs", "initial"):
+        bad = copy.deepcopy(raw)
+        if kind == "zero":
+            bad["gradients"][0]["a"][0] = 1e-12
+        elif kind == "nonzero":
+            bad["gradients"][0]["b"] *= 1.06
+        elif kind == "loss":
+            bad["losses"][0] = torch.tensor(.53)
+        elif kind == "inputs":
+            bad["inputs"].reverse()
+        else:
+            bad["weights"][0]["x"] *= 2
+        with pytest.raises(AssertionError):
+            check_step_zero(raw, bad)
+
+
+def test_capture_adds_no_breaks_or_recompiles():
+    from _axolotl_cce_run import compare
+
+    trace = dict(losses=[1.], weights=[1.], gradients=[1.], optimizer=[1.], inputs=[1], history=[1.],
+                 compiles=[({}, {}, 1)], waits={("rank0/update/1", "cudaStreamSynchronize"): 1})
+    for change in (dict(compiles=[({}, {}, 2)]), dict(compiles=[({}, {"new break": 1}, 1)]),
+                   dict(waits={("rank0/update/2", "cudaStreamSynchronize"): 1})):
+        with pytest.raises(AssertionError):
+            compare(trace, {**trace, **change})
