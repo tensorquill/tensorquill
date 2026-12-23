@@ -310,9 +310,10 @@ TOOLS: tuple[dict[str, Any], ...] = (
             + _BY_RANK_WORDS + " " + _SKIPS_WORDS.replace("`skipped_updates`", "A rank's `skipped_updates`", 1)
             + _TENSORS_WORDS.replace(" `checkpoint_tensors`", " A rank's `checkpoint_tensors`", 1) + _KIND_KEYS_WORDS
             + " `per_rank[].capture_stopped` (and the `rank` entry's), only for a rank whose capture stopped, is the"
-            " server's status as written: `reason`, and `step`, the last step the session committed before it"
-            " stopped. `step` 0 is step 0; `step` null means it committed none; no `step` key means the sender is older"
-            " than the key and the step is not known."
+            " server's status as written: `reason`, and `step`, the last step of the last write the session's sink had"
+            " completed when the stop was told. It can lag a write that was under way, and a completed write is not one"
+            " synced to disk or acknowledged by a remote store. `step` 0 is step 0; `step` null means no write had"
+            " completed; no `step` key means the sender is older than the key and the step is not known."
         ),
         "inputSchema": {
             "type": "object",
