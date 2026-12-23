@@ -449,6 +449,53 @@ export const tests = {
     }
   }),
 
+  "a report naming an incident the list does not give is read again once at each poll until the two agree": onOpenPage(async (page) => {
+    const facts = { attempt: 1, last_step: 9, steps: 10, rebuilds: 0 };
+    const spike = { ...NAN, kind: "grad_spike" };
+    for (const [mode, listed] of [["withdrawn", []], ["replaced", [spike]], ["refused", []]]) {
+      const run = "report-older-" + mode;
+      let older = true;
+      let busy = false;
+      const answer = runAnswers(run, { state: "finished", incidents: listed, report: facts, runState: listed.length ? "unhealthy" : "healthy",
+        summary: { incidents: listed.length ? { invariant: 1 } : {} } });
+      const asked = page.serve((path) => {
+        if (busy && path.endsWith("/report")) return BUSY;
+        const body = answer(path);
+        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, incidents: listed.length };
+        if (older && path.endsWith("/report")) body.incidents = [NAN];
+        return body;
+      });
+      const reads = () => asked.filter((path) => path.endsWith("/report")).length;
+      const { shell, main, text } = await page.open({ view: "run", run }, { polls: false });
+      const lists = () => main.querySelector(".checked-lists").children;
+      check(lists()[0].textContent.includes("non_finite"), mode + ": the report's incident is not shown");
+      equal(shell.shown().live, true, mode + " before the reads agree");
+      equal(reads(), 1, mode + " reports read at first");
+      // The report still disagrees, or cannot be read: what it gave before stays, and it is asked for once.
+      busy = mode === "refused";
+      await shell.refresh();
+      equal(reads(), 2, mode + " reports read by the second poll");
+      check(lists()[0].textContent.includes("non_finite"), mode + ": the earlier evidence went before a report that agrees came");
+      check(!lists()[1].textContent.includes("non_finite"), mode + ": " + lists()[1].textContent);
+      equal(shell.shown().live, true, mode + " while the reads disagree");
+      if (busy) check(text(".reports-read").includes("could not be read"), text(".reports-read"));
+      busy = false;
+      older = false;
+      if (mode === "refused") {
+        await page.until(() => !lists()[0].textContent.includes("non_finite"), () => "the refused report was not read again: " + lists()[0].textContent);
+      }
+      await shell.refresh();
+      equal(reads(), 3, mode + " reports read until the reads agree");
+      check(!lists()[0].textContent.includes("non_finite"), mode + ": " + lists()[0].textContent);
+      check(lists()[1].textContent.includes("non_finite"), mode + ": " + lists()[1].textContent);
+      equal(lists()[0].textContent.includes("grad_spike"), listed.length === 1, mode);
+      equal(main.querySelectorAll(".incident-row").length, listed.length, mode);
+      equal(shell.shown().live, false, mode + " once the reads agree");
+      await shell.refresh();
+      equal(reads(), 3, mode + ": a report that agrees was read again");
+    }
+  }),
+
   "an incident counted only in the summary keeps checks uncertain until the reads agree": onOpenPage(async (page) => {
     for (const [at, first] of [NAN, null].entries()) {
       const run = "summary-ahead-" + at;
@@ -1342,7 +1389,9 @@ export const tests = {
   }),
 
   "stored steps missing from the summary keep both pages waiting even with a comparison mark": onOpenPage(async (page) => {
-    for (const view of ["runs", "run"]) {
+    for (const view of ["runs", "run", "incident"]) {
+      // The incident's own page shows one incident of rank 0, which every read gives, and has no clear mark or judged steps of its own.
+      const shown = view === "incident" ? [NAN] : [];
       for (const mode of ["missing", "covered", "omitted", "heartbeat", "active"]) {
         const run = "unlisted-" + mode + "-" + view;
         const state = mode === "active" ? "active" : "finished";
@@ -1352,7 +1401,7 @@ export const tests = {
         const asked = page.serve((path) => {
           if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state, last_step: 9,
             ranks: current || omitted ? 2 : 1, status_written_ms: current && state === "active" ? 2 : 1 }] };
-          const answer = runAnswers(run, { state, ranks: [0, 1] })(path);
+          const answer = runAnswers(run, { state, ranks: [0, 1], incidents: shown })(path);
           if (current) return answer;
           if (path.endsWith("/" + run)) return { ...answer, ranks: answer.ranks.slice(0, 1), ranks_omitted: omitted ? 1 : 0 };
           if (path.endsWith("/status")) {
@@ -1361,22 +1410,24 @@ export const tests = {
           }
           return answer;
         });
-        const { shell, main, text } = await page.open({ view, run }, { polls: false });
-        equal(Boolean(main.querySelector(".stroke-clear")), !stored, run);
+        const { shell, main, text } = await page.open({ view, run, key: L.incidentKey(NAN) }, { polls: false });
+        if (view !== "incident") equal(Boolean(main.querySelector(".stroke-clear")), !stored, run);
         equal(shell.shown().live, stored && !omitted, run);
         check(!asked.some((path) => path.endsWith("/1/report")), run);
         if (!stored || omitted) continue;
         if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
-        else check(!text(".facts").includes("up to date"), text(".facts"));
+        else if (view === "run") check(!text(".facts").includes("up to date"), text(".facts"));
+        else check(text(".headline").includes("NaN at step 3"), text(".headline"));
         equal(main.querySelectorAll(".live-dot").length, 0, run);
-        check(main.querySelector(".open"), "uncertain steps drawn as judged on " + run);
+        if (view !== "incident") check(main.querySelector(".open"), "uncertain steps drawn as judged on " + run);
         if (view === "run") check(!text(".ribbon-caption").includes("Every stored step judged"), text(".ribbon-caption"));
         current = true;
         await shell.refresh();
         equal(shell.shown().live, state === "active", run);
         equal(Boolean(main.querySelector(".live-dot")), state === "active", run);
         if (view === "runs") equal(text(".headline"), "No run needs a look. 1 run, " + (state === "active" ? 1 : 0) + " live.");
-        else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+        else if (view === "run") equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+        else check(text(".headline").includes("NaN at step 3"), text(".headline"));
       }
     }
   }),

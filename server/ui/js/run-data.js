@@ -61,7 +61,9 @@ export async function loadRun(runId, options) {
   };
   if (withReports || withAttempts) {
     const reader = readerFor(runId);
-    await reader.want(ranks, { reports: withReports, attempts: withAttempts, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
+    // A report kept from an earlier read that the incident list just read contradicts is asked for again, once for this read of the run.
+    const disputed = withReports ? incidentEvidence(listed, summary, status, reader.reportsNow(ranks).reports).disputed : [];
+    await reader.want(ranks, { reports: withReports, attempts: withAttempts, disputed, wait: options && typeof options.wait === "number" ? options.wait : WAIT_MS });
     return withReads(base, reader);
   }
   return withReads(base);
@@ -175,7 +177,8 @@ class RunReader {
 
   want(ranks, options) {
     this.wanted.reports = options.reports
-      ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report }))
+      ? ranks.filter(hasCurrentReport).map((rank) => ({ rank: rank.rank, key: reportKey(rank), attempt: reportAttempt(rank), summary: rank.report,
+        disputed: options.disputed.includes(rank.rank) }))
       : [];
     this.wanted.attempts = options.attempts ? ranks.map((rank) => ({ rank: rank.rank, key: attemptKey(rank) })) : [];
     this.waiting += 1;
@@ -240,7 +243,7 @@ class RunReader {
     for (const want of this.wanted.reports) {
       if (reports.length >= PAGE_RANKS) break;
       const held = this.reports.get(want.rank);
-      if (pending(held, want)) reports.push(() => this.readReport(want, held));
+      if (pending(held, want) || (want.disputed && held.current)) reports.push(() => this.readReport(want, held));
     }
     const attempts = [];
     for (const want of this.wanted.attempts) {
@@ -253,8 +256,10 @@ class RunReader {
   }
 
   async readReport(want, held) {
-    const tries = held && held.key === want.key ? held.tries + 1 : 1;
+    // A report that was read and is asked for again (`disputed`) is asked for once, and a failure of that read is its first.
+    const tries = held && held.key === want.key && !held.current ? held.tries + 1 : 1;
     const kept = held && held.report && held.attempt === want.attempt ? held.report : null;
+    want.disputed = false;
     let entry;
     try {
       const report = await this.read(apiPath("runs", this.runId, "ranks", want.rank, "report"), { missing: true });
