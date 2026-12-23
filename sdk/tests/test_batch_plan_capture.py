@@ -220,6 +220,29 @@ def test_an_uneven_last_batch_and_a_sampler_s_repeats_are_counted_as_trained():
     assert groups(steps(session)) == [[(1, 4, False)], [(1, 2, True)], [(1, 3, True)]]
 
 
+class Labelled(Points):
+    """Text and a number, which `default_collate` gives as a list of the strings and a tensor of the numbers."""
+
+    def __getitem__(self, index):
+        return {"text": f"sample {index}", "label": index}
+
+
+@pytest.mark.parametrize("size,planned,found", [
+    (256, 256, "matched"), (256, 128, "mismatch"), (5000, 5000, "matched"),
+], ids=["256 rows", "256 rows where 128 are planned", "5000 rows"])
+def test_a_watched_loader_s_rows_are_known_however_much_text_its_batch_holds(size, planned, found):
+    """The loader made the batch itself, one row for each index it drew, so no amount of text hides its rows. A batch
+    that a loop hands to a loader pass may be any object, and is still read up to a limit."""
+    _, session = start({"microbatches": 1, "rows": planned})
+    for batch in session.watch_loader(DataLoader(Labelled(2 * size), batch_size=size)):
+        assert (len(batch["text"]), batch["label"].shape) == (size, (size,))
+        session.step()
+    records = steps(session)
+    assert groups(records) == [[(1, size, False)], [(1, size, True)]]
+    held = states(records)
+    assert (held["grouping"], held["units"]) == ("matched", found)
+
+
 def test_what_a_loop_states_wins_over_the_shape_and_an_unknown_part_leaves_the_sum_unknown():
     _, session = start({"rows": 8, "examples": 20})
     batch = {"input_ids": torch.zeros(4, 3, dtype=torch.long)}
@@ -1156,6 +1179,66 @@ def test_halves_at_the_one_place_of_a_stream_s_batch_prove_no_end(tmp_path, work
     assert groups(written) == [[(count, 2 * count, end)] for count, end in zip(updates, ends)]
     held = states(path)
     assert (held["grouping"], held["units"]) == found
+
+
+@pytest.mark.parametrize("samples,size,updates,told,ends,found", [
+    (8, 2, [2, 1], False, [False, False], ("unavailable", "unavailable")),
+    (8, 2, [2, 1, 1], True, [False, False, True], ("mismatch", "mismatch")),
+    (8, 2, [2, 2], True, [False, True], ("matched", "matched")),
+    (6, 2, [2, 1], True, [False, True], ("matched", "matched")),
+    (12, 4, [2, 1], False, [False, True], ("matched", "matched")),
+], ids=["three halves", "three halves, then the fourth", "every half", "short last batch", "whole batches"])
+def test_halves_at_the_one_place_of_a_map_style_batch_prove_no_end(tmp_path, samples, size, updates, told, ends, found):
+    """The last place of a map-style loader shows the end of a pass that gives each batch whole. A place given twice
+    shows that this pass cuts its batches: the first half at the last place is then no end, and only `exhausted` tells
+    one."""
+    path = tmp_path / "plan.rank0.jsonl"
+    _, session = start({**FLUSH, "rows": 2 * size}, sink=tq.JsonlSink(path))
+    loader = DataLoader(Text(samples), batch_size=4)
+    passed = session.loader_pass(loader)
+    pieces = ((at, piece) for at, batch in enumerate(loader) for piece in batch["input_ids"].split(size))
+    for update, count in enumerate(updates, 1):
+        for at, piece in itertools.islice(pieces, count):
+            passed.data(inputs={"input_ids": piece}, batch_index=at)
+        if told and update == len(updates):
+            passed.exhausted()
+        session.step()
+    session.close()
+    assert (next(pieces, None) is None) is ends[-1], "the loader has more to give wherever the loop left it early"
+    written = [r for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
+    assert groups(written) == [[(count, size * count, end)] for count, end in zip(updates, ends)]
+    held = states(path)
+    assert (held["grouping"], held["units"]) == found
+
+
+@pytest.mark.parametrize("cut", [False, True], ids=["taken back", "cut in its commit"])
+@pytest.mark.parametrize("first,lost,kept,ended", [
+    ([(0, 4)], [(1, 4)], [(1, 4)], True),
+    ([(0, 4)], [(1, 2), (1, 2)], [(1, 4)], True),
+    ([(0, 2), (0, 2)], [(1, 2)], [(1, 2)], False),
+], ids=["whole both times", "halves, then whole", "halves both times"])
+def test_a_map_style_pass_is_cut_only_where_a_recorded_step_shows_it(monkeypatch, first, lost, kept, ended, cut):
+    """Each microbatch is a place and its rows, of a loader with two batches. `lost` is taken back and `kept` recorded
+    instead. The last place given again there is no cut, nor does one count that was itself taken back. A cut in a
+    recorded step still costs the last place its proof."""
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt
+
+    _, session = start()
+    passed = session.loader_pass(DataLoader(Text(8), batch_size=4))
+    for update in (first, lost, kept):
+        for place, rows in update:
+            passed.data(inputs=ids_collate(rows), batch_index=place)
+        if update is not lost:
+            session.step()
+        elif cut:
+            with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+                patched.setattr(session, "_commit_scalars", interrupted)
+                session.step()
+        else:
+            session._step_account.take_back_step()
+    assert groups(steps(session)) == [
+        [(len(update), sum(rows for _, rows in update), end)] for update, end in ((first, False), (kept, ended))]
 
 
 @pytest.mark.parametrize("cut", [False, True], ids=["taken back", "cut in its commit"])
