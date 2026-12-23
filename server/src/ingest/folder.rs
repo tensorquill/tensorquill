@@ -197,6 +197,18 @@ pub struct FolderRows {
 }
 
 impl FolderRows {
+    pub(crate) async fn known_attempts(&self) -> Result<Vec<i64>, Status> {
+        if self.source.file.latest.is_some() {
+            return Ok(Vec::new());
+        }
+        self.ingest.place(&self.key, None, &[]).await?;
+        Ok(self.ingest.watchdog.order(&self.key).attempts())
+    }
+
+    pub(crate) fn before(&mut self, source: &str, attempt: i64) {
+        self.source.file.before = Some((source.into(), attempt));
+    }
+
     /// One batch, as a stream's batch is taken: `Ok` once its rows are held (stored and acknowledged
     /// when a part is written, not before), or the status a stream would have ended with (nothing of the
     /// batch kept but what a stream would have kept).

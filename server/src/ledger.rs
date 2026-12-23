@@ -674,6 +674,43 @@ impl Ledger {
         &self.writer
     }
 
+    /// A line whose bytes match but whose position changed keeps its conflict verdict.
+    /// Its original session still occurs in this file, even without a receipt at the new position.
+    pub(crate) async fn moved_before(&self, attempt: i64, source: &str, offset: i64) -> Result<bool, Error> {
+        let mut unseen = self.state.totals.findings.conflict;
+        if unseen == 0 {
+            return Ok(false);
+        }
+        let moved = |finding: &Finding, unseen: &mut u64| {
+            if finding.kind != FindingKind::Conflict {
+                return false;
+            }
+            *unseen = unseen.saturating_sub(1);
+            finding.attempt == attempt
+                && finding.source_id.as_deref() == Some(source)
+                && finding.place.is_some_and(|[_, end, _]| end <= offset)
+                && finding.sent_sha256.is_some()
+                && finding.sent_sha256 == finding.stored_sha256
+        };
+        if self.state.findings.iter().any(|f| moved(f, &mut unseen)) {
+            return Ok(true);
+        }
+        let mut at = self.state.checkpoint;
+        let mut prev = self.state.prev;
+        while let Some(p) = prev {
+            if unseen == 0 {
+                break;
+            }
+            let entry = self.previous(at, p).await?;
+            if entry.findings.iter().any(|f| moved(f, &mut unseen)) {
+                return Ok(true);
+            }
+            at = p;
+            prev = entry.prev.flatten();
+        }
+        Ok(false)
+    }
+
     /// Every file the ledger lists, once each, in the order they were listed: the checkpoints' files from the first
     /// checkpoint on, found by walking `prev` from the newest, then those of the deltas after the newest. The walk
     /// reads each older checkpoint twice (once to find the chain, once as the stream reaches it), one at a time, and

@@ -811,3 +811,24 @@ async fn a_folder_batch_places_all_its_sessions_in_one_write_before_acknowledgin
         }
     }
 }
+
+#[tokio::test]
+async fn a_folder_batch_with_a_gap_in_its_proof_cannot_place_a_session() {
+    let store = TestStore::new();
+    let ingest = Ingest::new(Storage::new(store.clone(), "".into()), manual());
+    let mut folder = ingest.folder_rows(RUN, 0).unwrap();
+    let first = proved(&attempt_batch(&[(200, 1)]), 0, 30);
+    folder
+        .put(first, v3_metadata(RUN, 0, 0, 30, 1).to_string().as_bytes())
+        .await
+        .unwrap();
+    assert_eq!(folder.flush().await.unwrap(), Some(30));
+    let writes = store.knobs.order_puts.load(std::sync::atomic::Ordering::SeqCst);
+
+    let rows = proved(&attempt_batch(&[(300, 0), (100, 9)]), 30, 50);
+    let metadata = v3_metadata(RUN, 0, 30, 51, 2).to_string();
+    let error = folder.put(rows, metadata.as_bytes()).await.unwrap_err();
+    assert_eq!(error.code(), Code::InvalidArgument);
+    assert_eq!(folder.acknowledged(), Some(30));
+    assert_eq!(store.knobs.order_puts.load(std::sync::atomic::Ordering::SeqCst), writes);
+}

@@ -59,6 +59,14 @@ impl std::fmt::Display for SinkError {
 
 /// One rank's rows on their way to the store, taken as one `DoPut` stream of the rank takes them.
 pub trait RankRows: Send + 'static {
+    /// Sessions already in the store that could place an unseen prefix of this file.
+    fn known_attempts(&mut self) -> impl Future<Output = Result<Vec<i64>, SinkError>> + Send {
+        std::future::ready(Ok(Vec::new()))
+    }
+
+    /// The next such session in this file, beyond the batch about to be sent.
+    fn before(&mut self, _source: &str, _attempt: i64) {}
+
     /// One batch with its metadata (the keys today's sender puts on a batch, `end_byte_offset` the position
     /// after it). Returns once the batch is taken, which is not stored. An error ends these rows: the reader
     /// makes new ones and sends again from the offset last stored.

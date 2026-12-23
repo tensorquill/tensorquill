@@ -670,7 +670,7 @@ impl Ingest {
     }
 
     /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
-    /// before a restart, or before the rank's last end), by the receipts of the attempt's ledger.
+    /// before a restart, or before the rank's last end), by the receipts and relocated lines in the attempt's ledger.
     pub(super) async fn stored_before(
         &self,
         key: &Key,
@@ -694,7 +694,14 @@ impl Ingest {
         let state = ledger.state();
         let range = state.receipts.get(source).and_then(|held| held.first());
         let line = state.receipt_lines.get(source).and_then(|held| held.first());
-        Ok(range.is_some_and(|held| held[0] < began) || line.is_some_and(|held| held[0] < began))
+        if range.is_some_and(|held| held[0] < began) || line.is_some_and(|held| held[0] < began) {
+            return Ok(true);
+        }
+        ledger.moved_before(attempt, source, began).await.map_err(|error| {
+            Status::unavailable(format!(
+                "cannot read the ledger of {run_id} rank {rank} attempt {attempt}: {error}"
+            ))
+        })
     }
 
     /// Gives every attempt not known yet its place in the rank's order (contract 1): `claim`, the

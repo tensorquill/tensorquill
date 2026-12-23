@@ -681,6 +681,32 @@ fn member_places(read: &gz::MembersRead) -> Vec<LinePlace> {
     places
 }
 
+/// The converter has checked the run and row keys. Only a row of this rank and
+/// a version ingest accepts can show that a known session follows the prefix.
+fn sessions(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = i64> + '_ {
+    let ints = |name| {
+        batch
+            .column_by_name(name)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap()
+    };
+    let ranks = ints("rank");
+    let versions = ints("schema_version");
+    let attempts = batch
+        .column_by_name("attempt")
+        .unwrap()
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap();
+    (0..batch.num_rows())
+        .filter(move |&row| {
+            ranks.value(row) == rank && crate::ingest::SUPPORTED_ROW_VERSIONS.contains(&versions.value(row))
+        })
+        .map(|row| attempts.value(row))
+}
+
 /// The rows of `batch` of rank `rank` with the five proof columns added, each row's from the line it was made from
 /// (`row_lines`, by its place among the lines given, which are `given` of `places`); the rows of another rank left out
 /// (counted; ingest refuses such a row); and the units of `places` no row was kept from, as a version 3 batch's
@@ -1186,12 +1212,108 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
+    /// On a replacement the first known session may lie beyond this batch. Inspect
+    /// the unread suffix in bounded chunks without advancing the reader or its proof.
+    async fn place_prefix(&mut self, batch: &RecordBatch, metadata: &Value) -> Result<(), SinkError> {
+        let Some(sig) = self.sig else { return Ok(()) };
+        let Some(end) = metadata["end_byte_offset"].as_u64().filter(|end| *end < sig.len) else {
+            return Ok(());
+        };
+        let Some(source) = metadata["source_id"].as_str() else {
+            return Ok(());
+        };
+        if batch.num_rows() == 0 {
+            return Ok(());
+        }
+        let known = self.rows.as_mut().expect("opened").known_attempts().await?;
+        if known.is_empty() {
+            return Ok(());
+        }
+        let known: HashSet<_> = known.into_iter().collect();
+        let mut here = sessions(batch, self.key.rank).peekable();
+        if here.peek().is_none() || here.any(|attempt| known.contains(&attempt)) {
+            return Ok(());
+        }
+        if let Some(anchor) = self.next_known(end, sig, &known).await.map_err(SinkError::Busy)? {
+            self.rows.as_mut().expect("opened").before(source, anchor);
+        }
+        Ok(())
+    }
+
+    async fn next_known(&mut self, mut offset: u64, sig: FileSig, known: &HashSet<i64>) -> Result<Option<i64>, String> {
+        let (path, stamp, gzip) = (self.path.clone(), self.config.stamp, self.gzip);
+        let (mut file, found) = self
+            .blocking(move || open_records(&path, stamp))
+            .await?
+            .map_err(|e| e.to_string())?;
+        if sig != found {
+            return Err("the records file changed while checking the order of its sessions".into());
+        }
+        let (bytes, lines, limit) = (
+            self.config.batch_bytes,
+            self.config.batch_lines,
+            self.config.max_line_bytes,
+        );
+        while offset < sig.len {
+            let (handle, next, data) = self
+                .blocking(move || -> std::io::Result<_> {
+                    let (next, data) = if gzip {
+                        let read = gz::read_members(
+                            &mut file,
+                            offset,
+                            sig.len,
+                            Some(bytes),
+                            Some(lines),
+                            false,
+                            gz::MEMBER_MOST_BYTES,
+                        )?;
+                        (read.end, gz::without_long_lines(read.data, limit).0)
+                    } else {
+                        match read_from(
+                            &mut file,
+                            offset,
+                            sig.len,
+                            offset,
+                            bytes as u64,
+                            lines,
+                            limit,
+                            Fingerprint::default(),
+                        )? {
+                            Read::NoNewline(..) => (offset, Vec::new()),
+                            Read::Oversize(end, _) => (end, Vec::new()),
+                            Read::Lines(data) => (offset + data.len() as u64, data),
+                        }
+                    };
+                    Ok((file, next, data))
+                })
+                .await?
+                .map_err(|e| e.to_string())?;
+            file = handle;
+            if next <= offset {
+                break;
+            }
+            offset = next;
+            if !data.is_empty() {
+                let (chunk, _) = self.convert(data, usize::MAX).await?;
+                let found = sessions(&chunk.converted.batch, self.key.rank).find(|a| known.contains(a));
+                if found.is_some() {
+                    return Ok(found);
+                }
+            }
+        }
+        Ok(None)
+    }
+
     /// Puts one batch, a panic in the sink caught; on an error the rows are given up.
     async fn put(&mut self, batch: RecordBatch, mut metadata: Value) -> Result<(), SinkError> {
         if let Err(error) = self.ensure_rows().await {
             let why = format!("its rows cannot be opened ({error})");
             self.rows_failed(&why);
             return Err(SinkError::Busy(why));
+        }
+        if let Err(error) = self.place_prefix(&batch, &metadata).await {
+            self.rows_failed(&error.to_string());
+            return Err(error);
         }
         let with_rows = batch.num_rows() > 0;
         let attempts = batch
