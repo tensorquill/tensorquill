@@ -72,7 +72,17 @@ export function leftOut(rank, named, status) {
   return !named && typeof status?.world_size === "number" && rank >= status.world_size;
 }
 
-export function rankNotes(watched) {
+export function heardAt(watched, status) {
+  const ages = [watched?.seconds_since_progress, watched?.heartbeat_age_seconds].filter((age) => Number.isFinite(age) && age >= 0);
+  return ages.length && Number.isFinite(status?.written_at_ms) ? status.written_at_ms - Math.min(...ages) * 1000 : null;
+}
+
+export function rankCount(ranks, summary) {
+  return ranks.length + (summary.ranks_omitted || 0);
+}
+
+export function rankNotes(watched, rank, status) {
+  if (leftOut(rank, Boolean(watched), status)) return ["not of the run's newest job"];
   const notes = [];
   if (watched && watched.liveness === "not_checked") notes.push("liveness not checked");
   if (watched && watched.ended && watched.ended.state && watched.ended.state !== "closed") notes.push(String(watched.ended.state).replace(/_/g, " "));

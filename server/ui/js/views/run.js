@@ -1,7 +1,7 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
   batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
-  incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankText, ribbonCaptionText, routeHash, serverLines,
+  incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
   stepText, storedFact, unwatchedLine, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
@@ -236,7 +236,7 @@ function factsPart(data, route, known, parts) {
   const attempts = [...new Set(data.ranks.map((rank) => rank.attempt).filter((value) => typeof value === "number"))];
   const started = attempts.length ? Math.min(...attempts) : null;
   const facts = [
-    ["Ranks", h("span", null, formatStep(data.ranks.length + (summary.ranks_omitted || 0)) + ", ", h("a", { href: routeHash({ view: "ranks", run: route.run }) }, "each rank's state"))],
+    ["Ranks", h("span", null, formatStep(rankCount(data.ranks, summary)) + ", ", h("a", { href: routeHash({ view: "ranks", run: route.run }) }, "each rank's state"))],
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + new Date(started).toLocaleString() + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
     ["Steps stored", storedFact({ first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],

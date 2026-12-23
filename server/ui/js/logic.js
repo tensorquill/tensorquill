@@ -6,7 +6,7 @@ export {
 export { parseRoute, routeHash } from "./logic/routes.js";
 export { storeLabel, themeButton } from "./logic/top-bar.js";
 export {
-  atLastStatus, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankMark, rankNotes, ranksHeadline,
+  atLastStatus, heardAt, isLive, knownRanks, leftOut, LIVE_STATES, livenessLead, neverConnected, notStoredLines, raisedLines, rankColumns, rankCount, rankMark, rankNotes, ranksHeadline,
   ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
 } from "./logic/ranks.js";
 export {
@@ -15,7 +15,7 @@ export {
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";
 export {
-  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, joinRanks, judgedThrough, judgeHint, omittedRanks, readingSentence, readingWhy,
+  earlierReports, earlierWords, firstStepRank, firstStored, hasCurrentReport, judgedThrough, judgeHint, omittedRanks, readingSentence, readingWhy,
   reportMatches, reportsReadNote, unreportedRanks,
 } from "./logic/reports.js";
 export {
@@ -23,15 +23,15 @@ export {
   ribbonLayout,
 } from "./logic/ribbon.js";
 export {
-  incidentsNote, JUDGE_WAIT_MS, judgedFact, judgeOwes, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, storedFact, verdictLines,
+  incidentsNote, joinRanks, JUDGE_WAIT_MS, judgedFact, judgeOwes, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, storedFact, verdictLines,
   verdictSentence, waitsForJudge,
 } from "./logic/verdict.js";
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, partialReason } from "./logic/checked.js";
 export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, moreFailedText, partRetryDelay,
-  retimeLastKnown,  retryDelay, stateNow, statusLook, troubleText,
+  needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
 } from "./logic/freshness.js";
-export { reportsAsked, roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
+export { listedStatus, movedAt, reportsAsked, roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";
 export {
   canvasPoint, HEATMAP_FEATURED, HEATMAP_ROW_PIXELS, heatmapCellAt, heatmapFeatured, heatmapGeometry, heatmapMarks,

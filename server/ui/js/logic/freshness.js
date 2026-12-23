@@ -66,6 +66,11 @@ export function statusLook(before, status, now, state) {
   return { ...look, seen: now, old: waited || byClock, byClock };
 }
 
+// Only the run summary applies the server's expiry to an active status.
+export function needsRunState(status) {
+  return status?.summary === "active" && status.server_running === true && status.refresh_seconds > 0 && Number.isFinite(status.written_at_ms);
+}
+
 // The state to show of a run whose status is `old`, or whose state the read API could not know by its clock and the page can.
 export function stateNow(state, status, old) {
   if (old) return isLive(state) ? "unknown" : state;

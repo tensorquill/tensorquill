@@ -1,12 +1,21 @@
 import { capital, formatStep, plural, rankList, stepText } from "./words.js";
 import { CLASSES, classWords, countsByClass } from "./kinds.js";
-import { livenessLead, unwatchedLine } from "./ranks.js";
+import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
   earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
+
+export function joinRanks(ranks, status) {
+  const entries = new Map();
+  for (const entry of status && Array.isArray(status.ranks) ? status.ranks : []) {
+    if (entry && typeof entry.rank === "number" && !entries.has(entry.rank)) entries.set(entry.rank, entry);
+  }
+  return (ranks || []).filter((rank) => !leftOut(rank?.rank, entries.has(rank?.rank), status))
+    .map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
+}
 
 const JUDGING_CODES = ["no_steps", "ranks_unknown"];
 

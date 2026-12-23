@@ -1,6 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
-import { joinRanks, omittedRanks } from "./reports.js";
-import { runStanding } from "./verdict.js";
+import { omittedRanks } from "./reports.js";
+import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
 export function sortRuns(rows) {
@@ -12,6 +12,18 @@ export function sortRuns(rows) {
       (b.row.written || 0) - (a.row.written || 0) ||
       a.at - b.at)
     .map((entry) => entry.row);
+}
+
+export function listedStatus(run, status) {
+  return { ...status, written_at_ms: run.status_written_ms, summary: run.state === "unknown" ? status.summary : run.state };
+}
+
+export function movedAt(run, status) {
+  if (Array.isArray(status?.ranks) && Number.isFinite(status.written_at_ms)) {
+    const since = status.ranks.map((rank) => rank.seconds_since_progress).filter((age) => Number.isFinite(age) && age >= 0);
+    if (since.length) return status.written_at_ms - Math.min(...since) * 1000;
+  }
+  return run.status_written_ms;
 }
 
 export function rowView(options) {

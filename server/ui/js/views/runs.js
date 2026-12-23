@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, mergeIncidents, moreFailedText, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
   retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -86,7 +86,7 @@ async function fill(target, ctx, again, listed) {
 function lookAt(listed) {
   for (const run of listed) {
     const { status } = details.get(run.run_id) || {};
-    if (status) run.old = statusOld(run.run_id, { ...status, written_at_ms: run.status_written_ms, summary: run.state === "unknown" ? status.summary : run.state }, run.state);
+    if (status) run.old = statusOld(run.run_id, listedStatus(run, status), run.state);
   }
 }
 
@@ -158,11 +158,6 @@ function rowOf(run, stale, reads) {
   const kept = reads.get(run.run_id);
   const state = stateNow(run.state, kept && kept.status, run.old);
   const view = rowView({ run, kept, now: Date.now(), stale, live: isLive(state), old: run.old });
-  let moved = run.status_written_ms;
-  if (kept && kept.status && Array.isArray(kept.status.ranks) && typeof kept.status.written_at_ms === "number") {
-    const since = kept.status.ranks.map((rank) => rank.seconds_since_progress).filter((value) => typeof value === "number");
-    if (since.length) moved = kept.status.written_at_ms - Math.min(...since) * 1000;
-  }
   return {
     run,
     state,
@@ -172,7 +167,7 @@ function rowOf(run, stale, reads) {
     look: view.look,
     live: view.live,
     written: run.status_written_ms,
-    moved,
+    moved: movedAt(run, kept?.status),
   };
 }
 

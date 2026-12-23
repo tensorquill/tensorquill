@@ -1,8 +1,8 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, formatStep, isLive, knownRanks, lastKnown, leftOut, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
-  unwatched, unwatchedLine,
+  atLastStatus, formatStep, heardAt, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
+  needsRunState, unwatched, unwatchedLine,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
 import { drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, redrawAgesIn, unchanged } from "./common.js";
@@ -32,18 +32,20 @@ export async function render(target, route, ctx, again) {
   if (!again) shown = 0;
   let listed;
   let status;
+  let state;
   try {
     [listed, status] = await Promise.all([
       readRanks(route.run),
       read(apiPath("runs", route.run, "status"), { missing: true }),
     ]);
+    if (ctx.current() && needsRunState(status)) state = (await read(apiPath("runs", route.run))).state;
   } catch (error) {
     if (ctx.current() && !again) failed(target, "The ranks of run " + route.run + " could not be read.", error);
     ctx.failedRead(error);
     return;
   }
   if (!ctx.current()) return;
-  const model = { ...listed, status, old: statusOld(route.run, status), byClock: oldByClock(route.run) };
+  const model = { ...listed, status, old: statusOld(route.run, status, state), byClock: oldByClock(route.run) };
   const statusShown = status && Array.isArray(status.ranks) ? status.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rankNotes(rank)]) : null;
   if (unchanged(target, "ranks/" + route.run, [listed, statusShown, status?.world_size, neverConnected(status), goesOn(model), unwatchedLine(status, model.old)]) && again) {
     lastDrawn.model.status = status;
@@ -53,11 +55,6 @@ export async function render(target, route, ctx, again) {
   }
   draw(target, model, route, null);
   ctx.read(goesOn(model));
-}
-
-function heardAt(watched, status) {
-  return watched && typeof watched.seconds_since_progress === "number" && typeof status.written_at_ms === "number"
-    ? status.written_at_ms - watched.seconds_since_progress * 1000 : null;
 }
 
 function anyLive(model) {
@@ -145,7 +142,7 @@ function row(rank, watched, furthest, status, hosts, known, past) {
   const attemptText = typeof rank.attempt === "number" && rank.attempt > 1e11
     ? "started " + new Date(rank.attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
     : typeof rank.attempt === "number" ? String(rank.attempt) : "unknown";
-  const notes = leftOut(rank.rank, Boolean(watched), status) ? ["not of the run's newest job"] : rankNotes(watched);
+  const notes = rankNotes(watched, rank.rank, status);
   return h("div", { class: "rank-row", role: "row" },
     h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
     h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),

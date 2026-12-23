@@ -255,6 +255,24 @@ export const tests = {
     }
   }),
 
+  "Last heard follows heartbeats during evaluation while Last moved still shows progress": onOpenPage(async (page) => {
+    await atFixedClock(NOW, async () => {
+      const run = "paused";
+      const serve = (seconds) => page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "active", last_step: 9, ranks: 1, status_written_ms: NOW }] }
+        : runAnswers(run, { entry: { state: "paused", phase: "evaluation", seconds_since_progress: 121, heartbeat_age_seconds: seconds } })(path));
+      serve(1);
+      const opened = await page.open({ view: "ranks", run }, { polls: false });
+      const cell = () => Array.from(opened.main.querySelectorAll(".rank-row")[1].children).pop();
+      equal(cell().textContent, "1 s ago");
+      serve(5);
+      await opened.shell.refresh();
+      equal(cell().textContent, "5 s ago");
+      const list = await page.open({ view: "runs" }, { polls: false });
+      equal(list.text(".moved"), "2 min ago");
+    });
+  }),
+
   "the ages of the ranks view do not jump back when it is drawn again from the last read": onOpenPage(async (page) => {
     const all = Array.from({ length: 1001 }, (_, rank) => ({ rank, attempt: 1, state: "active", last_step: 9 }));
     // A read `seconds` after the page was opened, of ranks that each took a step a second before.
@@ -1113,6 +1131,28 @@ export const tests = {
         check(!main.textContent.includes(left.said), what + "still says that the server is gone: " + main.textContent);
       }
     }
+  }),
+
+  "the first look at ranks agrees with the run's active expiry even when the clocks disagree": onOpenPage(async (page) => {
+    await atFixedClock(NOW, async () => {
+      for (const view of ["ranks", "run"]) {
+        for (const [state, skew] of [["unknown", 10000], ["active", -90000]]) {
+          const run = "clock-" + view + state;
+          const answer = runAnswers(run, { state, status: { summary: "active", server_running: true, refresh_seconds: 30, written_at_ms: NOW + skew } });
+          page.serve(answer);
+          const { shell, main } = await page.open({ view, run }, { polls: false });
+          const live = () => main.querySelectorAll(".live-dot").length > 0;
+          equal(live(), state === "active", run);
+          page.serve((path) => path.endsWith("/" + run) ? BUSY : answer(path));
+          await shell.refresh();
+          equal(live(), false, "no live dot when expiry could not be read");
+          equal(shell.shown().failures, 1);
+          page.serve(answer);
+          await shell.refresh();
+          equal(live(), state === "active", "after retry");
+        }
+      }
+    });
   }),
 
   "a viewer whose clock is ahead is not left with word that the server of a run with no live rank is gone": onOpenPage(async (page) => {

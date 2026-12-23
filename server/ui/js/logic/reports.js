@@ -1,14 +1,4 @@
 import { capital, formatStep, plural, rankList, stepText } from "./words.js";
-import { leftOut } from "./ranks.js";
-
-export function joinRanks(ranks, status) {
-  const entries = new Map();
-  for (const entry of status && Array.isArray(status.ranks) ? status.ranks : []) {
-    if (entry && typeof entry.rank === "number" && !entries.has(entry.rank)) entries.set(entry.rank, entry);
-  }
-  return (ranks || []).filter((rank) => !leftOut(rank?.rank, entries.has(rank?.rank), status))
-    .map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
-}
 
 // How many ranks of the run its summary leaves out. It lists the lowest that the store holds and counts the others, those of an earlier,
 // larger job (`leftOut`) among them.

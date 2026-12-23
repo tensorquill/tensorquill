@@ -696,6 +696,13 @@ export const tests = {
     equal(L.livenessLead(null, []), null);
   },
 
+  "the newest valid signal dates a rank's last contact"() {
+    const heard = (seconds_since_progress, heartbeat_age_seconds) =>
+      L.heardAt({ seconds_since_progress, heartbeat_age_seconds }, { written_at_ms: 10000 });
+    equal([heard(1, 4), heard(4, 1), heard(null, 0), heard(2, -1), heard(NaN, Infinity), L.heardAt(null, null)],
+      [9000, 9000, 10000, 8000, null, null]);
+  },
+
   "the ranks view shows a host column only when a rank gives a host"() {
     equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "" }]), ["Rank", "State", "Last step", "Attempt", "Last heard"]);
     equal(L.rankColumns([{ rank: 0 }, { rank: 1, host: "node-7" }]), ["Rank", "State", "Last step", "Attempt", "Host", "Last heard"]);
@@ -874,6 +881,8 @@ export const tests = {
     equal(L.unreportedRanks(L.joinRanks(listed, status(2, 0))), [1]);
     equal(kept(status(1, 0, 1, 2, 3)), ["0,1,2,3", "0,1,2,3"]);
     equal(kept(status(1, 0, 3)), ["0,3", "0,3"]);
+    equal(L.rankNotes(null, 3, status(1, 0)), ["not of the run's newest job"]);
+    equal(L.rankNotes({ rank: 3 }, 3, status(1, 0, 3)), []);
     for (const given of [null, status(null, 0), status(undefined, 0)]) equal(kept(given), ["0,1,2,3", "0,1,2,3"], JSON.stringify(given));
     // The summary lists the lowest ranks and counts the others: here 4 of 10.
     const omitted = (given, left = 6) => L.omittedRanks({ ranks: listed, ranks_omitted: left }, given);
