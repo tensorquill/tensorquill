@@ -17,7 +17,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from . import manifest as _manifest
 from .data_checks import empty_step_fields
@@ -713,6 +713,7 @@ def combine_rank_evidence(
     replica_records: Iterable[Mapping[str, Any]] | None = None,
     drift_tolerance: float = _ev_common.DRIFT_TOLERANCE,
     attempt_order: Mapping[tuple[str, Any], list[Any]] | None = None,
+    stored_orders: Mapping[int, Sequence[int] | None] | None = None,
 ) -> dict[str, Any]:
     """The run-level part of the all-ranks view, built from one evidence per judged rank.
 
@@ -744,6 +745,10 @@ def combine_rank_evidence(
     A rank that the status shows to be judged by an earlier attempt (`_not_current_by_status`:
     marked `attempt_without_steps`, or shown at another attempt than its evidence's report) is
     moved to the unknown ranks, as `earlier_attempt` with why, and is in no value (L6).
+    `stored_orders` is each rank's attempts oldest first as its store holds them (the
+    `stored_order` of `read_server_report`): a rank whose status shows an attempt stored before
+    the one its report judged keeps its place and its incidents, since that status is the older
+    of the two. Without a rank's order it is moved as before.
     """
     unknown = dict(unknown_ranks or {})
     for rank, own in per_rank.items():
@@ -754,7 +759,8 @@ def combine_rank_evidence(
                                {n: found.get("run_end") for n, found in per_rank.items()})
     if status is not None:
         earlier = _ev_status._not_current_by_status(status, {
-            n: _ev_records._whole_attempt((per_rank[n].get("detection") or {}).get("report_attempt")) for n in per_rank})
+            n: _ev_records._whole_attempt((per_rank[n].get("detection") or {}).get("report_attempt")) for n in per_rank},
+            stored_orders)
         for number, why in earlier.items():
             unknown[number] = f"{_ev_status.EARLIER_ATTEMPT}: {why}"
         per_rank = {n: found for n, found in per_rank.items() if n not in earlier}
@@ -1425,7 +1431,8 @@ def _earlier_attempt_looks(looks: Mapping[int, Mapping[str, Any]],
                            status: Mapping[str, Any] | None) -> dict[int, Mapping[str, Any]]:
     """`looks` with each current rank that the server's status says was judged by an earlier
     attempt (`_not_current_by_status`: marked `attempt_without_steps`, or shown at another
-    attempt than its report's) read as `earlier_attempt`, with why. Such a rank is not judged:
+    attempt than its report's, unless the rank's stored order, the look's `stored_order`, places
+    the status's attempt before the report's) read as `earlier_attempt`, with why. Such a rank is not judged:
     it is in none of the view's values, as `run_state` calls it unknown, and its report is
     shown as its `last_report`. Only the view's copy changes, never the watcher's memory or the
     key it compares looks by (the status's stamp carries the flag, so it changing is news)."""
@@ -1433,7 +1440,9 @@ def _earlier_attempt_looks(looks: Mapping[int, Mapping[str, Any]],
         return dict(looks)
     attempts = {n: _ev_records._whole_attempt((look.get("report") or {}).get("attempt"))
                 for n, look in looks.items() if look["state"] == "current"}
-    found = {n: (_ev_status.EARLIER_ATTEMPT, why) for n, why in _ev_status._not_current_by_status(status, attempts).items()}
+    orders = {n: looks[n].get("stored_order") for n in attempts}
+    found = {n: (_ev_status.EARLIER_ATTEMPT, why)
+             for n, why in _ev_status._not_current_by_status(status, attempts, orders).items()}
     for n, stop in _ev_status.capture_stopped_in(status, found).items():
         found[n] = (_ev_status.EARLIER_ATTEMPT, f"{found[n][1]}; {_ev_status.capture_stopped_words({n: stop})}")
     for n, stop in _ev_status.capture_stopped_in(status, attempts).items():

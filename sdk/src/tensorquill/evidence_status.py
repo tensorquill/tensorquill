@@ -19,7 +19,7 @@ import os
 import threading
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
@@ -186,8 +186,10 @@ def read_server_report(
     those of the newest stored part, which are in the part's path, so no part is opened.
     An empty `incidents` list means "no incidents" only in a report that is current.
 
-    Returns `{"state", "reason", "stored", "report", "revision"}`: `stored` is `(attempt, last step)`
-    of the newest part or None, `report` the parsed file or None, `revision` the SHA-256 of the file's
+    Returns `{"state", "reason", "stored", "report", "stored_order", "revision"}`: `stored` is `(attempt, last step)`
+    of the newest part or None, `report` the parsed file or None, `stored_order` the rank's attempts oldest first as
+    its `attempts.json` holds them (`stored_attempt_order`; None for a store with no such file, where nothing says
+    which of two attempts is the later: `_not_current_by_status`), `revision` the SHA-256 of the file's
     text as read (None when no text was read or it is not complete JSON), which is how a watcher tells one report from another,
     any byte of it changed (Dec 11, 2026: before, a report whose thresholds or incidents changed at
     the same attempt, last step, steps and rebuilds read as the one already written), and `state` one of
@@ -223,7 +225,7 @@ def read_server_report(
 
     def result(state: str, reason: str, report: dict[str, Any] | None = None) -> dict[str, Any]:
         return {"state": state, "reason": reason, "stored": stored, "report": report, "attempt_order": attempt_order,
-                "revision": revision}
+                "stored_order": order, "revision": revision}
 
     try:
         text = (folder / "incidents.json").read_text(encoding="utf-8")
@@ -549,13 +551,26 @@ def _previous_job_ranks(status: Mapping[str, Any]) -> Iterable[int]:
                 yield entry["rank"]
 
 
-def _not_current_by_status(status: Mapping[str, Any], judged: Mapping[int, int | None]) -> dict[int, str]:
+def _not_current_by_status(status: Mapping[str, Any], judged: Mapping[int, int | None],
+                           orders: Mapping[int, Sequence[int] | None] | None = None) -> dict[int, str]:
     """The judged ranks that the server's status says were judged by an earlier attempt, with why:
     the status marks the rank `attempt_without_steps` (the job was started again and the new
     attempt has stored nothing), or names another attempt than the one judged. The rule of
     `run_state` in server/src/watchdog.rs (lane U6), applied here (L6, Nov 19, 2026). A status
     entry that names no attempt (a server from before attempts) and an attempt not known here
     (None) are not compared.
+
+    `orders` is each rank's attempts oldest first as its store holds them (`attempts.json`, the
+    `stored_order` of `read_server_report`). A status that shows an attempt the store placed before
+    the one judged is the older of the two files, written before the job was started again, and
+    its rank is not named: the report is the newer attempt's, not an earlier one's (Dec 23, 2026;
+    until then "attempt 203 was judged, and the server's status shows attempt 102" left such a
+    rank, and its incidents, out of the view of all ranks until the next status). Only the stored
+    order says which is the later, never the numbers: with no order for the rank (none given, or
+    a store with no `attempts.json`), or one that does not list both attempts, the rank is named
+    as before. `run_state` gives no order, so there a rank whose status and report name different
+    attempts stays unknown either way: a status from before the judged attempt says nothing of
+    it, and the run is not healthy by it.
 
     Nor is an entry written before the rank's first batch: attempt 0 with `last_step` null and no
     `attempt_without_steps`. The server gives a rank whose stream is open and that has stored
@@ -581,6 +596,9 @@ def _not_current_by_status(status: Mapping[str, Any], judged: Mapping[int, int |
             continue
         shown, was = _ev_records._whole_attempt(entry.get("attempt")), judged[rank]
         if entry.get("attempt_without_steps") is True and shown is not None and shown == was:
+            continue
+        order = (orders or {}).get(rank) or ()
+        if shown in order and was in order and order.index(shown) < order.index(was):
             continue
         if entry.get("attempt_without_steps") is True:
             found[rank] = (f"started again{f' as attempt {shown}' if shown is not None else ''}, which has stored no"
@@ -636,8 +654,9 @@ def run_state(
     and until then a run of one connected rank out of four would otherwise read healthy.
     `judged_attempts` is the attempt each judged rank's incidents come from (None when not
     known): a rank the status marks `attempt_without_steps`, or shows at another attempt, is
-    unknown too, as the server judges it (`_not_current_by_status`). Its incidents stay listed:
-    they were found in what it stored.
+    unknown too, as the server judges it (`_not_current_by_status`, with no stored order: a status
+    older than the judged attempt leaves the rank unknown as one newer than it does). Its incidents
+    stay listed: they were found in what it stored.
     An incident's class is looked up from its kind (`incident_class`): observations go to the
     `observations` reason, whose state is `healthy`, and every other incident, a kind this
     version does not know among them, to `incidents`. Codes are stable: `incidents`;

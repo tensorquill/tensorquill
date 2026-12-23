@@ -485,7 +485,8 @@ def _earlier_attempt_reason(folder: Path, folders: Mapping[int, Path], rank: int
     look = read_server_report(folders[rank])
     if look["state"] != "current":
         return None
-    found = _not_current_by_status(status, {rank: _whole_attempt((look.get("report") or {}).get("attempt"))})
+    found = _not_current_by_status(status, {rank: _whole_attempt((look.get("report") or {}).get("attempt"))},
+                                   {rank: look.get("stored_order")})
     return f"{EARLIER_ATTEMPT}: {found[rank]}" if rank in found else None
 
 
@@ -542,8 +543,10 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
         per_rank: dict[int, dict[str, Any]] = {}
         memory: dict[int, Any] = {}
         unknown = {n: why for n, why in reasons.items() if n not in folders}
+        orders: dict[int, Any] = {}
         for number in sorted(folders):
             look = read_server_report(folders[number])
+            orders[number] = look.get("stored_order")
             if look["state"] == "current":
                 report = look["report"]
                 per_rank[number] = {**_report_evidence(folders[number], look, status), "last_step": report.get("last_step")}
@@ -566,7 +569,7 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
                                 "last_step": _last_step(records)}
             judged_here.append(number)
         combined = combine_rank_evidence(per_rank, status=status, status_expected=True, unknown_ranks=unknown,
-                                         memory=memory)
+                                         memory=memory, stored_orders=orders)
     else:
         combined, unknown = view, reasons
     last = combined.get("last_step")
