@@ -780,14 +780,15 @@ impl Ingest {
         sent: &SelectedRows,
         buffer: &mut RankBuffer,
     ) -> Result<bool, Status> {
-        let run = super::rows::first_run(sent, attempt);
         let column = |name: &str| {
             let column = sent.batch.column_by_name(name)?;
             column.as_any().downcast_ref::<Int64Array>()
         };
         let (steps, seqs) = (column("step"), column(super::SEQ_COLUMN));
         let hashes = crate::proof::proof_columns(&sent.batch).ok().flatten();
-        for &row in &run {
+        let mut seen = false;
+        for row in super::rows::first_run(sent, attempt) {
+            seen = true;
             let (family, keys) = match (seqs.filter(|seqs| seqs.is_valid(row)), steps) {
                 (Some(seqs), _) => (ObjectFamily::Scalars, seqs),
                 (None, Some(steps)) => (ObjectFamily::Part, steps),
@@ -806,7 +807,7 @@ impl Ingest {
                 return Ok(false);
             }
         }
-        Ok(!run.is_empty())
+        Ok(seen)
     }
 
     /// Gives every attempt not known yet its place in the rank's order (contract 1): `claim`, the
