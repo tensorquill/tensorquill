@@ -314,6 +314,16 @@ impl Ingest {
             let mut reply = self.acknowledgement(0);
             if metadata.file_replay {
                 reply["owner_attempt"] = owner.into();
+                if metadata.source_id.is_some() && metadata.file_before.is_none() && metadata.file_prefix.is_none() {
+                    let order = self.watchdog.order(key);
+                    reply["prefix_attempts"] = serde_json::json!(order
+                        .entries
+                        .iter()
+                        .rev()
+                        .take(2)
+                        .map(|entry| entry.attempt)
+                        .collect::<Vec<_>>());
+                }
             }
             proving::Proofs::default().acknowledged(ack.id, &mut reply);
             ack.acknowledge(0, put_result(&reply));
@@ -806,10 +816,16 @@ impl Ingest {
                 file.source.clone_from(&proof.source_id);
                 file.latest = None;
                 file.new_owner = None;
+                let saved = file.prefix.take();
                 // A different file may have added sessions since this offset was saved.
                 // Recover the furthest place reached by this file, just as a replay from zero would.
                 if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
+                    let saved = saved.filter(|p| p.source.as_ref() == source && p.end == start);
                     for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
+                        // Different versions can have the same first unit and overlapping receipts.
+                        if saved.as_ref().is_some_and(|p| !p.latest.contains(&Some(entry.attempt))) {
+                            continue;
+                        }
                         if self.stored_before(key, entry.attempt, source, start).await? {
                             file.latest = Some(entry.attempt);
                             break;

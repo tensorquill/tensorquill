@@ -261,6 +261,47 @@ def test_a_session_appended_while_the_server_was_down_comes_after_the_one_it_had
         assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
 
 
+@pytest.mark.parametrize("route, offset", [
+    ("folder", "absent"), ("folder", "current"),
+    ("flight", "absent"), ("flight", "current"), ("flight", "legacy"),
+])
+def test_an_append_uses_the_sessions_in_the_replacement_file(tmp_path, route, offset):
+    from tensorquill.flight import FlightSender, offset_path
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    saved = offset_path(path) if route == "flight" else store / "folder" / "r.rank0.jsonl.json"
+
+    def upload(text, steps, new, replayed):
+        path.write_text(text)
+        with Server(store, tmp_path / "state", records=folder if route == "folder" else None) as server:
+            if route == "flight":
+                sender = FlightSender(path, server.endpoint, "r")
+                assert sender.close(30), sender.last_error
+                assert (sender.verdicts["stored"], sender.verdicts["replayed"]) == (new, replayed)
+            else:
+                assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size
+                             and stored(store, "r") == steps)
+            stop(server)
+        assert stored(store, "r") == steps
+        assert json.loads(saved.read_text())["offset"] == path.stat().st_size
+
+    front = lines("r", [0], attempt=100)
+    upload(front + lines("r", [1], attempt=200), [0, 1], 2, 0)
+    changed = front + lines("r", [2], attempt=150)
+    upload(changed, [0, 1, 2], 1, 1)
+    assert order(store, "r") == [100, 150, 200]
+    if offset == "absent":
+        saved.unlink()
+    elif offset == "legacy":
+        data = json.loads(saved.read_text())
+        del data["attempts"]
+        saved.write_text(json.dumps(data))
+    upload(changed + lines("r", [3], attempt=300), [0, 1, 2, 3], 1, 2 if offset == "absent" else 0)
+    assert (order(store, "r"), owner(store, "r")) == ([100, 150, 300, 200], (200, 1))
+
+
 @pytest.mark.parametrize("resume", [True, False])
 @pytest.mark.parametrize("appended", [300, 50])
 def test_a_folder_keeps_its_place_after_another_file_was_sent(tmp_path, resume, appended):

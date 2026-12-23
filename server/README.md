@@ -50,14 +50,17 @@ The run's `watchdog.json` says whether each rank is making progress ("Rank state
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their
 relative order. To place a new prefix before a known session, the folder reader or SDK may scan
-ahead through the rest of the file. When resuming at a saved offset, the server may also read
-earlier attempts' ledger receipts to find the file's place among other uploads.
+ahead through the rest of the file. On resume, either reader may also check the bytes before the
+saved offset in bounded batches. The server checks earlier sessions against ledger receipts so a
+replaced file can keep its first line without inheriting a removed session's place.
 
 Upgrade the server first, then the SDK. Use [matching releases](../sdk/README.md#sending-a-run-later)
 before uploading history alongside a live trainer. Protocol 8 allows optional `file_replay`,
-`file_before` and `file_end_attempt` fields to distinguish uploads from live claims, place sessions
-and identify the session that ended. Older senders can claim a live rank during replay. Older
-servers can accept an upload but misorder sessions when the sender's clock moves back.
+`file_before`, `file_prefix` and `file_end_attempt` fields to distinguish uploads from live claims,
+place sessions and identify the session that ended. A store query can return `prefix_attempts`
+to help the sender stop checking the prefix early. Older senders can claim a live rank during
+replay. Older servers can accept an upload but misorder sessions after a clock rollback or a
+file replacement.
 
 At the store root the server keeps `store.json`, which names the store with a random ID written
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
@@ -84,9 +87,9 @@ first step and `previous_job` for a rank retained from the previous job. A heart
 new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined
 the job by sending a batch for that rank. It is `null` if none has joined yet.
 
-Older files remain readable, though they can lack the information needed to reconstruct a change
-of job. If the server first sees the files after a retry on one rank, it may still watch the
-other ranks. Independent processes that each declare a world of one can leave the same files.
+The server starts a new job when it observes a separate retry. Older records lack a shared job ID,
+so several sessions in one uninterrupted archive cannot show which other ranks joined each session.
+The server treats that archive as one upload and may still watch those other ranks.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
