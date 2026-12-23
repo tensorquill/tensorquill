@@ -581,6 +581,36 @@ async fn a_resync_leaves_nothing_the_store_no_longer_holds() {
     second.stop().await;
 }
 
+/// One rank's report may hold an incident of the same kind for each category of a batch plan: every one is listed and
+/// counted, in a fixed order.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rank_s_incidents_of_one_kind_are_kept_a_category_each() {
+    let dir = tempfile::tempdir().unwrap();
+    let (catalog, _plain, fed) = start(dir.path(), Flaky::new(), std::time::Duration::from_secs(60)).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let hit =
+        |category: &str| json!({"kind": "batch_plan_mismatch", "class": "invariant", "step": 1, "category": category});
+    let report = json!({"incidents": [hit("units"), hit("grouping")]});
+    fed.write_incidents("r", 0, &report).await.unwrap();
+    let reader = catalog.reader();
+    tokio::task::block_in_place(|| wait("the report", &|| reader.run("r").unwrap().is_some()));
+    let listed: Vec<String> = reader
+        .incidents("r")
+        .unwrap()
+        .unwrap()
+        .iter()
+        .map(|entry| entry.entry_json.clone())
+        .collect();
+    assert_eq!(listed.len(), 2, "{listed:?}");
+    assert!(
+        listed[0].contains("grouping") && listed[1].contains("units"),
+        "{listed:?}"
+    );
+    let counts = reader.run("r").unwrap().unwrap().summary.incidents_by_class;
+    assert_eq!(counts.values().sum::<u64>(), 2, "{counts:?}");
+    catalog.stop().await;
+}
+
 /// A build reads the largest report the judge's intake takes: stored, it is longer than the body was, by the
 /// `attempt_order` the intake adds. Until Dec 22, 2026 a build left out a report in the last bytes below the intake's
 /// cap, and the run read as one with no incident.

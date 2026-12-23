@@ -787,8 +787,8 @@ fn put_report(
         .prepare_cached("DELETE FROM kind_checks WHERE run_id = ?1 AND rank = ?2")?
         .execute(params![run_id, rank])?;
     let mut incidents = transaction.prepare_cached(
-        "INSERT OR IGNORE INTO incidents (run_id, rank, kind, class, step, reportable_step, entry_json)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT OR IGNORE INTO incidents (run_id, rank, kind, category, class, step, reportable_step, entry_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
     )?;
     for (at, entry) in report
         .get("incidents")
@@ -804,6 +804,7 @@ fn put_report(
             run_id,
             rank,
             kind,
+            entry.get("category").and_then(Json::as_str).unwrap_or_default(),
             string(entry.get("class")),
             integer(entry.get("step")),
             integer(entry.get("reportable_step")),

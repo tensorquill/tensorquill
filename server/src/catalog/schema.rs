@@ -1,11 +1,13 @@
-//! Schema 4 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
+//! Schema 5 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
 //! and what a server does with the file it finds at start (section 1.5).
 //!
 //! Every column is derived from an object already in the store; none is the only copy of anything.
-//! Schema 4 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
+//! Schema 5 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
 //! `files.family` is `part` or `scalars`, and `runs.world_size` is what the run's status names, null when it
 //! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
 //! 2026) it was the first manifest's until a status named one, whatever later manifests said.
+//! `incidents.category` is the entry's `category`, empty when it names none: a rank's report holds one incident of a kind
+//! for each category of a batch plan, and schema 4 (until Dec 23, 2026) kept the first alone.
 //! `runs.active_until_ms` is the time from which a status that says `active` no longer says it of now
 //! (`read::active_until_ms`), null for any other. Early schema 3 files lacked this column.
 //! Later schema 3 writers could omit large statuses even after the column was added.
@@ -27,9 +29,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The catalog's schema number, held in `PRAGMA user_version` and in the file's name.
-pub const SCHEMA: u32 = 4;
+pub const SCHEMA: u32 = 5;
 
-/// The tables of schema 4.
+/// The tables of schema 5.
 pub(crate) const TABLES: &str = "
 CREATE TABLE catalog (
     key TEXT PRIMARY KEY NOT NULL,
@@ -84,11 +86,12 @@ CREATE TABLE incidents (
     run_id TEXT NOT NULL,
     rank INTEGER NOT NULL,
     kind TEXT NOT NULL,
+    category TEXT NOT NULL,
     class TEXT,
     step INTEGER,
     reportable_step INTEGER,
     entry_json TEXT,
-    PRIMARY KEY (run_id, rank, kind)
+    PRIMARY KEY (run_id, rank, kind, category)
 );
 CREATE TABLE kind_checks (
     run_id TEXT NOT NULL,
@@ -431,7 +434,7 @@ pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Resu
     })
 }
 
-/// Every table of the file dropped and schema 4 made, in one transaction, with the catalog's keys.
+/// Every table of the file dropped and schema 5 made, in one transaction, with the catalog's keys.
 pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str) -> rusqlite::Result<()> {
     let names: Vec<(String, String)> = {
         let mut statement = connection.prepare(

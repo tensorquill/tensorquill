@@ -487,7 +487,7 @@ impl CatalogReader {
             }
             let mut statement = transaction.prepare_cached(
                 "SELECT rank, kind, class, step, entry_json FROM incidents WHERE run_id = ?1
-                 ORDER BY rank, step IS NULL, step, kind",
+                 ORDER BY rank, step IS NULL, step, kind, category",
             )?;
             let incidents = statement
                 .query_map([run_id], |row| {
@@ -590,7 +590,8 @@ fn run_summary(
     let kind_checks = counts("SELECT state, count(*) FROM kind_checks WHERE run_id = ?1 GROUP BY state")?;
     let first_incident = transaction
         .prepare_cached(
-            "SELECT rank, entry_json FROM incidents WHERE run_id = ?1 ORDER BY step IS NULL, step, rank, kind LIMIT 1",
+            "SELECT rank, entry_json FROM incidents WHERE run_id = ?1
+             ORDER BY step IS NULL, step, rank, kind, category LIMIT 1",
         )?
         .query_row([run_id], |row| {
             Ok(FirstIncident {
