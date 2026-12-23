@@ -219,6 +219,7 @@ export function judgedFact(options) {
   if (options.parts?.outdated) {
     return options.parts.outdated + (behind > 0 ? " Judged through step " + formatStep(judged) + "." : "");
   }
+  if (options.pending && !behind) return "step " + formatStep(judged) + ", pending confirmation";
   return "step " + formatStep(judged) + (behind > 0 ? ", " + plural(behind, "step", "steps") + " behind the last stored" : ", up to date");
 }
 

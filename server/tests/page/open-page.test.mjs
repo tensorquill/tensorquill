@@ -449,6 +449,37 @@ export const tests = {
     }
   }),
 
+  "an incident counted only in the summary keeps checks uncertain until the reads agree": onOpenPage(async (page) => {
+    for (const [at, first] of [NAN, null].entries()) {
+      const run = "summary-ahead-" + at;
+      let current = false;
+      const facts = { attempt: 1, last_step: 9, steps: 10, rebuilds: 0 };
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        const body = runAnswers(run, { state: "finished", runState: "unhealthy", incidents: current ? [NAN] : [],
+          summary: { incidents: { invariant: 1 }, first_incident: current ? NAN : first }, report: facts })(path);
+        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, incidents: 1 };
+        return body;
+      });
+      const list = await page.open({ view: "runs" }, { polls: false });
+      const { shell, main, text } = await page.open({ view: "run", run }, { polls: false });
+      const lists = () => main.querySelector(".checked-lists").children;
+      check(!lists()[1].textContent.includes("non_finite"), lists()[1].textContent);
+      check(lists()[2].textContent.includes("non_finite"), lists()[2].textContent);
+      equal(main.querySelectorAll(".stroke-clear").length, 0);
+      check(!text(".facts").includes("up to date"), text(".facts"));
+      check(!list.text(".headline").startsWith("No run needs a look"), list.text(".headline"));
+      equal(shell.shown().live && list.shell.shown().live, true);
+      current = true;
+      await shell.refresh();
+      await list.shell.refresh();
+      equal(shell.shown().live || list.shell.shown().live, false);
+      check(lists()[0].textContent.includes("non_finite"), lists()[0].textContent);
+      check(lists()[1].textContent.includes("grad_spike"), lists()[1].textContent);
+      equal(list.text(".headline"), "1 of 1 run needs a look.");
+    }
+  }),
+
   "a report arriving after the first draw can restart the incident read": onOpenPage(async (page) => {
     const run = "late-incident-report";
     const answer = runAnswers(run, { state: "finished", incidents: [NAN] });

@@ -27,7 +27,7 @@ export function clearStanding(options) {
       (reading.pending > 0 || !failed.length ? " read so far" : " read; " + (failed.length === 1 ? "the report of " : "the reports of ") + rankList(failed) + " could not be read"), reading);
   } else if (judged === null) qualifier = " over no known step";
   else if (judged < last) qualifier = " through step " + formatStep(judged) + "; steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
-  const whole = qualifier === "" && !options.stale;
+  const whole = qualifier === "" && !options.stale && !options.pending;
   const count = typeof options.count === "number" ? options.count : 0;
   return {
     whole,
@@ -89,7 +89,7 @@ export function partialReason(check, notChecked, kind) {
   return "";
 }
 
-export function checkedParts(reports, incidents, status) {
+export function checkedParts(reports, incidents, status, pending) {
   const result = currentWeighting(status, reports);
   const weighting = result && (result.missing || reports.every(report =>
     report?.kind_checks?.loss_weighting_mismatch && Array.isArray(report.not_checked) &&
@@ -191,7 +191,8 @@ export function checkedParts(reports, incidents, status) {
     }
     const off = [...values.entries()].filter(([, entry]) => entry.value !== "checked");
     if (off.length === 0) {
-      clear.push(kind);
+      if (pending) notChecked.push({ kind, reason: "The incident list and the reports do not yet agree.", value: "unknown", ranks: null });
+      else clear.push(kind);
       continue;
     }
     const reasons = [...new Set(off.map(([, entry]) => entry.reason || VALUE_WORDS[entry.value] || entry.value.replace(/_/g, " ")))];
