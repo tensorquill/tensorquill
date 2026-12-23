@@ -284,7 +284,38 @@ async fn a_second_run_id_is_refused_on_a_local_disk_that_folds_case() {
         eprintln!("not run: this disk tells the cases of a letter apart");
         return;
     }
-    refused_beside_the_first(Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap())).await;
+    let store = Arc::new(LocalFileSystem::new_with_prefix(dir.path()).unwrap());
+    refused_beside_the_first(store).await;
+
+    #[cfg(unix)]
+    for manifest in [false, true] {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempfile::tempdir().unwrap();
+        let store = Arc::new(LocalFileSystem::new_with_prefix(temp.path()).unwrap());
+        let server = unwatched(store.clone()).await;
+        let folder = temp.path().join("runs").join(RUN);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555)).unwrap();
+        if std::fs::File::create(folder.join("probe")).is_ok() {
+            eprintln!("not run: this user can write to a read-only folder");
+            return;
+        }
+        if manifest {
+            query_with_manifest(&server, serde_json::json!({"run_id": RUN})).await;
+        } else {
+            assert!(send(&server, RUN, 0..1)
+                .await
+                .unwrap_err()
+                .contains("cannot write the attempt order"));
+        }
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(folder.read_dir().unwrap().next().is_none());
+        assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+        send(&server, RUN, 0..1).await.unwrap();
+        let restarted = unwatched(store).await;
+        assert!(send(&restarted, OTHER, 1..2).await.unwrap_err().contains(RUN));
+        send(&restarted, RUN, 1..2).await.unwrap();
+    }
 }
 
 async fn refused_beside_the_first(store: Arc<dyn ObjectStore>) {

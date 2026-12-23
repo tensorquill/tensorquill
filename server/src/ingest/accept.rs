@@ -858,7 +858,8 @@ impl Ingest {
         if let Err(error) = self.storage.write_attempts(&key.0, key.1, &order).await {
             // A failed put may still have landed. Only a definite absence frees the name.
             if let Some(name) = &mut reservation {
-                name.keep = !self.storage.attempts_absent(&key.0, key.1).await;
+                name.keep =
+                    !self.storage.attempts_absent(&key.0, key.1).await || !self.storage.run_folder_absent(&key.0).await;
             }
             return Err(Status::unavailable(format!(
                 "cannot write the attempt order of {} rank {}: {error}",

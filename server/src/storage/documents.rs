@@ -109,7 +109,8 @@ impl Storage {
         }
         if let Err(error) = self.store.put(&path, PutPayload::from(text.clone())).await {
             if let Some(name) = &mut reservation {
-                name.keep = !matches!(self.store.head(&path).await, Err(object_store::Error::NotFound { .. }));
+                name.keep = !matches!(self.store.head(&path).await, Err(object_store::Error::NotFound { .. }))
+                    || !self.run_folder_absent(run_id).await;
             }
             return Err(error.into());
         }
