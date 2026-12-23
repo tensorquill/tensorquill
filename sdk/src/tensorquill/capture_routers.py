@@ -687,6 +687,8 @@ def _router_hook(
                 return
             count(args, output)
             return
+        if not phase.live:
+            return
         before = held.n if held is not None else 0
         if _skip_forward(module, phase, held):
             if held is not None and held.n > before:
@@ -702,6 +704,24 @@ def _router_hook(
 
     hook.traced = traced  # type: ignore[attr-defined]
     return hook
+
+
+def _same_reading(a: Router, b: Router) -> bool:
+    """Whether a hook made for router `a` counts router `b` as one made for `b` would: the same numbers, and
+    the same `indices=` and `logits=` objects, or two of the objects `routers="auto"` makes anew at each `init`
+    that read the same place."""
+
+    def same(x: Any, y: Any) -> bool:
+        if x is y:
+            return True
+        if type(x) is not type(y):
+            return False
+        if type(x) is _AutoIndices:
+            return (x.family, x.position) == (y.family, y.position)
+        return type(x) is _PositionLogits and x.position == y.position
+
+    return ((a.n_experts, a.top_k, a.scoring) == (b.n_experts, b.top_k, b.scoring)
+            and same(a.indices, b.indices) and same(a.logits, b.logits))
 
 
 def _check_router(name: Any, spec: Any) -> None:

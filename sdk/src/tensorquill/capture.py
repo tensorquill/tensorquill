@@ -3,7 +3,8 @@ learning rates and MoE load.
 
 Rules this module follows (see the Capture SDK section of the v3 plan):
 
-- Forward hooks are registered once, before the model's first compiled call, and never changed.
+- Forward hooks are registered once, before the model's first compiled call, and never changed: they stay
+  after `close()`, and the next session on the model that would register the same ones takes them over (`_Hooks`).
 - A hook only computes fixed-size statistics and writes them in place into a buffer that
   was allocated once on the model's device. No `.cpu()`, no I/O, no Python-side state.
 - After each optimizer step the buffers are copied into one row of an on-device ring.
@@ -141,7 +142,7 @@ from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
     _probabilities_tolerance, _token_entropy, _count_width, _router_hook, _check_router, _entropy_fix,
-    _entropy_refusal, _custom_family, _router_stats, _entropy_entry,
+    _entropy_refusal, _custom_family, _router_stats, _entropy_entry, _same_reading,
 )
 from .capture_transfer import (
     _Block, _cpu_copy, PINNED_BUFFERS, _PINNED_ALIGN, _PINNED_MIN_BYTES,
@@ -711,6 +712,190 @@ def _unwatch_clipping(session: "Session") -> None:
                 clip_module.clip_grad_norm_ = watching.original  # type: ignore[attr-defined]
 
 
+class _Hooks:
+    """The forward hooks one session put on a model, and what they close over.
+
+    They stay on the model after `close()`: taking a hook off a module that was traced with it makes PyTorch
+    compile the module again, and so does putting another on (CS-1: every session added a set, so each one
+    compiled the model again and the ninth left it uncompiled; CS-3: the sets piled up, each still at work).
+    So there is one set, and the next session on the model takes it over when it would put the very same
+    hooks on: the same watched modules in the same order, the same routers read the same way, the same probe
+    blocks and head, on the same device. It takes the set's buffers too, which the compiled code writes
+    as constants of its graph, so it reads what that code computes with nothing compiled again. A session
+    that would put other hooks on takes the closed set off first (`_drop_kept_hooks`) and puts its own on,
+    which a compiled model answers with one compilation.
+
+    Between sessions the set is free (`owner` None, or a session that was never made): in eager mode its hooks
+    return at once (`_Evaluating.live`), and compiled code goes on writing the buffers, which nobody reads.
+
+    The set lives exactly as long as its hooks or its session do, and nothing else holds it: the hooks do,
+    through the two objects they close over (`_Evaluating.kept` and the probe state's `kept`, which the set
+    in turn holds only weakly), and so does the session that owns it. `_hook_sets`, where the next session
+    looks for it, holds it weakly. So a model that is collected takes its hooks, the set and every buffer
+    with it, at once and with no later `init`, also when what the user gave (a router's function, the probe)
+    holds the model. The model and the owner are held weakly."""
+
+    __slots__ = ("model", "owner", "handles", "layers", "routers", "probe", "custom", "act", "stat_idx", "phase",
+                 "layer_problems", "layer_traced", "held", "counts", "entropy", "router_traced", "probe_state",
+                 "compiled_before", "__weakref__")
+
+    def __init__(self, session: "Session", model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module]) -> None:
+        self.model = weakref.ref(model)
+        self.owner: Any = weakref.ref(session)
+        self.handles: list[Any] = session._handles
+        self.layers = [weakref.ref(module) for _, module in plan.selected]
+        self.routers = [(name, weakref.ref(modules[name]), spec, name in session._entropy)
+                        for name, spec in session._routers.items()]
+        sites = _probe_sites(session._probe_fn is not None, plan, modules)
+        self.probe = None if sites is None else [(name, None if module is None else weakref.ref(module))
+                                                 for name, module in sites]
+        self.custom = session._router_family is not None
+        self.act, self.stat_idx = session._act, session._stat_idx
+        self.layer_problems, self.layer_traced = session._layer_problems, session._layer_traced
+        self.held = session._held_forwards
+        self.counts, self.entropy = session._counts, session._entropy
+        self.router_traced = session._router_traced
+        self.compiled_before = session._compiled_before
+        self.bind(session)
+
+    def bind(self, session: "Session") -> None:
+        """Tie the set to the two objects `session`'s hooks close over, which keep it while the hooks are on."""
+        phase, state = session._evaluating, session._probe_state
+        self.phase, self.probe_state = weakref.ref(phase), weakref.ref(state)
+        phase.kept = self
+        if self.probe is not None:
+            state.kept = self  # type: ignore[attr-defined]
+
+    def free(self) -> bool:
+        return self.owner is None or self.owner() is None
+
+    def fits(self, model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module], device: torch.device,
+             probe: bool, custom: bool) -> bool:
+        """Whether a session with this plan would put on `model` the very hooks this set holds, all still there."""
+        if self.model() is not model or self.act.device != device or self.custom != custom:
+            return False
+        if len(self.layers) != len(plan.selected) or len(self.routers) != len(plan.routers):
+            return False
+        if any(ref() is not module for ref, (_, module) in zip(self.layers, plan.selected)):
+            return False
+        for (name, ref, spec, entropy), (new, new_spec) in zip(self.routers, plan.routers.items()):
+            if (name != new or ref() is not modules.get(name) or not _same_reading(spec, new_spec)
+                    or entropy != (name in plan.entropy_routers)):
+                return False
+        sites = _probe_sites(probe, plan, modules)
+        if (sites is None) != (self.probe is None):
+            return False
+        if sites is not None and (len(sites) != len(self.probe) or any(
+                name != was or (None if ref is None else ref()) is not module
+                for (name, module), (was, ref) in zip(sites, self.probe))):
+            return False
+        return all(handle.id in (handle.hooks_dict_ref() or ()) for handle in self.handles)
+
+    def renew(self) -> None:
+        """Make the set as a new one is, for the session that takes it over: nothing counted, nothing refused."""
+        for buf in (self.act, *self.counts.values(), *self.entropy.values()):
+            buf.zero_()
+        for problems in self.layer_problems:
+            problems.clear()
+        for traced in (*self.layer_traced, *self.router_traced.values()):
+            traced.why = traced.fix = None
+        for held in self.held:
+            held.n = 0
+        phase, state = self.phase(), self.probe_state()
+        if phase is not None:
+            phase.on = False
+        if state is not None:
+            ProbeState.__init__(state)
+
+    def let_go(self, session: "Session") -> None:
+        """`session` no longer owns the set: its hooks do nothing more in eager mode. Only the owner lets go."""
+        if self.owner is not None and self.owner() is session:
+            self.owner = None
+            session._evaluating.live = False
+
+
+def _probe_sites(probe: bool, plan: _Plan, modules: Mapping[str, nn.Module]) -> Any:
+    """Where the probe's hooks go: each block by name, then the head under "" (None without one); None with no
+    probe."""
+    if not probe:
+        return None
+    return [*plan.probe_blocks, ("", modules[plan.head[0]] if plan.head[0] is not None else None)]
+
+
+_hook_sets: "weakref.WeakSet[_Hooks]" = weakref.WeakSet()
+_hooks_lock = threading.RLock()
+
+
+def _compiled_before(model: nn.Module, selected: Sequence[tuple[str, nn.Module]]) -> list[tuple[str, tuple[int, ...], str]]:
+    """Each module of `model` that was compiled when `init` ran and has watched modules inside it: its name (""
+    for the model), their rows, and how it shows. Code compiled before the hooks were put on holds none of them
+    for the modules it calls, so they never run (CS-2). The hooks of the compiled module itself are called
+    outside its compiled code, so it is not among its own rows.
+
+    It shows in two ways. A module compiled in place (`Module.compile()`) carries the compiled call, whatever
+    its class. Compiled code already made sits on the forward's code, for a module compiled in place and for
+    `torch.compile(model)` alike, when the forward is the user's or a library's; PyTorch's own modules compiled
+    directly (a bare `nn.Sequential`) keep theirs on a wrapper shared by all of them, which says nothing of one
+    model, so `torch.compile` of such a model called before `init` is not seen (a stated limit).
+
+    A list, not a verdict: `compile()` may not have been followed by a call yet, and the forward's code is its
+    class's, so another model of the class leaves the same mark (`Session._layers_not_read` judges). Asked when
+    a session puts its hooks on and kept with them (`_Hooks.compiled_before`): a later session that takes the
+    hooks over is judged on what was compiled before the hooks were there, not on the code traced with them
+    since. The compiler is asked only when it is loaded. Never raises."""
+    if not selected:
+        return []
+    try:
+        entries = getattr(sys.modules.get("torch._dynamo.eval_frame"), "_debug_get_cache_entry_list", None)
+        rows = {id(module): row for row, (_, module) in enumerate(selected)}
+        held: dict[Any, bool] = {}
+        found = []
+        for name, module in model.named_modules():
+            how = "was compiled in place" if getattr(module, "_compiled_call_impl", None) is not None else None
+            code = getattr(getattr(module, "forward", None), "__code__", None)
+            if entries is not None and code is not None:
+                if code not in held:
+                    held[code] = bool(entries(code))
+                if held[code]:
+                    how = "held compiled code"
+            if how is not None:
+                inside = tuple(sorted(rows[id(m)] for m in module.modules() if m is not module and id(m) in rows))
+                if inside:
+                    found.append((name, inside, how))
+        return found
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _take_kept_hooks(session: "Session", model: nn.Module, plan: _Plan, modules: Mapping[str, nn.Module]) -> Any:
+    """A free set of hooks on `model` that fits `session`, now its own and made new, or None. Never raises:
+    with None the session puts its own hooks on."""
+    try:
+        with _hooks_lock:
+            for hooks in list(_hook_sets):
+                if hooks.free() and hooks.fits(model, plan, modules, session.device, session._probe_fn is not None,
+                                               session._router_family is not None):
+                    hooks.owner = weakref.ref(session)
+                    hooks.renew()
+                    return hooks
+    except Exception:  # noqa: BLE001
+        pass
+    return None
+
+
+def _drop_kept_hooks(model: nn.Module, but: Any) -> None:
+    """Take off `model` every free set of hooks other than `but`: a session has just put other hooks on, so the
+    module's hooks have changed already and a closed session's would only stay as dead weight. Never raises."""
+    try:
+        with _hooks_lock:
+            for hooks in [h for h in list(_hook_sets) if h is not but and h.model() is model and h.free()]:
+                _hook_sets.discard(hooks)
+                for handle in hooks.handles:
+                    handle.remove()
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class Session:
     """One model's capture. Create it with `tensorquill.init`."""
 
@@ -844,6 +1029,9 @@ class Session:
         self._layer_problems: list[list[str]] = [[] for _ in range(n_layers)]
         self._layer_traced: list[_Traced] = [_Traced() for _ in range(n_layers)]
         self._layers_ever_read: set[int] = set()
+        self._hooks_ran = False
+        self._owner_seen = False
+        self._hooks_late_said = False
         self._layers_not_read_written: set[str] = set()
         self._layers_named_written = False
         f32 = {"dtype": torch.float32, "device": self.device}
@@ -948,6 +1136,16 @@ class Session:
         self._ring_entropy = {name: torch.zeros(every, _ENTROPY_WIDTH, dtype=entropy_dtype, device=self.device)
                               for name in self._entropy_names}
         self._entropy_list = list(self._entropy.values())
+        self._hooks: _Hooks | None = _take_kept_hooks(self, model, plan, modules)
+        kept = self._hooks
+        self._compiled_before = _compiled_before(model, selected) if kept is None else kept.compiled_before
+        if kept is not None:
+            self._act, self._stat_idx = kept.act, kept.stat_idx
+            self._layer_problems, self._layer_traced = kept.layer_problems, kept.layer_traced
+            self._router_traced = kept.router_traced
+            self._counts = {name: kept.counts[name] for name in self._routers}
+            self._entropy = {name: kept.entropy[name] for name in self._entropy_names}
+            self._counts_list, self._entropy_list = list(self._counts.values()), list(self._entropy.values())
         self._ring_entropy_list = list(self._ring_entropy.values())
         self._entropy_refused: dict[str, str] = dict(plan.entropy_refused or {})
         self._entropy_refused_written: set[str] = set()
@@ -959,10 +1157,11 @@ class Session:
         for buf in (self._act, self._stat_idx, *self._counts_list, *self._entropy_list):
             _mark_static(buf)
 
-        self._evaluating = _Evaluating()
-        self._held_forwards = [_Held() for _ in range(len(plan.selected) + len(self._routers))]
+        self._evaluating = (None if kept is None else kept.phase()) or _Evaluating()
+        self._held_forwards = ([_Held() for _ in range(len(plan.selected) + len(self._routers))] if kept is None
+                               else kept.held)
         self._handles: list[Any] = []
-        self._probe_state = ProbeState()
+        self._probe_state = (None if kept is None else kept.probe_state()) or ProbeState()
         if self._probe_fn is not None:
             state = self._probe_state
             state.head_name, state.head_found_by, state.head_note = plan.head
@@ -1141,6 +1340,8 @@ class Session:
         except BaseException:
             _undo(undo)
             raise
+        if kept is None:
+            _drop_kept_hooks(model, self._hooks)
         if plan.probe_ranks:
             self._compare_probe_options(model, plan, auto_step=auto_step, ends_step=ends_step, start_step=start_step)
 
@@ -1188,30 +1389,48 @@ class Session:
         hooks, the scalar mirror, the optimizer hooks and the data-loader timer; then the end
         marker and stop notice of an earlier run are removed, the one effect that is not undone, so
         it happens only once all else has; last, the beat file's thread starts, which writes its
-        first beat at once (`beatfile.py`)."""
-        undo.append(lambda: [handle.remove() for handle in self._handles])
-        self._handles += [
-            module.register_forward_hook(
-                _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
-                            self._held_forwards[row], self._layer_traced[row])
-            )
-            for row, (_, module) in enumerate(plan.selected)
-        ]
-        self._handles += [
-            modules[name].register_forward_hook(
-                _router_hook(
-                    self._counts[name], spec, self._router_problems[name], self._evaluating,
-                    self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
-                    self._router_traced[name], custom=self._router_family is not None,
-                )
-            )
-            for i, (name, spec) in enumerate(self._routers.items())
-        ]
-        if self._probe_fn is not None:
-            self._handles += install_probe_hooks(plan.probe_blocks, self._probe_state)
-            head = plan.head[0]
-            if head is not None:
-                self._handles += install_head_hook(modules[head], self._probe_state)
+        first beat at once (`beatfile.py`).
+
+        The forward hooks are a closed session's on this model when they are the very hooks this one would
+        put on (`_Hooks`, taken over as the session was made): then none is added or removed, which is what
+        keeps a compiled model from compiling again, and undoing gives them back as they were kept."""
+        kept = self._hooks
+        if kept is not None:
+            self._handles = kept.handles
+            for name, traced in kept.router_traced.items():
+                traced.problems = self._router_problems[name]
+            self._probe_state.blocks = list(plan.probe_blocks) if self._probe_fn is not None else []
+            kept.bind(self)
+            undo.append(lambda: kept.let_go(self))
+            self._evaluating.live = True
+        else:
+            # Each handle is kept as its hook goes on, so a module that refuses its hook part of the way
+            # leaves none behind: those already on are taken off as `init` fails.
+            undo.append(lambda: [handle.remove() for handle in self._handles])
+            for row, (_, module) in enumerate(plan.selected):
+                self._handles.append(module.register_forward_hook(
+                    _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row],
+                                self._held_forwards[row], self._layer_traced[row])
+                ))
+            for i, (name, spec) in enumerate(self._routers.items()):
+                self._handles.append(modules[name].register_forward_hook(
+                    _router_hook(
+                        self._counts[name], spec, self._router_problems[name], self._evaluating,
+                        self._held_forwards[len(plan.selected) + i], self._entropy.get(name),
+                        self._router_traced[name], custom=self._router_family is not None,
+                    )
+                ))
+            if self._probe_fn is not None:
+                for block in plan.probe_blocks:
+                    self._handles += install_probe_hooks([block], self._probe_state)
+                self._probe_state.blocks = list(plan.probe_blocks)
+                head = plan.head[0]
+                if head is not None:
+                    self._handles += install_head_hook(modules[head], self._probe_state)
+            hooks = self._hooks = _Hooks(self, self._model, plan, modules)
+            with _hooks_lock:
+                _hook_sets.add(hooks)
+            undo.append(lambda: _hook_sets.discard(hooks))
 
         sender = getattr(self._sink, "sender", None)
         if sender is not None and hasattr(type(sender), "attempt"):
@@ -1298,11 +1517,14 @@ class Session:
         try:
             found = self._owned.get(optimizer)
         except TypeError:
-            return any(id(p) in self._model_param_ids for group in groups for p in group["params"])
+            owned = any(id(p) in self._model_param_ids for group in groups for p in group["params"])
+            self._owner_seen = self._owner_seen or owned
+            return owned
         if found is not None and found[1] == sizes:
             return found[0]
         owned = any(id(p) in self._model_param_ids for group in groups for p in group["params"])
         self._owned[optimizer] = (owned, sizes)
+        self._owner_seen = self._owner_seen or owned
         return owned
 
     def _optimizer_ownership(self, raw: bool = False) -> dict[str, Any]:
@@ -3977,13 +4199,39 @@ class Session:
                 for problems, traced in zip(self._layer_problems, self._layer_traced)]
 
     def _layers_not_read(self, floats: torch.Tensor | None, n: int,
-                         firsts: Sequence[str | None] | None = None) -> dict[str, str]:
+                         firsts: Sequence[str | None] | None = None,
+                         say: Callable[[str], None] | None = None, routed: bool = False) -> dict[str, str]:
         """`layers_not_read` for this block (contract part 7, the author's word: a once-per-run note of
         a persistent limitation): each watched block whose hook found it could not read its output and
         that was read on no step so far, this block's included, with the hook's reason. Read from the
         `seen` column of the block's statistics, already on the CPU. A block read on any step is never
         named, so one that fails on some steps and is read on others is left out, as v1 states. A block
-        named here and read on a later step stays named: the note is said once. On the host, no sync."""
+        named here and read on a later step stays named: the note is said once. On the host, no sync.
+
+        Also the watched modules whose hooks never ran because compiled code made before `init` does not
+        hold them (CS-2: such a session recorded no layer and said nothing, and the run read healthy). A
+        hook that does not run can give no reason, so this is judged here, from what was seen, in two ways,
+        with one warning for both (`say` on the writer).
+
+        When the model is being trained and nothing any hook of the session reads has come by the end of a
+        block of steps, every watched module is named: an optimizer that holds the model's parameters was
+        seen (`_owns`), yet no watched module was read or refused and no router counted or refused
+        (`routed`). That is all that is known, and all the reason says: the model was not called, its
+        forward calls none of them, or the code that calls them was compiled before `init`. Nothing of
+        PyTorch's is asked, so it
+        holds for a model that shows no sign of its compilation (one of PyTorch's own class compiled from
+        outside, or called by a compiled function). It is kept to what the records already promise. Steps
+        made with no optimizer seen say nothing of a forward, so they name nothing. Modules the user
+        listed in `layers=` are the reader's to name when no record carries them
+        (`evidence_activations.NEVER_READ`), since one whose output is empty for its first steps and read
+        later is never named. And once anything was read, the code that calls the model holds the hooks,
+        so a watched module never read is one the model does not call, which is not named, as before.
+
+        And for each module that showed as compiled when the hooks were put on (`_compiled_before`), when
+        not one of the watched modules inside it was read or refused on any step so far, they are all
+        named, with that as the reason: blocks compiled one by one before `init`, beside others that are
+        read. The model itself is left to the first rule when a router ran, which its compiled code then
+        holds a hook of."""
         try:
             if floats is not None and n > 0 and self.layer_names:
                 size = n * len(self.layer_names) * (_SEEN + 1)
@@ -3996,9 +4244,51 @@ class Session:
                 for row, (name, first) in enumerate(zip(self.layer_names, firsts))
                 if first and row not in self._layers_ever_read and name not in self._layers_not_read_written
             }
+            late: dict[str, str] = {}
+            judged = floats is not None and n > 0
+            if routed or self._layers_ever_read or any(firsts):
+                self._hooks_ran = True
+            for unit, rows, how in self._compiled_before if judged else ():
+                if any(row in self._layers_ever_read or firsts[row] for row in rows) or (routed and not unit):
+                    continue
+                where = f"the module {unit!r}" if unit else "the model"
+                for row in rows:
+                    if self.layer_names[row] not in self._layers_not_read_written:
+                        late.setdefault(self.layer_names[row], (
+                            f"its forward hook ran on none of the first {n} steps recorded: {where} {how} before "
+                            "tensorquill.init, and code compiled before a hook is put on does not hold it"
+                        ))
+            if judged and not self._hooks_ran and self._owner_seen and not self._layers_named:
+                for name in self.layer_names:
+                    if name not in self._layers_not_read_written:
+                        late.setdefault(name, (
+                            f"its output was read on none of the first {n} steps recorded, and no other watched "
+                            "module's was, though an optimizer that holds the model's parameters was at work: the "
+                            "model was not called on these steps, its forward calls none of them, or the code that "
+                            "calls them was compiled before tensorquill.init, and code compiled before a hook is put "
+                            "on does not hold it"
+                        ))
+            found.update(late)
         except Exception:  # noqa: BLE001  # the note is lost, never the block
             return {}
         self._layers_not_read_written.update(found)
+        if late and not self._hooks_late_said:
+            self._hooks_late_said = True
+            names = sorted(late)
+            shown = ", ".join(repr(name) for name in names[:5]) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+            message = (
+                f"TensorQuill is not reading the output of {len(names)} watched module(s) ({shown}): none was "
+                f"read on the first {n} steps recorded. Code compiled before tensorquill.init does that: it "
+                "holds only the hooks that were on a module when it was made, so call tensorquill.init before "
+                "the model's first compiled call. A model that was not called on these steps, or whose forward "
+                "calls none of them, reads the same. "
+                "Their layer statistics are not recorded, and the first record names them under "
+                "`layers_not_read`."
+            )
+            if say is None:
+                _warn(message, stacklevel=5)
+            else:
+                say(message)
         return found
 
     def _say_router_problems(self, stacklevel: int, refusals: Mapping[str, str] | None = None,
@@ -4827,7 +5117,9 @@ class Session:
             if skipped_no_opt:
                 self._updates_tracker.note_no_optimizer(UPDATES_NO_OPTIMIZER, _NO_OPTIMIZER_WHY, late=True)
             update_why = self._updates_tracker.new_why(d["update_why"])
-            layers_why = self._layers_not_read(floats if d["has_act"] else None, n, firsts=d["layer_firsts"])
+            layers_why = self._layers_not_read(
+                floats if d["has_act"] else None, n, firsts=d["layer_firsts"], say=say,
+                routed=bool(d["hook_refusals"]) or (counts is not None and bool(counts.any())))
         else:
             if counts is not None:
                 self._judge_index_ranges(counts, n)
@@ -4838,7 +5130,9 @@ class Session:
                 self._updates_tracker.note_no_optimizer(UPDATES_NO_OPTIMIZER, _NO_OPTIMIZER_WHY)
             update_why = self._updates_tracker.unwritten_why()
             refused = self._router_refusals()
-            layers_why = self._layers_not_read(floats if d["has_act"] else None, n)
+            layers_why = self._layers_not_read(
+                floats if d["has_act"] else None, n,
+                routed=any(self._router_problems.values()) or (counts is not None and bool(counts.any())))
         announce = {name: why for name, why in refused.items() if name not in self._router_refusals_written}
         self._router_refusals_written.update(announce)
         sources = self._moe_forms(counts, n, refused) if counts is not None else {}
@@ -5466,7 +5760,9 @@ class Session:
 
     def close(self, *, _exception: BaseException | None = None, _seconds: float | None = None) -> None:
         """Flush what is left and stop the writer. Forward hooks stay on the model, because
-        removing a hook from a compiled module triggers a recompile. Once the records file is
+        removing a hook from a compiled module triggers a recompile; from here they do nothing more
+        in eager mode, and the next session on the model with the same options takes them over
+        (`_Hooks`). Once the records file is
         closed and complete, `<name>.end.json` is left beside it (`sink.write_end_marker`), so a
         reader can tell this run from one that was killed. A streamed session's sender is given the
         rank's end first (`_end_state`), which its own close sends on the stream (`WAVE_AS_CONTRACT.md`
@@ -5548,6 +5844,7 @@ class Session:
                 lambda: datawait.unwatch(self),
                 lambda: [handle.remove() for handle in self._optimizer_handles] if remove_hooks else None,
                 lambda: _unwatch_clipping(self),
+                lambda: self._hooks.let_go(self) if self._hooks is not None else None,
                 self._step_account.unwatch_scaler if not counting else (lambda: None),
                 self._unwatch_mirror,
                 self._updates_tracker.on_close_cleanup,
@@ -6480,7 +6777,13 @@ def init(
     module compiled in place at its first call, with the hooks it has then. Started after that call, a model
     compiled in place as a whole recorded no layer at all, and blocks compiled one by one recorded none of the
     layers inside them; only a hook on a block itself still ran (measured on the CPU on Dec 16, 2026, with
-    PyTorch 2.6.0 and 2.15.0).
+    PyTorch 2.6.0 and 2.15.0). Such a session warns once and names the layers it cannot read under
+    `layers_not_read`, so the activation checks read unavailable (`Session._layers_not_read`).
+
+    A model a closed session watched keeps that session's forward hooks. A new session with the same options
+    (the same watched modules, routers, probe and device) takes them over and adds none, so a compiled model is
+    not compiled again; one with other options takes them off and puts its own on, which a compiled model
+    answers with one compilation (`_Hooks`).
 
     Called inside a function that `torch.compile` traces, it runs eagerly
     (`torch.compiler.disable`), and the model's calls after it are traced with its hooks.
