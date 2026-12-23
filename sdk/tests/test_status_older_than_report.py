@@ -340,6 +340,94 @@ def test_the_combined_view_takes_each_ranks_stored_order():
         assert (left["judged_ranks"], left["unknown_ranks"]) == ([], [0]), orders
 
 
+# --- The words of the run state ------------------------------------------------------------------------------
+
+NEWER = ("1 rank with a report newer than the server's status (0): what the report found is listed, and the status"
+         " says nothing of the attempt it judged")
+NO_REPORT = "1 rank without a current report ({}): nothing is said about incidents on them"
+
+
+def _unknown_reason(evidence: dict) -> dict:
+    return next(reason for reason in evidence["run_state"]["reasons"] if reason["code"] == "ranks_unknown")
+
+
+@pytest.mark.parametrize("first, second", [(102, 203), (900, 2)])
+@pytest.mark.parametrize("incidents", [[NAN], []])
+def test_the_run_state_says_what_is_shown_of_a_rank_whose_report_is_newer_than_the_status(tmp_path, first, second, incidents):
+    """The rank's report is shown and its incidents counted, and the reason for it being unknown read "1 rank without a
+    current report (0): nothing is said about incidents on them" (Dec 23, 2026). The code, the state and the ranks are
+    as they were."""
+    run = _run(tmp_path)
+    _started_again(run, first, second, incidents)
+    view = ev.all_ranks_evidence(run)
+    reason = _unknown_reason(view)
+    # fail-before: "1 rank without a current report (0): nothing is said about incidents on them"
+    assert reason == {"state": "unknown", "code": "ranks_unknown", "ranks": [0], "detail": NEWER}
+    assert view["run_state"]["state"] == ("unhealthy" if incidents else "unknown")
+    assert (view["judged_ranks"], view["unknown_ranks"], view["ranks_with_incidents"]) == ([0], [], [0] if incidents else [])
+    line = ev.run_state_line(view)
+    assert "nothing is said about incidents" not in line
+    assert line == ("Run state: unhealthy (1 incident listed: non_finite)" if incidents else f"Run state: unknown ({NEWER})")
+
+
+def test_the_words_are_as_before_where_the_store_gives_no_order_or_the_status_is_the_later(tmp_path):
+    run = _run(tmp_path / "no-order")
+    _started_again(run, 102, 203, [NAN], order=False)
+    assert _unknown_reason(ev.all_ranks_evidence(run))["detail"] == NO_REPORT.format(0)
+    run = _run(tmp_path / "later")
+    _part(run, 0, 102, 0, 1)
+    _order(run, 0, [102, 203])
+    _write_report(run, _report(0, 102, 1, [NAN]))
+    _write_status(run, _status([{"rank": 0, "attempt": 203, "last_step": None, "attempt_without_steps": True}]))
+    assert _unknown_reason(ev.all_ranks_evidence(run))["detail"] == NO_REPORT.format(0)
+
+
+def test_run_state_takes_the_order_for_its_words_alone():
+    status = _status([{"rank": 0, "attempt": 102, "last_step": 0}])
+    given = dict(incidents=[], steps_judged=True, status=status, judged_ranks=[0], judged_attempts={0: 203})
+    for orders in (None, {}, {0: None}, {0: [203, 102]}, {0: [102]}, {1: [102, 203]}):
+        found = ev.run_state(**given, stored_orders=orders)
+        assert found["state"] == "unknown" and found["reasons"][0]["detail"] == NO_REPORT.format(0), orders
+    found = ev.run_state(**given, stored_orders={0: [102, 203]})
+    assert found == {"state": "unknown", "reasons": [{"state": "unknown", "code": "ranks_unknown", "ranks": [0], "detail": NEWER}]}
+    # A stop the older status names is said as before.
+    stopped = _status([{"rank": 0, "attempt": 102, "last_step": 0, "state": "capture_stopped",
+                        "capture_stopped": {"reason": "sink_error", "step": 0}}])
+    found = ev.run_state(**{**given, "status": stopped}, stored_orders={0: [102, 203]})
+    assert found["reasons"][0]["detail"] == NO_REPORT.format(0) and found["reasons"][1]["code"] == "capture_stopped"
+
+
+def test_a_rank_of_the_previous_job_is_said_apart_from_the_one_whose_report_is_newer(tmp_path):
+    """Rank 1, kept from the job before, is unknown as it was; rank 0's report is the newer of its two files."""
+    run = _run(tmp_path)
+    _started_again(run, 102, 203)
+    _part(run, 1, 101, 0, 9)
+    _order(run, 1, [101])
+    _write_report(run, _report(1, 101, 9, [NAN]))
+    _write_status(run, _status(
+        [{"rank": 0, "attempt": 102, "last_step": 0},
+         {"rank": 1, "attempt": 101, "last_step": 9, "state": "finished", "stream": "closed"}],
+        restart=[{"rank": 1, "previous_job": True}]))
+    view = ev.all_ranks_evidence(run)
+    reason = _unknown_reason(view)
+    # fail-before: "2 ranks without a current report (0-1): nothing is said about incidents on them"
+    assert reason["detail"] == f"{NO_REPORT.format(1)}; {NEWER}"
+    assert (reason["state"], reason["ranks"], view["ranks_with_incidents"]) == ("unknown", [0, 1], [1])
+
+
+def test_the_view_of_one_rank_and_compare_say_the_same(tmp_path):
+    run = _run(tmp_path)
+    _first_attempt(run)
+    trigger = _Steps(lambda: None, lambda: _second_attempt(run))
+    ev.watch(run / "rank=0", tmp_path / "one.json", interval=0.0, polls=2, trigger=trigger)
+    # fail-before: "1 rank without a current report (0): nothing is said about incidents on them", beside the incident
+    assert _unknown_reason(trigger.seen[-1][1])["detail"] == NEWER
+    opened = cmp.open_run(RUN, tmp_path / "store", rank=0, read_parts=False)
+    assert _unknown_reason(opened["evidence"])["detail"] == NEWER
+    opened = cmp.open_run(RUN, tmp_path / "store", read_parts=True)
+    assert _unknown_reason(opened["evidence"])["detail"] == NEWER
+
+
 # --- The real server ---------------------------------------------------------------------------------------
 
 def test_a_job_started_again_beside_the_status_written_before_it(tmp_path):

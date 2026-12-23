@@ -440,7 +440,8 @@ def watch(
             if report_look is not None and (block := _ev_status._report_freshness(report_look, judged)) is not None:
                 evidence["freshness"] = block
             evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=judged, attempt=attempt,
-                                                        report_awaited=in_grace)
+                                                        report_awaited=in_grace,
+                                                        order=report_look.get("stored_order") if report_look is not None else None)
             emitted = seen
             emitted_grace = grace_key
             samples_text = None
