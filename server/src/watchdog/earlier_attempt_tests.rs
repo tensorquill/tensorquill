@@ -799,6 +799,29 @@ fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
 }
 
 #[test]
+fn a_heartbeat_before_restart_gives_a_retry_its_own_grace_period() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    for rank in 0..2 {
+        steps(&dog, rank, 100, 1_000, Some(2), t0);
+        dog.stream_closed(&key(rank), closed(), at(t0, 1));
+    }
+    claimed(&dog, 0, 40, 300_000, at(t0, 300));
+    dog.heartbeat(&key(0), "train", 1.0, None, None, at(t0, 300));
+    let again = Watchdog::new(config());
+    let restart = at(t0, 310);
+    assert_eq!(again.restore(RUN, &status(&dog, at(t0, 301)), restart), Ok(true));
+    for rank in 0..2 {
+        again.load_order(&key(rank), dog.order(&key(rank)), restart);
+    }
+    again.stream_opened(&key(0), at(restart, 1));
+    again.batch(&key(0), 40, Some(9), Some(2), at(restart, 1));
+    again.stream_closed(&key(0), closed(), at(restart, 2));
+    assert_eq!(read(&status(&again, at(restart, 3))), json!(["active", 2, [0], []]));
+    assert_eq!(read(&status(&again, at(restart, 62))), json!(["degraded", 2, [0], [1]]));
+}
+
+#[test]
 fn a_retry_follows_the_arrival_of_the_owners_when_their_clocks_disagree() {
     let t0 = Instant::now();
     let dog = Watchdog::new(config());
