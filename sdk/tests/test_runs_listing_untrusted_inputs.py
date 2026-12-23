@@ -390,3 +390,107 @@ def test_a_linked_run_folder_has_the_run_id_the_store_lists_it_under_when_it_is_
     assert printed.returncode == 0, printed.stderr
     assert [(row["run_id"], row["name"]) for row in json.loads(printed.stdout)] == [("c", "see")]
     assert [row["run_id"] for row in tool(Source(runs / "c"), "list_runs")["runs"]] == ["a", "c"]
+
+
+EVIL = "evil\x1b[31mRED\x1b[0m\nproject fake (1 run)\r"
+EVIL_SHOWN = "evil\\x1b[31mRED\\x1b[0m\\nproject fake (1 run)\\r"
+
+
+def raw_controls(text: str) -> list[str]:
+    """The characters of printed text a terminal would act on: every one that is not printable, but the line ends."""
+    return sorted({character for character in text if character != "\n" and not character.isprintable()})
+
+
+def evil_folder(folder: Path) -> Path:
+    """`wire`, whose manifest names it with colour codes, a line break that starts a forged project heading and a
+    carriage return, beside `twin`."""
+    for run in ("wire", "twin"):
+        write(folder / f"{run}.rank0.jsonl", records(run, steps=30))
+    (folder / "wire.run.json").write_text(json.dumps(manifest_of("wire", name=EVIL)), encoding="utf-8")
+    (folder / "twin.run.json").write_text(json.dumps(manifest_of("twin")), encoding="utf-8")
+    return folder
+
+
+def test_runs_prints_a_name_s_control_characters_as_escapes_and_no_forged_line(tmp_path):
+    printed = command("runs", str(evil_folder(tmp_path)))
+    assert printed.returncode == 0, printed.stderr
+    assert raw_controls(printed.stdout) == []
+    lines = printed.stdout.splitlines()
+    assert [line for line in lines if line.startswith("project ")] == ["project p (2 runs)"]
+    header, row = lines[1], next(line for line in lines if "wire" in line.split("  ")[-1] or EVIL_SHOWN in line)
+    assert row.startswith("  " + EVIL_SHOWN)
+    assert row.index("  wire  ") + 2 == header.index("run ID")
+
+
+def test_the_json_listing_and_the_mcp_server_keep_the_name_as_it_is_written(tmp_path):
+    evil_folder(tmp_path)
+    as_json = command("runs", str(tmp_path), "--json")
+    assert as_json.returncode == 0, as_json.stderr
+    assert raw_controls(as_json.stdout) == []
+    assert {row["run_id"]: row["name"] for row in json.loads(as_json.stdout)} == {"twin": "twin", "wire": EVIL}
+    answer = tool(Source(tmp_path / "twin.rank0.jsonl"), "list_runs")
+    assert {row["run_id"]: row["name"] for row in answer["runs"]} == {"twin": "twin", "wire": EVIL}
+    assert {row["run_id"]: row["name"] for row in tensorquill.list_runs(tmp_path)} == {"twin": "twin", "wire": EVIL}
+
+
+def poisoned(value):
+    """`value` with every text in it ending in control characters: colour, a line break, a carriage return, a bell,
+    a C1 control and a mark that turns the reading direction."""
+    if isinstance(value, str):
+        return value + "\x1b[31m\nproject fake (9 runs)\r\x07\x9b\u202e"
+    if isinstance(value, dict):
+        return {key: poisoned(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [poisoned(item) for item in value]
+    return value
+
+
+def test_every_text_of_a_row_is_printed_with_its_control_characters_escaped(tmp_path):
+    good_run(tmp_path)
+    for rank in (0, 1):
+        write(tmp_path / f"two.rank{rank}.jsonl", records("two", rank))
+    capture = write(tmp_path / "old.rank0.jsonl", records("old"))
+    put_evidence(capture, older_evidence("old"))
+    stale = good_run(tmp_path, "stale")
+    write(stale, records("stale", steps=140))
+    os.utime(stale, (stale.stat().st_atime, stale.stat().st_mtime + 60))
+    store_run(tmp_path / "runs" / "kept", "kept")
+    rows = tensorquill.list_runs(tmp_path)
+    clean = tensorquill.runs.listing_text(rows, tmp_path)
+    assert len({row["run_id"] for row in rows}) == 5 and raw_controls(clean) == []
+    text = tensorquill.runs.listing_text([poisoned(row) for row in rows], tmp_path)
+    assert raw_controls(text) == []
+    assert len(text.split("\n")) == len(clean.split("\n"))
+    assert not any(line.startswith("project fake") for line in text.splitlines())
+
+
+def test_a_records_file_named_with_an_escape_character_is_listed_with_it_escaped(tmp_path):
+    write(tmp_path / "es\x1bc.rank0.jsonl", records("es\x1bc", steps=5))
+    assert [row["run_id"] for row in tensorquill.list_runs(tmp_path)] == ["es\x1bc"]
+    printed = command("runs", str(tmp_path))
+    assert printed.returncode == 0, printed.stderr
+    assert raw_controls(printed.stdout) == []
+    assert "es\\x1bc: no evidence file beside es\\x1bc.rank0.jsonl" in printed.stdout
+
+
+def test_compare_prints_a_name_s_control_characters_as_escapes_and_keeps_the_name_in_what_it_writes(tmp_path):
+    evil_folder(tmp_path)
+    output = tmp_path / "out" / "compare.json"
+    printed = command("compare", "wire", "twin", "--source", str(tmp_path), "-o", str(output))
+    assert printed.returncode == 0, printed.stderr
+    assert raw_controls(printed.stdout) == []
+    lines = printed.stdout.splitlines()
+    assert lines[1].startswith(f"  A  {EVIL_SHOWN} (run ID wire, project p)")
+    assert lines[2].startswith("  B  twin (run ID twin, project p)")
+    assert not any(line.startswith("project fake") for line in lines)
+    written = json.loads(output.read_text(encoding="utf-8"))
+    assert [run["name"] for run in written["runs"]] == [EVIL, "twin"]
+    assert raw_controls(written["summary"]) == []
+
+
+def test_the_mcp_server_s_comparison_keeps_the_name_and_its_summary_holds_no_control_character(tmp_path):
+    evil_folder(tmp_path)
+    answer = tool(Source(tmp_path / "twin.rank0.jsonl"), "compare_runs", {"runs": ["wire", "twin"]})
+    assert [(run["run_id"], run["name"]) for run in answer["runs"]] == [("wire", EVIL), ("twin", "twin")]
+    assert raw_controls(answer["summary"]) == []
+    assert EVIL_SHOWN in answer["summary"]

@@ -92,6 +92,13 @@ def _end_text(end: Any) -> str:
 
 
 def listing_text(rows: list[Mapping[str, Any]], source: str | Path, project: str | None = None) -> str:
+    """The table `python -m tensorquill runs` prints, a project at a time, and the notes under it. A run's name,
+    its start, an incident's kind, a file's name and every other text of a row come from the job or from files
+    this reader did not write, so each cell, heading and note is printed as one line of a terminal
+    (`evidence_common.one_line`): a control character, a line break or a mark that turns the reading direction is
+    given as its escape. The rows themselves, which `--json` and the MCP server give, keep every value as it is."""
+    from .evidence_common import one_line
+
     if not rows:
         return f"no runs at {source}" + (f" in project {project!r}" if project is not None else "")
     header = ["name", "run ID", "state", "ranks", "last step", "incidents", "first incident", "kinds checked", "started (UTC)",
@@ -102,9 +109,9 @@ def listing_text(rows: list[Mapping[str, Any]], source: str | Path, project: str
     for row in rows:
         projects.setdefault(row["project"], []).append(row)
     for name, found in projects.items():
-        table = [header] + [_cells(row) for row in found]
+        table = [header] + [[one_line(cell) for cell in _cells(row)] for row in found]
         widths = [max(len(line[column]) for line in table) for column in range(len(header))]
-        lines.append(f"project {name} ({len(found)} run{'s' if len(found) != 1 else ''})")
+        lines.append(one_line(f"project {name} ({len(found)} run{'s' if len(found) != 1 else ''})"))
         lines += ["  " + "  ".join(cell.ljust(width) for cell, width in zip(line, widths)).rstrip() for line in table]
         for row in found:
             evidence = row.get("evidence") or {}
@@ -152,4 +159,4 @@ def listing_text(rows: list[Mapping[str, Any]], source: str | Path, project: str
             if not row["has_manifest"]:
                 notes.append(f"{row['run_id']}: no run manifest (recorded before there was one, or by a sink with no "
                              f"file), so it is listed under {_manifest.DEFAULT_PROJECT!r} with its run ID as its name")
-    return "\n".join(lines + notes)
+    return "\n".join(lines + [one_line(note) for note in notes])
