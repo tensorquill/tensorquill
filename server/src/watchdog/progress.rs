@@ -789,6 +789,9 @@ impl Progress {
                 "ended_seconds": stats.ended.map(before),
             }))).collect::<serde_json::Map<String, Value>>(),
         });
+        if self.attempt_since.is_some() && self.sized_by == Some(self.attempt) {
+            carry["declared_size"] = json!(self.world_size);
+        }
         if self.rows_not_newer > 0 {
             carry["rows_not_newer"] = json!(self.rows_not_newer);
         }
@@ -859,6 +862,10 @@ impl Progress {
         let since_change = seconds(&carry["since_change_seconds"])?;
         let stepped = carry["stepped"].as_bool().unwrap_or(false);
         let without_steps = carry["attempt_without_steps"].as_bool().unwrap_or(false);
+        let declared = carry["declared_size"]
+            .as_i64()
+            .filter(|size| super::world_size_used(*size))
+            .map(|size| size as i32);
         let work_still = seconds(&carry["work_still_seconds"])?;
         let phase_seconds = seconds(&entry["phase_seconds"])?;
         let change_age = if stream == "finished" || stream == "dropped" {
@@ -922,8 +929,10 @@ impl Progress {
             } else {
                 Stream::Dropped
             },
-            world_size,
-            sized_by: world_size.filter(|_| !without_steps).and(entry["attempt"].as_i64()),
+            world_size: declared.or(world_size),
+            sized_by: declared
+                .or(world_size.filter(|_| !without_steps))
+                .and(entry["attempt"].as_i64()),
             status_ms: written_at_ms,
             restarted: None,
             fresh: None,

@@ -735,3 +735,41 @@ fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
         assert_eq!(read(&status(&dog, at(t0, 402))), json!(["finished", 2, [0, 1], []]));
     }
 }
+
+#[test]
+fn a_heartbeat_only_retry_does_not_leave_extra_ranks_owing_steps_after_a_resize() {
+    let t0 = Instant::now();
+    for restart in [false, true] {
+        for size in [1, 2] {
+            let mut dog = killed_job_of_four(t0, Some(4));
+            for rank in 0..4 {
+                claimed(&dog, rank, 200 + i64::from(rank), 9_000 + i64::from(rank), at(t0, 11));
+            }
+            if restart {
+                let again = Watchdog::new(config());
+                assert_eq!(again.restore(RUN, &status(&dog, at(t0, 12)), at(t0, 13)), Ok(true));
+                for rank in 0..4 {
+                    again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 13));
+                }
+                dog = again;
+            }
+            for rank in 0..size {
+                steps(
+                    &dog,
+                    rank,
+                    300 + i64::from(rank),
+                    20_000 + i64::from(rank),
+                    Some(size),
+                    at(t0, 20),
+                );
+                dog.stream_closed(&key(rank), closed(), at(t0, 21));
+            }
+            let final_status = status(&dog, at(t0, 2000));
+            assert_eq!(
+                read(&final_status),
+                json!(["finished", size, (0..size).collect::<Vec<_>>(), []])
+            );
+            assert_eq!(final_status["incidents"], json!([]));
+        }
+    }
+}

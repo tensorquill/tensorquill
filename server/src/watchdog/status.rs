@@ -22,6 +22,8 @@ pub fn status_key(status: &Value) -> String {
     json!({
         "summary": status["summary"],
         "running": status["server_running"],
+        "world_size": status["world_size"],
+        "declared": status["restart"].as_array().map(|ranks| ranks.iter().filter_map(|r| r.get("declared_size").map(|size| (&r["rank"], size))).collect::<Vec<_>>()),
         "missing": status["missing_ranks"],
         "missing_omitted": status["missing_ranks_omitted"],
         "pauses": status["pauses"],
@@ -56,14 +58,23 @@ fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Pr
         .iter()
         .filter(|(_, p)| !prior_close(p))
         .filter(|(_, p)| !left_behind(p, again))
-        .filter_map(|(rank, p)| Some((p.owner_first_seen_ms(), p.declared_size()?, *rank)))
-        .max();
-    if let Some((seen, Some(size), rank)) = newest {
+        .filter_map(|(rank, p)| Some(((p.owner_first_seen_ms(), p.declared_size()?, *rank), p)))
+        .max_by_key(|(key, _)| *key);
+    if let Some(((seen, Some(size), rank), declaring)) = newest {
         if rank < size {
             let before = written.min(seen);
             let earlier = |rank: i32, p: &Progress| {
+                // A heartbeat-only retry has no size of its own. Count it if it could be the
+                // same job, or newer, but not when it belongs to the job just replaced.
+                let previous_beat = p.declared_size().is_none()
+                    && p.world_size.is_some_and(|own| rank < own)
+                    && p.owner_first_seen_ms() <= seen
+                    && declaring.order.entries.iter().rev().nth(1).is_some_and(|previous| {
+                        p.owner().abs_diff(previous.attempt) < p.owner().abs_diff(declaring.owner())
+                    });
                 let left = left_behind(p, again);
-                p.declared_size().flatten().is_some_and(|own| rank < own || left)
+                previous_beat
+                    || p.declared_size().flatten().is_some_and(|own| rank < own || left)
                     || p.status_ms == 0 && (left || (1..before).contains(&p.owner_first_seen_ms()))
             };
             let kept = members
