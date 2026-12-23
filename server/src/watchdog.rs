@@ -170,7 +170,10 @@
 //! A stream counts for the rank until its first batch names an attempt that does not own it, or
 //! until a newer attempt is claimed while it is open; from then its end, clean or not, changes
 //! nothing, and its opening is undone: a rank that had finished is finished
-//! (`stream_superseded`). A stream that ends before sending any batch names no attempt,
+//! (`stream_superseded`). On a settled run the server had let go of, the opening brings the run
+//! back as a job started again, and that is undone as well once every stream opened on it since
+//! has named an earlier attempt: the run is as it settled (`take_up_settled`; until Dec 23, 2026
+//! a run given up for good stayed active). A stream that ends before sending any batch names no attempt,
 //! and its clean end finishes the rank, as before: the server cannot tell it from the new
 //! attempt's own (a sender that waited longer than its hold opens its stream before its first beat).
 //!
@@ -1575,6 +1578,29 @@ impl Watchdog {
     /// `starting` with no last step until a row of its own came, also after news of an earlier attempt). Nothing
     /// here is awaited: `Ingest::come_back` calls it under its memory's lock.
     pub fn take_up(&self, run_id: &str, status: &Value, resume: bool, resumed: Option<i32>, now: Instant) {
+        self.take_up_over(run_id, status, resume, resumed, false, now);
+    }
+
+    /// Puts a run that a stream's opening alone brought back as a resume ([`Watchdog::take_up`]) back as it settled, once
+    /// every stream opened on it since has named an earlier attempt (`Ingest::stream_named`): the ranks held of it go,
+    /// and the run is taken up from `status` as by news of the same attempt, every rank in its settled state, with the
+    /// order of attempts each rank had read from the store. One change of the ranks, so no status reads the run with
+    /// none.
+    pub fn take_up_settled(&self, run_id: &str, status: &Value, now: Instant) {
+        self.take_up_over(run_id, status, false, None, true, now);
+    }
+
+    /// [`Watchdog::take_up`], the ranks held of the run dropped first when `again`
+    /// ([`Watchdog::take_up_settled`]).
+    fn take_up_over(
+        &self,
+        run_id: &str,
+        status: &Value,
+        resume: bool,
+        resumed: Option<i32>,
+        again: bool,
+        now: Instant,
+    ) {
         let world_size = status["world_size"]
             .as_i64()
             .filter(|size| world_size_used(*size))
@@ -1588,6 +1614,17 @@ impl Watchdog {
         }
         let window = self.config.start_limit;
         let mut held = self.ranks_at(now);
+        if again {
+            let mut pending = locked(&self.pending_orders);
+            held.retain(|key, progress| {
+                if key.0 == run_id && progress.order_loaded {
+                    let order = progress.order.clone();
+                    let prior_owner = order.newest();
+                    pending.insert(key.clone(), PendingOrder { order, prior_owner });
+                }
+                key.0 != run_id
+            });
+        }
         locked(&self.jobs).insert(
             run_id.to_string(),
             Job {

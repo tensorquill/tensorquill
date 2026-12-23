@@ -132,7 +132,7 @@ mod folder;
 pub use folder::{read_beat_file, FolderRows};
 
 mod let_go;
-use let_go::{LetGoRuns, Remembered};
+use let_go::{LetGoRuns, Remembered, Reopened};
 
 mod statuses;
 
@@ -807,6 +807,10 @@ pub struct Ingest {
     /// are compared against, for at most `IngestConfig::let_go_runs` runs, the least recently asked
     /// forgotten first. A run's goes when news brings it back (`come_back`).
     let_go: Mutex<LetGoRuns>,
+    /// The settled runs a stream's opening alone brought back, each with what was remembered of it, while every stream
+    /// opened on it since has sent no batch ([`Reopened`], `Ingest::stream_opens`): put back as it settled when each of
+    /// them turns out to be of an earlier attempt (`Ingest::stream_named`). Locked after `let_go`, never before.
+    reopened: Mutex<HashMap<String, Reopened>>,
     /// Runs let go of whose rank a folder's rows with nothing new, or a refused batch sent again, touched since: what
     /// those rows made (the rank's buffer, its copy of what is held, its order lock) is let go of at the
     /// next status pass (`evict_settled`).
@@ -863,6 +867,7 @@ impl Ingest {
             next_stream: std::sync::atomic::AtomicU64::new(0),
             held: Mutex::new(HashMap::new()),
             let_go: Mutex::new(LetGoRuns::new(let_go_runs, let_go_bytes)),
+            reopened: Mutex::new(HashMap::new()),
             statused: Mutex::new(std::collections::HashSet::new()),
             recheck: Mutex::new(std::collections::HashSet::new()),
             residue: Mutex::new(std::collections::HashSet::new()),
