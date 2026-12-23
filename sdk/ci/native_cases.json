@@ -1776,6 +1776,7 @@
     "Last heard follows heartbeats during evaluation while Last moved still shows progress",
     "a fired report is never clear while the incidents endpoint catches up",
     "an incident counted only in the summary keeps checks uncertain until the reads agree",
+    "a kind named in the status stays unresolved until its incident arrives",
     "a report arriving after the first draw can restart the incident read",
     "an incident missing from the listing keeps both the runs list and incident route reading",
     "an omitted rank's progress renews the wait for judging until its comparison arrives",
