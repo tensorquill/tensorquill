@@ -186,6 +186,55 @@ async fn batches_waiting_on_a_slow_store_are_counted_in_the_budget_or_the_quota(
     }
 }
 
+/// A keep-alive confirms read-ahead has returned the receive permits. The part is already stored, but
+/// its ledger still waits. Compare the live allocations on this runtime before and after the write.
+#[tokio::test]
+async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
+    const EACH: usize = 1 << 20;
+    let store = TestStore::new();
+    store.knobs.hold_ledgers.store(true, Ordering::SeqCst);
+    let server = start_on(
+        store.clone(),
+        IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        },
+        None,
+    )
+    .await;
+    let mut put = open(&server, 0).await;
+    put.send(batch_with(0, [0], &"y".repeat(EACH)), 10).await;
+    until("the ledger to wait", || {
+        store
+            .knobs
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|write| write.contains("/ledger/"))
+    })
+    .await;
+    send_empty(&put, keepalive(7));
+    let answer = tokio::time::timeout(SLOW_BOUND, put.acks.next())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let reply: serde_json::Value = serde_json::from_slice(&answer.app_metadata).unwrap();
+    assert_eq!(reply["keepalive"], 7);
+    let held = thread_memory::held();
+    let charged = server.ingest.buffered_bytes();
+    store.knobs.hold_ledgers.store(false, Ordering::SeqCst);
+    assert_eq!(put.ack().await, Ok(10));
+    let freed = held - thread_memory::held();
+    assert!(
+        freed < (charged + EACH / 2) as isize,
+        "{freed} bytes freed for {charged} charged"
+    );
+    assert_eq!(put.finish().await, Vec::<i64>::new());
+    assert_eq!(server.ingest.buffered_bytes(), 0);
+}
+
 /// The charge taken for a batch in hand becomes its rows' charge, so a batch the quota holds already is not refused for
 /// itself when the rows of others have filled the quota.
 #[tokio::test]
