@@ -31,12 +31,15 @@
 //! its finished state). A report of a run with no status this server knows of (the status file off) is stored and
 //! not held: nothing would read it. A cross-rank object is kept in no other file, so a run this server holds nothing
 //! of is taken up from what is stored of it and its status written with the object; with the status file off the
-//! object is kept nowhere.
+//! object is refused.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use futures::future::BoxFuture;
 use futures::{StreamExt, TryStreamExt};
+use serde_json::value::RawValue;
 use serde_json::{json, Value};
 
 use super::{behind, folder_key, locked, reported, Comeback, Ingest, Key, Stored, RESTORE_CONCURRENCY};
@@ -49,7 +52,7 @@ use crate::watchdog::{rank_taken, RankReport};
 /// A run is here once the cross-rank fields of its status written before (if any) have been taken up.
 #[derive(Default)]
 pub(super) struct IntakeRun {
-    pub(super) cross_rank: Option<(u64, Value)>,
+    pub(super) cross_rank: Option<Comparison>,
     pub(super) reports_loaded: bool,
     /// The judge gave a report or a cross-rank object of the run since the last status pass began: the statuses
     /// that pass writes may be from before it, so the pass does not let the run go (`Ingest::evict_runs`).
@@ -59,6 +62,112 @@ pub(super) struct IntakeRun {
 /// Where a status holds the keys of the cross-rank object that the server does not read, as they were given: under
 /// one key of their own, since a status has keys of its own that one of them could name.
 const UNREAD: &str = "cross_rank_unread";
+
+pub(super) struct Comparison {
+    version: u64,
+    object: Value,
+    original: Option<Arc<OriginalFields>>,
+}
+
+/// The ordinary parser checks depth and numeric range but represents integers wider than
+/// i64/u64 as floats. Keep just the affected fields as JSON too. This leaves numeric checks
+/// and the meaning of keys such as serde_json's special number key alone.
+pub(super) struct OriginalFields(BTreeMap<&'static str, BTreeMap<String, Box<RawValue>>>);
+
+impl OriginalFields {
+    fn read(object: &Value, text: &[u8], from_status: bool) -> Option<Arc<Self>> {
+        fn may_round(value: &Value) -> bool {
+            match value {
+                Value::Number(number) => {
+                    number.is_f64() && number.as_f64().is_some_and(|n| n.abs() >= -(i64::MIN as f64))
+                }
+                Value::Array(items) => items.iter().any(may_round),
+                Value::Object(items) => items.values().any(may_round),
+                _ => false,
+            }
+        }
+        if !may_round(object) {
+            return None;
+        }
+        let fields: BTreeMap<String, &RawValue> = serde_json::from_slice(text).ok()?;
+        let mut kept = BTreeMap::new();
+        for section in ["replica", "duplicate_batches", UNREAD] {
+            let unread = section == UNREAD;
+            let values = if unread { object } else { &object[section] };
+            let needed = |key: &str| (!unread || !CROSS_RANK_KEYS.contains(&key)) && may_round(&values[key]);
+            if !values
+                .as_object()
+                .is_some_and(|members| members.keys().any(|key| needed(key)))
+            {
+                continue;
+            }
+            let nested: BTreeMap<String, &RawValue>;
+            let source = if unread && !from_status {
+                &fields
+            } else {
+                nested = serde_json::from_str(fields.get(section)?.get()).ok()?;
+                &nested
+            };
+            let originals = source
+                .iter()
+                .filter(|(key, _)| needed(key))
+                .map(|(key, raw)| (key.clone(), (*raw).to_owned()))
+                .collect();
+            kept.insert(section, originals);
+        }
+        Some(Arc::new(Self(kept)))
+    }
+
+    /// Use the original values wherever the status repeats a comparison field, including
+    /// the duplicate-batches incident. Keep the incident's own kind and class.
+    pub(super) fn status<'a>(&'a self, status: &'a Value) -> impl serde::Serialize + 'a {
+        #[derive(serde::Serialize)]
+        #[serde(untagged)]
+        enum Field<'a> {
+            Parsed(&'a Value),
+            Original(&'a RawValue),
+            Object(BTreeMap<&'a str, Field<'a>>),
+            Array(Vec<Field<'a>>),
+        }
+        let fields = |section: &str, object: &'a Value, incident: bool| {
+            let mut result = BTreeMap::new();
+            for (key, value) in object.as_object().into_iter().flatten() {
+                let raw = self.0.get(section).and_then(|entries| entries.get(key));
+                let field = match raw {
+                    Some(raw) if !incident || !matches!(key.as_str(), "kind" | "class") => Field::Original(raw),
+                    _ => Field::Parsed(value),
+                };
+                result.insert(key.as_str(), field);
+            }
+            Field::Object(result)
+        };
+        let mut document = BTreeMap::new();
+        for (key, value) in status.as_object().into_iter().flatten() {
+            let field = if self.0.contains_key(key.as_str()) {
+                fields(key, value, false)
+            } else if key == "incidents" && self.0.contains_key("duplicate_batches") {
+                Field::Array(
+                    value
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(|incident| {
+                            if incident["kind"] == "duplicate_batches" {
+                                fields("duplicate_batches", incident, true)
+                            } else {
+                                Field::Parsed(incident)
+                            }
+                        })
+                        .collect(),
+                )
+            } else {
+                Field::Parsed(value)
+            };
+            document.insert(key.as_str(), field);
+        }
+        document
+    }
+}
 
 /// The cross-rank fields of a status written before, as the judge gives them, the keys the server does not read
 /// among them: none when it has none of them, or when they are not in the shapes the judge's object must have.
@@ -243,13 +352,17 @@ impl Ingest {
     }
 
     /// I6: the run's cross-rank object (checked), held and written into every status of the run, the first of them
-    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the object is
-    /// held, and written by the next pass that can. A run with no part stored is `404`.
-    async fn take_cross_rank(&self, run_id: &str, object: Value) -> Result<(), Refusal> {
+    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the judge
+    /// must give the object again. A run with no part stored is `404`.
+    async fn take_cross_rank(&self, run_id: &str, object: Value, text: Option<Vec<u8>>) -> Result<(), Refusal> {
         if let Some(refusal) = self.intake_refusal() {
             return Err(refusal);
         }
         check_cross_rank(&object)?;
+        let original = text
+            .as_deref()
+            .and_then(|text| OriginalFields::read(&object, text, false));
+        drop(text);
         let no_part = || Refusal::not_found(format!("no part is stored for run {run_id:?}"));
         if !crate::read::possible_run_id(run_id) {
             return Err(no_part());
@@ -275,6 +388,13 @@ impl Ingest {
         }
         let rank = with_part.ok_or_else(no_part)?;
         self.stored_as_named(run_id)?;
+        if self.config.watchdog_interval.is_zero() {
+            return Err(Refusal::new(
+                503,
+                "watchdog_disabled",
+                "the server cannot store a comparison with watchdog.json turned off",
+            ));
+        }
         let key = folder_key(run_id, rank).map_err(|_| no_part())?;
         if let Err(error) = self.recall(&key).await {
             crate::say_err!(
@@ -286,17 +406,15 @@ impl Ingest {
         if self.watchdog.rank_keys(run_id).is_empty() && !self.remembered_let_go(&key) {
             self.take_up_unwatched(run_id).await.map_err(store_refusal)?;
         }
-        let version = self.next_intake_version();
-        self.told(&key, Comeback::Same, || {
-            if self.watchdog.rank_keys(run_id).is_empty() {
-                return;
-            }
-            let mut intake = locked(&self.intake);
-            let run = intake.entry(run_id.to_string()).or_default();
-            run.cross_rank = Some((version, object));
-            run.given = true;
-        });
-        if !self.status_written(run_id).await {
+        // Keep the run and its status turn from being evicted during the write.
+        let _buffer = self.buffer(&key);
+        self.told(&key, Comeback::Same, || ());
+        let candidate = Comparison {
+            version: self.next_intake_version(),
+            object,
+            original,
+        };
+        if !self.status_written(run_id, Some(candidate)).await {
             return Err(store_unavailable());
         }
         Ok(())
@@ -305,13 +423,20 @@ impl Ingest {
     /// I8: the run's status written before, read at the first status pass that holds the run (`intake_loaded`, at a
     /// start as when the run comes back), gives the intake its cross-rank object. (Until lane 2S's third round
     /// `restore_watchdog` also called this with the status it had read: the same status, read once more here.)
-    pub(super) fn seed_intake(&self, run_id: &str, status: Option<&Value>) {
-        let cross_rank = status.and_then(cross_rank_of_status);
-        let version = cross_rank.as_ref().map(|_| self.next_intake_version());
+    fn seed_intake(&self, run_id: &str, text: Option<&[u8]>) {
+        let cross_rank = text.and_then(|text| {
+            let object = cross_rank_of_status(&serde_json::from_slice(text).ok()?)?;
+            let original = OriginalFields::read(&object, text, true);
+            Some(Comparison {
+                version: self.next_intake_version(),
+                object,
+                original,
+            })
+        });
         locked(&self.intake)
             .entry(run_id.to_string())
             .or_insert_with(|| IntakeRun {
-                cross_rank: version.zip(cross_rank),
+                cross_rank,
                 reports_loaded: false,
                 given: false,
             });
@@ -325,8 +450,8 @@ impl Ingest {
     /// reports enter memory on receipt, so one listing suffices until the run is let go of again.
     pub(super) async fn intake_loaded(&self, run_id: &str) -> bool {
         if !locked(&self.intake).contains_key(run_id) {
-            match self.storage.read_status(run_id).await {
-                Ok(status) => self.seed_intake(run_id, status.as_ref()),
+            match self.storage.read_status_text(run_id).await {
+                Ok(status) => self.seed_intake(run_id, status.as_deref()),
                 Err(error) => {
                     crate::say_err!(
                         "tensorquill-server: cannot read the status of {run_id} to take up the judge's cross-rank object: {error}"
@@ -402,15 +527,23 @@ impl Ingest {
     /// `ranks_compared` always, `replica` and `duplicate_batches` when they are objects (omitted when null, as
     /// a status with no cross-rank object omits them), and the status's `incidents` again when
     /// `duplicate_batches` is one; the keys the server does not read, when there are any, together under
-    /// `cross_rank_unread`; `replica_version` is the object's version, for the status's signature. False
-    /// when the intake holds none for the run.
-    pub(super) fn cross_rank_into(&self, run_id: &str, status: &mut Value) -> bool {
-        if !self.config.judge_intake {
-            return false;
-        }
+    /// `cross_rank_unread`; `replica_version` is the object's version, for the status's signature.
+    /// Only the judge's own write can see a comparison before it is accepted.
+    pub(super) fn cross_rank_into(
+        &self,
+        run_id: &str,
+        status: &mut Value,
+        candidate: Option<&Comparison>,
+    ) -> Option<Arc<OriginalFields>> {
         let intake = locked(&self.intake);
-        let Some((version, object)) = intake.get(run_id).and_then(|run| run.cross_rank.as_ref()) else {
-            return false;
+        let Some(Comparison {
+            version,
+            object,
+            original,
+        }) = candidate.or_else(|| intake.get(run_id)?.cross_rank.as_ref())
+        else {
+            status["ranks_compared"] = json!([]);
+            return None;
         };
         if object["replica"].is_object() {
             status["replica"] = object["replica"].clone();
@@ -431,7 +564,7 @@ impl Ingest {
         if !unread.is_empty() {
             status[UNREAD] = Value::Object(unread);
         }
-        true
+        original.clone()
     }
 }
 
@@ -441,6 +574,13 @@ impl JudgeIntake for Ingest {
     }
 
     fn put_cross_rank<'a>(&'a self, run_id: &'a str, object: Value) -> BoxFuture<'a, Result<(), Refusal>> {
-        Box::pin(self.take_cross_rank(run_id, object))
+        Box::pin(self.take_cross_rank(run_id, object, None))
+    }
+
+    fn put_cross_rank_text<'a>(&'a self, run_id: &'a str, text: Vec<u8>) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move {
+            let object = crate::judge::read_cross_rank(&text)?;
+            self.take_cross_rank(run_id, object, Some(text)).await
+        })
     }
 }

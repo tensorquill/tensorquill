@@ -16,12 +16,13 @@ use tokio::sync::Notify;
 
 use super::*;
 
-/// A store in memory that, when asked to, holds the next write of a `watchdog.json` back until it is let through, or
-/// refuses every one.
+/// A store in memory that can pause a lookup or status write, refuse status writes or fail the next status read.
 #[derive(Debug, Default)]
 struct HeldStatus {
     inner: InMemory,
+    hold_lookup: AtomicBool,
     hold_next: AtomicBool,
+    refuse_read: AtomicBool,
     refuse: AtomicBool,
     came: Notify,
     through: Notify,
@@ -61,6 +62,12 @@ impl ObjectStore for HeldStatus {
         self.inner.put_multipart_opts(at, opts).await
     }
     async fn get_opts(&self, at: &StorePath, opts: GetOptions) -> object_store::Result<GetResult> {
+        if at.filename() == Some("watchdog.json") && self.refuse_read.swap(false, Ordering::SeqCst) {
+            return Err(object_store::Error::Generic {
+                store: "HeldStatus",
+                source: "cannot read the last status".into(),
+            });
+        }
         self.inner.get_opts(at, opts).await
     }
     fn delete_stream(
@@ -73,6 +80,10 @@ impl ObjectStore for HeldStatus {
         self.inner.list(prefix)
     }
     async fn list_with_delimiter(&self, prefix: Option<&StorePath>) -> object_store::Result<ListResult> {
+        if self.hold_lookup.swap(false, Ordering::SeqCst) {
+            self.came.notify_one();
+            self.through.notified().await;
+        }
         self.inner.list_with_delimiter(prefix).await
     }
     async fn copy_opts(&self, from: &StorePath, to: &StorePath, opts: CopyOptions) -> object_store::Result<()> {
@@ -166,8 +177,64 @@ async fn a_status_made_before_the_judge_s_object_does_not_land_on_the_one_that_h
     assert_eq!(status["duplicate_batches"], duplicates(), "answered as taken");
 }
 
-/// A cross-rank object whose status the store refuses is not answered as taken: `503 store_unavailable`, for the judge
-/// to give it again. The next pass that can write has it all the same.
+/// A stop begins during the judge's lookup. Even if the last writes fail, an object accepted during that
+/// lookup must already be in the store when the judge hears back.
+#[tokio::test]
+async fn a_comparison_in_progress_at_stop_survives_failed_final_writes() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "compared-at-stop");
+    let (ingest, storage) = one_rank(&store, run, false).await;
+    ingest.write_watchdog().await;
+    store.hold_lookup.store(true, Ordering::SeqCst);
+    let mut give = ingest.put_cross_rank(run, cross_rank());
+    assert!(futures::poll!(&mut give).is_pending());
+    tokio::time::timeout(BOUND, store.came.notified()).await.unwrap();
+    let mut stop = Box::pin(ingest.stop([]));
+    assert!(futures::poll!(&mut stop).is_pending());
+    store.through.notify_one();
+    give.await.unwrap();
+    let at_response = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(at_response["duplicate_batches"], duplicates());
+    store.refuse.store(true, Ordering::SeqCst);
+    stop.await.unwrap();
+    store.refuse.store(false, Ordering::SeqCst);
+    let again = Ingest::new(
+        Storage::new(store, "".into()),
+        IngestConfig {
+            judge_intake: true,
+            ..let_go_config()
+        },
+    );
+    again.restore_watchdog().await.unwrap();
+    again.write_watchdog().await;
+    let status = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(status["duplicate_batches"], duplicates());
+}
+
+#[tokio::test]
+async fn with_status_writes_off_only_rank_reports_can_be_kept() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "no-status-file");
+    let (_, storage) = one_rank(&store, run, false).await;
+    let ingest = Ingest::new(
+        Storage::new(store, "".into()),
+        IngestConfig {
+            judge_intake: true,
+            watchdog_interval: Duration::ZERO,
+            ..let_go_config()
+        },
+    );
+    assert_eq!(ingest.put_cross_rank(run, json!({})).await.unwrap_err().status, 400);
+    assert_eq!(
+        ingest.put_cross_rank("absent", cross_rank()).await.unwrap_err().status,
+        404
+    );
+    ingest.put_report(run, 0, report(run, None)).await.unwrap();
+    assert!(storage.read_incidents_text(run, 0).await.unwrap().is_some());
+    let refusal = ingest.put_cross_rank(run, cross_rank()).await.unwrap_err();
+    assert_eq!((refusal.status, refusal.code), (503, "watchdog_disabled"));
+    assert!(storage.read_status(run).await.unwrap().is_none());
+}
+
+/// A failed write requires the judge to give the object again. A pass must never publish a refused object.
 #[tokio::test]
 async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     let (store, run) = (Arc::new(HeldStatus::default()), "compared-and-refused");
@@ -182,7 +249,92 @@ async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     store.refuse.store(false, Ordering::SeqCst);
     ingest.write_watchdog().await;
     let status = storage.read_status(run).await.unwrap().unwrap();
+    assert!(status.get("duplicate_batches").is_none());
+    assert_eq!(status["ranks_compared"], json!([]));
+    ingest.put_cross_rank(run, cross_rank()).await.unwrap();
+    let status = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(status["duplicate_batches"], duplicates());
+}
+
+#[tokio::test]
+async fn a_failed_comparison_lookup_leaves_a_forgotten_run_unheld() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "forgotten");
+    let (ingest, storage) = one_rank(&store, run, true).await;
+    ingest.write_watchdog().await;
+    let again = Ingest::new(
+        storage,
+        IngestConfig {
+            judge_intake: true,
+            let_go_runs: 0,
+            ..let_go_config()
+        },
+    );
+    again.restore_watchdog().await.unwrap();
+    assert_eq!(again.runs_held(), 0);
+    store.refuse_read.store(true, Ordering::SeqCst);
+    assert_eq!(again.put_cross_rank(run, cross_rank()).await.unwrap_err().status, 503);
+    assert_eq!(again.runs_held(), 0);
+    again.put_cross_rank(run, cross_rank()).await.unwrap();
+}
+
+/// A pass queued during a write sees only the last accepted object, even if it started building its
+/// status before the store answered. A successful write cannot be overwritten by that pass either.
+#[tokio::test]
+async fn a_queued_pass_keeps_the_last_accepted_comparison_through_eviction_and_restart() {
+    for refuse in [true, false] {
+        let (store, run) = (Arc::new(HeldStatus::default()), "queued");
+        let (ingest, storage) = one_rank(&store, run, true).await;
+        let previous = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null,"later":"old"});
+        ingest.put_cross_rank(run, previous).await.unwrap();
+        store.hold_next.store(true, Ordering::SeqCst);
+        let mut give = ingest.put_cross_rank(run, cross_rank());
+        assert!(futures::poll!(&mut give).is_pending());
+        tokio::time::timeout(BOUND, store.came.notified()).await.unwrap();
+        let mut pass = Box::pin(ingest.write_watchdog());
+        assert!(futures::poll!(&mut pass).is_pending());
+        assert_eq!(ingest.watchdog_statuses()[run]["ranks_compared"], json!([0]));
+        store.refuse.store(refuse, Ordering::SeqCst);
+        store.through.notify_one();
+        if refuse {
+            assert_eq!(give.await.unwrap_err().status, 503);
+        } else {
+            give.await.unwrap();
+        }
+        store.refuse.store(false, Ordering::SeqCst);
+        pass.await;
+        let check = |status: Value| {
+            if refuse {
+                assert_eq!(status["ranks_compared"], json!([0]));
+                assert_eq!(status["cross_rank_unread"], json!({"later":"old"}));
+                assert!(status.get("duplicate_batches").is_none());
+            } else {
+                assert_eq!(status["duplicate_batches"], duplicates());
+                assert!(status.get("cross_rank_unread").is_none());
+            }
+        };
+        check(storage.read_status(run).await.unwrap().unwrap());
+        ingest.write_watchdog().await;
+        assert!(!ingest.watchdog_statuses().contains_key(run));
+        ingest.put_report(run, 0, report(run, None)).await.unwrap();
+        ingest.write_watchdog().await;
+        check(storage.read_status(run).await.unwrap().unwrap());
+        let again = Ingest::new(
+            Storage::new(store, "".into()),
+            IngestConfig {
+                judge_intake: true,
+                ..let_go_config()
+            },
+        );
+        again.restore_watchdog().await.unwrap();
+        again.put_report(run, 0, report(run, Some("loss_spike"))).await.unwrap();
+        again.write_watchdog().await;
+        check(storage.read_status(run).await.unwrap().unwrap());
+        again.put_cross_rank(run, cross_rank()).await.unwrap();
+        assert_eq!(
+            storage.read_status(run).await.unwrap().unwrap()["duplicate_batches"],
+            duplicates()
+        );
+    }
 }
 
 /// A report answered as taken while the pass that lets its finished run go is writing the run's status: the judge is
@@ -229,6 +381,33 @@ async fn a_cross_rank_object_given_while_a_pass_lets_the_run_go_is_in_its_status
         !ingest.watchdog_statuses().contains_key(run),
         "the run is never let go of"
     );
+}
+
+/// Shutdown starts after the batch acknowledgement but before the clean half-close. Kill the server
+/// after the response ends, while the last status pass still waits for a background task.
+#[tokio::test]
+async fn a_flight_end_during_stop_outlives_a_kill_before_the_last_pass() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "ended-at-stop");
+    let server = start_over(store.clone(), let_go_config()).await;
+    let end = json!({"state":"closed","outcome":"closed"});
+    let meta = meta_of(run, 0, &(0..5), 50, ATTEMPT, Some(&end));
+    let messages = msgs_of(run, 0, batch_of(run, 0, ATTEMPT, 0..5), &meta, true);
+    let Open { sender, mut acks } = open_stream(&server.address, messages, 1).await;
+    server.ingest.write_watchdog().await;
+    let (_hold, waiting) = oneshot::channel::<()>();
+    let mut stop = Box::pin(server.ingest.stop([tokio::spawn(async move {
+        let _ = waiting.await;
+    })]));
+    assert!(futures::poll!(&mut stop).is_pending());
+    drop(sender);
+    assert!(tokio::time::timeout(BOUND, acks.next()).await.unwrap().is_none());
+    assert_eq!(entry(&server, run)["ended"]["state"], "closed");
+    drop(stop);
+    drop(server);
+
+    let again = Ingest::new(Storage::new(store, "".into()), let_go_config());
+    again.restore_watchdog().await.unwrap();
+    assert_eq!(again.watchdog_statuses()[run]["ranks"][0]["ended"]["state"], "closed");
 }
 
 /// A rank's end is on the store when its sender is answered, but a store that does not take the status does not hold the

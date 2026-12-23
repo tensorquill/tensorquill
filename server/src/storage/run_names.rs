@@ -15,7 +15,36 @@ use crate::lock::locked;
 
 /// The run each folder under `runs/` belongs to, by the folder's name in lower case; none for a store that tells cases
 /// apart, where each run ID has a folder of its own.
-pub(super) type RunNames = Option<Mutex<HashMap<String, String>>>;
+pub(super) type RunNames = Option<Mutex<HashMap<String, RunName>>>;
+
+pub(super) struct RunName {
+    run_id: String,
+    /// Some while only streams and placements have reserved the name. None once the run owns it.
+    pending: Option<usize>,
+}
+
+/// Opening a stream reserves a spelling until the last such stream ends or a writer takes ownership.
+pub(crate) struct Reservation<'a> {
+    names: &'a Mutex<HashMap<String, RunName>>,
+    lower: String,
+    /// Keep ownership on drop, including cancellation during a write whose outcome is unknown.
+    pub(crate) keep: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        let mut names = locked(self.names);
+        let name = names.get_mut(&self.lower).unwrap();
+        if self.keep {
+            name.pending = None;
+        } else if let Some(count) = &mut name.pending {
+            *count -= 1;
+            if *count == 0 {
+                names.remove(&self.lower);
+            }
+        }
+    }
+}
 
 /// `runs/<run_id>` is the folder of another run on this store.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -43,20 +72,48 @@ impl Storage {
     /// of the store, and refuses nothing before the store's ID was read (`Storage::load_run_names`), which the binary
     /// does before it listens.
     pub fn own_folder(&self, run_id: &str) -> Result<(), RunIdTaken> {
-        let Some(Some(names)) = self.run_names.get() else {
-            return Ok(());
-        };
-        let mut names = locked(names);
-        let by = names
-            .entry(run_id.to_ascii_lowercase())
-            .or_insert_with(|| run_id.to_string());
-        if by == run_id {
-            return Ok(());
+        if let Some(mut reservation) = self.reserve_folder(run_id)? {
+            reservation.keep = true;
         }
-        Err(RunIdTaken {
+        Ok(())
+    }
+
+    pub(crate) fn reserve_folder(&self, run_id: &str) -> Result<Option<Reservation<'_>>, RunIdTaken> {
+        let Some(Some(names)) = self.run_names.get() else {
+            return Ok(None);
+        };
+        let mut held = locked(names);
+        let name = held.entry(run_id.to_ascii_lowercase()).or_insert_with(|| RunName {
             run_id: run_id.to_string(),
-            by: by.clone(),
-        })
+            pending: Some(0),
+        });
+        if name.run_id != run_id {
+            return Err(RunIdTaken {
+                run_id: run_id.to_string(),
+                by: name.run_id.clone(),
+            });
+        }
+        Ok(name.pending.as_mut().map(|count| {
+            *count += 1;
+            Reservation {
+                names,
+                lower: run_id.to_ascii_lowercase(),
+                keep: false,
+            }
+        }))
+    }
+
+    /// Drop an unused stream's progress without racing a heartbeat or another writer of its run.
+    pub(crate) fn if_unowned(&self, run_id: &str, forget: impl FnOnce()) {
+        if let Some(Some(names)) = self.run_names.get() {
+            let names = locked(names);
+            if names
+                .get(&run_id.to_ascii_lowercase())
+                .is_none_or(|name| name.run_id != run_id || name.pending.is_some())
+            {
+                forget();
+            }
+        }
     }
 
     /// Learns once whether the store folds case, by whether it answers for its `store.json` (which must exist) under the
@@ -64,11 +121,16 @@ impl Storage {
     pub(super) async fn load_run_names(&self) -> Result<(), Error> {
         let load = || async {
             let capitals = self.root.clone().join(STORE_FILE.to_ascii_uppercase());
-            if self.store.head(&capitals).await.is_err() {
-                return Ok(None);
+            match self.store.head(&capitals).await {
+                Ok(_) => {}
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(error) => return Err(error.into()),
             }
             let runs = self.list_runs().await?;
-            let names = runs.into_iter().map(|run| (run.to_ascii_lowercase(), run)).collect();
+            let names = runs
+                .into_iter()
+                .map(|run_id| (run_id.to_ascii_lowercase(), RunName { run_id, pending: None }))
+                .collect();
             Ok::<RunNames, Error>(Some(Mutex::new(names)))
         };
         self.run_names.get_or_try_init(load).await.map(|_| ())
