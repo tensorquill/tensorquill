@@ -25,6 +25,7 @@ from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
+from . import evidence_gradients as _ev_gradients
 from . import evidence_records as _ev_records
 from . import evidence_weights as _ev_weights
 from . import evidence_loss as _ev_loss
@@ -316,10 +317,15 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     `grad_norms` does not count, an empty `weights_unchanged` does (a weight check that
     found every parameter changed), and a probe that failed carries no attention. A `layers`
     whose only entries are not objects carries no layer (`layer_entries`, row S5).
-    Gradient spike coverage counts the total series selected by `_gradient_key`.
+    Gradient spike coverage counts the total series selected by `_gradient_key`. Update spike coverage is its
+    rule's own history (`_UpdateSpikes.history`): the pairs of records it compared and the first of them, so a
+    record the rule passes over (one without the run's total, whatever other total it holds, among them) counts
+    for nothing.
     """
     records = list(records)
-    counts = _InputCounts(_ev_common._gradient_key(records)).feed(records).result()
+    key = _ev_common._gradient_key(records)
+    counts = _InputCounts(key).feed(records).result()
+    counts["update"] = _ev_gradients._UpdateSpikes(key).feed(sorted(records, key=lambda r: r["step"])).history()
     counts["loss_weighting"] = _ev_loss.LossWeighting().feed(records).compared
     counts["token_entropy"] = _ev_moe._RoutingEntropy(_ev_moe._router_sizes(records), _ev_moe._entropy_refusals(records)).feed(records).judged
     return counts
@@ -327,7 +333,8 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
 
 class _InputCounts:
     """`input_counts`'s state: the counts so far, fed the records that count in step order (lane 1
-    of the one-engine work: `RankJudge` keeps one)."""
+    of the one-engine work: `RankJudge` keeps one). `update`, `loss_weighting` and `token_entropy` are not
+    counted here: each is its rule's own count of what it compared or judged, set by the caller."""
 
     __slots__ = ("counts", "grad_key", "requested", "skipped_only")
 
@@ -356,7 +363,6 @@ class _InputCounts:
             total = has_raw_norm or has_clip_norm
             norms, layers = bool(_ev_common._object(record, "grad_norms")), bool(_ev_common.layer_entries(record))
             counts["grad_total"] += has_clip_norm if self.grad_key == "clip_grad_norm" else has_raw_norm
-            counts["update"] += total and _ev_common._held_update_sizes(record) and not record.get("step_skipped")
             counts["weight_check"] += _ev_common._unchanged_names(record) is not None and norms
             counts["loss_scale"] += record.get("step_skipped") is not None and not _ev_steps.optimizers_verdict(record) and (
                 _ev_steps.skipped_by(record) not in _ev_steps.NOT_THE_SCALERS or record.get("scaler_applied") is True)
@@ -448,7 +454,8 @@ def kind_checks(
     Every entry also has `records`, `records_needed` (`RECORDS_NEEDED`, with the
     `starve_window` and the `update_window` the run was judged with) and `enough_history`,
     which is `records >= records_needed` whatever the value. A kind is `checked` from its first
-    record, so it is `enough_history` that says whether "nothing found" is a verdict yet. A
+    record, so it is `enough_history` that says whether "nothing found" is a verdict yet
+    (`update_spike` from its first compared pair: before it an `update_pairs` entry names the kind). A
     checked kind whose clean check leaves something open says so under `note` (`KIND_NOTES`).
     `tensorquill-server` gives the same object in its report (`kind_checks`).
 

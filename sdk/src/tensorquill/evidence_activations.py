@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import copy
 import json
-import math
 from collections import deque
 from typing import Any, Iterable, Mapping
 
@@ -196,7 +195,7 @@ class _ActivationAnomalies:
 
 def _attention_values(stats: Any) -> tuple[float | None, float | None, int]:
     """One attention module's probe statistics as the rules read them: the mean of its heads'
-    finite `entropy_share` (math.fsum over the heads, in order), the largest finite `max_logit`,
+    finite `entropy_share` (`_mean`: math.fsum over the heads, in order), the largest finite `max_logit`,
     and how many heads had a finite share. NaN shares (rows all masked or invalid) and the
     `-inf` logit of a head with no visible score are left out; with none left, None."""
     if not isinstance(stats, dict):
@@ -205,7 +204,7 @@ def _attention_values(stats: Any) -> tuple[float | None, float | None, int]:
         if isinstance(stats.get("entropy_share"), list) else []
     logits = [v for v in (_ev_system._number(x) for x in stats.get("max_logit") or ()) if v is not None] \
         if isinstance(stats.get("max_logit"), list) else []
-    share = math.fsum(shares) / len(shares) if shares else None
+    share = _ev_system._mean(shares) if shares else None
     return share, (max(logits) if logits else None), len(shares)
 
 

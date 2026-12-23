@@ -336,6 +336,18 @@ def update_spike_not_checked(not_compared: Mapping[str, int] | None) -> dict[str
             "step": int(not_compared["step"]), "reason": reason}
 
 
+UPDATE_PAIRS_CHECK = "update_pairs"
+_PASSED_OVER = (
+    ("no_total", "{n} without a finite {key} (the run's gradient total)"),
+    ("skipped", "{n} skipped by the loss scaler"),
+    ("no_size", "{n} with no finite size"),
+    ("other_attempt", "{n} after a record of another attempt"),
+    ("no_shared", "{n} sharing no parameter with the record before"),
+)
+_NO_RECORD_BEFORE = "1 with no record before it to be compared with"
+"""What the `update_pairs` entry says of a first record the rule kept and no later record was compared with."""
+
+
 def _update_spikes_judged(
     records: list[dict[str, Any]], *, window: int = _ev_common.UPDATE_WINDOW, alpha: float = _ev_common.UPDATE_ALPHA
 ) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
@@ -349,7 +361,8 @@ def _update_spikes_judged(
 class _UpdateSpikes:
     """`_update_spikes_judged`'s state, fed records in step order with the run's gradient key (a
     whole-run fact, `_gradient_key`). Keeps the record before (its update sizes, norms and learning
-    rates), the last `window` changes, the first incident and the first 20 flagged steps."""
+    rates), the last `window` changes, the first incident and the first 20 flagged steps, and, of the
+    records that hold update sizes, how many it was fed and how many it passed over by cause."""
 
     def __init__(self, key: str, window: int = _ev_common.UPDATE_WINDOW, alpha: float = _ev_common.UPDATE_ALPHA) -> None:
         self.key, self.window, self.alpha = key, window, alpha
@@ -360,6 +373,34 @@ class _UpdateSpikes:
         self.recent: deque[float] = deque(maxlen=window)
         self.first: dict[str, Any] | None = None
         self.spike_count, self.spikes = 0, []
+        self.held, self.first_held, self.totalled, self.counted = 0, None, False, False
+        self.passed: dict[str, int] = {}
+
+    def history(self) -> int:
+        """`update_spike`'s `records` in `kind_checks`: the pairs compared and the first record of them, so that
+        `records_needed` (the window and two more) is reached exactly when a pair has been judged against a full
+        baseline. A record passed over adds nothing. With no pair compared it is 1 once a record carried the
+        kind's input as its column holds it (update sizes, a null or the sink's "nan" among them, with the run's
+        total, on a step the scaler did not skip), and 0 before."""
+        return self.compared + 1 if self.compared else int(self.counted)
+
+    def no_pair_entry(self) -> dict[str, Any] | None:
+        """The `update_pairs` entry of `not_checked`: the rule was fed a record with update sizes or more, one
+        of them with a gradient total, and compared no pair, so nothing was judged and `update_spike` is
+        `unavailable`. `records` counts the records with update sizes, `passed_over` those the rule passed over,
+        by cause, and `step` is the first of them. One record alone is such a rule too: it has no record before
+        it, `passed_over` is empty and the reason says so, until the second record makes the first comparison.
+        None once a pair was compared, when no record holds a total (the kind is `not_configured`), and when the
+        `clip_groups` entry already says that none of the comparisons was made."""
+        if self.compared or self.not_compared is not None or not self.held or not self.totalled:
+            return None
+        causes = "; ".join(words.format(n=self.passed[cause], key=self.key)
+                           for cause, words in _PASSED_OVER if self.passed.get(cause)) or _NO_RECORD_BEFORE
+        return {"check": UPDATE_PAIRS_CHECK, "kinds": ["update_spike"], "records": self.held, "compared": 0,
+                "passed_over": {cause: self.passed[cause] for cause, _ in _PASSED_OVER if self.passed.get(cause)},
+                "step": self.first_held,
+                "reason": "none of the comparisons of update_spike was made, so nothing was judged: of"
+                          f" {self.held} record(s) with update sizes, {causes}"}
 
     def result(self) -> tuple[dict[str, Any] | None, dict[str, int] | None]:
         not_compared = None if self.not_compared is None else {**self.not_compared, "compared": self.compared}
@@ -370,16 +411,32 @@ class _UpdateSpikes:
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_UpdateSpikes":
         key, window, alpha, recent = self.key, self.window, self.alpha, self.recent
-        before = self.before
+        before, passed = self.before, self.passed
         for record in records:
+            held = _ev_common._held_update_sizes(record)
+            if held:
+                self.held += 1
+                if self.first_held is None:
+                    self.first_held = int(record["step"])
+                if not self.totalled:
+                    self.totalled = (_ev_common._carried(record.get("grad_norm"))
+                                     or _ev_common._carried(record.get("clip_grad_norm")))
             if record.get("step_skipped"):
+                if held:
+                    passed["skipped"] = passed.get("skipped", 0) + 1
                 continue
+            if held and not self.counted:
+                self.counted = _ev_common._carried(record.get(key))
             sizes = record.get("update_rms")
             total = _ev_system._number(record.get(key))
             if not isinstance(sizes, Mapping) or total is None:
+                if held:
+                    passed["no_total"] = passed.get("no_total", 0) + 1
                 continue
             own = {str(name): size for name, size in ((n, _ev_system._number(v)) for n, v in sizes.items()) if size is not None}
             if not own:
+                if held:
+                    passed["no_size"] = passed.get("no_size", 0) + 1
                 continue
             attempt = record.get("attempt", 0)
             grads = record.get("grad_norms") if isinstance(record.get("grad_norms"), Mapping) else None
@@ -399,7 +456,7 @@ class _UpdateSpikes:
                 if len(recent) < window:
                     recent.append(change)
                 else:
-                    baseline = math.fsum(recent) / window
+                    baseline = _ev_system._mean(recent)
                     flat = not baseline > was * FLAT_TOLERANCE and was > 0
                     threshold = was / alpha if flat else baseline / alpha if baseline > 0 else None
                     if threshold is None or change <= threshold:
@@ -426,6 +483,9 @@ class _UpdateSpikes:
                                 **({"lr": lr} if lr is not None else {}),
                                 **({"lr_before": lr_before} if lr_before is not None else {}),
                             }
+            elif before is not None:
+                cause = "no_shared" if before[0] == attempt else "other_attempt"
+                passed[cause] = passed.get(cause, 0) + 1
             before = (attempt, total, own, grads, _ev_common._lr_list(record), calls)
         if before is not None and before[3] is not None:
             before = (*before[:3], dict(before[3]), *before[4:])
@@ -448,7 +508,10 @@ def _split_totals(
     split: a record without `grad_norms`, a norm there that is not a finite number, no shared
     parameter, or a record whose norms are all 0. A split is a split whatever its factor, 1
     included (a parameter whose norm is 0): whether the pair needs one is read from the records'
-    `grad_norms`, not from the numbers it gives."""
+    `grad_norms`, not from the numbers it gives.
+
+    Norms whose squares sum past the largest float (one norm above about 1.3e154, or several a little below it)
+    give the same share: each is first divided by the record's largest norm, so no square is above 1."""
     if grads is None or grads_before is None or grads.keys() == grads_before.keys():
         return None
     shared = [name for name in grads if name in grads_before]
@@ -457,10 +520,18 @@ def _split_totals(
         values = [_ev_system._number(v) for v in norms.values()]
         if not shared or any(v is None for v in values):
             return None
-        whole = math.fsum(v * v for v in values)
+        own = [_ev_system._number(norms[name]) for name in shared]
+        try:
+            whole = math.fsum(v * v for v in values)
+        except OverflowError:
+            whole = math.inf
+        if math.isinf(whole):
+            largest = max(abs(v) for v in values)
+            values, own = [v / largest for v in values], [v / largest for v in own]
+            whole = math.fsum(v * v for v in values)
         if whole <= 0:
             return None
-        part = math.fsum(norm * norm for norm in (_ev_system._number(norms[name]) for name in shared))
+        part = math.fsum(norm * norm for norm in own)
         sides.append(side * math.sqrt(part / whole))
     return sides[0], sides[1]
 

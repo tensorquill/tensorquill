@@ -276,7 +276,7 @@ def _compare_one_group(seen: Mapping[int, Mapping[str, Any]], tolerance: float) 
             drifted[name] = {"non_finite": True}
             continue
         norms = [prints[0] for prints in table if prints]
-        scale = max(math.fsum(norms) / len(norms), 1e-12) if norms else 1e-12
+        scale = max(_ev_system._mean(norms), 1e-12) if norms else 1e-12
         spreads = [(max(column) - min(column)) / scale for column in zip(*table)]
         if any(spread > tolerance for spread in spreads):
             drifted[name] = dict(zip(_SPREAD_NAMES, spreads))
@@ -452,7 +452,7 @@ def _attributed_by_fingerprints(rows: Mapping[int, Mapping[str, Any]], width: in
     finite = [rank for rank in ranks if all(math.isfinite(v) for v in values[rank][:columns])]
     apart = {rank for rank in ranks if rank not in finite}
     if finite and columns:
-        scale = max(math.fsum(values[rank][0] for rank in finite) / len(finite), 1e-12)
+        scale = max(_ev_system._mean([values[rank][0] for rank in finite]), 1e-12)
         for column in range(columns):
             middle = _ev_system._median([values[rank][column] for rank in finite])
             apart |= {rank for rank in finite if abs(values[rank][column] - middle) / scale > tolerance}

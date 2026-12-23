@@ -661,10 +661,15 @@ def test_the_summary_names_the_step_the_sizes_and_the_parameter():
 
 
 def test_a_record_counts_when_it_carries_sizes_and_a_total():
+    """Record 3 holds `clip_grad_norm`, which is then the run's total: it alone counts, and record 0, whose total is
+    `grad_norm`, is passed over by the rule and is no history. Without record 3 the total is `grad_norm` and record 0
+    is the one that counts (record 1 has no total, record 2 no size, record 4 no `update_rms`)."""
     records = [step(0), {**step(1), "grad_norm": None}, {**step(2), "update_rms": {}}, {**step(3), "grad_norm": None, "clip_grad_norm": 2.0},
                {k: v for k, v in step(4).items() if k != "update_rms"}]
     counts = ev.input_counts(records)
-    assert (counts["update"], counts["grad_total"], counts["steps"]) == (2, 1, 5)
+    assert (counts["update"], counts["grad_total"], counts["steps"]) == (1, 1, 5)
+    counts = ev.input_counts(records[:3] + records[4:])
+    assert (counts["update"], counts["grad_total"], counts["steps"]) == (1, 3, 4)
     assert ev.KIND_INPUTS["update_spike"] == "update" and ev.INPUT_NEEDS["update"] == NEEDS
 
 

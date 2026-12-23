@@ -831,6 +831,9 @@ class RankJudge:
         clip_groups = _ev_gradients.update_spike_not_checked(update_judged[1])
         if clip_groups is not None:
             not_checked.append(clip_groups)
+        no_pair = self.update.no_pair_entry()
+        if no_pair is not None:
+            not_checked.append(no_pair)
         zero_lr = self.stalled.zero_lr_entry()
         if zero_lr is not None:
             not_checked.append(zero_lr)
@@ -865,6 +868,7 @@ class RankJudge:
         not_checked.extend(copy.deepcopy(list(self.packed.gaps.values())))
         incidents.extend(copy.deepcopy(list(self.packed.hits.values())))
         counts["loss_weighting"] = self.weighting.compared
+        counts["update"] = self.update.history()
         if self.non_finite.last_loss is not None:
             for entry in self.non_finite.missing.values():
                 not_checked.append({**copy.deepcopy(entry), "compared": counts["numbers"]})
