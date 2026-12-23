@@ -382,10 +382,8 @@ impl Ingest {
                 open.attempt = source.file.latest;
             }
         }
-        if !question || metadata.run_manifest.is_some() {
-            self.own_folder(&key.0)?;
-        }
         if !question {
+            self.own_folder(&key.0)?;
             ack.tally.accepted.store(metadata.end_byte_offset, Ordering::SeqCst);
         }
         if let Some(manifest) = metadata.run_manifest.take() {

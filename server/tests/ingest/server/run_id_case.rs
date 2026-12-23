@@ -21,6 +21,13 @@ use tensorquill_server::judge::JudgeIntake;
 
 const OTHER: &str = "RUN-A";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ManifestFault {
+    Refused,
+    LostReply,
+    Unreadable,
+}
+
 /// A store in memory that folds the case of its names as such a disk does: a name asked for in another case is the one
 /// first written.
 #[derive(Debug, Default)]
@@ -30,6 +37,9 @@ struct Folding {
     fail_order: AtomicBool,
     land_order: AtomicBool,
     order_checks: AtomicUsize,
+    block_manifest: bool,
+    manifest_fault: Option<ManifestFault>,
+    manifest_checks: AtomicUsize,
     run_listings: AtomicUsize,
     /// Every folder and object by its path in lower case, as it was first written.
     named: std::sync::Mutex<HashMap<String, StorePath>>,
@@ -71,6 +81,20 @@ impl ObjectStore for Folding {
         Self: 'c,
     {
         async move {
+            if at.filename() == Some("run.json") {
+                if self.block_manifest {
+                    return std::future::pending().await;
+                }
+                if let Some(fault) = self.manifest_fault {
+                    if fault == ManifestFault::LostReply {
+                        self.inner.put_opts(&self.found(at, true), payload, opts).await?;
+                    }
+                    return Err(object_store::Error::Generic {
+                        store: "Folding",
+                        source: "manifest write failed".into(),
+                    });
+                }
+            }
             if at.filename() == Some("attempts.json") && self.fail_order.swap(false, Ordering::SeqCst) {
                 if self.land_order.load(Ordering::SeqCst) {
                     self.inner.put_opts(&self.found(at, true), payload, opts).await?;
@@ -110,6 +134,18 @@ impl ObjectStore for Folding {
     {
         if opts.head && at.filename() == Some("attempts.json") {
             self.order_checks.fetch_add(1, Ordering::SeqCst);
+        }
+        if opts.head && at.filename() == Some("run.json") {
+            self.manifest_checks.fetch_add(1, Ordering::SeqCst);
+            if self.manifest_fault == Some(ManifestFault::Unreadable) {
+                return async {
+                    Err(object_store::Error::Generic {
+                        store: "Folding",
+                        source: "manifest read failed".into(),
+                    })
+                }
+                .boxed();
+            }
         }
         if opts.head && at.as_ref() == "STORE.JSON" && self.fail_case_check.swap(false, Ordering::SeqCst) {
             return async {
@@ -508,6 +544,84 @@ async fn a_store_question_reserves_the_name_only_for_a_sender_that_claims_an_att
             assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
         }
     }
+}
+
+async fn query_with_manifest(server: &TestServer, manifest: serde_json::Value) {
+    let mut put = open(server, 0).await;
+    let mut metadata = v3_metadata(RUN, 0, 0, 0, 0);
+    metadata["run_manifest"] = manifest;
+    super::keepalive_answer::send_empty(&put, metadata.to_string());
+    assert_eq!(put.ack().await, Ok(0));
+    assert!(send(server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    assert!(put.finish().await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_stored_manifest_keeps_the_name_after_an_anonymous_query() {
+    for rejected in [
+        serde_json::json!({"run_id": "another-run"}),
+        serde_json::json!("not an object"),
+        serde_json::json!({"run_id": RUN, "config": "x".repeat(70_000)}),
+    ] {
+        let store = Arc::new(Folding::default());
+        let server = unwatched(store.clone()).await;
+        query_with_manifest(&server, rejected).await;
+        assert_eq!(store.manifest_checks.load(Ordering::SeqCst), 0);
+        assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+        assert!(run_folders(&(store as Arc<dyn ObjectStore>)).await.is_empty());
+        send(&server, OTHER, 0..1).await.unwrap();
+        assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+    }
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
+    query_with_manifest(&server, serde_json::json!({"run_id": RUN})).await;
+    assert_eq!(store.manifest_checks.load(Ordering::SeqCst), 0);
+    assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [RUN]);
+}
+
+#[tokio::test]
+async fn a_failed_manifest_write_releases_the_name_only_when_the_manifest_is_absent() {
+    use ManifestFault::*;
+    for fault in [Refused, LostReply, Unreadable] {
+        let store = Arc::new(Folding {
+            manifest_fault: Some(fault),
+            ..Folding::default()
+        });
+        let server = unwatched(store.clone()).await;
+        query_with_manifest(&server, serde_json::json!({"run_id": RUN})).await;
+        let alias = send(&server, OTHER, 0..1).await;
+        if fault == Refused {
+            alias.unwrap();
+        } else {
+            assert!(alias.unwrap_err().contains(RUN));
+        }
+        assert_eq!(store.manifest_checks.load(Ordering::SeqCst), 1);
+        assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+        let folders = run_folders(&(store as Arc<dyn ObjectStore>)).await;
+        match fault {
+            Refused => assert_eq!(folders, [OTHER]),
+            LostReply => assert_eq!(folders, [RUN]),
+            Unreadable => assert!(folders.is_empty()),
+        }
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_manifest_write_keeps_the_name() {
+    let store = Arc::new(Folding {
+        block_manifest: true,
+        ..Folding::default()
+    });
+    let storage = Storage::new(store, "".into());
+    storage.store_id().await.unwrap();
+    let manifest = serde_json::json!({"run_id": RUN});
+    {
+        let mut writing = std::pin::pin!(storage.write_manifest(RUN, &manifest));
+        assert!(futures::poll!(&mut writing).is_pending());
+        assert!(storage.own_folder(OTHER).is_err());
+    }
+    assert!(storage.own_folder(OTHER).is_err());
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
