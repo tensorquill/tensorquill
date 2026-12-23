@@ -245,16 +245,19 @@ export function incidentEvidence(listed, summary, status, reports) {
   let pending = Boolean(first && byKind.get(key(first.rank, first.kind))?.step !== first.step) ||
     (summary.incidents && Object.values(summary.incidents).reduce((a, b) => a + b, 0) !== rows.length) ||
     (summary.ranks || []).some(({ rank, report }) => Number.isFinite(report?.incidents) && report.incidents !== (counts.get(rank) || 0));
+  // The ranks whose report names an incident that the list does not give at that step: one of the two reads is the older.
+  const disputed = new Set();
   for (const report of reports) {
     const seen = new Set();
     for (const incident of Array.isArray(report.incidents) ? report.incidents : []) {
       if (typeof incident?.kind !== "string" || seen.has(incident.kind) || (incident.rank ?? report.rank) !== report.rank) continue;
       seen.add(incident.kind);
       const found = byKind.get(key(report.rank, incident.kind));
-      if (!found || found.step !== incident.step) pending = true;
+      if (!found || found.step !== incident.step) disputed.add(report.rank);
       if (!found) rows.push({ ...incident, rank: report.rank });
     }
   }
+  if (disputed.size) pending = true;
   const held = (summary.ranks || []).map(({ rank, report }) => ({ ...report, rank }));
   const incidents = mergeIncidents(rows, status, held);
   const reasons = status?.run_state?.reasons;
@@ -264,7 +267,7 @@ export function incidentEvidence(listed, summary, status, reports) {
     pending = reasons.some((reason) => ["incidents", "observations", "reports_unavailable"].includes(reason?.code) &&
       Array.isArray(reason.kinds) && reason.kinds.some((kind) => typeof kind === "string" && !seen.has(kind)));
   }
-  return { incidents, pending };
+  return { incidents, pending, disputed: [...disputed] };
 }
 
 export function mergeIncidents(rankIncidents, status, reports) {

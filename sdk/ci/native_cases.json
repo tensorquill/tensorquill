@@ -1795,6 +1795,7 @@
     "report logic depends only on words",
     "Last heard follows heartbeats during evaluation while Last moved still shows progress",
     "a fired report is never clear while the incidents endpoint catches up",
+    "a report naming an incident the list does not give is read again once at each poll until the two agree",
     "an incident counted only in the summary keeps checks uncertain until the reads agree",
     "a kind named in the status stays unresolved until its incident arrives",
     "a report arriving after the first draw can restart the incident read",
