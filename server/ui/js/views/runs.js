@@ -15,6 +15,7 @@ const MOST = 1000;
 const details = new Map();
 // The runs shown, the token of those that follow them, and how many "Show 100 more" asked for beside the first page.
 let pages = { runs: [], token: null, more: 0 };
+let failedListings = 0;
 
 function runsPath(limit, token) {
   return apiPath("runs") + "?limit=" + Math.min(MOST, limit) + (token ? "&page_token=" + encodeURIComponent(token) : "");
@@ -22,60 +23,65 @@ function runsPath(limit, token) {
 
 // As many runs as are shown, listed again in one answer where it holds them all: a run whose status is written between two answers moves
 // to the front and is in neither.
-async function listRuns() {
-  const listing = { runs: [], later: [], token: null };
-  const held = () => listing.runs.length + listing.later.length;
-  let runs;
+async function listRuns(requested) {
+  const runs = new Map();
+  const limit = PAGE + requested.more;
+  const minimum = requested.minimum || requested.runs.length;
+  let token = null;
+  let reads = 0;
   do {
-    const answer = await read(runsPath(PAGE + pages.more - held(), listing.token));
-    runs = Array.isArray(answer.runs) ? answer.runs : [];
-    if (listing.token) listing.later.push(...runs);
-    else listing.runs = runs;
-    listing.token = answer.next_page_token || null;
-  } while (listing.token && held() < PAGE + pages.more && (runs.length === MOST || held() < pages.runs.length));
-  return listing;
+    const answer = await read(runsPath(limit - runs.size, token));
+    reads += 1;
+    const rows = Array.isArray(answer.runs) ? answer.runs : [];
+    for (const row of rows) if (!runs.has(row.run_id)) runs.set(row.run_id, row);
+    token = answer.next_page_token || null;
+    if (rows.length < MOST && runs.size >= minimum) break;
+  } while (pages === requested && token && runs.size < limit && reads < limit / PAGE);
+  // A terminal cursor that lost a known row between answers cannot support an all-clear.
+  return { runs: [...runs.values()], token, changed: !token && reads > 1 && runs.size < minimum };
 }
 
-export async function render(target, route, ctx, again) {
+export async function render(target, route, ctx, again, pressed = false) {
   ctx.crumbs([{ text: "Runs" }]);
   if (!again) {
     if (!target.childElementCount) loading(target, "Reading the runs ...");
     pages = { runs: [], token: null, more: 0 };
   }
+  const requested = pages;
   let listing;
   try {
-    listing = await listRuns();
+    listing = await listRuns(requested);
   } catch (error) {
-    if (ctx.current() && !again) failed(target, "The runs could not be read.", error);
+    if (!ctx.current() || pages !== requested) return;
+    failedListings += 1;
+    if (pages.asked) pages.more = pages.asked;
+    if (!again) failed(target, "The runs could not be read.", error);
     ctx.failedRead(error);
     return;
   }
-  if (!ctx.current()) return;
-  const runs = listing.runs;
-  const known = new Set(runs.map((run) => run.run_id));
-  const kept = again ? pages.more : 0;
-  pages = {
-    runs: runs.concat(listing.later.filter((run) => !known.has(run.run_id))),
-    token: listing.token,
-    more: kept,
-  };
-  await fill(target, ctx, again, pages.runs);
+  if (!ctx.current() || pages !== requested) return;
+  pages = { ...listing, more: requested.more };
+  await fill(target, ctx, again && !pressed, pages.runs, !again);
 }
 
-async function fill(target, ctx, again, listed) {
-  let runs = pages.runs;
+async function fill(target, ctx, again, listed, opening = false) {
+  const filling = pages;
+  const current = () => ctx.current() && filling === pages;
+  const runs = pages.runs;
   if (!again) {
     lookAt(listed);
     pages.readsOn = goesOn(runs, again);
     draw(target, ctx, runs, null);
+    // The listing is already usable while its details load. A failed expansion
+    // must retry from this listing, even if it was pressed during that first fill.
+    if (opening) ctx.read(false);
   }
-  await readDetails(runs, again);
-  if (!ctx.current()) return;
-  runs = pages.runs;
+  await readDetails(runs, again, current);
+  if (!current()) return;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
   const rows = runs.map((run) => rowOf(run, null, details));
-  const shown = rows.map(({ run, state, view }) => [run.run_id, state, run.last_step, run.ranks, run.incidents, view, pages.token]);
+  const shown = rows.map(({ run, state, view }) => [run.run_id, state, run.last_step, run.ranks, run.incidents, view, pages.token, pages.changed]);
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
   else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
@@ -95,7 +101,7 @@ function goesOn(runs, again) {
     const { summary, status, failed, pending } = details.get(run.run_id) || {};
     return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again, pending) || Boolean(failed);
   });
-  return !runs.length || each.includes(true);
+  return pages.changed || !runs.length || each.includes(true);
 }
 
 // Whether a run whose latest read failed has waited as long as the shell waits after a failed read of its own.
@@ -104,18 +110,25 @@ function waited(run) {
   return !failed || Date.now() - failed.at >= retryDelay(failed.tries, POLL_MS);
 }
 
-function readDetails(runs, again) {
+function readDetails(runs, again, current) {
   const tasks = runs
     .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
       return !kept || kept.failed || kept.pending || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
     })
-    .map((run) => () => readRun(run).catch((error) => {
-      const before = details.get(run.run_id) || {};
-      const tries = again && before.failed ? before.failed.tries + 1 : 1;
-      details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
-    }));
+    .map((run) => async () => {
+      if (!current()) return;
+      try {
+        const result = await readRun(run);
+        if (current()) details.set(run.run_id, result);
+      } catch (error) {
+        if (!current()) return;
+        const before = details.get(run.run_id) || {};
+        const tries = again && before.failed ? before.failed.tries + 1 : 1;
+        details.set(run.run_id, Object.assign({}, before, { failed: { error, at: Date.now(), tries } }));
+      }
+    });
   return limited(tasks, 3);
 }
 
@@ -157,7 +170,7 @@ async function readRun(run) {
     if (checkedParts(reports.slice(-1), [], status).outdated) break;
   }
   const evidence = incidentEvidence(listed, summary, status, reports);
-  details.set(id, { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending, parts: checkedParts(reports, evidence.incidents, status) });
+  return { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending, parts: checkedParts(reports, evidence.incidents, status) };
 }
 
 function rowOf(run, stale, reads) {
@@ -225,7 +238,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
     target.replaceChildren(...view, rounding);
     return;
   }
-  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows, Boolean(moreToken)))));
+  view.push(h("h1", { class: "headline" }, known.lead(runsSentence(rows, Boolean(moreToken), pages.changed))));
   const table = h("table", { class: "runs" },
     h("thead", null, h("tr", null,
       h("th", { scope: "col" }, h("span", { class: "visually-hidden" }, "State")),
@@ -243,17 +256,27 @@ export function draw(target, ctx, runs, stale, reads, token) {
       more.disabled = true;
       more.textContent = "Reading more runs ...";
       const asked = pages.more + PAGE;
+      const before = failedListings;
+      pages.asked = asked;
       try {
         const next = await read(runsPath(PAGE, pages.token));
-        if (!ctx.current()) return;
+        if (!ctx.current() || before !== failedListings) return;
         // A press on the button drawn before this one can have added them.
         const shown = new Set(pages.runs.map((run) => run.run_id));
         const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
-        pages = { runs: pages.runs.concat(added), token: next.next_page_token || null, more: Math.max(pages.more, asked) };
-        // With none added, those asked for have moved to the front, and no poll follows where no run is live.
-        if (added.length) await fill(target, ctx, false, added);
-        else await render(target, null, ctx, true);
+        const moreAsked = Math.max(pages.more, asked);
+        // Even a nonempty last page can miss a run that moved ahead of the cursor.
+        // Keep the old token and its warning until the expanded listing succeeds.
+        if (!next.next_page_token || !added.length) {
+          pages = { ...pages, more: moreAsked, minimum: pages.runs.length + added.length };
+          await render(target, null, ctx, true, true);
+        } else {
+          pages = { runs: pages.runs.concat(added), token: next.next_page_token, more: moreAsked };
+          await fill(target, ctx, false, added);
+        }
       } catch (error) {
+        if (!ctx.current() || before !== failedListings) return;
+        delete pages.asked;
         more.textContent = moreFailedText("runs", error);
         more.disabled = false;
       }

@@ -101,17 +101,17 @@ export function runsReadNote(counts) {
     counts.unread ? plural(counts.unread, "run", "runs") + " not read yet" : ""].filter(Boolean).join("; ");
 }
 
-export function runsSentence(rows, more) {
+export function runsSentence(rows, more, changed = false) {
   const counts = runsCounts(rows);
-  const runs = more ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
-  const end = more ? "; the store holds more runs." : ".";
+  const runs = more || changed ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
+  const end = changed ? "; the listing changed while it was read." : more ? "; the store holds more runs." : ".";
   const rest = [];
   if (counts.partial) rest.push(formatStep(counts.partial) + (counts.partial === 1 ? " is" : " are") + " not judged whole");
   if (counts.failed) rest.push(formatStep(counts.failed) + " could not be read now");
   if (counts.unread) rest.push(formatStep(counts.unread) + (counts.unread === 1 ? " is" : " are") + " not read yet");
   if (counts.look > 0) return formatStep(counts.look) + " of " + runs + (counts.look === 1 ? " needs a look" : " need a look") + (rest.length ? "; " + joinWords(rest) : "") + end;
   if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + end;
-  if (more) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
+  if (more || changed) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
   return "No run needs a look. " + runs + ", " + formatStep(counts.live) + " live.";
 }
 

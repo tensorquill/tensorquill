@@ -843,6 +843,119 @@ export const tests = {
     }
   }),
 
+  "a partial last page cannot hide a finished run that moved ahead of the cursor": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 102 }, (_, n) => ({ run_id: "partial-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) {
+        if (path.includes("page_token=")) return { runs: [runs.at(-1)] };
+        return listingOf(() => runs, path);
+      }
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", incidents: run === "partial-101" ? [NAN] : [] })(path);
+    });
+    const { main, text, shell } = await page.open({ view: "runs" }, { polls: false });
+    runs.unshift({ ...runs.pop(), status_written_ms: 1001, incidents: { invariant: 1 } });
+    await main.querySelector(".more").listeners.click[0]();
+    equal(text(".headline"), "1 of 102 runs needs a look.");
+    equal(main.querySelectorAll(".run-cell").length, 102);
+    equal(shell.shown().live, false);
+  }),
+
+  "when a run moves during a relist longer than one answer the page stays qualified until a fresh read": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 1002 }, (_, n) => ({ run_id: "long-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 2000 - n, incidents: {} }));
+    let moved = false;
+    const reads = page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) {
+        const answer = listingOf(() => runs, path);
+        if (!moved && path.endsWith("limit=1000")) {
+          moved = true;
+          runs.unshift({ ...runs.pop(), status_written_ms: 2001, incidents: { invariant: 1 } });
+          answer.next_page_token = "1001";
+        }
+        return answer;
+      }
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", incidents: run === "long-1001" ? [NAN] : [] })(path);
+    });
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    for (let n = 0; n < 10; n++) await main.querySelector(".more").listeners.click[0]();
+    check(!text(".headline").startsWith("No run needs a look"), text(".headline"));
+    equal(shell.shown().live, true);
+    reads.length = 0;
+    await shell.refresh();
+    equal(text(".headline"), "1 of 1,002 runs needs a look.");
+    equal(main.querySelectorAll(".run-cell").length, 1002);
+    equal(reads.filter((path) => path.startsWith("./v1/runs?")).length, 2);
+    equal(shell.shown().live, false);
+  }),
+
+  "a failed relist keeps its warning and retry even when the opening details arrive later": onOpenPage(async (page) => {
+    for (const opening of [false, true]) {
+      page.serve(() => ({ runs: [] }));
+      const { main, shell, text } = await page.open({ view: "runs" });
+      const runs = Array.from({ length: 102 }, (_, n) => ({ run_id: "refused-" + opening + "-" + n, state: "finished", last_step: 9,
+        ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+      let busy = true;
+      page.serve((path) => {
+        if (path.includes("page_token=")) return { runs: [] };
+        if (path.startsWith("./v1/runs?")) return busy && path.endsWith("limit=200") ? BUSY : listingOf(() => runs, path);
+        const run = path.split("/")[3];
+        return runAnswers(run, { state: "finished", incidents: run.endsWith("-101") ? [NAN] : [] })(path);
+      });
+      const fetch = globalThis.fetch;
+      let release;
+      const held = new Promise((resolve) => { release = resolve; });
+      globalThis.fetch = async (path, options) => {
+        if (opening && !path.startsWith("./v1/runs?")) await held;
+        return fetch(path, options);
+      };
+      const filling = shell.show({ view: "runs" });
+      if (opening) await page.until(() => main.querySelector(".more"), () => "no opening rows");
+      else await filling;
+      runs.unshift({ ...runs.pop(), status_written_ms: 1001, incidents: { invariant: 1 } });
+      runs.unshift({ ...runs.pop(), status_written_ms: 1002 });
+      await main.querySelector(".more").listeners.click[0]();
+      release();
+      await filling;
+      check(text(".read-trouble").includes("503"), "the older success erased the failure");
+      check(text(".headline").includes("the store holds more runs"), text(".headline"));
+      busy = false;
+      await page.until(() => text(".headline") === "1 of 102 runs needs a look.", () => "no retry: " + text(".headline"));
+      equal(shell.shown().failures, 0);
+    }
+  }),
+
+  "a page requested before a failed poll cannot clear its warning": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 230 }, (_, n) => ({ run_id: "late-more-" + n, state: "finished",
+      last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => path.startsWith("./v1/runs?") ? busy ? BUSY : listingOf(() => runs, path)
+      : runAnswers(path.split("/")[3], { state: "finished" })(path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const fetch = globalThis.fetch;
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    globalThis.fetch = async (path, options) => {
+      const answer = fetch(path, options);
+      if (path.includes("page_token=")) await held;
+      return answer;
+    };
+    const pressed = main.querySelector(".more").listeners.click[0]();
+    busy = true;
+    await shell.refresh();
+    busy = false;
+    release();
+    await pressed;
+    equal(shell.shown().failures, 1);
+    check(text(".read-trouble").includes("503"), "a late page erased the newer failure");
+    check(text(".headline").includes("the store holds more runs"), text(".headline"));
+    await shell.refresh();
+    equal(shell.shown().failures, 0);
+    equal(main.querySelectorAll(".run-cell").length, 200);
+  }),
+
   "a press on \"Show 100 more\" that is answered with no run lists the runs again, also where none is live and no poll follows": onOpenPage(async (page) => {
     const runs = Array.from({ length: 130 }, (_, n) => ({ run_id: "over-" + n, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: n < 100 ? {} : { invariant: 1 } }));
     // The status of each run that is not shown was written again after the listing, so the token names no run any more.
