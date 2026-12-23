@@ -971,8 +971,9 @@ def write_stop_notice(
 ) -> bool:
     """Leave the stop notice beside `records_file`: `{"marker", "version", "run_id", "rank",
     "attempt", "reason", "step", "records_bytes"}`, with `reason` the stop's short word and `step`
-    the last step committed before it, or None when none was (step 0 is a step). Whether it was
-    written. Never raises: a failure is said on stderr (never as a warning, which would land in
+    the last step the session's writer wrote, or None when it wrote none (step 0 is a step): the steps
+    training committed after it that a failed sink left queued are in no file, so they are not named.
+    Whether it was written. Never raises: a failure is said on stderr (never as a warning, which would land in
     whatever `catch_warnings` the training thread has open), and the file then reads as cut off,
     which is less than it is, never more. A notice whose session no longer has the file's turn in
     this process (`take_turn`) is not written, and False is returned."""

@@ -1067,7 +1067,7 @@ class Session:
         self._stopped = False
         self.writer_error: BaseException | None = None
         self._stop_reason: str | None = None
-        self._stop_step: int | None = None
+        self._written_step: int | None = None
         self._min_free_bytes = _min_free_bytes(min_free_bytes)
         reserve_file = records_file_of(sink) if self._min_free_bytes else None
         self._reserve_folder: Path | None = reserve_file.parent if reserve_file is not None else None
@@ -5051,6 +5051,16 @@ class Session:
             )
         return rows
 
+    @property
+    def _stop_step(self) -> int | None:
+        """The step a stopped session names: the last step of the last block its sink took (`_drain`), or None when
+        it took none or capture has not stopped. Never the last step committed: the steps a failed sink left in
+        the queue, and those not yet handed over, are stored nowhere. Final once the writer has ended, which is
+        when the stop notice is written; a beat told at the stop, with the writer still on what was queued,
+        names what was written by then. A write that raised may still have left some of its own block's records
+        in the file, so the file can hold more than this says, never less."""
+        return self._written_step if self._stopped else None
+
     def _stop(self, cause: BaseException, what: str | None = None, reason: str | None = None, *,
               said: str | None = None) -> None:
         """Stop capture for the rest of the session, on the training thread, and say so once.
@@ -5072,7 +5082,8 @@ class Session:
 
         A streamed session's heartbeat is told (contract 3): every later beat carries
         `capture_stopped` with `reason`, a short word (`sink_error`, `writer_behind`, `close_timeout`,
-        `flush_error`, `disk_reserve`), and the next beat goes at once.
+        `flush_error`, `disk_reserve`), and the next beat goes at once. The step told there, in the stop
+        notice and at the stream's end is the last step written, not the last committed (`_stop_step`).
 
         `said` replaces the whole warning: `init` gives its own when no records file could be opened
         (`_open_records_file`), since there is then no file for an end marker or a stop notice to go beside."""
@@ -5083,7 +5094,6 @@ class Session:
         self._stopped = True
         self.writer_error = _without_traceback(cause)
         self._stop_reason = reason or ("sink_error" if cause is self._error else "stopped")
-        self._stop_step = self._next_step - 1 if self._steps_committed else None
         for beat in (getattr(self._sink, "heartbeat", None), self._beat_file):
             if beat is None:
                 continue
@@ -5721,6 +5731,8 @@ class Session:
                             pass
                     try:
                         self._sink.write(self._decode(block))
+                        if block.steps:
+                            self._written_step = block.steps[-1]
                     except BaseException as error:  # noqa: BLE001
                         self._error = _without_traceback(error)
                 if self._stopped and self._queue.empty():
