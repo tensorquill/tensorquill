@@ -12,7 +12,7 @@ fn keepalive(k: i64) -> String {
 }
 
 /// An empty batch with `metadata` (`FlightDataEncoder` sends nothing for a batch of no rows).
-fn send_empty(put: &Put, metadata: String) {
+pub(super) fn send_empty(put: &Put, metadata: String) {
     let empty = proved(&RecordBatch::new_empty(schema()), 0, 0);
     for mut message in arrow_flight::utils::batches_to_flight_data(&empty.schema(), [&empty])
         .unwrap()

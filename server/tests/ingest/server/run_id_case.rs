@@ -4,6 +4,7 @@
 //! against the first run's and answered as the first run's, and its status replaced the first run's.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
@@ -25,6 +26,11 @@ const OTHER: &str = "RUN-A";
 #[derive(Debug, Default)]
 struct Folding {
     inner: InMemory,
+    fail_case_check: AtomicBool,
+    fail_order: AtomicBool,
+    land_order: AtomicBool,
+    order_checks: AtomicUsize,
+    run_listings: AtomicUsize,
     /// Every folder and object by its path in lower case, as it was first written.
     named: std::sync::Mutex<HashMap<String, StorePath>>,
 }
@@ -64,7 +70,19 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
-        async move { self.inner.put_opts(&self.found(at, true), payload, opts).await }.boxed()
+        async move {
+            if at.filename() == Some("attempts.json") && self.fail_order.swap(false, Ordering::SeqCst) {
+                if self.land_order.load(Ordering::SeqCst) {
+                    self.inner.put_opts(&self.found(at, true), payload, opts).await?;
+                }
+                return Err(object_store::Error::Generic {
+                    store: "Folding",
+                    source: "order write failed".into(),
+                });
+            }
+            self.inner.put_opts(&self.found(at, true), payload, opts).await
+        }
+        .boxed()
     }
 
     fn put_multipart_opts<'a, 'b, 'c>(
@@ -90,6 +108,18 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
+        if opts.head && at.filename() == Some("attempts.json") {
+            self.order_checks.fetch_add(1, Ordering::SeqCst);
+        }
+        if opts.head && at.as_ref() == "STORE.JSON" && self.fail_case_check.swap(false, Ordering::SeqCst) {
+            return async {
+                Err(object_store::Error::Generic {
+                    store: "Folding",
+                    source: "temporary read error".into(),
+                })
+            }
+            .boxed();
+        }
         async move { self.inner.get_opts(&self.found(at, false), opts).await }.boxed()
     }
 
@@ -113,6 +143,9 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
+        if prefix.is_some_and(|p| p.as_ref() == "runs") {
+            self.run_listings.fetch_add(1, Ordering::SeqCst);
+        }
         async move {
             let prefix = prefix.map(|prefix| self.found(prefix, false));
             self.inner.list_with_delimiter(prefix.as_ref()).await
@@ -178,9 +211,13 @@ async fn beat(server: &TestServer, run: &str) -> Result<(), String> {
 /// A server on `store` that stores every batch as it comes, the store's ID read first as the binary reads it before it
 /// listens.
 async fn started(store: Arc<dyn ObjectStore>) -> TestServer {
+    started_with(store, manual()).await
+}
+
+async fn started_with(store: Arc<dyn ObjectStore>, config: IngestConfig) -> TestServer {
     let config = IngestConfig {
         flush_steps: 1,
-        ..manual()
+        ..config
     };
     let server = start_on(store, config, None).await;
     server.ingest.store_id().await.unwrap();
@@ -327,6 +364,150 @@ async fn of_two_such_runs_that_start_at_once_one_is_taken() {
         "{refused:?}"
     );
     assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_case_check_must_be_retried_before_writing_runs() {
+    let store = Arc::new(Folding::default());
+    let storage = Storage::new(store.clone(), "".into());
+    store.fail_case_check.store(true, Ordering::SeqCst);
+    let first = storage.store_id().await;
+    storage.store_id().await.unwrap();
+    storage
+        .write_status(RUN, &serde_json::json!({"run_id": RUN}))
+        .await
+        .unwrap();
+    let alias = storage.write_status(OTHER, &serde_json::json!({"run_id": OTHER})).await;
+    assert_eq!(storage.read_status(RUN).await.unwrap().unwrap()["run_id"], RUN);
+    assert!(alias.is_err());
+    assert!(first.unwrap_err().to_string().contains("temporary read error"));
+}
+
+async fn unwatched(store: Arc<dyn ObjectStore>) -> TestServer {
+    started_with(
+        store,
+        IngestConfig {
+            watchdog_interval: Duration::ZERO,
+            ..manual()
+        },
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_stream_that_stored_nothing_leaves_its_folder_free() {
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
+    assert!(open(&server, 0).await.finish().await.is_empty());
+    assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+    assert_eq!(store.order_checks.load(Ordering::SeqCst), 0);
+    assert!(run_folders(&(store.clone() as Arc<dyn ObjectStore>)).await.is_empty());
+    send(&server, OTHER, 0..1).await.unwrap();
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
+    assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+}
+
+#[tokio::test]
+async fn only_the_last_empty_stream_releases_the_name_even_on_disconnect() {
+    let server = unwatched(Arc::new(Folding::default())).await;
+    let first = open(&server, 0).await;
+    let sender = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = server.address.clone();
+    let _second = sender
+        .spawn(async move { open_at(&address, RUN, 1, None).await })
+        .await
+        .unwrap();
+    until("both descriptors", || server.ingest.messages_received() == 2).await;
+    assert!(first.finish().await.is_empty());
+    assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    let errors = server.ingest.stream_errors();
+    sender.shutdown_background();
+    until("the second stream to disconnect", || {
+        server.ingest.stream_errors() > errors
+    })
+    .await;
+    send(&server, OTHER, 0..1).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_close_cannot_release_a_heartbeat_or_another_streams_write() {
+    for heartbeat in [false, true] {
+        let server = unwatched(Arc::new(Folding::default())).await;
+        let empty = open(&server, 0).await;
+        until("the empty stream to open", || server.ingest.messages_received() == 1).await;
+        if heartbeat {
+            beat(&server, RUN).await.unwrap();
+        } else {
+            send(&server, RUN, 0..1).await.unwrap();
+        }
+        assert!(empty.finish().await.is_empty());
+        assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_batch_with_no_run_data_leaves_its_name_free() {
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
+    let mut rejected = open(&server, 0).await;
+    rejected
+        .send_with_metadata(batch(0, 0..1), "bad metadata".to_string())
+        .await;
+    assert_eq!(rejected.ack().await, Err(Code::InvalidArgument));
+    assert!(run_folders(&(store as Arc<dyn ObjectStore>)).await.is_empty());
+    send(&server, OTHER, 0..1).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_first_write_keeps_the_name_if_it_landed() {
+    for landed in [true, false] {
+        let store = Arc::new(Folding::default());
+        let server = unwatched(store.clone()).await;
+        store.fail_order.store(true, Ordering::SeqCst);
+        store.land_order.store(landed, Ordering::SeqCst);
+        assert!(send(&server, RUN, 0..1)
+            .await
+            .unwrap_err()
+            .contains("order write failed"));
+        let alias = send(&server, OTHER, 0..1).await;
+        assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+        assert_eq!(store.order_checks.load(Ordering::SeqCst), 1);
+        if landed {
+            assert!(alias.unwrap_err().contains(RUN));
+            assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [RUN]);
+        } else {
+            alias.unwrap();
+            assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
+            assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_store_question_reserves_the_name_only_for_a_sender_that_claims_an_attempt() {
+    for sender in [true, false] {
+        let server = unwatched(Arc::new(Folding::default())).await;
+        let mut put = open(&server, 0).await;
+        let mut metadata = v3_metadata(RUN, 0, 0, 0, 0);
+        if sender {
+            metadata["sender_attempt"] = 7.into();
+        }
+        super::keepalive_answer::send_empty(&put, metadata.to_string());
+        assert_eq!(put.ack().await, Ok(0));
+        assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+        assert!(put.finish().await.is_empty());
+        let alias = send(&server, OTHER, 0..1).await;
+        if sender {
+            assert!(alias.unwrap_err().contains(RUN));
+        } else {
+            alias.unwrap();
+            assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+        }
+    }
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.

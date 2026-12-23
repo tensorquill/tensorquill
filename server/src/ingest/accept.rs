@@ -722,7 +722,10 @@ impl Ingest {
         rows: &[i64],
         file: Option<(&mut FileOrder, &proving::BatchProof)>,
     ) -> Result<(), Status> {
-        self.own_folder(&key.0)?;
+        let mut reservation = self
+            .storage
+            .reserve_folder(&key.0)
+            .map_err(|taken| Status::invalid_argument(taken.to_string()))?;
         let lock = locked(&self.order_locks).entry(key.clone()).or_default().clone();
         let _held = lock.lock().await;
         self.load_order(key).await?;
@@ -768,7 +771,14 @@ impl Ingest {
         if !changed {
             return Ok(());
         }
+        if let Some(name) = &mut reservation {
+            name.keep = true;
+        }
         if let Err(error) = self.storage.write_attempts(&key.0, key.1, &order).await {
+            // A failed put may still have landed. Only a definite absence frees the name.
+            if let Some(name) = &mut reservation {
+                name.keep = !self.storage.attempts_absent(&key.0, key.1).await;
+            }
             return Err(Status::unavailable(format!(
                 "cannot write the attempt order of {} rank {}: {error}",
                 key.0, key.1
