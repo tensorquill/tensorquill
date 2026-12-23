@@ -1360,9 +1360,11 @@ class LoaderPass:
         `batch=` to count tokens). `batch_index` is its place in the pass from 0, the batches skipped at a resume
         included: at the loader's length the pass is known to end. One that is no whole number, a tensor too, is left
         out unread. What `batch_units` states comes before what the loader shows."""
-        place = whole(batch_index)
+        ask = getattr(self._session, "_closed_call", None)  # a stand-in for a session need not have it
+        closed = ask is not None and ask("data()")
+        place = batch_index if closed else whole(batch_index)  # a closed session's `data` reads nothing
         fields.update(batch_index=place, batch_units=batch_units)
-        if self._plan is None or self._session._closed_call("data()"):
+        if self._plan is None or closed:
             self._session.data(indices, **fields)
             return
         batch = fields.get("batch") if inputs is None else inputs

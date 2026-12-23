@@ -39,11 +39,11 @@ MAX_LOOKED_AT = 256
 def whole(value: Any) -> int | None:
     """`value` as an int when it is a whole number that is not a bool and fits 63 bits, else None. A tensor is none, of
     one element too, and is not read: that would wait for its device."""
-    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
-        return None
     try:
+        if isinstance(value, bool) or not isinstance(value, numbers.Integral):
+            return None
         number = operator.index(value)
-    except Exception:  # noqa: BLE001 - an object's own __index__ may raise anything
+    except Exception:  # noqa: BLE001 - an object's own __class__ (a dead proxy's too) or __index__ may raise anything
         return None
     return number if -MAX_COUNT <= number <= MAX_COUNT else None
 
@@ -147,8 +147,9 @@ def pass_length(loader: Any) -> int | None:
 
 def stacked(batch: Any) -> int | None:
     """The length of a batch's tensors, which `default_collate` makes one entry a sample, read from their shapes; text
-    before them is passed over. None where no tensor is found, -1 where two differ. A container is read once, also where
-    the batch holds itself, and at most `MAX_LOOKED_AT` entries are followed."""
+    is passed over. None where the batch holds no tensor. -1 where two differ, or where one that was not reached may:
+    reading the batch raised, or it has more than `MAX_LOOKED_AT` entries, itself counted and text not. A container is
+    read once, also where the batch holds itself."""
     length: int | None = None
     held = [batch]
     read: set[int] = set()  # ids, each its own while `held` keeps the entries
@@ -158,16 +159,19 @@ def stacked(batch: Any) -> int | None:
                 if id(entry) in read:
                     continue
                 read.add(id(entry))
-                inner = itertools.islice(entry.values() if isinstance(entry, Mapping) else entry, MAX_LOOKED_AT)
-                held += [item for item in inner if not isinstance(item, (str, bytes))][:MAX_LOOKED_AT - len(held)]
+                inner = entry.values() if isinstance(entry, Mapping) else entry
+                held += itertools.islice((item for item in inner if not isinstance(item, (str, bytes))),
+                                         MAX_LOOKED_AT + 1 - len(held))
+                if len(held) > MAX_LOOKED_AT:
+                    return -1
                 continue
             shape = getattr(entry, "shape", None)
-            size = whole(shape[0]) if shape and isinstance(shape, tuple) else None
+            size = whole(shape[0]) if isinstance(shape, tuple) and shape else None
             if size is not None and length not in (None, size):
                 return -1
             length = length if size is None else size
     except Exception:  # noqa: BLE001
-        pass
+        return -1
     return length
 
 
@@ -285,7 +289,9 @@ class SessionPlan:
     loader pass shows of the microbatch it is handing to `Session.data` on this thread, from the indices read there.
 
     `last_pass` is the newest training microbatch's pass, `recorded` what it was at the last step, and `since` the
-    passes noted after that step. `before` is what `step` replaced, for a step that is taken back."""
+    passes noted after that step. `noting.before` is what `step` replaced, for a step that is taken back. It is dropped
+    when the thread that ended the step notes the next microbatch: that step stands, also where the next one has its
+    number again."""
 
     def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
         self.plan, self.digest = plan, digest(plan)
@@ -297,7 +303,6 @@ class SessionPlan:
         self.ended: list[str] = []
         self.last_group: str | None = None
         self.said: tuple[int | None, list[str]] = (None, [])
-        self.before: tuple[str | None, tuple[int | None, list[str]], str | None, set[str | None]] | None = None
         self.drawn_on: list[int] = []
         self.at: int | None = None
         self.launch_written = False
@@ -310,7 +315,7 @@ class SessionPlan:
 
     def drawn(self, key: str | None) -> None:
         """A training microbatch of the pass `key` was noted on this thread."""
-        self.last_pass = key
+        self.last_pass, self.noting.before = key, None
         self.since.add(key)
         if self.drawn_on[-1:] != [threading.get_ident()]:
             self.drawn_on.append(threading.get_ident())
@@ -337,16 +342,17 @@ class SessionPlan:
         for group in groups or ():
             if group.get("stream", (0, None))[1] == 0:
                 del group["stream"]
+        at = current if first or self.at is None or current <= self.at else self.at
+        # One statement, its names on one line: an exception that a signal handler raises finds all of them as they
+        # were, or all as this step leaves them, and `said` shows `take_back` which.
+        self.since, self.noting.before, self.last_group, self.said, self.recorded, self.ended, self.at = (
+            set(), (self.last_group, self.said, self.recorded, self.since, self.at),
+            groups[-1]["pass"] if groups else None, (current, self.ended), self.last_pass, [], at)
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
-        self.before = (self.last_group, self.said, self.recorded, self.since)
-        self.last_group = groups[-1]["pass"] if groups else None
-        self.recorded, self.since = self.last_pass, set()
-        self.said = (current, self.ended)
-        if self.ended:
-            units["ended"], self.ended = self.ended, []
+        if self.said[1]:
+            units["ended"] = self.said[1]
         keys: dict[str, Any] = {"batch_units": units}
-        if first or self.at is None or current <= self.at:
-            self.at = current
+        if at == current:
             keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
                                   "completed": self.completed}
         return keys
@@ -369,10 +375,11 @@ class SessionPlan:
         passes it named. No record holds the last microbatch of a pass that lost one here, so its end is not told
         unless it trains another."""
         lost, self.since = self.since, set()
-        if self.before is not None and self.said[0] == step:
+        before = getattr(self.noting, "before", None)
+        if before is not None and self.said[0] == step:
             self.ended = [*self.said[1], *self.ended]
-            self.last_group, self.said, self.recorded, noted_before = self.before
-            self.before, lost = None, lost | noted_before
+            self.last_group, self.said, self.recorded, noted_before, self.at = before
+            self.noting.before, lost = None, lost | noted_before
         if self.recorded in lost:
             self.recorded = None
         self.last_pass = self.recorded

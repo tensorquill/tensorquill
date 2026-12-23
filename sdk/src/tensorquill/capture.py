@@ -3321,23 +3321,30 @@ class Session:
                     _warn("TensorQuill could not read token counts for this batch.")
         ref: Mapping[str, Any] | None = None
         try:
+            # The hash, the plan's count and the reference share one read: an iterator gives its items once, and so may
+            # a subclass of list or tuple. `list(indices)` would also ask for a length, which may raise.
             if (
-                batch_ref
-                and not isinstance(batch_ref, Mapping)
+                (self._batch_plan is not None or batch_ref is not False)
+                and type(indices) not in (list, tuple)
                 and isinstance(indices, Iterable)
-                and not isinstance(indices, (list, tuple, str, bytes, bytearray, memoryview, torch.Tensor))
+                and not isinstance(indices, (str, bytes, bytearray, memoryview, torch.Tensor))
             ):
-                indices = list(indices)
+                indices = [index for index in indices]
             identity = _identity(indices)
         except Exception as error:  # noqa: BLE001 - an object's own iteration may raise anything
             if _from_signal_handler(error):
                 raise
             indices, identity = None, (None, False)
             _warn("TensorQuill could not read this batch's sample indices.")
-        if isinstance(batch_ref, Mapping):
-            ref = dict(batch_ref)
-        elif batch_ref:
-            ref = batch_reference(indices, batch_index=batch_index, shard=shard, offset=offset)
+        try:
+            if isinstance(batch_ref, Mapping):  # asked first: a mapping's own truth may raise
+                ref = dict(batch_ref)
+            elif batch_ref:
+                ref = batch_reference(indices, batch_index=batch_index, shard=shard, offset=offset)
+        except Exception as error:  # noqa: BLE001 - the hash and the counts stand without it
+            if _from_signal_handler(error):
+                raise
+            _warn("TensorQuill could not read this batch's reference.")
         ds = dataset if isinstance(dataset, Mapping) else (
             dataset_info(None, revision=dataset_revision, name=dataset_name, session=self)
             if (dataset_revision is not None or dataset_name is not None)
