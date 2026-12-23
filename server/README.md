@@ -197,10 +197,10 @@ latest stored step. A newer status takes precedence. Two optional fields help re
 so a server clock change cannot make that status appear newer than the close.
 
 When a run with an existing status reopens while status writes are off, the server leaves an empty
-`watchdog-recheck/<run_id>` marker at the store root. The next start with status writes enabled
-checks the attempt order and latest stored steps even if the old status says the run finished
-or was abandoned. A successful status write clears the marker. A leftover marker triggers another
-check at the next start.
+`watchdog-recheck/<run_id>` marker at the store root. At each start the ingest server checks the
+marked run's attempt order and latest stored steps, even if its old status says it finished or
+was abandoned. The server clears the marker after writing a new status. If removal fails, it
+checks the run again at the next start.
 
 **A rank read from a records folder.** With `--records` a rank has no stream: its liveness is its
 beat file, judged by this server's own clock. Once no beat has been seen for three of the file's
@@ -245,6 +245,15 @@ or across machines on a network filesystem, run only one ingest server per store
 On a store that folds case, run IDs such as `Run` and `run` share a folder, so only one spelling
 can write to it. If the server cannot determine whether the store folds case, startup fails.
 Retry once the store is readable.
+
+**Rechecking a reopened run.** A `cannot recheck` error stops the ingest server at startup, even
+with `--watchdog-seconds 0`. Serving the old status could show an earlier job's finish for a retry.
+The server preserves the marker and previous status. Restore access to the named run's files or
+repair the damaged file, then rerun the same server command. Enable status writes to refresh the
+status and clear the marker.
+
+An unreadable status on an unmarked run still allows startup. With status writes off, an upload
+to that run gets `UNAVAILABLE` without an acknowledged offset until the status can be read.
 
 A write to a local store goes into a staging file beside the object (`<object name>#<n>`) and is
 renamed into place. A server killed in the middle of one leaves the staging file, which nothing
