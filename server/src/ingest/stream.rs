@@ -320,7 +320,7 @@ impl Ingest {
         if stream_id.is_none() {
             self.own_folder(&key.0)?;
         }
-        let mut metadata = batch_metadata(key, app_metadata)?;
+        let metadata = batch_metadata(key, app_metadata)?;
         check_unique_fields(&batch)?;
         if let Some(keepalive) = keepalive_of(&batch, &metadata) {
             self.answer_keepalive(keepalive, ack);
@@ -368,7 +368,6 @@ impl Ingest {
         if replay && question && source.file.before.is_none() {
             let hints = metadata
                 .file_before
-                .as_ref()
                 .filter(|raw| raw.get().len() <= 4096)
                 .and_then(|raw| serde_json::from_str::<Vec<i64>>(raw.get()).ok());
             if let (Some(id), Some(hints)) = (
@@ -394,7 +393,7 @@ impl Ingest {
             self.own_folder(&key.0)?;
             ack.tally.accepted.store(metadata.end_byte_offset, Ordering::SeqCst);
         }
-        if let Some(manifest) = metadata.run_manifest.take() {
+        if let Some(manifest) = metadata.run_manifest {
             self.store_manifest(&key.0, manifest).await;
         }
         let (declared, end) = end_keys(app_metadata);
@@ -432,7 +431,7 @@ impl Ingest {
     /// stream's descriptor, never from the manifest. One that is not an object, names another
     /// run or is too large is left out with a line on stderr, and so is a failed write, which
     /// the next stream's first batch tries again.
-    async fn store_manifest(&self, run_id: &str, raw: Box<serde_json::value::RawValue>) {
+    async fn store_manifest(&self, run_id: &str, raw: &serde_json::value::RawValue) {
         let raw_text = raw.get();
         if raw_text.len() > MANIFEST_MAX_BYTES * 4 {
             crate::say_err!(
