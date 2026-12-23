@@ -609,6 +609,12 @@ struct Job {
     restored_ms: i64,
 }
 
+struct PendingOrder {
+    order: AttemptOrder,
+    // A heartbeat can place a new claim before the first event creates the rank.
+    prior_owner: Option<i64>,
+}
+
 /// Progress of every rank that has connected, shared by the stream tasks and the writer.
 pub struct Watchdog {
     config: WatchdogConfig,
@@ -623,7 +629,7 @@ pub struct Watchdog {
     /// panic tells the watchdog the stream ended, and a poisoned lock would end every status pass of
     /// every run. A panic inside an event leaves at most that rank's record half changed, until its
     /// next event changes it again; the status is written from it again at every pass.
-    pending_orders: Mutex<HashMap<Key, AttemptOrder>>,
+    pending_orders: Mutex<HashMap<Key, PendingOrder>>,
     status_turns: Mutex<HashMap<String, StatusTurn>>,
     /// When the server last said that it runs ([`Watchdog::running`]), none until it first does. Locked after `ranks`,
     /// never before.
@@ -801,11 +807,11 @@ impl Watchdog {
         let mut ranks = self.ranks_at(now);
         f(ranks.entry(key.clone()).or_insert_with(|| {
             let mut progress = Progress::new(now);
-            if let Some(order) = locked(&self.pending_orders).remove(key) {
+            if let Some(PendingOrder { order, prior_owner }) = locked(&self.pending_orders).remove(key) {
                 progress.attempt = order.newest().unwrap_or(0);
                 progress.order = order;
                 progress.order_loaded = true;
-                progress.previous_member();
+                progress.previous_member(prior_owner);
             }
             progress
         }))
@@ -996,7 +1002,10 @@ impl Watchdog {
         let ranks = locked(&self.ranks);
         match ranks.get(key) {
             Some(p) => p.order.clone(),
-            None => locked(&self.pending_orders).get(key).cloned().unwrap_or_default(),
+            None => locked(&self.pending_orders)
+                .get(key)
+                .map(|pending| pending.order.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1026,7 +1035,8 @@ impl Watchdog {
         let window = self.config.start_limit;
         let mut ranks = self.ranks_at(now);
         let Some(p) = ranks.get_mut(key) else {
-            locked(&self.pending_orders).insert(key.clone(), order);
+            let prior_owner = order.newest();
+            locked(&self.pending_orders).insert(key.clone(), PendingOrder { order, prior_owner });
             return;
         };
         {
@@ -1037,7 +1047,7 @@ impl Watchdog {
                     p.take_attempt(newest, now, window);
                 }
             }
-            p.previous_member();
+            p.previous_member(p.order.newest());
         }
     }
 
@@ -1075,7 +1085,9 @@ impl Watchdog {
                 p.order_loaded = true;
             }
             None => {
-                locked(&self.pending_orders).insert(key.clone(), order);
+                let mut pending = locked(&self.pending_orders);
+                let prior_owner = pending.get(key).and_then(|saved| saved.prior_owner);
+                pending.insert(key.clone(), PendingOrder { order, prior_owner });
             }
         }
     }
@@ -1588,7 +1600,7 @@ impl Watchdog {
                     progress.last_change = now;
                 }
             }
-            if let Some(order) = locked(&self.pending_orders).remove(&key) {
+            if let Some(PendingOrder { order, .. }) = locked(&self.pending_orders).remove(&key) {
                 progress.order = order;
                 progress.order_loaded = true;
                 if let Some(newest) = progress.order.newest() {

@@ -739,14 +739,26 @@ async fn a_returning_heartbeat_before_restart_lets_the_last_rank_finish_the_retr
 
 #[tokio::test]
 async fn the_first_stream_after_a_restart_with_recording_off_still_starts_a_retry() {
+    for (dropped, beat) in [(false, false), (true, false), (true, true)] {
+        first_stream_after_restart(dropped, beat).await;
+    }
+}
+
+async fn first_stream_after_restart(dropped: bool, beat: bool) {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "streams");
     let first = start_over(store.clone(), config()).await;
-    for rank in 0..2 {
-        finished_rank(&first.ingest, run, rank, 2, ATTEMPT, 0).await;
+    if dropped {
+        sent(&first, run, ATTEMPT, 0..1, false).await;
+    } else {
+        finished_rank(&first.ingest, run, 0, 2, ATTEMPT, 0).await;
     }
+    finished_rank(&first.ingest, run, 1, 2, ATTEMPT, 0).await;
     drop(first);
     let off = start_over(store.clone(), config()).await;
     off.ingest.restore_watchdog().await.unwrap();
+    if beat {
+        heartbeat(&off.address, run, 0, RESUMED).await;
+    }
     let mut messages = msgs_of(
         run,
         0,
@@ -770,6 +782,16 @@ async fn the_first_stream_after_a_restart_with_recording_off_still_starts_a_retr
     let status = &again.watchdog_statuses()[run];
     assert_eq!(status["summary"], "active");
     assert_eq!(status["ranks"].as_array().unwrap().len(), 1);
+    drop(again);
+    let after_grace = Ingest::new(
+        Storage::new(store, "".into()),
+        IngestConfig {
+            silent_floor: Duration::ZERO,
+            ..let_go_config()
+        },
+    );
+    after_grace.restore_watchdog().await.unwrap();
+    assert_eq!(after_grace.watchdog_statuses()[run]["missing_ranks"], json!([1]));
 }
 
 #[tokio::test]

@@ -314,9 +314,10 @@ impl Progress {
     }
 
     // With recording off across a restart there is no status to take up. Remember
-    // which owner participated before a new stream withdraws its stored end.
-    pub(super) fn previous_member(&mut self) {
+    // the prior owner even when its stream dropped before sending an end.
+    pub(super) fn previous_member(&mut self, prior_owner: Option<i64>) {
         if self.member.is_none() && self.status_ms == 0 {
+            self.member = prior_owner;
             if let Some(end) = &self.order.end {
                 if let (Some(owner), Some(job)) = (end["attempt"].as_i64(), end["job"].as_u64()) {
                     self.member = Some(owner);
