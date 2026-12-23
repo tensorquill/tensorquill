@@ -1571,7 +1571,10 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             return;
         };
         if self.names_first_attempt(end.attempt).await {
-            self.say_end(Some(&end)).await;
+            let Some(sig) = self.sig else { return };
+            if let Ok(Some(verified)) = self.matching_end(sig).await {
+                self.say_end(Some(&verified)).await;
+            }
         }
     }
 

@@ -360,6 +360,19 @@ def test_an_end_marker_cannot_make_a_discarded_session_own_the_rank(tmp_path, wa
         assert rank_of(store, "r")["state"] == "active"
 
 
+def test_an_unsupported_first_record_cannot_claim_the_rank_while_ingest_waits(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", [0], attempt=100, schema_version=3))
+    end_marker(folder, "r", path.stat().st_size, attempt=100)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        stop(server)
+    assert stored(store, "r") == []
+    assert not (store / "runs" / "r" / "rank=0" / "attempts.json").exists()
+
+
 @pytest.mark.parametrize("marker", [100, 50])
 def test_a_resumed_folder_accepts_an_end_after_a_discard_or_for_a_session_without_rows(tmp_path, marker):
     folder, store = tmp_path / "rec", tmp_path / "store"
