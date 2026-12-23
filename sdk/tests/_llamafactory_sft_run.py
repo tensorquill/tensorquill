@@ -13,12 +13,13 @@ and checkpoint/close costs from the first and steady-state updates.
 
 import argparse
 import atexit
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, closing, nullcontext
 import copy
 import hashlib
 from importlib.metadata import version
 import json
 import os
+import platform
 from pathlib import Path
 import shutil
 import subprocess
@@ -30,7 +31,8 @@ import pytest
 import torch
 
 SDK = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(SDK / "src"))
+if __name__ == "__main__":
+    sys.path.insert(0, str(SDK / "src"))
 import test_llamafactory_sft as checks
 
 
@@ -167,6 +169,7 @@ def observe(trainer, opts, stack):
     def begin(*a, **kw):
         if cuda:
             torch.cuda.nvtx.range_pop()
+            torch.cuda.nvtx.range_push("training")
         if capture and mode != "disabled":
             cb, = capture
             active = cb.session
@@ -260,12 +263,14 @@ def observe(trainer, opts, stack):
 
     if cuda:
         # Watch the frame without inserting a caller between Trainer and the native writer.
-        code = trainer._save_checkpoint.__func__.__code__
+        frames = {trainer._save_checkpoint.__func__.__code__: "checkpoint",
+                  trainer.get_batch_samples.__func__.__code__: "fetch"}
         if opts["interrupt"]:
             cb, = capture
             close = cb.close
 
             def close_after_error():
+                torch.cuda.nvtx.range_pop()
                 with phase("close"):
                     close()
 
@@ -273,9 +278,9 @@ def observe(trainer, opts, stack):
         previous = sys.getprofile()
 
         def profile(frame, event, arg):
-            if frame.f_code is code:
+            if frame.f_code in frames and frame.f_locals.get("self") is trainer:
                 if event == "call":
-                    torch.cuda.nvtx.range_push(f"checkpoint-{trainer.state.global_step}")
+                    torch.cuda.nvtx.range_push(f"{frames[frame.f_code]}-{trainer.state.global_step}")
                 elif event == "return":
                     torch.cuda.nvtx.range_pop()
 
@@ -284,7 +289,12 @@ def observe(trainer, opts, stack):
         after(callbacks[0], "on_step_begin",
               lambda *a, **kw: torch.cuda.nvtx.range_push(f"update-{trainer.state.global_step}"))
         after(callbacks[-1], "on_step_end", lambda *a, **kw: torch.cuda.nvtx.range_pop())
-        after(callbacks[0], "on_train_end", lambda *a, **kw: torch.cuda.nvtx.range_push("close"))
+
+        def begin_close(*a, **kw):
+            torch.cuda.nvtx.range_pop()
+            torch.cuda.nvtx.range_push("close")
+
+        after(callbacks[0], "on_train_end", begin_close)
         after(callbacks[-1], "on_train_end", lambda *a, **kw: torch.cuda.nvtx.range_pop())
 
     def finish():
@@ -421,7 +431,9 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
         env["PYTHONPATH"] = str(SDK / "src")
     command = [sys.executable, "-B", *entry, "train.yaml", "max_steps=5"]
     if cuda:
-        command = ["nsys", "profile", "--trace=cuda,nvtx", "--export=sqlite", "-o", "cuda", *command]
+        command = ["nsys", "profile", "--trace=cuda,nvtx,osrt", "--sample=process-tree",
+                   "--cudabacktrace=all:0", "--python-backtrace=cuda", "--osrt-backtrace-threshold=1000",
+                   "--export=sqlite", "-o", "cuda", *command]
     print("launch", name, flush=True)
     with (folder / "run.log").open("w") as f:
         print(command, file=f, flush=True)
@@ -524,10 +536,24 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
 
 
 def check_readers(train, evidence, optout):
+    first = train[0]
+    step = first["step"]
+    note = first["checkpoint"]["load"]
+    assert first["resume_position"]["trainer_next_step"] == step
     if optout:
-        note = train[0]["checkpoint"]["load"]
-        assert note["layout"] == {} and "counters" not in note
+        assert note["layout"] == {} and "counters" not in note and note["components"] == {}
+        assert note["contents"] == dict(state="unavailable", why="layout")
+        assert note["tensors"] == dict(state="unavailable", why="not_identified")
         assert all("dataset" not in r["data"] for r in train)
+        assert evidence["run_state"]["state"] == "degraded"
+        assert any(gap["check"] == "resume_state" and gap["rank"] == first["rank"] and gap["step"] == step
+                   for gap in evidence.get("not_checked", []))
+    else:
+        assert note["layout"]["steps_completed"] == note["counters"]["global_step"] == step
+        tensors = note["tensors"]
+        assert tensors["state"] == "compared"
+        assert tensors["model"] == tensors["trainable"] == tensors["checkpoint"] == tensors["matched"] == len(ADAPTERS)
+        assert not any(gap["check"] == "resume_state" for gap in evidence.get("not_checked", []))
 
 
 def metrics(rows, key):
@@ -592,14 +618,42 @@ def check_gpu(folder, start, stop, interval):
     import sqlite3
 
     assert all((folder / file).stat().st_size for file in ("cuda.nsys-rep", "cuda.sqlite"))
-    with sqlite3.connect(f"file:{folder}/cuda.sqlite?mode=ro", uri=True) as db:
-        phases = db.execute("SELECT COALESCE(n.text,s.value) FROM NVTX_EVENTS n "
-                            "LEFT JOIN StringIds s ON n.textId=s.id WHERE n.end>n.start")
-        wanted = {"initialization", "close", *(f"update-{i}" for i in range(start, stop))}
-        wanted.update(f"checkpoint-{i}" for i in range(start + 1, stop + 1) if i % interval == 0 or i == 5)
-        assert wanted <= {row[0] for row in phases}
-        assert db.execute("SELECT 1 FROM CUPTI_ACTIVITY_KIND_RUNTIME r JOIN CUPTI_ACTIVITY_KIND_KERNEL k "
-                          "ON r.correlationId=k.correlationId WHERE r.globalTid IS NOT NULL LIMIT 1").fetchone()
+    with closing(sqlite3.connect(f"file:{folder}/cuda.sqlite?mode=ro", uri=True)) as db:
+        phases = {}
+        for name, tid, begin, end in db.execute(
+                "SELECT COALESCE(n.text,s.value), n.globalTid, n.start, n.end FROM NVTX_EVENTS n "
+                "LEFT JOIN StringIds s ON n.textId=s.id WHERE n.end>n.start"):
+            phases.setdefault(name, []).append((tid, begin, end))
+        assert len(phases.get("training", [])) == 1
+        tid, begin, end = phases["training"][0]
+
+        def interval_for(name):
+            assert len(phases.get(name, [])) == 1, name
+            owner, first, last = phases[name][0]
+            assert owner == tid, name
+            return first, last
+
+        assert interval_for("initialization")[1] <= begin and interval_for("close")[0] >= end
+        assert db.execute("SELECT 1 FROM OSRT_API WHERE globalTid=? AND start>=? AND end<=? AND end>start LIMIT 1",
+                          (tid, begin, end)).fetchone()
+        last = begin
+        for step in range(start, stop):
+            fetch, fetched = interval_for(f"fetch-{step}")
+            first, done = interval_for(f"update-{step}")
+            assert last <= fetch < fetched <= first < done <= end
+            # Match the CPU launch to this host phase. Device execution can finish later.
+            assert db.execute("""
+                SELECT 1 FROM CUPTI_ACTIVITY_KIND_RUNTIME r
+                JOIN CUPTI_ACTIVITY_KIND_KERNEL k ON r.correlationId=k.correlationId
+                  AND (r.globalTid >> 24)=(k.globalPid >> 24)
+                JOIN CUDA_CALLCHAINS c ON c.id=r.callchainId
+                WHERE r.globalTid=? AND r.start>=? AND r.end<=? AND r.end>r.start
+                  AND k.start>=r.start AND k.end>k.start LIMIT 1
+            """, (tid, first, done)).fetchone(), f"no attributed kernel for update {step}"
+            last = done
+            if (step + 1) % interval == 0 or step == 4:
+                saved, last = interval_for(f"checkpoint-{step + 1}")
+                assert done <= saved < last <= end
 
 
 def suite(root, cuda):
@@ -642,18 +696,21 @@ def suite(root, cuda):
         trace, raw = pair(name, faults=faults)
         for key in ("weights", "gradients", "states"):
             same(clean[key], trace[key])
-    for name, step in (("restart", 4), ("rollback", 2), ("recovery", 1), ("copy", 2), ("missing", 2)):
+    for name, step in (("restart", 4), ("rollback", 2), ("recovery", 1),
+                       ("copy", 2), ("missing", 2), ("optout", 2)):
         source = root / ("combined-on" if step == 1 else "clean-on")
         checkpoint = source / "out" / f"checkpoint-{step}"
-        if name in ("copy", "missing"):
+        if name == "optout":
+            checkpoint = root / "missing" / checkpoint.name
+        elif name in ("copy", "missing"):
             checkpoint = shutil.copytree(checkpoint, root / name / checkpoint.name,
                                          ignore=shutil.ignore_patterns("tensorquill*") if name == "missing" else None)
         records = source / "records"
         # Preserve the original raw path to branch each restart from the uninterrupted history.
         backup = shutil.copytree(records, root / ("baseline-" + name))
         off, _ = arm(name + "-off", "disabled", resume=checkpoint, start=step)
-        on, rows = arm(name + "-on", "optout" if name == "missing" else "on",
-                       resume=checkpoint, start=step, records=records, fallback=name in ("copy", "missing"))
+        on, rows = arm(name + "-on", "optout" if name == "optout" else "on",
+                       resume=checkpoint, start=step, records=records, fallback=name in ("copy", "missing", "optout"))
         compare(off, on)
         for key in ("weights", "gradients", "states", "batches"):
             same(clean[key][step * (2 if key == "batches" else 1):], on[key])
@@ -665,7 +722,9 @@ def suite(root, cuda):
 
 
 def check_wheels(cuda, machine):
-    pins = {"torch": "2.6.0+cu126" if cuda else "2.6.0+cpu", "torchvision": "0.21.0", "torchaudio": "2.6.0"}
+    suffix = "+cu126" if cuda else "+cpu"
+    companion = "" if machine == "aarch64" and not cuda else suffix
+    pins = {"torch": "2.6.0" + suffix, "torchvision": "0.21.0" + companion, "torchaudio": "2.6.0" + companion}
     for key, expected in pins.items():
         assert version(key) == expected, (key, version(key), expected)
 
@@ -680,7 +739,6 @@ def main():
     root = args.output.resolve()
     root.mkdir()
     assert sys.version_info[:3] == (3, 11, 11)
-    import platform
     check_wheels(args.cuda, platform.machine())
     pins = {"torchdata": "0.11.0", "llamafactory": "0.9.5", "transformers": "5.6.0",
             "trl": "0.24.0", "accelerate": "1.11.0", "peft": "0.18.1", "datasets": "4.0.0",

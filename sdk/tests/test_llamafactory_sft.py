@@ -3,12 +3,10 @@
 import copy
 import json
 import os
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import runpy
 import subprocess
 import sys
-from threading import Event
 from types import SimpleNamespace
 import warnings
 
@@ -371,29 +369,24 @@ def test_llamafactory_capture_lifecycle(monkeypatch):
         warnings.simplefilter("error")
         main()
     assert caught.value is error and calls == closed
-    writing, release = Event(), Event()
+    from test_capture_interrupted_step import _paused_flush
 
-    class Slow(tq.MemorySink):
-        def write(self, records):
-            writing.set()
-            assert release.wait(10)
-            super().write(records)
-
-    model, sink = torch.nn.Linear(1, 1), Slow()
-    session = tq.init(model, sink=sink, auto_step=False, quiet=True)
+    model, sink = torch.nn.Linear(1, 1), tq.MemorySink()
+    session = tq.init(model, sink=sink, auto_step=False, quiet=True, every=50)
     hooks = tuple(model._forward_hooks)
     model(torch.ones(1, 1)).sum().backward()
     session.step()
-    with ThreadPoolExecutor(2) as pool:
-        flush = pool.submit(session.flush)
-        try:
-            assert writing.wait(5)
-            assert not flush.done(), "writer entered after flush returned"
-            close = pool.submit(session.close)
-        finally:
-            release.set()
-        flush.result(timeout=10)
-        close.result(timeout=10)
+    flusher, _, release, fired = _paused_flush(session)
+    try:
+        assert fired[0] and flusher.is_alive() and not session.closed
+        session.close()
+        assert session.closed and flusher.is_alive() and not sink.records
+    finally:
+        release.set()
+        flusher.join(10)
+    assert not flusher.is_alive() and session.closed
+    session.close()  # Join the deferred writer after the flush hands it the record.
+    assert session.closed and session.writer_error is None
     assert hooks and hooks == tuple(model._forward_hooks)
     assert [r["step"] for r in sink.records] == [0]
 
@@ -473,11 +466,12 @@ def test_optout_cannot_identify_an_adapter():
     "DELETE FROM CUDA_CALLCHAINS",
 ], ids=["setup", "missing", "process", "thread", "phase-thread", "fetch", "gap", "osrt", "stack"])
 def test_llamafactory_gpu_attribution(tmp_path, fault):
+    from contextlib import closing
     import sqlite3
     from _llamafactory_sft_run import check_gpu
 
     (tmp_path / "cuda.nsys-rep").write_bytes(b"synthetic")
-    with sqlite3.connect(tmp_path / "cuda.sqlite") as db:
+    with closing(sqlite3.connect(tmp_path / "cuda.sqlite")) as db:
         db.executescript("""
             CREATE TABLE StringIds(id, value);
             CREATE TABLE NVTX_EVENTS(text, textId, start, end, globalTid);
