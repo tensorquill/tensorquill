@@ -227,6 +227,8 @@ def _stats_hook(
                 return
             read(output)
             return
+        if not phase.live:
+            return
         if _skip_forward(module, phase, held):
             return
         try:
@@ -490,10 +492,21 @@ class _Evaluating:
     """Whether the session's phase is `"eval"` (`Session.set_phase`), shared with its hooks.
     An attribute of an object of its own, so a hook that reads it guards on one bool. Set
     on the instance from the start: one that moved from the class to the instance at the
-    first `set_phase` would fail the guard and compile the training graph again."""
+    first `set_phase` would fail the guard and compile the training graph again.
+
+    `live` is whether a session owns the hooks. A closed session's hooks stay on the model, and with it
+    False they return at once in eager mode (CS-3: they went on computing every statistic for good).
+    Only the eager branch of a hook reads it, so compiled code holds no guard on it and setting it at
+    `close()` or at the next `init` compiles nothing; what a compiled graph holds of a hook it goes on
+    running, into buffers the next session on the model takes over.
+
+    `kept` is the record of the hooks that close over this object (`capture._Hooks`), which they keep in
+    being through it for as long as they are on the model; no hook reads it."""
 
     def __init__(self) -> None:
         self.on = False
+        self.live = True
+        self.kept: Any = None
 
 
 def _evaluating(module: nn.Module, phase: _Evaluating) -> bool:

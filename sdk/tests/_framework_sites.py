@@ -39,15 +39,16 @@ ALLOWED = [
     ('Observe and restore both PyTorch clip bindings so automatic clipping records the pre-clip norm once.', [
         ('capture.py', '_watch_clipping', 'import torch.nn.utils as nn_utils', 1),
         ('capture.py', '_watch_clipping', 'import torch.nn.utils.clip_grad as clip_module', 1),
-        ('capture.py', '_watch_clipping', '_clip_original = nn_utils.clip_grad_norm_', 1),
-        ('capture.py', '_watch_clipping', 'nn_utils.clip_grad_norm_ = _clip_grad_norm_wrapper', 1),
-        ('capture.py', '_watch_clipping', 'clip_module.clip_grad_norm_ = _clip_grad_norm_wrapper', 1),
+        ('capture.py', '_watch_clipping', 'same = clip_module.clip_grad_norm_ is nn_utils.clip_grad_norm_', 1),
+        ('capture.py', '_watch_clipping', '_clip_watching = _clip_wrapper_for(nn_utils.clip_grad_norm_)', 1),
+        ('capture.py', '_watch_clipping', 'nn_utils.clip_grad_norm_ = _clip_watching', 1),
+        ('capture.py', '_watch_clipping', 'clip_module.clip_grad_norm_ = _clip_watching', 1),
         ('capture.py', '_unwatch_clipping', 'import torch.nn.utils as nn_utils', 1),
         ('capture.py', '_unwatch_clipping', 'import torch.nn.utils.clip_grad as clip_module', 1),
-        ('capture.py', '_unwatch_clipping', 'if nn_utils.clip_grad_norm_ is _clip_grad_norm_wrapper:', 1),
-        ('capture.py', '_unwatch_clipping', 'nn_utils.clip_grad_norm_ = _clip_original', 1),
-        ('capture.py', '_unwatch_clipping', 'if clip_module.clip_grad_norm_ is _clip_grad_norm_wrapper:', 1),
-        ('capture.py', '_unwatch_clipping', 'clip_module.clip_grad_norm_ = _clip_original', 1),
+        ('capture.py', '_unwatch_clipping', 'if nn_utils.clip_grad_norm_ is watching:', 1),
+        ('capture.py', '_unwatch_clipping', 'nn_utils.clip_grad_norm_ = watching.original', 1),
+        ('capture.py', '_unwatch_clipping', 'if clip_module.clip_grad_norm_ is watching:', 1),
+        ('capture.py', '_unwatch_clipping', 'clip_module.clip_grad_norm_ = watching.original', 1),
     ]),
     ('Optimizer hook ordering. Withhold read_at_step for late edits.', [
         ('capture.py', 'Session._may_give_back', 'if getattr(optimizer, "_optimizer_step_pre_hooks", None):', 1),
@@ -539,6 +540,9 @@ ALLOWED = [
     ('Private compiler buffer marking. Avoid per-block specialization.', [
         ('capture_stats.py', '_mark_static', 'torch._dynamo.mark_static_address(buf, guard=False)', 1),
     ]),
+    ('Ask the loaded compiler whether a forward already holds compiled code, to say which hooks came too late.', [
+        ('capture.py', '_compiled_before', 'entries = getattr(sys.modules.get("torch._dynamo.eval_frame"), "_debug_get_cache_entry_list", None)', 1),
+    ]),
     ('Torch root module display name. Name one-module layer statistics.', [
         ('capture_stats.py', '_root_leaf', 'return [(model._get_name(), model)]', 1),
     ]),
@@ -640,8 +644,8 @@ ALLOWED = [
         ('capture.py', '_disabled_session', 'dist = sys.modules.get("torch.distributed")', 1),
     ]),
     ('Install the two permanent statistic hooks before tracing.', [
-        ('capture.py', 'Session._install', 'self._handles += [ module.register_forward_hook( _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row], self._held_forwards[row], self._layer_traced[row]) ) for row, (_, module) in enumerate(plan.selected) ]', 1),
-        ('capture.py', 'Session._install', 'self._handles += [ modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, ) ) for i, (name, spec) in enumerate(self._routers.items()) ]', 1),
+        ('capture.py', 'Session._install', 'self._handles.append(module.register_forward_hook( _stats_hook(self._act, self._stat_idx, row, self._evaluating, self._layer_problems[row], self._held_forwards[row], self._layer_traced[row]) ))', 1),
+        ('capture.py', 'Session._install', 'self._handles.append(modules[name].register_forward_hook( _router_hook( self._counts[name], spec, self._router_problems[name], self._evaluating, self._held_forwards[len(plan.selected) + i], self._entropy.get(name), self._router_traced[name], custom=self._router_family is not None, ) ))', 1),
     ]),
     ('Identify the owner, replaced weights and overlap before attributing a write.', [
         ('capture.py', 'Session._owns', 'groups = optimizer.param_groups', 1),
