@@ -445,6 +445,36 @@ export const tests = {
     }
   }),
 
+  "an omitted rank's progress renews the wait for judging until its comparison arrives": onOpenPage(async (page) => {
+    for (const view of ["run", "runs", "incident"]) {
+      const run = "omitted-" + view;
+      const seen = view === "incident" ? [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }] : [];
+      let through = 4;
+      const asked = page.serve((path) => {
+        const done = through === 9;
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2,
+          status_written_ms: through, incidents: done ? { invariant: 1 } : {} }] };
+        const incidents = done ? [...seen, { ...NAN, rank: 1000 }] : seen;
+        const answer = runAnswers(run, { state: "finished", ranks: [0, 1000], incidents, runState: done ? "unhealthy" : "unknown",
+          status: { replica: { covers: { 0: [1, 9], 1000: [1, through] } } } })(path);
+        if (path.endsWith("/" + run)) return { ...answer, ranks: answer.ranks.slice(0, 1), ranks_omitted: 1 };
+        return answer;
+      });
+      const at = (minutes, body) => atFixedClock(NOW + minutes * 60000, body);
+      const { shell, main } = await at(0, () => page.open({ view, run, key: L.incidentKeys(seen)[0] }, { polls: false }));
+      equal(shell.shown().live, true, view);
+      through = 8;
+      await at(9, () => shell.refresh());
+      await at(11, () => shell.refresh());
+      equal(shell.shown().live, true, view + " two minutes since progress");
+      through = 9;
+      await at(12, () => shell.refresh());
+      equal(shell.shown().live, false, view + " finished");
+      check(/Unhealthy|needs a look|NaN/.test(main.textContent), view + " missed the late incident");
+      check(!asked.some((path) => path.endsWith("/1000/report")), "read an omitted report");
+    }
+  }),
+
   "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
     const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
     for (const view of ["run", "runs", "incident"]) {

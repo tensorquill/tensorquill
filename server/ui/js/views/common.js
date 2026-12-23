@@ -1,5 +1,5 @@
 import { h, shape } from "../dom.js";
-import { ago, freshnessWords, isLastKnownText, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
+import { ago, freshnessWords, isLastKnownText, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock } from "../run-data.js";
 
 export function freshness(state, live, note, stale, again) {
@@ -131,7 +131,7 @@ export function readsOn(run, state, status, ranks, again) {
     waits.delete(run);
     return true;
   }
-  const judged = ranks.map((rank) => (rank.report ? rank.report.last_step : null)).join();
+  const judged = judgeProgress(ranks, status);
   if (!again || waits.get(run)?.judged !== judged) waits.set(run, { judged, since: Date.now() });
   return waitsForJudge(ranks, status, Date.now() - waits.get(run).since);
 }

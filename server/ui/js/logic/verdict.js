@@ -3,7 +3,7 @@ import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
-  earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
+  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
@@ -80,15 +80,26 @@ export function runStanding(options) {
   return { look, partial, why, judged, behind, reported, unreported, omitted, runState, stopped, mark, words };
 }
 
+function unlistedSteps(ranks, status) {
+  const listed = new Set((ranks || []).map((rank) => rank.rank));
+  return (status?.ranks || []).filter((entry) => !listed.has(entry.rank) && !entry.attempt_without_steps && Number.isFinite(entry.last_step));
+}
+
 // Whether the judge's last word on a run is still to come: a rank's report does not reach its last stored step, or the status does
 // not hold yet what follows the reports, the ranks judged in the run's state (`ranks_unknown`) and the ranks compared (`covers`).
 export function judgeOwes(ranks, status) {
   const stored = (ranks || []).filter((rank) => typeof rank.last_step === "number");
   if (!stored.every((rank) => reportMatchesAttempt(rank) && rank.report.last_step >= rank.last_step)) return true;
-  const unknown = reasonsOf(status).find((entry) => entry.code === "ranks_unknown");
-  if (unknown && stored.some((rank) => hasCurrentReport(rank) && (unknown.ranks || []).includes(rank.rank))) return true;
+  const unknown = new Set(reasonsOf(status).find((entry) => entry.code === "ranks_unknown")?.ranks);
   const covers = status?.replica?.covers;
-  return stored.some(({ rank, report }) => String(covers?.[rank]) !== [report.attempt ?? 0, report.last_step].join());
+  if (stored.some((rank) => (hasCurrentReport(rank) && unknown.has(rank.rank)) || !coversReport(covers?.[rank.rank], rank.report))) return true;
+  return unlistedSteps(ranks, status).some((entry) => (!entry.capture_stopped && unknown.has(entry.rank)) || !coversReport(covers?.[entry.rank], entry));
+}
+
+export function judgeProgress(ranks, status) {
+  const shown = ranks.map(({ rank, report }) => [rank, report?.attempt, report?.last_step]);
+  const other = unlistedSteps(ranks, status).map(({ rank }) => [rank, status?.replica?.covers?.[rank]]);
+  return JSON.stringify([shown, other]);
 }
 
 export const JUDGE_WAIT_MS = 10 * 60 * 1000;

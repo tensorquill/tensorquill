@@ -969,6 +969,23 @@ export const tests = {
     equal([L.waitsForJudge(behind, null, 0), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS - 1), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS)], [true, true, false]);
   },
 
+  "comparison progress of a rank outside the summary counts only when it stored steps"() {
+    const shown = { rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } };
+    const owes = (mark, more, unknown = []) => {
+      const status = {
+        ranks: [shown, { rank: 1000, attempt: 2, last_step: 9, ...more }],
+        replica: { covers: { 0: [1, 9], 1000: mark } },
+        run_state: { reasons: [{ code: "ranks_unknown", ranks: unknown }] },
+      };
+      return L.judgeOwes(L.joinRanks([shown], status), status);
+    };
+    equal([owes([2, 4]), owes([1, 9]), owes(undefined), owes([2, 9]), owes([2, 9], {}, [1000])], [true, true, true, false, true]);
+    equal([owes(null, { last_step: null }, [1000]), owes(null, { attempt_without_steps: true }), owes([2, 9], {}, [1001])],
+      [false, false, false]);
+    const stopped = { capture_stopped: { reason: "disk" } };
+    equal([owes([2, 4], stopped, [1000]), owes([2, 9], stopped, [1000])], [true, false]);
+  },
+
   "the read line never says live while reads fail"() {
     const now = 1_000_000;
     let words = L.freshnessWords({ state: "active", live: true, readMs: now - 3000, now });

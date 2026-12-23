@@ -130,6 +130,10 @@ export function readingSentence(options) {
 
 export { earlierOf, omittedWords, upToDate, withEarlier };
 
+export function coversReport(mark, report) {
+  return Array.isArray(mark) && mark.length === 2 && mark[0] === (report.attempt ?? 0) && mark[1] === report.last_step;
+}
+
 // Accept the judge's comparison only for the exact inputs shown with it.
 export function currentWeighting(status, reports) {
   const replica = status?.replica;
