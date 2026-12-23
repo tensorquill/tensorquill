@@ -149,7 +149,8 @@ def discover_runs(source: str | Path) -> list[dict[str, Any]]:
     a `.jsonl` file per rank, for local files). `source` is a folder of local files, a
     server's store (the folder that holds `runs/`, or `runs/` itself), one run folder of a
     store, or one `.jsonl` file. A folder may hold local files and a store both; a run kept both
-    ways is one entry (`_once`).
+    ways is one entry (`_once`). A run folder given alone has the run ID of the name it was given
+    under, as the store lists it, also when that name is a link to a folder of another name.
 
     `files` keeps one file a rank. A rank whose records are in several files (a restart that
     wrote a file of a name of its own) has the others in `more_files`, by rank, so no file is
@@ -166,7 +167,7 @@ def discover_runs(source: str | Path) -> list[dict[str, Any]]:
     if (source / "runs").is_dir() and not _is_run_folder(source):
         return _once(_local_runs(source), _store_runs(source / "runs"))
     if _is_run_folder(source):
-        folder = source.resolve()
+        folder = Path(os.path.abspath(source))
         return [{"run_id": folder.name, "source": "store", "path": source,
                  "manifest": _manifest.find_manifest(source, folder.name)}]
     return _once(_local_runs(source), _store_runs(source))

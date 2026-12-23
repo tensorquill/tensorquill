@@ -292,3 +292,101 @@ def test_the_mcp_server_compares_a_run_whose_manifest_has_fields_of_the_wrong_ty
     local_pair(tmp_path, {"tags": 7, "created_at": 1_700_000_000, "group": ["a"]})
     answer = tool(Source(tmp_path / "good.rank0.jsonl"), "compare_runs", {"runs": ["good", "bad"]})
     assert [run["run_id"] for run in answer["runs"]] == ["good", "bad"]
+
+
+def server_report(run: str) -> dict:
+    """Rank 0's `incidents.json` as `read_server_report` accepts it, with no incident (as `test_mcp_server.report`)."""
+    thresholds = {name.lower(): value for name, value in vars(ev).items()
+                  if name.isupper() and isinstance(value, (int, float)) and not isinstance(value, bool)}
+    thresholds["below_precision"] = ev.BELOW_PRECISION_SHOWN
+    return {"schema_version": 1, "source": "tensorquill-server", "run_id": run, "rank": 0, "attempt": 1,
+            "last_step": 59, "steps": 60, "rebuilds": 0, "checked": list(ev.SERVER_KINDS), "thresholds": thresholds,
+            "moe_flagged": {"samples": 0, "last_step": None}, "incidents": [], "not_checked": []}
+
+
+def store_run(folder: Path, run: str, name: str | None = None) -> Path:
+    """A run folder as the server leaves it, written by hand: one rank with a current report, the status and the
+    manifest."""
+    parts = folder / "rank=0" / "attempt=1"
+    parts.mkdir(parents=True)
+    (parts / "part-0-59.parquet").write_bytes(b"")
+    (folder / "rank=0" / "incidents.json").write_text(json.dumps(server_report(run)), encoding="utf-8")
+    (folder / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "summary": "finished", "world_size": 1,
+        "ranks": [{"rank": 0, "state": "finished", "last_step": 59}]}), encoding="utf-8")
+    (folder / "run.json").write_text(json.dumps(manifest_of(run, name=name or run)), encoding="utf-8")
+    return folder
+
+
+@pytest.fixture
+def linked_store(tmp_path) -> Path:
+    """`store/runs` with the runs `a` and `b`, and `c`, a link to a run folder kept in another folder beside a run
+    that is not the store's."""
+    runs = tmp_path / "store" / "runs"
+    for run in ("a", "b"):
+        folder = store_run(runs / run, run)
+        look = ev.read_server_report(folder / "rank=0")
+        assert look["state"] == "current", f"update `server_report` in this file: read_server_report says {look['reason']}"
+    store_run(tmp_path / "elsewhere" / "c", "c")
+    store_run(tmp_path / "elsewhere" / "stray", "stray")
+    os.symlink(tmp_path / "elsewhere" / "c", runs / "c")
+    return runs
+
+
+def test_the_mcp_server_started_on_a_linked_run_folder_lists_and_compares_the_runs_beside_the_link(linked_store):
+    source = Source(linked_store / "c")
+    assert source.runs_folder() == linked_store
+    assert source.locate() == ("store", linked_store / "c", None)
+    listed = tool(source, "list_runs")
+    assert listed["folder"] == str(linked_store)
+    assert [row["run_id"] for row in listed["runs"]] == ["a", "b", "c"]
+    compared = tool(source, "compare_runs", {"runs": ["a", "c"]})
+    assert [run["run_id"] for run in compared["runs"]] == ["a", "c"]
+    assert tool(source, "list_incidents")["source"]["run_id"] == "c"
+
+
+def test_a_rank_folder_under_a_linked_run_folder_is_that_run_s_and_its_runs_are_the_link_s(linked_store):
+    source = Source(linked_store / "c" / "rank=0")
+    assert source.locate() == ("store", linked_store / "c", 0)
+    assert source.runs_folder() == linked_store
+    assert [row["run_id"] for row in tool(source, "list_runs")["runs"]] == ["a", "b", "c"]
+
+
+def test_a_rank_folder_that_is_a_link_is_read_by_the_name_it_has_in_its_run_folder(linked_store, tmp_path):
+    moved = tmp_path / "elsewhere" / "blob17"
+    (linked_store / "a" / "rank=0").rename(moved)
+    os.symlink(moved, linked_store / "a" / "rank=0")
+    source = Source(linked_store / "a" / "rank=0")
+    assert source.locate() == ("store", linked_store / "a", 0)
+    assert source.runs_folder() == linked_store
+    assert [row["run_id"] for row in tool(source, "list_runs")["runs"]] == ["a", "b", "c"]
+
+
+def test_a_link_to_a_rank_folder_under_another_name_is_still_read_as_that_rank(linked_store, tmp_path):
+    os.symlink(linked_store / "a" / "rank=0", tmp_path / "shortcut")
+    source = Source(tmp_path / "shortcut")
+    assert source.locate() == ("store", (linked_store / "a").resolve(), 0)
+    assert source.runs_folder() == linked_store.resolve()
+
+
+@pytest.mark.parametrize("inside,given", [("b", "."), ("b/rank=0", "."), ("b/rank=0", ".."), ("b", "../b/rank=0")])
+def test_a_run_folder_given_by_a_relative_path_is_read_as_before(linked_store, monkeypatch, inside, given):
+    monkeypatch.chdir(linked_store / inside)
+    source = Source(given)
+    assert source.runs_folder().resolve() == linked_store.resolve()
+    assert [row["run_id"] for row in tool(source, "list_runs")["runs"]] == ["a", "b", "c"]
+
+
+def test_a_linked_run_folder_has_the_run_id_the_store_lists_it_under_when_it_is_opened_alone(tmp_path):
+    runs = tmp_path / "store" / "runs"
+    store_run(runs / "a", "a")
+    store_run(tmp_path / "elsewhere" / "kept-as", "c", name="see")
+    os.symlink(tmp_path / "elsewhere" / "kept-as", runs / "c")
+    from_store = {row["run_id"]: row for row in tensorquill.list_runs(tmp_path / "store")}
+    assert (from_store["c"]["name"], from_store["c"]["has_manifest"]) == ("see", True)
+    alone = tensorquill.list_runs(runs / "c")
+    assert [(row["run_id"], row["name"], row["has_manifest"]) for row in alone] == [("c", "see", True)]
+    printed = command("runs", str(runs / "c"), "--json")
+    assert printed.returncode == 0, printed.stderr
+    assert [(row["run_id"], row["name"]) for row in json.loads(printed.stdout)] == [("c", "see")]
+    assert [row["run_id"] for row in tool(Source(runs / "c"), "list_runs")["runs"]] == ["a", "c"]

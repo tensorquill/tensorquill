@@ -12,6 +12,7 @@ another `mcp_*` module: every other module of the server imports this one.
 
 from __future__ import annotations
 
+import os
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -43,6 +44,24 @@ DATA_SCALARS = (
 
 
 SERIES_KEPT = 8
+
+
+def _run_folder(path: Path) -> tuple[Path, int | None]:
+    """The run folder a folder of a store belongs to, and the rank when the folder is one rank's.
+
+    A folder is read by the name it was given under, whatever a link in its path points to: a `rank=<n>` folder
+    belongs to the folder it is named in, and any other folder is the run folder itself. Following the links first
+    took a linked run folder's runs from the folder its target is kept in, and a linked `rank=<n>` folder whose
+    target has another name for a run folder. Only a folder whose own name is no rank's is looked up through its
+    links, so a link of another name to a `rank=<n>` folder is still that rank of its target's run. A relative
+    path is completed from the working directory as the system reports it."""
+    given = Path(os.path.abspath(path))
+    own = rank_number(given.name)
+    if own is not None:
+        return given.parent, own
+    real = path.resolve()
+    own = rank_number(real.name)
+    return (real.parent, own) if own is not None else (path, None)
 
 
 class ToolError(Exception):
@@ -177,8 +196,7 @@ class Source:
                 " or the server was started on the wrong path."
             )
         if path.is_dir():
-            own = rank_number(path.resolve().name)
-            return ("store", path.resolve().parent, own) if own is not None else ("store", path, None)
+            return ("store", *_run_folder(path))
         return ("capture" if is_records_path(path) else "evidence"), path, None
 
     def runs_folder(self) -> Path:
@@ -190,8 +208,7 @@ class Source:
         else:
             path = self.path if self.path.exists() else self.path.absolute()
             if path.is_dir():
-                path = path.resolve()
-                folder = path.parent.parent if rank_number(path.name) is not None else path.parent
+                folder = Path(os.path.abspath(_run_folder(path)[0])).parent
             else:
                 folder = path.parent
         if not folder.is_dir():
@@ -286,8 +303,8 @@ class Source:
             if where is None:
                 return None
             kind = "store" if where.is_dir() else "capture"
-            if kind == "store" and rank_number(where.resolve().name) is not None:
-                default_rank, where = rank_number(where.resolve().name), where.resolve().parent
+            if kind == "store" and _run_folder(where)[1] is not None:
+                where, default_rank = _run_folder(where)
             if default_rank is None:
                 default_rank = _judged_rank(document)
         if kind == "capture":
