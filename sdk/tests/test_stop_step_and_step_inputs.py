@@ -399,9 +399,9 @@ def test_record_updates_on_a_session_without_updates_says_so_once_and_never_rais
             session.step()
         assert not session._stopped and session.writer_error is None
         session.close()
-    told = [r.getMessage() for r in caplog.records] if strict else [str(w.message) for w in said]
+    told = _told(r.getMessage() for r in caplog.records) if strict else _told(str(w.message) for w in said)
     assert len(told) == 1 and "record_updates()" in told[0] and "updates=True" in told[0], told
-    assert [str(w.message) for w in said] == ([] if strict else told)
+    assert _told(str(w.message) for w in said) == ([] if strict else told)
     records = _records(path)
     assert [r["step"] for r in records] == [0, 1, 2]
     assert all("update_rms" not in r and "update_not_read" not in r for r in records)
