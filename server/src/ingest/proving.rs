@@ -1508,18 +1508,15 @@ impl Ingest {
         self.read_candidates(attempt, key, named, held, recent).await
     }
 
-    /// Whether the buffer or the store holds the row `(attempt, key)` of `family` under another hash than `sent`, the
-    /// hash of a row at or below the attempt's watermark: `judge` will count that row a conflict of changed bytes,
-    /// which leaves the attempt no receipt and no moved line in the row's file. False when the copy held has the hash
-    /// sent or none, is not found or cannot be read. The lookup is `judge`'s (`find_stored`), made before the batch's
-    /// sessions are placed: the proofs it reads are those `judge` then finds held (`Proofs::recent`).
-    pub(super) async fn holds_other_bytes(
+    /// Ask the same buffer and store as `judge` whether this row at or below the watermark
+    /// is a changed copy or a late arrival. A gap still has a receipt from an earlier send.
+    pub(super) async fn rejected_copy(
         &self,
         key: &Key,
         attempt: i64,
-        family: ObjectFamily,
-        value: i64,
+        (family, value): (ObjectFamily, i64),
         sent: [u8; 32],
+        place: Option<(&str, Place)>,
         buffer: &mut RankBuffer,
     ) -> Result<bool, Status> {
         let RankBuffer {
@@ -1542,10 +1539,13 @@ impl Ingest {
         self.attempt_proof(key, attempt, proofs).await?;
         let Proofs { attempts, recent, .. } = &mut *proofs;
         let held = attempts.get_mut(&attempt).expect("opened above");
-        Ok(match self.find_stored(key, attempt, family, value, held, recent).await? {
-            Found::At(object, at) => object.proofs.rows[at].sha256.is_some_and(|stored| stored != sent),
-            Found::Unreadable(_) | Found::Nothing => false,
-        })
+        Ok(
+            match self.find_stored(key, attempt, family, value, held, recent).await? {
+                Found::At(object, at) => object.proofs.rows[at].sha256.is_some_and(|stored| stored != sent),
+                Found::Nothing => !place.is_some_and(|(source, place)| received(held, source, place)),
+                Found::Unreadable(_) => false,
+            },
+        )
     }
 
     /// The first of `candidates` (stored objects) that holds `(attempt, key)`, read in turn (`find_stored`).

@@ -768,16 +768,14 @@ impl Ingest {
         })
     }
 
-    /// Whether the batch's rows of `attempt` that come before another session's are all copies of rows the buffer or
-    /// the store holds under other bytes: each will be judged a conflict and leave the session no receipt in this
-    /// file, as `stored_before` reads of the part of a file sent before. A new row, a row held under the hash sent,
-    /// and a row with no hash or no copy found each leave it false. The watermarks and proofs read are those the
-    /// batch's rows are then taken and judged with.
-    async fn changed_only(
+    /// Whether the first run of this session consists only of changed copies or late rows.
+    /// Neither gives the file a receipt or a same-bytes moved line for `stored_before` to find on resume.
+    async fn rejected_only(
         &self,
         key: &Key,
         attempt: i64,
         sent: &SelectedRows,
+        source: Option<&str>,
         buffer: &mut RankBuffer,
     ) -> Result<bool, Status> {
         let column = |name: &str| {
@@ -798,10 +796,11 @@ impl Ingest {
                 return Ok(false);
             };
             let value = keys.value(row);
+            let place = source.zip(hashes.as_ref().and_then(|hashes| hashes.place(row)));
             let watermark = self.watermark(key, attempt, family, buffer).await?;
             if watermark.is_none_or(|mark| value > mark)
                 || !self
-                    .holds_other_bytes(key, attempt, family, value, hash, buffer)
+                    .rejected_copy(key, attempt, (family, value), hash, place, buffer)
                     .await?
             {
                 return Ok(false);
@@ -889,7 +888,10 @@ impl Ingest {
             let mut unproven = Vec::new();
             for &attempt in rows.iter().filter(|a| Some(**a) != live && Some(**a) != claim) {
                 if let Some(sent) = sent.filter(|_| order.position(attempt).is_some_and(|at| Some(at) > reached)) {
-                    if self.changed_only(key, attempt, sent, buffer).await? {
+                    if self
+                        .rejected_only(key, attempt, sent, proof.source_id.as_deref(), buffer)
+                        .await?
+                    {
                         unproven.push(attempt);
                     }
                 }

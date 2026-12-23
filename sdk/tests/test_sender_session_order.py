@@ -425,30 +425,34 @@ def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_step
 def test_a_conflict_cannot_place_the_next_session(tmp_path, resume):
     from test_records_folder_sessions import order, owner, stop
 
-    path, other, store = tmp_path / "a.jsonl", tmp_path / "b.jsonl", tmp_path / "store"
-    other.write_text(line(RUN, 1, attempt=200))
-    prefix = line(RUN, 0, attempt=100) + line(RUN, 1, attempt=200, loss=42.0)
-    path.write_text(prefix)
-    with Server(store, tmp_path / "state") as server:
-        assert FlightSender(other, server.endpoint, RUN).close(30)
-        sender = FlightSender(path, server.endpoint, RUN)
-        assert not sender.close(30)  # the store keeps the other file's step 1
-        assert (sender.verdicts["stored"], sender.verdicts["conflict"]) == (1, 1)
-        assert order(store, RUN) == [100, 200]
-        stop(server)
-    if not resume:
-        offset_path(path).unlink()
-    path.write_text(prefix + line(RUN, 2, attempt=300))
-    with Server(store, tmp_path / "state") as server:
-        sender = FlightSender(path, server.endpoint, RUN)
-        assert not sender.close(30)  # the conflict is still the file's
-        assert sender.verdicts_in_file["conflict"] == 1
-        assert sender.verdicts["stored"] == 1
-        assert sender.verdicts["conflict"] == sender.verdicts["replayed"] == int(not resume)
-        assert sender.verdicts["dropped"] == 0
-        stop(server)
-    assert stored(store, RUN) == [0, 1, 2]
-    assert (order(store, RUN), owner(store, RUN)) == ([100, 300, 200], (200, 1))
+    # Step 1 is either a changed copy of the stored step or a late step with no stored copy.
+    for verdict, seed in [("conflict", 1), ("late", 3)]:
+        folder = tmp_path / verdict
+        folder.mkdir()
+        path, other, store = folder / "a.jsonl", folder / "b.jsonl", folder / "store"
+        other.write_text(line(RUN, seed, attempt=200))
+        prefix = line(RUN, 0, attempt=100) + line(RUN, 1, attempt=200, loss=42.0)
+        path.write_text(prefix)
+        with Server(store, folder / "state") as server:
+            assert FlightSender(other, server.endpoint, RUN).close(30)
+            sender = FlightSender(path, server.endpoint, RUN)
+            assert not sender.close(30)
+            assert (sender.verdicts["stored"], sender.verdicts[verdict]) == (1, 1)
+            assert order(store, RUN) == [100, 200]
+            stop(server)
+        if not resume:
+            offset_path(path).unlink()
+        path.write_text(prefix + line(RUN, 2, attempt=300))
+        with Server(store, folder / "state") as server:
+            sender = FlightSender(path, server.endpoint, RUN)
+            assert not sender.close(30)
+            assert sender.verdicts_in_file[verdict] == 1
+            assert sender.verdicts["stored"] == 1
+            assert sender.verdicts[verdict] == sender.verdicts["replayed"] == int(not resume)
+            assert sender.verdicts["dropped"] == 0
+            stop(server)
+        assert stored(store, RUN) == sorted([0, seed, 2])
+        assert (order(store, RUN), owner(store, RUN)) == ([100, 300, 200], (200, seed))
 
     # A conflict at the front of a file is no anchor either: the next session goes where a resumed file puts it.
     path, other, store = tmp_path / "c.jsonl", tmp_path / "d.jsonl", tmp_path / "front"

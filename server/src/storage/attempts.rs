@@ -130,7 +130,7 @@ impl AttemptOrder {
 
     /// Insert the first occurrences of a file's sessions in file order. A late row of an earlier
     /// session cannot move the insertion point backwards. Established entries never move.
-    /// `unproven` are known sessions whose rows here the store holds only under other bytes: no
+    /// `unproven` are known sessions whose rows here are all changed copies or late arrivals: no
     /// receipt will show them in this file, so they move the insertion point no more than a file
     /// resumed after them would.
     pub(crate) fn place_file(
