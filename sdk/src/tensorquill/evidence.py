@@ -56,6 +56,7 @@ from .sink import (
     read_end_marker,
     read_members,
     read_records,
+    records_file_parts,
     records_lines,
     writers_block,
 )
@@ -231,6 +232,7 @@ from .evidence_summary import (
     stopped_stacks_line, compute_at_risk_line, run_compute_at_risk_line,
 )
 from . import evidence_common as _ev_common
+from . import evidence_liveness as _ev_liveness
 from . import evidence_rank as _ev_rank
 from . import evidence_records as _ev_records
 from . import evidence_status as _ev_status
@@ -244,9 +246,30 @@ def _rank_argument(value: str) -> int | str:
     if value == _ev_common.ALL_RANKS:
         return _ev_common.ALL_RANKS
     try:
-        return int(value)
+        rank = int(value)
     except ValueError:
         raise argparse.ArgumentTypeError(f"{value!r} is neither a rank number nor 'all'") from None
+    if rank < 0:
+        raise argparse.ArgumentTypeError(f"{value!r} is not a rank: a rank is 0 or more, or 'all'")
+    return rank
+
+
+def _store_ranks(source: Path, status: Mapping[str, Any] | None) -> list[int]:
+    """The ranks a folder of a server's store has for one look: a `rank=<n>` folder's own; for a run folder, its
+    `rank=<n>` folders and the ranks its status lists or expects (`missing_ranks`, or below `world_size`, as
+    `run_state` reads them), which are read before their first part is stored. Empty for any other folder and for
+    a run folder with neither: nothing says which ranks it has."""
+    own = _ev_records._own_rank(source)
+    if own is not None:
+        return [own]
+    ranks = {_ev_records.rank_number(path.name) for path in _ev_records._rank_dirs(source)}
+    if status is not None:
+        ranks |= {entry.get("rank") for entry in status.get("ranks") or () if isinstance(entry, Mapping)}
+        ranks |= {*_ev_liveness._missing_listed(status), *_ev_liveness._missing_counted(status)}
+        world_size = status.get("world_size")
+        if isinstance(world_size, int) and not isinstance(world_size, bool) and 0 < world_size <= MAX_EXPECTED_RANKS:
+            ranks |= set(range(world_size))
+    return sorted(rank for rank in ranks if isinstance(rank, int) and not isinstance(rank, bool) and rank >= 0)
 
 
 def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -> None:
@@ -409,7 +432,8 @@ def _main() -> None:
     parser.add_argument(
         "--rank",
         type=_rank_argument,
-        help="the rank to read (default: rank 0 for a directory holding several ranks), or 'all' for the all-ranks "
+        help="the rank to read (default for a directory holding several ranks: rank 0, or without --watch the lowest "
+        "rank stored when nothing is stored of rank 0), or 'all' for the all-ranks "
         "view of a run folder in a server's store (runs/<run_id>): one evidence file for every rank, taken from "
         "each rank's incidents.json and the run's watchdog.json, with identical incidents grouped across ranks and "
         "ranks whose report is not current listed as unknown. It reads no part and runs no detector, so it works "
@@ -493,9 +517,15 @@ def _main() -> None:
     rank = args.rank
     announced_rank = False
     if rank is None and args.input.is_dir() and len(list(args.input.glob("rank=*"))) > 1:
-        rank = 0
+        stored = sorted(n for path in _ev_records._rank_dirs(args.input)
+                        if (n := _ev_records.rank_number(path.name)) is not None)
+        rank = 0 if args.watch or not stored or 0 in stored else stored[0]
         announced_rank = True
-        print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
+        if rank:
+            print(f"several ranks here and nothing is stored of rank 0; reading rank {rank}, the lowest stored (choose "
+                  "another with --rank N, or every rank with --rank all)")
+        else:
+            print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
     if args.watch:
         shown: list[str] = []
 
@@ -526,6 +556,15 @@ def _main() -> None:
     every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
+    if whole_file and rank is not None and every and rank not in (
+            in_file := sorted({int(r.get("rank", 0)) for r in every})):
+        parser.error(f"{args.input} has records of rank{'s' if len(in_file) > 1 else ''} "
+                     f"{_ev_common._rank_ranges(in_file, 8)}, not of rank {rank}: choose a rank it has with --rank N")
+    if whole_file and rank is not None and not every and rank != (
+            (named := records_file_parts(args.input)) or (None, 0))[1]:
+        parser.error(f"{args.input} has no record, and "
+                     f"{f'its name says rank {named[1]}' if named else 'a file not named <run_id>.rank<N>.jsonl is read as rank 0'}"
+                     f", not rank {rank}: nothing is written for a rank it is not of")
     records, scalar_only = _ev_records.set_apart_scalars(every)
     held = sorted({int(r.get("rank", 0)) for r in records})
     if whole_file and rank is None and len(held) > 1:
@@ -539,6 +578,12 @@ def _main() -> None:
         parser.error(str(error))
     beside = _ev_status._watchdog_beside(args.input)
     looked = _ev_status.read_status_once(beside)
+    if not whole_file and rank is not None and (here := _store_ranks(args.input, looked)) and rank not in here:
+        parser.error(f"{args.input} has rank{'s' if len(here) > 1 else ''} {_ev_common._rank_ranges(here, 8)}, not rank "
+                     f"{rank}: choose a rank it has with --rank N, or every rank with --rank all")
+    if not whole_file and rank and not every and not _store_ranks(args.input, looked):
+        parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
+                     "rank it is not known to have")
     evidence = _ev_rank.build_evidence(
         records, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,

@@ -189,7 +189,7 @@ def test_a_cut_member_is_one_line_left_out_for_every_whole_file_reader(tmp_path)
     assert evidence.build_evidence(path)["lines_left_out"] == 1
     found, skipped = mcp_server._complete_lines(path)
     assert len(found) == 10 and skipped == 1
-    assert [r["step"] for r in compare._whole_lines(path, 0)] == list(range(10))
+    assert [r["step"] for r in compare._step_records(path, 0)[0]] == list(range(10))
     assert [record["step"] for _, record in runs._file_lines(path)] == list(range(10))
 
 
