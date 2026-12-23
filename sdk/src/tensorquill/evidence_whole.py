@@ -19,13 +19,14 @@ a module after it in the order `evidence.py`'s docstring gives.
 from __future__ import annotations
 
 import math
-from bisect import insort
+from array import array
+from bisect import bisect_left, insort
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
 
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
-from .identity import is_scalar_record
+from .identity import BOUNDS, is_scalar_record
 from . import evidence_records as _ev_records
 from . import evidence_status as _ev_status
 
@@ -349,6 +350,7 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
     not_combined: dict[str, str] = {}
     for rank in sorted(data):
         labels, rows = data[rank]
+        order = {attempt: i for i, attempt in enumerate(labels)}
         for attempt, found in labels.items():
             if found is not None and found["launch"] is not None and found.get("rank") not in (None, rank):
                 not_global.setdefault((found["launch"], rank), {}).setdefault(attempt, [found["rank"], None, None])
@@ -381,7 +383,7 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
             whole = _count(attempt)
             if whole is not None:
                 starts[launch] = min(starts.get(launch, whole), whole)
-                attempts.setdefault(launch, {}).setdefault(rank, set()).add(whole)
+                attempts.setdefault(launch, {}).setdefault(rank, set()).add(order[attempt])
         for attempt, (first, last) in unlabelled.items():
             if attempt in unread_label:
                 run_entries.append(_entry("label_not_read", [rank], f"the store's reader could not read extra_json, where"
@@ -451,9 +453,8 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
 
 def _in_order(launches: Iterable[Any], starts: Mapping[Any, int],
               attempts: Mapping[Any, Mapping[int, set[int]]]) -> list[Any]:
-    """The launches oldest first. Two launches with a rank in both are told apart by that rank's own attempts (the
-    lowest such rank's), each its `init`'s start on its own node's clock, so two nodes' clocks are never compared;
-    two with no rank in common by their lowest attempts, which is all their records say."""
+    """The launches oldest first. Compare the order in which attempts first appeared on the lowest rank in both
+    launches, even if its clock went backwards. Only launches with no rank in common use their lowest timestamps."""
 
     def compare(one: Any, other: Any) -> int:
         common = sorted(set(attempts.get(one, {})) & set(attempts.get(other, {})))
@@ -502,10 +503,10 @@ class RankSlices:
     first came (`labels`) whatever their numbers, then by step. A late row goes to its place among them, so what is held
     is what the same rows leave when they come in order, and no row let go is newer than one held.
 
-    Weights can be checked less often than the window is long, so of the newest attempt's weight checks that left it are
-    kept, until another attempt begins, the newest that refused a slice of each shard group (`refused`, one record a
-    group) and the steps of the newest `STEPS_HELD` that read a norm (`checked`). A rank's own later check does not end
-    its refusal: `newest_whole` looks for one that every rank of the group made."""
+    A refusal can outlive the window. Keep the newest such row per shard group (`refused`) and the exact steps at
+    which this attempt read a weight norm (`checked`, one packed Int64 per check, no values or space for gaps).
+    A rank's own later check cannot prove recovery. Only the same step on every rank can, even if it is followed
+    by many checks on just one rank. Both histories end at the next attempt."""
 
     __slots__ = ("rank", "labels", "rows", "refused", "checked")
 
@@ -514,7 +515,7 @@ class RankSlices:
         self.labels: dict[Any, dict[str, Any] | None] = {}
         self.rows: list[dict[str, Any]] = []
         self.refused: dict[tuple[int, ...], dict[str, Any]] = {}
-        self.checked: set[int] = set()
+        self.checked = array("q")
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         for record in records:
@@ -523,22 +524,28 @@ class RankSlices:
             known = len(self.labels)
             _keep_label(self.labels, record)
             if len(self.labels) > known:  # another attempt begins
-                self.refused, self.checked = {}, set()
+                self.refused, self.checked = {}, array("q")
             order = list(self.labels)
-            insort(self.rows, _slim(record), key=lambda row: (order.index(row["attempt"]), row["step"]))
+            row = _slim(record)
+            insort(self.rows, row, key=lambda row: (order.index(row["attempt"]), row["step"]))
+            step = row["step"]
+            if row["attempt"] == order[-1] and 0 <= step <= BOUNDS["step"][0]:
+                i = (len(self.checked) if not self.checked or step > self.checked[-1]
+                     else bisect_left(self.checked, step))
+                known_step = i < len(self.checked) and self.checked[i] == step
+                if _weights_read(row):
+                    if not known_step:
+                        self.checked.insert(i, step)
+                elif known_step:
+                    self.checked.pop(i)
             if len(self.rows) > STEPS_HELD:
                 self._let_go(self.rows.pop(0))
 
     def _let_go(self, row: dict[str, Any]) -> None:
-        """Keep what the weight check on a row that left the window says: that it read a norm, and what it refused."""
+        """Keep the newest refusal of a weight slice for each group when it leaves the window."""
         attempt, step = row["attempt"], row["step"]
         if attempt != next(reversed(self.labels)) or step == self.rows[0]["step"]:
             return  # of an attempt replaced since, or written again on a row still held
-        self.checked.discard(step)
-        if _weights_read(row):
-            self.checked.add(step)
-        if len(self.checked) > STEPS_HELD:
-            self.checked.remove(min(self.checked))
         self.refused = {group: kept for group, kept in self.refused.items() if kept["step"] != step}
         if row.get("weights_not_read") or ("label_unread" in row and "weight_norms" in row):
             label = self.labels[attempt]  # until it comes, the row is kept under no group
@@ -549,15 +556,20 @@ class RankSlices:
                     self.refused[group] = row
 
 
-def _steps_read(held: RankSlices, rows: Iterable[Mapping[str, Any]], launch: Any) -> set[int]:
-    """The steps of the start `launch` at which a rank's weight check read a norm, still held (in `rows`, resolved) or
-    let go. None of a rank whose records of that start are refused (`rank_not_global`)."""
-    mine = {attempt: label["rank"] for attempt, label in held.labels.items()
-            if label is not None and label["launch"] == launch}
-    if any(rank not in (None, held.rank) for rank in mine.values()):
-        return set()
-    steps = {row["step"] for row in rows if row["attempt"] in mine and _weights_read(row)}
-    return steps | held.checked if next(reversed(held.labels), None) in mine else steps
+def _recovered(checks: list[array[int]], refused: int, complete: set[int]) -> bool:
+    """Did all ranks check again at one step outside the common window? Search only after the refusal."""
+    for step in reversed(min(checks, key=len)):
+        if step <= refused:
+            break
+        if step in complete:
+            continue
+        for steps in checks:
+            i = bisect_left(steps, step)
+            if i == len(steps) or steps[i] != step:
+                break
+        else:
+            return True
+    return False
 
 
 def _of_group(entry: Mapping[str, Any], group: list[int]) -> bool:
@@ -598,8 +610,13 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
         launch = steps[-1]["launch"]
         block["launch"] = launch
         mine = [entry for entry in steps if entry["launch"] == launch]
-        read = {rank: _steps_read(ranks[rank], rows, launch) for rank, (_, rows) in data.items()
-                if rank not in (held_out or {})}
+        read = {}
+        for rank, held in ranks.items():
+            latest = held.labels.get(next(reversed(held.labels), None))
+            if (latest and latest["launch"] == launch and rank not in (held_out or {})
+                    and all(label["rank"] in (None, rank) for label in held.labels.values()
+                            if label and label["launch"] == launch)):
+                read[rank] = held.checked
         for group in sorted({tuple(g["ranks"]) for entry in mine for g in entry["groups"]}):
             ranks_of = list(group)
             made: dict[str, Any] = {"ranks": ranks_of, "step": None, "params": {}}
@@ -618,19 +635,18 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
                 entries.extend(n for n in newest["not_checked"] if _of_group(n, ranks_of))
             if having and having[-1] is not (complete[-1] if complete else None):
                 entries.extend(n for n in having[-1]["not_checked"] if _of_group(n, ranks_of) and n["why"] in MISSING_WHYS)
-            # The steps of the refusals let go, and the newest check every rank made that some rank has let go of.
+            # Read a refusal that left the window together with any peers that still hold the step.
             let_go = {row["step"] for rank in group if rank in ranks for row in ranks[rank].refused.values()}
-            by_all = set.intersection(*(read.get(rank, set()) for rank in group))
-            recovered = max(by_all - {entry["step"] for entry in complete}, default=-1)
             checks = [e for e in past if e["launch"] == launch and e["step"] in let_go] + having
             for entry in sorted(checks, key=lambda e: e["step"], reverse=True):  # at one step, the one let go first
-                if entry["step"] < recovered:
+                refused = any(_of_group(n, ranks_of) and n["why"] == "weights_not_read" for n in entry["not_checked"])
+                if refused and _recovered([read.get(rank, array("q")) for rank in group], entry["step"],
+                                          {e["step"] for e in complete}):
                     break
                 weighed = next((g["params"] for g in entry["groups"] if g["ranks"] == ranks_of), {})
                 weights = {name: item["weight_norm"] for name, item in weighed.items() if "weight_norm" in item}
                 if weights and entry["step"] not in let_go:
                     made["weights"] = {"step": entry["step"], "params": weights}
-                refused = any(_of_group(n, ranks_of) and n["why"] == "weights_not_read" for n in entry["not_checked"])
                 if refused:
                     # A rank is said to have no record there only while every rank's window reaches back to that step.
                     reached = bool(complete) and complete[0]["step"] <= entry["step"]
@@ -638,6 +654,11 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
                         n["why"] in ("weights_not_read", "weight_check_partial") or reached and n["why"] in MISSING_WHYS)]
                 if weights or refused:
                     break
+        # A refusal in a previous attempt still prevents showing an older weight as current. Its reason belongs
+        # to the historical series only, just as when the row has already left the window.
+        previous = {(rank, row["step"]) for rank, (labels, rows) in data.items() for row in rows
+                    if row["attempt"] != next(reversed(labels))}
+        entries[:] = [n for n in entries if n["why"] != "weights_not_read" or (n["ranks"][0], n["step"]) not in previous]
     entries.extend(series["not_checked"])
     return _bounded(block)
 
