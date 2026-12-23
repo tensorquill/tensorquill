@@ -16,13 +16,13 @@ use tokio::sync::Notify;
 
 use super::*;
 
-/// A store in memory that, when asked to, holds the next write of a `watchdog.json` back until it is let through, or
-/// refuses every one.
+/// A store in memory that can pause a lookup or status write, refuse status writes or fail the next status read.
 #[derive(Debug, Default)]
 struct HeldStatus {
     inner: InMemory,
     hold_lookup: AtomicBool,
     hold_next: AtomicBool,
+    refuse_read: AtomicBool,
     refuse: AtomicBool,
     came: Notify,
     through: Notify,
@@ -62,6 +62,12 @@ impl ObjectStore for HeldStatus {
         self.inner.put_multipart_opts(at, opts).await
     }
     async fn get_opts(&self, at: &StorePath, opts: GetOptions) -> object_store::Result<GetResult> {
+        if at.filename() == Some("watchdog.json") && self.refuse_read.swap(false, Ordering::SeqCst) {
+            return Err(object_store::Error::Generic {
+                store: "HeldStatus",
+                source: "cannot read the last status".into(),
+            });
+        }
         self.inner.get_opts(at, opts).await
     }
     fn delete_stream(
@@ -248,6 +254,27 @@ async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     ingest.put_cross_rank(run, cross_rank()).await.unwrap();
     let status = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(status["duplicate_batches"], duplicates());
+}
+
+#[tokio::test]
+async fn a_failed_comparison_lookup_leaves_a_forgotten_run_unheld() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "forgotten");
+    let (ingest, storage) = one_rank(&store, run, true).await;
+    ingest.write_watchdog().await;
+    let again = Ingest::new(
+        storage,
+        IngestConfig {
+            judge_intake: true,
+            let_go_runs: 0,
+            ..let_go_config()
+        },
+    );
+    again.restore_watchdog().await.unwrap();
+    assert_eq!(again.runs_held(), 0);
+    store.refuse_read.store(true, Ordering::SeqCst);
+    assert_eq!(again.put_cross_rank(run, cross_rank()).await.unwrap_err().status, 503);
+    assert_eq!(again.runs_held(), 0);
+    again.put_cross_rank(run, cross_rank()).await.unwrap();
 }
 
 /// A pass queued during a write sees only the last accepted object, even if it started building its

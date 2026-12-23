@@ -396,8 +396,6 @@ impl Ingest {
             ));
         }
         let key = folder_key(run_id, rank).map_err(|_| no_part())?;
-        // Keep the run and its status turn from being evicted during the write.
-        let _buffer = self.buffer(&key);
         if let Err(error) = self.recall(&key).await {
             crate::say_err!(
                 "tensorquill-server: the judge's cross-rank object of {run_id} is not held: the run's status is not read: {}",
@@ -408,6 +406,8 @@ impl Ingest {
         if self.watchdog.rank_keys(run_id).is_empty() && !self.remembered_let_go(&key) {
             self.take_up_unwatched(run_id).await.map_err(store_refusal)?;
         }
+        // Keep the run and its status turn from being evicted during the write.
+        let _buffer = self.buffer(&key);
         self.told(&key, Comeback::Same, || ());
         let candidate = Comparison {
             version: self.next_intake_version(),
