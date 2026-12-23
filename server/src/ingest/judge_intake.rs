@@ -31,7 +31,7 @@
 //! its finished state). A report of a run with no status this server knows of (the status file off) is stored and
 //! not held: nothing would read it. A cross-rank object is kept in no other file, so a run this server holds nothing
 //! of is taken up from what is stored of it and its status written with the object; with the status file off the
-//! object is kept nowhere.
+//! object is refused.
 
 use std::sync::atomic::Ordering;
 
@@ -243,8 +243,8 @@ impl Ingest {
     }
 
     /// I6: the run's cross-rank object (checked), held and written into every status of the run, the first of them
-    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the object is
-    /// held, and written by the next pass that can. A run with no part stored is `404`.
+    /// before this returns: no other file holds the object. A status that cannot be written is `503`; the judge
+    /// must give the object again. A run with no part stored is `404`.
     async fn take_cross_rank(&self, run_id: &str, object: Value) -> Result<(), Refusal> {
         if let Some(refusal) = self.intake_refusal() {
             return Err(refusal);
@@ -275,7 +275,16 @@ impl Ingest {
         }
         let rank = with_part.ok_or_else(no_part)?;
         self.stored_as_named(run_id)?;
+        if self.config.watchdog_interval.is_zero() {
+            return Err(Refusal::new(
+                503,
+                "watchdog_disabled",
+                "the server cannot store a comparison with watchdog.json turned off",
+            ));
+        }
         let key = folder_key(run_id, rank).map_err(|_| no_part())?;
+        // Keep the run and its status turn from being evicted during the write.
+        let _buffer = self.buffer(&key);
         if let Err(error) = self.recall(&key).await {
             crate::say_err!(
                 "tensorquill-server: the judge's cross-rank object of {run_id} is not held: the run's status is not read: {}",
@@ -286,17 +295,9 @@ impl Ingest {
         if self.watchdog.rank_keys(run_id).is_empty() && !self.remembered_let_go(&key) {
             self.take_up_unwatched(run_id).await.map_err(store_refusal)?;
         }
-        let version = self.next_intake_version();
-        self.told(&key, Comeback::Same, || {
-            if self.watchdog.rank_keys(run_id).is_empty() {
-                return;
-            }
-            let mut intake = locked(&self.intake);
-            let run = intake.entry(run_id.to_string()).or_default();
-            run.cross_rank = Some((version, object));
-            run.given = true;
-        });
-        if !self.status_written(run_id).await {
+        self.told(&key, Comeback::Same, || ());
+        let candidate = (self.next_intake_version(), object);
+        if !self.status_written(run_id, Some(candidate)).await {
             return Err(store_unavailable());
         }
         Ok(())
@@ -402,15 +403,13 @@ impl Ingest {
     /// `ranks_compared` always, `replica` and `duplicate_batches` when they are objects (omitted when null, as
     /// a status with no cross-rank object omits them), and the status's `incidents` again when
     /// `duplicate_batches` is one; the keys the server does not read, when there are any, together under
-    /// `cross_rank_unread`; `replica_version` is the object's version, for the status's signature. False
-    /// when the intake holds none for the run.
-    pub(super) fn cross_rank_into(&self, run_id: &str, status: &mut Value) -> bool {
-        if !self.config.judge_intake {
-            return false;
-        }
+    /// `cross_rank_unread`; `replica_version` is the object's version, for the status's signature.
+    /// Only the judge's own write can see a comparison before it is accepted.
+    pub(super) fn cross_rank_into(&self, run_id: &str, status: &mut Value, candidate: Option<&(u64, Value)>) {
         let intake = locked(&self.intake);
-        let Some((version, object)) = intake.get(run_id).and_then(|run| run.cross_rank.as_ref()) else {
-            return false;
+        let Some((version, object)) = candidate.or_else(|| intake.get(run_id)?.cross_rank.as_ref()) else {
+            status["ranks_compared"] = json!([]);
+            return;
         };
         if object["replica"].is_object() {
             status["replica"] = object["replica"].clone();
@@ -431,7 +430,6 @@ impl Ingest {
         if !unread.is_empty() {
             status[UNREAD] = Value::Object(unread);
         }
-        true
     }
 }
 
