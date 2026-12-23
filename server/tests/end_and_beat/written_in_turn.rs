@@ -24,6 +24,7 @@ struct HeldStatus {
     hold_next: AtomicBool,
     refuse_read: AtomicBool,
     refuse: AtomicBool,
+    fail_after_put: AtomicBool,
     came: Notify,
     through: Notify,
 }
@@ -46,13 +47,23 @@ impl ObjectStore for HeldStatus {
             self.came.notify_one();
             self.through.notified().await;
         }
-        if at.filename() == Some("watchdog.json") && self.refuse.load(Ordering::SeqCst) {
+        if at.filename() == Some("watchdog.json")
+            && self.refuse.load(Ordering::SeqCst)
+            && !self.fail_after_put.load(Ordering::SeqCst)
+        {
             return Err(object_store::Error::Generic {
                 store: "HeldStatus",
                 source: "refused".into(),
             });
         }
-        self.inner.put_opts(at, body, opts).await
+        let result = self.inner.put_opts(at, body, opts).await?;
+        if at.filename() == Some("watchdog.json") && self.fail_after_put.swap(false, Ordering::SeqCst) {
+            return Err(object_store::Error::Generic {
+                store: "HeldStatus",
+                source: "sync failed after replacement".into(),
+            });
+        }
+        Ok(result)
     }
     async fn put_multipart_opts(
         &self,
@@ -254,6 +265,42 @@ async fn a_cross_rank_object_whose_status_is_not_written_is_not_taken() {
     ingest.put_cross_rank(run, cross_rank()).await.unwrap();
     let status = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(status["duplicate_batches"], duplicates());
+}
+
+#[tokio::test]
+async fn a_failed_sync_does_not_leave_a_refused_comparison_on_the_store() {
+    for outage in [true, false] {
+        let (store, run) = (Arc::new(HeldStatus::default()), "lost-reply");
+        let (ingest, storage) = one_rank(&store, run, true).await;
+        let previous = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null,"later":"old"});
+        ingest.put_cross_rank(run, previous).await.unwrap();
+        store.fail_after_put.store(true, Ordering::SeqCst);
+        store.refuse.store(outage, Ordering::SeqCst);
+        assert_eq!(ingest.put_cross_rank(run, cross_rank()).await.unwrap_err().status, 503);
+        let check = |status: Value| {
+            assert_eq!(status["ranks_compared"], json!([0]));
+            assert_eq!(status["cross_rank_unread"], json!({"later":"old"}));
+            assert!(status.get("duplicate_batches").is_none());
+        };
+        check(ingest.watchdog_statuses()[run].clone());
+        if outage {
+            store.refuse.store(false, Ordering::SeqCst);
+            ingest.write_watchdog().await;
+        }
+        check(storage.read_status(run).await.unwrap().unwrap());
+        ingest.stop([]).await.unwrap();
+        let again = Ingest::new(
+            storage.clone(),
+            IngestConfig {
+                judge_intake: true,
+                ..let_go_config()
+            },
+        );
+        again.restore_watchdog().await.unwrap();
+        again.put_report(run, 0, report(run, None)).await.unwrap();
+        again.write_watchdog().await;
+        check(storage.read_status(run).await.unwrap().unwrap());
+    }
 }
 
 #[tokio::test]

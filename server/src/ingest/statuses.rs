@@ -330,6 +330,20 @@ impl Ingest {
         }
         if let Err(error) = self.write_status_made(run_id, status, made, candidate.as_ref()).await {
             crate::say_err!("tensorquill-server: cannot write the watchdog status of {run_id}: {error}");
+            if candidate.is_some() {
+                // A failed directory sync can leave the new file visible. Repair it in this turn,
+                // with the last accepted comparison. On a continuing outage the next pass must write.
+                locked(&self.written).remove(run_id);
+                let now = Instant::now();
+                if let Some((_, status)) = self.watchdog.status_of(run_id, now) {
+                    match self.write_status_made(run_id, status, now, None).await {
+                        Ok(_) => *last = Some(now),
+                        Err(error) => crate::say_err!(
+                            "tensorquill-server: cannot restore the accepted comparison of {run_id}: {error}"
+                        ),
+                    }
+                }
+            }
             return false;
         }
         if let Some(candidate) = candidate {
