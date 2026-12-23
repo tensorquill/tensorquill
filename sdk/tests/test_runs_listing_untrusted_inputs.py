@@ -222,6 +222,54 @@ def test_a_run_of_one_rank_and_of_two_reads_its_evidence_files_run_state_alike(t
     assert listed_state(tmp_path, ranks, **changed) == listed
 
 
+HEALTHY, NUMBER = {"state": "healthy", "reasons": []}, {"state": "healthy", "reasons": 7}
+NO_STEPS = [reason("unknown", "no_steps")]
+
+# What every rank's evidence file holds, what is beside it (a stop notice, or records newer than the file), and the
+# row's state, incidents and freshness reason for one rank and for two.
+BESIDE = [
+    ("a whole healthy beside an invariant, capture stopped", {"run_state": HEALTHY}, "stop", ("unhealthy", BOTH, None)),
+    ("reasons that are a number beside an invariant, capture stopped", {"run_state": NUMBER}, "stop",
+     ("unhealthy", BOTH, None)),
+    ("reasons that are a number, capture stopped", {"run_state": NUMBER, "incidents": []}, "stop", ("unknown", {}, None)),
+    ("a whole healthy with nothing listed, capture stopped", {"run_state": HEALTHY, "incidents": []}, "stop",
+     ("unknown", {}, None)),
+    ("a whole healthy beside an invariant, records newer", {"run_state": HEALTHY}, "newer",
+     ("unhealthy", BOTH, "records_newer")),
+    ("reasons that are a number beside an invariant, records newer", {"run_state": NUMBER}, "newer",
+     ("unhealthy", BOTH, "records_newer")),
+    ("reasons that are a number, records newer", {"run_state": NUMBER, "incidents": []}, "newer",
+     ("unknown", {}, "records_newer")),
+    ("a whole healthy with nothing listed, records newer", {"run_state": HEALTHY, "incidents": []}, "newer",
+     ("healthy", {}, "records_newer")),
+    ("a whole run_state that judged no step", {"run_state": {"state": "unknown", "reasons": NO_STEPS}}, None,
+     ("unknown", None, "nothing_judged")),
+    ("a run_state with no state that judged no step", {"run_state": {"reasons": NO_STEPS}}, None,
+     ("unknown", None, "nothing_judged")),
+]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("changed,beside,listed", [case[1:] for case in BESIDE], ids=[case[0] for case in BESIDE])
+def test_a_stop_notice_and_newer_records_are_still_told_beside_such_an_evidence_file(tmp_path, ranks, changed, beside,
+                                                                                     listed):
+    from tensorquill import sink
+
+    for rank in range(ranks):
+        capture = write(tmp_path / f"old.rank{rank}.jsonl", records("old", rank))
+        if beside == "stop":
+            assert sink.write_stop_notice(capture, run_id="old", rank=rank, attempt=1, reason="sink_error", step=119)
+        put_evidence(capture, older_evidence("old", rank, **changed))
+        if beside == "newer":
+            os.utime(capture, (capture.stat().st_atime, capture.stat().st_mtime + 60))
+    before = {path.name: path.read_bytes() for path in tmp_path.glob("*.evidence.json")}
+    row = rows_of(tmp_path)["old"]
+    assert (row["run_state"], row["incidents"], (row.get("freshness") or {}).get("why")) == listed
+    assert row["end"].get("capture_stopped_ranks") == (list(range(ranks)) if beside == "stop" else None)
+    assert row["last_step"] == 119
+    assert {path.name: path.read_bytes() for path in tmp_path.glob("*.evidence.json")} == before
+
+
 def test_two_ranks_of_evidence_written_here_are_still_listed_healthy(tmp_path):
     for rank in (0, 1):
         capture = write(tmp_path / f"two.rank{rank}.jsonl", records("two", rank))
