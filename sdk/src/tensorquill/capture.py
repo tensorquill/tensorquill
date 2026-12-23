@@ -1422,7 +1422,7 @@ class Session:
                 ))
             if self._probe_fn is not None:
                 for block in plan.probe_blocks:
-                    self._handles += install_probe_hooks([block], self._probe_state)
+                    install_probe_hooks([block], self._probe_state, self._handles)
                 self._probe_state.blocks = list(plan.probe_blocks)
                 head = plan.head[0]
                 if head is not None:

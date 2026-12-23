@@ -882,3 +882,29 @@ def test_steps_made_with_no_optimizer_at_work_and_modules_the_user_listed_name_n
     [entry] = [item for item in evidence["not_checked"] if item.get("check") == "layers"]
     assert entry["coverage"] == "none" and entry["modules"] == ["0", "2"]
     assert evidence["run_state"]["state"] == "degraded"
+
+
+def test_an_init_that_fails_between_a_probe_blocks_two_hooks_takes_the_first_off():
+    """The probe puts a pre-hook and then a hook on each block. A block that takes the first and refuses the
+    second ends `init` with that error and leaves no hook of the session's on any module, the pre-hook just
+    put on among them; the user's own hooks on that block stay as they were."""
+    torch.manual_seed(0)
+    model = Net()
+    block = model.blocks[1]
+    block.register_forward_pre_hook(lambda module, args: None)
+    block.register_forward_hook(lambda module, args, output: None)
+    mine = _hook_tables(model)
+    register, pre_hooks_on = block.register_forward_hook, []
+
+    def refuse_the_probes(*args: object, **kwargs: object) -> object:
+        pre_hooks_on.append(len(block._forward_pre_hooks))
+        if len(pre_hooks_on) == 2:
+            raise _Refuses("no hook here")
+        return register(*args, **kwargs)
+
+    block.register_forward_hook = refuse_the_probes  # type: ignore[method-assign]
+    with pytest.raises(_Refuses):
+        _open(model, probe=torch.randn(3, 8), probe_every=1)
+    del block.register_forward_hook
+    assert pre_hooks_on == [1, 2]  # the layer hook went on; the probe's pre-hook was on when its hook was refused
+    assert _hook_tables(model) == mine
