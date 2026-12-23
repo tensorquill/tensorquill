@@ -12,7 +12,7 @@ child's environment only, passes the server's own lines through unchanged, and r
 this process.
 
 What a report holds (`report_from_evidence`) is what the retired Rust detectors' report held, made from
-`RankJudge.evidence()`, with `"engine": "python"` more, and each incident's `sentence` and `proven`, which readers
+`RankJudge.evidence()`, with `"engine": "python"` and `judge_revision` more, and each incident's `sentence` and `proven`, which readers
 of the evidence leave out. Read back through `read_server_report` and `_report_evidence` it gives the evidence `build_evidence` gives on the same
 records, but for the keys a report never carried (the per-step samples, the weight trends, the router names
 and sizes and `top_k`, `superseded_rows`, one rank's own `replica`, `memory` in one rank's view,
@@ -102,6 +102,10 @@ INSTALL_HINT = "pip install --force-reinstall tensorquill"
 BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set {BINARY_ENV} to its "
               "server/target/release/tensorquill-server")
 PROTOCOL = 8
+# Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
+# from a report that lost them later. A change in judgment must advance both marks together.
+_JUDGE_REVISION = 1
+_WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
 
@@ -430,6 +434,7 @@ def report_from_evidence(
         "schema_version": 1,
         "source": "tensorquill-server",
         "engine": ENGINE,
+        "judge_revision": _JUDGE_REVISION,
         "run_id": evidence.get("run_id"),
         "rank": evidence.get("rank"),
         "attempt": attempt,
@@ -605,8 +610,18 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
     return best_doc, best_body, total - len(best_doc["incidents"])
 
 
+def _report_revision(report: Mapping[str, Any]) -> int:
+    """The mark for the incidents actually sent, after any reductions to fit the report."""
+    if any(isinstance(i, dict) and i.get("kind") in _ev_common._BATCH_KINDS and "batch" not in i
+           for i in report.get("incidents") or ()):
+        return _WITHOUT_BATCHES
+    return _JUDGE_REVISION
+
+
 def report_body(document: Mapping[str, Any]) -> bytes:
     """A report or a cross-rank object as the bytes of one PUT: strict JSON in UTF-8, made safe by `wire_safe`."""
+    if document.get("judge_revision") == _JUDGE_REVISION and _report_revision(document) == _WITHOUT_BATCHES:
+        document = {**document, "judge_revision": _WITHOUT_BATCHES}
     return json.dumps(wire_safe(document), ensure_ascii=False, allow_nan=False, separators=(",", ":")).encode("utf-8")
 
 
@@ -1488,7 +1503,7 @@ class Judge:
     64 MiB is sent without the replica comparison, its `replica` saying under `not_made` that it was not made.
 
     At the first look a rank whose stored report is current (`read_server_report`, with this judge's thresholds)
-    is left alone (J4); once a part is added it is judged from its first part, once.
+    and of this judge's revision is left alone (J4); once a part is added it is judged from its first part, once.
 
     A PUT that fails is tried again at the next look; `409 report_before_held` drops the rank's state, so it is
     judged again from its first part; `409 report_ahead_of_store` (the listing raced the store) is tried again
@@ -1690,11 +1705,11 @@ class Judge:
             state = self.ranks[(run, rank)] = _Rank()
             asked = {name: value for name, value in self.options.items() if value is not None}
             look = _ev_status.read_server_report(folder, **asked) if self.looks == 0 and names else None
-            # A legacy report can still be read. Recover missing attribution once from the original rows.
-            if look is not None and look["state"] == "current" and not any(
-                isinstance(i, dict) and i.get("kind") in _ev_common._BATCH_KINDS and "batch" not in i
-                for i in look["report"]["incidents"]
-            ):
+            # A legacy report can still be read. Recover missing attribution once from the original rows, and judge them
+            # again once where a judge of another revision made the report.
+            if (look is not None and look["state"] == "current"
+                    and type(revision := look["report"].get("judge_revision")) is int
+                    and revision == _report_revision(look["report"])):
                 state.skipped, state.skipped_at = set(names), tuple(look["stored"])
                 state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
                 if state.waits_end:
@@ -1910,6 +1925,10 @@ class Judge:
             state.pending = False
             self._said.pop(("put", run, rank), None)
         elif status == 409 and code == "report_before_held":
+            if state.waits_at is not None:
+                # The unreadable part, not a concurrent writer, accounts for the shorter prefix. Retry that part.
+                state.pending = False
+                return
             state.drop()
             self._say(("put", run, rank), f"{where}: the server holds a later report ({message}); judged again"
                       " from its first part")
@@ -1919,10 +1938,11 @@ class Judge:
 
     def made_with(self) -> dict[str, Any]:
         """What the cross-rank functions read besides the records (`compare_replicas`'s `tolerance`, the judge's
-        `drift_tolerance`; `detect_duplicate_batches`'s window, a constant): part of the object's mark."""
+        `drift_tolerance`; `detect_duplicate_batches`'s window, a constant), and the judge's revision: part of the
+        object's mark."""
         return {"drift_tolerance": self.tolerance, "duplicate_window": DUPLICATE_WINDOW, "columns_not_read": 8,
                 "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "batch_plan": 1,
-                "whole_norms": _ev_whole.WHOLE_VERSION}
+                "whole_norms": _ev_whole.WHOLE_VERSION, "judge_revision": _JUDGE_REVISION}
 
     def _object_covers_reports(self, run: str, run_folder: Path) -> bool:
         """At the first look: whether the run's status holds a cross-rank object whose mark is what this judge would
@@ -1939,7 +1959,9 @@ class Judge:
         if not isinstance(replica, Mapping) or not isinstance(replica.get("covers"), Mapping):
             return False
         made_with = replica.get("made_with")
-        if not isinstance(made_with, Mapping) or set(made_with) != set(self.made_with()) or not all(
+        if not isinstance(made_with, Mapping) or type(made_with.get("judge_revision")) is not int:
+            return False
+        if set(made_with) != set(self.made_with()) or not all(
                 _ev_thresholds._same_threshold(value, made_with[name]) for name, value in self.made_with().items()):
             return False
         return {str(k): list(v) if isinstance(v, list) else v for k, v in replica["covers"].items()} == expected
