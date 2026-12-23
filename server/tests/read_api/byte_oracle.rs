@@ -399,6 +399,7 @@ async fn fill(dir: &FsPath, storage: &Storage) {
             })
             .collect(),
         on_disk: true,
+        end: None,
     };
     storage.write_attempts(RUN, 0, &order(&[1, 2])).await.unwrap();
     storage.write_attempts(RUN, 1, &order(&[1])).await.unwrap();
