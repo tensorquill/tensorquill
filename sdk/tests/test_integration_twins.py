@@ -30,6 +30,11 @@ def comparable_records(path):
     return rows
 
 
+def exact(rows):
+    """Each record's JSON text: comparing the dicts would accept true in place of 1."""
+    return [json.dumps(row, sort_keys=True) for row in rows]
+
+
 def assert_same_records(actual, plain):
     rows = comparable_records(actual)
     expected = comparable_records(plain)
@@ -71,6 +76,50 @@ def compare_training(tmp_path, integration, *, extra=False):
     return assert_same_records(actual, plain) if extra else assert_same_training(actual, plain)
 
 
+def compare_weights(tmp_path, integration):
+    """AdamW with its update sizes and a weight check at every step: a clean pair, a pair where each loop is refused
+    the norm of `net.weight` at step 1, then a clean pair again, all in one process."""
+    from tensorquill import build_evidence
+
+    worker = Path(__file__).with_name("_weight_training.py").resolve()
+    path = os.pathsep.join([str(worker.parents[1] / "src"), os.environ.get("PYTHONPATH", "")])
+    tmp_path.mkdir()
+    subprocess.run([sys.executable, worker, integration, tmp_path], cwd=tmp_path, env=dict(os.environ, PYTHONPATH=path),
+                   check=True, timeout=120)
+    files = {case: [tmp_path / case / side / "twins.rank0.jsonl" for side in ("integration", "plain")]
+             for case in ("clean", "refused", "again")}
+    clean, refused, again = (assert_same_training(*pair) for pair in files.values())
+    assert exact(again) == exact(clean)
+    for row in clean:
+        assert set(row["weight_norms"]) == set(row["update_rms"]) == {"net.weight", "net.bias"}
+        assert row["weight_dtypes"] == {"float32": 2} and "weights_not_read" not in row
+    assert [row.get("weights_unchanged") for row in clean] == [None, [], []]
+    # AdamW's first update moves every element by the learning rate.
+    assert clean[0]["update_rms"] == pytest.approx({"net.weight": 0.01, "net.bias": 0.01}, rel=1e-4)
+
+    # The refusal hides one norm, the one PyTorch still gives there, and changes nothing else in the three records.
+    reason = "weight norm reduction raised NotImplementedError"
+    norm = clean[1]["weight_norms"].pop("net.weight")
+    hidden = json.loads((tmp_path / "refused.json").read_text())
+    assert {side: set(norms) for side, norms in hidden.items()} == {"plain": {norm}, "integration": {norm}}
+    clean[1]["weights_not_read"] = {"net.weight": reason}
+    assert exact(refused) == exact(clean)
+
+    for case, pair in files.items():
+        for file in pair:
+            evidence = build_evidence(file)
+            check = evidence["kind_checks"]["stalled_weights"]
+            gaps = [gap for gap in evidence.get("not_checked", []) if gap.get("check") == "weight_norms"]
+            assert evidence["kind_checks"]["update_spike"]["value"] == "checked"
+            if case != "refused":
+                assert check["value"] == "checked" and not gaps
+                continue
+            gap, = gaps
+            assert gap["step"] == 1 and gap["parameters"] == ["net.weight"] and reason in gap["reason"]
+            assert check["value"] == "unavailable" and check["reason"] == gap["reason"]
+            assert evidence["run_state"]["state"] == "degraded"
+
+
 def test_lightning_records_match_the_plain_loop(tmp_path):
     if find_spec("lightning") is None:
         pytest.skip("Lightning is not installed")
@@ -84,6 +133,7 @@ def test_lightning_records_match_the_plain_loop(tmp_path):
     assert [r["checkpoint"]["save"]["folder"] for r in extra if "checkpoint" in r] == [str(tmp_path / "extended" / "save")]
     assert [r["scalars"] for r in extra if "seq" in r] == [
         {"trainer/score": 1.}, {"trainer/score": 3.}, {"trainer/score": 5.}, {"trainer/validation": 2.5}]
+    compare_weights(tmp_path / "weights", "lightning")
 
 
 def test_accelerate_records_match_the_plain_loop(tmp_path):
@@ -97,6 +147,7 @@ def test_accelerate_records_match_the_plain_loop(tmp_path):
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in rows)
     unbound = compare_training(tmp_path, "accelerate")
     assert all("microbatches" not in r and "step_skipped" not in r for r in unbound)
+    compare_weights(tmp_path / "weights", "accelerate")
 
 
 def test_hugging_face_trainer_records_match_the_plain_loop(tmp_path):
@@ -118,6 +169,7 @@ def test_hugging_face_trainer_records_match_the_plain_loop(tmp_path):
     steps = [r for r in extra if "seq" not in r]
     assert [r["microbatches"] for r in steps] == [2, 2, 1]
     assert steps[-1]["checkpoint"]["save"]["folder"] == str(tmp_path / "extended" / "save" / "checkpoint-3")
+    compare_weights(tmp_path / "weights", "trainer")
 
 
 def test_transformers_flash_binding(monkeypatch):
@@ -222,6 +274,10 @@ def test_torchtitan_records_match_the_plain_loop(tmp_path, freq):
     subprocess.run([sys.executable, worker, tmp_path, str(freq)], cwd=tmp_path, env=env,
                    check=True, timeout=120)
     rows = assert_same_records(tmp_path / "actual.jsonl", tmp_path / "plain.jsonl")
+    if freq == 1:  # the metrics interval plays no part in a weight check
+        from _extra_weight_checks import check_refused_weight, titan_run
+
+        check_refused_weight(tmp_path / "weights", "layers.0.weight", titan_run)
     steps = [r for r in rows if "seq" not in r]
     assert [r["step"] for r in steps] == [1, 2, 3]
     assert [r["scalars"]["train/loss"] for r in steps] == [2., 1.5, 1.125]

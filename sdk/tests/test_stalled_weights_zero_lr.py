@@ -1,15 +1,19 @@
 """`stalled_weights` under a learning rate of 0 (the audit of Dec 13, 2026): a weight check whose interval had every
 recorded rate at 0 is passed over, its streaks start again, and `not_checked` says so (`zero_lr`). Real SGD loops on the
-CPU and CUDA, and records written by hand where the edges of the interval are the point.
+CPU and CUDA, and records written by hand where the edges of the interval are the point. After a refused check the
+interval starts at the next norm read, which is what the check after it is compared with.
 """
 
 from __future__ import annotations
 
+import pytest
 import torch
 
 import tensorquill as tq
 from tensorquill import evidence as ev
 from test_rank_judge import _hold_the_prefix_rule
+from test_weight_norm_refusal import REASON, _fault
+from test_weight_observation_parity import _given
 
 
 def _loop(rates, steps=210, groups=None, device="cpu"):
@@ -133,3 +137,69 @@ def test_a_zero_rate_holds_the_prefix_rule():
     assert _hold_the_prefix_rule("edge", edge, sizes=(1, 7, "all"), every=7) > 0
     mixed = _hand(lambda s: 0.1 if s % 50 == 1 else 0.0)
     assert _hold_the_prefix_rule("mixed", mixed, sizes=(1, 7, 64, "all"), every=7) > 0
+
+
+def _cooled(blocked, refused=(), between=(0.0, 0.0)):
+    """The records of 18 SGD steps on one float32 weight that starts at 1 and has a gradient of 1, its norm read on
+    every second step from step 1 except those in `refused`. The rate is 0.02 to step 9, `between` on steps 10 and 11,
+    then 1e-12, whose update rounds away: the weight changes to step 9 and not after it."""
+    rates = [0.02] * 10 + [*between] + [1e-12] * 6
+    model, sink = torch.nn.Linear(1, 1, bias=False), tq.MemorySink()
+    torch.nn.init.ones_(model.weight)
+    opt = torch.optim.SGD(model.parameters(), lr=rates[0])
+    with tq.init(model, sink=sink, layers=(), grads=1, weights=2, heartbeat_seconds=None, stack_seconds=None):
+        for step, rate in enumerate(rates):
+            opt.param_groups[0]["lr"] = rate
+            opt.zero_grad()
+            model(torch.ones(1, 1)).sum().backward()
+            if step in refused:
+                blocked.add(model.weight.data_ptr())
+            opt.step()
+            blocked.clear()
+    assert [row["lr"] for row in sink.records] == [[rate] for rate in rates]
+    return sink.records
+
+
+@pytest.mark.parametrize("reasons", ["kept", "lost"])
+def test_rates_before_the_first_norm_after_a_refusal_do_not_count_in_the_next_interval(monkeypatch, reasons):
+    """The check of step 7 is refused, so the norm of step 9 is compared with nothing and that of step 11 with it. Both
+    rates since step 9 are 0: the check of step 11 is passed over and the stall raised at step 17, as with every norm
+    read. Neither the refused check nor that of step 9 is counted as judged or passed over."""
+    blocked = _fault(monkeypatch)
+    clean, records = _cooled(blocked), _cooled(blocked, [7])
+    assert records[7]["weight_norms"] == {} and records[7]["weights_not_read"] == {"weight": REASON}
+    for row, control in zip(records, clean):
+        assert row["step"] == 7 or row.get("weight_norms") == control.get("weight_norms")
+    same = ["weight"]
+    assert [row.get("weights_unchanged") for row in clean[1::2]] == [None] + [[]] * 4 + [same] * 4
+    assert [row.get("weights_unchanged") for row in records[1::2]] == [None, [], [], None, None] + [same] * 4
+    for rows, judged, value in ((clean, 7, "checked"), (_given(records, {7}, reasons), 5, "unavailable")):
+        found, stalls, entries = _judged(rows)
+        raised = [(s["step"], s["consecutive"], s["onsets"][0]["trained_before"]) for s in stalls]
+        passed_over = [(e["weight_checks"], e["judged"], e["first_step"], e["last_step"]) for e in entries]
+        assert (raised, passed_over) == ([(17, 3, 1)], [(1, judged, 11, 11)])
+        assert found["kind_checks"]["stalled_weights"]["value"] == value
+        # A judge given the rows as they come says the same at every step.
+        assert _hold_the_prefix_rule("rates before a refusal", rows, sizes=(1, 2, "all")) > 0
+
+
+@pytest.mark.parametrize("reasons", ["kept", "lost"])
+@pytest.mark.parametrize("refused, between, onset", [
+    (7, (1e-12, 0.0), 15),
+    (7, (0.0, 1e-12), 15),
+    (9, (0.0, 0.0), 17),
+], ids=["positive at step 10", "positive at step 11", "step 9 refused"])
+def test_a_refusal_alone_passes_no_weight_check_over(monkeypatch, refused, between, onset, reasons):
+    """One positive rate after the norm of step 9 keeps the check of step 11 judged. With step 9 refused, the norm of
+    step 11 is compared with nothing: there is no check to pass over, and those from step 13 are judged."""
+    rows = _given(_cooled(_fault(monkeypatch), [refused], between), {refused}, reasons)
+    assert _stall_step(rows) == [onset] and _judged(rows)[2] == []
+    assert _hold_the_prefix_rule("a refusal alone", rows, sizes=(1, "all")) > 0
+
+
+def test_rows_that_do_not_say_a_weight_was_refused_are_judged_as_before(monkeypatch):
+    """Rows written before the field have no norm at step 7 and no reason: the rates since step 5, the last check that
+    compared the weight, all count, and the check of step 11 is judged."""
+    rows = _cooled(_fault(monkeypatch), [7])
+    older = [{key: value for key, value in row.items() if key != "weights_not_read"} for row in rows]
+    assert _stall_step(older) == [15] and _judged(older)[2] == []

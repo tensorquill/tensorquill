@@ -1092,6 +1092,7 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     from copy import deepcopy
     from itertools import islice
 
+    from _extra_weight_checks import check_refused_weight
     from _integration_training import capture
 
     actual, plain = olmo_twin_paths
@@ -1163,6 +1164,28 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
     override.fit()
     assert sink.records[0]["step"] == 17
     assert sink.records[0]["checkpoint"]["load"]["saved_after_step"] == 4
+
+    def refused_run(side, path, plant):
+        """The same pair without checkpoints, so that every run starts from the same weights."""
+        nonlocal model, optim
+        fit = _build(_configs(tmp_path / "weights", steps=3))
+        fit.no_checkpoints = True
+        model = fit.train_module.model
+        plant(model.embeddings.weight)
+        options = capture(path, weights=1, updates=True)
+        if side == "integration":
+            fit.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **options))
+            fit.fit()
+            return model
+        optim = torch.optim.AdamW(model.parameters(), lr=LR)
+        fit.data_loader.reshuffle(1)
+        with tensorquill.init(model, auto_step=False, mirror_scalars=False, **options) as session:
+            optim.register_step_post_hook(lambda optimizer, *_: session.record_updates(optimizer))
+            for step, batch in enumerate(islice(fit.data_loader, 3), 1):
+                update(session, step, batch)
+        return model
+
+    check_refused_weight(tmp_path / "weights", "embeddings.weight", refused_run)
 
 
 def test_second_olmo_fit_reports_closed_capture(tmp_path, out, caplog):

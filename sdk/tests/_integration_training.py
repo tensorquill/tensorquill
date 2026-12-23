@@ -11,9 +11,9 @@ from torch.utils.data import DataLoader, RandomSampler
 import tensorquill
 
 
-def capture(path):
+def capture(path, **more):
     return dict(run_id="twins", sink=tensorquill.JsonlSink(str(path)), capture="full", every=2,
-                system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True)
+                system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True, **more)
 
 
 def examples():
@@ -39,11 +39,11 @@ def optimizer(model):
     return torch.optim.SGD(model.parameters(), lr=0.01)
 
 
-def plain_loop(path, name, extra=None):
+def plain_loop(path, name, extra=None, make=optimizer, **options):
     record_batches = name == "trainer"
     model = Model()
-    optim = optimizer(model)
-    with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path)) as session:
+    optim = make(model)
+    with ExitStack() as stack, tensorquill.init(model, data_wait=True, **capture(path, **options)) as session:
         if record_batches:
             dataset = examples()[:10] if extra else examples()
             sampler = RandomSampler(dataset, generator=torch.Generator().manual_seed(42))
@@ -118,7 +118,7 @@ def plain_loop(path, name, extra=None):
             session.log({"trainer/validation": 2.5}, step=2)
 
 
-def lightning(actual, extra=None):
+def lightning(actual, extra=None, make=optimizer, **options):
     import lightning.pytorch as L
     from tensorquill.integrations.lightning import TensorQuillCallback
 
@@ -140,10 +140,10 @@ def lightning(actual, extra=None):
             return self(**batch)
 
         def configure_optimizers(self):
-            return optimizer(self)
+            return make(self)
 
     model = Module()
-    callback = TensorQuillCallback(metrics=bool(extra), record_folder=bool(extra), **capture(actual))
+    callback = TensorQuillCallback(metrics=bool(extra), record_folder=bool(extra), **capture(actual, **options))
     trainer = L.Trainer(default_root_dir=actual.parent, accelerator="cpu", devices=1, max_epochs=1,
                         callbacks=[callback], accumulate_grad_batches=2, gradient_clip_val=0.05,
                         logger=L.loggers.CSVLogger(actual.parent) if extra else False, log_every_n_steps=1,
@@ -199,14 +199,14 @@ def resumed_manual_fit(actual, plain, folder):
         scaler.update()
 
 
-def accelerate(actual, extra=None):
+def accelerate(actual, extra=None, make=optimizer, **options):
     from accelerate import Accelerator
     from tensorquill.integrations.accelerator import watch_accelerator
 
     accelerator = Accelerator(cpu=True, gradient_accumulation_steps=2)
     model = Model()
-    model, optim, loader = accelerator.prepare(model, optimizer(model), batches())
-    with tensorquill.init(model, **capture(actual)) as session:
+    model, optim, loader = accelerator.prepare(model, make(model), batches())
+    with tensorquill.init(model, **capture(actual, **options)) as session:
         if extra:
             watch_accelerator(session, accelerator=accelerator, count_microbatches=True, metrics=True, record_folder=True)
         else:
@@ -228,7 +228,7 @@ def accelerate(actual, extra=None):
                         accelerator.load_state(str(extra))
 
 
-def hugging_face(actual, extra=None):
+def hugging_face(actual, extra=None, make=optimizer, **options):
     from transformers import Trainer, TrainingArguments
     from tensorquill.integrations.huggingface import TensorQuillCallback
 
@@ -239,9 +239,9 @@ def hugging_face(actual, extra=None):
                              disable_tqdm=True, logging_steps=1 if extra else 500, eval_on_start=bool(extra),
                              eval_strategy="epoch" if extra else "no", report_to="none")
     callback = TensorQuillCallback(batch_refs=True, batch_stats=True, shift_labels=False,
-                                   metrics=bool(extra), record_folder=bool(extra), **capture(actual))
+                                   metrics=bool(extra), record_folder=bool(extra), **capture(actual, **options))
     trainer = Trainer(model=model, args=args, train_dataset=examples()[:10] if extra else examples(),
-                      eval_dataset=examples()[:2] if extra else None, optimizers=(optimizer(model), None),
+                      eval_dataset=examples()[:2] if extra else None, optimizers=(make(model), None),
                       callbacks=[callback])
     try:
         trainer.train()

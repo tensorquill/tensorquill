@@ -896,18 +896,24 @@ def test_record_grads_by_hand_does_not_raise_when_the_read_fails(errors, monkeyp
 # --- An exception a signal handler raises inside capture's guards is the job's ----------------------------------
 
 
-class Alarm(Exception):
-    """What a job's own signal handler raises (an alarm's timeout, say): an `Exception`, which capture's guards catch."""
+class Alarm(RuntimeError):
+    """What a job's own signal handler raises (an alarm's timeout, say): an `Exception`, which capture's guards catch,
+    and a `RuntimeError`, which the narrower guard around PyTorch's `_foreach_norm` catches too."""
 
 
-# Where the handler runs, by the callee it interrupts: each sits inside one of the four guards that raise a handler's
-# exception on (`_from_signal_handler`), and how the training loop reaches it. The held step is released at the
-# third step's end (every=2: the second step's end fills the ring and keeps that step back).
+# Where the handler runs, by the callee it interrupts: each sits inside a guard that raises a handler's exception on
+# (`_from_signal_handler`), and how the training loop reaches it. The held step is released at the third step's end
+# (every=2: the second step's end fills the ring and keeps that step back). `_foreach_norm` reads gradients too, so
+# the last value is how many weights the call to interrupt is given: both together, or one alone, as the retry gives
+# each once both together were refused. Capture's `_foreach_norm` calls PyTorch's under a guard of its own.
 SIGNAL_PLACES = {
-    "the pre-step hook": (capture.Session, "_read_lead_grads", "step", 0),
-    "the post-step hook's commit": (capture_step._StepAccount, "commit", "step", 0),
-    "record_grads": (capture.Session, "_read_grads", "record_grads", 0),
-    "the release of the held step": (capture.Session, "_release_held", "step", 2),
+    "the pre-step hook": (capture.Session, "_read_lead_grads", "step", 0, None),
+    "the post-step hook's commit": (capture_step._StepAccount, "commit", "step", 0, None),
+    "record_grads": (capture.Session, "_read_grads", "record_grads", 0, None),
+    "the release of the held step": (capture.Session, "_release_held", "step", 2, None),
+    "the batched weight norm": (capture, "_foreach_norm", "step", 0, 2),
+    "the retry of one weight norm": (capture, "_foreach_norm", "step", 0, 1),
+    "PyTorch's call in the retry of one weight norm": (torch, "_foreach_norm", "step", 0, 1),
 }
 
 
@@ -915,16 +921,27 @@ SIGNAL_PLACES = {
 @pytest.mark.parametrize("place", sorted(SIGNAL_PLACES))
 def test_an_exception_from_a_signal_handler_comes_out_of_the_call_and_capture_goes_on(place, monkeypatch):
     """The fix wave's guards stop capture on an exception from their callees, except one a Python signal handler
-    raised (`_from_signal_handler`), which is the job's and is raised on: at four places, the optimizer's pre-step
-    hook, the post-step hook (its `commit`), `record_grads()` and the release of the held step in `commit`. A real
-    signal, raised by `signal.raise_signal` from the callee, comes out of `opt.step()` or `record_grads()` once,
-    and capture goes on: not stopped, nothing said, and the steps after it recorded."""
-    owner, name, call, at = SIGNAL_PLACES[place]
+    raised (`_from_signal_handler`), which is the job's and is raised on: at seven places, the optimizer's pre-step
+    hook, the post-step hook (its `commit`), `record_grads()`, the release of the held step in `commit`, and a weight
+    check's norms, read together or one at a time, and inside PyTorch's call for one. A real signal, raised by
+    `signal.raise_signal` from the callee, comes out of `opt.step()` or `record_grads()` once, and capture goes on:
+    not stopped, nothing said, and the steps after it recorded, each with the norm of every weight."""
+    owner, name, call, at, weights = SIGNAL_PLACES[place]
     original = getattr(owner, name)
     fired = []
 
+    def due(given):
+        if weights is None:
+            return True
+        if given[0].data_ptr() != model.weight.data_ptr():
+            return False  # gradients
+        if len(given) > weights:
+            # An ordinary refusal, of a kind capture's `_foreach_norm` does not catch itself, so the retry follows.
+            raise ValueError("cannot reduce the batch")
+        return True
+
     def interrupted(self, *args, **kwargs):
-        if not fired:
+        if not fired and due(self):
             fired.append(True)
             signal.raise_signal(signal.SIGUSR1)
         return original(self, *args, **kwargs)
@@ -936,12 +953,12 @@ def test_an_exception_from_a_signal_handler_comes_out_of_the_call_and_capture_go
     model = nn.Linear(4, 4)
     opt = torch.optim.SGD(model.parameters(), lr=0.1)
     sink = tensorquill.MemorySink()
-    raised = []
+    raised, norms = [], []
     before = signal.signal(signal.SIGUSR1, handler)
     try:
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter("always")
-            session = tensorquill.init(model, sink=sink, every=2)
+            session = tensorquill.init(model, sink=sink, every=2, weights=1)
             for i in range(6):
                 opt.zero_grad()
                 model(torch.ones(2, 4)).sum().backward()
@@ -952,6 +969,7 @@ def test_an_exception_from_a_signal_handler_comes_out_of_the_call_and_capture_go
                     raised.append(("record_grads", i))
                 try:
                     opt.step()
+                    norms.append({key: p.detach().double().norm().item() for key, p in model.named_parameters()})
                 except Alarm:
                     raised.append(("step", i))
             session.close()
@@ -962,7 +980,12 @@ def test_an_exception_from_a_signal_handler_comes_out_of_the_call_and_capture_go
     assert not [str(w.message) for w in said if "TensorQuill" in str(w.message)]
     # Every step but the one the exception cut short (taken back, its count with it), whose record is not written.
     expected = list(range(6 if call == "record_grads" else 5))
-    assert [r["step"] for r in sink.records if "seq" not in r] == expected
+    records = [r for r in sink.records if "seq" not in r]
+    assert [r["step"] for r in records] == expected
+    # A check cut short is no refusal and no baseline: the first one completed has nothing to be compared with.
+    assert [r["weight_norms"] for r in records] == [pytest.approx(norm) for norm in norms]
+    assert [r.get("weights_unchanged") for r in records] == [None] + [[]] * (len(expected) - 1)
+    assert all("weights_not_read" not in r for r in records)
 
 
 def test_unreadable_batch_keeps_the_next_note_and_partial_coverage():
