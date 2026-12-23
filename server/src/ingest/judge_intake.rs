@@ -391,6 +391,10 @@ impl Ingest {
             return Err(refusal);
         }
         check_cross_rank(&object)?;
+        // `read_cross_rank` refuses the key in a text, also where the object read of the text would not show it.
+        if text.is_none() {
+            crate::judge::check_reserved_key(&object)?;
+        }
         let original = text
             .as_deref()
             .and_then(|text| OriginalFields::read(&object, text, false));

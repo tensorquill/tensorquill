@@ -195,15 +195,37 @@ async fn a_repeated_key_cannot_make_a_stored_comparison_unreadable() {
     assert_eq!(before["duplicate_batches"]["extra"]["x"], 0);
     assert_eq!(before["duplicate_batches"]["class"]["x"], 0);
     assert_eq!(before["incidents"][0]["class"], "invariant");
+    // A status sorts its keys, and the server's reader takes an object that begins with this name for text holding
+    // another value: a status written with it was not read back, and the next write dropped the comparison.
+    let reserved = "$serde_json::private::RawValue";
+    let within = format!(r#"{{"a":1,"{reserved}":"x"}}"#);
+    let rest = r#""duplicate_batches":null,"ranks_compared":[0]"#;
+    let top = format!(r#"{{{rest},"replica":null,"{reserved}":"123","id":18446744073709551617}}"#);
+    let top_inner = format!(r#"{rest},"replica":null,"id":18446744073709551617"#);
+    let drift = r#""steps":[],"replica_drift":[],"tolerance":0.1"#;
+    let replica = format!(r#"{{{rest},"replica":{{{drift},"{reserved}":"1"}}}}"#);
     for (key, text) in [
         ("later", body(later(125), "null".to_string())),
         ("duplicate_batches", body("null".to_string(), duplicates(124))),
+        (reserved, top.into_bytes()),
+        (reserved, body(within.clone(), "null".to_string())),
+        (reserved, body("null".to_string(), within)),
+        (reserved, replica.into_bytes()),
+        // Written first, the reader put the value its text held in the object's place, or called the body no JSON.
+        (reserved, body(format!(r#"{{"{reserved}":"123"}}"#), "null".to_string())),
+        (reserved, body(format!(r#"{{"{reserved}":"x","a":1}}"#), "null".to_string())),
+        (reserved, format!(r#"{{"{reserved}":"{{{}}}"}}"#, top_inner.replace('"', "\\\"")).into_bytes()),
     ] {
         let refusal = ingest.put_cross_rank_text(run, text).await.unwrap_err();
         assert_eq!(refusal.status, 400);
         assert!(refusal.message.contains(key), "{}", refusal.message);
         assert_eq!(storage.read_status(run).await.unwrap(), Some(before.clone()));
     }
+    let given = json!({"duplicate_batches": null, "ranks_compared": [0], "replica": null, "later": [{reserved: 1}]});
+    let refusal = ingest.put_cross_rank(run, given).await.unwrap_err();
+    assert_eq!(refusal.status, 400);
+    assert!(refusal.message.contains(reserved), "{}", refusal.message);
+    assert_eq!(storage.read_status(run).await.unwrap(), Some(before));
 }
 
 /// Gives the run's cross-rank object while a pass is held in its write of the run's status, then lets the pass go on
