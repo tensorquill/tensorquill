@@ -1284,6 +1284,8 @@ class Session:
         self._data_timer_generation = 0
         self._timed_before_loaders = False
         self._data_thread = threading.get_ident()
+        self._raised_before = id(sys.exc_info()[1])
+        self._exit_close = False
         self._fetching = False
         self._loader_watch = 0
         self._pending_data_wait = 0.0
@@ -5842,6 +5844,10 @@ class Session:
         section 9). The beat file's thread is stopped, and the file stays with its last beat. A
         session still open when the interpreter exits is closed by `_close_open_sessions`.
 
+        An exception in flight at the call (in a `finally` or an `except` block) is the outcome, as inside `with
+        session:`. Not one that was in flight already when the session was made (a retry inside an `except`), nor a
+        `StopIteration`, which a loop over a loader ends with.
+
         In a process forked from the one that made the session, it touches nothing the parent
         owns (SDK-07): the child's session is closed and the child's own hooks come off, and
         nothing is flushed, queued, written or closed, and no end marker is left, so the parent's
@@ -5877,6 +5883,10 @@ class Session:
         starts to be made, also when making it raises; so does the model's collection, since from its close the
         session holds the model weakly and keeps none of its parameters. A forked child's close takes them off at
         once: a fork is no rank of the job."""
+        if _exception is None:
+            found = sys.exc_info()[1]
+            if id(found) != self._raised_before and not isinstance(found, StopIteration):
+                _exception = found
         closer = self._closer
         if closer is not None and closer is not threading.current_thread() and os.getpid() == self._pid:
             if closer.ident is None or threading.current_thread() is self._worker or self._optimizer_still_stepping():
@@ -6026,7 +6036,8 @@ class Session:
             return
         try:
             write_end_marker(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
-                             exception=_exception, last_step=self._written_step, _stacklevel=4 if blocks is None else 3)
+                             exception=_exception, last_step=self._written_step, outcome=self._closed_as(),
+                             _stacklevel=4 if blocks is None else 3)
         except Exception:  # noqa: BLE001
             pass
 
@@ -6034,12 +6045,16 @@ class Session:
         """The rank's end as the stream sends it at close (`WAVE_AS_CONTRACT.md` section 9, the sidecar
         contract's states): `{"state": "capture_stopped", "reason", "step"}` once capture has stopped,
         else `{"state": "closed", "outcome": "raised", "exception": <type name>}` when an exception closed
-        the session, else `{"state": "closed", "outcome": "closed"}`."""
+        the session, else `{"state": "closed", "outcome": "closed"}`. A close at the interpreter's exit that
+        nobody called has the outcome "unknown": `sys.exit(1)` and the script's end look the same there."""
         if self._stopped:
             return {"state": "capture_stopped", "reason": self._stop_reason or "unknown", "step": self._stop_step}
         if exception is not None:
             return {"state": "closed", "outcome": "raised", "exception": type(exception).__name__}
-        return {"state": "closed", "outcome": "closed"}
+        return {"state": "closed", "outcome": self._closed_as()}
+
+    def _closed_as(self) -> str:
+        return "unknown" if self._exit_close else "closed"
 
     def __enter__(self) -> "Session":
         return self
@@ -6764,6 +6779,7 @@ def _close_open_sessions() -> None:
         return
     for session in sorted(sessions, key=lambda s: s.attempt, reverse=True):
         try:
+            session._exit_close = not session._closed
             session.close(_exception=exception, _seconds=max(0.0, ends - time.monotonic()))
         except Exception:  # noqa: BLE001  one session's close is not another's
             pass

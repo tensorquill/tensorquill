@@ -866,10 +866,11 @@ def clear_end_marker(records_file: str | Path) -> None:
 
 def write_end_marker(
     records_file: str | Path, *, run_id: Any, rank: Any, attempt: Any, exception: BaseException | None = None,
-    last_step: int | None = None, _stacklevel: int = 3,
+    last_step: int | None = None, outcome: str = "closed", _stacklevel: int = 3,
 ) -> bool:
     """Write the marker by a temporary file and a rename, after the file is closed. `last_step` is the newest step
-    the session wrote, left out when it wrote none. Never raises:
+    the session wrote, left out when it wrote none. `outcome` is "unknown" for a close that nobody called, at the
+    interpreter's exit; an `exception` makes it "raised". Never raises:
     a run that finished is not failed for want of its marker, which then reads as not closed.
     The failure is said by `manifest._say` (lane Z6, L23), so under `python -W error` it is
     logged on the `tensorquill` logger rather than raised and lost; a scratch file the failed
@@ -887,7 +888,7 @@ def write_end_marker(
             "attempt": attempt,
             "closed_at": time.time(),
             "records_bytes": records.stat().st_size,
-            "outcome": "closed" if exception is None else "raised",
+            "outcome": outcome if exception is None else "raised",
             **({"exception": type(exception).__name__} if exception is not None else {}),
             **({"last_step": last_step} if last_step is not None else {}),
         }
@@ -1081,8 +1082,8 @@ def _remove_scratch(scratch: Path | None) -> None:
 def read_end_marker(records_file: str | Path) -> dict[str, Any]:
     """Whether the session that wrote `records_file` closed it: `{"state": ...}` with
 
-    - `closed`: a marker matches the file (`outcome` "closed", or "raised" with `exception`
-      when the session was closed by an exception), with `closed_at`, `attempt` and, where the marker
+    - `closed`: a marker matches the file (`outcome` "closed", "raised" with `exception`
+      when the session was closed by an exception, or "unknown" when the interpreter's exit closed it), with `closed_at`, `attempt` and, where the marker
       holds it, `last_step`, the newest step the session wrote;
     - `not_closed`: no marker. The job may still be running, or was killed, or never called
       `close()`, or wrote the file before markers existed: this cannot tell which;

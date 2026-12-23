@@ -597,6 +597,8 @@ class TensorQuillCallback(TrainerCallback):
         if self._pid != os.getpid():
             return
         try:
+            if self.session is not None:
+                self.session._exit_close = True
             self._close()
         except BaseException:  # noqa: BLE001  a second Ctrl-C during the close: the exit goes on
             pass

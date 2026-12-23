@@ -1,5 +1,6 @@
 """What a session with `init(batch_plan=...)` records: the plan on an attempt's first record, and on every record how
 many training microbatches, rows, examples and sample indices its update held, by pass over the data."""
+import ast
 import itertools
 import json
 import subprocess
@@ -11,6 +12,7 @@ import torch
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, IterableDataset, Subset
 
 import tensorquill as tq
+from tensorquill.send import _rank_end
 from tensorquill import _batch_plan
 from tensorquill.sink import end_marker_path, read_end_marker, write_end_marker
 
@@ -363,6 +365,58 @@ def test_the_end_marker_names_the_last_step_written(tmp_path, raised):
     end = read_end_marker(path)
     assert (end["state"], end["outcome"], end["last_step"]) == ("closed", "raised" if raised else "closed", 4)
     assert end["attempt"] == json.loads(path.read_text().splitlines()[-1])["attempt"]
+
+
+def closing(tmp_path, tail):
+    """The end marker and the end a stream is told of a script whose session trains four steps, then does `tail`."""
+    path = tmp_path / "r.rank0.jsonl"
+    code = ("import sys, torch, tensorquill as tq\n"
+            "from tensorquill import capture\n"
+            "capture._tell_end = lambda sink, end: print('END', end, flush=True)\n"
+            f"s = tq.init(torch.nn.Linear(2, 1), sink=tq.JsonlSink({str(path)!r}), run_id='r', quiet=True,"
+            " auto_step=False, heartbeat_seconds=None, batch_plan={'updates': 9})\n"
+            "def train(steps=4):\n    for _ in range(steps): s.step()\n" + tail)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    [told] = [line[4:] for line in done.stdout.splitlines() if line.startswith("END ")]
+    return read_end_marker(path), ast.literal_eval(told)
+
+
+@pytest.mark.parametrize("tail", [
+    "try:\n    train(); raise RuntimeError('x')\nfinally:\n    s.close()\n",
+    "try:\n    train(); raise RuntimeError('x')\nexcept RuntimeError:\n    s.close()\n",
+    "with s:\n    train(); raise RuntimeError('x')\n",
+], ids=["finally", "except", "with"])
+def test_an_exception_in_flight_at_close_is_the_outcome(tmp_path, tail):
+    marker, told = closing(tmp_path, tail)
+    assert (marker["outcome"], marker["exception"]) == ("raised", "RuntimeError")
+    assert told == {"state": "closed", "outcome": "raised", "exception": "RuntimeError"}
+
+
+@pytest.mark.parametrize("error", [MemoryError, StopIteration])
+def test_an_exception_from_before_the_session_or_a_loader_s_end_is_not_its_outcome(tmp_path, error):
+    path = tmp_path / "r.rank0.jsonl"
+    session = None if error is MemoryError else start({"updates": 1}, sink=tq.JsonlSink(path))[1]
+    try:
+        raise error
+    except error:
+        session = session or start({"updates": 1}, sink=tq.JsonlSink(path))[1]
+        session.step()
+        session.close()
+    end = read_end_marker(path)
+    assert (end["outcome"], end["last_step"]) == ("closed", 0)
+
+
+@pytest.mark.parametrize("tail", ["train(); sys.exit(1)\n", "train()\n"], ids=["sys.exit", "script ends"])
+def test_a_close_at_the_interpreter_s_exit_is_no_verified_clean_end(tmp_path, tail):
+    marker, told = closing(tmp_path, tail)
+    assert (marker["state"], marker["outcome"], marker["last_step"]) == ("closed", "unknown", 3)
+    assert told == {"state": "closed", "outcome": "unknown"}
+    assert _rank_end(marker) == told, "sent from the file, it says what the stream says"
+
+
+def test_a_close_the_script_makes_is_a_verified_clean_end(tmp_path):
+    marker, told = closing(tmp_path, "train(); s.close()\n")
+    assert marker["last_step"] == 3 and told == {"state": "closed", "outcome": "closed"}
 
 
 def test_a_marker_with_no_last_step_reads_as_it_did(tmp_path):
