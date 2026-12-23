@@ -494,7 +494,8 @@ def watch_all_ranks(
     stored is `unknown`, with its state and why, and is never listed among the ranks with no
     incidents. So is a rank whose report is current while the server's status shows the job
     started again on it (`earlier_attempt`: marked `attempt_without_steps`, or at another
-    attempt than its report's; L6). Rank folders may appear or disappear between looks. `server_reports=False`
+    attempt than its report's; L6); a status that shows an attempt the rank's `attempts.json` places
+    before the report's is the older of the two, and the rank stays judged. Rank folders may appear or disappear between looks. `server_reports=False`
     (`--recompute`) is refused, because it asks for the detectors to run here, a rank at a
     time and for the whole run each time; use `rank=<n>` for that. Each rank's report is taken
     with the thresholds its server applied, which the evidence lists (`thresholds`); any of the
