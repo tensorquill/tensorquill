@@ -92,6 +92,7 @@ def test_close_with_a_timeout_no_thread_can_wait_says_so_and_waits_its_default(s
 @pytest.mark.parametrize("timeout", UNWAITABLE.values(), ids=UNWAITABLE.keys())
 def test_send_file_with_a_timeout_no_thread_can_wait_says_so_and_sends_the_file(server, tmp_path, timeout):
     path = _file(tmp_path)
+    before = set(threading.enumerate())  # other tests of the process may have left a sender's thread
     with pytest.warns(RuntimeWarning, match="timeout=") as said:
         confirmed = flight.send_file(path, server.endpoint, RUN, timeout=timeout)
     about = [w for w in said if "timeout=" in str(w.message)]
@@ -99,7 +100,7 @@ def test_send_file_with_a_timeout_no_thread_can_wait_says_so_and_sends_the_file(
     assert "60 s" in str(about[0].message)
     assert confirmed is True
     assert flight.read_binding(flight.offset_path(path))["offset"] == path.stat().st_size
-    assert [t.name for t in threading.enumerate() if t.name == "tensorquill-flight-rank0"] == []
+    assert [t.name for t in set(threading.enumerate()) - before if t.name.startswith("tensorquill-flight")] == []
 
 
 @pytest.mark.parametrize("timeout", FROM_THE_FINDING.values(), ids=FROM_THE_FINDING.keys())
