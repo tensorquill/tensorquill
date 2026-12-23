@@ -33,7 +33,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
             return "the engine lifecycle was verified only against TorchTitan 0.4.0"
         allowed = {"run_id", "project", "name", "group", "tags", "config", "role", "every", "sink", "layers",
                    "grads", "weights", "updates", "system", "probe", "probe_every", "endpoint", "heartbeat_seconds",
-                   "stack_seconds", "compress", "min_free_bytes", "enabled", "quiet"}
+                   "stack_seconds", "compress", "min_free_bytes", "enabled", "quiet", "batch_plan"}
         if extra := init_kwargs.keys() - allowed:
             return f"unsupported option {min(extra)} for engine-owned capture"
         if type(engine.model_config) is not Llama3Model.Config or engine.has_quantization:
@@ -157,6 +157,7 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
         if real is None and targets == 0:
             # Without a padding count this could be all padding, not an empty training mask.
             targets = None
+        # A folded batch is one line of tokens. Its rows, examples and pass end are not observed, so none are given.
         session.data(input_tokens=slots, pad_tokens=None if real is None else slots - real, loss_tokens=targets)
 
     def folder_for(manager, selector):
@@ -234,6 +235,9 @@ def build_trainer(trainer_config, *, record_folder=False, **init_kwargs):
                     tq.warn_safely("TensorQuill: invalid restored num_completed_steps. TorchTitan capture is off.")
                     return
                 start = completed + 1
+            if init_kwargs.get("batch_plan") is not None:
+                # The engine numbers its first update 1, so the updates done before a step are its number less one.
+                init_kwargs["completed_updates"] = start - 1
             session = tq.init(self.model_parts[0], auto_step=False, start_step=start, clip_norm=False,
                               mirror_scalars=False, optimizers=list(self.optim.optimizers),
                               pinned_flush=self.device.type == "cuda", **init_kwargs)

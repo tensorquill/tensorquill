@@ -228,3 +228,25 @@ def test_torchtitan_records_match_the_plain_loop(tmp_path, freq):
     assert [r["layers"]["layers.0"]["abs_max"] for r in steps] == [3., 2.25, 1.6875]
     assert [r["scalars"]["validation_metrics/loss"] for r in rows
             if "validation_metrics/loss" in r["scalars"]] == [6., 4.5]
+    if freq == 2:
+        check_torchtitan_plan(worker, env, tmp_path / "planned")
+
+
+def check_torchtitan_plan(worker, env, root):
+    """The same pair with a plan. Rows stay unknown in both, and the evidence of the plan is the same."""
+    import tensorquill as tq
+
+    root.mkdir()
+    plan = {"microbatches": 2, "tail": "drop", "rows": 4, "updates": 3}
+    subprocess.run([sys.executable, worker, root, "2", json.dumps(plan)], cwd=root, env=env,
+                   check=True, timeout=120)
+    steps = [r for r in assert_same_records(root / "actual.jsonl", root / "plain.jsonl") if "seq" not in r]
+    assert [r["step"] for r in steps] == [1, 2, 3]
+    assert [r["batch_plan"]["completed"] for r in steps if "batch_plan" in r] == [0]
+    assert [r["batch_units"]["groups"] for r in steps] == [
+        [{"pass": None, "n": 2, "rows": None, "examples": None, "indices": None}]] * 3
+    # The records do not say how a run ended. The reader takes that from the marker beside each file.
+    actual, plain = (tq.build_evidence(root / f"{name}.jsonl")["batch_plan"] for name in ("actual", "plain"))
+    assert actual == plain
+    assert {name: found["state"] for name, found in actual["categories"].items()} == {
+        "grouping": "matched", "units": "unavailable", "total_updates": "matched", "plan_inconsistent": "matched"}

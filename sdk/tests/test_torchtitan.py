@@ -31,6 +31,17 @@ def test_only_completed_engine_updates_end_steps(tmp_path, monkeypatch):
     assert [r["scalars"]["train/loss"] for r in steps] == [2., 1.5, 1.125]
     assert all(r["microbatches"] == 2 and "step_skipped" not in r for r in steps)
     assert all(r["grad_norm"] == r["clip_grad_norm"] == 2 and r["clip_grad_norm_whole"] for r in steps)
+    for name, *case in (
+        ("as-planned", "drop", (2, 2, 2), 3, "matched", []),
+        ("one-update-short", "drop", (2, 2, 2), 4, "matched", [("total_updates", 3, 4, 3)]),
+        ("fewer-groups", "drop", (2, 1, 2), 3, "mismatch", [("grouping", 2, 2, 1)]),
+        # Three unnamed groups may be a dropped tail of one and a whole update. Four cannot be.
+        ("more-groups", "drop", (2, 4), 2, "mismatch", [("grouping", 2, 2, 4)]),
+        ("leftover-or-extra-group", "drop", (2, 3), 2, "unavailable", []),
+        ("tail-with-no-known-end", "flush", (2, 2, 1), 3, "unavailable", []),
+    ):
+        with monkeypatch.context() as patch:
+            check_plan_groups(patch, tmp_path / name, *case)
 
 
 def test_training_inputs_and_update_sizes_use_the_applied_rate(tmp_path, monkeypatch):
@@ -53,6 +64,8 @@ def test_training_inputs_and_update_sizes_use_the_applied_rate(tmp_path, monkeyp
         assert data["batches"] == 2
         assert data["input_tokens"] == data["non_pad_tokens"] == data["loss_tokens"] == 4
         assert data["pad_tokens"] == 0
+    with monkeypatch.context() as patch:
+        check_plan_fields(patch, tmp_path / "planned")
 
 
 def test_checkpoint_initialization_is_not_an_update(tmp_path, monkeypatch):
@@ -167,6 +180,8 @@ def test_full_restore_starts_a_new_attempt(tmp_path, monkeypatch):
     for load in (-1, 2, 1):
         _titan_cpu.plain(tmp_path, 2, load=load)
         assert_same_records(tmp_path / f"attempt-{load}.jsonl", tmp_path / f"plain-{load}.jsonl")
+    with monkeypatch.context() as patch:
+        check_plan_restores(patch, tmp_path / "planned")
 
 
 @pytest.mark.parametrize("excluded", ["train_state", "optimizer", "lr_scheduler", "dataloader"])
@@ -361,6 +376,11 @@ def test_unsupported_capture_cannot_guess_progress(tmp_path, monkeypatch, case):
     if case == "disabled":
         assert len(disabled) == 1 and isinstance(disabled[0], tq.DisabledSession)
         assert engine.model_parts[0].layers[0].weight.item() == .75
+    plans = {"every": ({"microbatches": 2}, 1, "needs a tail"),
+             "tensor parallel": ({"microbatches": 2, "tail": "drop"}, 2, "pipeline parallelism")}
+    if case in plans:
+        with monkeypatch.context() as patch:
+            check_plan_refusal(patch, tmp_path / "planned", *plans[case])
 
 
 def test_sessions_and_hooks_have_one_owner(tmp_path, monkeypatch):
@@ -442,6 +462,11 @@ def test_only_a_matched_forward_and_single_advance_can_commit(tmp_path, monkeypa
     finally:
         trainer.close()
     assert not sink.records
+    if fault == "repeated":
+        # Closing on a failure writes the step still held. Stopping on a repeat drops it, unless it was flushed.
+        for boundary, kept in (("failed", [1, 2]), ("flushed", [1, 2]), ("repeated", [1])):
+            with monkeypatch.context() as patch:
+                check_plan_unfinished(patch, tmp_path / boundary, boundary, kept)
 
 
 @pytest.mark.parametrize("targets", [0, 2])
@@ -810,6 +835,8 @@ def test_folded_titan_groups_keep_slots_padding_and_targets_separate(tmp_path, m
         data = row["data"]
         assert data["batches"] == row["microbatches"] == 2
         assert tuple(data[key] for key in ("input_tokens", "pad_tokens", "non_pad_tokens", "loss_tokens")) == totals
+    with monkeypatch.context() as patch:
+        check_folded_units(patch, tmp_path / "planned")
 
 
 def test_folded_titan_statistics_follow_completed_updates(tmp_path, monkeypatch):
@@ -829,6 +856,236 @@ def test_folded_titan_statistics_follow_completed_updates(tmp_path, monkeypatch)
         assert r["probe"]["histograms"]
         assert r["layers"]["layers.0"] == pytest.approx({
             "abs_max": peak, "mean": before * .75, "std": before * sqrt(15 / 14), "zero_frac": .625})
+
+
+def plan_evidence(path):
+    """The steps a run with a plan recorded, what its evidence says of the plan, and the plan's incidents."""
+    import json
+
+    steps = [r for r in map(json.loads, path.read_text().splitlines()) if "seq" not in r] if path.exists() else []
+    assert steps, "capture recorded no step"
+    evidence = tq.build_evidence(path)
+    hits = [(i["category"], i["step"], i["planned"], i["observed"]) for i in evidence["incidents"]
+            if i["kind"] == "batch_plan_mismatch"]
+    return steps, evidence["batch_plan"], hits
+
+
+def train_groups(engine, batches, count):
+    """One forward and backward over `count` groups, whatever number the trainer is configured for."""
+    import torch
+
+    engine.forward_backward(microbatch_groups=[[next(batches)] for _ in range(count)],
+                            global_loss_token_counts=2 * count, global_routing_token_counts=torch.tensor([2 * count]))
+
+
+def check_plan_groups(patch, root, tail, counts, updates, grouping, expected):
+    """A plan is held against the groups each completed update ran, under the engine's own step numbers."""
+    from _titan_cpu import checkpoints, config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    root.mkdir()
+    path = root / "plan.jsonl"
+    trainer = build_trainer(checkpoints(config(patch, root)), sink=tq.JsonlSink(path), run_id="plan",
+                            updates=True, batch_plan={"microbatches": 2, "tail": tail, "updates": updates})
+    engine = trainer.engine
+    try:
+        assert trainer.gradient_accumulation_steps == 2 and engine.load_checkpoint() is False
+        # The save before training steps the optimizer to make its state. That is no update of the plan.
+        assert engine.save_checkpoint() is True and next(iter(engine.optim.optimizers)).state
+        batches = iter(trainer.dataloader)
+        for count in counts:
+            train_groups(engine, batches, count)
+            engine.optim_step()
+    finally:
+        trainer.close()
+    steps, found, hits = plan_evidence(path)
+    assert [(r["step"], r["microbatches"]) for r in steps] == list(enumerate(counts, 1))
+    assert [r["batch_units"]["groups"] for r in steps] == [
+        [{"pass": None, "n": n, "rows": None, "examples": None, "indices": None}] for n in counts]
+    # The first step is numbered 1 with no update before it. One too many here hides the short run.
+    assert [r["batch_plan"]["completed"] for r in steps if "batch_plan" in r] == [0]
+    assert found["updates"] == {"planned": updates, "attempted": len(counts), "before_session": 0,
+                                "recorded": len(counts), "applied": 0, "skipped": 0, "partly_skipped": 0,
+                                "unknown": len(counts)}
+    judged = found["categories"]["grouping"]
+    assert judged["state"] == grouping and hits == expected
+    assert judged.get("not_checked") == (["batch_pass_unknown"] if grouping == "unavailable" else None)
+
+
+def check_plan_restores(patch, root):
+    """Updates done before a restore count once, in the attempt's own records and in the whole history."""
+    import _titan_cpu
+    from test_integration_twins import assert_same_records
+
+    root.mkdir()
+    plan = {"microbatches": 2, "tail": "drop", "updates": 3}
+    history = []
+    for load, completed in ((-1, 0), (2, 2), (1, 1)):
+        rows = _titan_cpu.attempt(patch, root, load, plan=plan)["steps"]
+        assert [r["step"] for r in rows] == list(range(completed + 1, 4))
+        assert [r["batch_plan"]["completed"] for r in rows if "batch_plan" in r] == [completed]
+        history += rows
+        path = root / f"attempt-{load}.jsonl"
+        for records in (path, history):
+            found = tq.build_evidence(records)["batch_plan"]
+            assert (found["updates"]["before_session"], found["updates"]["attempted"]) == (completed, 3)
+            assert found["categories"]["total_updates"]["state"] == "matched"
+        _titan_cpu.plain(root, 2, load=load, plan=plan)
+        assert_same_records(path, root / f"plain-{load}.jsonl")
+
+
+def check_plan_unfinished(patch, root, boundary, kept):
+    """An update whose group failed or was repeated is never counted. Exactly the `kept` steps before it are."""
+    import time
+    from contextlib import nullcontext
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    root.mkdir()
+    path = root / "plan.jsonl"
+    capture, sessions = tq.init, []
+
+    def opening(*args, **kwargs):
+        sessions.append(capture(*args, **kwargs))
+        return sessions[-1]
+
+    patch.setattr(tq, "init", opening)
+    trainer = build_trainer(config(patch, root, values=(1, 3) * 4), sink=tq.JsonlSink(path), run_id="plan",
+                            every=1, batch_plan={"microbatches": 2, "tail": "drop", "updates": 3})
+    engine = trainer.engine
+    error = ValueError("the second group failed")
+
+    def fail(*args, **kwargs):
+        raise error
+
+    with (pytest.raises(ValueError) if boundary == "failed" else nullcontext()) as raised:
+        try:
+            engine.load_checkpoint()
+            batches = iter(trainer.dataloader)
+            for _ in range(2):
+                train_groups(engine, batches, 2)
+                engine.optim_step()
+            if boundary == "failed":
+                losses = iter((engine.loss_fn, fail))
+                engine.loss_fn = lambda *args, **kwargs: next(losses)(*args, **kwargs)
+            else:
+                if boundary == "flushed":
+                    sessions[0].flush()
+                # The writer has its own thread, and closing a stopped capture waits for it only briefly.
+                deadline = time.monotonic() + 30
+                while len(tq.load_records(path)) < len(kept) and time.monotonic() < deadline:
+                    time.sleep(0.02)
+            for _ in range(2):  # No optimizer step follows the first, so the second repeats its update.
+                train_groups(engine, batches, 2)
+            engine.optim_step()
+        finally:
+            trainer.close()
+    assert boundary != "failed" or raised.value is error
+    steps, found, hits = plan_evidence(path)
+    assert [r["step"] for r in steps] == kept
+    assert all(r["microbatches"] == 2 and [g["n"] for g in r["batch_units"]["groups"]] == [2] for r in steps)
+    assert found["updates"]["attempted"] == found["updates"]["recorded"] == len(kept) and not hits
+    assert found["categories"]["total_updates"]["not_checked"] == ["batch_plan_incomplete_trace"]
+
+
+def check_plan_fields(patch, root):
+    """A plan adds its own two fields to the records and changes nothing else."""
+    import json
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+    from test_integration_twins import comparable_records
+
+    root.mkdir()
+    rows = {}
+    for name, options in (("bare", {}), ("planned", {"batch_plan": {"microbatches": 2, "tail": "drop"}})):
+        path = root / f"{name}.jsonl"
+        trainer = build_trainer(config(patch, root), sink=tq.JsonlSink(path), run_id="control", every=2,
+                                grads=True, updates=True, **options)
+        try:
+            trainer.engine.load_checkpoint()
+            batches = trainer.microbatch_generator(trainer.dataloader)
+            for _ in range(3):
+                trainer.train_step(batches)
+            assert trainer.engine.model_parts[0].layers[0].weight.item() == .4375
+        finally:
+            trainer.close()
+        assert path.exists(), f"capture of the {name} run recorded nothing"
+        rows[name] = comparable_records(path)
+    added = {"batch_plan", "batch_units"}
+    assert not any(added & row.keys() for row in rows["bare"])
+    assert [added & row.keys() for row in rows["planned"] if "seq" not in row] == [
+        added, {"batch_units"}, {"batch_units"}]
+    scalars = [row for row in rows["planned"] if "seq" in row]
+    assert scalars and not any(added & row.keys() for row in scalars)
+    kept = [row if "seq" in row else {k: v for k, v in row.items() if k not in added} for row in rows["planned"]]
+    assert kept == rows["bare"]
+    for index, (record, reference) in enumerate(zip(kept, rows["bare"], strict=True)):
+        # Comparing dicts directly would accept 1.0 in place of 1.
+        assert json.dumps(record, sort_keys=True) == json.dumps(reference, sort_keys=True), f"record {index}"
+
+
+def check_folded_units(patch, root):
+    """Folded and padded batches show no rows, examples or pass end. Their token totals stay exact."""
+    from dataclasses import replace
+
+    from _titan_cpu import config
+    from _titan_proof import batches, folded_groups
+    from tensorquill.integrations.torchtitan import build_trainer
+    from torchtitan.components.data.loader import DataloaderExhaustedError
+
+    root.mkdir()
+    _, a, b, _ = folded_groups()
+    cfg = config(patch, root)
+    cfg.training = replace(cfg.training, num_tokens_per_microbatch_per_dp_rank=8, num_tokens_per_train_step=16)
+    path = root / "folded.jsonl"
+    # 16 is the token length of an update and 3 the documents folded into the first. Rows or examples guessed from
+    # either would seem to match this plan.
+    trainer = build_trainer(cfg, sink=tq.JsonlSink(path), run_id="folded", batch_plan={
+        "microbatches": 2, "tail": "drop", "rows": 16, "examples": 3, "updates": 2})
+    trainer.dataloader = batches([a, b, b, b, a])
+    try:
+        trainer.engine.load_checkpoint()
+        stream = trainer.microbatch_generator(trainer.dataloader)
+        for _ in range(2):
+            trainer.train_step(stream)
+        with pytest.raises(DataloaderExhaustedError):
+            trainer.train_step(stream)
+    finally:
+        trainer.close()
+    steps, found, hits = plan_evidence(path)
+    assert [r["step"] for r in steps] == [1, 2] and not hits
+    for row in steps:
+        units = row["batch_units"]
+        assert units["groups"] == [{"pass": None, "n": 2, "rows": None, "examples": None, "indices": None}]
+        assert "ended" not in units and "batch_hash" not in row["data"]
+    assert found["categories"] == {
+        "grouping": {"state": "matched", "compared": 2},
+        "units": {"state": "unavailable", "compared": 0, "not_checked": ["batch_units_unknown"]},
+        "total_updates": {"state": "matched", "compared": 2},
+        "plan_inconsistent": {"state": "matched", "compared": 1}}
+    assert found["observed"] == {
+        "microbatches": 4, "rows": None, "examples": None, "indices": None,
+        "tokens": {"input": 32, "padding": 18, "supervised": 10, "updates_counted": 2, "updates_not_counted": 0}}
+
+
+def check_plan_refusal(patch, root, plan, degree, reason):
+    """An incomplete plan or an unsupported layout opens no capture, and training goes on."""
+    from _titan_cpu import config
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    root.mkdir()
+    trainer = build_trainer(config(patch, root), sink=(sink := tq.MemorySink()), batch_plan=plan)
+    engine = trainer.engine
+    engine.config.parallelism.pipeline_parallel_degree = degree
+    try:
+        with pytest.warns(RuntimeWarning, match=reason):
+            engine.load_checkpoint()
+        assert not engine.model_parts[0].layers[0]._forward_hooks
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+        assert engine.model_parts[0].layers[0].weight.item() == .75
+    finally:
+        trainer.close()
+    assert not sink.records
 
 
 @pytest.fixture(scope="module")

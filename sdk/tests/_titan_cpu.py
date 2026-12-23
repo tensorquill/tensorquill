@@ -108,7 +108,7 @@ def checkpoints(cfg, *, load=-1, exclude=()):
     return cfg
 
 
-def attempt(patch, root, load, *, exclude=()):
+def attempt(patch, root, load, *, exclude=(), plan=None):
     import tensorquill as tq
     from tensorquill.integrations.torchtitan import build_trainer
 
@@ -118,7 +118,7 @@ def attempt(patch, root, load, *, exclude=()):
     cfg.checkpointer.enable_first_step_checkpoint = True
     path = root / f"attempt-{load}.jsonl"
     trainer = build_trainer(cfg, run_id="restart", every=2, grads=True, updates=True,
-                            sink=tq.JsonlSink(path), record_folder=True)
+                            sink=tq.JsonlSink(path), record_folder=True, **({"batch_plan": plan} if plan else {}))
     try:
         engine = trainer.engine
         loaded = engine.load_checkpoint()
@@ -152,7 +152,7 @@ def validation(patch, cfg):
     return cfg
 
 
-def plain(root, freq, *, load=None):
+def plain(root, freq, *, load=None, plan=None):
     import tensorquill as tq
 
     folder = root / "checkpoint"
@@ -160,6 +160,9 @@ def plain(root, freq, *, load=None):
     start = 1 if load in (None, -1) else load + 1
     options = dict(run_id="twins" if load is None else "restart", every=2, grads=True, updates=True,
                    mirror_scalars=False, auto_step=False, clip_norm=False, start_step=start)
+    if plan:
+        # The first step is numbered 1, so the updates done before it are one fewer than its number.
+        options.update(batch_plan=plan, completed_updates=start - 1)
     model = Scale()
     nn.init.constant_(model.layers[0].weight, (1., .75, .5625)[start - 1])
     optimizer = torch.optim.AdamW(model.parameters(), lr=.25, betas=(0., 0.), eps=1e-8, weight_decay=0.,
@@ -199,14 +202,14 @@ def plain(root, freq, *, load=None):
     assert model.layers[0].weight.item() == .4375
 
 
-def twin(patch, root, freq):
+def twin(patch, root, freq, plan=None):
     import tensorquill as tq
     from tensorquill.integrations.torchtitan import build_trainer
 
-    plain(root, freq)
+    plain(root, freq, plan=plan)
     cfg = validation(patch, checkpoints(config(patch, root, freq=freq)))
     actual = build_trainer(cfg, sink=tq.JsonlSink(root / "actual.jsonl"), every=2, grads=True,
-                           updates=True, record_folder=True, run_id="twins")
+                           updates=True, record_folder=True, run_id="twins", **({"batch_plan": plan} if plan else {}))
     try:
         actual.train()
         assert actual.engine.model_parts[0].layers[0].weight.item() == .4375
@@ -227,4 +230,4 @@ if __name__ == "__main__":
         elif sys.argv[2] == "rollback":
             (root / "rollback.json").write_text(json.dumps(attempt(patch, root, 1)))
         else:
-            twin(patch, root, int(sys.argv[2]))
+            twin(patch, root, int(sys.argv[2]), json.loads(sys.argv[3]) if sys.argv[3:] else None)
