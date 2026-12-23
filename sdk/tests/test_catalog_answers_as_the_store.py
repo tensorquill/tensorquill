@@ -2,12 +2,13 @@
 for a run whose manifest was written again with another world size, after a crash and a run taken out of the store, and once the
 catalog's file is gone from under the running server."""
 import collections
+import json
 import shutil
 import threading
 
 import pytest
 
-from _store_server import Server, catalog_ready, get, judge_put, listed, needs_server, put, report, stored, until
+from _store_server import TOKEN, Server, catalog_ready, get, judge_put, listed, needs_server, put, report, request, status, stored, until
 
 pytestmark = needs_server
 
@@ -38,6 +39,34 @@ def test_a_store_written_without_this_catalog_is_read_again_at_its_next_start(tm
         runs = listed(third)
     assert runs.get("missed", {}).get("incidents") == {"critical": 1}, \
         f"the catalog says ready and level, and lists only {sorted(runs)}: the run with a critical incident is missing"
+
+
+def test_a_status_larger_than_the_judges_request_limit_survives_a_build_and_a_resync(tmp_path):
+    store, state = tmp_path / "store", tmp_path / "rebuild"
+    with Server(store, tmp_path / "writer", judge=True) as server:
+        put(server.endpoint, "large", 0, [1])
+        assert until(lambda: status(store, "large")["summary"] == "finished")
+        extra = [1] * 323000
+        for _ in range(110):
+            extra = [extra]
+        body = json.dumps({"replica": None, "duplicate_batches": None, "ranks_compared": [], "new_field": extra}).encode()
+        headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+        assert request(server.http, "PUT", "/v1/judge/runs/large/cross-rank", headers, body)[0] == 204
+        assert until(lambda: listed(server)["large"]["state"] == "finished")
+    # Indenting the nested array expands a sub-MiB request past the limit for a single judge upload.
+    assert (store / "runs/large/watchdog.json").stat().st_size > 64 * 1024 * 1024 + 1024
+    with Server(store, tmp_path / "viewer", viewer=True) as viewer:
+        expected = listed(viewer)["large"]
+        assert (expected["state"], expected["last_step"]) == ("finished", 1)
+        detail = get(viewer, "/v1/runs/large")
+        assert detail[0] == 200
+        for cold in (True, False):
+            with Server(store, state) as server:
+                assert catalog_ready(server), server.said()
+                assert listed(server)["large"] == expected
+                assert get(server, "/v1/runs/large") == detail
+                if cold:
+                    server.kill()
 
 
 def test_a_manifest_written_again_changes_the_world_size_the_catalog_gives(tmp_path):

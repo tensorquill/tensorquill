@@ -287,6 +287,21 @@ async fn a_read_of_one_rank_says_whether_the_rank_or_the_run_is_missing() {
                 assert_eq!(status, 200, "{read} of rank {rank} of {run}: {body}");
             }
         }
+        // Deny the rank listing, then the run listing needed only after a rank miss.
+        #[cfg(unix)]
+        for (folder, rank) in [("no-status/rank=0", 0), ("no-status", 9)] {
+            use std::os::unix::fs::PermissionsExt;
+            let dir = store.dir.path().join("runs").join(folder);
+            let original = dir.metadata().unwrap().permissions();
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o111)).unwrap();
+            let (status, body) = get_closed(address, &format!("/v1/runs/no-status/ranks/{rank}/{read}")).await;
+            std::fs::set_permissions(&dir, original).unwrap();
+            assert_eq!(
+                (status, code(&body)),
+                (503, json!("store_unavailable")),
+                "{read}: {body}"
+            );
+        }
     }
     for (run, code, message) in [
         (
