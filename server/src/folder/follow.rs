@@ -1560,6 +1560,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// The end the folder says (or none), handed on when it changed.
     async fn say_end(&mut self, end: Option<&FolderEnd>) {
+        self.end_owed = false;
         let now = end.map(|end| (end.end.clone(), end.attempt));
         if self.said_end.as_ref() == Some(&now) {
             return;
