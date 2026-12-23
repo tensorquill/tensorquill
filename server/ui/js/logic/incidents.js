@@ -233,6 +233,32 @@ function rankOf(incident) {
 
 const CLASS_RANK = { invariant: 0, anomaly: 1, observation: 2, unknown: 3 };
 
+// The incidents read and each report may have been served at different times.
+// The server keeps the first incident of each kind on each rank.
+export function incidentEvidence(listed, summary, status, reports) {
+  const rows = Array.isArray(listed?.incidents) ? listed.incidents.slice() : [];
+  const key = (rank, kind) => rank + ":" + kind;
+  const byKind = new Map(rows.map((row) => [key(row.rank, row.kind), row]));
+  const counts = new Map();
+  for (const row of rows) counts.set(row.rank, (counts.get(row.rank) || 0) + 1);
+  const first = summary.first_incident;
+  let pending = Boolean(first && byKind.get(key(first.rank, first.kind))?.step !== first.step) ||
+    (summary.incidents && Object.values(summary.incidents).reduce((a, b) => a + b, 0) !== rows.length) ||
+    (summary.ranks || []).some(({ rank, report }) => Number.isFinite(report?.incidents) && report.incidents !== (counts.get(rank) || 0));
+  for (const report of reports) {
+    const seen = new Set();
+    for (const incident of Array.isArray(report.incidents) ? report.incidents : []) {
+      if (typeof incident?.kind !== "string" || seen.has(incident.kind) || (incident.rank ?? report.rank) !== report.rank) continue;
+      seen.add(incident.kind);
+      const found = byKind.get(key(report.rank, incident.kind));
+      if (!found || found.step !== incident.step) pending = true;
+      if (!found) rows.push({ ...incident, rank: report.rank });
+    }
+  }
+  const held = (summary.ranks || []).map(({ rank, report }) => ({ ...report, rank }));
+  return { incidents: mergeIncidents(rows, status, held), pending };
+}
+
 export function mergeIncidents(rankIncidents, status, reports) {
   const all = [];
   for (const incident of rankIncidents || []) if (incident && typeof incident === "object") all.push(incident);

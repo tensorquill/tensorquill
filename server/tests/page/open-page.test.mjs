@@ -426,6 +426,70 @@ export const tests = {
     }
   }),
 
+  "a fired report is never clear while the incidents endpoint catches up": onOpenPage(async (page) => {
+    for (const [at, before] of [[], [{ ...NAN, kind: "grad_spike" }], [{ ...NAN, rank: 1 }]].entries()) {
+      const run = "incident-moved-" + at;
+      let current = false;
+      const answer = runAnswers(run, { state: "finished", incidents: [NAN], runState: "unhealthy" });
+      page.serve((path) => {
+        if (path.endsWith("/incidents") && !current) return { incidents: before };
+        const body = answer(path);
+        if (path.endsWith("/" + run)) body.ranks[0].report.incidents = 1;
+        return body;
+      });
+      const { shell, main } = await page.open({ view: "run", run }, { polls: false });
+      const lists = () => main.querySelector(".checked-lists").children;
+      check(!lists()[1].textContent.includes("non_finite"), "reported non_finite was clear");
+      equal(shell.shown().live, true, "read again even when counts match");
+      current = true;
+      await shell.refresh();
+      equal(shell.shown().live, false);
+      check(lists()[0].textContent.includes("non_finite"), "missing fired kind");
+      equal(main.querySelectorAll(".incident-row").length, 1, "one incident after reconciliation");
+    }
+  }),
+
+  "a report arriving after the first draw can restart the incident read": onOpenPage(async (page) => {
+    const run = "late-incident-report";
+    const answer = runAnswers(run, { state: "finished", incidents: [NAN] });
+    let current = false;
+    page.serve((path) => !current && path.endsWith("/incidents") ? { incidents: [] } : answer(path));
+    const fetch = globalThis.fetch;
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    globalThis.fetch = async (path, options) => {
+      if (path.endsWith("/report")) await held;
+      return fetch(path, options);
+    };
+    const { shell, main } = await page.open({ view: "run", run }, { polls: false });
+    release();
+    await page.until(() => main.querySelector(".incident-row"), () => "the late report did not redraw the incident");
+    equal(shell.shown().live, true);
+    current = true;
+    await shell.refresh();
+    equal(shell.shown().live, false);
+    equal(main.querySelectorAll(".incident-row").length, 1);
+  }),
+
+  "an incident missing from the listing keeps both the runs list and incident route reading": onOpenPage(async (page) => {
+    for (const view of ["runs", "incident"]) {
+      const run = "incident-missing-" + view;
+      let current = false;
+      const answer = runAnswers(run, { state: "finished", incidents: [NAN], summary: { incidents: { invariant: 1 }, first_incident: NAN } });
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        return path.endsWith("/incidents") && !current ? { incidents: [] } : answer(path);
+      });
+      const { shell, text } = await page.open({ view, run, key: L.incidentKey(NAN) }, { polls: false });
+      check(!text(".headline").startsWith("No run needs a look"), text(".headline"));
+      equal(shell.shown().live, true, view);
+      current = true;
+      await shell.refresh();
+      equal(shell.shown().live, false, view + " after convergence");
+      check((view === "runs" ? text(".headline").includes("needs a look") : text(".ribbon").includes("NaN")), view);
+    }
+  }),
+
   "an open page reads a run that has finished on until the judge's first comparison of its ranks is in": onOpenPage(async (page) => {
     const twice = { kind: "duplicate_batches", class: "invariant", step: 7, ranks: [0, 1], sentence: "Ranks 0 and 1 drew the same batch at step 7." };
     const news = { run: [".verdict", /^Unhealthy: /], runs: [".headline", /^1 of 1 run needs a look/], incident: [".ribbon", /same batch/] };

@@ -148,6 +148,8 @@ export function verdictLines(options) {
   } else if (standing.omitted) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
+  } else if (options.pending) {
+    detector = "The incident list and the reports do not yet agree.";
   } else if (parts?.outdated) {
     detector = withClause(parts.outdated);
   } else if (readingWhy(options.reading)) {
@@ -221,6 +223,7 @@ export function judgedFact(options) {
 }
 
 export function incidentsNote(options) {
+  if (options.pending) return "The incident list and the reports do not yet agree.";
   const judged = (options.ranks || []).some(hasCurrentReport);
   if (!judged && earlierReports(options.ranks).length) {
     if ((options.ranks || []).some(reportMatchesAttempt)) return "Capture stopped. Later updates are unknown.";

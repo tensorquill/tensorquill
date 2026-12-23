@@ -10,7 +10,7 @@ export {
   ranksSentence, rankStateText, readsAgain, STATE_WORDS, stateWords, unwatched, unwatchedLine,
 } from "./logic/ranks.js";
 export {
-  batchDisplay, capSentence, findIncident, firstStepRanks, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
+  batchDisplay, capSentence, findIncident, firstStepRanks, incidentEvidence, incidentKey, incidentKeys, incidentRows, incidentSentence, incidentSpan, LIVENESS_KINDS, locate,
   locationText, mergeIncidents, noScalarSentence, rankText, scalarRows, SENTENCE_CAP, stoppedRanks,
 } from "./logic/incidents.js";
 export { bandDrawn, seriesFor, seriesQuery, tickLabels } from "./logic/series.js";

@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
   reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -153,10 +153,11 @@ async function readRun(run) {
       pending = true;
       break;
     }
-    reports.push(report);
+    reports.push({ rank, ...report });
     if (checkedParts(reports.slice(-1), [], status).outdated) break;
   }
-  details.set(id, { ...kept, pending, parts: checkedParts(reports, kept.incidents, status) });
+  const evidence = incidentEvidence(listed, summary, status, reports);
+  details.set(id, { ...kept, incidents: evidence.incidents, pending: pending || evidence.pending, parts: checkedParts(reports, evidence.incidents, status) });
 }
 
 function rowOf(run, stale, reads) {
