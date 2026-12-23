@@ -70,6 +70,8 @@ export function judgedThrough(ranks, last, first) {
   return behind.length ? Math.min(...behind) : last;
 }
 
+export const READS_PENDING = "Waiting for the incident list, reports and comparison to agree.";
+
 const REPORT_FACTS = ["attempt", "last_step", "steps", "rebuilds"];
 
 export function reportMatches(report, summary, rank) {

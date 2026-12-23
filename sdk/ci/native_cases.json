@@ -1783,6 +1783,8 @@
     "when a run moves during a relist longer than one answer the page stays qualified until a fresh read",
     "a failed relist keeps its warning and retry even when the opening details arrive later",
     "a page requested before a failed poll cannot clear its warning",
+    "a comparison missing a rank cannot clear the run or its listing",
+    "a new comparison mark extends the wait only until ten minutes without progress",
     "a comparison of other steps or attempts cannot stand in for unread reports",
     "a report that changed between reads cannot clear the list until it matches the summary",
     "the first look at ranks agrees with the run's active expiry even when the clocks disagree"

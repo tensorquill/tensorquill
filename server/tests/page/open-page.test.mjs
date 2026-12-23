@@ -570,6 +570,25 @@ export const tests = {
     }
   }),
 
+  "a new comparison mark extends the wait only until ten minutes without progress": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "comparison-wait-" + view;
+      const covers = { 0: [1, 9] };
+      page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] }
+        : runAnswers(run, { state: "finished", ranks: [0, 1], status: { replica: { covers } } })(path));
+      const at = (minutes, body) => atFixedClock(NOW + minutes * 60000, body);
+      const { shell, main } = await at(0, () => page.open({ view, run }, { polls: false }));
+      covers[1] = [1, 4];
+      await at(9, () => shell.refresh());
+      await at(11, () => shell.refresh());
+      equal(shell.shown().live, true, view + " two minutes after a comparison");
+      await at(19, () => shell.refresh());
+      equal(shell.shown().live, false, view + " ten minutes without further progress");
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+    }
+  }),
+
   "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
     const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
     for (const view of ["run", "runs", "incident"]) {
@@ -1179,7 +1198,7 @@ export const tests = {
     for (const [run, options, reads, headline] of [
       ["asked-each", {}, 3, "No run needs a look. 1 run, 0 live."],
       ["asked-one", { status: { replica: { covers, made_with: { loss_weighting: 1 } } } }, 1, "No run needs a look. 1 run, 0 live."],
-      ["asked-uncovered", { status: { replica: { covers: { 0: [1, 9] }, made_with: { loss_weighting: 1 } } } }, 3, "No run needs a look. 1 run, 0 live."],
+      ["asked-uncovered", { status: { replica: { covers: { 0: [1, 9] }, made_with: { loss_weighting: 1 } } } }, 3, "No run is known to need a look, but of 1 run 1 is not judged whole."],
       ["asked-older", { report: { checked: [] } }, 1, "No run is known to need a look, but of 1 run 1 is not judged whole."],
       ["asked-look", { incidents: [NAN], runState: "unhealthy" }, 0, "1 of 1 run needs a look."],
       ["asked-behind", { judged: 5 }, 0, "No run is known to need a look, but of 1 run 1 is not judged whole."],
@@ -1198,6 +1217,32 @@ export const tests = {
     equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
     busy = false;
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
+  }),
+
+  "a comparison missing a rank cannot clear the run or its listing": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "comparison-partial-" + view;
+      const covers = { 0: [1, 9] };
+      const asked = page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] }
+        : runAnswers(run, { state: "finished", ranks: [0, 1], status: { replica: { covers, made_with: { loss_weighting: 1 } } } })(path));
+      const { shell, main, text } = await page.open({ view, run }, { polls: false });
+      if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
+      else {
+        check(text(".verdict").includes("comparison"), text(".verdict"));
+        check(!text(".facts").includes("up to date"), text(".facts"));
+      }
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+      equal(shell.shown().live, true);
+      covers[1] = [1, 9];
+      asked.length = 0;
+      await shell.refresh();
+      if (view === "runs") {
+        equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+        equal(asked.filter((path) => path.endsWith("/report")).length, 1);
+      } else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+      equal(shell.shown().live, false);
+    }
   }),
 
   "a comparison of other steps or attempts cannot stand in for unread reports": onOpenPage(async (page) => {

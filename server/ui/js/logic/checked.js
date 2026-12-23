@@ -1,6 +1,6 @@
 import { formatStep, plural, rankList } from "./words.js";
 import { CLASSES, classOf, PACKED_KINDS } from "./kinds.js";
-import { currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, unreportedRanks, withEarlier } from "./reports.js";
+import { currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
 
 export function checkedShapes(fired) {
   return { fired: CLASSES.find((cls) => fired.some((entry) => entry.cls === cls)) || "unknown", clear: "clear", off: "not_checked" };
@@ -191,7 +191,7 @@ export function checkedParts(reports, incidents, status, pending) {
     }
     const off = [...values.entries()].filter(([, entry]) => entry.value !== "checked");
     if (off.length === 0) {
-      if (pending) notChecked.push({ kind, reason: "The incident list and the reports do not yet agree.", value: "unknown", ranks: null });
+      if (pending) notChecked.push({ kind, reason: READS_PENDING, value: "unknown", ranks: null });
       else clear.push(kind);
       continue;
     }
