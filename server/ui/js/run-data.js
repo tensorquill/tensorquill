@@ -254,7 +254,7 @@ class RunReader {
     try {
       const report = await this.read(apiPath("runs", this.runId, "ranks", want.rank, "report"), { missing: true });
       if (!report) throw new Error("no report");
-      entry = reportMatches(report, want.summary) ? { report, current: true, failed: null, unmatched: false }
+      entry = reportMatches(report, want.summary, want.rank) ? { report, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
     } catch (error) {
       entry = { report: kept, current: false, failed: error, unmatched: false };

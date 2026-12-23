@@ -55,6 +55,7 @@ export function runStanding(options) {
   else if (unreported.length) why = plural(unreported.length, "rank has", "ranks have") + " no current report";
   else if (omitted) why = plural(omitted, "rank was", "ranks were") + " not read (the summary lists the first " + formatStep(ranks.length) + ")";
   else if (readingWhy(options.reading)) why = readingWhy(options.reading);
+  else if (options.pending) why = "the reads of this run do not yet agree";
   else if (options.parts?.outdated) why = options.parts.outdated +
     (behind ? " Steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet." : "");
   else if (behind) why = "steps " + formatStep(judged + 1) + " to " + formatStep(last) + " not judged yet";
@@ -105,8 +106,8 @@ export function judgeProgress(ranks, status) {
 export const JUDGE_WAIT_MS = 10 * 60 * 1000;
 
 // An open page reads a run that is over on for that word, until none of it has come for ten minutes.
-export function waitsForJudge(ranks, status, waitedMs) {
-  return waitedMs < JUDGE_WAIT_MS && judgeOwes(ranks, status);
+export function waitsForJudge(ranks, status, waitedMs, pending) {
+  return waitedMs < JUDGE_WAIT_MS && (pending || judgeOwes(ranks, status));
 }
 
 export function verdictLines(options) {

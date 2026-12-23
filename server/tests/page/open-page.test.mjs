@@ -992,6 +992,49 @@ export const tests = {
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
   }),
 
+  "a comparison of other steps or attempts cannot stand in for unread reports": onOpenPage(async (page) => {
+    for (const [at, mark] of [[1, 8], [0, 9], [1, 10]].entries()) {
+      const run = "comparison-moved-" + at;
+      let current = false;
+      const asked = page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] }
+        : runAnswers(run, { state: "finished", ranks: [0, 1],
+          report: (rank) => !current && rank && at === 0 ? { training_loss: { count: 10 } } : {},
+          status: { replica: { covers: { 0: [1, 9], 1: current ? [1, 9] : mark }, made_with: { loss_weighting: 1 } } } })(path));
+      const { shell, text } = await page.open({ view: "runs" }, { polls: false });
+      equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
+      equal(asked.filter((path) => path.endsWith("/report")).length, 2);
+      equal(shell.shown().live, true);
+      current = true;
+      await shell.refresh();
+      equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+      equal(asked.filter((path) => path.endsWith("/report")).length, 3);
+      equal(shell.shown().live, false);
+    }
+  }),
+
+  "a report that changed between reads cannot clear the list until it matches the summary": onOpenPage(async (page) => {
+    const changes = [{ attempt: 2 }, { last_step: 8 }, { last_step: 10 }, { steps: 9 }, { rebuilds: 1 }, { rank: 1 }];
+    for (const [at, change] of changes.entries()) {
+      const run = "report-moved-" + at;
+      let current = false;
+      const facts = { attempt: 1, last_step: 9, steps: 10, rebuilds: 0 };
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        const answer = runAnswers(run, { state: "finished", report: current ? facts : { ...facts, ...change } })(path);
+        if (path.endsWith("/" + run)) answer.ranks[0].report = facts;
+        return answer;
+      });
+      const { shell, text } = await page.open({ view: "runs" }, { polls: false });
+      equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.", run);
+      equal(shell.shown().live, true);
+      current = true;
+      await shell.refresh();
+      equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+      equal(shell.shown().live, false);
+    }
+  }),
+
   "the page of a run with no status yet does not call its first stored step its last": onOpenPage(async (page) => {
     // With no watchdog.json the read API gives no last step of the run, and only a rank's rows tell how far the store goes.
     const answers = runAnswers("young", { state: null, judged: null });

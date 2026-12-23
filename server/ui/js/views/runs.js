@@ -1,8 +1,8 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
-  retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
+  reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
@@ -92,8 +92,8 @@ function lookAt(listed) {
 
 function goesOn(runs, again) {
   const each = runs.map((run) => {
-    const { summary, status, failed } = details.get(run.run_id) || {};
-    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again) || Boolean(failed);
+    const { summary, status, failed, pending } = details.get(run.run_id) || {};
+    return readsOn(run.run_id, run.state, status, joinRanks(summary && summary.ranks, status), again, pending) || Boolean(failed);
   });
   return !runs.length || each.includes(true);
 }
@@ -109,7 +109,7 @@ function readDetails(runs, again) {
     .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
-      return !kept || kept.failed || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
+      return !kept || kept.failed || kept.pending || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
     })
     .map((run) => () => readRun(run).catch((error) => {
       const before = details.get(run.run_id) || {};
@@ -145,11 +145,18 @@ async function readRun(run) {
     failed: null,
   };
   const reports = [];
+  const summaries = new Map((summary.ranks || []).map(({ rank, report }) => [rank, report]));
+  let pending = comparisonChanged(summary, status);
   for (const rank of reportsAsked(run, kept)) {
-    reports.push(await read(apiPath("runs", id, "ranks", rank, "report")));
+    const report = await read(apiPath("runs", id, "ranks", rank, "report"));
+    if (!reportMatches(report, summaries.get(rank), rank)) {
+      pending = true;
+      break;
+    }
+    reports.push(report);
     if (checkedParts(reports.slice(-1), [], status).outdated) break;
   }
-  details.set(id, { ...kept, parts: checkedParts(reports, kept.incidents, status) });
+  details.set(id, { ...kept, pending, parts: checkedParts(reports, kept.incidents, status) });
 }
 
 function rowOf(run, stale, reads) {

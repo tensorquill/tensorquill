@@ -126,14 +126,14 @@ const waits = new Map();
 
 // Whether a view that has just read a run goes on reading it. `waits` holds how far each rank of a run that is over was judged and
 // since when no further. A view that is opened waits anew.
-export function readsOn(run, state, status, ranks, again) {
+export function readsOn(run, state, status, ranks, again, pending) {
   if (readsAgain(state, status, oldByClock(run))) {
     waits.delete(run);
     return true;
   }
   const judged = judgeProgress(ranks, status);
   if (!again || waits.get(run)?.judged !== judged) waits.set(run, { judged, since: Date.now() });
-  return waitsForJudge(ranks, status, Date.now() - waits.get(run).since);
+  return waitsForJudge(ranks, status, Date.now() - waits.get(run).since, pending);
 }
 
 export function loading(target, text) {

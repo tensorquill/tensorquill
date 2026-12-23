@@ -72,8 +72,9 @@ export function judgedThrough(ranks, last, first) {
 
 const REPORT_FACTS = ["attempt", "last_step", "steps", "rebuilds"];
 
-export function reportMatches(report, summary) {
+export function reportMatches(report, summary, rank) {
   if (!report || typeof report !== "object" || !summary || typeof summary !== "object") return false;
+  if (rank !== undefined && report.rank !== undefined && report.rank !== rank) return false;
   return REPORT_FACTS.every((key) => typeof summary[key] !== "number" || report[key] === summary[key]);
 }
 
