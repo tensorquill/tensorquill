@@ -45,11 +45,11 @@ class Server:
         self.process: subprocess.Popen | None = None
         self.address = ""
 
-    def start(self) -> None:
+    def start(self, watchdog: str = "0.2") -> None:
         env = serve_env(self.base, TENSORQUILL_JUDGE_TOKEN=self.token)
         self.process = subprocess.Popen(
             [str(BINARY), "--records", str(self.records), "--store", str(self.store), "--http-listen",
-             "127.0.0.1:0", "--flush-seconds", "0.2", "--watchdog-seconds", "0.2", "--catalog", "off",
+             "127.0.0.1:0", "--flush-seconds", "0.2", "--watchdog-seconds", watchdog, "--catalog", "off",
              f"--exit-with-parent={os.getpid()}"],
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, env=env)
         for line in iter(self.process.stdout.readline, ""):
@@ -399,10 +399,10 @@ def test_an_object_slower_than_the_interval_is_made_less_often_and_the_reports_g
     made: list[float] = []
     real = jd._object
 
-    def slow(ranks, replica, tolerance):
+    def slow(ranks, replica, tolerance, **options):
         time.sleep(0.4)
         made.append(time.monotonic())
-        return real(ranks, replica, tolerance)
+        return real(ranks, replica, tolerance, **options)
 
     monkeypatch.setattr(jd, "_object", slow)
     judge.look()
@@ -502,6 +502,58 @@ def test_a_change_of_drift_tolerance_makes_the_object_again_though_its_covers_st
     replica = server.status()["replica"]
     assert replica["made_with"]["drift_tolerance"] == then
     assert len([i for i in replica["replica_drift"] if i["source"] == "replica"]) == (1 if then < 1e-3 else 0)
+
+
+def test_a_disabled_watchdog_retries_without_rechecking_unchanged_batches(server, monkeypatch):
+    records = _plain(60)
+    _write(server.records, RUN, 0, records[0])
+    _write(server.records, RUN, 1, records[1][:30])
+    server.start(watchdog="0")
+    _wait(lambda: server.stored_through(0, 59) and server.stored_through(1, 29), "both ranks stored")
+    said: list[str] = []
+    judge = jd.Judge(server.store, server.address, server.token, interval=60.0, log=said.append, statuses=False)
+    answers, reports, checked = [], [], []
+    intake = server.judge()
+    detect = jd.detect_duplicate_batches
+
+    def count(rows):
+        checked.append(len(rows))
+        return detect(rows)
+
+    def put(path, body):
+        reply = intake.put(path, body)
+        if path.endswith("/cross-rank"):
+            answers.append((reply[:2], json.loads(body)))
+        else:
+            reports.append(reply[0])
+        return reply
+
+    monkeypatch.setattr(jd, "detect_duplicate_batches", count)
+    judge.put = put
+    for _ in range(16):
+        judge.look()
+    assert judged(server.store, RUN, {0: 59, 1: 29})
+    assert reports == [204, 204]
+    assert [reply for reply, _ in answers] == [(503, "watchdog_disabled")] * 16
+    assert all(body["duplicate_batches"] is None for _, body in answers)
+    assert len([line for line in said if "watchdog_disabled" in line]) == 1
+    assert checked == [90]
+
+    _write(server.records, RUN, 1, records[1][30:], mode="a")
+    _wait(lambda: server.stored_through(1, 59), "rank 1 stored")
+    judge.look()
+    assert judged(server.store, RUN, {0: 59, 1: 59})
+    assert len(answers) == 17 and answers[-1][1]["duplicate_batches"]["step"] == 40
+    assert checked == [90, 120]
+
+    server.stop()
+    server.start()
+    intake = server.judge()
+    judge.look()
+    assert answers[17][0] == (204, "")
+    assert server.status()["replica"]["covers"] == {"0": [1, 59], "1": [1, 59]}
+    assert server.status()["duplicate_batches"]["step"] == 40
+    assert checked == [90, 120]
 
 
 def test_a_413_sends_the_object_again_without_the_comparison_saying_so(server, monkeypatch):
