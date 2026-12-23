@@ -73,11 +73,14 @@ status names at most the lowest 1,000 missing ranks in `missing_ranks` and count
 An earlier job's clean close cannot finish a missing rank. A smaller job can still show an incident
 from a rank it no longer needs if that rank's stored report is current.
 
-The optional `declared_size` and `previous_job` fields in `watchdog.json`'s `restart` entries preserve
-a size reported before the first step and identify retained ranks from the previous job. Older
-files remain readable, though a missing transition can be impossible to reconstruct. In particular,
-when the server first reads the files after a restart on one rank, separate processes that each
-declare a world of one can leave the same files. The server may still watch the other ranks.
+Each `restart` entry in `watchdog.json` can include `declared_size` for a size reported before the
+first step and `previous_job` for a rank retained from the previous job. A heartbeat can announce a
+new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined
+the job by sending a batch for that rank. It is `null` if none has joined yet.
+
+Older files remain readable, though they can lack the information needed to reconstruct a change
+of job. If the server first sees the files after a retry on one rank, it may still watch the
+other ranks. Independent processes that each declare a world of one can leave the same files.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
