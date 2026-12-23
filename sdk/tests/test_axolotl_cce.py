@@ -6,6 +6,7 @@ import hashlib
 from importlib import metadata
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import subprocess
 import sys
@@ -111,38 +112,41 @@ def test_cce_launch_correlation_and_phase(tmp_path):
           (3,'_indexed_neg_dot_forward_kernel'),(4,'_cce_backward_kernel'),(5,'pthread_mutex_lock');
         INSERT INTO OSRT_API VALUES (2,3,9,5);
         """)
-        phases = ["init", "close", "checkpoint/2", "checkpoint/4", "checkpoint/5", "probe"]
+        def phase(label, begin, duration):
+            db.execute("INSERT INTO NVTX_EVENTS VALUES (?,NULL,?,?,9)", ("rank0/" + label, begin, begin + duration))
+
+        phase("init", 0, 20)
+        phase("close", 3000, 50)
+        phase("probe", 2480, 10)
         for i in range(5):
-            phases.append(f"update/{i}")
+            phase(f"update/{i}", 50 + 500*i, 450)
+        for i in (2, 4, 5):
+            phase(f"checkpoint/{i}", 500*i, 20)
         for i in range(10):
-            phases += [f"forward/{i}", f"backward/{i}"]
-        for i, phase in enumerate(phases):
-            db.execute("INSERT INTO NVTX_EVENTS VALUES (?,NULL,?,?,9)", ("rank0/" + phase, i*100, i*100+90))
-            for kernel in ([2, 3] if phase.startswith("forward") else [4] if phase.startswith("backward") else []):
-                correlation = 10*i + kernel
-                db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (?,?,9,?,1)", (i*100+2,i*100+3,correlation))
-                db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?,?,0,0)", (correlation,kernel))
+            for part, offset, kernels in [("forward", 60, (2, 3)), ("backward", 140, (4,))]:
+                begin = i*250 + offset
+                phase(f"{part}/{i}", begin, 60)
+                for kernel in kernels:
+                    correlation = 10*i + kernel
+                    db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (?,?,9,?,1)",
+                               (begin + kernel, begin + kernel + 1, correlation))
+                    db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?,?,0,0)", (correlation, kernel))
         db.commit()
-        cuda_evidence(file, fused=True, probe=True)
-        for statement in ["UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET globalTid=10 WHERE correlationId=112",
-                          "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET correlationId=0 WHERE correlationId=112",
-                          "UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET start=2, end=3 WHERE correlationId=112",
-                          "DELETE FROM NVTX_EVENTS WHERE text='rank0/probe'",
-                          "DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE demangledName=4"]:
+    cuda_evidence(file, fused=True, probe=True)
+    broken = tmp_path / "broken.sqlite"
+    for statement in ["UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET globalTid=10 WHERE correlationId=2",
+                      "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET correlationId=0 WHERE correlationId=2",
+                      "UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET start=2, end=3 WHERE correlationId=2",
+                      "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET deviceId=1 WHERE correlationId=2",
+                      "UPDATE NVTX_EVENTS SET start=60,end=120 WHERE text='rank0/forward/1'",
+                      "UPDATE NVTX_EVENTS SET start=2100,end=2110 WHERE text='rank0/checkpoint/5'",
+                      "DELETE FROM NVTX_EVENTS WHERE text='rank0/probe'",
+                      "DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE demangledName=4"]:
+        shutil.copyfile(file, broken)
+        with sqlite3.connect(broken) as db:
             db.execute(statement)
-            db.commit()
-            with pytest.raises(AssertionError):
-                cuda_evidence(file, fused=True, probe=True)
-            # Recreate the original trace before the next independent break.
-            if "globalTid" in statement:
-                db.execute("UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET globalTid=9")
-            elif "correlationId=0" in statement:
-                db.execute("UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET correlationId=112 WHERE correlationId=0")
-            elif "start=2" in statement:
-                db.execute("UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET start=1102,end=1103 WHERE correlationId=112")
-            elif "probe" in statement:
-                db.execute("INSERT INTO NVTX_EVENTS VALUES ('rank0/probe',NULL,500,590,9)")
-            db.commit()
+        with pytest.raises(AssertionError):
+            cuda_evidence(broken, fused=True, probe=True)
 
 
 def test_capture_adds_no_logit_sized_memory():
@@ -176,7 +180,7 @@ class DirectWeight(torch.nn.Module):
         hidden = self.block(x)
         if labels is None:
             return self.lm_head(hidden[:, -1:])
-        return torch.nn.functional.cross_entropy((hidden @ self.lm_head.weight.T).flatten(0, 1), labels.flatten())
+        return torch.nn.functional.mse_loss(hidden, self.lm_head.weight[labels])
 
 
 def plain(labelled=True, *, requested=False, notes=True, fault=False):
@@ -285,7 +289,7 @@ def test_capture_off_on_match_loss_gradients_updates():
 
     _, terms, grads, weights, *_ = plain()
     trace = dict(losses=terms, gradients=grads, weights=weights, inputs=[1, 2], history=[1],
-                 optimizer=[1], compiles=[0], waits={})
+                 optimizer=[1], compiles=[0], waits={}, callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu")
     compare(trace, copy.deepcopy(trace))
     for key in trace:
         changed = copy.deepcopy(trace)
@@ -320,6 +324,7 @@ def test_capture_adds_no_breaks_or_recompiles():
     from _axolotl_cce_run import compare
 
     trace = dict(losses=[1.], weights=[1.], gradients=[1.], optimizer=[1.], inputs=[1], history=[1.],
+                 callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu",
                  compiles=[({}, {}, 1)], waits={("rank0/update/1", "cudaStreamSynchronize"): 1})
     for change in (dict(compiles=[({}, {}, 2)]), dict(compiles=[({}, {"new break": 1}, 1)]),
                    dict(waits={("rank0/update/2", "cudaStreamSynchronize"): 1})):

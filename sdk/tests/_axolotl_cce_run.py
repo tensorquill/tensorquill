@@ -173,6 +173,25 @@ def cuda_evidence(file, *, fused, probe):
         if probe:
             required.add("rank0/probe")
         assert required <= phases.keys() and len({p[2] for p in phases.values()}) == 1
+        assert db.execute("SELECT 1 FROM OSRT_API LIMIT 1").fetchone(), "missing OS runtime evidence"
+        previous = phases["rank0/init"][1]
+        for i in range(5):
+            begin, end, _ = phases[f"rank0/update/{i}"]
+            assert previous <= begin
+            previous = begin
+            for j in (2*i, 2*i+1):
+                for part in ("forward", "backward"):
+                    left, right, _ = phases[f"rank0/{part}/{j}"]
+                    assert previous <= left < right <= end, "training launch in the wrong phase"
+                    previous = right
+            if probe and i == 4:
+                left, right, _ = phases["rank0/probe"]
+                assert previous <= left < right <= end
+            previous = end
+            if i + 1 in (2, 4, 5):
+                left, previous, _ = phases[f"rank0/checkpoint/{i+1}"]
+                assert end <= left
+        assert previous <= phases["rank0/close"][0]
         for label, (start, stop, tid) in phases.items():
             params = start, stop, tid
             kernels = list(db.execute(
@@ -186,6 +205,9 @@ def cuda_evidence(file, *, fused, probe):
                     "_cce_backward_kernel",)
                 for op in expected:
                     assert any(op in name for _, name in kernels) == fused, (op, label)
+            if label == "rank0/probe" and isinstance(probe, str):
+                assert kernels
+                assert any("_cce_lse_forward_kernel" in k for _, k in kernels) == (probe == "labelled")
             for table in ("CUPTI_ACTIVITY_KIND_RUNTIME", "OSRT_API"):
                 for name, in db.execute(f"SELECT s.value FROM {table} r JOIN StringIds s ON s.id=r.nameId "
                                         "WHERE r.start>=? AND r.end<=? AND r.globalTid=?", params):
@@ -207,7 +229,7 @@ def same(a, b):
 def compare(off, on):
     for key in ("losses", "weights", "gradients", "optimizer"):
         same(off[key], on[key])
-    for key in ("inputs", "history", "compiles"):
+    for key in ("inputs", "history", "compiles", "callbacks", "trainer", "dtype", "device"):
         assert off[key] == on[key], key
     assert not Counter(on["waits"]) - Counter(off["waits"]), "new training wait or collective"
 
@@ -301,6 +323,7 @@ def observe(trainer, options, trace):
     assert {k for k, p in model.named_parameters() if p.requires_grad} == ADAPTERS
     assert not trainer.args.torch_compile and trainer.args.gradient_accumulation_steps == 2
     assert trainer.accelerator.gradient_accumulation_steps == 1
+    assert trainer.args.world_size == 1 and trainer.args.process_index == 0
     callbacks = trainer.callback_handler.callbacks
     callback, = [c for c in callbacks if type(c) is TensorQuillCallback]
     memory, cuda = options["memory"], torch.cuda.is_available()
@@ -511,7 +534,7 @@ def launch(root, name, *, cuda, capture, fused, probe=None, memory=False, notes=
         return trace
     if cuda:
         assert (folder / "cuda.nsys-rep").stat().st_size
-        trace["waits"] = cuda_evidence(folder / "cuda.sqlite", fused=fused, probe=bool(probe))
+        trace["waits"] = cuda_evidence(folder / "cuda.sqlite", fused=fused, probe=probe)
     validate(folder, trace, capture=capture, fused=fused, memory=memory, probe=probe, notes=notes)
     return trace
 
@@ -521,7 +544,7 @@ def validate(folder, trace, *, capture, fused, probe=None, memory=False, notes=T
     from tensorquill.sink import read_end_marker
 
     assert trace["trainer"] == "AxolotlTrainer" and trace["callbacks"].count("TensorQuillCallback") == 1
-    assert trace["patched"] == fused and not trace["compile_errors"]
+    assert trace["patched"] == fused and not trace["compile_errors"] and len(trace["batches"]) == 10
     assert trace["completed"] == list(range(1, 11))
     assert trace["inputs"] == [digest(example(i, memory)) for i in range(10)]
     assert len(trace["history"]) == len(trace["compiles"]) == 5
