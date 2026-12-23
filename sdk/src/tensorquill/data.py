@@ -71,6 +71,7 @@ import torch
 
 from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of, stacked, stream_batches, whole
 from .jsontext import loads as _json_loads
+from .manifest import at_the_caller
 from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
 from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
 from .tracker import warn_safely
@@ -1342,7 +1343,7 @@ class LoaderPass:
     and nothing is read. Once the session is closed or its capture stopped, a pass does nothing and reads nothing, nor
     does one asked for then."""
 
-    __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_stream")
+    __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_stream", "_placed")
 
     def __init__(self, session: Any, loader: Any, *, ids: bool = False) -> None:
         self._session, self._plan = session, loader_plan(session)
@@ -1351,7 +1352,11 @@ class LoaderPass:
         if self._plan is not None:
             self._key, self._length = self._plan.new_pass(), pass_length(loader)
             self._one_row, self._stream = not ids and one_row_an_index(loader), stream_batches(loader)
+            # As the pass's last microbatch found them: the newest step recorded, the groups of the update in progress,
+            # and the pass's last place before that update and in it.
+            self._placed: tuple[Any, Any, int, int] = (self._plan.said, None, -1, -1)
 
+    @at_the_caller
     def data(self, indices: Any = None, *, inputs: Any = None, batch_index: int | None = None,
              batch_units: Mapping[str, Any] | None = None, **fields: Any) -> None:
         """`session.data` for one microbatch of this pass, called where it is trained.
@@ -1359,7 +1364,9 @@ class LoaderPass:
         `indices` are the sample indices the loader drew for it. `inputs` is the batch, read for its shape alone (give
         `batch=` to count tokens). `batch_index` is its place in the pass from 0, the batches skipped at a resume
         included: at the loader's length the pass is known to end. One that is no whole number, a tensor too, is left
-        out unread. What `batch_units` states comes before what the loader shows."""
+        out unread. Parts of one batch share its place. A stream's short batch shows that a worker ran out only while
+        each microbatch is given a place, after the one before it. What `batch_units` states comes before what the
+        loader shows."""
         ask = getattr(self._session, "_closed_call", None)  # a stand-in for a session need not have it
         closed = ask is not None and ask("data()")
         place = batch_index if closed else whole(batch_index)  # a closed session's `data` reads nothing
@@ -1381,7 +1388,31 @@ class LoaderPass:
         rows, count = rows_of(batch), index_count(indices)
         if rows is None and self._one_row and stacked(batch) in (None, count):
             rows = count
+        self._check_place(place)
         return BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length, self._stream)
+
+    def _check_place(self, place: int | None) -> None:
+        """Take a stream's short batch as the last of a worker's only while each microbatch has a place after the one
+        before it. One that has not may be a part of a batch: from then on the pass's rows prove no end, nor do those
+        the update in progress holds. A place given in an update that was taken back may be given again."""
+        workers, full = self._stream or (0, None)
+        if full is None:
+            return
+        said, groups = self._plan.said, self._session._data_step.groups
+        recorded, held, before, last = self._placed
+        if said is not recorded:
+            before = last
+        elif groups is not held:
+            last = before
+        if place is not None and place > last:
+            self._placed = said, groups, before, place
+            return
+        self._stream = workers, None
+        for group in groups:
+            if group["pass"] == self._key:
+                group.pop("end", None)
+                if "stream" in group:
+                    group["stream"][1] = None
 
     def exhausted(self) -> None:
         """Say that the loader ran out: after the pass's last microbatch is noted, or when a later fetch finds nothing.

@@ -3335,7 +3335,10 @@ class Session:
             if _from_signal_handler(error):
                 raise
             indices, identity = None, (None, False)
-            _warn("TensorQuill could not read this batch's sample indices.")
+            # Called through a loader pass, with a plan or without, the loop that noted the batch is one frame up.
+            caller = sys._getframe().f_back
+            _warn("TensorQuill could not read this batch's sample indices.",
+                  stacklevel=3 if caller is not None and caller.f_code is LoaderPass.data.__code__ else 2)
         try:
             if isinstance(batch_ref, Mapping):  # asked first: a mapping's own truth may raise
                 ref = dict(batch_ref)

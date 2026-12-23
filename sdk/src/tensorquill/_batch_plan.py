@@ -13,7 +13,7 @@ Two record keys come of it, written only by a session with a plan:
   was recorded, and the close puts `end` on the last record's group, which no later record can name. `stream` is
   `[workers, missing]`, written for a stream that several workers draw from: each may end on one short batch, and
   `missing` is how many rows the group's batches lack for that, None where nothing proves it, as where the loop states
-  the rows. A group that lacks none has no `stream`.
+  the rows or may have cut a batch in parts. A group that lacks none has no `stream`.
 
 Only shapes and host numbers are read: no tensor's values, so nothing here waits for a device."""
 from __future__ import annotations
@@ -147,9 +147,9 @@ def pass_length(loader: Any) -> int | None:
 
 def stacked(batch: Any) -> int | None:
     """The length of a batch's tensors, which `default_collate` makes one entry a sample, read from their shapes; text
-    is passed over. None where the batch holds no tensor. -1 where two differ, or where one that was not reached may:
-    reading the batch raised, or it has more than `MAX_LOOKED_AT` entries, itself counted and text not. A container is
-    read once, also where the batch holds itself."""
+    has none. None where the batch holds no tensor. -1 where two differ, or where one that was not reached may: reading
+    the batch raised, or it has more than `MAX_LOOKED_AT` entries, itself and text counted. A container is read once,
+    also where the batch holds itself."""
     length: int | None = None
     held = [batch]
     read: set[int] = set()  # ids, each its own while `held` keeps the entries
@@ -160,8 +160,7 @@ def stacked(batch: Any) -> int | None:
                     continue
                 read.add(id(entry))
                 inner = entry.values() if isinstance(entry, Mapping) else entry
-                held += itertools.islice((item for item in inner if not isinstance(item, (str, bytes))),
-                                         MAX_LOOKED_AT + 1 - len(held))
+                held += itertools.islice(inner, MAX_LOOKED_AT + 1 - len(held))
                 if len(held) > MAX_LOOKED_AT:
                     return -1
                 continue

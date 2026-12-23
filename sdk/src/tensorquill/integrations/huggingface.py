@@ -872,13 +872,13 @@ def _weak_parts(batch: Any) -> list[Callable[[], Any]]:
 def _holds_all(held: Mapping[str, Any], batch: Any) -> bool:
     """Whether a batch holds everything that a drawn one is told by."""
     parts = _parts(batch)
-    return bool(held["parts"]) and all(any(ref() is part for part in parts) for ref in held["parts"])
+    return all(any(ref() is part for part in parts) for ref in held["parts"])
 
 
 def _is_fetched(held: Mapping[str, Any], inputs: Any) -> bool:
-    """Whether `inputs` is the object that a fetch gave. Its address alone does not say so, since an object made after
-    that one was freed can have the same address: what the fetched one was told by must all be in `inputs`. Only an
-    object that nothing refers to weakly, such as a number, is told by its address."""
+    """Whether `inputs` is the object that was drawn, or that a fetch gave for it. Its address alone does not say so,
+    since an object made after that one was freed can have the same address: what that one was told by must all be in
+    `inputs`. Only an object that nothing refers to weakly, such as a number, is told by its address."""
     if held["id"] != id(inputs):
         return False
     return _holds_all(held, inputs) if held["parts"] else not _weak_parts(inputs)
@@ -903,10 +903,10 @@ class _WatchedIterator:
         except StopIteration:
             watch._ran_out = True
             raise
-        try:
-            watch._on_draw(batch)
-        except Exception:  # noqa: BLE001
-            watch._paired = False
+        except BaseException:
+            watch._on_draw(None)  # an override can go on after it, and a loader that failed can then say it ran out
+            raise
+        watch._on_draw(batch)
         return batch
 
     def __getattr__(self, name: str) -> Any:
@@ -1024,7 +1024,7 @@ class _TrainerBatchWatch:
                     watch._draws = weakref.ref(draws)
                 result = orig_gbs(draws, num_batches, *a, **kw)
                 try:
-                    if isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], list):
+                    if isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], (list, tuple)):
                         if watch._trainer is not None:
                             watch._on_batch_samples(result[0])
                 except Exception:  # noqa: BLE001
@@ -1095,29 +1095,35 @@ class _TrainerBatchWatch:
 
     def _on_draw(self, batch: Any) -> None:
         """Keep what a microbatch was drawn with until it is trained. Each draw takes the sampler's next indices and the
-        next place in the pass, whatever becomes of the batch."""
-        indices = self._tap.pop_indices() if self._tap is not None else None
-        place, self._batch_index = self._batch_index, self._batch_index + 1
-        self._pending.append({
-            "id": id(batch),
-            "parts": _weak_parts(batch),
-            "fetch": self._fetches,
-            "indices": indices,
-            "batch_index": place,
-            "epoch": self._epoch,
-            "sampler_epoch": self._pass_sampler_epoch,
-        })
+        next place in the pass, whatever becomes of the batch. None stands for one that the loader failed to give."""
+        try:
+            indices = self._tap.pop_indices() if self._tap is not None else None
+            place, self._batch_index = self._batch_index, self._batch_index + 1
+            self._pending.append({
+                "id": id(batch),
+                "parts": _weak_parts(batch),
+                "fetch": self._fetches,
+                "indices": indices,
+                "batch_index": place,
+                "epoch": self._epoch,
+                "sampler_epoch": self._pass_sampler_epoch,
+            })
+        except Exception:  # noqa: BLE001
+            self._paired = False
 
-    def _on_batch_samples(self, batch_samples: list[Any]) -> None:
+    def _on_batch_samples(self, batch_samples: list[Any] | tuple[Any, ...]) -> None:
         """After a fetch: find what it gave for each batch it drew, and read the `ids` of those. A batch joined from
-        several stands for none of them. The pass ended if its loader ran out and no batch it gave is left untrained."""
+        several stands for none of them. The pass ended if its loader ran out and no batch it drew is left untrained."""
         drawn = [held for held in self._pending if held["fetch"] == self._fetches]
         if len(drawn) == len(batch_samples):
-            for at, (held, batch) in enumerate(zip(drawn, batch_samples)):
-                # A copy with all that was drawn here, or an object given again where the one drawn here was not given.
-                if _holds_all(held, batch) or (any(batch is given for given in batch_samples[:at])
-                                               and not any(_is_fetched(held, given) for given in batch_samples)):
+            for held, batch in zip(drawn, batch_samples):
+                # A copy with all that was drawn here. Another batch given in its place does not take its draw.
+                if held["parts"] and _holds_all(held, batch):
                     held.update(id=id(batch), parts=_weak_parts(batch))
+        if [held["id"] for held in drawn] != [id(batch) for batch in batch_samples]:
+            for held in drawn:
+                if not held["parts"]:  # one that an override made can have the address of one it let go
+                    held["id"] = None
         if self._ids is not None:
             for batch in {id(batch): batch for batch in batch_samples}.values():
                 own = [held for held in self._pending if _is_fetched(held, batch)]
@@ -1129,15 +1135,13 @@ class _TrainerBatchWatch:
 
     def _on_training_step(self, inputs: Any) -> None:
         found = [held for held in self._pending if _is_fetched(held, inputs)]
-        # An object that one fetch gave several times is trained in that order. Where two fetches gave it, which of them
+        # An object that one fetch drew several times is trained in that order. Where two fetches drew it, which draw
         # this is cannot be told.
         meta = found[0] if len({held["fetch"] for held in found}) == 1 else None
         self._pending = [held for held in self._pending if held is not meta]
         # Not paired until it is noted: reading its counts can raise.
         paired, self._paired = self._paired and meta is not None, False
-        indices = meta["indices"] if meta is not None else None
-        if indices is None:
-            indices = self._read_ids(inputs)
+        indices = meta["indices"] if meta is not None else self._read_ids(inputs)
         bidx = meta["batch_index"] if meta is not None else None
         epoch = meta["epoch"] if meta is not None else (self._epoch if self._epoch >= 0 else 0)
         # The sampler's epoch is read here only for a loop that fetches nothing through `get_batch_samples`.
