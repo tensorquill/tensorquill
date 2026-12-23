@@ -1,8 +1,15 @@
 """Which files `python -m tensorquill send` tells the end of, and which it declares as an end not known
 (`send.send_one`, `send._end_options`): held here branch by branch, after a review of Dec 5, 2026 found that only
 two of them were held by a test, and that a marker whose end is not told left the line reading as a finished run.
-Each case makes the real sender against an endpoint nothing listens on and reads what it was made with and what
-its close was given; nothing is sent. Run on an Apple M1 Pro, Dec 2026."""
+Each case makes the real sender and reads what it was made with and what its close was given; those whose end is
+not told make it against an endpoint nothing listens on, and nothing is sent. Run on an Apple M1 Pro, Dec 2026.
+
+The two cases whose end is told send the file for real, to the in-process stand-in `ProofServer`, and also read the
+metadata of every message it got (since Dec 23, 2026). A file is an archive, not a process: no message of it names
+a `sender_attempt`, which only a live session does and which claims the rank; each says `file_replay`; and the end's
+attempt goes beside the end as `file_end_attempt`, for the server to tell the end only when the file's newest session
+is that attempt. Until then both cases held what the command did before Dec 22, 2026, when it set the sender's own
+attempt from the marker and waited for it, and failed on what it does now."""
 
 from __future__ import annotations
 
@@ -13,7 +20,9 @@ import pytest
 
 pytest.importorskip("pyarrow.flight")
 
+from flight_fake_server import ProofServer  # noqa: E402
 from tensorquill import flight_sender, send  # noqa: E402
+from tensorquill.flight_sender import END_VERSION, END_VERSION_KEY, RANK_END_KEY  # noqa: E402
 from tensorquill.sink import end_marker_path, write_end_marker, write_stop_notice  # noqa: E402
 
 RUN = "ends"
@@ -29,8 +38,10 @@ def records(path: Path, steps: range, attempt: int | None) -> None:
             out.write(json.dumps(record) + "\n")
 
 
-def sent(monkeypatch, path: Path, newest: int | None) -> tuple[dict, dict, dict]:
-    """`send_one` on `path`: the keyword arguments its sender was made with, what its close was given, and its result."""
+def sent(monkeypatch, path: Path, newest: int | None, endpoint: str = "grpc://127.0.0.1:9",
+         timeout: float = 0.2) -> tuple[dict, dict, dict]:
+    """`send_one` on `path`: the keyword arguments its sender was made with, what its close was given (and the
+    attempt the sender itself named when it closed, None when it named none), and its result."""
     made: dict = {}
     closed: dict = {}
 
@@ -39,15 +50,37 @@ def sent(monkeypatch, path: Path, newest: int | None) -> tuple[dict, dict, dict]
             made.update(kwargs)
             super().__init__(*args, **kwargs)
 
-        def close(self, timeout=5.0, **kwargs):
+        def close(self, _timeout=5.0, **kwargs):
             closed.update(kwargs, attempt=self.attempt)
-            return super().close(0.2, **kwargs)
+            return super().close(timeout, **kwargs)
 
     monkeypatch.setattr(flight_sender, "FlightSender", Recorded)
     file = send._File(path, RUN, 0, "send")
     send._scan(file)
-    result = send.send_one(file, "grpc://127.0.0.1:9", 0.2, None, newest)
+    result = send.send_one(file, endpoint, timeout, None, newest)
     return made, closed, result
+
+
+def taken(monkeypatch, path: Path, newest: int | None) -> tuple[dict, dict, dict, dict, list[dict]]:
+    """`send_one` on `path` to a server that takes it: what `sent` gives, then the end message's metadata as the
+    server got it and the rows it got. Held of every message on the way: none names a `sender_attempt` (the file
+    claims the rank for no process), each one of the file says it is a replay and declares that an end is told, and
+    the end is told once, last, at the file's last byte, with no rows."""
+    server = ProofServer()
+    try:
+        made, closed, result = sent(monkeypatch, path, newest, server.endpoint, 30.0)
+        batches, others = list(server.batches), [*server.asked, *server.keepalives]
+    finally:
+        server.shutdown()
+    assert result["outcome"] == "sent", result
+    size = path.stat().st_size
+    wire = [metadata for metadata, _ in batches]
+    assert not any("sender_attempt" in metadata for metadata in [*wire, *others])
+    assert wire and all(m["file_replay"] is True and m[END_VERSION_KEY] == END_VERSION for m in wire)
+    assert [m for m in wire if RANK_END_KEY in m or "file_end_attempt" in m] == wire[-1:]
+    end, end_rows = batches[-1]
+    assert end_rows == [] and (end["start_byte_offset"], end["end_byte_offset"]) == (size, size)
+    return made, closed, result, end, [row for _, rows in batches for row in rows]
 
 
 def told_nothing(made: dict, closed: dict) -> bool:
@@ -58,19 +91,26 @@ def test_a_closed_marker_of_the_newest_attempt_is_told_with_its_attempt(tmp_path
     path = tmp_path / f"{RUN}.rank0.jsonl"
     records(path, range(5), 1000)
     assert write_end_marker(path, run_id=RUN, rank=0, attempt=1000)
-    made, closed, result = sent(monkeypatch, path, 1000)
-    assert made.get("sends_end") is True and made.get("await_attempt") is True and "end_unknown" not in made
-    assert closed["end"] == {"state": "closed", "outcome": "closed"} and closed["attempt"] == 1000
+    made, closed, result, end, rows = taken(monkeypatch, path, 1000)
+    assert made.get("sends_end") is True and not made.get("await_attempt") and "end_unknown" not in made
+    assert closed["end"] == {"state": "closed", "outcome": "closed", "attempt": 1000} and closed["attempt"] is None
     assert not any("not told" in note for note in result["notes"])
+    assert end[RANK_END_KEY] == {"state": "closed", "outcome": "closed"} and end["file_end_attempt"] == 1000
+    assert [(row["attempt"], row["step"]) for row in rows] == [(1000, step) for step in range(5)]
 
 
 def test_a_stop_notice_of_the_newest_attempt_is_told_as_capture_stopped(tmp_path, monkeypatch):
     path = tmp_path / f"{RUN}.rank0.jsonl"
     records(path, range(5), 1000)
     assert write_stop_notice(path, run_id=RUN, rank=0, attempt=1000, reason="queue_full", step=4)
-    made, closed, _ = sent(monkeypatch, path, 1000)
-    assert made.get("sends_end") is True and "end_unknown" not in made
-    assert closed["end"] == {"state": "capture_stopped", "reason": "queue_full", "step": 4}
+    made, closed, result, end, rows = taken(monkeypatch, path, 1000)
+    assert made.get("sends_end") is True and not made.get("await_attempt") and "end_unknown" not in made
+    assert closed["end"] == {"state": "capture_stopped", "reason": "queue_full", "step": 4, "attempt": 1000}
+    assert closed["attempt"] is None
+    assert not any("not told" in note for note in result["notes"])
+    assert end[RANK_END_KEY] == {"state": "capture_stopped", "reason": "queue_full", "step": 4}
+    assert end["file_end_attempt"] == 1000
+    assert [(row["attempt"], row["step"]) for row in rows] == [(1000, step) for step in range(5)]  # 4: the last written
 
 
 def test_no_marker_is_an_end_not_known(tmp_path, monkeypatch):
