@@ -747,6 +747,58 @@ fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
 }
 
 #[test]
+fn a_rank_with_a_longer_history_must_still_return_for_the_retry() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    for (rank, attempt, time) in [(1, 60, 1u32), (1, 110, 3), (0, 100, 5)] {
+        steps(
+            &dog,
+            rank,
+            attempt,
+            i64::from(time) * 1000,
+            Some(2),
+            at(t0, u64::from(time)),
+        );
+        dog.stream_closed(&key(rank), closed(), at(t0, u64::from(time) + 1));
+    }
+    assert_eq!(read(&status(&dog, at(t0, 7))), json!(["finished", 2, [0, 1], []]));
+
+    steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
+    dog.stream_closed(&key(0), closed(), at(t0, 11));
+    assert_eq!(read(&status(&dog, at(t0, 12))), json!(["active", 2, [0], []]));
+    assert_eq!(read(&status(&dog, at(t0, 71))), json!(["degraded", 2, [0], [1]]));
+
+    steps(&dog, 1, 20, 75_000, Some(2), at(t0, 75));
+    dog.stream_closed(&key(1), closed(), at(t0, 76));
+    assert_eq!(read(&status(&dog, at(t0, 150))), json!(["finished", 2, [0, 1], []]));
+}
+
+#[test]
+fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    steps(&dog, 1, 60, 1_000, Some(2), at(t0, 1));
+    dog.stream_closed(&key(1), closed(), at(t0, 2));
+    steps(&dog, 1, 110, 3_000, Some(2), at(t0, 3));
+    dog.stream_ended(&key(1), false, at(t0, 4));
+    steps(&dog, 0, 100, 5_000, Some(2), at(t0, 5));
+    dog.stream_closed(&key(0), closed(), at(t0, 6));
+    steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
+    dog.stream_closed(&key(0), closed(), at(t0, 11));
+    let partial = status(&dog, at(t0, 100));
+    assert_eq!(partial["ranks"][1]["state"], "lost");
+
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &partial, at(t0, 101)), Ok(true));
+    for rank in 0..2 {
+        again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 101));
+    }
+    steps(&again, 1, 20, 102_000, Some(2), at(t0, 102));
+    again.stream_closed(&key(1), closed(), at(t0, 103));
+    assert_eq!(read(&status(&again, at(t0, 200))), json!(["finished", 2, [0, 1], []]));
+}
+
+#[test]
 fn a_retry_follows_the_arrival_of_the_owners_when_their_clocks_disagree() {
     let t0 = Instant::now();
     let dog = Watchdog::new(config());
