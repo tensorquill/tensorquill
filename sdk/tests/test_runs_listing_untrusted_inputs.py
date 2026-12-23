@@ -171,6 +171,79 @@ def test_a_rank_whose_evidence_states_unhealthy_with_no_reasons_keeps_a_run_of_s
     assert rows_of(tmp_path)["two"]["run_state"] == "unhealthy"
 
 
+def listed_state(folder: Path, ranks: int, **changed) -> tuple:
+    """The state and the incidents of a run of `ranks` ranks whose every evidence file is the older one with
+    `changed`."""
+    for rank in range(ranks):
+        capture = write(folder / f"old.rank{rank}.jsonl", records("old", rank))
+        put_evidence(capture, older_evidence("old", rank, **changed))
+    row = rows_of(folder)["old"]
+    return row["run_state"], row["incidents"]
+
+
+def reason(state: str, code: str) -> dict:
+    return {"state": state, "code": code, "detail": "as the file says"}
+
+
+OBSERVATION = [i for i in json.loads(OLDER.read_text(encoding="utf-8"))["incidents"] if i["kind"] == "grad_spike"]
+BOTH = {"invariant": 1, "observation": 1}
+
+# What every rank's evidence file holds, and the state and incidents the row has for one rank and for two.
+FILES = [
+    ("a whole healthy beside an invariant", {"run_state": {"state": "healthy", "reasons": []}}, ("unhealthy", BOTH)),
+    ("a whole healthy beside its observation reason and an invariant",
+     {"run_state": {"state": "healthy", "reasons": [reason("healthy", "observations")]}}, ("unhealthy", BOTH)),
+    ("a whole healthy beside an observation alone",
+     {"run_state": {"state": "healthy", "reasons": [reason("healthy", "observations")]}, "incidents": OBSERVATION},
+     ("healthy", {"observation": 1})),
+    ("a whole healthy with nothing listed", {"run_state": {"state": "healthy", "reasons": []}, "incidents": []},
+     ("healthy", {})),
+    ("a whole degraded", {"run_state": {"state": "degraded", "reasons": [reason("degraded", "not_checked")]},
+                          "incidents": []}, ("degraded", {})),
+    ("a whole unknown", {"run_state": {"state": "unknown", "reasons": [reason("unknown", "report_not_current")]},
+                         "incidents": []}, ("unknown", {})),
+    ("a whole unhealthy with nothing listed",
+     {"run_state": {"state": "unhealthy", "reasons": [reason("unhealthy", "incidents")]}, "incidents": []},
+     ("unhealthy", {})),
+    ("reasons that are a number", {"run_state": {"state": "healthy", "reasons": 7}, "incidents": []}, ("unknown", {})),
+    ("reasons that are a number beside an invariant", {"run_state": {"state": "healthy", "reasons": 7}},
+     ("unhealthy", BOTH)),
+    ("reasons that are text", {"run_state": {"state": "healthy", "reasons": "none"}, "incidents": []}, ("unknown", {})),
+    ("a reason that is a number", {"run_state": {"state": "healthy", "reasons": [7]}, "incidents": []}, ("unknown", {})),
+    ("no run_state", {"incidents": []}, ("unknown", {})),
+    ("no run_state beside an invariant", {}, ("unhealthy", BOTH)),
+    ("a stated unhealthy with no reasons", {"run_state": {"state": "unhealthy"}, "incidents": []}, ("unhealthy", {})),
+]
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+@pytest.mark.parametrize("changed,listed", [case[1:] for case in FILES], ids=[case[0] for case in FILES])
+def test_a_run_of_one_rank_and_of_two_reads_its_evidence_files_run_state_alike(tmp_path, ranks, changed, listed):
+    assert listed_state(tmp_path, ranks, **changed) == listed
+
+
+def test_two_ranks_of_evidence_written_here_are_still_listed_healthy(tmp_path):
+    for rank in (0, 1):
+        capture = write(tmp_path / f"two.rank{rank}.jsonl", records("two", rank))
+        ev.write_evidence(ev.build_evidence(capture), capture.with_suffix(".evidence.json"))
+    two = rows_of(tmp_path)["two"]
+    assert (two["run_state"], two["incidents"], two["evidence"]["state"]) == ("healthy", {}, "current")
+    assert "detail" not in two["evidence"]
+
+
+def test_a_whole_healthy_beside_an_invariant_is_unhealthy_in_the_command_line_and_the_mcp_server(tmp_path):
+    good_run(tmp_path)
+    capture = write(tmp_path / "old.rank0.jsonl", records("old"))
+    put_evidence(capture, older_evidence("old", run_state={"state": "healthy", "reasons": []}))
+    printed = command("runs", str(tmp_path))
+    assert printed.returncode == 0, printed.stderr
+    line = next(line for line in printed.stdout.splitlines() if line.lstrip().startswith("old "))
+    assert line.split()[:3] == ["old", "old", "unhealthy"] and "1 invariant, 1 observation" in line
+    answer = {row["run_id"]: row for row in tool(Source(tmp_path / "good.rank0.jsonl"), "list_runs")["runs"]}
+    assert (answer["old"]["run_state"], answer["old"]["incidents"]) == ("unhealthy", BOTH)
+    assert answer["good"]["run_state"] == "healthy"
+
+
 def test_the_command_line_and_the_mcp_server_list_an_older_evidence_file_as_the_listing_does(tmp_path):
     good_run(tmp_path)
     capture = write(tmp_path / "old.rank0.jsonl", records("old"))

@@ -161,18 +161,14 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
     from .evidence_status import RUN_STATES
 
     incidents = evidence.get("incidents") or []
-    stated, whole = _stated_run_state(evidence)
+    evidence, state, whole = _file_state(evidence)
     said = []
     if look["state"] == "older_than_records":
         said.append(f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file")
     if whole:
         evidence = with_run_end(evidence, read_end_marker(records))
-        state = max((stated, evidence["run_state"]["state"]), key=RUN_STATES.index)
+        state = max((state, evidence["run_state"]["state"]), key=RUN_STATES.index)
     else:
-        reasons = evidence["run_state"].get("reasons") if isinstance(evidence.get("run_state"), Mapping) else None
-        evidence = {**evidence, "run_state": {"reasons": [r for r in reasons if isinstance(r, Mapping)]
-                                              if isinstance(reasons, list) else []}}
-        state = _not_whole_state(stated, incidents)
         said.append(f"{Path(look['path']).name} {_NOT_WHOLE}. Write it again with python -m tensorquill {records}")
     row["evidence"] = {
         "state": look["state"], "rank": rank, "path": look["path"],
@@ -211,15 +207,30 @@ def _stated_run_state(evidence: Mapping[str, Any]) -> tuple[str | None, bool]:
     return (max(known, key=RUN_STATES.index) if known else None), whole
 
 
-def _not_whole_state(stated: str | None, incidents: Iterable[Any]) -> str:
-    """The row's state from an evidence file whose `run_state` is not whole (`_stated_run_state`): `unhealthy`
-    when the file states it or lists an incident the run-state classifier counts as a failure, and otherwise
-    `unknown`."""
-    from .evidence_status import run_state
+def _file_state(evidence: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
+    """What one rank's evidence file says of the run's state, for a run of one rank and of several alike: the
+    evidence as the row's other readers may take it, the state, and whether its `run_state` is whole
+    (`_stated_run_state`).
 
-    listed = [incident for incident in incidents if isinstance(incident, Mapping)]
+    The state is never better than the file's data. A whole `run_state` gives the worst of the state and the
+    reasons it states, and `unhealthy` when the file lists an incident the run-state classifier counts as a failure
+    (any that is no observation), whatever it states: such a file disagrees with itself, and a file written here
+    never does. One that is not whole gives `unhealthy` by a state or reason that says so or by such an incident,
+    and otherwise `unknown`. No reason is added to the evidence. Of a `run_state` that is not whole, only the
+    reasons that are objects are handed on (a reader of them finds a list), and nothing else of it."""
+    from .evidence_status import RUN_STATES, run_state
+
+    stated, whole = _stated_run_state(evidence)
+    incidents = evidence.get("incidents")
+    listed = [i for i in incidents if isinstance(i, Mapping)] if isinstance(incidents, list) else []
     by_incidents = run_state(incidents=listed, steps_judged=True, status=None, status_expected=False)["state"]
-    return "unhealthy" if "unhealthy" in (stated, by_incidents) else "unknown"
+    if whole:
+        return evidence, max((stated, by_incidents), key=RUN_STATES.index), True
+    found = evidence.get("run_state")
+    reasons = found.get("reasons") if isinstance(found, Mapping) else None
+    kept = [r for r in reasons if isinstance(r, Mapping)] if isinstance(reasons, list) else []
+    state = "unhealthy" if "unhealthy" in (stated, by_incidents) else "unknown"
+    return {**evidence, "run_state": {"reasons": kept}}, state, False
 
 
 def _several_run_ids_row(several: list[Mapping[str, Any]], row: dict[str, Any]) -> dict[str, Any]:
@@ -424,7 +435,8 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     shared: list[tuple[Path, dict[str, Any] | None, dict[str, Any]]] = []
     split: dict[int, str] = {}
     looked: list[tuple[dict[str, Any] | None, dict[str, Any], int | None]] = []
-    not_whole: dict[int, str] = {}
+    stated: list[str] = []
+    not_whole: list[int] = []
     for number in sorted(files):
         records = files[number]
         if number in (more or {}):
@@ -441,6 +453,9 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         step = _file_step(records, last, known)
         steps += list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
         evidence, look = _read_evidence_file(records)
+        if evidence is not None:
+            evidence, state, whole = _file_state(evidence)
+            stated.append(state)
         looks[number] = look
         rank_steps = list((known["last_steps"].get(records) or {}).values()) or ([step] if step is not None else [])
         looked.append((evidence, look, max(rank_steps) if rank_steps else None))
@@ -450,9 +465,8 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
             no_evidence[number] = f"{look['state']}: {look['detail']}"
         else:
             per_rank[number] = {**evidence, "last_step": step, "run_end": read_end_marker(records)}
-            stated, whole = _stated_run_state(evidence)
             if not whole:
-                not_whole[number] = _not_whole_state(stated, ())
+                not_whole.append(number)
     in_shared: dict[int, str] = {}
     notes = []
     for records, evidence, look in shared:
@@ -520,8 +534,8 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     _all_ranks_cells(row, combined)
     if beyond:
         row["run_state"] = max((row.get("run_state") or "unknown", "unknown"), key=RUN_STATES.index)
-    if not_whole:
-        row["run_state"] = max((row.get("run_state") or "unknown", *not_whole.values()), key=RUN_STATES.index)
+    if stated:
+        row["run_state"] = max((row.get("run_state") or "unknown", *stated), key=RUN_STATES.index)
     if shared_evidence:
         groups = [g["incident"] for g in combined.get("incident_groups") or () if isinstance(g.get("incident"), Mapping)]
         counted = {_incident_identity(incident) for incident in groups}
