@@ -3,7 +3,7 @@ import { CLASSES, classWords, countsByClass } from "./kinds.js";
 import { leftOut, livenessLead, unwatchedLine } from "./ranks.js";
 import { LIVENESS_KINDS } from "./incidents.js";
 import {
-  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
+  coversReport, earlierReports, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, readingSentence, readingWhy, reportMatchesAttempt, unreportedRanks, upToDate,
 } from "./reports.js";
 
 export const NOT_YET_TAKEN = "The server has not yet taken the report into its state.";
@@ -98,7 +98,7 @@ export function judgeOwes(ranks, status) {
 }
 
 export function judgeProgress(ranks, status) {
-  const shown = ranks.map(({ rank, report }) => [rank, report?.attempt, report?.last_step]);
+  const shown = ranks.map(({ rank, report }) => [rank, report?.attempt, report?.last_step, status?.replica?.covers?.[rank]]);
   const other = unlistedSteps(ranks, status).map(({ rank }) => [rank, status?.replica?.covers?.[rank]]);
   return JSON.stringify([shown, other]);
 }
@@ -149,7 +149,7 @@ export function verdictLines(options) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
   } else if (options.pending) {
-    detector = "The incident list and the reports do not yet agree.";
+    detector = READS_PENDING;
   } else if (parts?.outdated) {
     detector = withClause(parts.outdated);
   } else if (readingWhy(options.reading)) {
@@ -219,11 +219,12 @@ export function judgedFact(options) {
   if (options.parts?.outdated) {
     return options.parts.outdated + (behind > 0 ? " Judged through step " + formatStep(judged) + "." : "");
   }
+  if (options.pending && !behind) return "step " + formatStep(judged) + ", pending confirmation";
   return "step " + formatStep(judged) + (behind > 0 ? ", " + plural(behind, "step", "steps") + " behind the last stored" : ", up to date");
 }
 
 export function incidentsNote(options) {
-  if (options.pending) return "The incident list and the reports do not yet agree.";
+  if (options.pending) return READS_PENDING;
   const judged = (options.ranks || []).some(hasCurrentReport);
   if (!judged && earlierReports(options.ranks).length) {
     if ((options.ranks || []).some(reportMatchesAttempt)) return "Capture stopped. Later updates are unknown.";

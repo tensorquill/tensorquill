@@ -1,5 +1,5 @@
 import { h, shape } from "../dom.js";
-import { ago, freshnessWords, isLastKnownText, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
+import { ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock } from "../run-data.js";
 
 export function freshness(state, live, note, stale, again) {
@@ -123,6 +123,12 @@ export function unchanged(target, key, data) {
 }
 
 const waits = new Map();
+
+// A different run can keep the list polling after this run's wait has ended.
+export function waitingForJudge(run) {
+  const wait = waits.get(run);
+  return wait && Date.now() - wait.since < JUDGE_WAIT_MS;
+}
 
 // Whether a view that has just read a run goes on reading it. `waits` holds how far each rank of a run that is over was judged and
 // since when no further. A view that is opened waits anew.
