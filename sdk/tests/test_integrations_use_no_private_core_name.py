@@ -549,6 +549,65 @@ def test_an_annotated_assignment_and_a_literal_getattr_are_followed_like_a_plain
     assert plan_uses(sources) == {path: {name: [line]}}
 
 
+_STARS = {
+    "relay.py": "from ._batch_plan import *\ncount = rows_of\ndef own(): ...\n",
+    "mixed.py": "from ._batch_plan import *\nfrom .tracker import *\n",
+    "again.py": "from .relay import *\n",
+    "kept.py": "from .data import *\n",
+}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "from .._batch_plan import *",
+        "from ..data import *",
+        "from tensorquill.data import *; rows_of(batch); loader_plan(session)",
+        "from ..capture import *",
+        "from ..relay import *",
+        "from ..mixed import *",
+        "from ..kept import *",
+    ],
+    ids=["the module itself", "data", "absolute and used", "capture", "relay", "relay with two stars",
+         "relay of data"],
+)
+def test_a_star_import_that_brings_internals_of_the_batch_plan_counts_on_its_line(text):
+    path = "integrations/accelerator.py"
+    sources, line = _appended(path, text, _STARS)
+    # A star names nothing itself, so its line is checked and not the names reported for it.
+    assert {n for lines in plan_uses(sources).get(path, {}).values() for n in lines} == {line}
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("from ..relay import rows_of", "rows_of"),
+        ("from ..relay import count", "rows_of"),
+        ("from .. import relay; relay.BatchNote", "BatchNote"),
+        ('from .. import relay; getattr(relay, "BatchNote")', "BatchNote"),
+        ("from ..again import rows_of", "rows_of"),
+        ("from ..mixed import rows_of", "rows_of"),
+        ("from ..kept import rows_of", "rows_of"),
+        ("from ..kept import loader_plan", "loader_plan"),
+    ],
+    ids=["import", "renamed by the core", "attribute", "getattr", "handed on twice", "two stars",
+         "re-exported by data", "a helper of data"],
+)
+def test_an_internal_of_the_batch_plan_handed_on_by_a_star_import_of_the_core_counts(text, name):
+    path = "integrations/accelerator.py"
+    sources, line = _appended(path, text, _STARS)
+    assert plan_uses(sources).get(path) == {name: [line]}
+
+
+def test_a_star_import_brings_no_underscored_name_and_a_relays_other_names_are_no_internals():
+    sources, _ = _appended(
+        "integrations/accelerator.py",
+        "from ..public import *; from ..relay import own; from ..mixed import warn_safely",
+        {**_STARS, "public.py": "from . import _batch_plan as _plan\nfrom .data import dataset_info, tap_sampler\n"},
+    )
+    assert plan_uses(sources) == {}
+
+
 def test_public_names_exported_the_same_ways_and_a_frameworks_own_are_no_internals_of_the_batch_plan():
     sources, _ = _appended(
         "integrations/accelerator.py",

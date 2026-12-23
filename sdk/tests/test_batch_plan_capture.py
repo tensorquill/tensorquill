@@ -10,6 +10,7 @@ import subprocess
 import sys
 import threading
 import warnings
+import weakref
 
 import pytest
 import torch
@@ -849,6 +850,50 @@ def test_a_stream_s_placeholders_are_no_indices_and_the_ids_a_loop_gives_are():
     assert counted == [4, 4, 1] + [None] * 4 + [1, 1, 2, 2, 3, 3]
 
 
+class Shrinking:
+    """An iterator over sample indices whose length is what is left of them: 0 once it was read."""
+
+    def __init__(self, indices):
+        self.left, self.reads = list(indices), 0
+
+    def __iter__(self):
+        self.reads += 1
+        return self
+
+    def __next__(self):
+        if not self.left:
+            raise StopIteration
+        return self.left.pop(0)
+
+    def __len__(self):
+        return len(self.left)
+
+
+@pytest.mark.parametrize("once", [iter, Shrinking], ids=["iterator", "sized iterator"])
+def test_indices_that_can_be_read_once_count_as_the_list_they_hold(once):
+    """PyTorch's map-style fetcher takes any iterable of indices and reads it once. The count is of what was hashed,
+    never of what is left after that, and no reference is kept where none is asked for."""
+    held = []
+    for given in (list, once):
+        drawn = [given(indices) for indices in ([7, 9], [2, 4], [1, 3, 5])]
+        _, session = start({"rows": 2})
+        passed = session.loader_pass(DataLoader(Points(), batch_size=2))
+        for indices in drawn[:2]:
+            passed.data(indices)
+            session.step()
+        session.data(drawn[2], batch_units={"rows": 2})
+        session.step()
+        held.append(steps(session))
+    group = {"pass": "loader:1", "n": 1, "rows": 2, "examples": None, "indices": 2}
+    assert [g for r in held[1] for g in r["batch_units"]["groups"]] == [
+        group, group, {**group, "pass": None, "indices": 3}]
+    assert [r["data"]["batch_hash"] for r in held[1]] == [
+        tq.batch_hash([7, 9]), tq.batch_hash([2, 4]), tq.batch_hash([1, 3, 5])]
+    assert not any("microbatches" in r["data"] for r in held[1])
+    assert recorded(held[0]) == recorded(held[1]) and states(held[1])["units"] == "matched"
+    assert all(indices.reads == 1 for indices in drawn if isinstance(indices, Shrinking))
+
+
 def test_a_loader_found_empty_after_the_flush_ends_its_pass_on_the_next_record():
     model, session = start()
     for _ in range(2):
@@ -1094,30 +1139,46 @@ def test_batch_units_that_cannot_be_read_are_refused_with_nothing_in_their_place
         {"pass": "loader:1" if ahead else None, "n": 3, "rows": None, "examples": None, "indices": 12}]
 
 
-@pytest.mark.parametrize("place", [torch.zeros((), device="meta", dtype=torch.long), True, 1.0, "1"],
-                         ids=["tensor", "bool", "float", "text"])
+class Unreadable:
+    """An object whose class cannot be read, which `isinstance` asks it for. `reads` notes each try."""
+
+    def __init__(self):
+        self.reads = []
+
+    @property
+    def __class__(self):
+        self.reads.append("class")
+        raise RuntimeError("no class")
+
+
+@pytest.mark.parametrize("place", [torch.zeros((), device="meta", dtype=torch.long), True, 1.0, "1",
+                                   lambda: weakref.proxy(Points()), Unreadable],
+                         ids=["tensor", "bool", "float", "text", "dead proxy", "unreadable class"])
 def test_a_place_that_is_no_whole_number_shows_no_end_and_raises_nothing(monkeypatch, place):
     """The loader's second batch is its last. A tensor's value is not read, and the batch's reference holds a place only
-    when it is a whole number."""
+    when it is a whole number, with a plan or without."""
+    place = place() if callable(place) else place  # made here: pytest asks a parameter for its class
     read = []
 
     def item(tensor):
         read.append(tensor)
         raise RuntimeError("a meta tensor has no value")
 
-    _, session = start()
-    passed = session.loader_pass(DataLoader(Points(4), batch_size=2))
-    with warnings.catch_warnings(), monkeypatch.context() as patched:
-        warnings.simplefilter("error")
-        patched.setattr(torch.Tensor, "item", item)
-        passed.data([2, 3], batch_index=place, batch_ref=True)
-    session.step()
-    passed.data([2, 3], batch_index=1, batch_ref=True)
-    session.step()
-    records = steps(session)
-    assert not read and groups(records) == [[(1, 2, False)], [(1, 2, True)]]
-    assert [mb["ref"] for r in records for mb in r["data"]["microbatches"]] == [
-        {"indices": [2, 3]}, {"indices": [2, 3], "batch_index": 1}]
+    for plan in (None, FLUSH):
+        _, session = start(plan)
+        passed = session.loader_pass(DataLoader(Points(4), batch_size=2))
+        with warnings.catch_warnings(record=True) as said, monkeypatch.context() as patched:
+            warnings.simplefilter("always")
+            patched.setattr(torch.Tensor, "item", item)
+            passed.data([2, 3], batch_index=place, batch_ref=True)
+        session.step()
+        passed.data([2, 3], batch_index=1, batch_ref=True)
+        session.step()
+        records = steps(session)
+        assert not read and not said
+        assert [mb["ref"] for r in records for mb in r["data"]["microbatches"]] == [
+            {"indices": [2, 3]}, {"indices": [2, 3], "batch_index": 1}]
+    assert groups(records) == [[(1, 2, False)], [(1, 2, True)]]
 
 
 def test_a_place_or_indices_left_out_are_not_inferred():
@@ -1226,3 +1287,28 @@ def test_a_pass_does_nothing_once_its_session_is_closed():
         late.data([2, 3], batch_index=1)
         late.exhausted()
     assert steps(session) == before and groups(before) == [[(1, 2, False)]]
+
+
+@pytest.mark.parametrize("end", ["close", "stop"])
+def test_a_pass_that_notes_nothing_does_not_read_its_place(end):
+    """A pass kept from before its session closed or stopped, one asked for after that, and a disabled session's."""
+    place, loader = Unreadable(), DataLoader(Points(4), batch_size=2)
+    reads = place.reads  # an assert that names `place` would have pytest ask for its class
+    _, session = start()
+    disabled = tq.init(torch.nn.Linear(2, 1), enabled=False, quiet=True, batch_plan=FLUSH)
+    kept = session.loader_pass(loader)
+    kept.data([0, 1], batch_index=0)
+    session.step()
+    if end == "close":
+        session.close()
+    else:
+        with pytest.warns(RuntimeWarning, match="planted"):
+            session.stop(RuntimeError("planted"))
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("always")
+        for passed in (kept, session.loader_pass(loader), disabled.loader_pass(loader)):
+            passed.data([2, 3], batch_index=place, batch_ref=True)
+            passed.exhausted()
+    records = steps(session)
+    assert not reads and not said
+    assert groups(records) == [[(1, 2, False)]] or (end == "stop" and not records)

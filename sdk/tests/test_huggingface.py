@@ -1,4 +1,9 @@
+import itertools
+import json
+import os
+import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 import torch
@@ -11,7 +16,8 @@ import tensorquill  # noqa: E402
 from accelerate import Accelerator  # noqa: E402
 from tensorquill.integrations.huggingface import TensorQuillCallback  # noqa: E402
 from test_batch_plan_capture import (  # noqa: E402
-    Embedded, Text, TextStream, groups, prefetched, start, steps, trainer_records, units)
+    Embedded, Text, TextStream, groups, prefetched, start, states, steps, trainer_records, units)
+from test_integration_twins import assert_same_training  # noqa: E402
 
 
 class Model(nn.Module):
@@ -398,6 +404,71 @@ def test_a_real_trainer_and_a_prefetching_loop_say_the_same_of_their_batches(
     assert not any("input_tokens" in r["data"] for r in trained + looped)
 
 
+PLANNED_UPDATE = {"microbatches": 2, "tail": "flush", "rows": 4}
+
+
+def _planned_twins(actual, plain):
+    """The Trainer of `_integration_training` and a plain loop, each with the plan, in a process of their own as that
+    module asks. Its `plain_loop` names no loader pass, so this loop fetches an update's batches first, as the Trainer
+    does, and notes each with `session.loader_pass`. `trained.json` holds the samples each model was given, in order."""
+    import _integration_training as twins
+
+    given, trained = twins.capture, []
+
+    class Seen(twins.Model):
+        def forward(self, input_ids, labels):
+            trained.append(input_ids[:, 0].tolist())  # an example's first token is its index
+            return super().forward(input_ids, labels)
+
+    twins.Model = Seen
+    twins.capture = lambda path: {**given(path), "batch_plan": PLANNED_UPDATE}
+
+    model, dataset = Seen(), twins.examples()
+    optimizer = twins.optimizer(model)
+    sampler = torch.utils.data.RandomSampler(dataset, generator=torch.Generator().manual_seed(42))
+    loader = torch.utils.data.DataLoader(dataset, sampler=sampler, batch_size=2)
+    with tensorquill.init(model, data_wait=True, **twins.capture(plain)) as session:
+        passed, batches = session.loader_pass(loader), enumerate(loader)
+        while held := list(itertools.islice(batches, 2)):
+            for at, batch in held:
+                passed.data(batch["input_ids"][:, 0].tolist(), inputs=batch, batch_index=at, epoch=0, sampler_epoch=0,
+                            shuffle=True, batch_ref=True, batch=batch, shift_labels=False)
+                loss = model(**batch)["loss"] / len(held)
+                loss.backward()
+                session.record_training_loss(loss, log=True)
+            session.record_microbatches(len(held))
+            nn.utils.clip_grad_norm_(model.parameters(), 0.05)
+            optimizer.step()
+            optimizer.zero_grad()
+        passed.exhausted()
+
+    twins.hugging_face(actual)
+    Path("trained.json").write_text(json.dumps(trained))
+
+
+def test_a_planned_trainer_and_a_planned_plain_loop_write_the_same_records(tmp_path):
+    """Every field of every line is the same, and is what was planned and what the two models were given."""
+    actual, plain = (tmp_path / side / "twins.rank0.jsonl" for side in ("integration", "plain"))
+    worker = Path(__file__).resolve()
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(worker.parents[1] / "src"),
+                                                       os.environ.get("PYTHONPATH", "")]))
+    subprocess.run([sys.executable, worker, actual, plain], cwd=tmp_path, env=env, check=True, timeout=120)
+    rows = assert_same_training(actual, plain)
+
+    first = rows[0]["batch_plan"]
+    assert (first["plan"], first["world_size"], first["completed"]) == ({**PLANNED_UPDATE, "scope": "rank"}, 1, 0)
+    assert not any("batch_plan" in r for r in rows[1:])
+    update = {"pass": "loader:1", "n": 2, "rows": 4, "examples": None, "indices": 4}
+    assert [r["batch_units"]["groups"] for r in rows] == [[update], [update], [{**update, "end": True}]]
+    assert [(r["microbatches"], r["data"]["batches"]) for r in rows] == [(2, 2)] * 3
+    assert not any("microbatches_noted" in r or "ended" in r["batch_units"] for r in rows)
+    recorded = [mb["ref"]["indices"] for r in rows for mb in r["data"]["microbatches"]]
+    assert json.loads((tmp_path / "trained.json").read_text()) == recorded * 2
+    assert sorted(itertools.chain(*recorded)) == list(range(12))
+    judged = states(actual)
+    assert (judged["grouping"], judged["units"]) == ("matched", "matched")
+
+
 class FourTexts(torch.utils.data.IterableDataset):
     def __iter__(self):
         return (Text(4)[i] for i in range(4))
@@ -410,6 +481,43 @@ TWO_PASSES = {"num_train_epochs": 2}
 def _joined(held):
     """A fetch's batches as one new batch with the rows of each."""
     return [{key: torch.cat([batch[key] for batch in held]) for key in held[0]}] if held else held
+
+
+@pytest.mark.parametrize("left_out", [False, True], ids=["trained", "left out"])
+def test_a_batch_whose_ids_cannot_be_read_is_counted_and_moves_no_other(tmp_path, caplog, left_out):
+    """`ids` raises for the first batch each time it is asked. Trained, that batch is counted by its rows and tokens
+    with no indices. The others keep their own ids and places. An end is said only at a pass's last place, and never of
+    the pass whose first batch was left out. The failure is named once and raises nothing where warnings are errors."""
+    import warnings
+
+    seen = []
+
+    def unread(batch):
+        seen[:] = seen or [batch]
+        return batch is seen[0]
+
+    def ids(batch):
+        if unread(batch):
+            raise LookupError("planted")
+        return batch["input_ids"][:, 0].tolist()
+
+    def trained(held):
+        return [batch for batch in held if not (left_out and unread(batch))]
+
+    with warnings.catch_warnings():
+        warnings.filterwarnings("error", "TensorQuill")
+        records, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, trained=trained, ids=ids, **PLANNED)
+    first = [] if left_out else [[(1, 2, None)]]
+    assert [[(g["n"], g["rows"], g["indices"]) for g in r["batch_units"]["groups"]] for r in records] == (
+        first + [[(1, 2, 2)]] * 15)
+    assert {r["data"]["input_tokens"] for r in records} == {6}
+    refs = [r["data"]["microbatches"][0].get("ref", {}) for r in records]
+    assert [ref.get("batch_index") for ref in refs[-15:]] == [*range(1, 8), *range(8)]
+    assert left_out or ("batch_hash" not in records[0]["data"] and refs[0] in ({}, {"batch_index": 0}))
+    ended = _ended(records)
+    assert "loader:2" in ended and not (left_out and "loader:1" in ended)
+    assert {refs[at].get("batch_index") for at, [(_, _, end)] in enumerate(groups(records)) if end} == {7}
+    assert sum("ids" in line and "LookupError" in line for line in caplog.messages) == 1
 
 
 def _twice(held):
@@ -840,3 +948,7 @@ def test_training_loss_follows_real_groups(tmp_path):
         else:
             assert [tensorquill.training_loss(r) for r in rows] == [
                 {"value": value, "contributions": count, "name": name} for value, count in ((1.5, 2), (3.5, 2), (5., 1))]
+
+
+if __name__ == "__main__":
+    _planned_twins(*map(Path, sys.argv[1:]))
