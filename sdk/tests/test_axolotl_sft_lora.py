@@ -87,22 +87,61 @@ def check_counts(rows):
         assert [(b["input_tokens"], b["loss_tokens"]) for b in data["microbatches"]] == [(24, 20), (40, 36)]
 
 
+def check_terms(train, terms):
+    assert len(terms) == 2 * len(train)
+    for i, row in enumerate(train):
+        value = terms[2*i] + terms[2*i+1]
+        expected = value.item() if value.isfinite() else str(value.item())
+        assert tq.training_loss(row) == dict(name="train/loss", contributions=2, value=expected)
+        assert row["scalars"]["train/loss"] == expected
+
+
+def check_dropped(rows):
+    train = steps(rows)
+    missing = train[1]
+    assert missing["microbatches_noted"] == 1 and "microbatches" not in missing
+    assert missing["batch_units"]["groups"] == []
+    assert tq.training_loss(missing)["contributions"] == 2
+    check_counts([train[0], *train[2:]])
+    plan = tq.build_evidence(rows)["batch_plan"]
+    for category in ("grouping", "units"):
+        assert plan["categories"][category] == dict(state="unavailable", compared=4, not_checked=["batch_count_unknown"])
+    assert plan["observed"]["rows"] is None and plan["observed"]["microbatches"] is None
+
+
+def check_owner(trace):
+    assert trace.get("owner_preserved") and trace.get("fresh_reuse")
+
+
+def check_activation(layer, first, last):
+    a, b = first.double(), last.double()
+    expected = dict(mean=b.mean(), std=b.std(), abs_max=max(a.abs().amax(), b.abs().amax()),
+                    zero_frac=(b == 0).double().mean())
+    for key, value in expected.items():
+        torch.testing.assert_close(layer[key], value.item(), atol=1e-6, rtol=1e-5)
+
+
+def check_ranges(phases, start, stop):
+    expected = {"initialization", "close", *(f"update-{i}" for i in range(start, stop))}
+    expected.update(f"checkpoint-{i}" for i in (2, 4, 5) if start < i <= stop)
+    assert expected <= phases, expected - phases
+
+
 def check_loss(rows, terms, faults):
     """Compare independent backward terms with durable records and receiver verdicts."""
     train = steps(rows)
     assert [r["step"] for r in train] == list(range(5))
     assert len(terms) == 10
     assert {i: str(t.item()) for i, t in enumerate(terms) if not t.isfinite()} == faults
-    for i, row in enumerate(train):
-        value = terms[2*i] + terms[2*i+1]
-        expected = value.item() if value.isfinite() else str(value.item())
-        assert tq.training_loss(row) == dict(name="train/loss", contributions=2, value=expected)
-        assert row["scalars"]["train/loss"] == expected
+    check_terms(train, terms)
     evidence = replay(rows)
     plain = tq.build_evidence(train)
     for key in ("training_loss", "kind_checks", "incidents"):
         assert evidence[key] == plain[key]
     assert evidence["kind_checks"]["non_finite"]["records"] == 5
+    judge = RankJudge()
+    assert judge.feed(rows) == "ok" and judge.max_step == 4
+    assert judge.evidence()["training_loss"]["known"] == 5
     hits = [i for i in evidence["incidents"] if i["kind"] == "non_finite"]
     if faults:
         first, = hits
@@ -130,7 +169,7 @@ def check_restart(rows, start):
     assert not any(hit["kind"] == "non_finite" for hit in evidence["incidents"])
 
 
-def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=False):
+def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=False, omit=None):
     from tensorquill.readers.huggingface import HuggingFaceCheckpointReader, HuggingFaceDatasetReader
     from tensorquill.readers.peft import PeftCheckpointReader
 
@@ -154,7 +193,9 @@ def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=Fal
                 ids = fetched[i]
                 labels = ids.clone()
                 labels[:, :4] = -100
-                if notes:
+                if i == omit:
+                    session.record_microbatches("unknown")
+                elif notes:
                     session.data([i], batch=dict(input_ids=ids, labels=labels, attention_mask=torch.ones_like(ids)),
                                  shift_labels=options["shift_labels"], batch_units={"rows": 1})
                 term = model(ids.float().T).mean().square() / 2 + float((faults or {}).get(i, 0))
@@ -166,6 +207,7 @@ def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=Fal
                     optimizer.step()
                     optimizer.zero_grad()
             session.log({"eval/loss": float("nan")}, step=0)
+            session.log({"future": float("inf")}, step=999)
         return [json.loads(line) for line in path.read_text().splitlines()], terms
 
 
@@ -292,12 +334,21 @@ def test_axolotl_capture_lifecycle(monkeypatch):
     assert [r["step"] for r in sink.records] == [0]
 
 
-def check_returns(trace):
+def check_returns(trace, *, padded=False):
     assert trace["dynamic"] is None
-    assert trace["compiled"] and all(i in (0, 1) for i in trace["compiled"]), "new specialization"
-    for i, n in enumerate((24, 40)*5):
-        assert any(call == i and graph in range(len(trace["compiled"])) and [1, n] in shapes
-                   for call, graph, shapes in trace["returned"]), "missing compiled training shape"
+    compiled = trace["compiled"]
+    assert compiled and all(i in (0, 1) for i in compiled), "new specialization"
+    assert len(trace["regions"]) == len(compiled)
+    observed = []
+    for call, graph, shapes in trace["returned"]:
+        assert 0 <= graph < len(compiled) and compiled[graph] <= call < 10, "call before compilation"
+        ops = trace["regions"][graph]
+        if "linear" in ops and "silu" in ops:
+            n = 64 if padded else (24, 40)[call % 2]
+            assert [1, n, 128] in shapes, "missing compiled training shape"
+            observed.append((call, ops))
+    assert [i for i, _ in observed] == list(range(10)), "missing compiled training shape"
+    assert all(ops == observed[0][1] for _, ops in observed), "different model regions"
 
 
 def check_frames(trace):
@@ -338,11 +389,13 @@ def check_graphs(first, *controls):
         check_returns(trace)
         assert check_frames(trace) == failures
         assert trace["frames"] == first["frames"]
+        assert trace["regions"] == first["regions"]
 
 
 def graph_trace():
     return dict(dynamic=None, frames={"total": 2, "ok": 2}, compiled=[0, 1],
-                returned=[(i, i % 2, [[1, n]]) for i, n in enumerate((24, 40)*5)])
+                regions=[("linear", "silu")] * 2,
+                returned=[(i, i % 2, [[1, n, 128]]) for i, n in enumerate((24, 40)*5)])
 
 
 def test_axolotl_dynamic_compile_two_lengths():

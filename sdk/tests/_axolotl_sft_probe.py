@@ -22,9 +22,11 @@ import subprocess
 import sys
 import warnings
 
+SDK = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SDK / "src"))
+
 import torch
 
-SDK = Path(__file__).resolve().parents[1]
 PLUGIN = "axolotl_sft_lora.TensorQuillPlugin"
 
 
@@ -74,13 +76,17 @@ def watched_backend(trace):
 
     def backend(gm, inputs, **kwargs):
         graph = len(trace["compiled"])
-        trace["compiled"].append(len(trace["batches"]) - 1)
+        trace["compiled"].append(trace["active"])
+        ops = [getattr(node.target, "__name__", "") for node in gm.graph.nodes if node.op == "call_function"]
+        trace["regions"].append(tuple(op for op in ops if op in {
+            "linear", "silu", "embedding", "scaled_dot_product_attention", "cross_entropy"}))
+        Path(f"graph-{graph}.txt").write_text(gm.code)
         compiled = inductor(gm, inputs, **kwargs)
 
         def run(*args):
             shapes = [list(arg.shape) for arg in args if isinstance(arg, torch.Tensor)]
             out = compiled(*args)
-            trace["returned"].append((len(trace["batches"]) - 1, graph, shapes))
+            trace["returned"].append((trace["active"], graph, shapes))
             return out
 
         return run
@@ -93,7 +99,8 @@ def observe(cfg, trainer):
     from axolotl.integrations.base import PluginManager
     from peft import PeftModel
     from torch._dynamo.utils import counters, get_compilation_metrics
-    from transformers import TrainerCallback
+    from transformers import Trainer, TrainerCallback, TrainingArguments
+    from unittest.mock import patch
 
     model = trainer.model
     args = trainer.args
@@ -118,11 +125,26 @@ def observe(cfg, trainer):
                  weights=[], gradients=[], states=[], batches=[], completed=[], backend=str(plugin.backend))
     Path("resolved.json").write_text(json.dumps(dict(cfg), default=str))
     hook_ids = lambda: [list(m._forward_hooks) for m in model.modules()]
-    trace["initial_hooks"] = hook_ids()
     if args.torch_compile:
         # Keep hidden-state collection out of Dynamo. Use the original model, the
         # live input data and each pre-update state in an independent eager replay.
         reference = copy.deepcopy(model)
+    if opts["live"]:
+        buffer = torch.empty((1, 64, 128), device=args.device)
+
+        def retain(module, inputs, output):
+            buffer[:, :output.shape[1]].copy_(output.detach())
+
+        handle = model.get_base_model().model.layers[0].register_forward_hook(retain)
+    if opts["lifecycle"]:
+        import tensorquill as tq
+        fresh = Trainer(model=copy.deepcopy(model), train_dataset=trainer.train_dataset,
+                        data_collator=trainer.data_collator, callbacks=captured,
+                        args=TrainingArguments(output_dir="reuse", per_device_train_batch_size=1,
+                                               gradient_accumulation_steps=2, max_steps=1,
+                                               report_to="none", save_strategy="no"))
+    trace["initial_hooks"] = hook_ids()
+    trace["regions"] = []
     original = (trainer.training_step, trainer.get_batch_samples, trainer._save_checkpoint, Accelerator.backward)
     compute_loss = trainer.compute_loss
     train = trainer.train
@@ -139,17 +161,52 @@ def observe(cfg, trainer):
 
     failing_session = None
 
+    class BeginClose(TrainerCallback):
+        def on_train_end(self, *a, **kw):
+            torch.cuda.nvtx.range_push("close")
+
     class Watch(TrainerCallback):
+        updating = False
+
+        def on_step_begin(self, args, state, control, **kw):
+            if args.device.type == "cuda":
+                torch.cuda.nvtx.range_push(f"update-{state.global_step}")
+                self.updating = True
+
+        def end_update(self):
+            if self.updating:
+                torch.cuda.nvtx.range_pop()
+                self.updating = False
+
+        def on_train_end(self, *a, **kw):
+            if args.device.type == "cuda":
+                torch.cuda.nvtx.range_pop()
+
         def on_train_begin(self, *a, **kw):
             nonlocal failing_session
-            if captured and opts["interrupt"]:
+            if args.device.type == "cuda":
+                torch.cuda.nvtx.range_pop()
+            if opts["lifecycle"]:
+                cb, = captured
+                active = cb.session
+                before = hook_ids()
+                with warnings.catch_warnings(record=True) as seen:
+                    warnings.simplefilter("always")
+                    cb.on_train_begin(fresh.args, fresh.state, fresh.control, model=fresh.model)
+                    cb.on_train_end(fresh.args, fresh.state, fresh.control)
+                trace["owner_preserved"] = (active is not None and cb.session is active and hook_ids() == before
+                                            and any("another Trainer" in str(w.message) for w in seen))
+            if captured and (opts["interrupt"] or opts["lifecycle"]):
                 import tensorquill as tq
 
                 failing_session = captured[0].session
                 note = failing_session.data
 
                 def failing_note(*a, **kw):
-                    if len(trace["completed"]) == 4:
+                    if opts["lifecycle"] and len(trace["completed"]) == 2:
+                        failing_session.record_microbatches("unknown")
+                        return
+                    if opts["interrupt"] and len(trace["completed"]) == 4:
                         trace["observer_failure"] = True
                         tq.warn_safely("TensorQuill failed to observe a batch")
                         raise ValueError("refused batch")
@@ -168,6 +225,7 @@ def observe(cfg, trainer):
                                        if p.grad is not None})
 
         def on_step_end(self, *a, **kw):
+            self.end_update()
             snapshot()
             if captured and trainer.state.global_step == 5:
                 captured[0].session.log({"eval/loss": float("nan")}, step=0)
@@ -181,6 +239,7 @@ def observe(cfg, trainer):
         batch = {k: inputs[k].detach().clone() for k in ("input_ids", "attention_mask", "labels")}
         batch.update(step=trainer.state.global_step, backward=[])
         trace["batches"].append(batch)
+        trace["active"] = index
         with phase(f"training forward {index}"):
             if args.torch_compile:
                 loss = compute_loss(model, inputs, num_items_in_batch=num_items_in_batch)
@@ -188,6 +247,9 @@ def observe(cfg, trainer):
                 loss, output = compute_loss(model, dict(inputs, output_hidden_states=True),
                                             return_outputs=True, num_items_in_batch=num_items_in_batch)
                 batch["hidden"] = output.hidden_states[1].detach().clone()
+        del trace["active"]
+        if opts["live"]:
+            batch["live"] = buffer[:, :inputs["input_ids"].shape[1]].clone()
         if str(index) in opts["faults"]:
             loss = loss + float(opts["faults"][str(index)])
         batch["term"] = loss.detach().clone()
@@ -195,6 +257,13 @@ def observe(cfg, trainer):
         assert not return_outputs
         return loss
 
+    def save(*a, **kw):
+        with phase(f"checkpoint-{trainer.state.global_step}"):
+            return original[2](*a, **kw)
+
+    if args.device.type == "cuda":
+        start_close = BeginClose()
+        callbacks.insert(0, start_close)
     observer = Watch()
     trainer.add_callback(observer)
     trainer.compute_loss = compute
@@ -202,7 +271,8 @@ def observe(cfg, trainer):
     def run(*a, **kw):
         try:
             diagnostics = compiler_log(trace) if args.torch_compile else nullcontext()
-            with phase("train"), warnings.catch_warnings(), diagnostics:
+            saves = patch.object(trainer, "_save_checkpoint", save) if args.device.type == "cuda" else nullcontext()
+            with warnings.catch_warnings(), diagnostics, saves:
                 if opts["interrupt"]:
                     warnings.filterwarnings("error", message=".*TensorQuill.*")
                 return train(*a, **kw)
@@ -210,11 +280,15 @@ def observe(cfg, trainer):
             trace["exception"] = (type(error).__name__, str(error))
             raise
         finally:
+            observer.end_update()
             if failing_session is not None:
                 del failing_session.data
-            with phase("close"):
-                for callback in captured:
-                    callback.close()
+            for callback in captured:
+                if callback.session is not None:
+                    with phase("close"):
+                        callback.close()
+            if args.device.type == "cuda":
+                trainer.remove_callback(start_close)
             trace["restored"] = original == (trainer.training_step, trainer.get_batch_samples,
                                               trainer._save_checkpoint, Accelerator.backward)
             trace["final_hooks"] = hook_ids()
@@ -246,6 +320,16 @@ def observe(cfg, trainer):
                         out = reference(input_ids=batch["input_ids"], attention_mask=batch["attention_mask"],
                                         output_hidden_states=True)
                         batch["hidden"] = out.hidden_states[1].detach().clone()
+            if opts["live"]:
+                handle.remove()
+            if opts["lifecycle"]:
+                destination = Path("reuse-records").resolve()
+                with patch.dict(os.environ, TENSORQUILL_DIR=str(destination)):
+                    fresh.train()
+                rows = [json.loads(line) for line in next(destination.glob("*.jsonl")).read_text().splitlines()]
+                only, = [r for r in rows if r.get("seq") is None]
+                trace["fresh_reuse"] = (fresh.state.global_step == 1 and only["step"] == 0
+                                        and tq.training_loss(only)["contributions"] == 2 and not captured[0].session)
             torch.save(trace, "trace.pt")
 
     trainer.train = run
@@ -255,6 +339,10 @@ if __name__ != "__main__":
     from axolotl.integrations.base import BasePlugin
 
     class Probe(BasePlugin):
+        def pre_model_load(self, cfg):
+            if torch.cuda.is_available():
+                torch.cuda.nvtx.range_push("initialization")
+
         def post_trainer_create(self, cfg, trainer):
             observe(cfg, trainer)
 
@@ -281,7 +369,7 @@ def fixture(folder):
 
 
 def launch(root, name, mode, *, faults=None, resume=None, interrupt=False, graph=False,
-           padded=False, native=False, cuda=False):
+           padded=False, native=False, live=False, cuda=False):
     import yaml
 
     folder = root / name
@@ -307,7 +395,8 @@ def launch(root, name, mode, *, faults=None, resume=None, interrupt=False, graph
                TOKENIZERS_PARALLELISM="false", TORCHINDUCTOR_COMPILE_THREADS="1",
                TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TORCH_LOGS="recompiles,graph_breaks,guards",
                TENSORQUILL_DIR=str(folder / "records"), TQ_RECIPE_RUN_ID=resume.parents[1].name if resume else name,
-               AX_TEST=json.dumps(dict(graph=graph, faults=faults or {}, interrupt=interrupt)))
+               AX_TEST=json.dumps(dict(graph=graph, faults=faults or {}, interrupt=interrupt,
+                                       lifecycle=mode == "lifecycle", live=live)))
     if mode == "disabled":
         env["TENSORQUILL_DISABLED"] = "1"
     command = ["axolotl", "train", "train.yaml", "--launcher", "accelerate"]
@@ -327,10 +416,12 @@ def launch(root, name, mode, *, faults=None, resume=None, interrupt=False, graph
 
 
 def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=False, graph=False,
-             padded=False, native=False, cuda=False):
+             padded=False, native=False, live=False, cuda=False):
     from safetensors.torch import load_file
     from tensorquill.sink import read_end_marker
-    from test_axolotl_sft_lora import check_counts, check_loss, steps
+    from test_axolotl_sft_lora import (
+        check_activation, check_counts, check_dropped, check_loss, check_owner, check_ranges, check_terms, steps,
+    )
 
     folder = root / name
     start = int(resume.name.split("-")[-1]) if resume else 0
@@ -348,7 +439,15 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
     if graph and mode == "on":
         assert trace["reuse_refused"]
     if cuda:
+        import sqlite3
+
         assert all((folder / file).stat().st_size for file in ("cuda.nsys-rep", "cuda.sqlite"))
+        with sqlite3.connect(f"file:{folder}/cuda.sqlite?mode=ro", uri=True) as db:
+            phases = db.execute("SELECT COALESCE(n.text,s.value) FROM NVTX_EVENTS n "
+                                "LEFT JOIN StringIds s ON n.textId=s.id WHERE n.end>n.start")
+            check_ranges({row[0] for row in phases}, start, stop)
+            assert db.execute("SELECT 1 FROM CUPTI_ACTIVITY_KIND_RUNTIME r JOIN CUPTI_ACTIVITY_KIND_KERNEL k "
+                              "ON r.correlationId=k.correlationId WHERE r.globalTid IS NOT NULL LIMIT 1").fetchone()
 
     weights = trace["weights"]
     adapters = {f"base_model.model.model.layers.{b}.self_attn.{p}_proj.lora_{m}.default.weight"
@@ -414,7 +513,12 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
     if resume:
         assert train[0]["checkpoint"]["load"]["folder"] == str(resume)
     assert not any({"save", "more_saves"} & r.get("checkpoint", {}).keys() for r in rows)
-    check_counts(train)
+    check_terms(train, terms)
+    if mode == "lifecycle":
+        check_owner(trace)
+        check_dropped(rows)
+    else:
+        check_counts(train)
     assert [(r["step"], r["scalars"]["trainer/loss"]) for r in rows if "trainer/loss" in r.get("scalars", {})] == [
         (i, h["loss"]) for i,h in enumerate(logged, start)]
     if not interrupt:
@@ -423,12 +527,11 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
         if not start:
             check_loss(rows, terms, faults or {})
     for j, r in enumerate(train):
-        a, b = (batch["hidden"].double() for batch in trace["batches"][2*j:2*j+2])
         layer = r["layers"]["base_model.model.model.layers.0"]
-        expected = dict(mean=b.mean(), std=b.std(), abs_max=max(a.abs().amax(), b.abs().amax()),
-                        zero_frac=(b == 0).double().mean())
-        for key, value in expected.items():
-            torch.testing.assert_close(layer[key], value.item(), atol=1e-6, rtol=1e-5)
+        pair = trace["batches"][2*j:2*j+2]
+        check_activation(layer, *(b["hidden"] for b in pair))
+        if live:
+            check_activation(layer, *(b["live"] for b in pair))
     return rows
 
 
@@ -444,7 +547,7 @@ def history(trace):
 def compare(off, on):
     for key in ("weights", "gradients", "states", "batches"):
         same(off[key], on[key])
-    for key in ("callbacks", "plugins", "dynamic", "backend", "compiled", "frames", "breaks"):
+    for key in ("callbacks", "plugins", "dynamic", "backend", "compiled", "frames", "breaks", "regions"):
         assert off[key] == on[key], (key, off[key], on[key])
     # Graph operands also include parameters and capture buffers. Keep the
     # graph IDs but do not prescribe which cached graph serves a revisit.
@@ -470,7 +573,7 @@ def suite(root, *, cuda=False, compile_only=False):
             return on, rows
 
         clean, clean_rows = pair("clean")
-        for mode in ("duplicate", "disabled"):
+        for mode in ("duplicate", "disabled", "lifecycle"):
             other, _ = arm(mode, mode)
             compare(clean, other)
         for case, faults in [("nan", {2: "nan"}), ("positive", {5: "inf"}), ("negative", {6: "-inf"}),
@@ -495,8 +598,7 @@ def suite(root, *, cuda=False, compile_only=False):
         check_returns(trace)
         compare(first, trace)
     padded, _ = arm("padded", "off", graph=True, padded=True)
-    assert all(any(index == i and [1, 64] in operands for index, _, operands in padded["returned"])
-               for i in range(10)), "padded control did not execute compiled training"
+    check_returns(padded, padded=True)
     try:
         check_returns(padded)
     except AssertionError as error:
@@ -512,7 +614,12 @@ def suite(root, *, cuda=False, compile_only=False):
     for key in ("weights", "gradients", "states", "batches"):
         same(normal[key], first[key])
     check_graphs(first, again, captured, restored)
-    for trace in (padded, normal, normal_on):
+    live_off, _ = arm("live-off", "off", graph=True, live=True)
+    live_on, _ = arm("live-on", "on", graph=True, live=True)
+    compare(live_off, live_on)
+    for trace in (live_off, live_on):
+        check_returns(trace)
+    for trace in (padded, normal, normal_on, live_off, live_on):
         assert check_frames(trace) == first["suppressed"]
     print("Inductor numerical and shape controls passed")
 
