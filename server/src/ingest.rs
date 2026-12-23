@@ -337,8 +337,8 @@ struct BatchMetadata<'a> {
     #[serde(default)]
     source_id: Option<String>,
     /// Version 3: the units of `[start_byte_offset, end_byte_offset)` not sent as rows (`proof::parse_skipped`).
-    #[serde(default)]
-    skipped: Option<serde_json::Value>,
+    #[serde(default, borrow)]
+    skipped: Option<&'a serde_json::value::RawValue>,
     /// The keep-alive (lane S2, contract point 9): on an empty batch, an integer the answer gives back. A batch with
     /// rows, or a value that is not an integer, is no keep-alive.
     #[serde(default)]

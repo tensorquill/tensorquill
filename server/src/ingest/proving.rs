@@ -183,7 +183,13 @@ pub(super) fn batch_proof(
         rows,
     };
     let columns = proof::proof_columns(batch).map_err(|refused| refuse(refused.column, refused.said, true))?;
-    let skipped = proof::parse_skipped(metadata.skipped.as_ref())
+    // Expand the ranges only for this synchronous tiling check, never across a store wait.
+    let skipped = metadata
+        .skipped
+        .map(|raw| serde_json::from_str(raw.get()))
+        .transpose()
+        .map_err(|error| error.to_string())
+        .and_then(|value| proof::parse_skipped(value.as_ref()))
         .map_err(|said| refuse("skipped", format!("{said}; the batch is refused"), false))?;
     let rows = batch.num_rows();
     if let Some(source_id) = &metadata.source_id {
