@@ -692,6 +692,11 @@ async fn finished_runs_are_let_go_and_one_that_comes_back_is_taken_as_after_a_re
 }
 
 /// RS13. With the status file off a settled run is let go of all the same, and no status is written.
+///
+/// With the file off a stream's task writes its rank's end after the call has ended, and holds the rank's buffer
+/// for that write. A round of the watchdog that comes meanwhile leaves the run to the next round, which is
+/// `DEFAULT_WATCHDOG_INTERVAL` (10 s) later. So the watchdog is started once every task the run started has
+/// ended, the stream's among them, which the runtime's count of its tasks says.
 #[tokio::test]
 async fn with_the_status_file_off_a_finished_run_is_let_go_of() {
     let dir = tempfile::tempdir().unwrap();
@@ -700,8 +705,11 @@ async fn with_the_status_file_off_a_finished_run_is_let_go_of() {
         ..watch_config(60_000)
     };
     let server = start(dir.path(), config, None).await;
+    let tasks = tokio::runtime::Handle::current().metrics();
+    let before = tasks.num_alive_tasks();
     assert_eq!(a_short_run(&server, "run-0", 0..10).await, [10]);
     assert_eq!(server.ingest.runs_held(), 1);
+    until("the run's tasks ended", || tasks.num_alive_tasks() == before).await;
     let task = server.ingest.spawn_watchdog(); // its first round is at once
     until("the finished run let go of", || server.ingest.runs_held() == 0).await;
     server.ingest.stop([task]).await.unwrap();
