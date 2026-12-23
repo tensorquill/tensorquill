@@ -23,6 +23,7 @@ pub fn status_key(status: &Value) -> String {
         "summary": status["summary"],
         "running": status["server_running"],
         "world_size": status["world_size"],
+        "previous": status["restart"].as_array().map(|ranks| ranks.iter().filter(|r| r["previous_job"] == true).map(|r| &r["rank"]).collect::<Vec<_>>()),
         "declared": status["restart"].as_array().map(|ranks| ranks.iter().filter_map(|r| r.get("declared_size").map(|size| (&r["rank"], size))).collect::<Vec<_>>()),
         "missing": status["missing_ranks"],
         "missing_omitted": status["missing_ranks_omitted"],
@@ -44,26 +45,14 @@ pub fn status_key(status: &Value) -> String {
 /// seen by then and before the newest: that status left it out (one beat of a killed, larger job after a restart of the
 /// server). Where the newest says no size, or one that does not cover its own rank, the size is the largest any rank
 /// last said and every rank is judged, as for every run until Dec 22, 2026.
-fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
+fn judged<'a>(members: &[(i32, &'a Progress)], latest: Option<Instant>) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
     let retry = started_again(members);
     let again = retry.map(|(p, replaced)| (p.owner(), replaced));
     // A clean end of the job that was replaced cannot finish even an in-range rank of this one.
     // After a restart an omitted rank can come back from its stored parts or beat file, without its close.
     let written = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0);
     let prior_close = |p: &Progress| {
-        let omitted = p.status_ms == 0 && (1..=written).contains(&p.owner_first_seen_ms());
-        (p.stream == Stream::Finished || omitted)
-            && retry.is_some_and(|(current, _)| {
-                // Rank clocks need not agree. Use the server's order and allow members
-                // already on the same retry to close before its last rank arrives.
-                let before = p.owner_first_seen_ms() < current.owner_first_seen_ms()
-                    || p.last_change < current.created
-                    || omitted && p.owner_first_seen_ms() == current.owner_first_seen_ms();
-                before
-                    && (p.order.entries.len() < current.order.entries.len()
-                        || p.world_size
-                            .is_some_and(|old| old > 1 && Some(old) != current.world_size))
-            })
+        (p.stream == Stream::Finished && p.previous_job(latest)) || (p.omitted_at(written) && retry.is_some())
     };
     let newest = members
         .iter()
@@ -139,7 +128,8 @@ pub fn run_status(
     config: &WatchdogConfig,
     running: bool,
 ) -> Value {
-    let (world_size, members) = judged(members);
+    let latest = members.iter().filter_map(|(_, p)| p.joined).max();
+    let (world_size, members) = judged(members, latest);
     let highest = members
         .iter()
         .map(|(rank, _)| *rank)
@@ -320,6 +310,11 @@ pub fn run_status(
                 .disconnected_seconds(now)
                 .is_some_and(|idle| idle >= config.abandon.as_secs_f64()))
     );
-    status["restart"] = json!(members.iter().map(|(rank, p)| p.carry(*rank, now)).collect::<Vec<_>>());
+    // A lost member remains visible for liveness. A later return still belongs
+    // to the retry already in progress, even across another server restart.
+    status["restart"] = json!(members
+        .iter()
+        .map(|(rank, p)| p.carry(*rank, now, latest))
+        .collect::<Vec<_>>());
     status
 }

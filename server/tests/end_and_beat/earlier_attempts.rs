@@ -631,6 +631,55 @@ async fn a_report_of_an_omitted_rank_replaces_the_one_read_at_restart() {
 }
 
 #[tokio::test]
+async fn an_archived_prefix_and_a_late_close_do_not_change_who_returned_after_restart() {
+    for chunk in [2, 1] {
+        let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "archive");
+        let storage = Storage::new(store.clone(), "".into());
+        let ingest = with_judge(&store);
+        finished_rank(&ingest, run, 0, 2, ATTEMPT, 0).await;
+        let pieces = [batch_of(run, 1, ATTEMPT - 1, 0..1), batch_of(run, 1, ATTEMPT + 1, 1..2)];
+        let mut rows = ingest.folder_rows(run, 1).unwrap();
+        for (index, group) in pieces.chunks(chunk).enumerate() {
+            let batch = arrow::compute::concat_batches(&pieces[0].schema(), group).unwrap();
+            let steps = (index * chunk) as i64..((index + 1) * chunk) as i64;
+            let mut meta = v3_keys(run, 1, &steps, steps.end * 10);
+            meta["world_size"] = json!(2);
+            rows.put(batch, meta.to_string().as_bytes()).await.unwrap();
+        }
+        rows.close().await.unwrap();
+        ingest
+            .folder_end(run, 1, Some(RankEnd::closed("closed", None)), Some(ATTEMPT + 1))
+            .await
+            .unwrap();
+        judge_rank(&ingest, run, 0, ATTEMPT, 0, false).await;
+        judge_rank(&ingest, run, 1, ATTEMPT + 1, 1, false).await;
+        ingest.write_watchdog().await;
+        let old = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(old["summary"], "finished");
+        assert_eq!(old["run_state"]["state"], "healthy");
+
+        finished_rank(&ingest, run, 0, 2, RESUMED, 2).await;
+        judge_rank(&ingest, run, 0, RESUMED, 2, false).await;
+        ingest.write_watchdog().await;
+        let again = with_judge(&store);
+        assert_eq!(again.restore_watchdog().await.unwrap(), 1);
+        finished_rank(&again, run, 1, 2, ATTEMPT + 1, 2).await;
+        again.write_watchdog().await;
+        let stale = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(stale["summary"], "active");
+        assert_eq!(stale["ranks"].as_array().unwrap().len(), 1);
+        assert_eq!(stale["run_state"]["state"], "unknown");
+
+        finished_rank(&again, run, 1, 2, RESUMED + 1, 3).await;
+        judge_rank(&again, run, 1, RESUMED + 1, 3, false).await;
+        again.write_watchdog().await;
+        let returned = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(returned["summary"], "finished");
+        assert_eq!(returned["run_state"]["state"], "healthy");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
     let storage = Storage::new(store.clone(), "".into());

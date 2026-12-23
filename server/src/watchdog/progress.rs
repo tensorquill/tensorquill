@@ -16,7 +16,7 @@ use super::{
     BeatClock, Progress, StoredRank, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT,
     HEARTBEAT_MIN_STALE, HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
 };
-use crate::storage::AttemptOrder;
+use crate::storage::{AttemptOrder, PlacedBy};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
@@ -261,6 +261,8 @@ impl Progress {
             stream: Stream::Open,
             world_size: None,
             sized_by: None,
+            member: None,
+            joined: None,
             status_ms: 0,
             restarted: None,
             fresh: None,
@@ -303,6 +305,14 @@ impl Progress {
             .map_or(self.status_ms, |entry| entry.first_seen_ms)
     }
 
+    pub(super) fn omitted_at(&self, written_ms: i64) -> bool {
+        self.status_ms == 0 && (1..=written_ms).contains(&self.owner_first_seen_ms())
+    }
+
+    pub(super) fn previous_job(&self, latest: Option<Instant>) -> bool {
+        self.member.is_some() && self.joined < latest
+    }
+
     /// What the attempt that owns the rank says of its job's world size: none until a batch of it has come, and none
     /// inside for one whose batches say no size.
     pub(super) fn declared_size(&self) -> Option<Option<i32>> {
@@ -320,6 +330,18 @@ impl Progress {
     /// knew nothing of yet just takes the attempt.
     pub(super) fn take_attempt(&mut self, attempt: i64, now: Instant, window: Duration) {
         let known = self.attempt != 0 || self.last_step.is_some() || self.attempt_since.is_some();
+        // Successive sessions of an open file can arrive in separate batches.
+        // The prefix did not independently claim or finish the rank.
+        if self.stream == Stream::Open
+            && self.before_open.is_none()
+            && self
+                .order
+                .entries
+                .last()
+                .is_some_and(|entry| entry.by == PlacedBy::Rows)
+        {
+            self.member = None;
+        }
         self.attempt = attempt;
         let reopened = self.leave_earlier_attempt(now, window);
         if known || reopened {
@@ -765,7 +787,7 @@ impl Progress {
 
     /// What a restarted server needs of this rank beyond what its entry in `ranks` says (see
     /// the module notes). Seconds are before `now`, which is the status's `written_at_ms`.
-    pub(super) fn carry(&self, rank: i32, now: Instant) -> Value {
+    pub(super) fn carry(&self, rank: i32, now: Instant, latest: Option<Instant>) -> Value {
         let before = |at: Instant| round3(now.saturating_duration_since(at).as_secs_f64());
         let mut carry = json!({
             "rank": rank,
@@ -791,6 +813,9 @@ impl Progress {
         });
         if self.attempt_since.is_some() && self.sized_by == Some(self.attempt) {
             carry["declared_size"] = json!(self.world_size);
+        }
+        if self.previous_job(latest) {
+            carry["previous_job"] = json!(true);
         }
         if self.rows_not_newer > 0 {
             carry["rows_not_newer"] = json!(self.rows_not_newer);
@@ -936,6 +961,7 @@ impl Progress {
         while gaps.len() > GAPS_KEPT {
             gaps.pop_front();
         }
+        let attempt = entry["attempt"].as_i64()?;
         Some(Self {
             phase: entry["phase"].as_str()?.chars().take(40).collect(),
             phase_since,
@@ -957,7 +983,7 @@ impl Progress {
             stack: entry.get("stack").filter(|stack| stack.is_object()).cloned(),
             pauses,
             created: ago(now, seconds(&carry["age_seconds"])?),
-            attempt: entry["attempt"].as_i64()?,
+            attempt,
             last_step: entry["last_step"].as_i64(),
             stored_only: false,
             last_progress: ago(now, since_progress),
@@ -970,9 +996,9 @@ impl Progress {
                 Stream::Dropped
             },
             world_size: declared.or(world_size),
-            sized_by: declared
-                .or(world_size.filter(|_| !without_steps))
-                .and(entry["attempt"].as_i64()),
+            member: Some(attempt),
+            joined: (carry["previous_job"] != true).then_some(now),
+            sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
             restarted: None,
             fresh: None,
