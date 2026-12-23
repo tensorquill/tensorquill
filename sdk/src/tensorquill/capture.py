@@ -2331,7 +2331,8 @@ class Session:
         loss does not stall training. Call it before `optimizer.step()`: with automatic
         step counting, the step ends there, and a value logged afterwards belongs to the
         next step. A name logged twice in one step keeps the last value. Images, tables
-        and other non-scalar values raise `TypeError`; pass the tracker the same values
+        and other non-scalar values raise `TypeError`, as does a complex number or a complex tensor, whose
+        imaginary part a record cannot hold (log its parts or its magnitude); pass the tracker the same values
         it already logs, not a replacement for it.
 
         Under `session.phase("eval")` (or `set_phase("eval")`, which the Lightning and Hugging
@@ -2499,7 +2500,9 @@ class Session:
     @staticmethod
     def _scalar_values(items: Mapping[Any, Any]) -> dict[str, Any]:
         """`log`'s checks and copies: Python numbers as `int` or `float`, a one-element tensor copied
-        on its own device (never read). Raises before anything is recorded."""
+        on its own device (never read). Raises before anything is recorded. A complex tensor is refused from its
+        dtype, as a Python complex is: the copy to a real dtype kept its real part alone, behind a PyTorch warning
+        that `python -W error` raised out of `log`."""
         out: dict[str, Any] = {}
         for name, value in items.items():
             if not isinstance(name, str) or not name:
@@ -2513,6 +2516,9 @@ class Session:
                     raise ValueError(f"{name}: {unread}")
                 if tensor.numel() != 1:
                     raise ValueError(f"{name}: expected one value, got shape {tuple(tensor.shape)}")
+                if tensor.is_complex():
+                    raise TypeError(f"{name}: expected a number or one-element tensor of real values, got a "
+                                    f"{str(tensor.dtype).removeprefix('torch.')} tensor")
                 dtype = torch.float32 if tensor.device.type == "mps" else torch.float64
                 out[name] = tensor.reshape(()).to(dtype, copy=True)
             elif isinstance(value, numbers.Integral):

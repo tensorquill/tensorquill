@@ -6,6 +6,9 @@
   leaves once it ends names the last step it wrote.
 - A `skipped=` flag that holds no values to read (on `meta`, sparse) is recorded as a flag that was not read: the
   step is written, capture goes on, and nothing is raised, also under `python -W error`.
+- A complex tensor given to `log` or `record_step` is refused with `TypeError`, as a Python complex is, with or
+  without `-W error`, and `log_after_step` leaves it out as it does any invalid report: its imaginary part is
+  never dropped behind a PyTorch warning.
 """
 
 from __future__ import annotations
@@ -214,4 +217,38 @@ def test_an_update_reader_s_skip_flag_with_no_values_to_read_is_recorded_as_not_
     assert [r["step"] for r in records] == [0, 1, 2, 3]
     assert all(r["step_skipped"] is True and "not known; it is read as skipped" in r["step_skipped_not_read"]
                for r in records), records
+    assert sink.read_end_marker(path)["state"] == "closed"
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["W-error", "default-warnings"])
+@pytest.mark.parametrize("dtype", [torch.complex64, torch.complex128])
+def test_a_complex_tensor_is_refused_by_log_as_a_python_complex_is_and_capture_goes_on(tmp_path, caplog, strict,
+                                                                                        dtype):
+    model, opt = _model()
+    path = tmp_path / "st5.rank0.jsonl"
+    value = torch.tensor(1 + 2j, dtype=dtype)
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("error" if strict else "always")
+        session = tensorquill.init(model, run_id="st5", every=2, auto_step=False, sink=sink.JsonlSink(path),
+                                   heartbeat_seconds=None, stack_seconds=None, quiet=True)
+        with pytest.raises(TypeError, match="pycplx: expected a number or one-element tensor, got complex"):
+            session.log({"pycplx": 1 + 2j})
+        with pytest.raises(TypeError, match="cplx: .*complex"):
+            session.log({"real": 1.0, "cplx": value})  # the whole call is refused: "real" is not recorded either
+        with pytest.raises(TypeError, match="cplx: .*complex"):
+            session.log(cplx=value, step=7)
+        session.log(loss=torch.tensor(0.25))
+        _steps(model, opt)
+        with pytest.raises(TypeError, match="train/loss: .*complex"):
+            session.record_step(loss=value)
+        session.record_step(scalars={"kept": 2.0})
+        session.log_after_step({"late": value})  # never raises: an invalid report is left out, and said
+        session.log_after_step({"late": torch.tensor(3.0)})
+        assert not session._stopped and session.writer_error is None
+        session.close()
+    left_out = "TensorQuill could not record the values passed to log_after_step()."
+    assert [str(w.message) for w in said] == ([] if strict else [left_out])  # nothing of PyTorch's about a cast
+    assert [r.getMessage() for r in caplog.records] == ([left_out] if strict else [])
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [(r["step"], r.get("scalars")) for r in lines] == [(0, {"loss": 0.25, "kept": 2.0, "late": 3.0})]
     assert sink.read_end_marker(path)["state"] == "closed"
