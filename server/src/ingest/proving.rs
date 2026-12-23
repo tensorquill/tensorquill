@@ -1508,6 +1508,46 @@ impl Ingest {
         self.read_candidates(attempt, key, named, held, recent).await
     }
 
+    /// Whether the buffer or the store holds the row `(attempt, key)` of `family` under another hash than `sent`, the
+    /// hash of a row at or below the attempt's watermark: `judge` will count that row a conflict of changed bytes,
+    /// which leaves the attempt no receipt and no moved line in the row's file. False when the copy held has the hash
+    /// sent or none, is not found or cannot be read. The lookup is `judge`'s (`find_stored`), made before the batch's
+    /// sessions are placed: the proofs it reads are those `judge` then finds held (`Proofs::recent`).
+    pub(super) async fn holds_other_bytes(
+        &self,
+        key: &Key,
+        attempt: i64,
+        family: ObjectFamily,
+        value: i64,
+        sent: [u8; 32],
+        buffer: &mut RankBuffer,
+    ) -> Result<bool, Status> {
+        let RankBuffer {
+            proofs,
+            batches,
+            attempt: buffered_attempt,
+            scalars,
+            ..
+        } = buffer;
+        let held_batches: &[RecordBatch] = match family {
+            ObjectFamily::Part if *buffered_attempt == attempt => batches,
+            ObjectFamily::Scalars if scalars.attempt == attempt => &scalars.batches,
+            _ => &[],
+        };
+        if let Some((index, at)) = find_held(held_batches, family, value) {
+            let columns = proof::proof_columns(&held_batches[index]).ok().flatten();
+            let stored = columns.as_ref().and_then(|columns| columns.hash(at));
+            return Ok(stored.is_some_and(|stored| stored != sent));
+        }
+        self.attempt_proof(key, attempt, proofs).await?;
+        let Proofs { attempts, recent, .. } = &mut *proofs;
+        let held = attempts.get_mut(&attempt).expect("opened above");
+        Ok(match self.find_stored(key, attempt, family, value, held, recent).await? {
+            Found::At(object, at) => object.proofs.rows[at].sha256.is_some_and(|stored| stored != sent),
+            Found::Unreadable(_) | Found::Nothing => false,
+        })
+    }
+
     /// The first of `candidates` (stored objects) that holds `(attempt, key)`, read in turn (`find_stored`).
     async fn read_candidates(
         &self,

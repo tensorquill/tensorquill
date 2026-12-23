@@ -263,6 +263,16 @@ fn attempts_in_row_order(rows: &SelectedRows) -> Vec<i64> {
     order
 }
 
+/// The kept rows of `attempt` that come before another attempt's in the batch, in the order sent.
+pub(super) fn first_run(rows: &SelectedRows, attempt: i64) -> Vec<usize> {
+    let attempts = rows
+        .batch
+        .column_by_name("attempt")
+        .and_then(|column| column.as_any().downcast_ref::<Int64Array>());
+    let of = |row: &usize| attempts.map_or(0, |attempts| attempts.value(*row)) == attempt;
+    rows.indices().skip_while(|row| !of(row)).take_while(of).collect()
+}
+
 /// Only now can the two kinds of rows replace the original Flight body in its reservation.
 pub(super) fn split_scalar_rows(rows: Option<SelectedRows>) -> Result<(AttemptRuns, AttemptRuns), Status> {
     let Some(rows) = rows else {

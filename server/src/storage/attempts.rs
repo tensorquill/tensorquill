@@ -130,20 +130,24 @@ impl AttemptOrder {
 
     /// Insert the first occurrences of a file's sessions in file order. A late row of an earlier
     /// session cannot move the insertion point backwards. Established entries never move.
+    /// `unproven` are known sessions whose rows here the store holds only under other bytes: no
+    /// receipt will show them in this file, so they move the insertion point no more than a file
+    /// resumed after them would.
     pub(crate) fn place_file(
         &mut self,
         rows: &[i64],
         latest: &mut Option<i64>,
         before: Option<i64>,
         live: Option<i64>,
+        unproven: &[i64],
         now_ms: i64,
     ) -> bool {
         let mut previous = latest.filter(|a| Some(*a) != live).and_then(|a| self.position(a));
-        // Rows of an open session ahead of the batch's other sessions say nothing of where those go:
-        // a batch cut after them leaves the same rows without them.
+        // Rows of an open or unproven session ahead of the batch's other sessions say nothing of
+        // where those go: a batch cut after them leaves the same rows without them.
         let anchor = rows
             .iter()
-            .skip_while(|a| Some(**a) == live)
+            .skip_while(|a| Some(**a) == live || unproven.contains(a))
             .find_map(|a| self.position(*a))
             .or_else(|| before.or(live).and_then(|a| self.position(a)));
         let mut changed = false;
@@ -153,7 +157,9 @@ impl AttemptOrder {
                 continue;
             }
             if let Some(at) = self.position(attempt) {
-                previous = previous.max(Some(at));
+                if !unproven.contains(&attempt) {
+                    previous = previous.max(Some(at));
+                }
                 continue;
             }
             let at = match (previous, anchor, self.entries.last()) {

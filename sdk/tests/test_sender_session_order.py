@@ -421,7 +421,7 @@ def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_step
 
 
 @needs_server
-@pytest.mark.parametrize("resume", [True])
+@pytest.mark.parametrize("resume", [False, True])
 def test_a_conflict_cannot_place_the_next_session(tmp_path, resume):
     from test_records_folder_sessions import order, owner, stop
 
@@ -449,6 +449,24 @@ def test_a_conflict_cannot_place_the_next_session(tmp_path, resume):
         stop(server)
     assert stored(store, RUN) == [0, 1, 2]
     assert (order(store, RUN), owner(store, RUN)) == ([100, 300, 200], (200, 1))
+
+    # A conflict at the front of a file is no anchor either: the next session goes where a resumed file puts it.
+    path, other, store = tmp_path / "c.jsonl", tmp_path / "d.jsonl", tmp_path / "front"
+    other.write_text(line(RUN, 1, attempt=200))
+    prefix = line(RUN, 1, attempt=200, loss=42.0)
+    path.write_text(prefix)
+    with Server(store, tmp_path / "front-state") as server:
+        assert FlightSender(other, server.endpoint, RUN).close(30)
+        assert not FlightSender(path, server.endpoint, RUN).close(30)
+        if not resume:
+            offset_path(path).unlink()
+        path.write_text(prefix + line(RUN, 2, attempt=300))
+        sender = FlightSender(path, server.endpoint, RUN)
+        assert not sender.close(30)
+        assert sender.verdicts_in_file["conflict"] == 1
+        stop(server)
+    assert stored(store, RUN) == [1, 2]
+    assert (order(store, RUN), owner(store, RUN)) == ([200, 300], (300, 2))
 
 
 @needs_server
