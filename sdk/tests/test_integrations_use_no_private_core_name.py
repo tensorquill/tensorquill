@@ -39,8 +39,11 @@ What it reads:
   have allowances. The real tree must have none.
 - The batch plan's internals are private under any name: what _batch_plan.py holds, and loader_plan and
   end_loader_pass of data.py, which reach a session's plan. A named import, an attribute of a module of the package and
-  a getattr with a literal name are followed through the modules that hand the thing on, by a named import or an
-  assignment, annotated or not, to where it is made. session.loader_pass(loader) is the public call.
+  a getattr with a literal name are followed through the modules that hand the thing on, by an import or an assignment,
+  annotated or not, to where it is made. A star import is read as an import of every name it brings: those in the
+  module's __all__, or else those with no leading underscore that it makes or hands on. A name bound more than once may
+  stand for each thing it is bound to, but one that a function binds to something of the package is its own there.
+  session.loader_pass(loader) is the public call.
 
 Limits, each shown by a case below that passes unseen: a name built at run time; a private name read through
 vars(x)["_y"] or x.__dict__; a module outside integrations/ that imports its framework only inside a function, or only
@@ -159,10 +162,11 @@ def _bound_at_this_level(body: list[ast.stmt]):
             stack.extend(ast.iter_child_nodes(node))
 
 
-def _slots(stmt: ast.stmt) -> list[str]:
+def _slots(stmt: ast.stmt, name: str = "__slots__") -> list[str]:
+    """The literal strings a statement puts in name."""
     targets = stmt.targets if isinstance(stmt, ast.Assign) else [getattr(stmt, "target", None)]
     value = getattr(stmt, "value", None)
-    if value is None or not any(isinstance(t, ast.Name) and t.id == "__slots__" for t in targets):
+    if value is None or not any(isinstance(t, ast.Name) and t.id == name for t in targets):
         return []
     return [c.value for c in ast.walk(value) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
 
@@ -360,81 +364,120 @@ def problems(
     return out
 
 
-def _stands_for(node: ast.AST | None, bound: Mapping[str, tuple[str, ...]]) -> tuple[str, ...] | None:
-    """The dotted path under the package that a name, an attribute of a module or a getattr with a literal name stands
-    for, None for anything else."""
+def _stands_for(node: ast.AST | None, bound: Mapping[str, set[tuple[str, ...]]]) -> set[tuple[str, ...]]:
+    """The dotted paths under the package that a name, an attribute of a module or a getattr with a literal name may
+    stand for, none for anything else."""
     if isinstance(node, ast.Name):
-        return bound.get(node.id)
+        return bound.get(node.id, set())
     if isinstance(node, ast.Attribute):
-        owner, name = _stands_for(node.value, bound), node.attr
+        owners, name = _stands_for(node.value, bound), node.attr
     elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
           and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)):
-        owner, name = _stands_for(node.args[0], bound), node.args[1].value
+        owners, name = _stands_for(node.args[0], bound), node.args[1].value
     else:
-        return None
-    return None if owner is None else (*owner, name)
+        return set()
+    return {(*owner, name) for owner in owners}
 
 
-def _bindings(nodes: Iterable[ast.AST], path: str) -> dict[str, tuple[str, ...]]:
+def _bindings(
+    nodes: Iterable[ast.AST], path: str, around: Mapping[str, set[tuple[str, ...]]] = {}
+) -> dict[str, set[tuple[str, ...]]]:
     """The names that the imports and the assignments among nodes, annotated or not, bind to something of the package,
-    each with the dotted path it stands for."""
-    bound: dict[str, tuple[str, ...]] = {}
+    each with every dotted path it may stand for, and the names of around that they do not; around is only read."""
+    own: dict[str, set[tuple[str, ...]]] = {}
     for node in nodes:
         if isinstance(node, ast.Import):
             for alias in node.names:
                 top, *rest = alias.name.split(".")
                 if top == "tensorquill":
-                    bound[alias.asname or top] = tuple(rest) if alias.asname else ()
+                    own.setdefault(alias.asname or top, set()).add(tuple(rest) if alias.asname else ())
         elif isinstance(node, ast.ImportFrom):
             for alias, dotted in zip(node.names, _imported_modules(node, path)[1:]):
-                bound[alias.asname or alias.name] = dotted
-        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and (dotted := _stands_for(node.value, bound)) is not None:
+                own.setdefault(alias.asname or alias.name, set()).add(dotted)
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)):
+            paths = _stands_for(node.value, own) or _stands_for(node.value, around)
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            bound.update((target.id, dotted) for target in targets if isinstance(target, ast.Name))
-    return bound
+            for target in targets:
+                if paths and isinstance(target, ast.Name):
+                    own.setdefault(target.id, set()).update(paths)
+    return {**around, **own}
 
 
 @functools.lru_cache(maxsize=None)
-def _handed_on(path: str, text: str) -> Mapping[str, tuple[str, ...]]:
-    return _bindings(_run_time_top_level(_parse(path, text)), path)
+def _handed_on(path: str, tree: ast.Module) -> Mapping[str, set[tuple[str, ...]]]:
+    return _bindings(_run_time_top_level(tree), path)
+
+
+def _public_names(path: str, tree: ast.Module) -> set[str]:
+    """The names a star import of a module brings: those in its __all__, or else those with no leading underscore that
+    it makes or hands on from the package."""
+    listed = {name for stmt in tree.body for name in _slots(stmt, "__all__")}
+    made = _bound_at_this_level([stmt for stmt in tree.body if not isinstance(stmt, (ast.Import, ast.ImportFrom))])
+    return listed or {name for name in (*made, *_handed_on(path, tree)) if name[0] not in "_*"}
+
+
+def _without_stars(path: str, sources: Mapping[str, str], trees: dict[str, ast.Module]) -> ast.Module:
+    """The tree of the module at path, each star import of the package in it read as an import of the names it brings.
+    trees keeps each tree read, so that modules which star-import each other come to an end."""
+    if path not in trees:
+        trees[path] = _parse(path, sources[path])
+        if "*" in _bound_at_this_level(trees[path].body):
+            paths = {_dotted(other): other for other in sources}
+            tree = ast.parse(sources[path], filename=path)  # its own to change: the parsed trees are shared
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.names[0].name == "*":
+                    for base in _imported_modules(node, path)[:1]:
+                        if base in paths:
+                            names = _public_names(paths[base], _without_stars(paths[base], sources, trees))
+                            node.names = [ast.alias(name, None) for name in names]
+            trees[path] = tree
+    return trees[path]
 
 
 def _made_at(
-    dotted: tuple[str, ...], modules: Mapping[tuple[str, ...], Mapping[str, tuple[str, ...]]]
-) -> tuple[str, ...]:
-    """Where in the package the thing at a dotted path is made, followed through the modules that hand it on."""
-    seen = set()
-    while dotted not in seen:
-        seen.add(dotted)
-        for i, name in enumerate(dotted):
-            if name in modules.get(dotted[:i], ()):
-                dotted = modules[dotted[:i]][name] + dotted[i + 1:]
-                break
-    return dotted
+    dotted: tuple[str, ...], modules: Mapping[tuple[str, ...], Mapping[str, set[tuple[str, ...]]]],
+    seen: frozenset[tuple[str, ...]] = frozenset(),
+) -> set[tuple[str, ...]]:
+    """Every place in the package the thing at a dotted path may be, followed through the modules that hand it on to
+    where it is made; seen are the names followed on the way there."""
+    places = {dotted}
+    for i, name in enumerate(dotted):
+        if dotted[: i + 1] not in seen:
+            for origin in modules.get(dotted[:i], {}).get(name, ()):
+                places |= _made_at(origin + dotted[i + 1:], modules, seen | {dotted[: i + 1]})
+    return places
+
+
+def _in_scope(node: ast.AST, path: str, bound: Mapping[str, set[tuple[str, ...]]]):
+    """Every node under node with what the names stand for there: in a function's body, what it binds them to itself
+    goes before what is bound around it, which its defaults and decorators see."""
+    inner = _bindings(_run_time_top_level(node), path, bound) if isinstance(node, _FUNCTIONS) else bound
+    for child in ast.iter_child_nodes(node):
+        there = inner if isinstance(child, ast.stmt) else bound
+        yield child, there
+        yield from _in_scope(child, path, there)
 
 
 def plan_uses(sources: Mapping[str, str]) -> dict[str, dict[str, list[int]]]:
     """The batch plan's internals that the modules read for uses take: by path, by the name each is made under, the line
     of each place."""
-    modules = {_dotted(path): _handed_on(path, text) for path, text in sources.items()}
+    trees: dict[str, ast.Module] = {}
+    modules = {_dotted(path): _handed_on(path, _without_stars(path, sources, trees)) for path in sources}
     found: dict[str, dict[str, list[int]]] = {}
     for path in sorted(read_for_uses(sources)):
-        nodes = list(ast.walk(_parse(path, sources[path])))
-        bound = _bindings(nodes, path)
-        for node in nodes:
-            taken: list[tuple[str, ...] | None] = []
+        for node, bound in _in_scope(trees[path], path, _bindings(ast.walk(trees[path]), path)):
+            taken: Collection[tuple[str, ...]] = ()
             if isinstance(node, ast.ImportFrom):
                 taken = _imported_modules(node, path)[1:]
             elif isinstance(node, ast.Attribute):
-                taken = [_stands_for(node, bound)]
+                taken = _stands_for(node, bound)
             elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and len(node.args) >= 2
                   and node.func.id in _ATTRIBUTE_BUILTINS and isinstance(node.args[1], ast.Constant)):
-                owner = _stands_for(node.args[0], bound)
-                taken = [None if owner is None else (*owner, node.args[1].value)]
-            for dotted in filter(None, taken):
-                made = _made_at(dotted, modules)
-                if made[:1] == (PLAN,) or made in PLAN_HELPERS:
-                    found.setdefault(path, {}).setdefault(made[-1], []).append(node.lineno)
+                taken = {(*owner, node.args[1].value) for owner in _stands_for(node.args[0], bound)}
+            names = {made[-1] for dotted in taken for made in _made_at(dotted, modules)
+                     if made[:1] == (PLAN,) or made in PLAN_HELPERS}
+            for name in sorted(names):
+                found.setdefault(path, {}).setdefault(name, []).append(node.lineno)
     return found
 
 
