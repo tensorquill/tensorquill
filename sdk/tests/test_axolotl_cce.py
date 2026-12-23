@@ -110,13 +110,19 @@ def test_cce_launch_correlation_and_phase(tmp_path):
         db.executescript("""
         CREATE TABLE StringIds(id, value);
         CREATE TABLE NVTX_EVENTS(text, textId, start, end, globalTid);
-        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start, end, globalTid, correlationId, nameId);
-        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER(start, end, globalTid, correlationId, nameId);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start, end, globalTid, correlationId, nameId, callchainId);
+        CREATE TABLE CUPTI_ACTIVITY_KIND_DRIVER(start, end, globalTid, correlationId, nameId, callchainId);
         CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(correlationId, demangledName, deviceId, globalPid);
-        CREATE TABLE OSRT_API(start, end, globalTid, nameId);
+        CREATE TABLE OSRT_API(start, end, globalTid, nameId, callchainId);
+        CREATE TABLE CUDA_CALLCHAINS(id, stackDepth, symbol);
+        CREATE TABLE OSRT_CALLCHAINS(id, stackDepth, symbol);
+        INSERT INTO CUDA_CALLCHAINS VALUES (1,0,7),(2,0,8);
+        INSERT INTO OSRT_CALLCHAINS VALUES (1,0,7);
         INSERT INTO StringIds VALUES (1,'cudaLaunchKernel'),(2,'_cce_lse_forward_kernel'),
-          (3,'_indexed_neg_dot_forward_kernel'),(4,'_cce_backward_kernel'),(5,'pthread_mutex_lock');
-        INSERT INTO OSRT_API VALUES (2,3,9,5);
+          (3,'_indexed_neg_dot_forward_kernel'),(4,'_cce_backward_kernel'),(5,'pthread_mutex_lock'),
+          (6,'cudaStreamSynchronize'),(7,'original_site'),(8,'capture_site');
+        INSERT INTO OSRT_API VALUES (2,3,9,5,1);
+        INSERT INTO CUPTI_ACTIVITY_KIND_DRIVER VALUES (525,527,9,901,6,1);
         """)
         def phase(label, begin, duration):
             db.execute("INSERT INTO NVTX_EVENTS VALUES (?,NULL,?,?,9)", ("rank0/" + label, begin, begin + duration))
@@ -135,12 +141,19 @@ def test_cce_launch_correlation_and_phase(tmp_path):
                 for kernel in kernels:
                     correlation = 10*i + kernel
                     api = "DRIVER" if kernel == 4 else "RUNTIME"
-                    db.execute(f"INSERT INTO CUPTI_ACTIVITY_KIND_{api} VALUES (?,?,9,?,1)",
+                    db.execute(f"INSERT INTO CUPTI_ACTIVITY_KIND_{api} VALUES (?,?,9,?,1,1)",
                                (begin + kernel, begin + kernel + 1, correlation))
                     db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES (?,?,0,0)", (correlation, kernel))
         db.commit()
-    cuda_evidence(file, fused=True, probe=True)
+    baseline = cuda_evidence(file, fused=True, probe=True)
     broken = tmp_path / "broken.sqlite"
+    for statement in ["UPDATE CUPTI_ACTIVITY_KIND_DRIVER SET callchainId=2 WHERE correlationId=901",
+                      "INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES (532,533,9,909,6,1)"]:
+        shutil.copyfile(file, broken)
+        with sqlite3.connect(broken) as db:
+            db.execute(statement)
+        changed = cuda_evidence(broken, fused=True, probe=True)
+        assert changed != baseline
     for statement in ["UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET globalTid=10 WHERE correlationId=2",
                       "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET correlationId=0 WHERE correlationId=2",
                       "UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET start=2, end=3 WHERE correlationId=2",
@@ -148,6 +161,8 @@ def test_cce_launch_correlation_and_phase(tmp_path):
                       "UPDATE NVTX_EVENTS SET start=60,end=120 WHERE text='rank0/forward/1'",
                       "UPDATE NVTX_EVENTS SET start=2100,end=2110 WHERE text='rank0/checkpoint/5'",
                       "DELETE FROM NVTX_EVENTS WHERE text='rank0/probe'",
+                      "DELETE FROM CUDA_CALLCHAINS",
+                      "UPDATE CUPTI_ACTIVITY_KIND_DRIVER SET correlationId=NULL WHERE correlationId=901",
                       "DELETE FROM CUPTI_ACTIVITY_KIND_DRIVER",
                       "DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE demangledName=4"]:
         shutil.copyfile(file, broken)
@@ -338,3 +353,68 @@ def test_capture_adds_no_breaks_or_recompiles():
                    dict(waits={("rank0/update/2", "cudaStreamSynchronize"): 1})):
         with pytest.raises(AssertionError):
             compare(trace, {**trace, **change})
+
+
+def test_peak_before_a_trainer_reset_survives(monkeypatch):
+    from _axolotl_cce_run import peaks_across_resets
+
+    busy = [9000]
+    monkeypatch.setattr(torch.cuda, "max_memory_allocated", lambda device=None: busy[0])
+    monkeypatch.setattr(torch.cuda, "reset_peak_memory_stats", lambda device=None: busy.__setitem__(0, 0))
+    previous = torch.cuda.reset_peak_memory_stats
+    with peaks_across_resets() as peaks:
+        torch.cuda.reset_peak_memory_stats(0)
+        busy[0] = 50
+    assert peaks == [9000, 50] and torch.cuda.reset_peak_memory_stats is previous
+
+
+def test_filtered_backward_requires_actual_sort_graph_returns():
+    from _axolotl_cce_run import check_sorts
+
+    trace = dict(compiles=[({"total": 1, "ok": 1}, {}, 1)] * 5, sort_graphs=[0],
+                 sort_returns=[(i, 0, 512) for i in range(10)])
+    check_sorts(trace, 512)
+    for change in [dict(sort_graphs=[]), dict(compiles=[({}, {}, 0)]*5), dict(sort_returns=[]),
+                   dict(sort_returns=trace["sort_returns"][:-1]),
+                   dict(sort_returns=[*trace["sort_returns"][:-1], (9, 1, 512)]),
+                   dict(sort_graphs=[1])]:
+        with pytest.raises(AssertionError):
+            check_sorts({**trace, **change}, 512)
+
+
+@pytest.mark.parametrize("field", ["attention_mask", "labels", "input_ids"])
+def test_changed_consumed_batch_after_collation(field):
+    from _axolotl_cce_run import consumed, example
+
+    given = {k: torch.tensor([v]) for k, v in example(0, False).items()}
+    assert consumed(given, 0, False).all()
+    given[field][0, -1] += 1
+    assert not consumed(given, 0, False).all()
+
+
+def test_terminal_history_is_kept():
+    from _axolotl_cce_run import stable_history
+
+    logs = [dict(step=i, loss=1.2) for i in range(1, 6)]
+    final = dict(step=5, train_loss=1.2, train_runtime=12, epoch=1)
+    history = stable_history([*logs, final])
+    assert history == stable_history([*logs, dict(final, train_runtime=7)])
+    assert history != stable_history([*logs, dict(final, train_loss=10)])
+    for malformed in [logs, [*logs, dict(final, step=4)], [*logs[:-1], final]]:
+        with pytest.raises(AssertionError):
+            stable_history(malformed)
+
+
+def test_xformers_requires_a_working_native_operator():
+    from _axolotl_cce_run import check_xformers
+
+    x = torch.ones(1, 16, 1, 64)
+    check_xformers(lambda q, k, v: v, x)
+    with pytest.raises(AssertionError):
+        check_xformers(lambda q, k, v: torch.zeros_like(v), x)
+
+    def unavailable(*args):
+        raise RuntimeError("native extension unavailable")
+
+    with pytest.raises(RuntimeError, match="unavailable"):
+        check_xformers(unavailable, x)
