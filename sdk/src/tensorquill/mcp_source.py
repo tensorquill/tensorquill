@@ -2,8 +2,7 @@
 call's whole-number arguments (`_integer`), with `ToolError`, the one way a tool refuses a call.
 
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
-defined here. `Source` looks up `_stamp` and
-`_build_evidence` here, so a test that replaces either replaces it in this module.
+defined here.
 
 Imports: the standard library and, of the package, `evidence_common`, `evidence_records`, `evidence_status`,
 `evidence_rank`, `evidence_all_ranks`, `sink`, `identity`, `manifest` and `jsontext`. It must not import `mcp_server` or
@@ -20,7 +19,8 @@ from typing import Any, Callable, Iterable, Mapping
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError, check as check_identity, in_file, is_scalar_record
-from .evidence_rank import _build_evidence, judged_rank, rank_conflict, with_run_end, with_writers, build_evidence
+from . import evidence_rank as _ev_rank
+from . import evidence_batch as _ev_batch
 from .sink import GZIP_SUFFIX, RECORDS_SUFFIX, is_records_path, read_end_marker, read_records, writers_block
 from .evidence_common import ALL_RANKS_VIEW
 from . import evidence_all_ranks as _ev_all_ranks
@@ -282,19 +282,19 @@ class Source:
 
         def build() -> dict[str, Any]:
             try:
-                return _build_evidence([r for r in records if _rank_of(r) == rank], None, run_manifest=path, end=end)
+                return _ev_rank._build_evidence([r for r in records if _rank_of(r) == rank], None, run_manifest=path, end=end)
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 raise ToolError(f"the detectors could not read the records in {path} ({error!r}).") from None
 
         stamp = self._capture_stamp(path)
         if stamp is not None and end is not None:
-            stamp = (stamp, *(end.get(key) for key in ("state", "outcome", "attempt", "last_step")))
+            stamp = (stamp, _ev_batch.end_stamp(end))
         evidence = self._keep(("evidence", path, rank), stamp, build)
         run_id = evidence.get("run_id")
         evidence = {**evidence, "run": _manifest.run_block(run_id, _manifest.find_manifest(path, run_id))}
         if not is_records_path(path):
             return evidence
-        return with_writers(with_run_end(evidence, end), writers_block(path))
+        return _ev_rank.with_writers(_ev_rank.with_run_end(evidence, end), writers_block(path))
 
     def rank_records(self, rank: int | None) -> tuple[
             list[dict[str, Any]], dict[str, dict[str, None]], dict[str, Any], list[dict[str, Any]]] | None:
@@ -438,7 +438,7 @@ class Source:
                     raise ToolError(f"{where} is rank {own}'s evidence; it says nothing about rank {rank}.")
                 if isinstance(own, int):
                     source["rank"] = own
-                if note := rank_conflict(evidence):
+                if note := _ev_rank.rank_conflict(evidence):
                     source["rank_note"] = note
         else:
             if not _discover_rank_folders(where) and read_watchdog(where / "watchdog.json") is None:
@@ -464,7 +464,8 @@ def records_folder_view(where: Path) -> dict[str, Any] | None:
             "source": {"path": str(where), "kind": "records_folder", "run_id": evidence.get("run_id")}}
 
 
-_judged_rank = judged_rank
+def _judged_rank(document: Mapping[str, Any]) -> int | None:
+    return _ev_rank.judged_rank(document)
 
 
 def _pick_rank(asked: int | None, default: int | None, ranks: list[int], what: str) -> int:

@@ -172,7 +172,7 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
         state = max((state, evidence["run_state"]["state"]), key=RUN_STATES.index)
     else:
         said.append(f"{Path(look['path']).name} {_NOT_WHOLE}. Write it again with python -m tensorquill {records}")
-    if _written_before_the_end(evidence, end):
+    if _written_before_the_end(evidence, end, last, step):
         state = max((state, "unknown"), key=RUN_STATES.index)
         said.append(f"{Path(look['path']).name} was written before the run ended, so its batch plan is not judged to the "
                     f"end. Write it again with python -m tensorquill {records}")
@@ -242,27 +242,26 @@ def _file_state(evidence: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
     return {**evidence, "run_state": {"reasons": kept}}, state, False
 
 
-def _written_before_the_end(evidence: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
+def _written_before_the_end(evidence: Mapping[str, Any], end: Mapping[str, Any], last, step) -> bool:
     """Whether an evidence file leaves a comparison open that its run's end, known now, settles (`BatchPlan.result`):
     the file was written while the run was still open, so it is no verdict on the whole run."""
-    from .evidence_batch import INCOMPLETE, PASS_UNKNOWN
+    from . import evidence_batch as _ev_batch
 
-    block = evidence.get("batch_plan")
-    categories = block.get("categories") if isinstance(block, Mapping) else None
-    return end.get("state") in ("closed", "capture_stopped") and isinstance(categories, Mapping) and any(
-        isinstance(found, Mapping) and found.get("state") == "pending" and found.get("waits_for") in (
-            INCOMPLETE, PASS_UNKNOWN) for found in categories.values())
+    if end.get("state") not in ("closed", "capture_stopped"):
+        return False
+    clean = _ev_batch.verified_end(end, (last or {}).get("attempt"), step) == "clean"
+    return _ev_batch.waits_for_end(evidence, verify_total=not clean)
 
 
 def _ranks_not_compared(per_rank: Mapping[int, Mapping[str, Any]]) -> bool:
     """Whether the ranks' evidence leaves open what only a comparison of their batch plans can tell (`BatchRanks`), which
     a listing does not make: it reads no records. Nothing is open where every rank's plan is its own, the ranks of one
     launch all declare the same, and none is missing. One rank's file alone is open only for a plan of the whole job."""
-    from .evidence_batch import RANKS_MISSING
+    from . import evidence_batch as _ev_batch
 
     blocks = [block for own in per_rank.values() if isinstance(block := own.get("batch_plan"), Mapping)
               and block.get("plan") is not None and block.get("world_size") != 1]
-    if any(isinstance(found, Mapping) and found.get("waits_for") == RANKS_MISSING for block in blocks
+    if any(isinstance(found, Mapping) and found.get("waits_for") == _ev_batch.RANKS_MISSING for block in blocks
            if isinstance(block.get("categories"), Mapping) for found in block["categories"].values()):
         return True
     if not blocks or len(per_rank) == 1:
@@ -511,7 +510,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         else:
             end = read_end_marker(records)
             per_rank[number] = {**evidence, "last_step": step, "run_end": end}
-            if _written_before_the_end(evidence, end):
+            if _written_before_the_end(evidence, end, last, step):
                 stated.append("unknown")
                 before_end.append(number)
             if not whole:

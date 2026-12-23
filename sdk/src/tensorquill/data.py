@@ -1319,6 +1319,17 @@ def _report(message: str) -> None:
             pass
 
 
+def loader_plan(session: Any) -> Any:
+    """The optional plan that numbers passes of a loader shared with a training loop."""
+    return getattr(session, "_batch_plan", None)
+
+
+def end_loader_pass(session: Any, key: str) -> None:
+    """Record exhaustion even when it becomes known after the last update."""
+    held = session._data_step
+    session._batch_plan.pass_ended(key, held.groups if held is not None else None)
+
+
 class WatchedLoader:
     """Iterates a DataLoader and notes each batch with `session.data`. Every other attribute
     is the loader's. Made by `session.watch_loader(loader)`.
@@ -1375,7 +1386,7 @@ class WatchedLoader:
             batch_sampler = getattr(loader, "batch_sampler", None)
             self._target = batch_sampler if batch_sampler is not None else getattr(loader, "sampler", None)
         self._indices = self._target is not None
-        self._plan = getattr(session, "_batch_plan", None)
+        self._plan = loader_plan(session)
         self._one_row = self._plan is not None and ids is None and one_row_an_index(loader)
         self._stream = stream_batches(loader) if self._plan is not None else None
         self._pass: str | None = None
@@ -1419,8 +1430,7 @@ class WatchedLoader:
                 batch = next(iterator)
             except StopIteration:
                 if key is not None and not self._session_closed():
-                    held = self._session._data_step
-                    self._plan.pass_ended(key, held.groups if held is not None else None)
+                    end_loader_pass(self._session, key)
                 return
 
     def _open(self, fifo: _Fifo | None) -> tuple[Iterator[Any], Any, bool]:

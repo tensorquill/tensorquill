@@ -198,7 +198,7 @@ def _world_over_cap(manifest: Mapping[str, Any] | None) -> int:
 
 
 def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
-    from .evidence_rank import _build_evidence
+    from . import evidence_rank as _ev_rank
     from .evidence_status import capture_stopped_in
     from .sink import read_end_marker
 
@@ -243,7 +243,7 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank} here: it has rank{'s' if len(ranks) != 1 else ''} "
                                    f"{', '.join(map(str, ranks))}")
     records = [r for r in own if _rank_of(r) == picked]
-    evidence = _build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
+    evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     every = [str(path), *map(str, extra)] if extra else None
     return {
@@ -283,7 +283,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     (`run_ends`), and the ranks whose file could not be read, with why (`unread_ranks`)."""
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES
-    from .evidence_rank import _build_evidence
+    from . import evidence_rank as _ev_rank
     from .evidence_all_ranks import combine_rank_evidence
     from .sink import read_end_marker
 
@@ -352,7 +352,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     per_rank = {}
     for number, own in sorted(by_rank.items()):
         end = ends[paths[number]]
-        per_rank[number] = {**_build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end),
+        per_rank[number] = {**_ev_rank._build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end),
                             "last_step": _last_step(own), "run_end": end}
     combined = combine_rank_evidence(per_rank, unknown_ranks=unknown,
                                      replica_records=[r for n in sorted(by_rank) for r in by_rank[n]])
@@ -396,8 +396,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
     from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
     from .evidence_status import _report_evidence, read_server_report, read_status_once, read_watchdog
     from .evidence_thresholds import applied_thresholds
-    from .evidence_batch import STILL_OPEN, ended_entry
-    from .evidence_rank import _build_evidence
+    from . import evidence_batch as _ev_batch
+    from . import evidence_rank as _ev_rank
     from .evidence_records import load_records
 
     folder = Path(run["path"])
@@ -427,7 +427,7 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
             f"`python -m tensorquill compare` does")
     else:
         applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
-        end = ended_entry(read_status_once(folder / "watchdog.json"), picked) or STILL_OPEN
+        end = _ev_batch.ended_entry(read_status_once(folder / "watchdog.json"), picked) or _ev_batch.STILL_OPEN
         try:
             records = load_records(folder, rank=picked, all_attempts=True)
         except MalformedRecordError:
@@ -439,7 +439,7 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
             return _unread_store_rank(run, folder, folders, picked,
                                       f"{look['state']}: {look['reason']}; its parts hold no record")
         looked = read_status_once(folder / "watchdog.json")
-        evidence = _build_evidence(records, None, watchdog=looked if looked is not None else folder / "watchdog.json",
+        evidence = _ev_rank._build_evidence(records, None, watchdog=looked if looked is not None else folder / "watchdog.json",
                                    run_manifest=run.get("manifest") or {}, end=end, **applied)
         last = _last_step(records)
         judged = ("the Python detectors, here, on the stored parts, with "

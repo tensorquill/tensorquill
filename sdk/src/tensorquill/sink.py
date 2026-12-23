@@ -866,7 +866,8 @@ def clear_end_marker(records_file: str | Path) -> None:
 
 def write_end_marker(
     records_file: str | Path, *, run_id: Any, rank: Any, attempt: Any, exception: BaseException | None = None,
-    last_step: int | None = None, outcome: str = "closed", _stacklevel: int = 3,
+    last_step: int | None = None, outcome: str = "closed", batch_pass_end: int | None = None,
+    batch_plan: bool = False, _stacklevel: int = 3,
 ) -> bool:
     """Write the marker by a temporary file and a rename, after the file is closed. `last_step` is the newest step
     the session wrote, left out when it wrote none. `outcome` is "unknown" for a close that nobody called, at the
@@ -891,6 +892,8 @@ def write_end_marker(
             "outcome": outcome if exception is None else "raised",
             **({"exception": type(exception).__name__} if exception is not None else {}),
             **({"last_step": last_step} if last_step is not None else {}),
+            **({"batch_plan": True} if batch_plan else {}),
+            **({"batch_pass_end": batch_pass_end} if batch_pass_end is not None else {}),
         }
         scratch = process_scratch_path(path)
         scratch.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -1126,7 +1129,7 @@ def read_end_marker(records_file: str | Path) -> dict[str, Any]:
                 "detail": f"{records.name} was closed at {size:,} bytes and is {now:,} now: written after the close,"
                           " so the run is not known to have finished"}
     found: dict[str, Any] = {"state": "closed", "outcome": document.get("outcome", "closed")}
-    for key in ("exception", "closed_at", "attempt", "last_step"):
+    for key in ("exception", "closed_at", "attempt", "last_step", "batch_pass_end", "batch_plan"):
         if document.get(key) is not None:
             found[key] = document[key]
     return found

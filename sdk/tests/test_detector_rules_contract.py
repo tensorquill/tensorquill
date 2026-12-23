@@ -20,7 +20,7 @@ from tensorquill import evidence as ev
 FOLDER = Path(__file__).parent / "fixtures" / "rules"
 DOCUMENT = json.loads((FOLDER / "cases.json").read_text())
 CASES = DOCUMENT["cases"]
-PARTS = {"score": 8, "score_records": 4, "activation_drift": 9, "moe_imbalance": 11, "measurements": 10, "evidence": 7, "wire": 10}
+PARTS = {"score": 8, "score_records": 4, "activation_drift": 9, "moe_imbalance": 11, "measurements": 10, "evidence": 9, "wire": 10}
 
 
 def of(part):

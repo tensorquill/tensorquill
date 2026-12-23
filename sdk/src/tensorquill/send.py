@@ -213,6 +213,10 @@ def _rank_end(end: dict[str, Any]) -> dict[str, Any] | None:
         told = {"state": "closed", "outcome": end.get("outcome") or "closed"}
         if end.get("exception"):
             told["exception"] = end["exception"]
+        if end.get("batch_plan") is True and type(end.get("last_step")) is int:
+            told["last_step"] = end["last_step"]
+        if type(end.get("batch_pass_end")) is int and end["batch_pass_end"] == end.get("last_step"):
+            told["batch_pass_end"] = end["batch_pass_end"]
         return told
     if end.get("state") == "capture_stopped":
         told = {"state": "capture_stopped", "reason": end.get("reason") or "unknown"}

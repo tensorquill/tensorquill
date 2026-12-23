@@ -245,13 +245,14 @@ def test_a_bad_batch_units_is_said_once_and_reads_unknown(bad):
 
 
 def test_nothing_raises_into_training_with_warnings_as_errors():
-    code = ("import torch, tensorquill as tq\n"
+    code = ("import torch, tensorquill as tq, warnings\n"
+            "warnings.simplefilter('error')\n"
             "s = tq.init(torch.nn.Linear(2, 1), sink=tq.MemorySink(), run_id='w', quiet=True, auto_step=False,"
             " heartbeat_seconds=None, batch_plan={'rows': 4})\n"
             "class Odd(dict):\n    def keys(self): raise RuntimeError('no')\n    __iter__ = keys\n"
             "s.data([1], batch_units={'rows': 'x'}); s.data([1], batch_units=Odd(rows=1)); s.step(); s.close()\n"
             "print(s._sink.records[0]['batch_units']['groups'][0]['n'])\n")
-    done = subprocess.run([sys.executable, "-W", "error", "-c", code], capture_output=True, text=True)
+    done = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
     assert done.returncode == 0 and done.stdout.strip() == "2", done.stderr
 
 
@@ -527,7 +528,7 @@ def closing(tmp_path, tail):
 def test_an_exception_in_flight_at_close_is_the_outcome(tmp_path, tail):
     marker, told = closing(tmp_path, tail)
     assert (marker["outcome"], marker["exception"]) == ("raised", "RuntimeError")
-    assert told == {"state": "closed", "outcome": "raised", "exception": "RuntimeError"}
+    assert told == {"state": "closed", "last_step": 3, "outcome": "raised", "exception": "RuntimeError"}
 
 
 @pytest.mark.parametrize("error", [MemoryError, StopIteration])
@@ -548,13 +549,13 @@ def test_an_exception_from_before_the_session_or_a_loader_s_end_is_not_its_outco
 def test_a_close_at_the_interpreter_s_exit_is_no_verified_clean_end(tmp_path, tail):
     marker, told = closing(tmp_path, tail)
     assert (marker["state"], marker["outcome"], marker["last_step"]) == ("closed", "unknown", 3)
-    assert told == {"state": "closed", "outcome": "unknown"}
+    assert told == {"state": "closed", "last_step": 3, "outcome": "unknown"}
     assert _rank_end(marker) == told, "sent from the file, it says what the stream says"
 
 
 def test_a_close_the_script_makes_is_a_verified_clean_end(tmp_path):
     marker, told = closing(tmp_path, "train(); s.close()\n")
-    assert marker["last_step"] == 3 and told == {"state": "closed", "outcome": "closed"}
+    assert marker["last_step"] == 3 and told == {"state": "closed", "last_step": 3, "outcome": "closed"}
 
 
 def test_a_marker_with_no_last_step_reads_as_it_did(tmp_path):
@@ -612,7 +613,7 @@ class Embedded(torch.nn.Module):
         return {"loss": torch.nn.functional.cross_entropy(self.net(input_ids).flatten(0, 1), labels.flatten())}
 
 
-def trainer_records(tmp_path, dataset, plan, **options):
+def trainer_records(tmp_path, dataset, plan, trained=None, **options):
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     from tensorquill.integrations.huggingface import TensorQuillCallback
@@ -621,7 +622,10 @@ def trainer_records(tmp_path, dataset, plan, **options):
     callback = TensorQuillCallback(sink=sink, run_id="hf", quiet=True, batch_plan=plan)
     args = transformers.TrainingArguments(output_dir=str(tmp_path), report_to="none", save_strategy="no",
                                           disable_tqdm=True, use_cpu=True, **options)
-    transformers.Trainer(model=Embedded(), args=args, train_dataset=dataset, callbacks=[callback]).train()
+    model = Embedded()
+    if trained is not None:
+        model.register_forward_pre_hook(lambda module, inputs: trained.append(1) if module.training else None)
+    transformers.Trainer(model=model, args=args, train_dataset=dataset, callbacks=[callback]).train()
     return [r for r in sink.records if r.get("seq") is None]
 
 
@@ -629,10 +633,14 @@ def trainer_records(tmp_path, dataset, plan, **options):
 def test_a_real_trainer_run_gives_rows_passes_and_ends(tmp_path, stream):
     length = {"max_steps": 3, "per_device_train_batch_size": 1} if stream else {
         "num_train_epochs": 2, "per_device_train_batch_size": 2}
+    trained = []
     records = trainer_records(tmp_path, TextStream() if stream else Text(10), {**FLUSH, "rows": 4},
-                              gradient_accumulation_steps=2, **length)
-    if stream:  # the short fetch says the pass is over; the Trainer carries its batch into the next update
-        assert groups(records) == [[(2, 2, False)], [(2, 2, False)], [(1, 1, True), (2, 2, False)]]
+                              trained=trained, gradient_accumulation_steps=2, **length)
+    if stream:
+        # Trainer releases differ on whether update three flushes the short fetch or draws from the next pass.
+        # Count actual training forwards independently of the callback and demand the corresponding exact groups.
+        third = {5: [(1, 1, True)], 7: [(1, 1, True), (2, 2, False)]}
+        assert groups(records) == [[(2, 2, False)], [(2, 2, False)], third[len(trained)]]
         return
     assert groups(records) == [[(2, 4, False)], [(2, 4, False)], [(1, 2, True)]] * 2
     assert [r["batch_units"]["groups"][0]["pass"] for r in records] == ["loader:1"] * 3 + ["loader:2"] * 3
@@ -715,3 +723,25 @@ def test_a_pass_left_early_is_not_told_as_ended_at_the_close():
         session.step()
         break
     assert groups(steps(session)) == [[(1, None, False)]]
+
+
+def test_exhaustion_after_explicit_flush_reaches_the_file_and_sender(tmp_path):
+    path = tmp_path / "plan.rank0.jsonl"
+    model, session = start(sink=tq.JsonlSink(path))
+    for i, batch in enumerate(session.watch_loader(DataLoader(Stream(5), batch_size=1))):
+        model(batch).sum().backward()
+        if i in (1, 3, 4):
+            session.step()
+            session.flush()
+    session.close()
+    assert tq.build_evidence(path)["batch_plan"]["categories"]["grouping"]["state"] == "matched"
+    from tensorquill import mcp_source
+
+    assert _rank_end(read_end_marker(path))["batch_pass_end"] == 2
+    reader = mcp_source.Source(path)
+    assert reader.capture_evidence(path, 0)["batch_plan"]["categories"]["grouping"]["state"] == "matched"
+    marker = end_marker_path(path)
+    held = json.loads(marker.read_text())
+    del held["batch_pass_end"]
+    marker.write_text(json.dumps(held))
+    assert reader.capture_evidence(path, 0)["batch_plan"]["categories"]["grouping"]["state"] == "unavailable"

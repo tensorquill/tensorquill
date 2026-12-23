@@ -130,11 +130,19 @@ impl<'de> Deserialize<'de> for Lenient {
 }
 
 /// `rank_end` read whatever it is: an object's keys that an end has (`state`, `outcome`, `exception`,
-/// `reason`, `step`), each read as [`Lenient`], and none for any other value. The other keys are consumed
+/// reason, step, last_step, batch_pass_end), each read as [`Lenient`], and none for any other value. The other keys are consumed
 /// and not kept.
 struct EndObject(Option<serde_json::Map<String, serde_json::Value>>);
 
-const END_KEYS: [&str; 5] = ["state", "outcome", "exception", "reason", "step"];
+const END_KEYS: [&str; 7] = [
+    "state",
+    "outcome",
+    "exception",
+    "reason",
+    "step",
+    "last_step",
+    "batch_pass_end",
+];
 
 impl<'de> Deserialize<'de> for EndObject {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

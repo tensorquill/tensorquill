@@ -861,6 +861,8 @@ def combine_rank_evidence(
         if any(_ev_batch_ranks.carries(r) for r in listed):
             training, _ = _ev_records.set_apart_scalars(_ev_records.in_attempt_order(listed, attempt_order or {}))
             held = _ev_batch_ranks.of_records(training, _ev_records.resolve_attempts(training, order=attempt_order))
+            for rank, batches in held.items():
+                batches.end = per_rank.get(rank, {}).get("run_end")
             over = {n for n, own in per_rank.items() if _ev_batch.verified_end(own.get("run_end"), None, None)} | set(named)
             batch_plan = _ev_batch_ranks.BatchRanks().update(
                 {rank: (0, held.get(rank) if rank in per_rank else None) for rank in set(per_rank) | set(unknown)}, over)

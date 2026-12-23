@@ -374,7 +374,7 @@ The kind has four categories, each judged by itself: `grouping` (microbatches), 
 
 **What a plan does not cover.**
 
-- `drop` accepts a leftover group on the same proof. Whether the loop cleared its gradients is not observed: the Hugging Face Trainer over a stream with no length neither steps on the leftover nor clears it, so declare `flush` there and the next update reads as a mismatch.
+- `drop` accepts a leftover group on the same proof. Whether the loop cleared its gradients is not observed: Trainer versions differ in how they handle a final short fetch on an unsized stream. If the loop carries it into the next pass under a `flush` plan, the next update reads as a mismatch.
 - Microbatches trained after the last `step()` are in no record. A loop that never steps on its last leftover shows it only through `updates`, or once another pass begins.
 - Updates are counted by step number, and a step done again after a rollback counts once. `start_step` is the number of updates already done. A loop that counts from 1 is recognised when the run's own first attempt is there; with a new run id, give `start_step` the updates done, not the next number.
 - A step number that was passed over leaves the total open. The updates that were recorded are still compared.
@@ -382,7 +382,7 @@ The kind has four categories, each judged by itself: `grouping` (microbatches), 
 - One plan holds one `microbatches` value, so a schedule that changes it during the run reads as a mismatch.
 - A streaming loader with several workers gives short batches before its pass ends, at most one from each worker. With PyTorch's default collation such a batch proves that its worker is done, and the update is accepted when the rows it lacks are exactly the ones missing from the plan. With a collator of your own nothing proves it: up to one short update a worker in each pass is reported as not compared, and one more is a mismatch. `drop_last=True` gives no short batches.
 - An `optimizer.step()` before the first batch leaves that update as not compared. It may be a fault, or a step that only creates the optimizer's state, as TorchTitan and DeepSpeed take.
-- With `scope: "job"` the ranks are joined by the launch that the process group gives them; ranks started without one read as not compared. The launch is read in the background and never waited for, so a job that closes within moments of its first update may read the same. Every rank must train on its own samples. Ranks that read the same ones (tensor or sequence parallel groups) are recognised by their batch hash, and the job's units are then reported as not compared. Use `rank` there. Without sample indices there is no hash to tell them by, and the units are not compared either: give a stream `ids=` in `watch_loader`, or hand the indices to `s.data`.
+- With `scope: "job"` the ranks are joined by the launch that the process group gives them; ranks started without one read as not compared. The launch is read in the background and never waited for, so a job that closes within moments of its first update may read the same. Every rank must train on its own samples. Ranks that read the same ones (tensor or sequence parallel groups) are recognised by their batch hash, and the job's units are then reported as not compared. Use `rank` there. A hash that also includes evaluation batches or discarded leftovers cannot identify the trained samples on its own. Without sample indices there is no hash to tell them by, and the units are not compared either: give a stream `ids=` in `watch_loader`, or hand the indices to `s.data`.
 - A job relaunched with another world size is not compared as a whole from there on. A mismatch that the launch before showed stays.
 
 **States.** Under `batch_plan.categories` each category is one of:
@@ -392,7 +392,7 @@ The kind has four categories, each judged by itself: `grouping` (microbatches), 
 - `unavailable`: it can no longer be compared. A `not_checked` entry says why, and the run is `degraded`.
 - `not_declared`: the plan does not state it.
 
-One update too many is reported when it happens. Too few is reported only once the run is known to have ended cleanly at its last recorded step. After an exception, or a capture that stopped, the total is unavailable instead. Records read without their end marker leave it pending.
+One update too many is reported when it happens. Too few is reported only once the run is known to have ended cleanly at its last recorded step. An exception, a stopped capture, an implicit close at interpreter exit or an end that names a different last step leaves the total unavailable, even if the recorded count equals the target. An observed overrun still stands. Records read without their end marker leave it pending.
 
 `batch_plan.updates` keeps `attempted` apart from what became of the recorded ones: `applied` only where the record says the update was not skipped, then `skipped`, `partly_skipped` and `unknown`. A plan that matches says the attempts were as planned, not that every update was applied.
 

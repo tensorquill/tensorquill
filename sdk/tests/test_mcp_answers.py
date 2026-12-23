@@ -18,7 +18,7 @@ from tensorquill import compact, mcp_server
 from tensorquill import evidence as ev
 from tensorquill import mcp_server
 from tensorquill import mcp_render
-from tensorquill import mcp_source
+from tensorquill import evidence_rank
 
 from test_mcp_server import store  # noqa: F401  (a fixture: a run folder of two ranks, written by hand)
 
@@ -71,8 +71,8 @@ def test_xc7_a_manifest_written_after_the_first_query_is_seen(tmp_path, monkeypa
     source = mcp_server.Source(path)
     assert source.open(None)["evidence"]["run"]["project"] == "uncategorized"
     built = []
-    real = mcp_source._build_evidence
-    monkeypatch.setattr(mcp_source, "_build_evidence", lambda *a, **k: built.append(1) or real(*a, **k))
+    real = evidence_rank._build_evidence
+    monkeypatch.setattr(evidence_rank, "_build_evidence", lambda *a, **k: built.append(1) or real(*a, **k))
     stamp = path.stat()
     manifest(tmp_path, project="granite", name="baseline")
     assert source.open(None)["evidence"]["run"] == {"project": "granite", "name": "baseline", "run_id": RUN}

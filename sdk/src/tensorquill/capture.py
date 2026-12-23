@@ -6043,6 +6043,8 @@ class Session:
         try:
             write_end_marker(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
                              exception=_exception, last_step=self._written_step, outcome=self._closed_as(),
+                             batch_plan=self._batch_plan is not None,
+                             batch_pass_end=self._batch_plan.ended_step() if self._batch_plan else None,
                              _stacklevel=4 if blocks is None else 3)
         except Exception:  # noqa: BLE001
             pass
@@ -6055,12 +6057,17 @@ class Session:
         nobody called has the outcome "unknown": `sys.exit(1)` and the script's end look the same there."""
         if self._stopped:
             return {"state": "capture_stopped", "reason": self._stop_reason or "unknown", "step": self._stop_step}
+        end: dict[str, Any] = {"state": "closed", "outcome": self._closed_as()}
+        if self._batch_plan is not None and self._written_step is not None:
+            end["last_step"] = self._written_step
         if exception is not None:
-            return {"state": "closed", "outcome": "raised", "exception": type(exception).__name__}
-        return {"state": "closed", "outcome": self._closed_as()}
+            end.update(outcome="raised", exception=type(exception).__name__)
+        if self._batch_plan is not None and (step := self._batch_plan.ended_step()) is not None:
+            end["batch_pass_end"] = step
+        return end
 
     def _closed_as(self) -> str:
-        return "unknown" if self._exit_close else "closed"
+        return "unknown" if self._exit_close and self._batch_plan is not None else "closed"
 
     def __enter__(self) -> "Session":
         return self
@@ -6736,6 +6743,12 @@ def _close_at_exit(session: Session) -> None:
             _exit_registered = True
 
 
+def close_at_exit(session: Session, exception: BaseException | None, seconds: float | None = None) -> None:
+    """An interpreter exit cannot confirm that a planned run finished normally."""
+    session._exit_close = not session._closed
+    session.close(_exception=exception, _seconds=seconds)
+
+
 def _uncaught_exception() -> BaseException | None:
     """The exception the interpreter printed as uncaught, if it did (docs/adr/sdk-capture/atexit-close.md)."""
     found = getattr(sys, "last_exc", None)
@@ -6785,8 +6798,7 @@ def _close_open_sessions() -> None:
         return
     for session in sorted(sessions, key=lambda s: s.attempt, reverse=True):
         try:
-            session._exit_close = not session._closed
-            session.close(_exception=exception, _seconds=max(0.0, ends - time.monotonic()))
+            close_at_exit(session, exception, max(0.0, ends - time.monotonic()))
         except Exception:  # noqa: BLE001  one session's close is not another's
             pass
 

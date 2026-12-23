@@ -250,6 +250,7 @@ class SessionPlan:
         self.passes = 0
         self.last_pass: str | None = None
         self.ended: list[str] = []
+        self.last_group: str | None = None
         self.said: tuple[int | None, list[str]] = (None, [])
         self.drawn_on: list[int] = []
         self.at: int | None = None
@@ -288,6 +289,7 @@ class SessionPlan:
             if group.get("stream", (0, None))[1] == 0:
                 del group["stream"]
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
+        self.last_group = groups[-1]["pass"] if groups else None
         self.said = (current, self.ended)
         if self.ended:
             units["ended"], self.ended = self.ended, []
@@ -297,6 +299,10 @@ class SessionPlan:
             keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
                                   "completed": self.completed}
         return keys
+
+    def ended_step(self) -> int | None:
+        """The final step whose loader ran out after commit, even if flush already handed the row to the writer."""
+        return self.said[0] if self.last_group in self.ended else None
 
     def at_close(self, row: dict[str, Any]) -> dict[str, Any] | None:
         """The newest step's row with its pass named as ended, when its loader said so after that step: no record comes

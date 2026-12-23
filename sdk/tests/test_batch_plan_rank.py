@@ -415,7 +415,7 @@ def test_a_run_with_no_plan_has_no_trace_of_one():
 ])
 def test_the_status_says_a_rank_ended_only_by_its_end(entry, found):
     status = {"ranks": [{"rank": 1, "ended": CLEAN}, {"rank": 0, **entry}]}
-    assert eb.verified_end(eb.ended_entry(status, 0), 7, 1) == found
+    assert eb.verified_end(eb.ended_entry(status, 0), 7, 1, attempts=(6, 7)) == found
     assert eb.ended_entry(status, 5) is None and eb.ended_entry(None, 0) is None
 
 
@@ -716,3 +716,82 @@ def test_a_job_that_shrank_to_one_rank_concludes_nothing_of_its_batch():
     records = [*rows(plan, [note()], world=2), *rows(plan, [note(rows=8)], attempt=8, completed=1, world=1)]
     found = judged(records)
     assert not found["incidents"] and gaps(found) == {("units", eb.RANKS_MISSING)}
+
+
+def test_resuming_twice_from_a_one_based_prefix_counts_completed_updates_once():
+    plan = {"updates": 14}
+    first = rows(plan, [note()], [note()], start=11, completed=10)
+    second = rows(plan, [note()], [note()], attempt=8, start=13, completed=12)
+    unplanned = [{"step": i, "rank": 0, "attempt": 7, "run_id": "r", "ts": float(i)} for i in range(1, 13)]
+    for records in (second, first + second, unplanned + second):
+        found = tq.build_evidence(records)["batch_plan"]
+        assert found["updates"]["before_session"] == 12
+        assert found["updates"]["attempted"] == 14
+        assert found["categories"]["total_updates"]["state"] == "matched"
+
+
+def test_restored_plan_consistency_uses_the_same_prefix_as_attempted():
+    first = rows({"updates": 5}, *[[note()]] * 5, start=1)
+    second = rows({"updates": 4}, [note()], attempt=8, completed=5, start=6)
+    assert ("plan_inconsistent", 6, 4, 5) in hits(judged(first + second))
+    first = rows({"updates": 6}, *[[note()]] * 6)
+    second = rows({"updates": 5}, [note()], [note()], attempt=8, completed=6, start=3)
+    found = tq.build_evidence(first + second)
+    assert found["batch_plan"]["updates"]["before_session"] == 3
+    assert not any(i["kind"] == KIND for i in found["incidents"])
+
+
+def test_a_missing_batch_units_record_cannot_clear_the_plan():
+    records = rows({**DROP, "rows": 8}, [note()], [note(n=3, rows=12)])
+    del records[1]["batch_units"]
+    evidence = tq.build_evidence(records)
+    assert evidence["run_state"]["state"] == "degraded"
+    assert {g["category"] for g in evidence["not_checked"] if KIND in g.get("kinds", ())} == {"units", "grouping"}
+
+
+def test_an_incomplete_end_at_the_target_does_not_prove_the_total(tmp_path):
+    records = rows({"updates": 1}, [note()])
+    path = write(tmp_path / "r.rank0.jsonl", records)
+    evidence_beside(path)
+    mark(path, closed(records))
+    assert listed(tmp_path)["run_state"] == "healthy"
+    for end in (closed(records, last_step=2), closed(records, outcome="raised"),
+                closed(records, outcome="unknown"), closed(records, state="capture_stopped")):
+        assert gaps(judged(records, end)) == {("total_updates", eb.INCOMPLETE)}
+        if end["state"] == "closed":
+            mark(path, end)
+            assert listed(tmp_path)["run_state"] != "healthy"
+    assert states(judged(records, closed(records)))["total_updates"] == "matched"
+
+
+def test_a_stale_end_is_identified_by_history_even_when_the_clock_went_back():
+    first = rows({"updates": 4}, [note()], attempt=8)
+    second = rows({"updates": 4}, [note()], attempt=7, completed=1)
+    for records, end, state in ((first + second, closed(first), "pending"), (first, closed(second), "unavailable")):
+        rank = evidence_rank.RankJudge(rank=0)
+        rank.feed_all(lambda: [records])
+        assert rank._evidence(end)["batch_plan"]["categories"]["total_updates"]["state"] == state
+
+
+def test_a_short_row_tail_cannot_excuse_missing_examples_from_the_next_pass():
+    updates = [[note(A, 1, 3, True, examples=5), note(B, 1, 4, examples=2)], [note(B, examples=10)]]
+    for plan in (CARRY, {**CARRY, "rows": 8}):
+        found = judged(rows({**plan, "examples": 10}, *updates))
+        assert hits(found) == [("units", 0, 10, 7)]
+
+
+def test_an_exhausted_stream_cannot_have_more_short_updates_than_workers():
+    short = streamed(3, 2, None)
+    for end in (True, False):
+        records = rows({"rows": 4}, [short], [short], [{**short, "end": end}])
+        if not end:
+            records.extend(rows({"rows": 4}, ([note(B)], {"ended": [A]}), first=False, start=3))
+        assert hits(judged(records)) == [("units", 2, 4, 3)]
+
+
+def test_input_counts_includes_the_newest_planned_update():
+    from tensorquill.evidence_checks import input_counts
+
+    for n in (1, 2, 5):
+        records = rows(FLUSH, *[[note()]] * n)
+        assert input_counts(records)["batch_plan"] == tq.build_evidence(records)["kind_checks"][KIND]["records"] == n

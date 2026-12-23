@@ -328,7 +328,8 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     counts = _InputCounts(key).feed(records).result()
     counts["update"] = _ev_gradients._UpdateSpikes(key).feed(sorted(records, key=lambda r: r["step"])).history()
     counts["loss_weighting"] = _ev_loss.LossWeighting().feed(records).compared
-    counts["batch_plan"] = _ev_batch.BatchPlan().feed(sorted(records, key=lambda r: r["step"])).records
+    batch = _ev_batch.BatchPlan().feed(sorted(records, key=lambda r: r["step"])).result()
+    counts["batch_plan"] = batch["records"] if batch is not None else 0
     counts["token_entropy"] = _ev_moe._RoutingEntropy(_ev_moe._router_sizes(records), _ev_moe._entropy_refusals(records)).feed(records).judged
     return counts
 

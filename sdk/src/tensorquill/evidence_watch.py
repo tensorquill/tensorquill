@@ -28,6 +28,7 @@ from . import evidence_thresholds as _ev_thresholds
 from . import evidence_checks as _ev_checks
 from . import evidence_status as _ev_status
 from . import evidence_rank as _ev_rank
+from . import evidence_batch as _ev_batch
 from . import evidence_all_ranks as _ev_all_ranks
 
 
@@ -42,8 +43,7 @@ def _status_stamp(status: Mapping[str, Any] | None, status_age: float | None) ->
         status.get("recommended_silent_seconds"),
         tuple(
             (r.get("rank"), r.get("state"), r.get("last_step"), r.get("severity"), r.get("phase"),
-             r.get("attempt"), r.get("attempt_without_steps"),
-             tuple(map(ended.get, ("state", "outcome"))) if isinstance(ended := r.get("ended"), Mapping) else None)
+             r.get("attempt"), r.get("attempt_without_steps"))
             for r in ranks
         ),
         status_age is not None,
@@ -400,8 +400,12 @@ def watch(
                     if written is None:
                         raise
                     refused, grown = error, True
+                # A Python look judges the end itself. A server report already has its own revision.
+                if ended is None and status:
+                    stamp = (stamp, tuple(_ev_batch.end_stamp(r["ended"]) for r in status.get("ranks") or ()
+                                          if isinstance(r, Mapping) and isinstance(r.get("ended"), Mapping)))
                 seen = ("python", look and look["state"], look and look.get("revision"), stamp, other_stamp,
-                        ended and tuple(ended.get(key) for key in ("state", "outcome", "attempt", "last_step")), json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
+                        ended and _ev_batch.end_stamp(ended), json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
                 if not tail.records and refused is None:
                     present = sorted(others_seen - {picked_rank})
                     if rank is None and picked_rank is not None and present and present != told_absent:

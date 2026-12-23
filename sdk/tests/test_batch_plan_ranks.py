@@ -162,8 +162,11 @@ def test_an_update_without_known_rows_is_not_summed():
 
 def test_a_dropped_group_is_not_part_of_the_job_s_update():
     plan = {**JOB, "microbatches": 1, "tail": "drop"}
-    rows = [*rank_rows(0, [note(3), note(8, B)], plan=plan), *rank_rows(1, [note(8)], plan=plan)]
-    assert states(everywhere(rows))["units"] == "matched"
+    rows = [*rank_rows(0, [note(3, end=True), note(8, B)], plan=plan), *rank_rows(1, [note(8)], plan=plan)]
+    # Only the kept group counts, and the hash of both groups cannot identify that group alone.
+    result = everywhere(rows)
+    assert result["launches"][0]["sums"]["microbatches"] == 2
+    assert gaps(result) == [("units", eb.UNITS_UNKNOWN, None)]
 
 
 # --- ranks that are not all there ------------------------------------------------------------------
@@ -262,6 +265,14 @@ def test_a_worker_s_short_batch_is_no_fault_of_the_job(short, state):
     found = everywhere([*rank_rows(0, *[[note(8)]] * 3), *rank_rows(1, [last], [note(8)], [note(8)])], (0, 1))
     assert states(found)["units"] == state
     assert gaps(found) == ([("units", eb.PASS_UNKNOWN, None)] if state == "unavailable" else [])
+    if short == 7:
+        steps = rank_rows(0, *[[note(8)]] * 4)
+        worker = {**note(7), "stream": [2, None]}
+        excess = everywhere(steps + rank_rows(1, [worker], [worker], [worker], [note(8)]), (0, 1))
+        assert [hit["step"] for hit in excess["incidents"]] == [2]
+        proven = {**note(7), "stream": [2, 1]}
+        exact = everywhere(steps + rank_rows(1, [proven], *[[note(8)]] * 3), (0, 1))
+        assert states(exact)["units"] == "matched"
 
 
 def test_a_rank_that_trained_nothing_in_an_update_needs_no_samples():
@@ -645,3 +656,46 @@ def test_ranks_that_read_the_same_batch_are_never_added_up(rows):
 
 if __name__ == "__main__":
     _worker(sys.argv[1], int(sys.argv[2]))
+
+
+def test_mixed_evaluation_hashes_cannot_prove_training_samples_differ():
+    records = [row for rank in (0, 1) for row in rank_rows(rank, [note(16)])]
+    for record in records:
+        record["data"].update(batches=2, train_batches=1)
+    result = everywhere(records, (0, 1))
+    assert gaps(result) == [("units", eb.UNITS_UNKNOWN, None)] and not result["incidents"]
+
+
+def test_an_optimizer_initialization_step_has_no_known_job_size():
+    records = []
+    for rank in (0, 1):
+        initial, trained = rank_rows(rank, [], [note()])
+        del initial["microbatches"]
+        records.extend([initial, trained])
+    result = everywhere(records, (0, 1))
+    assert not result["incidents"] and states(result)["units"] == "unavailable"
+
+
+def test_a_job_does_not_drop_a_concurrent_loader_or_assume_an_unnamed_leftover():
+    plan = {**JOB, "microbatches": 2, "tail": "drop"}
+    paired = [note(4), note(4, B)]
+    for steps in ([paired] * 3, [[note(12, None, n=3)]], [[note(4), note(8, B, n=2)]]):
+        records = [row for rank in (0, 1) for row in rank_rows(rank, *steps, plan=plan)]
+        result = everywhere(records, (0, 1))
+        assert not result["incidents"] and gaps(result) == [("units", eb.PASS_UNKNOWN, None)]
+
+
+def test_job_example_excess_is_certain_even_when_a_row_shortfall_is_not():
+    records = [row for rank in (0, 1) for row in rank_rows(rank, [note(4, None, examples=12)], plan={**JOB, "examples": 16})]
+    result = everywhere(records, (0, 1))
+    assert gaps(result) == [("units", eb.PASS_UNKNOWN, None)]
+    assert [(hit["unit"], hit["observed"]) for hit in result["incidents"]] == [("examples", 24)]
+
+
+def test_an_explicit_pass_end_needs_no_epoch_for_the_job():
+    records = [row for rank in (0, 1) for row in rank_rows(rank, [note(4, None, end=True)])]
+    assert states(everywhere(records, (0, 1)))["units"] == "matched"
+    plan = {**JOB, "microbatches": 2, "tail": "carry", "examples": 20}
+    carried = [note(4, None, end=True, examples=5), note(4, None, examples=2)]
+    records = [row for rank in (0, 1) for row in rank_rows(rank, carried, plan=plan)]
+    assert states(everywhere(records, (0, 1)))["units"] == "unavailable"

@@ -343,7 +343,7 @@ async fn an_end_is_written_in_the_status_file_and_kept_over_a_restart() {
     )
     .await;
     let run = "fr4-restart";
-    let closed = json!({"state": "closed", "outcome": "raised", "exception": "RuntimeError"});
+    let closed = json!({"state": "closed", "outcome": "raised", "exception": "RuntimeError", "last_step": 2, "batch_pass_end": 2});
     let mut all = messages(run, batch(run, 0..3), &metadata(run, &(0..3), 30, true, None), true);
     all.extend(messages(
         run,

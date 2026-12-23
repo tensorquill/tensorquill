@@ -261,6 +261,14 @@ def test_a_resumed_rank_is_not_judged_with_the_end_of_its_last_attempt(held):
     held.says(second)
     held.judge.look()
     assert report(held.folder)["last_step"] == 5 and held.total()["state"] == "pending"
+    whole = rank_rows(0, *[[note()]] * 2, plan=plan, world=1, attempt=99, start=6)
+    held.part(whole)
+    held.says(whole, ended=True)
+    held.judge.look()
+    assert held.total()["state"] == "matched"
+    new = held.started()
+    new.look()
+    assert new.ranks[("r", 0)].skipped_at == (99, 7), "a confirmed match does not need replay"
 
 
 def test_a_stopped_capture_is_never_a_clean_end(held):
@@ -302,3 +310,47 @@ def test_a_look_goes_through_no_rank_of_the_runs_without_a_plan(tmp_path):
         state.skipped = set()
     judge.look()
     assert Ranks.walked == 0
+
+
+@server
+def test_a_mismatch_does_not_stop_the_judge_settling_a_later_tail(tmp_path):
+    rows = rank_rows(0, [note(n=3)], [note(n=1)], plan={"microbatches": 2, "tail": "flush"}, world=1)
+    path = write(tmp_path / "records", rows)
+    served = Served(tmp_path, tmp_path / "records", tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "r", {0: 1}), "the rank judged")
+        assert state(served.store, "grouping") == "mismatch"
+        finish(path, rows)
+        served.wait_for(lambda: any(g["check"] == eb.PASS_UNKNOWN for g in report(served.store)["not_checked"]),
+                        "the unresolved tail after the earlier mismatch")
+    finally:
+        assert served.stop() == 0, served.said()
+
+
+@server
+def test_a_loader_end_after_flush_settles_the_job_without_another_step(tmp_path):
+    records = tmp_path / "records"
+    for rank in (0, 1):
+        rows = rank_rows(rank, [note(4)])
+        path = write(records, rows)
+        assert write_end_marker(path, run_id="r", rank=rank, attempt=rows[0]["attempt"], last_step=0, batch_pass_end=0)
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "r", {0: 0, 1: 0}) and across(served.store) == "matched",
+                        "the loader ends reach the job comparison")
+    finally:
+        assert served.stop() == 0, served.said()
+
+
+@server
+def test_the_end_can_disprove_an_apparent_match_at_the_last_stored_step(tmp_path):
+    rows = rank_rows(0, [note()], plan={"updates": 1}, world=1)
+    path = write(tmp_path / "records", rows)
+    served = Served(tmp_path, tmp_path / "records", tmp_path / "store")
+    try:
+        served.wait_for(lambda: state(served.store) == "matched", "the stored step matches the plan")
+        assert write_end_marker(path, run_id="r", rank=0, attempt=rows[0]["attempt"], last_step=2)
+        served.wait_for(lambda: state(served.store) == "unavailable", "the end names a step missing from the store")
+        assert report(served.store)["batch_plan"]["categories"]["total_updates"]["not_checked"] == [eb.INCOMPLETE]
+    finally:
+        assert served.stop() == 0, served.said()

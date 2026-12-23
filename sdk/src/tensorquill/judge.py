@@ -1216,7 +1216,7 @@ class _Rank:
     that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`)."""
 
     __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
-                 "waits_end", "end", "end_seen")
+                 "waits_end", "matched_total_only", "end", "end_seen")
 
     def __init__(self) -> None:
         self.judge: _ev_rank.RankJudge | None = None
@@ -1229,22 +1229,13 @@ class _Rank:
         self.bad: dict[str, tuple[int, int] | None] = {}
         self.waits_at: str | None = None
         self.waits_end = False
+        self.matched_total_only = False
         self.end: dict[str, Any] | None = None
         self.end_seen: dict[str, Any] | None = None
 
     def drop(self) -> None:
         """Forget what was judged: the rank is judged again from its first part at the next look."""
         self.judge, self.cross, self.read = None, None, set()
-
-
-def _waits_for_end(report: Mapping[str, Any]) -> bool:
-    """Whether a report's batch plan has a comparison that only the rank's end can still settle. One that waits for the
-    other ranks is the cross-rank object's, not the report's."""
-    block = report.get("batch_plan")
-    categories = block.get("categories") if isinstance(block, Mapping) else None
-    return isinstance(categories, Mapping) and any(
-        isinstance(found, Mapping) and found.get("state") == "pending" and found.get("waits_for") != _ev_batch.RANKS_MISSING
-        for found in categories.values())
 
 
 def _batch_plan_waits(replica: Any) -> bool:
@@ -1636,6 +1627,10 @@ class Judge:
         end = _ev_batch.ended_entry(status, rank)
         if end is None or _ev_batch.verified_end(end, None, None) is None:
             return True
+        if state.matched_total_only and state.skipped_at and _ev_batch.verified_end(end, *state.skipped_at) == "clean":
+            # No open tail, and the stored total already covers the end. Keep the parts unopened on restart.
+            state.waits_end = False
+            return True
         if state.judge is None:
             state.skipped = state.skipped_at = None
             state.cross, state.read = None, set()
@@ -1701,8 +1696,9 @@ class Judge:
                 for i in look["report"]["incidents"]
             ):
                 state.skipped, state.skipped_at = set(names), tuple(look["stored"])
-                state.waits_end = _waits_for_end(look["report"])
+                state.waits_end = _ev_batch.waits_for_end(look["report"], verify_total=True)
                 if state.waits_end:
+                    state.matched_total_only = not _ev_batch.waits_for_end(look["report"])
                     self.end_waits.add(run)
                 return False
         for name in [name for name in state.bad if name not in names]:
@@ -1859,7 +1855,6 @@ class Judge:
                                     rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
-        state.waits_end = _waits_for_end(made)
         return made
 
     def _report(self, run: str, rank: int, folder: Path, state: _Rank) -> None:
@@ -1873,8 +1868,10 @@ class Judge:
                       f" {error}); tried again at the next look")
             return
         self._said.pop(("evidence", run, rank), None)
-        if state.waits_end:
-            self.end_waits.add(run)
+        if made is not None and "batch_plan" in made:
+            state.waits_end = _ev_batch.waits_for_end(made, verify_total=state.end is None)
+            if state.waits_end:
+                self.end_waits.add(run)
         if made is None:
             state.pending = False
             return
@@ -1987,10 +1984,13 @@ class Judge:
             held.last_made = last_made
             self._give(held, self._remade(run, run_folder, crosses))
         self.remake.discard(run)
-        ended = self._ended(run_folder)
+        status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
+        ended = self._ended(run_folder, status)
         self.batch_waits.pop(run, None)
         held.replica.look_at({rank: cross.progress() for rank, cross in crosses.items()}, ended)
-        status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
+        for rank, cross in crosses.items():
+            if cross.batches.held:
+                cross.batches.end = _ev_batch.ended_entry(status, rank) if rank in ended else None
 
         # Each forward feed adds a part. A rebuild, even at the same last step, replaces the generation.
         def batch_inputs() -> dict[int, tuple[int, int]]:

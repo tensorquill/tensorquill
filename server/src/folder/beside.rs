@@ -2,7 +2,7 @@
 //! (sections 5.1 to 5.3 and 9): the end marker, the stop notice and the beat file. Read, never written.
 //!
 //! - **The end marker** (`sink.write_end_marker`) reads as `sink.read_end_marker` reads it: a marker of ours
-//!   whose `records_bytes` is the file's size now is the end `{"state": "closed", "outcome", "exception"?}`;
+//!   whose `records_bytes` is the file's size now is the end `{"state": "closed", "outcome", "exception"?, "last_step"?, "batch_pass_end"?}`;
 //!   one the file has grown past is no end (`folder_marker_written_after_close_is_no_end`).
 //! - **The stop notice** (`<stem>.stop.json`, `{"marker": "tensorquill_capture_stopped", ..., "reason", "step",
 //!   "records_bytes"}`) whose `records_bytes` is the file's size is the end `{"state": "capture_stopped",
@@ -195,6 +195,12 @@ pub fn read_end(folder: &Path, name: &RecordsName, size: u64) -> Option<FolderEn
     }
     let outcome = word(marker.get("outcome")).unwrap_or_else(|| "closed".to_string());
     let mut end = json!({"state": "closed", "outcome": outcome});
+    if let Some(step) = whole(&marker, "last_step") {
+        end["last_step"] = json!(step);
+    }
+    if let Some(step) = whole(&marker, "batch_pass_end").filter(|s| Some(*s) == whole(&marker, "last_step")) {
+        end["batch_pass_end"] = json!(step);
+    }
     if let Some(exception) = word(marker.get("exception")) {
         end["exception"] = Value::String(exception);
     }

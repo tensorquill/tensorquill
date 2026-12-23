@@ -24,10 +24,15 @@ from transformers.trainer_callback import CallbackHandler
 from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ._progress import read_progress, save_progress
-from .._batch_plan import BatchNote, pass_length, rows_of, stream_batches
 from ..capture_options import RestoredProgress
-from ..capture import Session, init
+from ..capture import Session, close_at_exit, init
 from ..data import (
+    BatchNote,
+    end_loader_pass,
+    loader_plan,
+    pass_length,
+    rows_of,
+    stream_batches,
     batch_token_stats,
     dataset_info,
     sampler_info,
@@ -549,7 +554,7 @@ class TensorQuillCallback(TrainerCallback):
         `train()`, and `TrainEndNotReached` otherwise."""
         self._close(on_purpose=self.session is not None and self._train_running())
 
-    def _close(self, on_purpose: bool = False) -> None:
+    def _close(self, on_purpose: bool = False, *, at_exit: bool = False) -> None:
         """`close()`, from the callback's own events and the exit hook too, which are never a close
         made on purpose during training (`on_purpose`): the next `train()`'s `on_train_begin`
         closes the one before, and at exit no `train()` is left running."""
@@ -590,16 +595,17 @@ class TensorQuillCallback(TrainerCallback):
             watch.close()
         if self.session is not None:
             session, self.session = self.session, None
-            session.close(_exception=exception)
+            if at_exit and isinstance(session, Session):
+                close_at_exit(session, exception)
+            else:
+                session.close(_exception=exception)
 
     def _at_exit(self) -> None:
         """The process ends with a session open: its `train()` raised and nothing closed it."""
         if self._pid != os.getpid():
             return
         try:
-            if self.session is not None:
-                self.session._exit_close = True
-            self._close()
+            self._close(at_exit=True)
         except BaseException:  # noqa: BLE001  a second Ctrl-C during the close: the exit goes on
             pass
 
@@ -917,7 +923,7 @@ class _TrainerBatchWatch:
         self._pending_order: collections.deque[int] = collections.deque()
         self._pass_of: Callable[[], Any] | None = None
         self._pass_sampler_epoch: Any = None
-        self._plan = getattr(session, "_batch_plan", None)
+        self._plan = loader_plan(session)
         self._pass_key: str | None = None
         self._length = pass_length(train_dataloader) if self._plan is not None else None
         self._stream = stream_batches(train_dataloader) if self._plan is not None else None
@@ -1008,8 +1014,7 @@ class _TrainerBatchWatch:
             self.on_epoch_begin()
         exhausted = isinstance(asked, int) and len(batch_samples) < asked
         if self._plan is not None and exhausted and not batch_samples and self._pass_key is not None:
-            held = self._session._data_step
-            self._plan.pass_ended(self._pass_key, held.groups if held is not None else None)
+            end_loader_pass(self._session, self._pass_key)
         while len(self._pending_order) > 512:
             old = self._pending_order.popleft()
             self._pending.pop(old, None)

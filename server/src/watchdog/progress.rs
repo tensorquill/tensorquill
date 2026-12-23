@@ -126,7 +126,12 @@ pub fn liveness_reason(why: &str) -> String {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RankEnd {
     /// `close()` with capture running: `outcome` `closed`, or `raised` with the exception's type name.
-    Closed { outcome: String, exception: Option<String> },
+    Closed {
+        outcome: String,
+        exception: Option<String>,
+        last_step: Option<i64>,
+        batch_pass_end: Option<i64>,
+    },
     /// Capture had stopped, then `close()`: the stop's reason, and the step of the last completed sink write
     /// known ([`StoppedAt`]).
     CaptureStopped { reason: String, step: StoppedAt },
@@ -139,6 +144,8 @@ impl RankEnd {
     pub fn closed(outcome: &str, exception: Option<&str>) -> Self {
         RankEnd::Closed {
             outcome: outcome.chars().take(CAPTURE_REASON_CHARS).collect(),
+            last_step: None,
+            batch_pass_end: None,
             exception: exception.map(|name| name.chars().take(EXCEPTION_CHARS).collect()),
         }
     }
@@ -152,7 +159,7 @@ impl RankEnd {
         }
     }
 
-    /// The end a sender sent as `rank_end`: `{"state": "closed", "outcome", "exception"?}` or
+    /// The end a sender sent as `rank_end`: `{"state": "closed", "outcome", "exception"?, "last_step"?, "batch_pass_end"?}` or
     /// `{"state": "capture_stopped", "reason", "step"}`. None for anything else (not an object, no state,
     /// a state not known here), which is then no end. Every word is bounded and no other key is kept: the
     /// reason as a heartbeat's (40 characters, `unknown` for one that is not a word), the outcome to 40
@@ -171,6 +178,8 @@ impl RankEnd {
         match value.get("state")?.as_str()? {
             "closed" => Some(RankEnd::Closed {
                 outcome: word(value.get("outcome")),
+                last_step: value.get("last_step").and_then(Value::as_i64).filter(|s| *s >= 0),
+                batch_pass_end: value.get("batch_pass_end").and_then(Value::as_i64).filter(|s| *s >= 0),
                 exception: value
                     .get("exception")
                     .and_then(Value::as_str)
@@ -189,8 +198,19 @@ impl RankEnd {
     /// The rank's `ended` as the entry writes it.
     pub fn to_json(&self) -> Value {
         match self {
-            RankEnd::Closed { outcome, exception } => {
+            RankEnd::Closed {
+                outcome,
+                exception,
+                last_step,
+                batch_pass_end,
+            } => {
                 let mut end = json!({"state": "closed", "outcome": outcome});
+                if let Some(step) = last_step {
+                    end["last_step"] = json!(step);
+                }
+                if let Some(step) = batch_pass_end {
+                    end["batch_pass_end"] = json!(step);
+                }
                 if let Some(exception) = exception {
                     end["exception"] = json!(exception);
                 }

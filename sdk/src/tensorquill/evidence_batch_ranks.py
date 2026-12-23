@@ -54,11 +54,15 @@ class Packet(NamedTuple):
     examples: int | None
     proof: str
     data: int | None = None
+    stream: tuple[str, int, int | None] | None = None
 
 
 def _read(record: Mapping[str, Any]) -> str | None:
     data = record.get("data")
     held = data.get("batch_hash") if isinstance(data, Mapping) else None
+    # The hash covers every note, including evaluation. Mixed notes cannot identify training samples.
+    if isinstance(data, Mapping) and data.get("batches") != data.get("train_batches"):
+        return None
     return held if isinstance(held, str) else None
 
 
@@ -88,14 +92,14 @@ class _Packed:
 
     def append(self, packet: Packet) -> None:
         self.steps.append(packet.step)
-        self.kind.append(self.kinds.setdefault((*packet[1:5], packet.data is not None), len(self.kinds)))
+        self.kind.append(self.kinds.setdefault((*packet[1:5], packet.data is not None, packet.stream), len(self.kinds)))
         self.data.append(packet.data or 0)
 
     def since(self, start: int) -> Iterator[Packet]:
         kinds = list(self.kinds) if start < len(self) else []
         for at in range(start, len(self)):
-            *facts, read = kinds[self.kind[at]]
-            yield Packet(self.steps[at], *facts, self.data[at] if read else None)
+            *facts, read, stream = kinds[self.kind[at]]
+            yield Packet(self.steps[at], *facts, self.data[at] if read else None, stream)
 
 
 def slim(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -122,7 +126,9 @@ class RankBatches:
     def __init__(self) -> None:
         self.attempts: dict[Any, dict[str, Any]] = {}
         self.rows: dict[Any, _Packed] = {}
-        self.held: list[tuple[Packet, str | None, bool, bool]] = []
+        self.held: list[tuple[Packet, str | None, bool]] = []
+        self.passes: set[str | None] = set()
+        self.end: Mapping[str, Any] | None = None
         self.at: Any = None
         self.plan: dict[str, Any] | None = None
 
@@ -144,6 +150,7 @@ class RankBatches:
             if attempt != self.at:
                 self._settle(None)
                 self.at, self.plan = attempt, None
+                self.passes.clear()
             if "batch_plan" in record:
                 self.plan = _ev_batch.read_plan(record)
                 if self.plan is not None and self.attempts[attempt]["plan"] is None:
@@ -157,19 +164,27 @@ class RankBatches:
             self._take(record, step, units["groups"])
 
     def _take(self, record: Mapping[str, Any], step: int, groups: list[dict[str, Any]]) -> None:
-        own = _ev_batch.trained(self.plan["plan"], groups)
-        noted, stated = sum(group["n"] for group in groups), record.get("microbatches")
-        if "microbatches_noted" in record or (type(stated) is int and stated != noted):
-            values: tuple[int | None, ...] = (stated if type(stated) is int and not groups else None, None, None)
-        else:
-            values = (sum(group["n"] for group in own), *(_ev_batch.unit_total(own, unit) for unit in UNITS))
+        update = _ev_batch.Update(self.plan["plan"], groups, record, self.passes)
+        own = update.own
         key = own[-1]["pass"] if own else None
-        read = _read(record)
-        packet = Packet(step, *values, "none" if not own and noted == (stated or 0) else "unknown" if key is None else "open",
-                        None if read is None else int.from_bytes(
-                            hashlib.blake2b(read.encode("utf-8", "surrogatepass"), digest_size=8).digest(), "big"))
+        end = bool(own and own[-1]["end"])
+        if not update.known or update.disagree:
+            values = (None, None, None)
+            proof = "unknown"
+        elif update.unnamed_tail or update.unproven_tail:
+            values = (None, None, None)
+            proof = "ambiguous"
+        else:
+            values = (update.count, *(update.total(unit) for unit in UNITS))
+            proof = "none" if not own else "open" if key is not None else "end" if end else "unknown"
+        # A discarded prefix also participates in the recorded hash, so it cannot identify the kept samples.
+        read = _read(record) if len(own) == len(groups) else None
+        packet = Packet(step, *values, proof, None if read is None else int.from_bytes(
+            hashlib.blake2b(read.encode("utf-8", "surrogatepass"), digest_size=8).digest(), "big"))
         if packet.proof == "open":
-            self.held.append((packet, key, any(group["end"] for group in own), any(group["stream"] for group in own)))
+            if own[-1]["stream"]:
+                packet = packet._replace(stream=(key, *own[-1]["stream"]))
+            self.held.append((packet, key, end))
         else:
             self.rows.setdefault(self.at, _Packed()).append(packet)
 
@@ -182,22 +197,23 @@ class RankBatches:
             return
         passes = [group["pass"] for group in units["groups"]] if units is not None else []
         kept = []
-        for packet, key, end, stream in self.held:
+        for packet, key, end in self.held:
             if key in passes:
-                proof = "unknown" if stream else "went_on"
+                proof = "went_on"
             elif end or (units is not None and key in units["ended"] and step == packet.step + 1):
                 proof = "end"
             elif passes or units is None or key in units["ended"]:
                 proof = "unknown"
             else:
-                kept.append((packet, key, end, stream))
+                kept.append((packet, key, end))
                 continue
             self.rows.setdefault(self.at, _Packed()).append(packet._replace(proof=proof))
         self.held = kept
 
     def open(self) -> list[Packet]:
         """The updates a later record may still say more of, as they stand."""
-        return [packet._replace(proof="end") if end else packet for packet, _, end, _ in self.held]
+        return [packet._replace(proof="end") if end or _ev_batch.pass_ended_at(self.end, self.at, packet.step)
+                else packet for packet, _, end in self.held]
 
     def newest_attempt(self) -> Any:
         return next(reversed(self.attempts), None)
@@ -282,6 +298,8 @@ class _Launch:
         self.replaced: float = math.inf
         self.lost: dict[int, int] = {}
         self.tally = _Tally()
+        # Only settled updates spend a worker's allowance. The newest step is reconsidered at every look.
+        self.worker_ends: Counter = Counter()
 
     def world(self) -> int | None:
         sizes = {plan["world_size"] for plan in self.plans.values()}
@@ -305,27 +323,52 @@ class _Launch:
               ended: set[int]) -> bool:
         """One update that every rank gave, under a job's plan. False while it waits for more to be known of a pass."""
         planned = self.planned() or {}
+        if planned and any(packet.proof == "ambiguous" for packet in cell.values()):
+            found.gap("units", _ev_batch.PASS_UNKNOWN, step)
+            return True
         if planned and (shared or _untold(cell)):
             found.gap("units", _ev_batch.UNITS_UNKNOWN, step, ranks=shared, units=planned, untold=not shared)
             return True
         unknown = [unit for unit in planned if any(getattr(packet, unit) is None for packet in cell.values())]
         if unknown:
             found.gap("units", _ev_batch.UNITS_UNKNOWN, step, units=unknown)
-        proofs = {"unknown" if packet.proof == "open" and rank in ended else packet.proof for rank, packet in cell.items()}
+        observed_proofs = {"unknown" if packet.proof == "open" and rank in ended else packet.proof for rank, packet in cell.items()}
         settled = True
         for unit in planned:
+            proofs = observed_proofs
             if unit in unknown:
                 continue
             by_rank = {str(rank): getattr(cell[rank], unit) for rank in sorted(cell)}
             total = sum(by_rank.values())
-            if total == planned[unit] or (total < planned[unit] and "end" in proofs):
+            if total == planned[unit]:
                 continue
+            if total < planned[unit]:
+                streams = [(r, p.stream) for r, p in sorted(cell.items()) if p.stream] if unit == "rows" else []
+                if streams and all(missing is not None for _, (_, _, missing) in streams):
+                    if unit == "rows" and total + sum(s[2] for _, s in streams) == planned[unit]:
+                        continue
+                elif streams and "unknown" not in proofs and all(p.proof == "went_on" or p.stream for p in cell.values()):
+                    # Only the stream workers could explain the shortfall. It can be any one of them.
+                    passes = tuple((r, s[0]) for r, s in streams)
+                    if self.worker_ends[passes] < sum(s[1] for _, s in streams):
+                        if "end" in proofs:
+                            continue
+                        if "open" in proofs:
+                            settled = False
+                            continue
+                        if found is self.found:
+                            self.worker_ends[passes] += 1
+                        found.gap("units", _ev_batch.PASS_UNKNOWN, step)
+                        continue
+                    proofs = {"went_on"}
+                if "end" in proofs:
+                    continue
             if total < planned[unit] and "open" in proofs:
                 settled = False
                 continue
             if total < planned[unit] and "unknown" in proofs:
                 found.gap("units", _ev_batch.PASS_UNKNOWN, step)
-                break
+                continue
             found.hit("units", launch, {
                 "step": step, "ranks": sorted(cell), "unit": unit, "planned": planned[unit], "observed": total,
                 "by_rank": by_rank, "reason": (f"the ranks' {unit} of the update add up to more than planned for the job"
@@ -444,7 +487,7 @@ class BatchRanks:
             "launches": looked[-LAUNCHES:], **({"launches_omitted": len(looked) - LAUNCHES} if len(looked) > LAUNCHES else {}),
             "categories": states,
             "check": {"value": "unavailable" if gaps else "checked", "records": compared,
-                      "pending": [category for category in CATEGORIES if states[category]["state"] == "pending"]},
+                      "pending": [category for category in CATEGORIES if category in found.pending]},
             "not_checked": gaps,
             "incidents": [found.hits[category] for category in CATEGORIES if category in found.hits],
         })
