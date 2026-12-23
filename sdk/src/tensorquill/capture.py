@@ -2340,9 +2340,11 @@ class Session:
         loss does not stall training. Call it before `optimizer.step()`: with automatic
         step counting, the step ends there, and a value logged afterwards belongs to the
         next step. A name logged twice in one step keeps the last value. Images, tables
-        and other non-scalar values raise `TypeError`, as does a complex number or a complex tensor, whose
-        imaginary part a record cannot hold (log its parts or its magnitude); pass the tracker the same values
-        it already logs, not a replacement for it.
+        and other non-scalar values raise `TypeError`, as does a Python complex number; pass the tracker the same
+        values it already logs, not a replacement for it. A one-element complex tensor does not raise: a record
+        holds real numbers, so it is left out, said in a warning that names it, and the other values of the call
+        are recorded (log its real and imaginary parts, or its magnitude, as values of their own). The same holds
+        in `log_after_step` and `record_step`.
 
         Under `session.phase("eval")` (or `set_phase("eval")`, which the Lightning and Hugging
         Face callbacks set) a value is recorded on the newest step, the one the evaluation
@@ -2509,9 +2511,10 @@ class Session:
     @staticmethod
     def _scalar_values(items: Mapping[Any, Any]) -> dict[str, Any]:
         """`log`'s checks and copies: Python numbers as `int` or `float`, a one-element tensor copied
-        on its own device (never read). Raises before anything is recorded. A complex tensor is refused from its
-        dtype, as a Python complex is: the copy to a real dtype kept its real part alone, behind a PyTorch warning
-        that `python -W error` raised out of `log`."""
+        on its own device (never read). Raises before anything is recorded. A one-element complex tensor is left
+        out, judged from its dtype and said in a warning that names it (`_say_complex_left_out`, which never raises),
+        and the values beside it are returned: the copy to a real dtype kept its real part alone, behind a PyTorch
+        warning that `python -W error` raised out of `log`. A caller writes nothing for an empty result."""
         out: dict[str, Any] = {}
         for name, value in items.items():
             if not isinstance(name, str) or not name:
@@ -2526,8 +2529,8 @@ class Session:
                 if tensor.numel() != 1:
                     raise ValueError(f"{name}: expected one value, got shape {tuple(tensor.shape)}")
                 if tensor.is_complex():
-                    raise TypeError(f"{name}: expected a number or one-element tensor of real values, got a "
-                                    f"{str(tensor.dtype).removeprefix('torch.')} tensor")
+                    _say_complex_left_out(name, tensor.dtype)
+                    continue
                 dtype = torch.float32 if tensor.device.type == "mps" else torch.float64
                 out[name] = tensor.reshape(()).to(dtype, copy=True)
             elif isinstance(value, numbers.Integral):
@@ -6170,6 +6173,21 @@ def _value_unread(tensor: torch.Tensor) -> str | None:
     if tensor.layout != torch.strided:
         return f"the tensor is a {str(tensor.layout).removeprefix('torch.')} tensor, not a dense one"
     return None
+
+
+@torch.compiler.assume_constant_result
+def _say_complex_left_out(name: str, dtype: torch.dtype) -> None:
+    """The warning for a one-element complex tensor that `_scalar_values` leaves out, made from its name and dtype:
+    the tensor is not passed, so it is neither read nor formatted. Never raises (`_warn`).
+
+    Marked as a constant result for `torch.compile`: while Dynamo traces a function that logs the tensor it calls
+    this once, with the name and the dtype it knows, and compiles nothing for it, so the warning is given once per
+    compilation and not on each call. Traced as an ordinary call, `warnings.warn` is a graph break in the caller's
+    function, and with `python -W error` the function after the break then failed to compile (PyTorch 2.15,
+    `InternalTorchDynamoError` from a warning of Dynamo's own about `.grad`). Run eagerly it warns on each call."""
+    _warn(f"TensorQuill did not record the scalar {name!r}: it is a {str(dtype).removeprefix('torch.')} tensor, and "
+          "a record holds real numbers. The other values of the call are recorded. Log its real and imaginary "
+          "parts, or its magnitude, as values of their own.", stacklevel=4)
 
 
 def _weak_or_strong(value: Any) -> Callable[[], Any]:

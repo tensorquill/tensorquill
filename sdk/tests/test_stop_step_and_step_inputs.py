@@ -6,9 +6,11 @@
   leaves once it ends names the last step it wrote.
 - A `skipped=` flag that holds no values to read (on `meta`, sparse) is recorded as a flag that was not read: the
   step is written, capture goes on, and nothing is raised, also under `python -W error`.
-- A complex tensor given to `log` or `record_step` is refused with `TypeError`, as a Python complex is, with or
-  without `-W error`, and `log_after_step` leaves it out as it does any invalid report: its imaginary part is
-  never dropped behind a PyTorch warning.
+- A one-element complex tensor given to `log`, `log_after_step` or `record_step` is left out with a warning that
+  names it and its dtype, with or without `-W error`: nothing is raised into training, the other values of the call
+  and the training step are recorded, no record is written for it alone, and it is never cast, read or formatted.
+  A Python complex and a tensor of more than one element are refused as before. Logged inside a function compiled
+  with `torch.compile`, it adds no graph break and no compilation, and the warning is given as the function compiles.
 - `record_updates` never raises, as it says: on a session made without `updates=True` it records nothing and
   says so once.
 """
@@ -171,6 +173,13 @@ def test_a_writer_behind_promises_only_what_close_waits_for_and_its_notice_names
     assert sink.read_end_marker(path)["step"] == stored[-1]
 
 
+def _told(messages):
+    """`messages` without the line a process says once, at its first `init`, about an environment variable TensorQuill
+    does not read: the test runner sets one (`TENSORQUILL_CONTRACT_PAGES`), and which test meets it depends on the
+    order they run in. Everything else said is compared whole."""
+    return [message for message in messages if "TensorQuill reads no environment variable" not in message]
+
+
 def _records(path):
     return [record for record in map(json.loads, path.read_text().splitlines()) if record.get("record") != "scalars"]
 
@@ -231,37 +240,147 @@ def test_an_update_reader_s_skip_flag_with_no_values_to_read_is_recorded_as_not_
     assert sink.read_end_marker(path)["state"] == "closed"
 
 
+def _left_out(name, dtype):
+    return (f"TensorQuill did not record the scalar {name!r}: it is a {str(dtype).removeprefix('torch.')} tensor, and "
+            "a record holds real numbers. The other values of the call are recorded. Log its real and imaginary "
+            "parts, or its magnitude, as values of their own.")
+
+
+def _watch_complex(monkeypatch):
+    """Every cast, read, copy or formatting of a complex tensor from here on, by name: none is allowed."""
+    touched = []
+
+    def watched(name):
+        real = getattr(torch.Tensor, name)
+
+        def method(self, *args, **kwargs):
+            if self.is_complex():
+                touched.append(name)
+            return real(self, *args, **kwargs)
+        return method
+
+    for name in ("to", "type", "float", "double", "abs", "clone", "cpu", "item", "tolist", "numpy", "__float__",
+                 "__complex__", "__repr__", "__format__"):
+        monkeypatch.setattr(torch.Tensor, name, watched(name))
+    return touched
+
+
 @pytest.mark.parametrize("strict", [True, False], ids=["W-error", "default-warnings"])
 @pytest.mark.parametrize("dtype", [torch.complex64, torch.complex128])
-def test_a_complex_tensor_is_refused_by_log_as_a_python_complex_is_and_capture_goes_on(tmp_path, caplog, strict,
-                                                                                        dtype):
+def test_a_complex_tensor_is_left_out_with_a_warning_and_its_siblings_and_the_step_are_recorded(
+        tmp_path, caplog, monkeypatch, strict, dtype):
     model, opt = _model()
     path = tmp_path / "st5.rank0.jsonl"
     value = torch.tensor(1 + 2j, dtype=dtype)
+    touched = _watch_complex(monkeypatch)
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("error" if strict else "always")
         session = tensorquill.init(model, run_id="st5", every=2, auto_step=False, sink=sink.JsonlSink(path),
                                    heartbeat_seconds=None, stack_seconds=None, quiet=True)
-        with pytest.raises(TypeError, match="pycplx: expected a number or one-element tensor, got complex"):
-            session.log({"pycplx": 1 + 2j})
-        with pytest.raises(TypeError, match="cplx: .*complex"):
-            session.log({"real": 1.0, "cplx": value})  # the whole call is refused: "real" is not recorded either
-        with pytest.raises(TypeError, match="cplx: .*complex"):
-            session.log(cplx=value, step=7)
+        # Step 0: every public call that takes a scalar, each with the complex tensor in it.
+        session.log({"real": 1.0, "cplx": value})
+        session.log(cplx=value)
+        session.log(alone=value, step=7)  # no record of step 7: it would hold no value
+        session.log({"at": 4.0, "cplx": value}, step=9)
+        _steps(model, opt)
+        session.record_step(loss=value, scalars={"kept": 2.0, "cplx": value})
+        session.log_after_step({"late": value, "late_real": torch.tensor(3.0)})
+        session.log_after_step({"late": value})
+        # Step 1: the complex loss is its only value. The step is still a step.
+        _steps(model, opt)
+        session.record_step(loss=value)
+        # Step 2: capture goes on as before.
         session.log(loss=torch.tensor(0.25))
         _steps(model, opt)
-        with pytest.raises(TypeError, match="train/loss: .*complex"):
-            session.record_step(loss=value)
-        session.record_step(scalars={"kept": 2.0})
-        session.log_after_step({"late": value})  # never raises: an invalid report is left out, and said
-        session.log_after_step({"late": torch.tensor(3.0)})
+        session.record_step()
+        # What log refused before, it refuses still.
+        with pytest.raises(TypeError, match="pycplx: expected a number or one-element tensor, got complex"):
+            session.log({"pycplx": 1 + 2j})
+        with pytest.raises(ValueError, match=r"many: expected one value, got shape \(2,\)"):
+            session.log({"many": torch.zeros(2, dtype=dtype)})
+        with pytest.raises(ValueError, match="on meta"):
+            session.log({"nowhere": torch.zeros((), dtype=dtype, device="meta")})
         assert not session._stopped and session.writer_error is None
         session.close()
-    left_out = "TensorQuill could not record the values passed to log_after_step()."
-    assert [str(w.message) for w in said] == ([] if strict else [left_out])  # nothing of PyTorch's about a cast
-    assert [r.getMessage() for r in caplog.records] == ([left_out] if strict else [])
+    told = [_left_out(name, dtype) for name in ("cplx", "cplx", "alone", "cplx", "cplx", "train/loss", "late", "late",
+                                                "train/loss")]
+    # Nothing of PyTorch's about a cast, nothing of log_after_step's about a report it could not record.
+    assert all(w.category is RuntimeWarning for w in said)
+    assert _told(str(w.message) for w in said) == ([] if strict else told)
+    assert _told(r.getMessage() for r in caplog.records) == (told if strict else [])
+    assert touched == []
     lines = [json.loads(line) for line in path.read_text().splitlines()]
-    assert [(r["step"], r.get("scalars")) for r in lines] == [(0, {"loss": 0.25, "kept": 2.0, "late": 3.0})]
+    # Step 1 has no `scalars` at all, as a step nothing was logged on.
+    assert [(r["step"], r.get("scalars")) for r in lines if r.get("record") != "scalars"] == [
+        (0, {"real": 1.0, "kept": 2.0, "late_real": 3.0}), (1, None), (2, {"loss": 0.25})]
+    assert [(r["step"], r["scalars"]) for r in lines if r.get("record") == "scalars"] == [(9, {"at": 4.0})]
+    assert sink.read_end_marker(path)["state"] == "closed"
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["W-error", "default-warnings"])
+def test_a_training_loop_that_logs_a_complex_tensor_every_step_runs_to_its_end(tmp_path, caplog, strict):
+    """The reported call, `session.log({"cplx": torch.tensor(1 + 2j)})`, in a loop the optimizer's hooks count."""
+    model, opt = _model()
+    path = tmp_path / "st5-loop.rank0.jsonl"
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("error" if strict else "always")
+        session = tensorquill.init(model, run_id="st5-loop", every=2, sink=sink.JsonlSink(path),
+                                   heartbeat_seconds=None, stack_seconds=None, quiet=True)
+        for index in range(4):
+            opt.zero_grad()
+            loss = model(torch.ones(2, 4)).sum()
+            loss.backward()
+            session.log({"cplx": torch.tensor(1 + 2j)})
+            session.log({"train/loss": loss, "spectrum": torch.tensor([index + 1j])})
+            opt.step()
+        assert not session._stopped and session.writer_error is None
+        session.close()
+    told = [_left_out(name, torch.complex64) for _ in range(4) for name in ("cplx", "spectrum")]
+    assert _told(str(w.message) for w in said) == ([] if strict else told)
+    assert _told(r.getMessage() for r in caplog.records) == (told if strict else [])
+    records = _records(path)
+    assert [(r["step"], sorted(r["scalars"])) for r in records] == [(step, ["train/loss"]) for step in range(4)]
+    assert all(isinstance(r["scalars"]["train/loss"], float) for r in records)
+    assert sink.read_end_marker(path)["state"] == "closed"
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["W-error", "default-warnings"])
+@pytest.mark.parametrize("fullgraph", [True, False], ids=["fullgraph", "graph-breaks-allowed"])
+def test_a_complex_tensor_logged_in_a_compiled_function_is_left_out_with_no_graph_break(tmp_path, caplog, strict,
+                                                                                        fullgraph):
+    """`warnings.warn` traced is a graph break, which `fullgraph=True` refuses, and with `-W error` the rest of the
+    function then failed to compile. The warning is given once, while the function is traced."""
+    from torch._dynamo.testing import CompileCounter
+
+    torch._dynamo.reset()
+    model, opt = _model()
+    path = tmp_path / "st5-compiled.rank0.jsonl"
+    counter = CompileCounter()
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("error" if strict else "always")
+        session = tensorquill.init(model, run_id="st5-compiled", every=2, sink=sink.JsonlSink(path),
+                                   heartbeat_seconds=None, stack_seconds=None, quiet=True)
+
+        @torch.compile(backend=counter, fullgraph=fullgraph)
+        def forward(x, value):
+            loss = model(x).sum()
+            session.log({"train/loss": loss, "cplx": value})
+            return loss
+
+        for _ in range(4):
+            opt.zero_grad()
+            forward(torch.ones(2, 4), torch.tensor(1 + 2j)).backward()
+            opt.step()
+        assert not session._stopped and session.writer_error is None
+        session.close()
+    torch._dynamo.reset()
+    assert counter.frame_count == 1
+    told = [_left_out("cplx", torch.complex64)]
+    assert _told(str(w.message) for w in said) == ([] if strict else told)
+    # PyTorch's own trace lines are in the capture too: TensorQuill's are the ones compared.
+    assert _told(r.getMessage() for r in caplog.records if r.name.startswith("tensorquill")) == (told if strict else [])
+    records = _records(path)
+    assert [(r["step"], sorted(r["scalars"])) for r in records] == [(step, ["train/loss"]) for step in range(4)]
     assert sink.read_end_marker(path)["state"] == "closed"
 
 
