@@ -546,16 +546,20 @@ struct FirstLine {
 const FIRST_LINE_HEAD: u64 = 4096;
 
 /// The file's first line as `cached` has it when it is still the file it was read from (same device and inode, no
-/// shorter, the same first bytes), else read again through a handle opened as a pass opens it; whether it was read.
-/// None when the file cannot be opened.
-fn first_line_attempt(path: &std::path::Path, stamp: StampFn, cached: Option<FirstLine>) -> Option<(FirstLine, bool)> {
+/// shorter, the same first bytes), else read again through a handle opened as a pass opens it; whether it was read;
+/// and the file as that handle had it. None when the file cannot be opened.
+fn first_line_attempt(
+    path: &std::path::Path,
+    stamp: StampFn,
+    cached: Option<FirstLine>,
+) -> Option<(FirstLine, bool, FileSig)> {
     const LOOK: u64 = 1024 * 1024;
     let gzip = path.file_name().and_then(|name| name.to_str()).is_some_and(gz::is_gzip);
     let (mut file, sig) = open_records(path, stamp).ok()?;
     let head = read_range(&mut file, 0, sig.len.min(FIRST_LINE_HEAD)).ok()?;
     if let Some(cached) = cached {
         if cached.id == sig.id && sig.len >= cached.len && head.starts_with(&cached.head) {
-            return Some((cached, false));
+            return Some((cached, false, sig));
         }
     }
     let found = |attempt, complete| FirstLine {
@@ -568,23 +572,23 @@ fn first_line_attempt(path: &std::path::Path, stamp: StampFn, cached: Option<Fir
     if gzip {
         let read = gz::read_members(&mut file, 0, sig.len, None, Some(1), false, gz::MEMBER_MOST_BYTES).ok()?;
         if read.members == 0 {
-            return Some((found(None, false), true));
+            return Some((found(None, false), true, sig));
         }
         let end = read.data.iter().position(|byte| *byte == b'\n');
         let Some(end) = end.filter(|end| (*end as u64) < LOOK) else {
-            return Some((found(None, true), true));
+            return Some((found(None, true), true, sig));
         };
         let value: Value = serde_json::from_slice(&read.data[..end]).ok().unwrap_or(Value::Null);
-        return Some((found(value.get("attempt").and_then(Value::as_i64), true), true));
+        return Some((found(value.get("attempt").and_then(Value::as_i64), true), true, sig));
     }
     let end = match find_newline(&mut file, 0, sig.len.min(LOOK)).ok()? {
         Some(end) => end,
-        None if sig.len > LOOK => return Some((found(None, true), true)),
-        None => return Some((found(None, false), true)),
+        None if sig.len > LOOK => return Some((found(None, true), true, sig)),
+        None => return Some((found(None, false), true, sig)),
     };
     let line = read_range(&mut file, 0, end).ok()?;
     let value: Value = serde_json::from_slice(&line).ok().unwrap_or(Value::Null);
-    Some((found(value.get("attempt").and_then(Value::as_i64), true), true))
+    Some((found(value.get("attempt").and_then(Value::as_i64), true), true, sig))
 }
 
 /// The run manifest at `path` (`<run_id>.run.json`), whole; none for a file that is not one, or of more than 16 MiB.
@@ -1571,7 +1575,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if unread {
             let followed = (self.caught_up_once || self.resumed) && found.end.is_none();
             let placed = followed && attempt.is_some_and(|attempt| self.placed.contains(&attempt));
-            if !placed && (self.wait.is_none() || !self.names_first_attempt(attempt).await) {
+            if !placed && (self.wait.is_none() || self.names_first_attempt(attempt).await.is_none()) {
                 return;
             }
         }
@@ -1600,20 +1604,22 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// has its first line read again. A file rewritten in place that keeps its first 4 KiB and is no shorter is not
     /// told from the file it was (a first line that differs only past 4 KiB is then not read again). A file shorter
     /// than the look's 1 MiB with no newline yet is read again until it has one; a first line of 1 MiB or more (no
-    /// newline in the file's first 1 MiB) names no attempt the reader reads.
-    async fn names_first_attempt(&mut self, attempt: Option<i64>) -> bool {
-        let Some(attempt) = attempt else { return false };
+    /// newline in the file's first 1 MiB) names no attempt the reader reads. When it names `attempt`, the answer is the
+    /// file as it was at this look (its size and stamps by the handle the first line was looked at through), which a
+    /// rank that waits has from no pass: a pass that waits opens no file.
+    async fn names_first_attempt(&mut self, attempt: Option<i64>) -> Option<FileSig> {
+        let attempt = attempt?;
         let (path, stamp, cached) = (self.path.clone(), self.config.stamp, self.first_line.clone());
-        let Ok(Some((found, read))) = self.blocking(move || first_line_attempt(&path, stamp, cached)).await else {
+        let Ok(Some((found, read, sig))) = self.blocking(move || first_line_attempt(&path, stamp, cached)).await else {
             self.first_line = None;
-            return false;
+            return None;
         };
         if read {
             self.first_line_reads += 1;
         }
         let named = found.attempt == Some(attempt);
         self.first_line = found.complete.then_some(found);
-        named
+        named.then_some(sig)
     }
 
     /// While the rank waits on ingest before any of its rows is taken (the page's paragraph of Nov 29): the end the
@@ -1628,8 +1634,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let Some(end) = self.last_look.as_ref().and_then(|found| found.end.clone()) else {
             return;
         };
-        if self.names_first_attempt(end.attempt).await {
-            let Some(sig) = self.sig else { return };
+        if let Some(sig) = self.names_first_attempt(end.attempt).await {
             if let Ok(Some(verified)) = self.matching_end(sig).await {
                 self.say_end(Some(&verified)).await;
             }
