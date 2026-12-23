@@ -325,6 +325,9 @@ struct BatchMetadata<'a> {
     /// A bounded group of session IDs further on in a replay. Only an existing entry can anchor the prefix.
     #[serde(default, borrow)]
     file_before: Option<&'a serde_json::value::RawValue>,
+    /// A resume offset and a bounded group of readable sessions in the bytes before it.
+    #[serde(default, borrow)]
+    file_prefix: Option<&'a serde_json::value::RawValue>,
     /// Where the batch begins in the sender's file (senders from wave AE on; RS10). A claim, read
     /// only to name a refused batch's bytes when the server knows nothing of where they began (see
     /// `Ingest::confirm_refusal`); never an acknowledgement and never a position the server keeps.
@@ -356,6 +359,15 @@ struct FileOrder {
     // An owner first placed during this read may still be a prefix of the same upload.
     new_owner: Option<i64>,
     before: Option<(Arc<str>, i64)>,
+    prefix: Option<FilePrefix>,
+}
+
+#[derive(Clone)]
+struct FilePrefix {
+    source: Arc<str>,
+    end: i64,
+    // An open trainer may own the newest session, in which case use its predecessor.
+    latest: [Option<i64>; 2],
 }
 
 /// One `DoPut` stream of a rank: the attempt its first batch named, and whether it counts for the

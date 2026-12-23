@@ -271,6 +271,7 @@ async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
 #[tokio::test]
 async fn a_pending_ledger_keeps_one_copy_of_replay_metadata() {
     check_ledger_charge(batch(0, [0]), false, "file_before").await;
+    check_ledger_charge(batch(0, [0]), false, "file_prefix").await;
 }
 
 #[tokio::test]

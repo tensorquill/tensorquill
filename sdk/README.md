@@ -595,7 +595,9 @@ TENSORQUILL_TOKEN=... python -m tensorquill send tensorquill-out --endpoint grpc
 
 It takes records files or folders of them, and `--run-id` narrows a folder to some runs. Each file resumes from its saved offset when the store ID and the file's byte checks still match. This works with older offsets that lack the list of sessions. Exit code 0 means every file was confirmed whole by the server or rests on its saved offset. The run's manifest (`run.json`) is not sent.
 
-Upgrade the server first, then the SDK. Use matching releases before uploading history alongside a live trainer. Together they keep the file's sessions in order across batches and prevent an archived end from closing the live session. An older protocol 8 server can accept and resume the upload yet ignore the optional replay metadata and choose the wrong session after a clock rollback.
+On resume the sender may read the local file up to the saved offset in bounded batches to check which sessions are still present. It sends session IDs for the server to check against its receipts. It does not upload those records again.
+
+Upgrade the server first, then the SDK. Use matching releases before uploading history alongside a live trainer. Together they keep the file's sessions in order across batches and prevent an archived end from closing the live session. An older protocol 8 server can accept and resume the upload yet ignore the optional replay metadata and choose the wrong session after a clock rollback or a file replacement.
 
 ### A quiet stream and proxies
 
