@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
   reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -26,7 +26,6 @@ function runsPath(limit, token) {
 async function listRuns(requested) {
   const runs = new Map();
   const limit = PAGE + requested.more;
-  const minimum = requested.minimum || requested.runs.length;
   let token = null;
   let reads = 0;
   do {
@@ -35,10 +34,9 @@ async function listRuns(requested) {
     const rows = Array.isArray(answer.runs) ? answer.runs : [];
     for (const row of rows) if (!runs.has(row.run_id)) runs.set(row.run_id, row);
     token = answer.next_page_token || null;
-    if (rows.length < MOST && runs.size >= minimum) break;
+    if (rows.length < MOST && runs.size >= requested.runs.length) break;
   } while (pages === requested && token && runs.size < limit && reads < limit / PAGE);
-  // A terminal cursor that lost a known row between answers cannot support an all-clear.
-  return { runs: [...runs.values()], token, changed: !token && reads > 1 && runs.size < minimum };
+  return { runs: [...runs.values()], token, changed: listingChanged(requested.runs, runs, token, reads) };
 }
 
 export async function render(target, route, ctx, again, pressed = false) {
@@ -268,7 +266,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
         // Even a nonempty last page can miss a run that moved ahead of the cursor.
         // Keep the old token and its warning until the expanded listing succeeds.
         if (!next.next_page_token || !added.length) {
-          pages = { ...pages, more: moreAsked, minimum: pages.runs.length + added.length };
+          pages = { ...pages, more: moreAsked, runs: pages.runs.concat(added) };
           await render(target, null, ctx, true, true);
         } else {
           pages = { runs: pages.runs.concat(added), token: next.next_page_token, more: moreAsked };

@@ -86,6 +86,11 @@ export function comparisonChanged(summary, status) {
     Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
 }
 
+// A moving cursor can skip one known run and reveal another, leaving the count unchanged.
+export function listingChanged(known, listed, token, reads) {
+  return !token && reads > 1 && known.some((run) => !listed.has(run.run_id));
+}
+
 export function runsCounts(rows) {
   const counts = { total: rows.length, look: 0, failed: 0, unread: 0, partial: 0, fine: 0, live: 0 };
   for (const row of rows) {

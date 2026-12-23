@@ -941,6 +941,42 @@ export const tests = {
     equal(shell.shown().live, false);
   }),
 
+  "a relist that replaces a run without changing the count stays partial until a fresh read": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 1002 }, (_, n) => ({ run_id: "swapped-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 2000 - n, incidents: {} }));
+    let moves = 0;
+    const reads = page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) {
+        const run = path.split("/")[3];
+        return runAnswers(run, { state: "finished", incidents: run === "swapped-1000" && moves === 2 ? [NAN] : [] })(path);
+      }
+      // The timestamps are distinct, so each one identifies a position in the server's ordering.
+      const query = new URLSearchParams(path.split("?")[1]);
+      const before = Number(query.get("page_token"));
+      const limit = Number(query.get("limit"));
+      if (moves === 0 && before === 1001) {
+        runs.unshift({ ...runs.pop(), status_written_ms: 2001 });
+        moves++;
+      } else if (moves === 1 && before === 1002) {
+        runs.unshift({ ...runs.pop(), status_written_ms: 2002, incidents: { invariant: 1 } });
+        moves++;
+      }
+      const after = runs.filter((row) => !before || row.status_written_ms < before);
+      return { runs: after.slice(0, limit), next_page_token: after.length > limit ? String(after[limit - 1].status_written_ms) : null };
+    });
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    for (let n = 0; n < 10; n++) await main.querySelector(".more").listeners.click[0]();
+    equal(moves, 2);
+    check(text(".headline").includes("the listing changed"), text(".headline"));
+    equal(shell.shown().live, true);
+    reads.length = 0;
+    await shell.refresh();
+    equal(text(".headline"), "1 of 1,002 runs needs a look.");
+    equal(new Set(Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent)).size, 1002);
+    equal(reads.filter((path) => path.startsWith("./v1/runs?")).length, 2);
+    equal(shell.shown().live, false);
+  }),
+
   "a failed relist keeps its warning and retry even when the opening details arrive later": onOpenPage(async (page) => {
     for (const opening of [false, true]) {
       page.serve(() => ({ runs: [] }));

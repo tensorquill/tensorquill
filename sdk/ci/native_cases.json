@@ -1781,6 +1781,7 @@
     "an omitted rank's progress renews the wait for judging until its comparison arrives",
     "a partial last page cannot hide a finished run that moved ahead of the cursor",
     "when a run moves during a relist longer than one answer the page stays qualified until a fresh read",
+    "a relist that replaces a run without changing the count stays partial until a fresh read",
     "a failed relist keeps its warning and retry even when the opening details arrive later",
     "a page requested before a failed poll cannot clear its warning",
     "a comparison missing a rank cannot clear the run or its listing",
