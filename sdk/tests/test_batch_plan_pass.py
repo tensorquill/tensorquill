@@ -1,5 +1,7 @@
 """What a plain PyTorch loop's notes hold where a batch, its sample indices or its reference are awkward to read: rows
-only of a batch that was read to its end, and the indices whatever holds them."""
+only of a batch that was read to its end, and the indices whatever holds them. And where its pass ends when an update
+was taken back, or when the last batch is trained in parts."""
+import json
 import warnings
 
 import pytest
@@ -7,7 +9,7 @@ import torch
 from torch.utils.data import DataLoader
 
 import tensorquill as tq
-from test_batch_plan_capture import Points, start, steps
+from test_batch_plan_capture import Points, Text, Texts, start, states, steps
 
 FIELDS = {str(i): ["a", "b"] for i in range(256)}
 
@@ -124,3 +126,77 @@ def test_indices_that_cannot_be_read_are_unknown_and_take_nothing_else_with_them
     shown = {"pass": "loader:1", "end": True} if ahead else {"pass": "epoch:0"}
     assert group == {"n": 2, "rows": 4, "examples": None, "indices": None, **shown}
     assert [warning.filename for warning in said] == [__file__]
+
+
+def written(path):
+    """The groups of each step in a closed session's file, and what its reader finds of the grouping and the units."""
+    records, held = map(json.loads, path.read_text().splitlines()), states(path)
+    return [r["batch_units"]["groups"] for r in records if "batch_units" in r], (held["grouping"], held["units"])
+
+
+@pytest.mark.parametrize("places,ended", [([0, 1], True), ([None, 1], False), ([0, 0], False)],
+                         ids=["recorded in order", "recorded missing", "recorded repeated"])
+@pytest.mark.parametrize("tried,dropped", [
+    (0, []), (0, [0]), (0, [None]), (0, [0, 0]), (1, []), (1, [2]), (1, [None]), (1, [2, 2]),
+], ids=["first, no try", "first, same place", "first, missing", "first, repeated",
+        "last, no try", "last, same place", "last, missing", "last, repeated"])
+def test_another_pass_s_record_says_nothing_of_a_try_that_was_taken_back(tmp_path, tried, dropped, places, ended):
+    """Ten rows by four in two updates: the short last batch shows that the stream ran out, while the places of its pass
+    are in order. The first or the last update is tried with the places in `dropped` and taken back, and the next record
+    is another pass's. The pass then ends as it does with no try. Only a place missing or repeated in an update of its
+    own that was recorded costs it the end."""
+    path = tmp_path / "plan.rank0.jsonl"
+    _, session = start({"microbatches": 2, "rows": 8, "tail": "flush"}, sink=tq.JsonlSink(path))
+    loader = DataLoader(Texts(10), batch_size=4)
+    passed, other, batches = session.loader_pass(loader), session.loader_pass(loader), list(loader)
+    for number, (drawn, given) in enumerate([(batches[:2], places), (batches[2:], [2])]):
+        if number == tried:
+            for place in dropped:
+                passed.data(inputs=drawn[0], batch_index=place)
+            if dropped:
+                session._step_account.take_back_step()
+            for place in (0, 1):
+                other.data(inputs=batches[place], batch_index=place)
+            session.step()
+        for batch, place in zip(drawn, given):
+            passed.data(inputs=batch, batch_index=place)
+        session.step()
+    session.close()
+    full, short = ({"n": n, "rows": rows, "examples": None, "indices": None} for n, rows in ((2, 8), (1, 2)))
+    expected = [{"pass": "loader:1", **full}, {"pass": "loader:1", **short, **({"end": True} if ended else {})}]
+    expected.insert(tried, {"pass": "loader:2", **full})
+    found = "matched" if ended else "unavailable"
+    assert written(path) == ([[group] for group in expected], (found, found))
+
+
+PART = {"rows": 2, "examples": 2}
+
+
+@pytest.mark.parametrize("stated,exhausted,ended", [
+    ([None], False, True),
+    ([PART] * 3, False, False),
+    ([PART] * 2, False, False),
+    ([PART, PART, {**PART, "pass_end": False}], False, False),
+    ([PART, PART, {**PART, "pass_end": True}], False, True),
+    ([PART] * 3, True, True),
+], ids=["whole", "parts", "parts, left early", "parts, pass_end False", "parts, pass_end True", "parts, exhausted"])
+def test_a_stated_part_of_a_loader_s_last_batch_is_no_end_of_its_pass(tmp_path, stated, exhausted, ended):
+    """The loader gives one batch of six rows, so its first place is its last. The batch given whole is the end of the
+    pass. A loop that states the rows and examples of a part may train others at the same place, so there the pass ends
+    only where the loop says so."""
+    path = tmp_path / "plan.rank0.jsonl"
+    _, session = start({"microbatches": 4, "rows": 8, "tail": "flush"}, sink=tq.JsonlSink(path))
+    loader = DataLoader(Text(6), batch_size=6)
+    passed, [batch] = session.loader_pass(loader), loader
+    for units in stated:
+        passed.data(inputs=batch, batch_index=0, batch_units=units)
+    if exhausted:
+        passed.exhausted()
+    session.step()
+    session.close()
+    whole = stated == [None]
+    rows = 6 if whole else 2 * len(stated)
+    group = {"pass": "loader:1", "n": len(stated), "rows": rows, "examples": None if whole else rows, "indices": None,
+             **({"end": True} if ended else {})}
+    found = "matched" if ended else "unavailable"
+    assert written(path) == ([[group]], (found, found))
