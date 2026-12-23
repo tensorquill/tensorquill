@@ -676,7 +676,8 @@ def run_state(
     `status_rewritten` carry `clock` when the status was read by a single look (`read_status_once`); `clocks_disagree` is
     `healthy` (listed) or `degraded`, `status_rewritten` (late, or its time went back) `healthy`. `ranks_unknown` lists the lowest `LISTED_RANKS` (1,000) of its ranks and counts
     the others in `ranks_omitted`, written only when some are left out; its `detail` gives the whole
-    count, as the server's (lane AS-1), in two parts when some have a report newer than the status (`stored_orders`).
+    count, as the server's (lane AS-1).
+    The count is in two parts when some have a report newer than the status (`stored_orders`).
 
     `liveness_not_checked` (WAVE_AS_CONTRACT.md 5.4, Q10 (a)): ranks of a records folder whose
     liveness the server cannot judge (`_liveness_not_checked`) leave `rank_silent` and
