@@ -145,11 +145,12 @@ def pass_length(loader: Any) -> int | None:
         return None
 
 
-def stacked(batch: Any) -> int | None:
+def stacked(batch: Any, samples: int | None = None) -> int | None:
     """The length of a batch's tensors, which `default_collate` makes one entry a sample, read from their shapes; text
     has none. None where the batch holds no tensor. -1 where two differ, or where one that was not reached may: reading
     the batch raised, or it has more than `MAX_LOOKED_AT` entries, itself and text counted. A container is read once,
-    also where the batch holds itself."""
+    also where the batch holds itself. `samples` is how many a batch straight from its loader was made of:
+    `default_collate` gives their text back as one list of that length, known by its first entry and read no further."""
     length: int | None = None
     held = [batch]
     read: set[int] = set()  # ids, each its own while `held` keeps the entries
@@ -159,6 +160,9 @@ def stacked(batch: Any) -> int | None:
                 if id(entry) in read:
                     continue
                 read.add(id(entry))
+                if samples and type(entry) in (list, tuple) and len(entry) == samples and (
+                        isinstance(entry[0], (str, bytes))):
+                    continue
                 inner = entry.values() if isinstance(entry, Mapping) else entry
                 held += itertools.islice(inner, MAX_LOOKED_AT + 1 - len(held))
                 if len(held) > MAX_LOOKED_AT:
@@ -239,8 +243,9 @@ def noted(units: Any, *, indices: Any, batch: Any, epoch: Any,
     if unknown:
         wrong = f"batch_units has no key {', '.join(unknown)}"
     if given.get("rows") is not None:
-        # The microbatch may be a part of the loader's batch: fewer rows then prove no end, of the stream or a worker.
-        note.end = note.placed
+        # The microbatch may be a part of the loader's batch, with others to come at its place. So fewer rows prove no
+        # end, of the stream or a worker, and its place proves one only with all the rows that the loader shows.
+        note.end = note.placed and note.rows is not None and whole(given["rows"]) == note.rows
         note.stream = note.stream and (note.stream[0], None)
     for unit in UNITS:
         if given.get(unit) is None:
@@ -290,7 +295,10 @@ class SessionPlan:
     `last_pass` is the newest training microbatch's pass, `recorded` what it was at the last step, and `since` the
     passes noted after that step. `noting.before` is what `step` replaced, for a step that is taken back. It is dropped
     when the thread that ended the step notes the next microbatch: that step stands, also where the next one has its
-    number again."""
+    number again.
+
+    Each update has a `since` of its own, and `take_back` empties those of the updates it drops. A loader pass keeps the
+    one it last noted in, and its places there count only while its name is still in it."""
 
     def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
         self.plan, self.digest = plan, digest(plan)
@@ -374,11 +382,15 @@ class SessionPlan:
         passes it named. No record holds the last microbatch of a pass that lost one here, so its end is not told
         unless it trains another."""
         lost, self.since = self.since, set()
+        dropped = [lost]
         before = getattr(self.noting, "before", None)
         if before is not None and self.said[0] == step:
             self.ended = [*self.said[1], *self.ended]
             self.last_group, self.said, self.recorded, noted_before, self.at = before
             self.noting.before, lost = None, lost | noted_before
+            dropped.append(noted_before)
         if self.recorded in lost:
             self.recorded = None
         self.last_pass = self.recorded
+        for since in dropped:
+            since.clear()

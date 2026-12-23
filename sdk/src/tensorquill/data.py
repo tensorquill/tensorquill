@@ -1132,6 +1132,12 @@ class _Fifo:
         self.lost = False
 
 
+def _kept(item: Any) -> Any:
+    """What a queue holds for one index batch: None, for unknown, where it is an iterator. The loader uses that up to
+    make the batch, and an empty one would read as no indices."""
+    return None if issubclass(type(item), Iterator) else item
+
+
 def _recorded(inner: Iterator[Any], fifo: _Fifo) -> Iterator[Any]:
     for item in inner:
         if not fifo.lost:
@@ -1139,7 +1145,7 @@ def _recorded(inner: Iterator[Any], fifo: _Fifo) -> Iterator[Any]:
                 fifo.lost = True
                 fifo.items.clear()
             else:
-                fifo.items.append(item)
+                fifo.items.append(_kept(item))
         yield item
 
 
@@ -1185,8 +1191,8 @@ class _SamplerTap:
         self._skip = max(int(count), 0)
 
     def pop_indices(self) -> Any:
-        """The next index batch the sampler yielded and that was not handed out yet, or None when there is none or the
-        pass's queue was lost."""
+        """The next index batch the sampler yielded and that was not handed out yet, or None when there is none, the
+        pass's queue was lost, or the sampler yielded an iterator, which the loader uses up."""
         fifo = self._fifo
         if fifo is None or fifo.lost:
             return None
@@ -1234,7 +1240,7 @@ def tap_sampler(sampler: Any) -> _SamplerTap | None:
                     fifo.lost = True
                     fifo.items.clear()
                 else:
-                    fifo.items.append(item)
+                    fifo.items.append(_kept(item))
             yield item
 
     def __reduce_ex__(self_sampler: Any, protocol: Any) -> Any:
@@ -1343,18 +1349,19 @@ class LoaderPass:
     and nothing is read. Once the session is closed or its capture stopped, a pass does nothing and reads nothing, nor
     does one asked for then."""
 
-    __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_stream", "_placed")
+    __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_watched", "_stream", "_placed")
 
-    def __init__(self, session: Any, loader: Any, *, ids: bool = False) -> None:
+    def __init__(self, session: Any, loader: Any, *, ids: bool = False, watched: bool = False) -> None:
         self._session, self._plan = session, loader_plan(session)
         if self._plan is not None and session._closed_call("loader_pass()"):
             self._plan = None
         if self._plan is not None:
             self._key, self._length = self._plan.new_pass(), pass_length(loader)
             self._one_row, self._stream = not ids and one_row_an_index(loader), stream_batches(loader)
-            # As the pass's last microbatch found them: the newest step recorded, the groups of the update in progress,
-            # and the pass's last place before that update and in it, None once a place was refused.
-            self._placed: tuple[Any, Any, int | None, int | None] = (self._plan.said, None, -1, -1)
+            self._watched = watched  # each batch is noted as the loader gave it, before the loop has it
+            # The plan's `since` as the pass's last microbatch found it, and the pass's last place before that update
+            # and in it, None once a place was refused.
+            self._placed: tuple[set[str | None], int | None, int | None] = (set(), -1, -1)
 
     @at_the_caller
     def data(self, indices: Any = None, *, inputs: Any = None, batch_index: int | None = None,
@@ -1364,9 +1371,10 @@ class LoaderPass:
         `indices` are the sample indices the loader drew for it. `inputs` is the batch, read for its shape alone (give
         `batch=` to count tokens). `batch_index` is its place in the pass from 0, the batches skipped at a resume
         included: at the loader's length the pass is known to end. One that is no whole number, a tensor too, is left
-        out unread. Parts of one batch share its place. A stream's short batch shows that a worker ran out only while
-        each microbatch is given a place, after the one before it. What `batch_units` states comes before what the
-        loader shows."""
+        out unread. Parts of one batch share its place. So once a place does not come after the one before it, the
+        loader's length shows no end of this pass, nor does it for a microbatch stated to have other rows than the
+        loader shows. A stream's short batch shows that a worker ran out only while each microbatch is given a place,
+        after the one before it. What `batch_units` states comes before what the loader shows."""
         ask = getattr(self._session, "_closed_call", None)  # a stand-in for a session need not have it
         closed = ask is not None and ask("data()")
         place = batch_index if closed else whole(batch_index)  # a closed session's `data` reads nothing
@@ -1386,36 +1394,37 @@ class LoaderPass:
         """What the loader shows of a microbatch, from its `indices` as `session.data` read them: an iterator gives its
         items once."""
         rows, count = rows_of(batch), index_count(indices)
-        if rows is None and self._one_row and stacked(batch) in (None, count):
+        if rows is None and self._one_row and stacked(batch, count if self._watched else None) in (None, count):
             rows = count
-        return BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length,
-                         self._check_place(place))
+        stream, in_order = self._stream, self._in_order(place)
+        if stream is not None and not in_order:
+            stream = stream[0], None
+        return BatchNote(self._key, rows, None, count,
+                         in_order and place is not None and place + 1 == self._length, stream)
 
-    def _check_place(self, place: int | None) -> tuple[int, int | None] | None:
-        """The stream as this microbatch shows it. A short batch is taken as the last of a worker's only while each
-        microbatch has a place after the one before it. One that has not may be a part of a batch: from then on the
-        pass's rows prove no end, nor do those the update in progress holds. An update that was taken back counts for
-        nothing: its places may be given again, and one refused in it costs no proof."""
-        workers, full = self._stream or (0, None)
-        if full is None:
-            return self._stream
-        said, groups = self._plan.said, self._session._data_step.groups
-        recorded, held, before, last = self._placed
-        if said is not recorded:
-            before = last
-        elif groups is not held:
-            last = before
-        if place is not None and last is not None and place > last:
-            self._placed = said, groups, before, place
-            return self._stream
+    def _in_order(self, place: int | None) -> bool:
+        """Whether the pass's places, this one too, each come after the one before. One that does not may be of a part
+        of a batch: from then on neither the loader's length nor a stream's short batch proves an end, and what the
+        update in progress holds proves none either. A stream needs a place for each microbatch, since nothing else
+        tells a short batch from a part. An update that was taken back counts for nothing: its places may be given
+        again, and one refused in it costs no proof, whatever other passes recorded since."""
+        if self._length is None and (self._stream is None or self._stream[1] is None):
+            return True  # no end is read from the places or the rows of such a loader
+        since, before, last = self._placed
+        if since is not self._plan.since:
+            before = last = last if self._key in since else before
+            since = self._plan.since
+        if last is not None and (self._stream is None if place is None else place > last):
+            self._placed = since, before, last if place is None else place
+            return True
         if last is not None:  # the first one refused: what this update noted before it proves no end either
-            for group in groups:
+            for group in self._session._data_step.groups:
                 if group["pass"] == self._key:
                     group.pop("end", None)
                     if "stream" in group:
                         group["stream"][1] = None
-        self._placed = said, groups, before, None
-        return workers, None
+        self._placed = since, before, None
+        return False
 
     def exhausted(self) -> None:
         """Say that the loader ran out: after the pass's last microbatch is noted, or when a later fetch finds nothing.
@@ -1499,7 +1508,7 @@ class WatchedLoader:
         iterator, first, done = self._open(fifo)
         if done:
             return
-        passed = LoaderPass(self._session, self._loader, ids=self._ids is not None)
+        passed = LoaderPass(self._session, self._loader, ids=self._ids is not None, watched=True)
         batch = first
         batch_index = 0
         while True:
