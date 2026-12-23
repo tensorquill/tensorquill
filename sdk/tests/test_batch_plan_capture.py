@@ -974,7 +974,8 @@ def test_an_end_is_told_only_where_the_last_microbatch_of_its_pass_is_recorded(t
 
     found = {}
     for flush, more in itertools.product((False, True), repeat=2):
-        path = tmp_path / f"{flush}-{more}.rank0.jsonl"
+        path = tmp_path / f"{flush}-{more}" / "plan.rank0.jsonl"
+        path.parent.mkdir()
         _, session = start(sink=tq.JsonlSink(path))
         loader = DataLoader(Stream(1 if told else 2), batch_size=1)
         passed, following = session.loader_pass(loader), session.loader_pass(loader)
@@ -1065,8 +1066,8 @@ def test_batch_units_that_cannot_be_read_are_refused_with_nothing_in_their_place
 @pytest.mark.parametrize("place", [torch.zeros((), device="meta", dtype=torch.long), True, 1.0, "1"],
                          ids=["tensor", "bool", "float", "text"])
 def test_a_place_that_is_no_whole_number_shows_no_end_and_raises_nothing(monkeypatch, place):
-    """The loader's second batch is its last. A tensor's value is not read, and the batch's reference holds no place but a
-    whole number."""
+    """The loader's second batch is its last. A tensor's value is not read, and the batch's reference holds a place only
+    when it is a whole number."""
     read = []
 
     def item(tensor):
@@ -1102,8 +1103,8 @@ def test_a_place_or_indices_left_out_are_not_inferred():
 
 
 def test_a_note_that_fails_does_not_touch_the_one_after_it():
-    """Indices that raise when they are iterated or counted raise nothing into training. The step's `data` and its groups
-    count the same microbatches, and the notes after it read as they do alone."""
+    """Indices that raise when iterated or counted raise nothing into training. The step's `data` and its groups count
+    the same microbatches, and the notes after it read as they do alone."""
     class Broken:
         def __iter__(self):
             raise ValueError("no indices")

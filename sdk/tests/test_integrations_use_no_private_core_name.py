@@ -39,8 +39,8 @@ What it reads:
   have allowances. The real tree must have none.
 - The batch plan's internals are private under any name: what _batch_plan.py holds, and loader_plan and
   end_loader_pass of data.py, which reach a session's plan. A named import, an attribute of a module of the package and
-  a getattr with a literal name are followed through the modules that hand the thing on, by a named import or a plain
-  assignment, to where it is made. session.loader_pass(loader) is the public call.
+  a getattr with a literal name are followed through the modules that hand the thing on, by a named import or an
+  assignment, annotated or not, to where it is made. session.loader_pass(loader) is the public call.
 
 Limits, each shown by a case below that passes unseen: a name built at run time; a private name read through
 vars(x)["_y"] or x.__dict__; a module outside integrations/ that imports its framework only inside a function, or only
@@ -360,17 +360,24 @@ def problems(
     return out
 
 
-def _stands_for(node: ast.AST, bound: Mapping[str, tuple[str, ...]]) -> tuple[str, ...] | None:
-    """The dotted path under the package that a name or an attribute of a module stands for, None for anything else."""
+def _stands_for(node: ast.AST | None, bound: Mapping[str, tuple[str, ...]]) -> tuple[str, ...] | None:
+    """The dotted path under the package that a name, an attribute of a module or a getattr with a literal name stands
+    for, None for anything else."""
     if isinstance(node, ast.Name):
         return bound.get(node.id)
-    owner = _stands_for(node.value, bound) if isinstance(node, ast.Attribute) else None
-    return None if owner is None else (*owner, node.attr)
+    if isinstance(node, ast.Attribute):
+        owner, name = _stands_for(node.value, bound), node.attr
+    elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "getattr"
+          and len(node.args) >= 2 and isinstance(node.args[1], ast.Constant)):
+        owner, name = _stands_for(node.args[0], bound), node.args[1].value
+    else:
+        return None
+    return None if owner is None else (*owner, name)
 
 
 def _bindings(nodes: Iterable[ast.AST], path: str) -> dict[str, tuple[str, ...]]:
-    """The names that the imports and the plain assignments among nodes bind to something of the package, each with the
-    dotted path it stands for."""
+    """The names that the imports and the assignments among nodes, annotated or not, bind to something of the package,
+    each with the dotted path it stands for."""
     bound: dict[str, tuple[str, ...]] = {}
     for node in nodes:
         if isinstance(node, ast.Import):
@@ -381,8 +388,9 @@ def _bindings(nodes: Iterable[ast.AST], path: str) -> dict[str, tuple[str, ...]]
         elif isinstance(node, ast.ImportFrom):
             for alias, dotted in zip(node.names, _imported_modules(node, path)[1:]):
                 bound[alias.asname or alias.name] = dotted
-        elif isinstance(node, ast.Assign) and (dotted := _stands_for(node.value, bound)) is not None:
-            bound.update((target.id, dotted) for target in node.targets if isinstance(target, ast.Name))
+        elif isinstance(node, (ast.Assign, ast.AnnAssign)) and (dotted := _stands_for(node.value, bound)) is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            bound.update((target.id, dotted) for target in targets if isinstance(target, ast.Name))
     return bound
 
 
