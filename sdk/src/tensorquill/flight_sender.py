@@ -942,7 +942,7 @@ class FlightSender:
         where they begin: the start a refusal of them must name (RS10), which the batch's metadata
         states too (`start_byte_offset`). `left_out` is the count of lines of this run left out from
         byte 0 to `end` (`left_out_lines`), and `attempts` the attempts of the rows before it
-        (`_later_attempt`), which the offset file keeps beside `end` once it is confirmed; 0 and none
+        (`_file_attempts`), which the offset file keeps beside `end` once it is confirmed; 0 and none
         are not written."""
         start = end - len(data)
         if len(self._head) < HEAD_BYTES:
@@ -1264,7 +1264,7 @@ class FlightSender:
 
             def metadata_for(end: int, steps: list[int], asking: bool = False, start: int | None = None,
                              ending: Mapping[str, Any] | None = None, skipped: list[list[int]] | None = None,
-                             keepalive: int | None = None, later: int | None = None) -> bytes:
+                             keepalive: int | None = None) -> bytes:
                 """A batch's metadata. The empty batch that asks for the store (`asking`) carries no
                 manifest: that rides on the stream's first batch of rows, as before the question.
                 A batch of rows states where its bytes begin (`start`, RS10, wave AE): a server that
@@ -1272,15 +1272,13 @@ class FlightSender:
                 from there. It is the same number `_starts` holds, so a refusal that names it is one
                 `_refusal` can confirm; the asking batch claims no bytes and states none. The end batch
                 (`ending`, the rank's end) claims none either: it carries no start and no manifest, and
-                `end_byte_offset` is where the rows sent end. A sender no session named its attempt to names the
-                one its rows bring where their numbers alone would misplace it (`later`, `_later_attempt`).
+                `end_byte_offset` is where the rows sent end. Only a live session can claim the rank as `sender_attempt`.
 
                 The upload proof's keys come last: a batch of rows names its file (`source_id`) and the units of its
                 bytes it does not send (`skipped`, `prove_batch`); a keep-alive is the store question's metadata with
                 `keepalive`, its number on this stream from 1."""
                 nonlocal first_batch
                 asking = asking or ending is not None
-                sender_attempt = self._attempt if self._attempt is not None else later
                 metadata = {
                     "schema_version": SCHEMA_VERSION,
                     "run_id": self.run_id,
@@ -1290,7 +1288,7 @@ class FlightSender:
                     "end_byte_offset": end,
                     "start_byte_offset": start if start is not None and not asking else end,
                     **({"world_size": self.world_size} if self.world_size else {}),
-                    **({"sender_attempt": sender_attempt} if sender_attempt is not None else {}),
+                    **({"sender_attempt": self._attempt} if self._attempt is not None else {}),
                     **({MANIFEST_KEY: self.manifest} if first_batch and self.manifest and not asking else {}),
                     **({END_VERSION_KEY: END_VERSION} if self._sends_end else {}),
                     **({RANK_END_KEY: dict(ending)} if ending is not None else {}),
@@ -1374,14 +1372,13 @@ class FlightSender:
                         if proof.refused:
                             self._say_skipped(sent, proof.lines, proof.places, proof.refused,
                                               [r.get("step", MalformedRecordError.ABSENT) for r in proof.records])
-                        attempts, later = _later_attempt(proof.batch.column("attempt").to_pylist(), attempts)
+                        attempts = _file_attempts(proof.batch.column("attempt").to_pylist(), attempts)
                         start = self._sent(raw, end, left_out, attempts)
                         with self._pending_lock:
                             self._batch_rows[end] = proof.batch.num_rows
                         if self._source_id is None:
                             self._source_id = first_unit_id(units, raw, start) or source_id_of(self.path)
-                        metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units,
-                                                later=later)
+                        metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units)
                         write(metadata, proof.batch)
                         sent = life["sent"] = end
                         life["batches"] += 1
@@ -1485,28 +1482,15 @@ class FlightSender:
 
 
 def _attempts_of(document: Mapping[str, Any]) -> tuple[int, ...]:
-    """The attempts an offset file keeps (`_later_attempt`), else none (a file written before the key)."""
+    """The attempts an offset file keeps (`_file_attempts`), else none (a file written before the key)."""
     kept = document.get("attempts")
     return tuple(attempt for attempt in (kept if isinstance(kept, list) else ())
                  if isinstance(attempt, int) and not isinstance(attempt, bool))
 
 
-def _later_attempt(rows: list[int], before: tuple[int, ...]) -> tuple[tuple[int, ...], int | None]:
-    """The attempts of a file up to a batch's end, each once and in the order of its first row, given the attempts of
-    the batch's `rows` and those `before` them; and the one to name as the batch's `sender_attempt`, or None. A file
-    holds a rank's sessions one after another, so the later session is the one that begins further on. The server places
-    an attempt nobody names by its number, the session's start on the host's clock. That is the file's order while the
-    numbers rise; a session with a lower number than the one before it (the clock was set back) has to be named, and the
-    server then puts it after every attempt it knows, with the batch's others before it in the order of their rows. None
-    is named otherwise, so that an old file sent while a newer session of the rank runs stays before that session."""
-    later = None
-    for attempt in dict.fromkeys(rows):
-        if attempt in before:
-            continue
-        if later is not None or (before and attempt < before[-1]):
-            later = attempt
-        before += (attempt,)
-    return before, later
+def _file_attempts(rows: list[int], before: tuple[int, ...]) -> tuple[int, ...]:
+    """The offset keeps the first occurrence of each attempt sent, including records the server may drop."""
+    return tuple(dict.fromkeys((*before, *rows)))
 
 
 def _over_the_servers_limits(rank: Any, world_size: Any, attempt: Any) -> list[str]:
