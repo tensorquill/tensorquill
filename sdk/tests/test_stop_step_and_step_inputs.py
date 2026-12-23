@@ -175,7 +175,7 @@ def test_a_writer_behind_promises_only_what_close_waits_for_and_its_notice_names
 
 def _told(messages):
     """`messages` without the line a process says once, at its first `init`, about an environment variable TensorQuill
-    does not read: the test runner sets one (`TENSORQUILL_CONTRACT_PAGES`), and which test meets it depends on the
+    does not read: the test runner sets one, and which test meets it depends on the
     order they run in. Everything else said is compared whole."""
     return [message for message in messages if "TensorQuill reads no environment variable" not in message]
 
