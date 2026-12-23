@@ -823,10 +823,7 @@ impl Ingest {
                     let saved = saved.filter(|p| p.source.as_ref() == source && p.end == start);
                     for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
                         // Different versions can have the same first unit and overlapping receipts.
-                        if saved
-                            .as_ref()
-                            .is_some_and(|p| !p.latest.contains(&Some(entry.attempt)))
-                        {
+                        if saved.as_ref().is_some_and(|p| !p.latest.contains(&Some(entry.attempt))) {
                             continue;
                         }
                         if self.stored_before(key, entry.attempt, source, start).await? {
