@@ -532,6 +532,8 @@ export const tests = {
       const listed = () => ({ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: judge.status ? 1 : 2, incidents: {} });
       page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [listed()] } : runAnswers(run, { state: "finished", ranks: [0, 1], ...judge })(path));
       const { shell, text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+      if (view === "run") check(text(".verdict").includes("comparison"), text(".verdict"));
+      if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
       judge = { incidents: [...seen, twice], runState: "unhealthy" };
       const [place, said] = news[view];
       await page.until(() => said.test(text(place)), () => "the judge has compared the ranks since the run finished, and they drew one batch twice; the open " + view +
