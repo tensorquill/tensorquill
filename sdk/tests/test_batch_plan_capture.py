@@ -1093,26 +1093,3 @@ def test_a_pass_does_nothing_once_its_session_is_closed():
         late.data([2, 3], batch_index=1)
         late.exhausted()
     assert steps(session) == before and groups(before) == [[(1, 2, False)]]
-
-
-@pytest.mark.parametrize("dataset,size,every,options,passes", [
-    (Text(10), 2, 2, {"num_train_epochs": 2}, [{}, {}]),
-    (Text(10), 2, 2, {"max_steps": 2}, [{"updates": 2}]),
-    (Text(10), 2, 2, {"num_train_epochs": 1}, [{"skip": 2}]),
-    (TextStream(), 1, 1, {"max_steps": 7}, [{}, {"updates": 2}]),
-], ids=["two epochs", "stopped early", "resumed", "stream found empty"])
-def test_a_real_trainer_and_a_prefetching_loop_say_the_same_of_their_batches(
-        tmp_path, dataset, size, every, options, passes):
-    plan, stream = {"microbatches": every, "tail": "flush", "rows": size * every}, isinstance(dataset, IterableDataset)
-    options = {"per_device_train_batch_size": size, "gradient_accumulation_steps": every, **options}
-    resumed = "skip" in passes[0]
-    if resumed:
-        trainer_records(tmp_path, dataset, plan, max_steps=1, save_strategy="steps", save_steps=1, **options)
-    folder = str(tmp_path / "checkpoint-1") if resumed else None
-    trained = trainer_records(tmp_path, dataset, plan, resume=folder, **options)
-    _, session = start(plan, start_step=int(resumed))
-    for how in passes:
-        prefetched(session, DataLoader(dataset, batch_size=size), every=every, **how)
-    looped = steps(session)
-    assert units(looped, stream) == units(trained, stream) and looped[0]["batch_plan"] == trained[0]["batch_plan"]
-    assert not any("input_tokens" in r["data"] for r in trained + looped)

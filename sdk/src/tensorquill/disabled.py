@@ -6,7 +6,8 @@ does nothing: no hook is put on the model or the optimizers, no file or folder i
 started and nothing is sent. So a training script, a CI job or a quick run can call `init`, `step`,
 `log`, `watch_loader`, `phase` and `close` without an `if` around them. What a method of `Session`
 returns that a caller uses, it returns in a form that works the same: `watch_loader` and `time_data`
-give back what they were given, `phase` is a context manager, `with session:` gives the session.
+give back what they were given, `loader_pass` gives a pass that notes nothing, `phase` is a context
+manager, `with session:` gives the session.
 Of the three reads, `current_phase` is always `"train"` and `next_step` None, and `closed` turns True at
 `close()` or the end of `with session:`, which is all those two calls do.
 
@@ -54,6 +55,20 @@ class _NoClipMarker:
     """What `DisabledSession.before_clip()` returns: `record(norm)` does nothing."""
 
     def record(self, norm: Any) -> None:
+        return None
+
+
+class _NoPass:
+    """What `DisabledSession.loader_pass()` returns: `data(...)` and `exhausted()` do nothing."""
+
+    def __init__(self, session: "DisabledSession") -> None:
+        self._session = session
+
+    def data(self, indices: Any = None, *, inputs: Any = None, batch_index: int | None = None,
+             batch_units: Mapping[str, Any] | None = None, **fields: Any) -> None:
+        self._session.data(indices, batch_index=batch_index, batch_units=batch_units, **fields)
+
+    def exhausted(self) -> None:
         return None
 
 
@@ -159,6 +174,10 @@ class DisabledSession:
     ) -> Any:
         """`loader` itself: iterating it is iterating the loader."""
         return loader
+
+    def loader_pass(self, loader: Any) -> _NoPass:
+        """A pass whose `data(...)` and `exhausted()` do nothing."""
+        return _NoPass(self)
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
                    path: str | Path | None = None, folder: str | Path | None = None,

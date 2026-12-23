@@ -8,7 +8,8 @@ identities of each (counts, an optimizer's step, a scheduler's `last_epoch`, a l
 - `session.data(indices, ...)` notes one batch. `session.watch_loader(loader)` does it for
   every batch of a `torch.utils.data.DataLoader`, reading the indices its batch sampler
   yields (map-style datasets) or the ids a callable takes from each batch (`ids=`, needed for
-  an `IterableDataset`, whose sampler yields no indices).
+  an `IterableDataset`, whose sampler yields no indices). `session.loader_pass(loader)` is for
+  a loop that fetches batches ahead and notes each one where it is trained.
 - `session.checkpoint(state, event="save" | "load")` records the manifest of the state dict
   that was saved or loaded. At a load the checkpoint's tensors are also compared with the
   model's by name and shape (`load_manifest`, CHECKPOINT_TENSOR_CONTRACT.md): names and shapes
@@ -68,7 +69,7 @@ from typing import Any
 
 import torch
 
-from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of, stream_batches
+from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of, stacked, stream_batches, whole
 from .jsontext import loads as _json_loads
 from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
 from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
@@ -1330,6 +1331,53 @@ def end_loader_pass(session: Any, key: str) -> None:
     session._batch_plan.pass_ended(key, held.groups if held is not None else None)
 
 
+class LoaderPass:
+    """One pass over a loader, for a loop that fetches batches ahead of training them. Made by
+    `session.loader_pass(loader)`, once a pass.
+
+    With `init(batch_plan=...)` it adds what the loader shows of each microbatch: its pass, its rows, and whether it is
+    the pass's last. The loader is not iterated and its sampler is left alone. Without a plan `data` is `session.data`,
+    and nothing is read."""
+
+    __slots__ = ("_session", "_plan", "_key", "_length", "_one_row", "_stream")
+
+    def __init__(self, session: Any, loader: Any, *, ids: bool = False) -> None:
+        self._session, self._plan = session, loader_plan(session)
+        if self._plan is not None:
+            self._key, self._length = self._plan.new_pass(), pass_length(loader)
+            self._one_row, self._stream = not ids and one_row_an_index(loader), stream_batches(loader)
+
+    def data(self, indices: Any = None, *, inputs: Any = None, batch_index: int | None = None,
+             batch_units: Mapping[str, Any] | None = None, **fields: Any) -> None:
+        """`session.data` for one microbatch of this pass, called where it is trained.
+
+        `indices` are the sample indices the loader drew for it. `inputs` is the batch, read for its shape alone (give
+        `batch=` to count tokens). `batch_index` is its place in the pass from 0, the batches skipped at a resume
+        included: at the loader's length the pass is known to end. What `batch_units` states comes before what the
+        loader shows."""
+        fields.update(batch_index=batch_index, batch_units=batch_units)
+        if self._plan is None:
+            self._session.data(indices, **fields)
+            return
+        noting = self._plan.noting
+        try:
+            batch = fields.get("batch") if inputs is None else inputs
+            rows, count, place = rows_of(batch), index_count(indices), whole(batch_index)
+            if rows is None and self._one_row and stacked(batch) in (None, count):
+                rows = count
+            noting.shown = BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length,
+                                     self._stream)
+            self._session.data(indices, **fields)
+        finally:
+            noting.shown = None
+
+    def exhausted(self) -> None:
+        """Say that the loader ran out: after the pass's last microbatch is noted, or when a later fetch finds nothing.
+        Never for a pass that was left early."""
+        if self._plan is not None and not self._session._closed_call("exhausted()"):
+            end_loader_pass(self._session, self._key)
+
+
 class WatchedLoader:
     """Iterates a DataLoader and notes each batch with `session.data`. Every other attribute
     is the loader's. Made by `session.watch_loader(loader)`.
@@ -1386,11 +1434,6 @@ class WatchedLoader:
             batch_sampler = getattr(loader, "batch_sampler", None)
             self._target = batch_sampler if batch_sampler is not None else getattr(loader, "sampler", None)
         self._indices = self._target is not None
-        self._plan = loader_plan(session)
-        self._one_row = self._plan is not None and ids is None and one_row_an_index(loader)
-        self._stream = stream_batches(loader) if self._plan is not None else None
-        self._pass: str | None = None
-        self._length: int | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._loader, name)
@@ -1410,16 +1453,13 @@ class WatchedLoader:
         iterator, first, done = self._open(fifo)
         if done:
             return
-        key = None
-        if self._plan is not None:
-            key, self._length = self._plan.new_pass(), pass_length(self._loader)
+        passed = LoaderPass(self._session, self._loader, ids=self._ids is not None)
         batch = first
         batch_index = 0
         while True:
             if not self._session_closed():
-                self._pass = key
                 try:
-                    self._note(batch, fifo, batch_index)
+                    self._note(batch, fifo, batch_index, passed)
                 except Exception as error:  # noqa: BLE001 - bookkeeping never stops training
                     if not self._warned:
                         self._warned = True
@@ -1429,8 +1469,7 @@ class WatchedLoader:
             try:
                 batch = next(iterator)
             except StopIteration:
-                if key is not None and not self._session_closed():
-                    end_loader_pass(self._session, key)
+                passed.exhausted()
                 return
 
     def _open(self, fifo: _Fifo | None) -> tuple[Iterator[Any], Any, bool]:
@@ -1454,7 +1493,7 @@ class WatchedLoader:
                 _claim.target, _claim.fifo = previous
                 _swap_out(target)
 
-    def _note(self, batch: Any, fifo: _Fifo | None, batch_index: int) -> None:
+    def _note(self, batch: Any, fifo: _Fifo | None, batch_index: int, passed: LoaderPass) -> None:
         if self._ids is not None:
             values = self._ids(batch)
         elif fifo is not None and fifo.items:
@@ -1475,18 +1514,13 @@ class WatchedLoader:
             kwargs["pad_token_id"] = self._pad_token_id
         if self._batch_refs:
             kwargs["batch_ref"] = True
-            kwargs["batch_index"] = batch_index
         if self._dataset is not None:
             kwargs["dataset"] = self._dataset
         if self._reply_endings is not None:
             from .reply_endings import reply_endings_for
 
             kwargs["reply_counts"] = reply_endings_for(batch, self._reply_endings, pad_token_id=self._pad_token_id)
-        if self._pass is not None:
-            rows, count = rows_of(batch), index_count(values)
-            kwargs["batch_units"] = BatchNote(self._pass, count if rows is None and self._one_row else rows, None, count,
-                                              batch_index + 1 == self._length, self._stream)
-        self._session.data(values, **kwargs)
+        passed.data(values, inputs=batch, batch_index=batch_index, **kwargs)
 
 
 

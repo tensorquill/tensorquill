@@ -47,6 +47,7 @@ from torch.optim.optimizer import (
 from .data import (
     FOLDER_TENSORS,
     DataStep,
+    LoaderPass,
     WatchedLoader,
     batch_reference,
     batch_token_stats,
@@ -3271,7 +3272,8 @@ class Session:
         or explicit `input_tokens=`/`pad_tokens=`/`loss_tokens=` to record per-microbatch token
         and loss-mask counts; `shift_labels` follows Hugging Face's causal-LM shift convention
         when `labels` is supplied without `shift_labels` or `loss_mask`. Call once per batch,
-        micro-batches included. `session.watch_loader(loader)` calls it for you.
+        micro-batches included. `session.watch_loader(loader)` calls it for you, and a loop that
+        fetches batches ahead calls it through `session.loader_pass(loader)`.
 
         For packed causal rows, pass `packed={"position_policy": "reset", "lengths": [[3, 2]]}`
         or choose continuous positions. Keep independent lengths or declared independent offsets
@@ -3365,19 +3367,21 @@ class Session:
     def _note_units(self, units: Any, indices: Any, batch: Any, epoch: Any) -> None:
         """Count one training microbatch against the batch plan. Never raises into training."""
         plan = self._batch_plan
+        shown = getattr(plan.noting, "shown", None)
         try:
-            note, wrong = noted(units, indices=indices, batch=batch, epoch=epoch)
+            note, wrong = noted(units, indices=indices, batch=batch, epoch=epoch, shown=shown)
         except Exception as error:  # noqa: BLE001
             if _from_signal_handler(error):
                 raise
-            note, wrong = BatchNote(), f"batch_units could not be read ({type(error).__name__})"
+            note = BatchNote(None if shown is None else shown.pass_key)
+            wrong = f"batch_units could not be read ({type(error).__name__})"
         add_note(self._data_step.groups, note)
         plan.last_pass = note.pass_key
         plan.drawn()
         if wrong is not None and not plan.warned:
             plan.warned = True
             _warn(f"TensorQuill: {wrong}. That unit of the microbatch is recorded as unknown; this is said once.",
-                  stacklevel=3)
+                  stacklevel=3 if shown is None else 4)
 
     def watch_loader(
         self,
@@ -3422,6 +3426,20 @@ class Session:
             dataset_name=dataset_name,
             reply_endings=reply_endings,
         )
+
+    def loader_pass(self, loader: Any) -> LoaderPass:
+        """One pass over `loader`, for a loop that fetches batches ahead of training them, where `watch_loader` would
+        note a batch as it is fetched. Make one for each pass:
+
+            p = session.loader_pass(loader)
+            p.data(indices, inputs=batch, batch_index=i)  # where batch i of the pass is trained
+            p.exhausted()                                 # once the loader has run out
+
+        `p.data` takes the arguments of `session.data`. With `init(batch_plan=...)` it also counts the microbatch by
+        what the loader shows. A fetched batch that is never trained is not noted, and a pass left early is not
+        `exhausted`.
+        """
+        return LoaderPass(self, loader)
 
     def checkpoint(self, state: Mapping[str, Any], *, event: str = "save", model_state: Any = None,
                    path: str | Path | None = None, folder: str | Path | None = None,

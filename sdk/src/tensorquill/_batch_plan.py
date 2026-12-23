@@ -1,5 +1,5 @@
 """A session's declared batch plan (`init(batch_plan=...)`) and what each training microbatch counts for
-(`Session.data(batch_units=...)`).
+(`Session.data(batch_units=...)`, and what a `Session.loader_pass` shows of it).
 
 Two record keys come of it, written only by a session with a plan:
 
@@ -143,6 +143,16 @@ def pass_length(loader: Any) -> int | None:
         return None
 
 
+def stacked(batch: Any) -> int | None:
+    """The length of a batch's first tensor, which `default_collate` makes one entry a sample. Read from its shape."""
+    try:
+        while isinstance(batch, (Mapping, list, tuple)):
+            batch = next(iter(batch.values() if isinstance(batch, Mapping) else batch))
+        return whole(batch.shape[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def index_count(indices: Any) -> int | None:
     """How many sample indices a microbatch was drawn with, repeats included; None when it cannot be told unread."""
     if indices is None or isinstance(indices, (str, bytes, bytearray, memoryview)):
@@ -155,8 +165,8 @@ def index_count(indices: Any) -> int | None:
 
 
 class BatchNote:
-    """One training microbatch as the plan counts it. A watched loader and the Trainer callback make one themselves
-    and hand it over as `batch_units`; a caller's mapping is read into one by `noted`."""
+    """One training microbatch as the plan counts it. A loader pass makes one of what it shows, and `noted` reads the
+    caller's `batch_units` into it. It is never taken as `batch_units` itself."""
 
     __slots__ = ("pass_key", "rows", "examples", "indices", "end", "stream")
 
@@ -173,45 +183,46 @@ class BatchNote:
                 self.end = True
 
 
-def noted(units: Any, *, indices: Any, batch: Any, epoch: Any) -> tuple[BatchNote, str | None]:
+def noted(units: Any, *, indices: Any, batch: Any, epoch: Any,
+          shown: BatchNote | None = None) -> tuple[BatchNote, str | None]:
     """What `Session.data` was told of one training microbatch, and what was wrong with `batch_units`, if anything (the
-    caller warns of it once). A value that cannot be read leaves its unit unknown, never 0."""
-    wrong = None
-    if isinstance(units, BatchNote):
-        note = units
-    else:
+    caller warns of it once). `shown` is what the microbatch's loader pass shows of it, and what the loop states comes
+    before that. A value that cannot be read leaves its unit unknown: never 0, and nothing shown stands in for it."""
+    note, wrong = shown, None
+    if note is None:
         number = whole(epoch)
-        note = BatchNote(None if number is None else f"epoch:{number}")
+        note = BatchNote(None if number is None else f"epoch:{number}", None if batch is None else rows_of(batch),
+                         indices=index_count(indices))
         if epoch is not None and number is None:
             wrong = f"epoch must be a whole number, not {type(epoch).__name__}"
-        if units is not None and not isinstance(units, Mapping):
-            wrong = f"batch_units must be a mapping, not {type(units).__name__}"
-        elif units is not None:
-            try:
-                given = dict(units)
-            except Exception as error:  # noqa: BLE001
-                given, wrong = {}, f"batch_units could not be read ({type(error).__name__})"
-            unknown = sorted(str(key) for key in given if key not in (*UNITS, "pass_end"))
-            if unknown:
-                wrong = f"batch_units has no key {', '.join(unknown)}"
-            for unit in UNITS:
-                if given.get(unit) is None:
-                    continue
-                number = whole(given[unit])
-                if number is None or number < 0:
-                    wrong = f"batch_units[{unit!r}] must be a whole number of 0 or more"
-                else:
-                    setattr(note, unit, number)
-            end = given.get("pass_end")
-            if end is not None and not isinstance(end, bool):
-                wrong = "batch_units['pass_end'] must be True or False"
-            note.end = end is True
-            if given.get("rows") is not None and note.rows is None:
-                batch = None
-    if note.rows is None and batch is not None:
-        note.rows = rows_of(batch)
-    if note.indices is None:
-        note.indices = index_count(indices)
+    if units is None:
+        return note, wrong
+    given = None
+    if not isinstance(units, Mapping):
+        wrong = f"batch_units must be a mapping, not {type(units).__name__}"
+    else:
+        try:
+            given = dict(units)
+        except Exception as error:  # noqa: BLE001
+            wrong = f"batch_units could not be read ({type(error).__name__})"
+    if given is None:
+        note.rows, note.end = None, False
+        return note, wrong
+    unknown = sorted(str(key) for key in given if key not in (*UNITS, "pass_end"))
+    if unknown:
+        wrong = f"batch_units has no key {', '.join(unknown)}"
+    for unit in UNITS:
+        if given.get(unit) is None:
+            continue
+        number = whole(given[unit])
+        if number is None or number < 0:
+            number, wrong = None, f"batch_units[{unit!r}] must be a whole number of 0 or more"
+        setattr(note, unit, number)
+    end = given.get("pass_end")
+    if end is not None:
+        note.end = end is True
+        if not isinstance(end, bool):
+            wrong = "batch_units['pass_end'] must be True or False"
     return note, wrong
 
 
@@ -241,8 +252,9 @@ def add_note(groups: list[dict[str, Any]], note: BatchNote) -> None:
 
 
 class SessionPlan:
-    """What a session with a plan keeps between steps. `passes` numbers the passes of its watched loaders: a loader
-    wrapped again each epoch always says epoch 0, so the epoch alone would join two passes."""
+    """What a session with a plan keeps between steps. `passes` numbers its loader passes, watched or not: a loader
+    wrapped again each epoch always says epoch 0, so the epoch alone would join two passes. `noting.shown` is what a
+    loader pass shows of the microbatch it is handing to `Session.data` on this thread."""
 
     def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
         self.plan, self.digest = plan, digest(plan)
@@ -256,6 +268,7 @@ class SessionPlan:
         self.at: int | None = None
         self.launch_written = False
         self.warned = False
+        self.noting = threading.local()
 
     def new_pass(self) -> str:
         self.passes += 1
