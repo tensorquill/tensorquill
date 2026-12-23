@@ -1312,6 +1312,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.config.batch_lines,
             self.config.max_line_bytes,
         );
+        // A resumed prefix can hold a readable row after a discarded one for the same attempt.
+        let mut discarded = None;
         while offset < end {
             let (handle, next, data) = self
                 .blocking(move || -> std::io::Result<_> {
@@ -1353,13 +1355,16 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             offset = next;
             if !data.is_empty() {
                 let (chunk, data) = self.convert(data, usize::MAX).await?;
-                let found =
-                    session_rows(&chunk.converted.batch, self.key.rank).find(|&(id, readable)| matches(id, readable));
-                if found.is_some() {
-                    return Ok(found);
+                for (id, readable) in session_rows(&chunk.converted.batch, self.key.rank) {
+                    if matches(id, readable) {
+                        if readable {
+                            return Ok(Some((id, true)));
+                        }
+                        discarded = Some((id, false));
+                    }
                 }
                 let omitted = chunk.converted.left_out;
-                if !omitted.is_empty() {
+                if discarded.is_none() && !omitted.is_empty() {
                     let rank = self.key.rank;
                     let attempts = blocking(self.stop.clone(), self.shared.conversion.clone(), move || {
                         let (lines, _) = crate::convert::read_lines(&data, usize::MAX, data.len());
@@ -1370,12 +1375,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                     })
                     .await?;
                     if let Some(id) = attempts.into_iter().find(|&id| matches(id, false)) {
-                        return Ok(Some((id, false)));
+                        discarded = Some((id, false));
                     }
                 }
             }
         }
-        Ok(None)
+        Ok(discarded)
     }
 
     /// Puts one batch, a panic in the sink caught; on an error the rows are given up.

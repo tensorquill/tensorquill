@@ -485,8 +485,17 @@ def test_an_unsupported_first_record_cannot_claim_the_rank_while_ingest_waits(tm
 
 @pytest.mark.parametrize("marker", [100, 50])
 def test_a_resumed_folder_accepts_an_end_after_a_discard_or_for_a_session_without_rows(tmp_path, marker):
+    check_resumed_end(tmp_path, marker)
+    if marker == 100:
+        for name, suffix in (("unsupported", lines("r", [3], attempt=100, schema_version=3)),
+                             ("older", lines("r", [3], attempt=200))):
+            for offset in ("absent", "saved"):
+                check_resumed_end(tmp_path / name / offset, marker, suffix, offset)
+
+
+def check_resumed_end(tmp_path, marker, suffix="", offset="saved"):
     folder, store = tmp_path / "rec", tmp_path / "store"
-    folder.mkdir()
+    folder.mkdir(parents=True)
     path = folder / "r.rank0.jsonl"
     path.write_text(lines("r", [0], attempt=200) + lines("r", [1], attempt=100, schema_version=3)
                     + lines("r", [2], attempt=100))
@@ -494,12 +503,20 @@ def test_a_resumed_folder_accepts_an_end_after_a_discard_or_for_a_session_withou
         assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
         stop(server)
     assert order(store, "r") == [200, 100]
+    saved = store / "folder" / "r.rank0.jsonl.json"
+    assert json.loads(saved.read_text())["offset"] == path.stat().st_size
+    if offset == "absent":
+        saved.unlink()
+    if suffix:
+        with path.open("a") as out:
+            out.write(suffix)
     end_marker(folder, "r", path.stat().st_size, attempt=marker)
     with Server(store, tmp_path / "state", records=folder) as server:
         assert until(lambda: records(server)["caught_up"] == 1)
         stop(server)
+    assert order(store, "r") == ([200, 100] if marker == 100 else [200, 100, 50])
     assert owner(store, "r") == (marker, 2 if marker == 100 else None)
-    assert rank_of(store, "r")["state"] == "finished"
+    assert rank_of(store, "r")["state"] == "finished", (suffix, offset)
 
 
 def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_has_the_earlier_ones_size(tmp_path):
