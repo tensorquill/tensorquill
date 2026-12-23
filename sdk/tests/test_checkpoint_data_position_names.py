@@ -79,6 +79,52 @@ def test_a_data_position_under_its_own_word_is_still_recognised(key, value):
     assert _keys(state, checkpoint_readers=[]) == ({"data": [key]}, None)
 
 
+def _weight():
+    return torch.ones(4, 4)
+
+
+_NAMED_FOR_SOMETHING_ELSE = ["dataset_proj", "dataset_projection", "sampler_head", "dataloader_kwargs",
+                             "dataset_name", "data_state_encoder", "train_sampler_temperature"]
+
+
+@pytest.mark.parametrize("key", _NAMED_FOR_SOMETHING_ELSE)
+@pytest.mark.parametrize("value", [_weight(), torch.nn.Parameter(_weight()), 3, "text", [_weight(), _weight()]],
+                         ids=["tensor", "parameter", "number", "text", "tensors"])
+def test_a_data_word_followed_by_another_word_names_no_data_position_for_a_value_that_is_no_mapping(key, value):
+    for state, listed in (({key: value}, key), ({"training": {key: value}}, f"training.{key}")):
+        assert _keys(state) == ({}, [listed])
+        assert _keys(state, checkpoint_readers=[]) == ({}, [listed])
+
+
+@pytest.mark.parametrize("key", _NAMED_FOR_SOMETHING_ELSE)
+@pytest.mark.parametrize("value", [{"kernel": _weight()}, {"scale": 2}, {"kernel": _weight(), "rank": 4}],
+                         ids=["tensors", "numbers", "mixed"])
+def test_a_data_word_followed_by_another_word_names_no_data_position_for_a_plain_mapping(key, value):
+    listed = [f"{key}.{inner}" for inner in value]
+    assert _keys({key: value}) == ({}, listed)
+    assert _keys({key: value}, checkpoint_readers=[]) == ({}, listed)
+    assert _keys({"training": {key: value}}) == ({}, [f"training.{key}"])
+
+
+@pytest.mark.parametrize("key", ["sampler_1", "sampler2", "data_states", "dataloader_state", "data_position_state",
+                                 "dataset_sampler", "sampler_global_step", "dataset_iteration", "sampler_position",
+                                 "data_loaders", "Sampler_State"])
+@pytest.mark.parametrize("value", [{"position": 4}, 7, torch.arange(4)], ids=["mapping", "number", "indices"])
+def test_a_data_word_followed_only_by_words_for_state_or_a_count_is_still_the_data_position(key, value):
+    assert _keys({key: value}) == ({"data": [key]}, None)
+    assert _keys({key: value}, checkpoint_readers=[]) == ({"data": [key]}, None)
+    assert _keys({"training": {key: value}}, checkpoint_readers=[]) == ({"data": [f"training.{key}"]}, None)
+
+
+def test_what_an_entry_holds_still_says_it_is_the_data_position_under_a_name_that_does_not():
+    assert _keys({"dataset_proj": {"samples_seen": 5}}, checkpoint_readers=[]) == ({"data": ["dataset_proj"]}, None)
+    loader = {"dataset_proj": {"_num_yielded": 3}}
+    assert _keys(loader) == ({"data": ["dataset_proj"]}, None)
+    assert _keys(loader, checkpoint_readers=[]) == ({}, ["dataset_proj._num_yielded"])
+    for value in (_weight(), {"kernel": _weight()}, {"scale": 2}):
+        assert _keys({"dataset_proj": value}, checkpoint_readers=[_Claims]) == ({"data": ["dataset_proj"]}, None)
+
+
 class _Claims:
     name = "claims"
 
@@ -149,3 +195,12 @@ def test_a_resume_whose_checkpoint_holds_a_module_named_like_data_still_reports_
 
 def test_a_resume_whose_checkpoint_holds_a_sampler_state_beside_that_module_reports_no_data_position_missing():
     assert _resume_findings("upsampler", {"sampler": {"epoch": 0, "seed": 0}}) == [("rng", "missing")]
+
+
+@pytest.mark.parametrize("extra", [{"dataset_proj": torch.ones(4, 4)},
+                                   {"dataset_projection": {"kernel": torch.ones(4, 4)}},
+                                   {"dataset_name": "text", "dataloader_kwargs": {"num_workers": 0}}],
+                         ids=["tensor", "mapping", "settings"])
+def test_a_resume_whose_checkpoint_holds_a_tensor_or_a_mapping_named_like_data_still_reports_the_data_position_missing(
+        extra):
+    assert _resume_findings("head", extra) == [("rng", "missing"), ("data", "missing")]

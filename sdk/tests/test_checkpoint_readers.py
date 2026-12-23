@@ -464,8 +464,7 @@ def test_loader_state_follows_checkpoint_selection():
 
     decoy = {"outer": {"upsampler": 1, "_sampler_iter_yielded_extra": 1}}
     assert tq.checkpoint_manifest(decoy, checkpoint_readers=[]) == {
-        "components": {"data": {"keys": ["outer._sampler_iter_yielded_extra"]}}, "other": ["outer.upsampler"],
-        "layout": {}}
+        "components": {}, "other": ["outer.upsampler", "outer._sampler_iter_yielded_extra"], "layout": {}}
     both = {"_num_yielded": torch.ones(2), "_sampler_iter_yielded": False}
     state = {"one": {"two": both}, "many": [both, both], "loops": {},
              "old": {"samples_seen": 0}, "rng": both, "sched": dict(both, last_epoch=0),

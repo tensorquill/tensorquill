@@ -75,7 +75,6 @@ from .tracker import warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
 _DATA_WORDS = ("dataloader", "data_loader", "sampler", "data_state", "data_position", "dataset")
-_DATA_WORD_START = re.compile("(?<![a-z0-9])(?:" + "|".join(_DATA_WORDS) + ")")
 _COUNTER_KEYS = ("step", "global_step", "epoch", "iteration", "steps", "global_steps")
 _MAX_OTHER = 20
 
@@ -1548,6 +1547,11 @@ _PARAMETER_NAMES = frozenset((
     "bias_k", "bias_v", "weight_orig", "weight_mask", "bias_orig", "bias_mask", "weight_g", "weight_v", "inv_freq",
 ))
 _WORD_BREAKS = re.compile(r"[^a-z0-9]+")
+# A name that says "data position": a data word at the start of a word, and after it nothing to the name's end but
+# a plural, a number and words for state or a count (`sampler_state_dict`, `sampler_epoch`, `dataloader_1`).
+_DATA_NAME = re.compile(
+    "(?<![a-z0-9])(?:" + "|".join(_DATA_WORDS) + r")s?\d*(?:[^a-z0-9]+(?:"
+    + "|".join(sorted({*_STATE_WORDS, *_COUNTER_KEYS, "position"})) + r"|\d+))*[^a-z0-9]*$")
 
 
 def _last_word(name: str) -> str | None:
@@ -1715,14 +1719,18 @@ def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None, *,
     A name is matched by its last dotted part, so a parameter path inside a model's state
     dict (`model.resampler.weight`) is never taken for a sampler or an RNG state.
 
-    A name says the entry is the data position only where one of `_DATA_WORDS` begins at the
-    name's start or after a character that is no letter or digit (`sampler`, `batch_sampler`,
-    `sampler_epoch`, `train_dataloader`): a data word inside a longer word names something
-    else (`upsampler`, `perceiver_resampler`, `metadata_state`), so a name written without a
-    break (`batchsampler`) is not taken either. And never where the entry is a model's state
-    (`_model_state`): a module's weights saved under `dataset_proj`, or under `sampler`
-    itself, are the model's and show nothing of where the data stood. A reader's `data_key`
-    or `data_state` and a mapping's `samples_seen` say so whatever the name."""
+    A name says the entry is the data position only where one of `_DATA_WORDS` is the thing
+    it names (`_DATA_NAME`). The word begins at the name's start or after a character that is
+    no letter or digit (`sampler`, `batch_sampler`, `train_dataloader`): a data word inside a
+    longer word names something else (`upsampler`, `perceiver_resampler`, `metadata_state`),
+    so a name written without a break (`batchsampler`) is not taken either. And nothing
+    follows it to the name's end but a plural, a number and words for state or a count
+    (`sampler_state_dict`, `sampler_epoch`, `data_position`): followed by any other word the
+    name is of something else (`dataset_proj`, `dataset_name`, `dataloader_kwargs`), whatever
+    the entry holds, a tensor, a number or a mapping. And never where the entry is a model's
+    state (`_model_state`): a module's weights saved under `sampler` itself are the model's
+    and show nothing of where the data stood. A reader's `data_key` or `data_state` and a
+    mapping's `samples_seen` say so whatever the name."""
     name = key.rsplit(".", 1)[-1].lower()
     if isinstance(value, (list, tuple)) and value and all(isinstance(v, Mapping) for v in value):
         found = [_classify(key, v, plan, counter=counter) for v in value]
@@ -1735,7 +1743,7 @@ def _classify(key: str, value: Any, plan: _CheckpointReaders | None = None, *,
         return None
     data_name = not counter and any(word in name for word in _DATA_WORDS)
     if data_name:
-        data_name = _DATA_WORD_START.search(name) is not None and not (
+        data_name = _DATA_NAME.search(name) is not None and not (
             isinstance(value, Mapping) and _model_state(name, value))
     if isinstance(value, Mapping):
         if "state" in value and "param_groups" in value:
@@ -1790,8 +1798,9 @@ def checkpoint_manifest(state: Mapping[str, Any], *, checkpoint_readers: Any = N
     of tensors (with any module's `_extra_state` entries) when its name or its keys say it is a
     model's (`_model_state`: a cache of tensors is not); RNG states and a data position by
     the last dotted part of their names (`rng`, `random`;
-    `dataloader`, `sampler`, ... where the word begins a word of the name and the entry is no
-    model's state: `_classify`) or keys recognised by the selected readers. A mapping that is
+    `dataloader`, `sampler`, ... where the word begins a word of the name, only words for
+    state or a count follow it and the entry is no model's state: `_classify`) or keys
+    recognised by the selected readers. A mapping that is
     none of these is looked into once, so `{"training": {"optimizer": ...}}` is found too.
     Integer counters such as `step`, `global_step` and `epoch` are listed as `counters`.
     No tensor is read except one-element ones (an optimizer's step, a scaler's scale).
