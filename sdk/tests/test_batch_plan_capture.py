@@ -1037,6 +1037,37 @@ def test_what_a_loop_states_of_a_prefetched_microbatch_wins_over_what_its_loader
     ], "the stream gave a whole batch, so fewer rows stated for it do not prove that the stream ended"
 
 
+@pytest.mark.parametrize("workers,samples,rows,updates,ended,found", [
+    (0, 40, 4, [2, 1], False, ("unavailable", "unavailable")),
+    (0, 6, 4, [2, 1], True, ("matched", "matched")),
+    (2, 64, 8, [2, 2, 2, 2], False, ("matched", "mismatch")),
+    (2, 4, 8, [2], True, ("matched", "matched")),
+], ids=["no worker, left early", "no worker, ended", "2 workers, left early", "2 workers, ended"])
+def test_half_a_stream_s_batch_is_no_proof_that_the_stream_ended(tmp_path, workers, samples, rows, updates, ended,
+                                                                 found):
+    """A stream's loader gives a short batch only where a worker's share ends. A loop that cuts each batch in two and
+    states two rows for each half says nothing of that, so only its own `pass_end` excuses a short update."""
+    path = tmp_path / "plan.rank0.jsonl"
+    _, session = start({**FLUSH, "rows": rows}, sink=tq.JsonlSink(path))
+    loader = DataLoader(Texts(samples), batch_size=4, num_workers=workers)
+    passed = session.loader_pass(loader)
+    halves = (half for batch in loader for half in batch["input_ids"].split(2))
+    stated = [[{"rows": 2}] * count for count in updates]
+    if ended:
+        stated[-1][-1] = {"rows": 2, "pass_end": True}
+    for update in stated:
+        for said, half in zip(update, halves):
+            passed.data(inputs={"input_ids": half}, batch_units=said)
+        session.step()
+    session.close()
+    assert (next(halves, None) is None) is ended, "the stream has more to give wherever the loop left it early"
+    written = [r["batch_units"] for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
+    assert [sum(g["n"] for g in held["groups"]) for held in written] == updates
+    assert any("end" in g for held in written for g in held["groups"]) is ended
+    held = states(path)
+    assert (held["grouping"], held["units"]) == found
+
+
 NOTE = _batch_plan.BatchNote("loader:9", 4, 4, 4, True)
 
 

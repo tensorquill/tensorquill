@@ -1593,3 +1593,52 @@ def test_a_loader_pass_reads_nothing_once_its_session_closed_or_stopped(end):
     records = [r for r in sink.records if "step" in r]
     assert all(r["data"]["batches"] == 1 and "ended" not in r["batch_units"] for r in records)
     assert len(records) == 1 or end == "stop"
+
+
+def _groups_of(loader, notes):
+    """The group of each step that notes one microbatch of `loader`, given as (its indices, its batch). A warning is an
+    error."""
+    sink, session = _planned_session()
+    passed = session.loader_pass(loader)
+    for indices, batch in notes:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            passed.data(indices, inputs=batch)
+        session.step()
+    session.close()
+    return [group for r in sink.records if "step" in r for group in r["batch_units"]["groups"]]
+
+
+def test_indices_are_no_rows_of_a_batch_whose_tensor_holds_another_number_of_samples():
+    """`default_collate` returns text as it is, so a batch may begin with a member that has no shape. Its tensor is a
+    meta one: it has a shape, and reading a value raises."""
+    x = torch.zeros(3, device="meta")
+    for samples in ([{"name": name, "x": x} for name in "ab"], [(name, x) for name in "ab"],
+                    [{"about": {"name": name}, "x": x} for name in "ab"]):
+        loader = DataLoader(_ListDataset(samples), batch_size=2)
+        [batch] = loader
+        first, last = batch.values() if isinstance(batch, dict) else batch
+        assert not hasattr(first, "shape") and last.shape == (2, 3)
+        groups = _groups_of(loader, [([0, 1, 2, 3], batch), ([0, 1], batch)])
+        assert [(g["indices"], g["rows"]) for g in groups] == [(4, None), (2, 2)]
+
+
+def test_a_batch_that_holds_itself_is_read_a_bounded_number_of_times():
+    """Its 20th reading raises, so a walk without a bound fails here and does not hang. The microbatch is still counted,
+    and a tensor inside healthy containers is still found."""
+    class Endless(list):
+        calls = 0
+
+        def __iter__(self):
+            self.calls += 1
+            if self.calls >= 20:
+                raise AssertionError("read without a bound")
+            return super().__iter__()
+
+    endless = Endless()
+    endless.append(endless)
+    healthy = {"inputs": [{"x": torch.zeros(2, 3, device="meta")}]}
+    loader = DataLoader(_ListDataset([{}] * 4), batch_size=2)
+    bad, other, same = _groups_of(loader, [([0, 1], endless), ([0, 1, 2, 3], healthy), ([0, 1], healthy)])
+    assert endless.calls < 20
+    assert (bad["n"], bad["indices"]) == (1, 2) and (other["rows"], same["rows"]) == (None, 2)
