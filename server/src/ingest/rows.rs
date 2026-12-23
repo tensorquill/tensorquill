@@ -11,7 +11,7 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use arrow::array::{Array, BooleanBuilder, Int32Array, Int64Array, StringArray};
+use arrow::array::{Array, BooleanArray, BooleanBuilder, Int32Array, Int64Array, StringArray};
 use arrow::compute::filter_record_batch;
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
@@ -338,8 +338,8 @@ fn refuse_negative_steps(batch: &RecordBatch) -> Result<(), Status> {
     }
 }
 
-/// Validate the whole batch before placement, but only copy a run when it is taken.
-/// A slice kept in a buffer would hold every other run's bytes until the buffer flushed.
+/// Validate the whole batch before placement. Borrow each run until the preceding one has been
+/// stored, then copy only the rows the buffer keeps so they do not pin the other runs.
 #[derive(Default)]
 pub(super) struct AttemptRuns {
     pub(super) batch: Option<RecordBatch>,
@@ -347,12 +347,12 @@ pub(super) struct AttemptRuns {
 }
 
 impl Iterator for AttemptRuns {
-    type Item = Result<(i64, RecordBatch), Status>;
+    type Item = (i64, RecordBatch);
 
     fn next(&mut self) -> Option<Self::Item> {
         let batch = self.batch.as_ref()?;
         let Some(attempts) = batch.column_by_name("attempt") else {
-            return Some(Ok((0, self.batch.take()?)));
+            return Some((0, self.batch.take()?));
         };
         let attempts = attempts
             .as_any()
@@ -363,13 +363,11 @@ impl Iterator for AttemptRuns {
             .next()?;
         let attempt = run[0];
         if run.len() == batch.num_rows() {
-            return Some(Ok((attempt, self.batch.take()?)));
+            return Some((attempt, self.batch.take()?));
         }
-        let end = self.start + run.len();
-        let rows = (self.start..end).collect::<Vec<_>>();
-        self.start = end;
-        let copy = crate::proof::take_rows(batch, &rows).map_err(Status::internal);
-        Some(copy.map(|rows| (attempt, rows)))
+        let slice = batch.slice(self.start, run.len());
+        self.start += run.len();
+        Some((attempt, slice))
     }
 }
 
@@ -449,13 +447,13 @@ pub(super) fn refuse_other_ranks<'a>(
     Ok(())
 }
 
-/// The kept rows of a batch, their first and last step, the steps of the rows not kept, and those rows' places in
+/// The mask of rows to keep, their first and last step, the steps of the rows not kept, and those rows' places in
 /// the batch as given (for the proof, `ingest/proving.rs`).
-type NewRows = (RecordBatch, i64, i64, Vec<i64>, Vec<usize>);
+type NewRows = (BooleanArray, i64, i64, Vec<i64>, Vec<usize>);
 
-/// Drops rows whose step is not above `watermark` or above the rows before them. Returns
-/// the kept rows with their first and last step, and the step of every row dropped, in order.
-pub(super) fn keep_new_rows(batch: RecordBatch, watermark: Option<i64>) -> Result<NewRows, Status> {
+/// Marks rows whose step exceeds both `watermark` and every earlier step. The mask lets the
+/// writer wait for space without holding a filtered copy of the batch.
+pub(super) fn keep_new_rows(batch: &RecordBatch, watermark: Option<i64>) -> Result<NewRows, Status> {
     fn column<'a, T: 'static>(batch: &'a RecordBatch, name: &str) -> Result<&'a T, Status> {
         batch
             .column_by_name(name)
@@ -463,8 +461,8 @@ pub(super) fn keep_new_rows(batch: RecordBatch, watermark: Option<i64>) -> Resul
             .and_then(|column| column.as_any().downcast_ref::<T>())
             .ok_or_else(|| Status::invalid_argument(format!("column `{name}` is missing, null or of the wrong type")))
     }
-    let steps: &Int64Array = column(&batch, "step")?;
-    column::<Int32Array>(&batch, "schema_version")?;
+    let steps: &Int64Array = column(batch, "step")?;
+    column::<Int32Array>(batch, "schema_version")?;
     let mut mark = watermark;
     let mut first = None;
     let mut discarded = Vec::new();
@@ -481,23 +479,21 @@ pub(super) fn keep_new_rows(batch: RecordBatch, watermark: Option<i64>) -> Resul
         }
         keep.append_value(new);
     }
-    let keep = keep.finish();
-    let batch = if keep.true_count() == batch.num_rows() {
-        batch
-    } else {
-        filter_record_batch(&batch, &keep).map_err(|error| Status::internal(error.to_string()))?
-    };
-    Ok((batch, first.unwrap_or(0), mark.unwrap_or(0), discarded, discarded_rows))
+    Ok((
+        keep.finish(),
+        first.unwrap_or(0),
+        mark.unwrap_or(0),
+        discarded,
+        discarded_rows,
+    ))
 }
 
-/// The kept scalar-only rows of a batch, their first and last `seq`, how many were not kept, and their places in the
+/// The mask of scalar-only rows to keep, their first and last `seq`, how many were not kept, and their places in the
 /// batch as given.
-type NewSeqs = (RecordBatch, i64, i64, u64, Vec<usize>);
+type NewSeqs = (BooleanArray, i64, i64, u64, Vec<usize>);
 
-/// Drops scalar-only rows whose `seq` is not above `watermark` or above the rows before them
-/// (`WAVE_AL_CONTRACT.md` section 4.5), as `keep_new_rows` drops step rows by their step. Returns the
-/// kept rows with their first and last `seq`, and how many were dropped.
-pub(super) fn keep_new_seqs(batch: RecordBatch, watermark: Option<i64>) -> Result<NewSeqs, Status> {
+/// Marks scalar-only rows by their `seq` as `keep_new_rows` marks step rows by their step.
+pub(super) fn keep_new_seqs(batch: &RecordBatch, watermark: Option<i64>) -> Result<NewSeqs, Status> {
     let seqs = batch
         .column_by_name(SEQ_COLUMN)
         .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
@@ -519,11 +515,11 @@ pub(super) fn keep_new_seqs(batch: RecordBatch, watermark: Option<i64>) -> Resul
         }
         keep.append_value(new);
     }
-    let keep = keep.finish();
-    let batch = if keep.true_count() == batch.num_rows() {
-        batch
-    } else {
-        filter_record_batch(&batch, &keep).map_err(|error| Status::internal(error.to_string()))?
-    };
-    Ok((batch, first.unwrap_or(0), mark.unwrap_or(0), discarded, discarded_rows))
+    Ok((
+        keep.finish(),
+        first.unwrap_or(0),
+        mark.unwrap_or(0),
+        discarded,
+        discarded_rows,
+    ))
 }

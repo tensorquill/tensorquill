@@ -422,6 +422,8 @@ struct StreamTally {
 #[derive(Default)]
 struct InHand {
     charge: Reservation,
+    /// Metadata can outlive every row, including during a manifest write.
+    metadata: Reservation,
     /// The bytes charged for its rows so far.
     rows: usize,
 }
@@ -1060,15 +1062,19 @@ impl Ingest {
     /// Whether a stream may read the message after the batch it is taking: when the quota has room for the batch, a
     /// message of `bytes`, which is then charged to it but for what its rows already are, and for a message of that
     /// size after it, charged once read (lane S2).
-    fn room_ahead(&self, bytes: usize, tally: &StreamTally) -> bool {
+    fn room_ahead(&self, bytes: usize, metadata: usize, tally: &StreamTally) -> bool {
         let mut in_hand = locked(&tally.in_hand);
-        let owed = bytes.saturating_sub(in_hand.rows);
+        let owed = bytes.saturating_sub(in_hand.rows).max(metadata);
         let most = self.config.quota_bytes.checked_sub(owed + bytes);
         let room = most.is_some_and(|most| self.take_room(owed, most, None));
         if room {
             in_hand.charge = Reservation {
                 used: Some(self.used.clone()),
-                bytes: owed,
+                bytes: owed - metadata,
+            };
+            in_hand.metadata = Reservation {
+                used: Some(self.used.clone()),
+                bytes: metadata,
             };
         }
         room

@@ -240,23 +240,19 @@ impl Ingest {
                 .ok_or_else(|| Status::invalid_argument("the first message needs a FlightDescriptor"))?;
             let inner = &message.inner;
             let allowance = inner.data_header.len() + inner.data_body.len() + inner.app_metadata.len();
+            // Avoid keeping either the aligned body or its transport frame alive through the metadata.
+            let metadata = inner.app_metadata.to_vec();
+            drop(message.inner);
             let _in_hand = TakenWhole(tally);
             let mut armed = false;
-            let take = self.take_batch(
-                key,
-                Some(stream_id),
-                &mut source,
-                batch,
-                &message.inner.app_metadata,
-                ack,
-            );
+            let take = self.take_batch(key, Some(stream_id), &mut source, batch, &metadata, ack);
             tokio::pin!(take);
             let (declares, end) = loop {
                 tokio::select! {
                     biased;
                     taken = &mut take => break taken?,
                     _ = tokio::time::sleep(Duration::from_millis(20)), if queued.is_none() && !ended && !armed => {
-                        armed = self.room_ahead(allowance, tally);
+                        armed = self.room_ahead(allowance, metadata.len(), tally);
                     }
                     next = stream.next(), if queued.is_none() && !ended && armed => match next {
                         None => ended = true,
