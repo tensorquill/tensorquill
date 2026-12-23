@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+import weakref
 from collections.abc import Sized
 from pathlib import Path
 
@@ -782,6 +783,141 @@ def test_a_fetch_override_finds_a_length_only_where_its_iterator_has_one(tmp_pat
     else:
         rows = None if prepared else 2  # with no `input_ids`, only PyTorch's own `DataLoader` shows them
         assert groups(records) == [[(1, rows, False)], [(1, rows, True)]]
+
+
+REFS_OR_PLAN = pytest.mark.parametrize("options", [{"batch_refs": True}, {"batch_plan": {"microbatches": 1}}],
+                                       ids=["refs", "plan"])
+
+
+def _train_drawn(tmp_path, dataset, draw, options):
+    """Two passes of three batches, trained by a Trainer whose `get_batch_samples` gives what `draw(iterator, asked)`
+    takes from its iterator: without the callback, with capture off, and with capture on. Returns what each model was
+    given, by the first token of each example, with its final weights, and the records of the last."""
+    runs, sink = [], tensorquill.MemorySink()
+
+    class Reading(Embedded):
+        def forward(self, input_ids, labels=None):
+            runs[-1][0].append(input_ids[:, 0].tolist())
+            return super().forward(input_ids, labels)
+
+    class Drawing(transformers.Trainer):
+        def get_batch_samples(self, epoch_iterator, num_batches, *args, **kwargs):
+            given = draw(epoch_iterator, num_batches)
+            return super().get_batch_samples(iter(given), num_batches, *args, **kwargs)
+
+    for callbacks in ([], [TensorQuillCallback(enabled=False, **options)],
+                      [TensorQuillCallback(sink=sink, quiet=True, **options)]):
+        torch.manual_seed(0)
+        runs.append(([], Reading()))
+        args = transformers.TrainingArguments(output_dir=str(tmp_path), num_train_epochs=2, save_strategy="no",
+                                               per_device_train_batch_size=2, remove_unused_columns=False,
+                                               report_to="none", disable_tqdm=True, use_cpu=True)
+        Drawing(model=runs[-1][1], args=args, train_dataset=dataset, callbacks=callbacks).train()
+    return ([(given, model.net.weight.tolist()) for given, model in runs],
+            [r for r in sink.records if r.get("seq") is None])
+
+
+def _assert_draws(records, given, places, options):
+    """Each record has the indices and the place its batch was drawn with, and an end only at a pass's last place."""
+    assert [r["data"].get("batch_hash") for r in records] == [tensorquill.batch_hash(drawn) for drawn in given]
+    if "batch_refs" in options:
+        assert [r["data"]["microbatches"][0].get("ref") for r in records] == [
+            {"indices": drawn, "batch_index": at} for drawn, at in zip(given, places, strict=True)]
+    else:
+        assert groups(records) == [[(1, 2, at == 2)] for at in places]
+
+
+@REFS_OR_PLAN
+def test_an_override_that_refers_weakly_to_its_iterator_is_shown_one_a_pass(tmp_path, options):
+    """The override keeps one batch ahead. It tells a new pass by an iterator that is not the one it refers to weakly,
+    and lets go of what it kept there. With capture it must tell the same passes and so train every batch, and nothing
+    may hold the iterator once training is over."""
+    seen, ahead, same = [lambda: None], [], []
+
+    def draw(iterator, asked):
+        same.append(seen[0]() is iterator)
+        if not same[-1]:
+            seen[0] = weakref.ref(iterator)
+            ahead.clear()
+        ahead.extend(itertools.islice(iterator, asked + 1 - len(ahead)))
+        given, ahead[:] = ahead[:asked], ahead[asked:]
+        return given
+
+    runs, records = _train_drawn(tmp_path, Text(6), draw, options)
+    fetches = len(same) // 3
+    assert same[:fetches].count(False) == 2 and same == same[:fetches] * 3
+    assert sorted(itertools.chain(*runs[0][0])) == sorted([*range(6)] * 2) and runs == runs[:1] * 3
+    assert seen[0]() is None
+    _assert_draws(records, runs[0][0], [0, 1, 2] * 2, options)
+
+
+@REFS_OR_PLAN
+@pytest.mark.parametrize("held", [0, 1], ids=["at its fetch", "a fetch later"])
+def test_a_drawn_batch_that_a_column_was_taken_out_of_keeps_its_draw(tmp_path, held, options):
+    """The override takes out `sample_id`, which the model has no argument for. The batch is still the object that was
+    drawn, with the tokens and labels it was drawn with, trained at its own fetch or held for the next one. The column
+    says which samples it is made of."""
+    class Numbered(Text):
+        def __getitem__(self, index):
+            return {**super().__getitem__(index), "sample_id": torch.tensor(index)}
+
+    waiting, taken = [], []
+
+    def draw(iterator, asked):
+        for batch in itertools.islice(iterator, asked + held - len(waiting)):
+            taken.append(batch.pop("sample_id").tolist())
+            waiting.append(batch)
+        given, waiting[:] = waiting[:asked], waiting[asked:]
+        return given
+
+    runs, records = _train_drawn(tmp_path, Numbered(6), draw, options)
+    assert len(runs[0][0]) == 6 and runs == runs[:1] * 3 and taken == runs[0][0] * 3
+    _assert_draws(records, runs[0][0], [0, 1, 2] * 2, options)
+
+
+def _joined_in_place(held):
+    """A fetch's batches as the first one's own object, with the rows of each."""
+    for batch in held[:1]:
+        batch.update(_joined(held)[0])
+    return held[:1]
+
+
+def _replaced_in_place(held):
+    """A fetch's own batches, each with its labels and with other tokens than it was drawn with."""
+    for batch in held:
+        batch["input_ids"] = batch["input_ids"].flip(0)
+    return held
+
+
+@pytest.mark.parametrize("fetched,rows", [(_joined_in_place, 4), (_replaced_in_place, 2)], ids=["joined", "replaced"])
+def test_a_drawn_batch_given_other_values_in_place_has_no_draw(tmp_path, fetched, rows):
+    """The object is the one that was drawn, but what it holds is not. It has its own counts, without the indices and
+    the place of the draw, and its pass is not said to end."""
+    records, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=fetched, **PLANNED)
+    assert len(records) == 32 // rows and _ended(records) == []
+    for record in records:
+        data, [group] = record["data"], record["batch_units"]["groups"]
+        assert (data["batches"], data["input_tokens"]) == (1, 3 * rows)
+        assert (group["n"], group["rows"], group["indices"]) == (1, rows, None)
+        assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+
+
+@REFS_OR_PLAN
+def test_a_batch_that_an_override_lets_go_is_freed_and_lends_its_draw_to_no_other(tmp_path, options):
+    """The override lets go of the first batch of each fetch and trains the next. The first is freed before that fetch
+    is over, as it is without capture, and the next has the indices and the place of its own draw. A pass's last batch
+    is let go, so no end is said."""
+    freed = []
+
+    def draw(iterator, asked):
+        let_go = [weakref.ref(batch["input_ids"]) for batch in itertools.islice(iterator, 1)]
+        given = list(itertools.islice(iterator, asked))
+        freed.extend(ref() is None for ref in let_go)
+        return given
+
+    runs, records = _train_drawn(tmp_path, Text(6), draw, options)
+    assert freed == [True] * 12 and runs == runs[:1] * 3
+    _assert_draws(records, runs[0][0], [1, 1], options)
 
 
 def test_trainer_observed_checkpoint_destination(tmp_path):
