@@ -449,6 +449,37 @@ export const tests = {
     }
   }),
 
+  "an incident counted only in the summary keeps checks uncertain until the reads agree": onOpenPage(async (page) => {
+    for (const [at, first] of [NAN, null].entries()) {
+      const run = "summary-ahead-" + at;
+      let current = false;
+      const facts = { attempt: 1, last_step: 9, steps: 10, rebuilds: 0 };
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        const body = runAnswers(run, { state: "finished", runState: "unhealthy", incidents: current ? [NAN] : [],
+          summary: { incidents: { invariant: 1 }, first_incident: current ? NAN : first }, report: facts })(path);
+        if (path.endsWith("/" + run)) body.ranks[0].report = { ...facts, incidents: 1 };
+        return body;
+      });
+      const list = await page.open({ view: "runs" }, { polls: false });
+      const { shell, main, text } = await page.open({ view: "run", run }, { polls: false });
+      const lists = () => main.querySelector(".checked-lists").children;
+      check(!lists()[1].textContent.includes("non_finite"), lists()[1].textContent);
+      check(lists()[2].textContent.includes("non_finite"), lists()[2].textContent);
+      equal(main.querySelectorAll(".stroke-clear").length, 0);
+      check(!text(".facts").includes("up to date"), text(".facts"));
+      check(!list.text(".headline").startsWith("No run needs a look"), list.text(".headline"));
+      equal(shell.shown().live && list.shell.shown().live, true);
+      current = true;
+      await shell.refresh();
+      await list.shell.refresh();
+      equal(shell.shown().live || list.shell.shown().live, false);
+      check(lists()[0].textContent.includes("non_finite"), lists()[0].textContent);
+      check(lists()[1].textContent.includes("grad_spike"), lists()[1].textContent);
+      equal(list.text(".headline"), "1 of 1 run needs a look.");
+    }
+  }),
+
   "a report arriving after the first draw can restart the incident read": onOpenPage(async (page) => {
     const run = "late-incident-report";
     const answer = runAnswers(run, { state: "finished", incidents: [NAN] });
@@ -501,6 +532,8 @@ export const tests = {
       const listed = () => ({ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: judge.status ? 1 : 2, incidents: {} });
       page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [listed()] } : runAnswers(run, { state: "finished", ranks: [0, 1], ...judge })(path));
       const { shell, text } = await page.open({ view, run, key: L.incidentKeys(seen)[0] });
+      if (view === "run") check(text(".verdict").includes("comparison"), text(".verdict"));
+      if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
       judge = { incidents: [...seen, twice], runState: "unhealthy" };
       const [place, said] = news[view];
       await page.until(() => said.test(text(place)), () => "the judge has compared the ranks since the run finished, and they drew one batch twice; the open " + view +
@@ -537,6 +570,48 @@ export const tests = {
       check(/Unhealthy|needs a look|NaN/.test(main.textContent), view + " missed the late incident");
       check(!asked.some((path) => path.endsWith("/1000/report")), "read an omitted report");
     }
+  }),
+
+  "a new comparison mark extends the wait only until ten minutes without progress": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "comparison-wait-" + view;
+      const covers = { 0: [1, 9] };
+      page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] }
+        : runAnswers(run, { state: "finished", ranks: [0, 1], status: { replica: { covers } } })(path));
+      const at = (minutes, body) => atFixedClock(NOW + minutes * 60000, body);
+      const { shell, main } = await at(0, () => page.open({ view, run }, { polls: false }));
+      covers[1] = [1, 4];
+      await at(9, () => shell.refresh());
+      await at(11, () => shell.refresh());
+      equal(shell.shown().live, true, view + " two minutes after a comparison");
+      await at(19, () => shell.refresh());
+      equal(shell.shown().live, false, view + " ten minutes without further progress");
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+    }
+  }),
+
+  "a live neighbor cannot keep a finished run's unresolved details on every poll": onOpenPage(async (page) => {
+    const run = "comparison-overdue";
+    let through = 8;
+    const listed = (run_id, state) => ({ run_id, state, last_step: 9, ranks: 1, status_written_ms: 1 });
+    const asked = page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return { runs: [listed(run, "finished"), listed("still-live", "active")] };
+      if (path.startsWith("./v1/runs/still-live")) return runAnswers("still-live")(path);
+      return runAnswers(run, { state: "finished", status: { replica: { covers: { 0: [1, through] } } } })(path);
+    });
+    const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+    const { shell, text } = await at(0, () => page.open({ view: "runs" }, { polls: false }));
+    await at(595, () => shell.refresh());
+    await at(600, () => shell.refresh());
+    asked.length = 0;
+    for (let seconds = 605; seconds <= 650; seconds += 5) await at(seconds, () => shell.refresh());
+    equal(shell.shown().live, true);
+    equal(text(".headline"), "No run is known to need a look, but of 2 runs 1 is not judged whole.");
+    equal(asked.filter((path) => path.startsWith("./v1/runs/" + run)).length, 0, "detail reads after the wait");
+    through = 9;
+    await at(665, () => shell.refresh());
+    equal(text(".headline"), "No run needs a look. 2 runs, 1 live.");
   }),
 
   "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
@@ -891,6 +966,42 @@ export const tests = {
     equal(shell.shown().live, false);
   }),
 
+  "a relist that replaces a run without changing the count stays partial until a fresh read": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 1002 }, (_, n) => ({ run_id: "swapped-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 2000 - n, incidents: {} }));
+    let moves = 0;
+    const reads = page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) {
+        const run = path.split("/")[3];
+        return runAnswers(run, { state: "finished", incidents: run === "swapped-1000" && moves === 2 ? [NAN] : [] })(path);
+      }
+      // The timestamps are distinct, so each one identifies a position in the server's ordering.
+      const query = new URLSearchParams(path.split("?")[1]);
+      const before = Number(query.get("page_token"));
+      const limit = Number(query.get("limit"));
+      if (moves === 0 && before === 1001) {
+        runs.unshift({ ...runs.pop(), status_written_ms: 2001 });
+        moves++;
+      } else if (moves === 1 && before === 1002) {
+        runs.unshift({ ...runs.pop(), status_written_ms: 2002, incidents: { invariant: 1 } });
+        moves++;
+      }
+      const after = runs.filter((row) => !before || row.status_written_ms < before);
+      return { runs: after.slice(0, limit), next_page_token: after.length > limit ? String(after[limit - 1].status_written_ms) : null };
+    });
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    for (let n = 0; n < 10; n++) await main.querySelector(".more").listeners.click[0]();
+    equal(moves, 2);
+    check(text(".headline").includes("the listing changed"), text(".headline"));
+    equal(shell.shown().live, true);
+    reads.length = 0;
+    await shell.refresh();
+    equal(text(".headline"), "1 of 1,002 runs needs a look.");
+    equal(new Set(Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent)).size, 1002);
+    equal(reads.filter((path) => path.startsWith("./v1/runs?")).length, 2);
+    equal(shell.shown().live, false);
+  }),
+
   "a failed relist keeps its warning and retry even when the opening details arrive later": onOpenPage(async (page) => {
     for (const opening of [false, true]) {
       page.serve(() => ({ runs: [] }));
@@ -1148,7 +1259,7 @@ export const tests = {
     for (const [run, options, reads, headline] of [
       ["asked-each", {}, 3, "No run needs a look. 1 run, 0 live."],
       ["asked-one", { status: { replica: { covers, made_with: { loss_weighting: 1 } } } }, 1, "No run needs a look. 1 run, 0 live."],
-      ["asked-uncovered", { status: { replica: { covers: { 0: [1, 9] }, made_with: { loss_weighting: 1 } } } }, 3, "No run needs a look. 1 run, 0 live."],
+      ["asked-uncovered", { status: { replica: { covers: { 0: [1, 9] }, made_with: { loss_weighting: 1 } } } }, 3, "No run is known to need a look, but of 1 run 1 is not judged whole."],
       ["asked-older", { report: { checked: [] } }, 1, "No run is known to need a look, but of 1 run 1 is not judged whole."],
       ["asked-look", { incidents: [NAN], runState: "unhealthy" }, 0, "1 of 1 run needs a look."],
       ["asked-behind", { judged: 5 }, 0, "No run is known to need a look, but of 1 run 1 is not judged whole."],
@@ -1167,6 +1278,32 @@ export const tests = {
     equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
     busy = false;
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
+  }),
+
+  "a comparison missing a rank cannot clear the run or its listing": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "comparison-partial-" + view;
+      const covers = { 0: [1, 9] };
+      const asked = page.serve((path) => path.startsWith("./v1/runs?")
+        ? { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] }
+        : runAnswers(run, { state: "finished", ranks: [0, 1], status: { replica: { covers, made_with: { loss_weighting: 1 } } } })(path));
+      const { shell, main, text } = await page.open({ view, run }, { polls: false });
+      if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
+      else {
+        check(text(".verdict").includes("comparison"), text(".verdict"));
+        check(!text(".facts").includes("up to date"), text(".facts"));
+      }
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+      equal(shell.shown().live, true);
+      covers[1] = [1, 9];
+      asked.length = 0;
+      await shell.refresh();
+      if (view === "runs") {
+        equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+        equal(asked.filter((path) => path.endsWith("/report")).length, 1);
+      } else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+      equal(shell.shown().live, false);
+    }
   }),
 
   "a comparison of other steps or attempts cannot stand in for unread reports": onOpenPage(async (page) => {

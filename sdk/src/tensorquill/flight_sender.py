@@ -1354,8 +1354,8 @@ class FlightSender:
                 if not answered.is_set():
                     if failure:
                         raise failure[0]
-                    raise ConnectionError(
-                        "the server did not answer the stream's first batch, so the saved offset was not used")
+                    reason = "the server did not answer the stream's first batch"
+                    raise ConnectionError(reason + (", so the saved offset was not used" if probing else ""))
 
             def check_file_order(batch: Any, end: int) -> None:
                 nonlocal first_session

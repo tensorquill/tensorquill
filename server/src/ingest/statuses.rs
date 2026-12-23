@@ -35,8 +35,9 @@ impl Ingest {
     /// Takes up the watching of every run a stopped server left unfinished, from the
     /// `watchdog.json` it wrote last, before this server serves any stream (see `watchdog`
     /// for what is carried and the rules). One listing of `runs/` and one small read per run,
-    /// 32 at a time. A settled run needs another pass only if stored judge reports could not
-    /// be read at the previous pass. A run whose status
+    /// 32 at a time. One listing of watchdog-recheck/ identifies finished or abandoned runs
+    /// reopened with recording off. Settled runs with unreadable judge reports also get
+    /// another pass when recording and intake are on. A run whose status
     /// cannot be used is logged and watched afresh when its ranks connect. What a server killed
     /// before its next status had not written is read from the store too: the ranks of an unfinished
     /// run its status does not name, and every rank of a run with no status (with the status file
@@ -47,6 +48,7 @@ impl Ingest {
     /// error means the store could not be listed.
     pub async fn restore_watchdog(&self) -> Result<usize, crate::storage::Error> {
         let runs = self.storage.list_runs().await?;
+        let marked = self.storage.statuses_to_recheck().await?;
         let documents: Vec<_> = futures::stream::iter(runs)
             .map(|run_id| async move {
                 let status = self.storage.read_status(&run_id).await;
@@ -66,7 +68,10 @@ impl Ingest {
                 locked(&self.statused).insert(run_id.clone());
             }
             match status {
-                Ok(Some(status)) => match self.watchdog.restore(&run_id, &status, now) {
+                Ok(Some(status)) => match self
+                    .watchdog
+                    .restore_status(&run_id, &status, now, marked.contains(&run_id))
+                {
                     Ok(true) => {
                         restored += 1;
                         taken_up.extend(self.watchdog.rank_keys(&run_id));
@@ -106,6 +111,7 @@ impl Ingest {
                 }
             }
         }
+        locked(&self.recheck).extend(marked);
         settled.sort_by_key(|(written_at, _, _)| *written_at);
         {
             let mut let_go = locked(&self.let_go);
@@ -152,7 +158,7 @@ impl Ingest {
         if let Some(order) = self.storage.read_attempts(&key.0, key.1).await? {
             let has_end = order.end.is_some();
             self.watchdog.load_order(key, order, now);
-            if has_end {
+            if has_end || locked(&self.recheck).contains(&key.0) {
                 let parts = self.storage.newest_part(&key.0, key.1).await?;
                 self.watchdog.restore_end(key, parts.map(|parts| parts.newest), now);
             }
@@ -465,6 +471,11 @@ impl Ingest {
                 .await?;
         } else {
             self.storage.write_status(run_id, &status).await?;
+        }
+        if locked(&self.recheck).remove(run_id) {
+            if let Err(error) = self.storage.status_rechecked(run_id).await {
+                crate::say_err!("tensorquill-server: rechecking {run_id} at the next start: {error}");
+            }
         }
         self.note_settled(run_id, &status, started);
         locked(&self.written).insert(run_id.to_string(), (signature, started));

@@ -88,7 +88,7 @@ export function signature(data) {
 }
 
 function build(data, route, live, known, expanded) {
-  const parts = checkedParts(data.reports, data.incidents, data.status);
+  const parts = checkedParts(data.reports, data.incidents, data.status, data.pending);
   const out = [freshness(data.summary.state, live, "", known.stale ? known.info : null, data.readsOn)];
   const verdict = verdictLines({ incidents: data.incidents, parts, first: data.first, last: data.last, ranks: data.ranks,
     status: data.status, omitted: data.summary.ranks_omitted, reading: data.reading, old: data.old, pending: data.pending });
@@ -195,7 +195,7 @@ function checkedPart(parts, data, known) {
   const readNote = known.fact(reportsReadNote(data.reading));
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
   const standing = clearStanding({ ranks: data.ranks, first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
-    reading: data.reading, stale: known.stale, count: clear });
+    reading: data.reading, pending: data.pending, stale: known.stale, count: clear });
   const bar = s("svg", { class: "checked-bar", role: "img", "aria-label": fired + " fired, " + standing.legend + ", " + off + " not checked",
     preserveAspectRatio: "none", viewBox: "0 0 1000 14" });
   let x = 0;
@@ -243,7 +243,7 @@ function factsPart(data, route, known, parts) {
     ["World size", typeof summary.world_size === "number" ? formatStep(summary.world_size) : "not recorded"],
     ["Latest attempt", started && started > 1e11 ? "started " + new Date(started).toLocaleString() + (attempts.length > 1 ? ", its first rank's" : "") : "unknown"],
     ["Steps stored", storedFact({ first: data.first, last: data.last, lastStep: summary.last_step, storedRank: data.storedRank })],
-    ["Judged through", known.fact(judgedFact({ parts, ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
+    ["Judged through", known.fact(judgedFact({ parts, pending: data.pending, ranks: data.ranks, judged: data.judged, last: data.last, omitted: data.summary.ranks_omitted }))],
   ];
   if (summary.project) facts.push(["Project", h("span", { class: "code" }, String(summary.project))]);
   if (summary.name) facts.push(["Name", h("span", { class: "code" }, String(summary.name))]);

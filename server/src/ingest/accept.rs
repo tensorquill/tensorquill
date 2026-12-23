@@ -712,6 +712,13 @@ impl Ingest {
             return Ok(());
         }
         let unreadable = |error: crate::storage::Error| Status::unavailable(format!("cannot read the store: {error}"));
+        if self.config.watchdog_interval.is_zero()
+            && locked(&self.statused).contains(&key.0)
+            && !locked(&self.recheck).contains(&key.0)
+        {
+            self.storage.recheck_status(&key.0).await.map_err(unreadable)?;
+            locked(&self.recheck).insert(key.0.clone());
+        }
         let order = match self.storage.read_attempts(&key.0, key.1).await.map_err(unreadable)? {
             Some(order) => order,
             None => {
@@ -729,16 +736,7 @@ impl Ingest {
 
     /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
     /// before a restart, or before the rank's last end), by the receipts and relocated lines in the attempt's ledger.
-    pub(super) async fn stored_before(
-        &self,
-        key: &Key,
-        attempt: i64,
-        source_id: Option<&str>,
-        began: Option<i64>,
-    ) -> Result<bool, Status> {
-        let (Some(source), Some(began)) = (source_id, began.filter(|began| *began > 0)) else {
-            return Ok(false);
-        };
+    async fn stored_before(&self, key: &Key, attempt: i64, source: &str, began: i64) -> Result<bool, Status> {
         let (run_id, rank) = key;
         let opened = async {
             let writer = Writer::of_this_process(&self.store_id().await?)?;
@@ -795,19 +793,6 @@ impl Ingest {
         let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
         if let Some((file, proof)) = file {
-            // A batch skipping an entire line or member has no source. It is still the same file.
-            if proof.source_id.is_some() && file.source != proof.source_id {
-                file.source.clone_from(&proof.source_id);
-                file.latest = None;
-                if let Some(newest) = order.newest() {
-                    if self
-                        .stored_before(key, newest, file.source.as_deref(), proof.start)
-                        .await?
-                    {
-                        file.latest = Some(newest);
-                    }
-                }
-            }
             let live = previous.filter(|&owner| {
                 locked(&self.streams).get(key).is_some_and(|streams| {
                     streams
@@ -815,9 +800,25 @@ impl Ingest {
                         .any(|open| open.counted && !open.replay && open.attempt == Some(owner))
                 })
             });
+            // A batch skipping an entire line or member has no source. It is still the same file.
+            if proof.source_id.is_some() && file.source != proof.source_id {
+                file.source.clone_from(&proof.source_id);
+                file.latest = None;
+                // A different file may have added sessions since this offset was saved.
+                // Recover the furthest place reached by this file, just as a replay from zero would.
+                if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
+                    for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
+                        if self.stored_before(key, entry.attempt, source, start).await? {
+                            file.latest = Some(entry.attempt);
+                            break;
+                        }
+                    }
+                }
+            }
+            // Only accepted rows use the hint. A batch may have skipped or dropped every row.
             let before = file
                 .before
-                .take()
+                .take_if(|(id, _)| !rows.is_empty() || file.source.as_ref().is_some_and(|source| source != id))
                 .filter(|(id, _)| Some(id) == file.source.as_ref())
                 .map(|(_, id)| id);
             changed |= order.place_file(rows, &mut file.latest, before, live, now_ms);

@@ -738,6 +738,115 @@ async fn a_returning_heartbeat_before_restart_lets_the_last_rank_finish_the_retr
 }
 
 #[tokio::test]
+async fn the_first_stream_after_a_restart_with_recording_off_still_starts_a_retry() {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "streams");
+    let first = start_over(store.clone(), config()).await;
+    for rank in 0..2 {
+        finished_rank(&first.ingest, run, rank, 2, ATTEMPT, 0).await;
+    }
+    drop(first);
+    let off = start_over(store.clone(), config()).await;
+    off.ingest.restore_watchdog().await.unwrap();
+    let mut messages = msgs_of(
+        run,
+        0,
+        batch_of(run, 0, RESUMED, 1..2),
+        &sized(run, 0, &(1..2), 20, RESUMED, 2),
+        true,
+    );
+    let end = json!({"state":"closed","outcome":"closed"});
+    messages.extend(msgs_of(
+        run,
+        0,
+        batch(run, 0..0),
+        &meta_of(run, 0, &(0..0), 20, RESUMED, Some(&end)),
+        false,
+    ));
+    assert!(put(&off.address, messages).await.1.is_none());
+    drop(off);
+
+    let again = with_judge(&store);
+    again.restore_watchdog().await.unwrap();
+    let status = &again.watchdog_statuses()[run];
+    assert_eq!(status["summary"], "active");
+    assert_eq!(status["ranks"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn enabling_recording_counts_only_ends_from_the_current_job() {
+    for (prefix, restart, recorded) in [
+        (false, false, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
+        let storage = Storage::new(store.clone(), "".into());
+        let first = if recorded { let_go_config() } else { config() };
+        let mut off = Ingest::new(Storage::new(store.clone(), "".into()), first);
+        if prefix {
+            for attempt in [40, 60, 80] {
+                finished_rank(&off, run, 1, 2, attempt, 0).await;
+            }
+        }
+        finished_rank(&off, run, 1, 2, 101, 0).await;
+        finished_rank(&off, run, 0, 2, 100, 0).await;
+        if recorded {
+            off.write_watchdog().await;
+        }
+        let before = storage.read_status(run).await.unwrap();
+        assert_eq!(
+            before.as_ref().map(|s| &s["summary"]),
+            recorded.then_some(&json!("finished"))
+        );
+        if restart {
+            drop(off);
+            off = Ingest::new(Storage::new(store.clone(), "".into()), config());
+            off.restore_watchdog().await.unwrap();
+        }
+        finished_rank(&off, run, 0, 2, 200, 9).await;
+        assert_eq!(off.watchdog_statuses()[run]["summary"], "active");
+        drop(off);
+        assert_eq!(storage.read_status(run).await.unwrap(), before);
+
+        let start = || {
+            Ingest::new(
+                Storage::new(store.clone(), "".into()),
+                IngestConfig {
+                    judge_intake: true,
+                    silent_floor: Duration::ZERO,
+                    ..let_go_config()
+                },
+            )
+        };
+        let again = start();
+        again.restore_watchdog().await.unwrap();
+        judge_rank(&again, run, 0, 200, 9, false).await;
+        judge_rank(&again, run, 1, 101, 0, false).await;
+        again.write_watchdog().await;
+        let status = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(status["summary"], "degraded");
+        assert_eq!(status["missing_ranks"], json!([1]));
+        assert_eq!(status["run_state"]["state"], "unknown");
+
+        drop(again);
+        let again = start();
+        again.restore_watchdog().await.unwrap();
+        again.write_watchdog().await;
+        let restored = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(restored["missing_ranks"], json!([1]));
+        assert_eq!(restored["run_state"]["state"], "unknown");
+
+        finished_rank(&again, run, 1, 2, 201, 9).await;
+        judge_rank(&again, run, 1, 201, 9, false).await;
+        again.write_watchdog().await;
+        let returned = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(returned["summary"], "finished");
+        assert_eq!(returned["run_state"]["state"], "healthy");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
     let storage = Storage::new(store.clone(), "".into());

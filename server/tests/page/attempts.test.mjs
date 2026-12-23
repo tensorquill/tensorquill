@@ -112,8 +112,10 @@ function fakeServer(options) {
     const answer = (status, body) => ({ ok: status === 200, status, json: async () => body });
     if (parts.length === 3) return answer(200, { run_id: "r", state: "finished", last_step: 9, ranks: options.ranks(), world_size: null });
     if (parts[3] === "status") {
-      return answer(200, { run_state: { state: "healthy", reasons: [] },
-        ranks: options.ranks().map((rank) => ({ rank: rank.rank, attempt: rank.attempt, state: rank.state, last_step: rank.last_step })) });
+      const ranks = options.ranks();
+      const covers = Object.fromEntries(ranks.map(({ rank, report }) => [rank, [report.attempt, report.last_step]]));
+      return answer(200, { run_state: { state: "healthy", reasons: [] }, replica: { covers },
+        ranks: ranks.map((rank) => ({ rank: rank.rank, attempt: rank.attempt, state: rank.state, last_step: rank.last_step })) });
     }
     if (parts[3] === "incidents") return options.incidents ? options.incidents(answer) : answer(200, { incidents: [] });
     if (parts[5] === "rows") return answer(200, rowsRoute(options.model ? options.model(rank) : rankModel([{ attempt: 1, steps: range(0, 9) }]))(url.searchParams));

@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook,
+  comparisonChanged, failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -91,8 +91,10 @@ export function withReads(data, given) {
   // Before the run's first status the page says what its lowest rank stores, not what the run does.
   const known = typeof data.summary.last_step === "number";
   const first = Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
+  const evidence = incidentEvidence(data.listed, data.summary, data.status, reports.reports);
   return Object.assign({}, data, {
-    ...incidentEvidence(data.listed, data.summary, data.status, reports.reports),
+    incidents: evidence.incidents,
+    pending: evidence.pending || comparisonChanged(data.summary, data.status),
     first,
     judged: judgedThrough(data.ranks, data.last, first),
     reports: reports.reports,

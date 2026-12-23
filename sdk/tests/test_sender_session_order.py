@@ -74,6 +74,34 @@ def test_the_sessions_before_a_saved_offset_are_known_to_the_next_send(tmp_path)
         server.shutdown()
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_an_unanswered_store_question_mentions_an_offset_only_when_resuming(tmp_path, resume):
+    from _store_server import until
+
+    class NoAnswer(ProofServer):
+        def do_put(self, context, descriptor, reader, writer):
+            reader.read_chunk()
+
+    path = tmp_path / f"{RUN}.rank0.jsonl"
+    path.write_text(rows([100, 200]))
+    if resume:
+        first = ProofServer()
+        try:
+            assert FlightSender(path, first.endpoint, RUN).close(10)
+        finally:
+            first.shutdown()
+    server = NoAnswer()
+    sender = FlightSender(path, server.endpoint, RUN, batch_steps=1)
+    try:
+        assert until(lambda: sender.last_error)
+        message = str(sender.last_error)
+        assert "did not answer" in message
+        assert ("saved offset" in message) == resume
+    finally:
+        sender.close(0)
+        server.shutdown()
+
+
 @needs_server
 @pytest.mark.parametrize("batch_steps", [1, 50])
 @pytest.mark.parametrize("middle", [False, True])
@@ -148,6 +176,40 @@ def test_a_matching_offset_resumes_after_the_accepted_prefix(tmp_path, legacy, g
     assert order(store, RUN) == [200, 100]
     assert owner(store, RUN) == (100, 9)
     assert stored(store, RUN) == ([9] if scalar else [0, 9])
+
+
+@needs_server
+@pytest.mark.parametrize("offset", ["current", "legacy", "absent"])
+@pytest.mark.parametrize("appended", [300, 50])
+def test_resuming_an_earlier_file_keeps_its_position_among_other_uploads(tmp_path, offset, appended):
+    from test_records_folder_sessions import order, owner, stop
+
+    path, store = tmp_path / f"{RUN}.rank0.jsonl", tmp_path / "store"
+    other = tmp_path / "other" / path.name
+    other.parent.mkdir()
+    prefix = line(RUN, 0, attempt=100)
+    path.write_text(prefix)
+    other.write_text(line(RUN, 1, attempt=200))
+    with Server(store, tmp_path / "state") as server:
+        for upload in (path, other):
+            assert FlightSender(upload, server.endpoint, RUN).close(30)
+        stop(server)
+    assert order(store, RUN) == [100, 200]
+    saved = offset_path(path)
+    if offset == "absent":
+        saved.unlink()
+    elif offset == "legacy":
+        data = json.loads(saved.read_text())
+        del data["attempts"]
+        saved.write_text(json.dumps(data))
+    path.write_text(prefix + line(RUN, 2, attempt=appended))
+    with Server(store, tmp_path / "state") as server:
+        sender = FlightSender(path, server.endpoint, RUN)
+        assert sender.close(30), sender.last_error
+        assert sender.verdicts["stored"] == 1 and sender.verdicts["replayed"] == (offset == "absent")
+        stop(server)
+    assert stored(store, RUN) == [0, 1, 2]
+    assert (order(store, RUN), owner(store, RUN)) == ([100, appended, 200], (200, 1))
 
 
 @needs_server
@@ -249,6 +311,56 @@ def test_only_readable_records_can_place_a_known_session_in_a_split_file(tmp_pat
 
 
 @needs_server
+@pytest.mark.parametrize("discard", ["null_step", "missing_seq", "another_source", "new_hint"])
+def test_a_replay_anchor_survives_a_batch_without_accepted_rows_only_for_its_source(tmp_path, discard):
+    import pyarrow as pa
+    import pyarrow.flight as fl
+
+    from conftest import ProofSource
+    from tensorquill import flight
+    from test_records_folder_sessions import order, owner, stop
+
+    path, store = tmp_path / f"{RUN}.rank0.jsonl", tmp_path / "store"
+    path.write_text(line(RUN, 0, attempt=100))
+    source = ProofSource(RUN)
+    schema = pa.schema([field.with_nullable(True) if field.name == "step" else field for field in flight.sent_schema()])
+    fields = pa.schema([field for field in schema if field.name not in flight.PROOF_COLUMNS])
+    with Server(store, tmp_path / "state") as server:
+        assert FlightSender(path, server.endpoint, RUN).close(30)
+        with fl.FlightClient(server.endpoint) as client:
+            writer, reader = client.do_put(fl.FlightDescriptor.for_path("runs", RUN, "rank=0"), schema)
+
+            def send(rows, end, **extra):
+                batch, proof = source.prove(pa.RecordBatch.from_pylist(rows, schema=fields), end)
+                metadata = {"schema_version": 3, "run_id": RUN, "rank": 0, "file_replay": True,
+                            "end_byte_offset": end, **proof, **extra}
+                writer.write_with_metadata(batch, pa.py_buffer(json.dumps(metadata).encode()))
+
+            send([], 0, file_before=[100])
+            if discard in ("another_source", "new_hint"):
+                source.source_id = "1" * 64
+            if discard == "new_hint":
+                send([], 0, file_before=[100])
+            row = {"schema_version": 2, "run_id": RUN, "rank": 0, "attempt": 500, "step": 1, "record_version": 1}
+            send([{**row, **({"record_version": 2} if discard == "missing_seq" else {"step": None})}], 100)
+            send([{**row, "attempt": 300, "step": 2}], 200)
+            send([{**row, "attempt": 100, "step": 3}], 300)
+            writer.done_writing()
+            replies = []
+            while (reply := reader.read()) is not None:
+                replies.append(json.loads(reply.to_pybytes()))
+            writer.close()
+            assert replies[-1]["end_byte_offset"] == 300
+        stop(server)
+    assert stored(store, RUN) == [0, 2, 3]
+    assert rank_of(store, RUN)["dropped_rows"] == 1
+    if discard == "another_source":
+        assert (order(store, RUN), owner(store, RUN)) == ([100, 300], (300, 2))
+    else:
+        assert (order(store, RUN), owner(store, RUN)) == ([300, 100], (100, 3))
+
+
+@needs_server
 @pytest.mark.parametrize("batch_steps", [1, 50])
 @pytest.mark.parametrize("first", [0, 500])
 def test_the_first_known_session_places_an_entire_prefix(tmp_path, batch_steps, first):
@@ -285,6 +397,36 @@ def test_archived_rows_of_a_live_session_are_not_a_handover(tmp_path, batch_step
             trainer.batch([10], world_size=1)
             assert until(lambda: owner(store, RUN) == (300, 10))
             assert rank_of(store, RUN)["state"] == "active"
+        finally:
+            trainer.kill()
+
+
+@needs_server
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_live_session_in_the_saved_prefix_does_not_move_the_files_position(tmp_path, resume):
+    from _held_stream import Sender
+    from _store_server import until
+    from test_records_folder_sessions import order, owner
+
+    path, other, store = tmp_path / "a.jsonl", tmp_path / "b.jsonl", tmp_path / "store"
+    prefix = line(RUN, 0, attempt=100) + line(RUN, 2, attempt=300)
+    path.write_text(prefix)
+    other.write_text(line(RUN, 1, attempt=200))
+    with Server(store, tmp_path / "state", "--flush-steps", "1") as server:
+        for upload in (path, other):
+            assert FlightSender(upload, server.endpoint, RUN).close(30)
+        assert order(store, RUN) == [100, 200, 300]
+        trainer = Sender(server.endpoint, RUN, attempt=300)
+        try:
+            trainer.batch([8], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 8))
+            if not resume:
+                offset_path(path).unlink()
+            path.write_text(prefix + line(RUN, 3, attempt=400))
+            assert FlightSender(path, server.endpoint, RUN).close(30)
+            assert order(store, RUN) == [100, 400, 200, 300]
+            trainer.batch([9], world_size=1)
+            assert until(lambda: owner(store, RUN) == (300, 9))
         finally:
             trainer.kill()
 
