@@ -485,6 +485,9 @@ mod store {
         /// Listings of one folder (`list_with_delimiter`) in progress, and the most at once.
         pub lists_in_flight: AtomicUsize,
         pub max_lists_in_flight: AtomicUsize,
+        /// The prefix of every listing (`list` and `list_with_delimiter`) in the order the store saw them, empty for
+        /// the whole store: for the test that says which folders a start lists, and how often each.
+        pub listed: std::sync::Mutex<Vec<String>>,
         /// Reads and writes of a rank's `attempts.json` (contract 1), kept apart from the counts and
         /// knobs above, which are about parts, statuses and reports: the order is written once per
         /// new attempt and read once per rank a server takes up.
@@ -733,6 +736,8 @@ mod store {
 
         fn list(&self, prefix: Option<&Path>) -> BoxStream<'static, object_store::Result<ObjectMeta>> {
             self.knobs.lists.fetch_add(1, Ordering::SeqCst);
+            let at = prefix.map(Path::to_string).unwrap_or_default();
+            self.knobs.listed.lock().unwrap().push(at);
             let hidden = self.knobs.hidden.lock().unwrap().clone();
             futures::StreamExt::boxed(futures::StreamExt::filter(self.inner.list(prefix), move |listed| {
                 let keep = match listed {
@@ -754,6 +759,8 @@ mod store {
         {
             async move {
                 self.knobs.lists.fetch_add(1, Ordering::SeqCst);
+                let at = prefix.map(Path::to_string).unwrap_or_default();
+                self.knobs.listed.lock().unwrap().push(at);
                 let now = self.knobs.lists_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
                 self.knobs.max_lists_in_flight.fetch_max(now, Ordering::SeqCst);
                 self.wait().await;
