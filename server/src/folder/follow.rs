@@ -1240,7 +1240,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     }
 
     /// Inspect either side of the first batch in bounded chunks without moving the offset.
-    async fn place_prefix(&mut self, batch: &RecordBatch, metadata: &mut Value) -> Result<(), SinkError> {
+    async fn place_prefix(&mut self, batch: &RecordBatch, metadata: &Value) -> Result<(), SinkError> {
         let Some(sig) = self.sig else { return Ok(()) };
         if !metadata["source_id"].is_string() {
             return Ok(());
@@ -1259,30 +1259,29 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if known.len() == 1 && here.peek() == known.first() {
             return Ok(());
         }
-        let mut remaining: HashSet<_> = known.iter().copied().collect();
+        let known: HashSet<_> = known.into_iter().collect();
         if resume {
+            let mut found = HashSet::new();
             self.find_session(0, start, sig, |id, readable| {
-                readable && remaining.remove(&id) && known.iter().rev().take(2).all(|id| !remaining.contains(id))
+                readable && known.contains(&id) && found.insert(id) && found.len() == known.len()
             })
             .await
             .map_err(SinkError::Busy)?;
-            let prefix: Vec<_> = known
-                .iter()
-                .rev()
-                .filter(|id| !remaining.contains(id))
-                .take(2)
-                .collect();
-            metadata["file_prefix"] = json!([start, prefix]);
+            let source = metadata["source_id"].as_str().expect("checked above");
+            self.rows
+                .as_mut()
+                .expect("opened")
+                .prefix(source, start as i64, &found)
+                .await?;
             if end >= sig.len || here.peek().is_none() {
                 return Ok(());
             }
-            remaining.extend(known);
         }
-        if here.peek().is_none() || here.any(|attempt| remaining.contains(&attempt)) {
+        if here.peek().is_none() || here.any(|attempt| known.contains(&attempt)) {
             return Ok(());
         }
         if let Some((anchor, _)) = self
-            .find_session(end, sig.len, sig, |id, readable| readable && remaining.contains(&id))
+            .find_session(end, sig.len, sig, |id, readable| readable && known.contains(&id))
             .await
             .map_err(SinkError::Busy)?
         {
@@ -1390,7 +1389,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.rows_failed(&why);
             return Err(SinkError::Busy(why));
         }
-        if let Err(error) = self.place_prefix(&batch, &mut metadata).await {
+        if let Err(error) = self.place_prefix(&batch, &metadata).await {
             self.rows_failed(&error.to_string());
             return Err(error);
         }

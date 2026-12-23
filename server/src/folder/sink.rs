@@ -18,6 +18,7 @@
 //!   counts stored change, and at a start that restores them; [`FolderSink::writers`] when a rank's second
 //!   writers change.
 
+use std::collections::HashSet;
 use std::future::Future;
 
 use arrow::record_batch::RecordBatch;
@@ -62,6 +63,16 @@ pub trait RankRows: Send + 'static {
     /// Sessions already in the store that could place an unseen prefix of this file.
     fn known_attempts(&mut self) -> impl Future<Output = Result<Vec<i64>, SinkError>> + Send {
         std::future::ready(Ok(Vec::new()))
+    }
+
+    /// Known sessions seen in readable rows before the saved offset.
+    fn prefix(
+        &mut self,
+        _source: &str,
+        _end: i64,
+        _attempts: &HashSet<i64>,
+    ) -> impl Future<Output = Result<(), SinkError>> + Send {
+        std::future::ready(Ok(()))
     }
 
     /// The reader reached the end of the file. Further sessions are separate from this upload.

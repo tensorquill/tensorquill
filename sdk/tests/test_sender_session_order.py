@@ -454,6 +454,39 @@ def test_a_conflict_cannot_place_the_next_session(tmp_path, resume):
         assert stored(store, RUN) == sorted([0, seed, 2])
         assert (order(store, RUN), owner(store, RUN)) == ([100, 300, 200], (200, seed))
 
+    # Two rejected sessions must not hide the earlier stored row when replay starts at the saved offset.
+    from _store_server import until
+    from test_records_folder_sessions import records
+
+    positions = {}
+    for route in ("flight", "folder"):
+        root = tmp_path / route
+        folder, store = root / "records", root / "store"
+        folder.mkdir(parents=True)
+        path, other = folder / f"{RUN}.rank0.jsonl", root / "other.jsonl"
+        other.write_text(line(RUN, 1, attempt=200) + line(RUN, 2, attempt=300))
+        with Server(store, root / "state") as server:
+            assert FlightSender(other, server.endpoint, RUN).close(30)
+            stop(server)
+        prefix = line(RUN, 0, attempt=100) + line(RUN, 1, attempt=200, loss=42.0) + line(RUN, 2, attempt=300, loss=42.0)
+        saved = offset_path(path) if route == "flight" else store / "folder" / f"{path.name}.json"
+        for suffix in ("", line(RUN, 3, attempt=400)):
+            if suffix and not resume:
+                saved.unlink()
+            path.write_text(prefix + suffix)
+            with Server(store, root / "state", records=folder if route == "folder" else None) as server:
+                if route == "flight":
+                    sender = FlightSender(path, server.endpoint, RUN)
+                    assert not sender.close(30)
+                    assert sender.verdicts_in_file["conflict"] == 2
+                else:
+                    assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+                stop(server)
+            assert json.loads(saved.read_text())["offset"] == path.stat().st_size
+        assert stored(store, RUN) == [0, 1, 2, 3]
+        positions[route] = order(store, RUN), owner(store, RUN)
+    assert positions == dict.fromkeys(("flight", "folder"), ([100, 400, 200, 300], (300, 2)))
+
     # A conflict at the front of a file is no anchor either: the next session goes where a resumed file puts it.
     path, other, store = tmp_path / "c.jsonl", tmp_path / "d.jsonl", tmp_path / "front"
     other.write_text(line(RUN, 1, attempt=200))

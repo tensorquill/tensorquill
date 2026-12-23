@@ -9,6 +9,7 @@
 //! the end at every look to `folder_end`, none once neither the marker nor the notice matches; liveness and the
 //! line counts to their entries. A second writer's files have no entry in FR-4's round 1: not passed on.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
@@ -62,6 +63,10 @@ pub struct Fr4Rows(FolderRows);
 impl RankRows for Fr4Rows {
     async fn known_attempts(&mut self) -> Result<Vec<i64>, SinkError> {
         self.0.known_attempts().await.map_err(sink_error)
+    }
+
+    async fn prefix(&mut self, source: &str, end: i64, attempts: &HashSet<i64>) -> Result<(), SinkError> {
+        self.0.prefix(source, end, attempts).await.map_err(sink_error)
     }
 
     fn caught_up(&mut self) {
