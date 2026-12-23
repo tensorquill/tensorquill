@@ -13,7 +13,7 @@ use bytes::Bytes;
 use futures::{FutureExt, StreamExt};
 use tonic::Status;
 
-use super::rows::decoded_rows;
+use super::rows::{decoded_rows, split_scalar_rows};
 use super::{batch_metadata, check_unique_fields, parse_descriptor, DecodedRows, Key, MALFORMED_BATCH};
 
 /// The status a stream ends with when a message of it cannot be decoded. A record batch Arrow's IPC reader
@@ -128,13 +128,14 @@ pub fn decode_put(messages: Vec<FlightData>) -> Result<Vec<DecodedBatch>, Status
         } else {
             decoded_rows(batch).map_err(|refused| refused.status)?
         };
+        let (steps, scalars) = split_scalar_rows(rows.rows)?;
         out.push(DecodedBatch {
             run_id: key.0.clone(),
             rank: key.1,
             schema_version: metadata.schema_version,
             end_byte_offset: metadata.end_byte_offset,
-            step_rows: rows.pieces.collect(),
-            scalar_rows: rows.scalar_pieces.collect(),
+            step_rows: steps.collect(),
+            scalar_rows: scalars.collect(),
             dropped: rows.dropped,
             attempts: rows.attempts,
         });

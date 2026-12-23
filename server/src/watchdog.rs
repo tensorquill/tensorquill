@@ -1304,6 +1304,7 @@ impl Watchdog {
             }
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
+            let replacing = p.member.is_some_and(|member| member != attempt);
             if p.member != Some(attempt) {
                 let mut jobs = locked(&self.jobs);
                 let job = jobs.entry(key.0.clone()).or_default();
@@ -1311,8 +1312,7 @@ impl Watchdog {
                 if !p.omitted_at(job.restored_ms) {
                     // A member of this job changed owners. A rank still on an earlier job
                     // is catching up instead, even if the first to return already closed.
-                    if size.is_some_and(|size| size > 1 && key.1 < size) && p.member.is_some() && p.joined == job.retry
-                    {
+                    if size.is_some_and(|size| size > 1 && key.1 < size) && replacing && p.joined == job.retry {
                         job.retry = Some(now);
                     }
                     p.member = Some(attempt);
@@ -1321,7 +1321,7 @@ impl Watchdog {
             }
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
-                if p.sized_by.is_some_and(|previous| previous != attempt) {
+                if replacing || p.sized_by.is_some_and(|previous| previous != attempt) {
                     p.created = p.attempt_since.unwrap_or(now);
                 }
                 p.world_size = size;

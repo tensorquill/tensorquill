@@ -814,6 +814,12 @@ impl Progress {
         if self.attempt_since.is_some() && self.sized_by == Some(self.attempt) {
             carry["declared_size"] = json!(self.world_size);
         }
+        // A heartbeat can change the displayed owner before that owner sends a batch.
+        // Keep the participating attempt distinct, including no participant yet.
+        let pending = self.attempt_since.is_some() && self.sized_by != Some(self.attempt);
+        if self.member != Some(if pending { 0 } else { self.attempt }) {
+            carry["member_attempt"] = json!(self.member);
+        }
         if self.previous_job(latest) {
             carry["previous_job"] = json!(true);
         }
@@ -962,6 +968,13 @@ impl Progress {
             gaps.pop_front();
         }
         let attempt = entry["attempt"].as_i64()?;
+        // Without a batch declaration, an older carry names only the incoming
+        // owner. Treat the previous one as unnamed, as for a legacy sender.
+        let member = match carry.get("member_attempt") {
+            Some(value) => value.as_i64(),
+            None if without_steps && declared.is_none() => Some(0),
+            None => Some(attempt),
+        };
         Some(Self {
             phase: entry["phase"].as_str()?.chars().take(40).collect(),
             phase_since,
@@ -996,7 +1009,7 @@ impl Progress {
                 Stream::Dropped
             },
             world_size: declared.or(world_size),
-            member: Some(attempt),
+            member,
             joined: (carry["previous_job"] != true).then_some(now),
             sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
