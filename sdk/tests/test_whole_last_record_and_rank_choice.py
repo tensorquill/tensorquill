@@ -2,8 +2,10 @@
 
 - A whole last record with no newline is read by `compare` and by `--rank all` of a records folder, also when
   another line of the file was left out: one torn line earlier in the file never hides a NaN on the last step.
+- `--rank N` for a rank the input does not hold, or for N below 0, is a usage error: the command ends with
+  status 2 and writes nothing, so the evidence file an earlier look wrote stays as it was.
 
-Needs nothing beyond the SDK and pytest.
+Needs nothing beyond the SDK and pytest; the store cases need pyarrow.
 """
 
 from __future__ import annotations
@@ -12,8 +14,11 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+
+import pytest
 
 from tensorquill.compare import compare_runs
 
@@ -35,9 +40,9 @@ def write(path: Path, rows: list[dict[str, Any]], *, torn_before: int | None = N
     return path
 
 
-def _cli(*args: Any, cwd: Path) -> subprocess.CompletedProcess:
+def _cli(*args: Any, cwd: Path, timeout: float = 120) -> subprocess.CompletedProcess:
     return subprocess.run([sys.executable, "-m", "tensorquill", *map(str, args)], capture_output=True, text=True,
-                          cwd=cwd, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, timeout=120)
+                          cwd=cwd, env={**os.environ, "PYTHONPATH": os.pathsep.join(sys.path)}, timeout=timeout)
 
 
 def test_compare_reads_a_whole_last_record_with_no_newline_after_a_torn_line(tmp_path):
@@ -83,3 +88,104 @@ def test_the_all_ranks_view_of_a_records_folder_reads_a_whole_last_record_after_
     assert cut["run_state"]["state"] == "unhealthy"
     assert [group["kind"] for group in cut["incident_groups"]] == ["non_finite"]
     assert cut["incident_groups"] == views["ended"]["incident_groups"]
+
+
+def _first_look(folder: Path) -> tuple[Path, Path, bytes]:
+    """A records file of rank 0 with a NaN at step 20, and the evidence file one look at it wrote."""
+    records = write(folder / "ra.rank0.jsonl", step_rows("ra", range(30), nan_at=20))
+    done = _cli(records, cwd=folder)
+    assert done.returncode == 0, done.stderr
+    written = folder / "ra.rank0.evidence.json"
+    assert [i["kind"] for i in json.loads(written.read_text())["incidents"]] == ["non_finite"]
+    return records, written, written.read_bytes()
+
+
+def test_a_rank_the_records_file_does_not_hold_is_refused_and_the_evidence_file_is_kept(tmp_path):
+    records, written, before = _first_look(tmp_path)
+    done = _cli(records, "--rank", "5", cwd=tmp_path)
+    assert done.returncode == 2, done.stdout
+    assert f"{records} has records of rank 0, not of rank 5" in done.stderr
+    assert "wrote evidence" not in done.stdout
+    assert written.read_bytes() == before
+    again = _cli(records, "--rank", "0", cwd=tmp_path)
+    assert again.returncode == 0, again.stderr
+    assert written.read_bytes() == before
+
+
+def store_run(root: Path, run: str, ranks: dict[int, int | None]) -> Path:
+    """A run folder as tensorquill-server lays it out, `runs/<run>/rank=<n>/attempt=1/part-*.parquet`: 30 steps
+    for each rank of `ranks`, with a NaN at the step it maps to."""
+    pq = pytest.importorskip("pyarrow.parquet")
+    import pyarrow as pa
+
+    from tensorquill.flight import records_to_batch
+
+    folder = root / "store" / "runs" / run
+    for rank, nan_at in ranks.items():
+        attempt = folder / f"rank={rank}" / "attempt=1"
+        attempt.mkdir(parents=True)
+        rows = step_rows(run, range(30), nan_at=nan_at, rank=rank)
+        pq.write_table(pa.Table.from_batches([records_to_batch(rows)]), attempt / "part-00000000-00000029.parquet")
+    return folder
+
+
+def _first_store_look(root: Path) -> tuple[Path, Path, bytes]:
+    """A store's run folder with ranks 1 and 2, a NaN on rank 1, and the evidence file a look at rank 1 wrote."""
+    run = store_run(root, "r1", {1: 20, 2: None})
+    done = _cli(run, "--rank", "1", cwd=root)
+    assert done.returncode == 0, done.stderr
+    written = root / "r1.evidence.json"
+    assert [i["kind"] for i in json.loads(written.read_text())["incidents"]] == ["non_finite"]
+    return run, written, written.read_bytes()
+
+
+@pytest.mark.parametrize("given", [("--rank", "-1"), ("--rank=-1",), ("--rank", "-1", "--watch")])
+@pytest.mark.parametrize("source", ["file", "records folder", "store"])
+def test_a_rank_below_zero_is_a_usage_error_for_every_input_and_nothing_is_written(tmp_path, source, given):
+    if source == "store":
+        target, written, before = _first_store_look(tmp_path)
+    else:
+        records, written, before = _first_look(tmp_path)
+        target = records if source == "file" else tmp_path
+    done = _cli(target, *given, cwd=tmp_path, timeout=30)  # a watcher that started would never return
+    assert done.returncode == 2, done.stdout
+    assert "argument --rank: '-1' is not a rank: a rank is 0 or more, or 'all'" in done.stderr
+    assert done.stdout == ""
+    assert written.read_bytes() == before
+
+
+def test_a_rank_the_stores_run_folder_does_not_have_is_refused_and_the_evidence_file_is_kept(tmp_path):
+    run, written, before = _first_store_look(tmp_path)
+    done = _cli(run, "--rank", "7", cwd=tmp_path)
+    assert done.returncode == 2, done.stdout
+    assert f"{run} has ranks 1-2, not rank 7: choose a rank it has with --rank N" in done.stderr
+    assert done.stdout == ""
+    assert written.read_bytes() == before
+    inside = _cli(run / "rank=1", "--rank", "2", cwd=tmp_path)
+    assert inside.returncode == 2, inside.stdout
+    assert f"{run / 'rank=1'} has rank 1, not rank 2" in inside.stderr
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["r1.evidence.json", "store"]
+
+
+def test_a_rank_the_stores_status_names_is_read_before_its_first_part_is_stored(tmp_path):
+    """Rank 3 stopped capture before anything of it was stored and rank 4 never connected: the status names both,
+    so a look at either says what the status says. Rank 7 is beyond the job's five ranks and is refused."""
+    run = store_run(tmp_path, "r1", {1: 20, 2: None})
+    entry = {"attempt": 1, "phase": "train", "severity": None, "stream": "open"}
+    (run / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "run_id": "r1", "summary": "active", "server_running": True, "refresh_seconds": 30.0,
+        "written_at_ms": int(time.time() * 1000), "world_size": 5, "missing_ranks": [4], "pauses": {},
+        "recommended_silent_seconds": None, "incidents": [],
+        "ranks": [{**entry, "rank": 1, "last_step": 29, "state": "active"},
+                  {**entry, "rank": 2, "last_step": 29, "state": "active"},
+                  {**entry, "rank": 3, "last_step": None, "state": "capture_stopped",
+                   "capture_stopped": {"reason": "sink_error", "seconds": 2, "step": 7}}]}))
+    for rank in (3, 4, 0):
+        done = _cli(run, "--rank", rank, "-o", tmp_path / f"rank{rank}.json", cwd=tmp_path)
+        assert done.returncode == 0, done.stderr
+        assert "rank 3: sink_error, after committing step 7" in done.stdout
+        assert json.loads((tmp_path / f"rank{rank}.json").read_text())["rank"] == rank
+    beyond = _cli(run, "--rank", "7", "-o", tmp_path / "rank7.json", cwd=tmp_path)
+    assert beyond.returncode == 2, beyond.stdout
+    assert f"{run} has ranks 0-4, not rank 7" in beyond.stderr
+    assert not (tmp_path / "rank7.json").exists()
