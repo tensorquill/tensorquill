@@ -32,7 +32,19 @@ FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "ca
                   "router_registry", "system"]
 READERS = ("evidence", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
-            "pynvml", "mcp", "pytest", "olmo_core", "torchtitan")
+            "pynvml", "mcp", "pytest", "olmo_core", "torchtitan", "axolotl", "llamafactory", "torchao",
+            "transformer_engine", "deepspeed", "liger_kernel", "cut_cross_entropy", "triton", "trl")
+# Every optional package reads as not installed, and each attempt to import one is kept, a swallowed one too.
+BLOCK_OPTIONAL = f"""
+import sys
+attempted = []
+class Absent:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in {OPTIONAL!r}:
+            attempted.append(name)
+            raise ModuleNotFoundError("No module named " + repr(name), name=name)
+sys.meta_path.insert(0, Absent())
+"""
 
 
 def _run(tmp_path: Path, code: str, stdin: str | None = None) -> subprocess.CompletedProcess:
@@ -121,16 +133,34 @@ def test_a_plain_import_leaves_olmo_core_unimported_and_only_its_integration_imp
 
 @pytest.mark.parametrize("package", ["tensorquill", "tensorquill.integrations", "tensorquill.readers"])
 def test_the_package_and_its_integrations_and_readers_folders_import_no_optional_package(tmp_path, package):
-    """`import tensorquill.integrations` and `import tensorquill.readers` import none of their modules: with torch
-    blocked, none of the optional packages is loaded."""
-    done = _run(tmp_path, BLOCK + f"""
+    """`import tensorquill.integrations` and `import tensorquill.readers` import none of their modules: with the
+    optional packages blocked, none of them is loaded or tried."""
+    done = _run(tmp_path, BLOCK_OPTIONAL + f"""
 import json
 import {package}
-print(json.dumps(sorted({{m.split(".")[0] for m in sys.modules if sys.modules[m] is not None}})))
+loaded = [m for m in sys.modules if sys.modules[m] is not None]
+print(json.dumps(sorted({{m.split(".")[0] for m in loaded + attempted}})))
 """)
     assert done.returncode == 0, done.stdout + done.stderr
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
-    assert "tensorquill" in loaded and not set(loaded) & set(OPTIONAL), loaded
+    assert "tensorquill" in loaded, loaded
+    forbidden = sorted(set(loaded) & set(OPTIONAL))
+    assert not forbidden, " ".join(forbidden)  # a string, since pytest cuts a long list short
+
+
+def test_an_optional_import_tried_at_load_is_reported_when_the_package_is_absent(tmp_path):
+    """A swallowed ImportError leaves nothing in sys.modules. The stand-in package is found before the real one. The
+    names are written out here, so one dropped from OPTIONAL goes unreported and fails."""
+    names = ("accelerate axolotl cut_cross_entropy deepspeed liger_kernel lightning llamafactory mcp numpy olmo_core "
+             "pyarrow pynvml pytest pytorch_lightning torch torchao torchtitan transformer_engine transformers triton "
+             "trl").split()
+    package = tmp_path / "tensorquill"
+    package.mkdir()
+    (package / "__init__.py").write_text(
+        "".join(f"try:\n    import {name}\nexcept ImportError:\n    pass\n" for name in names))
+    with pytest.raises(AssertionError) as reported:
+        test_the_package_and_its_integrations_and_readers_folders_import_no_optional_package(tmp_path, "tensorquill")
+    assert str(reported.value).splitlines()[0].split() == sorted(names)
 
 
 MOVED = {
@@ -342,20 +372,21 @@ def test_the_imports_a_type_checker_reads_name_exactly_the_lazy_names():
 
 
 def test_the_readers_load_no_package_of_an_extra(tmp_path):
-    """Importing the readers loads neither torch nor pyarrow nor another package of an extra: each is loaded inside
-    the function that needs it."""
-    done = _run(tmp_path, f"""
-import json, sys
+    """Importing the readers loads or tries neither torch nor pyarrow nor another package of an extra: each is loaded
+    inside the function that needs it."""
+    done = _run(tmp_path, BLOCK_OPTIONAL + f"""
+import json
 before = set(sys.modules)
 for name in {READERS!r}:
     __import__("tensorquill." + name)
-loaded = sorted({{m.split(".")[0] for m in set(sys.modules) - before}})
+loaded = sorted({{m.split(".")[0] for m in [*set(sys.modules) - before, *attempted]}})
 print(json.dumps(loaded))
 """)
     assert done.returncode == 0, done.stdout + done.stderr
     loaded = json.loads(done.stdout.strip().splitlines()[-1])
     assert "tensorquill" in loaded, loaded
-    assert not set(loaded) & set(OPTIONAL), loaded
+    forbidden = sorted(set(loaded) & set(OPTIONAL))
+    assert not forbidden, " ".join(forbidden)
 
 
 def test_attention_reader_imports_and_boundaries(tmp_path):

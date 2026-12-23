@@ -134,7 +134,8 @@ def _expected(reviewed):
 _EXTERNAL = set("torch numpy pyarrow mcp mcp_types anyio tensorquill".split())
 _FAMILY = re.compile(
     r"(?<![a-z0-9])(?:lightning|pytorch[-_]lightning|transformers|hugging[ _-]?face|accelerate|"
-    r"olmo[-_]core|megatron|peft|datasets(?=\.)|torchdata|flash[-_]?(?:attn|attention)\w*|deepspeed|"
+    r"olmo[-_]core|megatron|peft|datasets(?=\.)|torchdata|flash[-_]?(?:attn|attention)\w*|deepspeed\w*|"
+    r"torchao\w*|axolotl\w*|liger\w*|cut[-_]?cross[-_]?entropy\w*|"
     r"bitsandbytes|transformer_engine|xformers|trl|torchtitan|fairseq|horovod|wandb|mlflow|"
     r"mixtral\w*|olmoe\w*|qwen[23][_-]?moe\w*|deepseek\w*|granite\w*|gpt[-_]?2\w*|llama\w*|"
     r"pynvml|nvml(?:Device|Event|Init|Shutdown|Error|_CLOCK|_TEMPERATURE|_MEMORY|_VOLATILE)\w*|\.safetensors|violations_summary\.json)(?![a-z0-9])", re.I)
@@ -172,6 +173,8 @@ get_output_embeddings apply_chat_template convert_ids_to_tokens assistant_masks 
 train/loss global_step global_steps
 buffer_start _version _modules _scale to_local _DTensor device_mesh placements _foreach_norm
 CUBLAS_WORKSPACE_CONFIG CUDA_DEVICE_MAX_CONNECTIONS GROUP_WORLD_SIZE LOCAL_RANK RANK WORLD_SIZE
+Float8Linear WeightWithDynamicFloat8CastTensor _linear_mm_config single_partition_of_fp32_groups bit16_groups_flat
+find_spec
 """.split())
 _ENV = re.compile(r"^(?:HF|TRANSFORMERS|ACCELERATE|WANDB|MLFLOW|PL|MEGATRON|OLMO|DEEPSPEED|"
                   r"SLURM|OMPI|PMI|TORCHELASTIC|CUDA|CUBLAS)_")
@@ -199,6 +202,26 @@ def _literal(expr, constants):
         right = _literal(expr.right, constants)
         if left is not None and right is not None:
             return left + right
+    return None
+
+
+# The arguments in which each call names a package, by place or by keyword. A relative name is sought in `package`.
+_DISCOVERY = {"__import__": ["name"], "import_module": ["name", "package"],
+              "version": ["distribution_name"], "distribution": ["distribution_name"]}
+
+
+def _sought(node, constants):
+    """The package looked up by name: an import by string, an installed version or an entry of sys.modules."""
+    if isinstance(node, ast.Call):
+        func = ast.unparse(node.func)
+        names = ["key"] if func.endswith("sys.modules.get") else _DISCOVERY.get(func.split(".")[-1], [])
+        given = dict(zip(names, node.args)) | {option.arg: option.value for option in node.keywords}
+        found = [_literal(given[name], constants) for name in names if name in given]
+        return next((name for name in found if name and not name.startswith(".")), None)
+    elif isinstance(node, ast.Subscript) and ast.unparse(node.value).endswith("sys.modules"):
+        return _literal(node.slice, constants)
+    elif isinstance(node, ast.Compare) and ast.unparse(node.comparators[-1]).endswith("sys.modules"):
+        return _literal(node.left, constants)
     return None
 
 
@@ -273,6 +296,9 @@ def _marks(tree):
                     key = _literal(expr, constants)
                     if key in {"_fingerprint", "step_skipped", "dataset_name"}:
                         yield expr.lineno
+        sought = _sought(node, constants)
+        if sought and sought.split(".")[0] not in {"", *sys.stdlib_module_names, *_EXTERNAL}:
+            yield node.lineno
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for part in node.names:
                 module = node.module if isinstance(node, ast.ImportFrom) else part.name
@@ -438,6 +464,43 @@ def test_core_framework_names_have_only_the_reviewed_uses(tmp_path):
     check(PACKAGE, ALLOWED + CONVENTIONS)
 
 
+def test_core_refuses_backend_types_attributes_and_package_discovery(tmp_path):
+    """The types and attributes are TorchAO 0.18.0's and DeepSpeed's. PyTorch's own FP8 dtypes stay allowed, as do
+    lookups of the SDK's dependencies and of its own modules other than the integrations."""
+    file = tmp_path / "core.py"
+    file.write_text("value = tensor.to(torch.float8_e4m3fn)\nimportlib.import_module('.data', __name__)\n"
+                    "importlib.import_module(name='.data', package=__name__)\n"
+                    "importlib.metadata.version('mcp')\nfound = 'torch' in sys.modules, sys.modules.get('numpy')\n"
+                    "from importlib.metadata import version as installed\ninstalled('mcp')\n"
+                    "for name in ('torch', 'numpy'):\n    sys.modules.get(name)\n"
+                    "any(name in sys.modules for name in ('torch', 'numpy'))\n")
+    check(tmp_path, [])
+    missed = []
+    for line in (
+        "if type(module).__name__ == 'Float8Linear': pass", "isinstance(optimizer, engine.DeepSpeedZeroOptimizer)",
+        "flat = optimizer.single_partition_of_fp32_groups", "getattr(weight, '_linear_mm_config', None)",
+        "found = importlib.util.find_spec(name)", "importlib.import_module('torchao')",
+        "importlib.metadata.version('axolotl')", "'liger_kernel' in sys.modules",
+        "sys.modules.get('cut_cross_entropy')", "isinstance(weight, WeightWithDynamicFloat8CastTensor)",
+        "flat = optimizer.bit16_groups_flat", "type(module).__module__.startswith('torchao.float8')",
+        "importlib.import_module('another_training_library')", "sys.modules['another_training_library']",
+        "importlib.metadata.version('another_training_library')", "'another_training_library' in sys.modules",
+        "sys.modules.get('another_training_library')",
+        "importlib.metadata.version(distribution_name='triton')", "importlib.import_module(name='triton')",
+        "for name in ('another_training_library',):\n    sys.modules.get(name)",
+        "any(name in sys.modules for name in ('another_training_library',))",
+        "from importlib.metadata import version as installed\ninstalled('another_training_library')",
+        "importlib.import_module('.integrations.accelerator', __package__)",
+    ):
+        file.write_text(line + "\n")
+        try:
+            check(tmp_path, [])
+        except ValueError:
+            continue
+        missed.append(line)
+    assert missed == []
+
+
 def test_conventions_are_limited_to_their_documented_reads(tmp_path):
     readme = (SDK / "README.md").read_text(encoding="utf-8")
     check_conventions(readme)
@@ -472,7 +535,7 @@ def test_the_enforcement_checks_run_without_optional_imports():
 
 
 def run_isolated_checks():
-    """Block SDK and optional dependencies before collecting either enforcement file."""
+    """Block SDK and optional dependencies before collecting the enforcement files."""
     program = """
 import sys
 import pytest
@@ -485,7 +548,8 @@ class Plain:
         name = fullname.split('.')[0]
         if name in sys.stdlib_module_names or name in {
             'pytest', '_pytest', 'pluggy', 'pygments', 'packaging', 'iniconfig', 'colorama',
-            'test_framework_names', '_framework_sites', 'test_capability_table', '_public_api'
+            'test_framework_names', '_framework_sites', 'test_capability_table', '_public_api',
+            'test_example_boundaries'
         }:
             return None
         attempted.add(fullname)
@@ -500,7 +564,7 @@ raise SystemExit(result)
     result = subprocess.run(
         [sys.executable, "-B", "-c", program, "--noconftest", "-p", "no:cacheprovider", "-q", "-ra",
          "--deselect=tests/test_framework_names.py::test_the_enforcement_checks_run_without_optional_imports",
-         "tests/test_capability_table.py", "tests/test_framework_names.py"],
+         "tests/test_capability_table.py", "tests/test_framework_names.py", "tests/test_example_boundaries.py"],
         cwd=SDK, text=True, capture_output=True,
         env={**os.environ, "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1", "PYTEST_ADDOPTS": ""},
     )
