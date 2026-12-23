@@ -316,7 +316,8 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     `grad_norms` does not count, an empty `weights_unchanged` does (a weight check that
     found every parameter changed), and a probe that failed carries no attention. A `layers`
     whose only entries are not objects carries no layer (`layer_entries`, row S5).
-    Gradient spike coverage counts the total series selected by `_gradient_key`.
+    Gradient spike coverage counts the total series selected by `_gradient_key`, and so does update spike
+    coverage: its rule passes over a record that lacks the run's total, whatever other total it holds.
     """
     records = list(records)
     counts = _InputCounts(_ev_common._gradient_key(records)).feed(records).result()
@@ -355,8 +356,9 @@ class _InputCounts:
             has_clip_norm = _ev_common._carried(record.get("clip_grad_norm"))
             total = has_raw_norm or has_clip_norm
             norms, layers = bool(_ev_common._object(record, "grad_norms")), bool(_ev_common.layer_entries(record))
-            counts["grad_total"] += has_clip_norm if self.grad_key == "clip_grad_norm" else has_raw_norm
-            counts["update"] += total and _ev_common._held_update_sizes(record) and not record.get("step_skipped")
+            keyed = has_clip_norm if self.grad_key == "clip_grad_norm" else has_raw_norm
+            counts["grad_total"] += keyed
+            counts["update"] += keyed and _ev_common._held_update_sizes(record) and not record.get("step_skipped")
             counts["weight_check"] += _ev_common._unchanged_names(record) is not None and norms
             counts["loss_scale"] += record.get("step_skipped") is not None and not _ev_steps.optimizers_verdict(record) and (
                 _ev_steps.skipped_by(record) not in _ev_steps.NOT_THE_SCALERS or record.get("scaler_applied") is True)
