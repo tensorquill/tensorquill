@@ -279,6 +279,7 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     resumed: bool,
     rows: Option<S::Rows>,
     rows_fresh: bool,
+    prefix_pending: bool,
     /// The run's manifest as it was last read: its file then (none when it was not there), and the world size it names.
     manifest: Option<(Option<FileSig>, Option<i64>)>,
     epoch: u64,
@@ -859,6 +860,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             resumed: false,
             rows: None,
             rows_fresh: false,
+            prefix_pending: false,
             manifest: None,
             epoch: 0,
             read_to: 0,
@@ -1109,6 +1111,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if self.rows.is_none() {
             self.rows = Some(self.sink.rows(&self.key).await?);
             self.rows_fresh = true;
+            self.prefix_pending = true;
         }
         Ok(())
     }
@@ -1222,33 +1225,45 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
     }
 
-    /// On a replacement the first known session may lie beyond this batch. Inspect
-    /// the unread suffix in bounded chunks without advancing the reader or its proof.
-    async fn place_prefix(&mut self, batch: &RecordBatch, metadata: &Value) -> Result<(), SinkError> {
+    /// Inspect either side of the first batch in bounded chunks without moving the offset.
+    async fn place_prefix(&mut self, batch: &RecordBatch, metadata: &mut Value) -> Result<(), SinkError> {
         let Some(sig) = self.sig else { return Ok(()) };
-        let Some(end) = metadata["end_byte_offset"].as_u64().filter(|end| *end < sig.len) else {
+        if !metadata["source_id"].is_string() {
             return Ok(());
-        };
-        let Some(source) = metadata["source_id"].as_str() else {
-            return Ok(());
-        };
-        if batch.num_rows() == 0 {
+        }
+        let start = metadata["start_byte_offset"].as_u64().unwrap_or_default();
+        let end = metadata["end_byte_offset"].as_u64().unwrap_or(sig.len);
+        let resume = std::mem::take(&mut self.prefix_pending) && start > 0;
+        if !resume && (batch.num_rows() == 0 || end >= sig.len) {
             return Ok(());
         }
         let known = self.rows.as_mut().expect("opened").known_attempts().await?;
         if known.is_empty() {
             return Ok(());
         }
-        let known: HashSet<_> = known.into_iter().collect();
+        let mut unseen: HashSet<_> = known.iter().copied().collect();
+        if resume {
+            self.find_session(0, start, sig, |id, readable| {
+                readable && unseen.remove(&id) && known.iter().rev().take(2).all(|id| !unseen.contains(id))
+            })
+            .await
+            .map_err(SinkError::Busy)?;
+            let prefix: Vec<_> = known.iter().rev().filter(|id| !unseen.contains(id)).take(2).collect();
+            metadata["file_prefix"] = json!([start, prefix]);
+            if !prefix.is_empty() {
+                unseen.extend(known);
+            }
+        }
         let mut here = sessions(batch, self.key.rank).peekable();
-        if here.peek().is_none() || here.any(|attempt| known.contains(&attempt)) {
+        if end >= sig.len || here.peek().is_none() || here.any(|attempt| unseen.contains(&attempt)) {
             return Ok(());
         }
         if let Some((anchor, _)) = self
-            .find_session(end, sig, |id, readable| readable && known.contains(&id))
+            .find_session(end, sig.len, sig, |id, readable| readable && unseen.contains(&id))
             .await
             .map_err(SinkError::Busy)?
         {
+            let source = metadata["source_id"].as_str().expect("checked above");
             self.rows.as_mut().expect("opened").before(source, anchor);
         }
         Ok(())
@@ -1257,8 +1272,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     async fn find_session(
         &mut self,
         mut offset: u64,
+        end: u64,
         sig: FileSig,
-        matches: impl Fn(i64, bool) -> bool,
+        mut matches: impl FnMut(i64, bool) -> bool,
     ) -> Result<Option<(i64, bool)>, String> {
         let (path, stamp, gzip) = (self.path.clone(), self.config.stamp, self.gzip);
         let (mut file, found) = self
@@ -1273,14 +1289,14 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.config.batch_lines,
             self.config.max_line_bytes,
         );
-        while offset < sig.len {
+        while offset < end {
             let (handle, next, data) = self
                 .blocking(move || -> std::io::Result<_> {
                     let (next, data) = if gzip {
                         let read = gz::read_members(
                             &mut file,
                             offset,
-                            sig.len,
+                            end,
                             Some(bytes),
                             Some(lines),
                             false,
@@ -1291,7 +1307,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                         match read_from(
                             &mut file,
                             offset,
-                            sig.len,
+                            end,
                             offset,
                             bytes as u64,
                             lines,
@@ -1331,7 +1347,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.rows_failed(&why);
             return Err(SinkError::Busy(why));
         }
-        if let Err(error) = self.place_prefix(&batch, &metadata).await {
+        if let Err(error) = self.place_prefix(&batch, &mut metadata).await {
             self.rows_failed(&error.to_string());
             return Err(error);
         }
@@ -1607,7 +1623,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 return Ok(end);
             }
         }
-        if let Some((_, false)) = self.find_session(0, sig, |id, _| id == attempt).await? {
+        if let Some((_, false)) = self.find_session(0, sig.len, sig, |id, _| id == attempt).await? {
             self.discarded_end = Some((sig, attempt));
             return Ok(None);
         }

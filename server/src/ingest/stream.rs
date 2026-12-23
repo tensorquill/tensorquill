@@ -350,6 +350,37 @@ impl Ingest {
         }
         let question = batch.num_rows() == 0 && metadata.end_byte_offset == 0;
         let replay = (stream_id.is_none() || metadata.file_replay) && !source.named;
+        if replay {
+            if let (Some(id), Some((end, attempts))) = (
+                metadata
+                    .source_id
+                    .as_deref()
+                    .filter(|id| crate::proof::is_source_id(id)),
+                metadata
+                    .file_prefix
+                    .as_ref()
+                    .filter(|raw| raw.get().len() <= 4096)
+                    .and_then(|raw| serde_json::from_str::<(i64, Vec<i64>)>(raw.get()).ok()),
+            ) {
+                let prefix = &mut source.file.prefix;
+                if prefix.as_ref().is_none_or(|p| p.source.as_ref() != id || p.end != end) {
+                    *prefix = Some(super::FilePrefix {
+                        source: id.into(),
+                        end,
+                        latest: [None; 2],
+                    });
+                }
+                let latest = &mut prefix.as_mut().unwrap().latest;
+                let order = self.watchdog.order(key);
+                let mut matches = order
+                    .entries
+                    .iter()
+                    .rev()
+                    .map(|entry| entry.attempt)
+                    .filter(|a| attempts.contains(a) || latest.contains(&Some(*a)));
+                *latest = [matches.next(), matches.next()];
+            }
+        }
         self.accept(
             key,
             batch,

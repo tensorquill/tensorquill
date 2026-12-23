@@ -1122,19 +1122,24 @@ class FlightSender:
         found = _source_in(self._head, is_gzip_records(self.path))
         return found or _source_of(self._binding) or source_id_of(self.path)
 
-    def _following_sessions(self, owner: int, offset: int, schema: Any):
-        """Read the suffix once, up to the stored owner, one batch at a time. The server can
-        recognise an already known session, but cannot place one on this evidence alone."""
-        limit = self.path.stat().st_size
+    def _file_sessions(self, targets: set[int], offset: int, schema: Any, stop: int | None = None):
+        """Find readable sessions in bounded batches. Stop once all the latest known sessions
+        are present. The server verifies membership in the order and receipts for a saved prefix."""
+        limit = self.path.stat().st_size if stop is None else stop
         following: dict[int, None] = {}
         while offset < limit and not self._expired():
             units, offset, _ = read_units(self.path, offset, self._batch_steps, self._batch_bytes)
             if not units:
+                if stop is not None:
+                    raise LocalFileUnreadable(f"{self.path} cannot be read up to the saved offset")
                 break
+            if offset > limit:
+                units = [unit for unit in units if unit.end <= limit]
             batch = prove_batch(units, self.run_id, schema).batch
             for attempt in _readable_attempts(batch, self.rank):
                 following[attempt] = None
-                if attempt == owner:
+                targets.discard(attempt)
+                if not targets:
                     yield list(following)
                     return
                 if len(following) == 128:
@@ -1226,6 +1231,7 @@ class FlightSender:
             decided = threading.Event()
             named: list[str | None] = []
             owner: int | None = None
+            prefix_attempts: set[int] = set()
             chose: list[bool] = []
 
             def read_acks() -> None:
@@ -1263,6 +1269,9 @@ class FlightSender:
                     known = document.get("owner_attempt")
                     if type(known) is int:
                         owner = known
+                    latest = document.get("prefix_attempts")
+                    if isinstance(latest, list):
+                        prefix_attempts.update(a for a in latest if type(a) is int)
                     answered.set()
                     if probing:
                         decided.wait()
@@ -1292,7 +1301,8 @@ class FlightSender:
 
             def metadata_for(end: int, steps: list[int], asking: bool = False, start: int | None = None,
                              ending: Mapping[str, Any] | None = None, skipped: list[list[int]] | None = None,
-                             keepalive: int | None = None, before: list[int] | None = None) -> bytes:
+                             keepalive: int | None = None, before: list[int] | None = None,
+                             prefix: list[int] | None = None) -> bytes:
                 """A batch's metadata. The empty batch that asks for the store (`asking`) carries no
                 manifest: that rides on the stream's first batch of rows, as before the question.
                 A batch of rows states where its bytes begin (`start`, RS10, wave AE): a server that
@@ -1325,6 +1335,7 @@ class FlightSender:
                     **({RANK_END_KEY: end_state} if end_state is not None else {}),
                     **({"file_end_attempt": end_attempt} if end_attempt is not None else {}),
                     **({"file_before": before} if before is not None else {}),
+                    **({"file_prefix": [saved, prefix]} if prefix is not None else {}),
                     **({"source_id": self._source_id, "skipped": skipped or []}
                        if (start is not None and not asking) or self._source_id is not None else {}),
                     **({KEEPALIVE_KEY: keepalive} if keepalive is not None else {}),
@@ -1368,8 +1379,18 @@ class FlightSender:
                 if not answered.is_set():
                     ask_store()
                 if owner is not None and owner not in eligible:
-                    for following in self._following_sessions(owner, end, schema):
+                    for following in self._file_sessions({owner}, end, schema):
                         write(metadata_for(0, [], asking=True, before=following))
+
+            def checked_prefix() -> list[int] | None:
+                if not sent or sent != saved or self._attempt is not None or not prefix_attempts:
+                    return None
+                group = []
+                for attempts in self._file_sessions(prefix_attempts, 0, schema, saved):
+                    if group:
+                        write(metadata_for(0, [], asking=True, prefix=group))
+                    group = attempts
+                return group
 
             try:
                 if probing:
@@ -1431,7 +1452,8 @@ class FlightSender:
                             self._source_id = first_unit_id(units, raw, start) or source_id_of(self.path)
                         if first_session and self._attempt is None:
                             check_file_order(proof.batch, end)
-                        metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units)
+                        metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units,
+                                                prefix=checked_prefix())
                         write(metadata, proof.batch)
                         sent = life["sent"] = end
                         life["batches"] += 1
@@ -1461,7 +1483,7 @@ class FlightSender:
                 if (not self._expired() and not ended.is_set() and self._sends_end
                         and not (self._end_unknown and self._rank_end is None)):
                     ending = self._rank_end if self._rank_end is not None else CLOSED_END
-                    write(metadata_for(sent, [], ending=ending))
+                    write(metadata_for(sent, [], ending=ending, prefix=checked_prefix()))
                     life["end_sent"] = True
                 if not self._expired() and not ended.is_set():
                     life["done_writing"] = True
