@@ -423,8 +423,8 @@ def _torn(tmp_path: Path, name: str, records: list[dict]) -> Path:
 
 
 def test_a_file_still_being_written_gives_the_merged_series_and_compares(tmp_path):
-    """The readers' fallbacks for a last line with no end: MCP's `_complete_lines` and `compare`'s
-    `_Tail` read the whole lines, the scalar-only records among them."""
+    """A last line still being written is left out by MCP's capture and by `compare`: both read the
+    whole lines, the scalar-only records among them."""
     source = mcp_server.Source(_torn(tmp_path, "edges.jsonl", _records("scalar_same_step_twice")))
     error, got = _tool(source, "get_series", {"name": "eval/loss", "kind": "scalar"})
     assert not error, got

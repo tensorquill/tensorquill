@@ -103,10 +103,10 @@ def _steps_by_rank(tail: list[dict[str, Any]]) -> dict[int, int]:
 def _file_lines(path: Path) -> Iterable[tuple[bytes, dict[str, Any]]]:
     """Each record of a `.jsonl` file with its line, as `compare` reads the file (`_read_local`):
     every line that is a JSON object. A line that is not one (torn by a killed process) is left
-    out, and then so is a last line with no newline, as the watcher reads the file; otherwise
-    that last line is read when it is whole. Read a line at a time: no file is held whole. A
-    `.jsonl.gz` file is read a member at a time (`sink.records_lines`), a cut member as a torn line."""
-    torn = False
+    out; a last line with no newline is read when it is whole, whether or not another line was
+    left out (it was dropped after one torn line, and the rank's last step with it). Read a line
+    at a time: no file is held whole. A `.jsonl.gz` file is read a member at a time
+    (`sink.records_lines`), a cut member as a torn line."""
     held: bytes | None = None
     try:
         for line in records_lines(path):
@@ -115,12 +115,11 @@ def _file_lines(path: Path) -> Iterable[tuple[bytes, dict[str, Any]]]:
                 break
             record = _record_of(line)
             if record is None:
-                torn = torn or bool(line.strip())
                 continue
             yield line, record
     except OSError:
         return
-    if held is not None and not torn and (record := _record_of(held)) is not None:
+    if held is not None and (record := _record_of(held)) is not None:
         yield held, record
 
 

@@ -1761,7 +1761,9 @@ def summary_text(result: Mapping[str, Any]) -> str:
                 run["read_from"].get("all_ranks") or run["read_from"].get("unknown_ranks")
                 for run in runs if run["label"] in other) else ""))
     lines.append(f"4. Where the runs part: {result['divergence']['detail']}")
-    return "\n".join(lines)
+    from .evidence_common import one_line
+
+    return "\n".join(one_line(line) for line in lines)
 
 
 
