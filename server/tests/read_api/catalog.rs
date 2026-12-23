@@ -240,6 +240,21 @@ async fn a_catalog_fed_by_events_answers_and_reopens_rebuilds_and_meets_a_new_st
         catalog.stop().await;
     }
 
+    // A clean schema 3 built before large statuses were indexed could be missing the entire summary.
+    let db = rusqlite::Connection::open(&setup.file).unwrap();
+    db.execute_batch(
+        "DELETE FROM catalog WHERE key = 'large_statuses'; UPDATE runs SET state = NULL, last_step = NULL",
+    )
+    .unwrap();
+    drop(db);
+    let (catalog, _fed) = setup.start().await;
+    built(&catalog).await;
+    assert_eq!(answers(&catalog), fed_answers);
+    catalog.stop().await;
+    let (catalog, _fed) = setup.start().await;
+    assert_eq!(catalog.action(), StartAction::Open);
+    catalog.stop().await;
+
     // The file deleted: built again from the store, with the same answers.
     for suffix in ["", "-wal", "-shm"] {
         let mut path = setup.file.as_os_str().to_os_string();
@@ -256,6 +271,23 @@ async fn a_catalog_fed_by_events_answers_and_reopens_rebuilds_and_meets_a_new_st
     let (catalog, _fed) = setup.start_as("another-store").await;
     assert_eq!(catalog.action(), StartAction::Build(BuildWhy::StoreReplaced));
     built(&catalog).await;
+    catalog.stop().await;
+}
+
+/// The catalog cannot claim to be level if a status was too large even for a streaming build.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_status_beyond_the_builds_limit_leaves_reads_to_the_store() {
+    let setup = setup().await;
+    let run = setup.root.join("runs/large");
+    std::fs::create_dir_all(&run).unwrap();
+    std::fs::File::create(run.join("watchdog.json"))
+        .unwrap()
+        .set_len(128 * 1024 * 1024 + 1)
+        .unwrap();
+    let (catalog, _fed) = setup.start().await;
+    built(&catalog).await;
+    assert!(catalog.status().stale > 0);
+    assert!(catalog.reader().is_building("large").unwrap());
     catalog.stop().await;
 }
 

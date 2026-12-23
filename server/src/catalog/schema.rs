@@ -366,12 +366,6 @@ pub(crate) fn read_facts(
     if !facts.quick_check_ok {
         return Ok(facts);
     }
-    // Two versions of the runs table carried schema number 3.
-    facts.user_version_ok = connection.query_row(
-        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_until_ms')",
-        [],
-        |row| row.get(0),
-    )?;
     let key = |name: &str| -> rusqlite::Result<Option<String>> {
         match connection
             .query_row("SELECT value FROM catalog WHERE key = ?1", [name], |row| row.get(0))
@@ -388,6 +382,17 @@ pub(crate) fn read_facts(
             Err(error) => Err(error),
         }
     };
+    // Older builds of schema 3 could skip large statuses even with a clean stop. The earliest
+    // also lacked the expiry column. Rebuild these indexes once without changing the store.
+    facts.user_version_ok = key("large_statuses")?.as_deref() == Some("1")
+        && connection.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_until_ms')",
+            [],
+            |row| row.get(0),
+        )?;
+    if !facts.user_version_ok {
+        return Ok(facts);
+    }
     facts.store_id_ok = key("store_id")?.as_deref() == Some(store_id);
     facts.clean_stop =
         key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
@@ -455,6 +460,7 @@ pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str
     for (key, value) in [
         ("store_id", store_id.to_string()),
         ("built_by", env!("CARGO_PKG_VERSION").to_string()),
+        ("large_statuses", "1".to_string()),
         ("clean_stop", "0".to_string()),
         ("last_rebuild", why.to_string()),
     ] {

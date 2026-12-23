@@ -25,9 +25,13 @@ use crate::watchdog::MAX_RANKS;
 /// Above this byte budget, `sweep` keeps only `(run_id, written_at_ms)` and re-reads the status when streaming that run.
 const SWEEP_STATUS_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
-/// The largest document a build reads: what the judge's intake takes, and room for the `attempt_order` it stores a
+/// The largest document a build reads whole: what the judge's intake takes, and room for the `attempt_order` it stores a
 /// report with (`judge::with_attempt_order`, 42 bytes at the most).
 const DOCUMENT_CAP: u64 = crate::judge::BODY_CAP as u64 + 1024;
+
+/// Allow a second request's worth of space for ranks and indentation. Beyond that even a streaming
+/// parser could keep an oversized string or ranks array. Leave those runs to direct reads.
+const STATUS_STREAM_CAP: u64 = 2 * crate::judge::BODY_CAP as u64;
 
 /// A JSON document as stored, kept once in its own member order (`read::Json`) so the catalog neither
 /// double-parses nor holds two DOM trees in memory.
@@ -54,29 +58,38 @@ impl Doc {
     }
 }
 
-/// The document at `relative` under the store's root, read whole up to [`DOCUMENT_CAP`]; none when there is
-/// none, it exceeds the cap, or it is not JSON.
+/// The document at `relative` under the store's root, read whole up to [`DOCUMENT_CAP`]. A larger
+/// status is streamed for its summary or left to direct reads, never counted as missing for its size.
 async fn read_doc(storage: &Storage, relative: &[&str]) -> Result<Option<(Doc, usize)>, crate::storage::Error> {
     let (store, root) = storage.object_store();
     let path = relative.iter().fold(root, |path, part| path.join(*part));
     match store.get(&path).await {
         Ok(response) => {
-            if response.meta.size > DOCUMENT_CAP {
+            let size = response.meta.size;
+            let doc = if size <= DOCUMENT_CAP {
+                Doc::parse(&response.bytes().await?)
+            } else if path.filename() == Some("watchdog.json") {
+                if size > STATUS_STREAM_CAP {
+                    return Err(
+                        format!("{path} is {size} bytes, over the {STATUS_STREAM_CAP} byte status limit").into(),
+                    );
+                }
+                crate::read::StoreReader::status_digest(&path, response)
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map(|json| Doc { json })
+            } else {
                 crate::say_err!(
-                    "tensorquill-server: the catalog skipped {path} ({} bytes, over {DOCUMENT_CAP} limit)",
-                    response.meta.size
+                    "tensorquill-server: the catalog skipped {path} ({size} bytes, over {DOCUMENT_CAP} limit)"
                 );
                 return Ok(None);
-            }
-            let bytes = response.bytes().await?;
-            let len = bytes.len();
-            let doc = Doc::parse(&bytes);
+            };
             if doc.is_none() {
                 crate::say_err!(
                     "tensorquill-server: the catalog cannot read {path}, which is not JSON: taken as absent"
                 );
             }
-            Ok(doc.map(|doc| (doc, len)))
+            Ok(doc.map(|doc| (doc, size as usize)))
         }
         Err(object_store::Error::NotFound { .. }) => Ok(None),
         Err(error) => Err(error.into()),
