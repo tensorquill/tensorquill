@@ -647,7 +647,16 @@ async fn finished_runs_are_let_go_and_one_that_comes_back_is_taken_as_after_a_re
         })
         .collect();
     assert_eq!(steps, (0..20).collect::<Vec<_>>());
-    server.ingest.write_watchdog().await;
+    // As above: a pass that finds run-3's buffer still in use (its stream's end write) leaves it to the next one.
+    let deadline = tokio::time::Instant::now() + SLOW_BOUND;
+    loop {
+        server.ingest.write_watchdog().await;
+        if server.ingest.runs_held() == 1 {
+            break;
+        }
+        assert!(tokio::time::Instant::now() < deadline, "run-3 never let go of again");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
     let status = json_file(&dir.path().join("runs").join("run-3").join("watchdog.json"));
     assert_eq!(status["summary"], "finished", "{status}");
     assert_eq!(server.ingest.runs_held(), 1, "only the open run");
