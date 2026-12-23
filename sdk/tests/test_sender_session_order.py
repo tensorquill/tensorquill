@@ -74,6 +74,34 @@ def test_the_sessions_before_a_saved_offset_are_known_to_the_next_send(tmp_path)
         server.shutdown()
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_an_unanswered_store_question_mentions_an_offset_only_when_resuming(tmp_path, resume):
+    from _store_server import until
+
+    class NoAnswer(ProofServer):
+        def do_put(self, context, descriptor, reader, writer):
+            reader.read_chunk()
+
+    path = tmp_path / f"{RUN}.rank0.jsonl"
+    path.write_text(rows([100, 200]))
+    if resume:
+        first = ProofServer()
+        try:
+            assert FlightSender(path, first.endpoint, RUN).close(10)
+        finally:
+            first.shutdown()
+    server = NoAnswer()
+    sender = FlightSender(path, server.endpoint, RUN, batch_steps=1)
+    try:
+        assert until(lambda: sender.last_error)
+        message = str(sender.last_error)
+        assert "did not answer" in message
+        assert ("saved offset" in message) == resume
+    finally:
+        sender.close(0)
+        server.shutdown()
+
+
 @needs_server
 @pytest.mark.parametrize("batch_steps", [1, 50])
 @pytest.mark.parametrize("middle", [False, True])
