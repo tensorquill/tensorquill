@@ -314,11 +314,8 @@ async fn judge_answer(
         match (target, rank) {
             (JudgeTarget::Report(run_id, _), Some(rank)) => intake.put_report(&run_id, rank, text).await,
             (target, _) => {
-                let value: serde_json::Value = serde_json::from_slice(&text)
-                    .map_err(|error| ReadError::new(400, "bad_request", format!("the body is not JSON: {error}")))?;
-                drop(text);
                 let (JudgeTarget::CrossRank(run_id) | JudgeTarget::Report(run_id, _)) = target;
-                intake.put_cross_rank(&run_id, value).await
+                intake.put_cross_rank_text(&run_id, text).await
             }
         }
         .map_err(refused)

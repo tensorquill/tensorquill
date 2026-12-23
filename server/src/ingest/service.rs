@@ -219,8 +219,8 @@ impl FlightService for IngestService {
                     if let Some(key) = &end.key {
                         ingest.detach(key, &ack).await;
                     }
-                    // An end the sender gave counts whatever becomes of the response, so it is told, and the run's
-                    // status written with it, before the call ends: a server killed then has the rank finished. The
+                    // An end the sender gave counts whatever becomes of the response, so it is told and
+                    // written before the call ends: a server killed then has the rank finished. The
                     // write goes on by itself when it takes longer than the sender is held for.
                     let given = matches!(close, StreamClose::Clean(Some(_)));
                     if let Some(key) = end.key.as_ref().filter(|_| given) {

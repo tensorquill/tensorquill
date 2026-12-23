@@ -25,6 +25,14 @@ impl Storage {
     /// sees the old document or the new one, never a mixture, on local disk (`object_store`
     /// writes a temporary file and renames it), S3 and GCS alike. Never another run's ([`Storage::own_folder`]).
     pub async fn write_status(&self, run_id: &str, document: &serde_json::Value) -> Result<(), Error> {
+        self.write_status_document(run_id, document).await
+    }
+
+    pub(crate) async fn write_status_document(
+        &self,
+        run_id: &str,
+        document: &impl serde::Serialize,
+    ) -> Result<(), Error> {
         self.own_folder(run_id)?;
         let path = self.status_path(run_id);
         let bytes = Bytes::from(serde_json::to_vec_pretty(document)?);
@@ -43,8 +51,16 @@ impl Storage {
     /// `runs/<run_id>/watchdog.json` as it was last written, or none if it was never written or
     /// is not JSON.
     pub async fn read_status(&self, run_id: &str) -> Result<Option<serde_json::Value>, Error> {
+        Ok(self
+            .read_status_text(run_id)
+            .await?
+            .and_then(|text| serde_json::from_slice(&text).ok()))
+    }
+
+    /// The judge's extension integers can be wider than a `serde_json::Value` represents.
+    pub(crate) async fn read_status_text(&self, run_id: &str) -> Result<Option<Bytes>, Error> {
         match self.store.get(&self.status_path(run_id)).await {
-            Ok(response) => Ok(serde_json::from_slice(&response.bytes().await?).ok()),
+            Ok(response) => Ok(Some(response.bytes().await?)),
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.into()),
         }
