@@ -189,3 +189,30 @@ def test_a_rank_the_stores_status_names_is_read_before_its_first_part_is_stored(
     assert beyond.returncode == 2, beyond.stdout
     assert f"{run} has ranks 0-4, not rank 7" in beyond.stderr
     assert not (tmp_path / "rank7.json").exists()
+
+
+def test_a_stores_run_folder_with_no_rank_zero_reads_its_lowest_rank_and_says_so(tmp_path):
+    run = store_run(tmp_path, "r1", {1: 20, 2: None})
+    done = _cli(run, cwd=tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == ("several ranks here and nothing is stored of rank 0; reading rank 1, the lowest "
+                                           "stored (choose another with --rank N, or every rank with --rank all)")
+    assert "No incidents detected" not in done.stdout
+    written = json.loads((tmp_path / "r1.evidence.json").read_text())
+    assert written["rank"] == 1
+    assert [i["kind"] for i in written["incidents"]] == ["non_finite"]
+
+
+def test_a_stores_run_folder_with_one_rank_or_with_rank_zero_is_read_as_before(tmp_path):
+    alone = store_run(tmp_path / "alone", "r2", {1: 20})
+    done = _cli(alone, cwd=tmp_path / "alone")
+    assert done.returncode == 0, done.stderr
+    assert "several ranks" not in done.stdout
+    written = json.loads((tmp_path / "alone" / "r2.evidence.json").read_text())
+    assert (written["rank"], [i["kind"] for i in written["incidents"]]) == (1, ["non_finite"])
+    both = store_run(tmp_path / "both", "r3", {0: None, 1: 20})
+    done = _cli(both, cwd=tmp_path / "both")
+    assert done.returncode == 0, done.stderr
+    assert done.stdout.splitlines()[0] == ("several ranks here; reading rank 0 (choose another with --rank N, or every rank "
+                                           "with --rank all)")
+    assert json.loads((tmp_path / "both" / "r3.evidence.json").read_text())["rank"] == 0

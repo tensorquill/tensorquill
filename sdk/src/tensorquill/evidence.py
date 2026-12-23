@@ -431,7 +431,8 @@ def _main() -> None:
     parser.add_argument(
         "--rank",
         type=_rank_argument,
-        help="the rank to read (default: rank 0 for a directory holding several ranks), or 'all' for the all-ranks "
+        help="the rank to read (default for a directory holding several ranks: rank 0, or without --watch the lowest "
+        "rank stored when nothing is stored of rank 0), or 'all' for the all-ranks "
         "view of a run folder in a server's store (runs/<run_id>): one evidence file for every rank, taken from "
         "each rank's incidents.json and the run's watchdog.json, with identical incidents grouped across ranks and "
         "ranks whose report is not current listed as unknown. It reads no part and runs no detector, so it works "
@@ -515,9 +516,15 @@ def _main() -> None:
     rank = args.rank
     announced_rank = False
     if rank is None and args.input.is_dir() and len(list(args.input.glob("rank=*"))) > 1:
-        rank = 0
+        stored = sorted(n for path in _ev_records._rank_dirs(args.input)
+                        if (n := _ev_records.rank_number(path.name)) is not None)
+        rank = 0 if args.watch or not stored or 0 in stored else stored[0]
         announced_rank = True
-        print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
+        if rank:
+            print(f"several ranks here and nothing is stored of rank 0; reading rank {rank}, the lowest stored (choose "
+                  "another with --rank N, or every rank with --rank all)")
+        else:
+            print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
     if args.watch:
         shown: list[str] = []
 
