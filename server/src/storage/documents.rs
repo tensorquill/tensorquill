@@ -21,6 +21,30 @@ pub const STATUS_FILE: &str = "watchdog.json";
 pub const MANIFEST_FILE: &str = "run.json";
 
 impl Storage {
+    /// A finished status is normally skipped at startup. Recheck a run reopened while
+    /// recording was off, even if the server never got the new owner's end.
+    pub(crate) async fn recheck_status(&self, run_id: &str) -> Result<(), Error> {
+        let path = self.root.clone().join("watchdog-recheck").join(run_id);
+        self.store.put(&path, PutPayload::new()).await?;
+        Ok(())
+    }
+
+    pub(crate) async fn statuses_to_recheck(&self) -> Result<std::collections::HashSet<String>, Error> {
+        let dir = self.root.clone().join("watchdog-recheck");
+        let listed = self.store.list_with_delimiter(Some(&dir)).await?;
+        Ok(listed
+            .objects
+            .into_iter()
+            .filter_map(|object| object.location.filename().map(String::from))
+            .collect())
+    }
+
+    pub(crate) async fn status_rechecked(&self, run_id: &str) -> Result<(), Error> {
+        let path = self.root.clone().join("watchdog-recheck").join(run_id);
+        self.store.delete(&path).await?;
+        Ok(())
+    }
+
     /// Replaces `runs/<run_id>/watchdog.json`, the run's progress status. One `PUT`: a reader
     /// sees the old document or the new one, never a mixture, on local disk (`object_store`
     /// writes a temporary file and renames it), S3 and GCS alike. Never another run's ([`Storage::own_folder`]).

@@ -477,7 +477,7 @@ pub struct Progress {
     /// The owner observed sending a batch and the retry it joined. An order can name many
     /// historical attempts without the server having watched any of them participate.
     member: Option<i64>,
-    joined: Option<Instant>,
+    joined: u64,
     /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
     /// rank taken up from none.
     status_ms: i64,
@@ -603,7 +603,9 @@ pub struct StoredRank {
 
 #[derive(Default)]
 struct Job {
-    retry: Option<Instant>,
+    // Count observed replacements, so separately stored ends can name the same job.
+    retry: u64,
+    changed_at: Option<Instant>,
     restored_ms: i64,
 }
 
@@ -686,10 +688,20 @@ impl Watchdog {
     /// none; a rank at or over it is one this server refuses (module notes), and is left out. A
     /// world size over the limit is not taken. A rank that has already connected is left alone.
     pub fn restore(&self, run_id: &str, status: &Value, now: Instant) -> Result<bool, String> {
+        self.restore_status(run_id, status, now, false)
+    }
+
+    pub(crate) fn restore_status(
+        &self,
+        run_id: &str,
+        status: &Value,
+        now: Instant,
+        recheck: bool,
+    ) -> Result<bool, String> {
         if status["run_id"] != run_id || status["schema_version"] != 1 {
             return Err("not a version 1 status of this run".to_string());
         }
-        if status["summary"] == "finished" || status["abandoned"] == true {
+        if !recheck && (status["summary"] == "finished" || status["abandoned"] == true) {
             return Ok(false);
         }
         let (Some(entries), Some(carried)) = (status["ranks"].as_array(), status["restart"].as_array()) else {
@@ -732,7 +744,8 @@ impl Watchdog {
         locked(&self.jobs).insert(
             run_id.to_string(),
             Job {
-                retry: Some(now),
+                retry: 1,
+                changed_at: Some(now),
                 restored_ms: written_at_ms,
             },
         );
@@ -764,10 +777,23 @@ impl Watchdog {
     pub fn take_up_stored(&self, run_id: &str, stored: Vec<StoredRank>, quiet: Duration, now: Instant) {
         let since = ago(now, quiet.as_secs_f64());
         let mut ranks = self.ranks_at(now);
+        if stored.is_empty() {
+            return;
+        }
+        let mut jobs = locked(&self.jobs);
+        let job = jobs.entry(run_id.to_string()).or_default();
         for rank in stored {
-            ranks
-                .entry((run_id.to_string(), rank.rank))
-                .or_insert_with(|| Progress::stored(rank, since, &self.config));
+            ranks.entry((run_id.to_string(), rank.rank)).or_insert_with(|| {
+                let mut p = Progress::stored(rank, since, &self.config);
+                if p.omitted_at(job.restored_ms) {
+                    // A status groups its current members together again at 1.
+                    // An end omitted from it belongs before them, whatever its old number.
+                    p.joined = 0;
+                } else {
+                    job.retry = job.retry.max(p.joined);
+                }
+                p
+            });
         }
     }
 
@@ -779,6 +805,7 @@ impl Watchdog {
                 progress.attempt = order.newest().unwrap_or(0);
                 progress.order = order;
                 progress.order_loaded = true;
+                progress.previous_member();
             }
             progress
         }))
@@ -791,8 +818,15 @@ impl Watchdog {
         if p.stream != Stream::Finished || p.owner() != p.attempt {
             return None;
         }
-        Some(serde_json::json!({"attempt": p.attempt, "last_step": p.last_step,
-            "world_size": p.declared_size().flatten(), "ended": p.ended.as_ref().map(RankEnd::to_json)}))
+        let mut end = serde_json::json!({"attempt": p.attempt, "last_step": p.last_step,
+            "world_size": p.declared_size().flatten(), "ended": p.ended.as_ref().map(RankEnd::to_json)});
+        if p.member == Some(p.attempt) {
+            end["job"] = serde_json::json!(p.joined);
+        }
+        if p.status_ms > 0 {
+            end["after_status_ms"] = serde_json::json!(p.status_ms);
+        }
+        Some(end)
     }
 
     /// A new stream named the owner again after its clean end with the status file off.
@@ -995,6 +1029,7 @@ impl Watchdog {
                     p.take_attempt(newest, now, window);
                 }
             }
+            p.previous_member();
         }
     }
 
@@ -1004,7 +1039,21 @@ impl Watchdog {
             let last = newest
                 .filter(|(attempt, _)| *attempt == p.attempt)
                 .map(|(_, step)| step);
-            p.restore_end(now, last);
+            if p.restore_end(now, last) {
+                let mut jobs = locked(&self.jobs);
+                let job = jobs.entry(key.0.clone()).or_default();
+                job.retry = job.retry.max(p.joined);
+            } else if let Some(step) = last.filter(|&step| step != i64::MAX && p.last_step.is_none_or(|old| step > old))
+            {
+                // The owner stored another step before the server died, without a matching close.
+                if p.stream == Stream::Finished {
+                    p.leave_earlier_attempt(now, self.config.start_limit);
+                }
+                p.last_step = Some(step);
+                p.attempt_since = None;
+                p.stored_only = true;
+                p.stepped = true;
+            }
         }
     }
 
@@ -1310,10 +1359,16 @@ impl Watchdog {
                 let job = jobs.entry(key.0.clone()).or_default();
                 // A late batch of a rank left out of the status does not join it to this job.
                 if !p.omitted_at(job.restored_ms) {
+                    job.retry = job.retry.max(p.joined);
                     // A member of this job changed owners. A rank still on an earlier job
                     // is catching up instead, even if the first to return already closed.
-                    if size.is_some_and(|size| size > 1 && key.1 < size) && replacing && p.joined == job.retry {
-                        job.retry = Some(now);
+                    if size.is_some_and(|size| size > 1 && key.1 < size)
+                        && replacing
+                        && p.joined == job.retry
+                        && job.changed_at != Some(now)
+                    {
+                        job.retry = job.retry.saturating_add(1);
+                        job.changed_at = Some(now);
                     }
                     p.member = Some(attempt);
                     p.joined = job.retry;
@@ -1494,7 +1549,8 @@ impl Watchdog {
         locked(&self.jobs).insert(
             run_id.to_string(),
             Job {
-                retry: Some(now),
+                retry: 1,
+                changed_at: Some(now),
                 restored_ms: written_at_ms,
             },
         );
