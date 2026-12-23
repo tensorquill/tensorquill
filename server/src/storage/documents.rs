@@ -83,11 +83,7 @@ impl Storage {
 
     /// The judge's extension integers can be wider than a `serde_json::Value` represents.
     pub(crate) async fn read_status_text(&self, run_id: &str) -> Result<Option<Bytes>, Error> {
-        match self.store.get(&self.status_path(run_id)).await {
-            Ok(response) => Ok(Some(response.bytes().await?)),
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+        self.read_document_text(self.status_path(run_id)).await
     }
 
     /// The rank's `incidents.json` as it was last written, or none if it was never written or is not
@@ -137,8 +133,26 @@ impl Storage {
     /// The rank's `incidents.json` as the text stored, or none if it was never written. For the judge's intake,
     /// which reads a report without building a tree of it (`judge::read_report`).
     pub async fn read_incidents_text(&self, run_id: &str, rank: i32) -> Result<Option<Bytes>, Error> {
-        match self.store.get(&self.rank_dir(run_id, rank).join(INCIDENTS_FILE)).await {
+        self.read_document_text(self.rank_dir(run_id, rank).join(INCIDENTS_FILE))
+            .await
+    }
+
+    pub(super) async fn read_document_text(&self, path: Path) -> Result<Option<Bytes>, Error> {
+        match self.store.get(&path).await {
             Ok(response) => Ok(Some(response.bytes().await?)),
+            // LocalFileSystem reports an existing directory as a synthetic NotFound.
+            // Confirm it by listing its parent, without an extra read on an ordinary ENOENT.
+            Err(object_store::Error::NotFound { source, .. })
+                if source
+                    .downcast_ref::<std::io::Error>()
+                    .is_some_and(|e| e.raw_os_error().is_none()) =>
+            {
+                let listed = self.store.list_with_delimiter(path.parent().as_ref()).await?;
+                if listed.common_prefixes.contains(&path) {
+                    return Err(format!("{path} is a directory").into());
+                }
+                Ok(None)
+            }
             Err(object_store::Error::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.into()),
         }

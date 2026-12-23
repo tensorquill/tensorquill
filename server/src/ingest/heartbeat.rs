@@ -100,6 +100,9 @@ impl Ingest {
         self.own_folder(&key.0)?;
         let how = beat.attempt.map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
+        if self.config.watchdog_interval.is_zero() {
+            self.recall(&key).await?;
+        }
         self.told(&key, how, || ());
         if let Some(attempt) = beat.attempt {
             self.place(&key, Some(attempt), &[]).await?;

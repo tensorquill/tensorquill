@@ -32,6 +32,15 @@ impl Ingest {
         statuses
     }
 
+    /// A status that cannot be decoded may still name the members of a previous job.
+    pub(super) async fn prior_status(&self, run_id: &str) -> Result<Option<serde_json::Value>, crate::storage::Error> {
+        if !self.config.watchdog_interval.is_zero() && !locked(&self.recheck).contains(run_id) {
+            return self.storage.read_status(run_id).await;
+        }
+        let text = self.storage.read_status_text(run_id).await?;
+        Ok(text.map(|bytes| serde_json::from_slice(&bytes)).transpose()?)
+    }
+
     /// Takes up the watching of every run a stopped server left unfinished, from the
     /// `watchdog.json` it wrote last, before this server serves any stream (see `watchdog`
     /// for what is carried and the rules). One listing of `runs/` and one small read per run,
@@ -45,13 +54,14 @@ impl Ingest {
     /// status is taken up only when the store first saw an attempt of it since that status was
     /// written, as when the job was started again with more ranks; an older one is of a larger job
     /// before this one, and is left alone. Returns the number of runs taken up from a status; an
-    /// error means the store could not be listed.
+    /// error means the store could not be listed or a reopened job could not be verified.
     pub async fn restore_watchdog(&self) -> Result<usize, crate::storage::Error> {
         let runs = self.storage.list_runs().await?;
         let marked = self.storage.statuses_to_recheck().await?;
+        locked(&self.recheck).extend(marked);
         let documents: Vec<_> = futures::stream::iter(runs)
             .map(|run_id| async move {
-                let status = self.storage.read_status(&run_id).await;
+                let status = self.prior_status(&run_id).await;
                 (run_id, status)
             })
             .buffer_unordered(RESTORE_CONCURRENCY)
@@ -64,14 +74,13 @@ impl Ingest {
         let mut unseen = Vec::new();
         let mut last = HashMap::new();
         for (run_id, status) in documents {
-            if let Ok(Some(_)) = &status {
+            // Only a confirmed absence rules out a finished status predating a later retry.
+            if matches!(status, Ok(Some(_))) || (self.config.watchdog_interval.is_zero() && status.is_err()) {
                 locked(&self.statused).insert(run_id.clone());
             }
+            let recheck = locked(&self.recheck).contains(&run_id);
             match status {
-                Ok(Some(status)) => match self
-                    .watchdog
-                    .restore_status(&run_id, &status, now, marked.contains(&run_id))
-                {
+                Ok(Some(status)) => match self.watchdog.restore_status(&run_id, &status, now, recheck) {
                     Ok(true) => {
                         restored += 1;
                         taken_up.extend(self.watchdog.rank_keys(&run_id));
@@ -100,18 +109,19 @@ impl Ingest {
                             ));
                         }
                     }
+                    Err(reason) if recheck => return Err(format!("cannot recheck {run_id}: {reason}").into()),
                     Err(reason) => {
                         crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {reason}")
                     }
                 },
                 Ok(None) if self.config.watchdog_interval.is_zero() => {}
                 Ok(None) => unseen.push(run_id),
+                Err(error) if recheck => return Err(format!("cannot recheck {run_id}: {error}").into()),
                 Err(error) => {
                     crate::say_err!("tensorquill-server: cannot read the watchdog status of {run_id}: {error}")
                 }
             }
         }
-        locked(&self.recheck).extend(marked);
         settled.sort_by_key(|(written_at, _, _)| *written_at);
         {
             let mut let_go = locked(&self.let_go);
@@ -127,6 +137,9 @@ impl Ingest {
         for (result, key) in read {
             match result {
                 Ok(()) => {}
+                Err(error) if locked(&self.recheck).contains(&key.0) => {
+                    return Err(format!("cannot recheck {} rank {}: {error}", key.0, key.1).into());
+                }
                 Err(error) => crate::say_err!(
                     "tensorquill-server: the attempt order of {} rank {} is read later: {error}",
                     key.0,
@@ -137,6 +150,9 @@ impl Ingest {
         for (run_id, ranks) in self.stored_ranks(unseen).await {
             let mut ranks = match ranks {
                 Ok(ranks) => ranks,
+                Err(error) if locked(&self.recheck).contains(&run_id) => {
+                    return Err(format!("cannot recheck {run_id}: {error}").into());
+                }
                 Err(error) => {
                     crate::say_err!("tensorquill-server: not resuming the watchdog of {run_id}: {error}");
                     continue;
@@ -155,13 +171,27 @@ impl Ingest {
     }
 
     async fn restore_order(&self, key: &Key, now: Instant) -> Result<(), crate::storage::Error> {
-        if let Some(order) = self.storage.read_attempts(&key.0, key.1).await? {
+        let order = self.storage.read_attempts(&key.0, key.1).await?;
+        self.check_reopened_order(key, order.is_some()).await?;
+        if let Some(order) = order {
             let has_end = order.end.is_some();
             self.watchdog.load_order(key, order, now);
             if has_end || locked(&self.recheck).contains(&key.0) {
                 let parts = self.storage.newest_part(&key.0, key.1).await?;
+                if parts.as_ref().is_some_and(|parts| !parts.order.on_disk) && locked(&self.recheck).contains(&key.0) {
+                    return Err("attempt order changed during recheck".into());
+                }
                 self.watchdog.restore_end(key, parts.map(|parts| parts.newest), now);
             }
+        }
+        Ok(())
+    }
+
+    /// Numeric order is a fallback for older stores. It cannot verify a newer close in a
+    /// temporarily unreadable order. Leave the marker and old status intact for a fresh start.
+    async fn check_reopened_order(&self, key: &Key, read: bool) -> Result<(), crate::storage::Error> {
+        if !read && locked(&self.recheck).contains(&key.0) && !self.storage.attempts_absent(&key.0, key.1).await {
+            return Err(format!("cannot read attempts.json of {} rank {}", key.0, key.1).into());
         }
         Ok(())
     }
@@ -224,6 +254,7 @@ impl Ingest {
     /// What the store holds of one rank, none for a folder with no part and no order of attempts.
     async fn stored_rank(&self, key: &Key) -> Result<Option<StoredRank>, crate::storage::Error> {
         if let Some(parts) = self.storage.newest_part(&key.0, key.1).await? {
+            self.check_reopened_order(key, parts.order.on_disk).await?;
             let (attempt, last_step) = parts.newest;
             return Ok(Some(StoredRank {
                 rank: key.1,
@@ -232,6 +263,7 @@ impl Ingest {
             }));
         }
         let order = self.storage.read_attempts(&key.0, key.1).await?;
+        self.check_reopened_order(key, order.is_some()).await?;
         Ok(order.map(|order| StoredRank {
             rank: key.1,
             order,
