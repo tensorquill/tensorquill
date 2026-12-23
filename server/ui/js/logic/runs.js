@@ -1,6 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
-import { joinRanks, omittedRanks } from "./reports.js";
-import { runStanding } from "./verdict.js";
+import { coversReport, omittedRanks } from "./reports.js";
+import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
 export function sortRuns(rows) {
@@ -12,6 +12,18 @@ export function sortRuns(rows) {
       (b.row.written || 0) - (a.row.written || 0) ||
       a.at - b.at)
     .map((entry) => entry.row);
+}
+
+export function listedStatus(run, status) {
+  return { ...status, written_at_ms: run.status_written_ms, summary: run.state === "unknown" ? status.summary : run.state };
+}
+
+export function movedAt(run, status) {
+  if (Array.isArray(status?.ranks) && Number.isFinite(status.written_at_ms)) {
+    const since = status.ranks.map((rank) => rank.seconds_since_progress).filter((age) => Number.isFinite(age) && age >= 0);
+    if (since.length) return status.written_at_ms - Math.min(...since) * 1000;
+  }
+  return run.status_written_ms;
 }
 
 export function rowView(options) {
@@ -26,7 +38,7 @@ export function rowView(options) {
   const incidents = kept && kept.incidents ? kept.incidents : [];
   const first = kept && typeof kept.first === "number" ? Math.min(kept.first, last) : 0;
   const standing = read ? runStanding({ incidents, ranks: joinRanks(Array.isArray(kept.summary.ranks) ? kept.summary.ranks : [], kept.status),
-    status: kept.status, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, old: options.old }) : null;
+    status: kept.status, first, last, omitted: omittedRanks(kept.summary, kept.status), parts: kept.parts, pending: kept.pending, old: options.old }) : null;
   const failed = Boolean(kept && kept.failed);
   const look = listed > 0 || Boolean(standing && standing.look);
   let category = "fine";
@@ -62,9 +74,16 @@ export function rowView(options) {
 // one report tells it of all: such a judge first judges again each rank whose report lacks a check of its own.
 export function reportsAsked(run, kept) {
   if (rowView({ run, kept }).mark !== "clear") return [];
-  const ranks = joinRanks(kept.summary.ranks, kept.status).map((rank) => rank.rank);
+  const ranks = joinRanks(kept.summary.ranks, kept.status);
   const { covers, made_with: made } = kept.status.replica || {};
-  return made?.loss_weighting === 1 && ranks.every((rank) => covers?.[rank]) ? ranks.slice(0, 1) : ranks;
+  const all = made?.loss_weighting === 1 && ranks.every(({ rank, report }) => coversReport(covers?.[rank], report));
+  return (all ? ranks.slice(0, 1) : ranks).map(({ rank }) => rank);
+}
+
+export function comparisonChanged(summary, status) {
+  const covers = status?.replica?.covers;
+  return Boolean(covers) && joinRanks(summary.ranks, status).some(({ rank, report }) =>
+    report && Object.hasOwn(covers, rank) && !coversReport(covers[rank], report));
 }
 
 export function runsCounts(rows) {
@@ -82,17 +101,17 @@ export function runsReadNote(counts) {
     counts.unread ? plural(counts.unread, "run", "runs") + " not read yet" : ""].filter(Boolean).join("; ");
 }
 
-export function runsSentence(rows, more) {
+export function runsSentence(rows, more, changed = false) {
   const counts = runsCounts(rows);
-  const runs = more ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
-  const end = more ? "; the store holds more runs." : ".";
+  const runs = more || changed ? "the " + plural(counts.total, "run", "runs") + " listed" : plural(counts.total, "run", "runs");
+  const end = changed ? "; the listing changed while it was read." : more ? "; the store holds more runs." : ".";
   const rest = [];
   if (counts.partial) rest.push(formatStep(counts.partial) + (counts.partial === 1 ? " is" : " are") + " not judged whole");
   if (counts.failed) rest.push(formatStep(counts.failed) + " could not be read now");
   if (counts.unread) rest.push(formatStep(counts.unread) + (counts.unread === 1 ? " is" : " are") + " not read yet");
   if (counts.look > 0) return formatStep(counts.look) + " of " + runs + (counts.look === 1 ? " needs a look" : " need a look") + (rest.length ? "; " + joinWords(rest) : "") + end;
   if (rest.length) return "No run is known to need a look, but of " + runs + " " + joinWords(rest) + end;
-  if (more) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
+  if (more || changed) return "None of " + runs + " needs a look, " + formatStep(counts.live) + " live" + end;
   return "No run needs a look. " + runs + ", " + formatStep(counts.live) + " live.";
 }
 

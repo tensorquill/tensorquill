@@ -602,6 +602,9 @@ export const tests = {
       [[-0.0005, -0.00025, 0, 0.00025], ["-5e-4", "-2.5e-4", "0", "2.5e-4"]],
       [[0, 5e6, 1e7, 1.5e7], ["0", "5e6", "1e7", "1.5e7"]],
       [[1e30, 1.5e30, 2e30], ["1e30", "1.5e30", "2e30"]],
+      [[0, 1e-100, 2e-100], ["0", "1e-100", "2e-100"]],
+      [[0, 1e-101, 2e-101], ["0", "1e-101", "2e-101"]],
+      [[0, 2.5e-100, 5e-100], ["0", "2.5e-100", "5e-100"]],
       // Memory that moves by 2 MB at 40 GB, and a weight norm that moves by the last bit of a float32.
       [[40123000000, 40123500000, 40124000000, 40124500000], ["4.0123e10", "…+5e5", "…+1e6", "…+1.5e6"]],
       [[0.299999995, 0.3, 0.300000005, 0.30000001], ["…-5e-9", "0.3", "…+5e-9", "…+1e-8"]],
@@ -691,6 +694,13 @@ export const tests = {
     equal(L.livenessLead({ summary: "degraded", incidents: [] }, [rank(0, "active", 9), held()]), "Rank 1 is reconnecting at step 3; 1 of 2 ranks is live.");
     equal(L.livenessLead({ summary: "finished", incidents: [] }, [rank(0, "finished", 9)]), null);
     equal(L.livenessLead(null, []), null);
+  },
+
+  "the newest valid signal dates a rank's last contact"() {
+    const heard = (seconds_since_progress, heartbeat_age_seconds) =>
+      L.heardAt({ seconds_since_progress, heartbeat_age_seconds }, { written_at_ms: 10000 });
+    equal([heard(1, 4), heard(4, 1), heard(null, 0), heard(2, -1), heard(NaN, Infinity), L.heardAt(null, null)],
+      [9000, 9000, 10000, 8000, null, null]);
   },
 
   "the ranks view shows a host column only when a rank gives a host"() {
@@ -871,6 +881,8 @@ export const tests = {
     equal(L.unreportedRanks(L.joinRanks(listed, status(2, 0))), [1]);
     equal(kept(status(1, 0, 1, 2, 3)), ["0,1,2,3", "0,1,2,3"]);
     equal(kept(status(1, 0, 3)), ["0,3", "0,3"]);
+    equal(L.rankNotes(null, 3, status(1, 0)), ["not of the run's newest job"]);
+    equal(L.rankNotes({ rank: 3 }, 3, status(1, 0, 3)), []);
     for (const given of [null, status(null, 0), status(undefined, 0)]) equal(kept(given), ["0,1,2,3", "0,1,2,3"], JSON.stringify(given));
     // The summary lists the lowest ranks and counts the others: here 4 of 10.
     const omitted = (given, left = 6) => L.omittedRanks({ ranks: listed, ranks_omitted: left }, given);
@@ -955,6 +967,23 @@ export const tests = {
     equal([5, 9].map((last) => L.judgeOwes([{ ...rank(0, 9, { attempt: 1, last_step: last }), entry: stopped }], { ...unknown(0), ...compared({ 0: [1, 9] }) })), [true, false]);
     const behind = [rank(0, 9, null)];
     equal([L.waitsForJudge(behind, null, 0), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS - 1), L.waitsForJudge(behind, null, L.JUDGE_WAIT_MS)], [true, true, false]);
+  },
+
+  "comparison progress of a rank outside the summary counts only when it stored steps"() {
+    const shown = { rank: 0, attempt: 1, last_step: 9, report: { attempt: 1, last_step: 9 } };
+    const owes = (mark, more, unknown = []) => {
+      const status = {
+        ranks: [shown, { rank: 1000, attempt: 2, last_step: 9, ...more }],
+        replica: { covers: { 0: [1, 9], 1000: mark } },
+        run_state: { reasons: [{ code: "ranks_unknown", ranks: unknown }] },
+      };
+      return L.judgeOwes(L.joinRanks([shown], status), status);
+    };
+    equal([owes([2, 4]), owes([1, 9]), owes(undefined), owes([2, 9]), owes([2, 9], {}, [1000])], [true, true, true, false, true]);
+    equal([owes(null, { last_step: null }, [1000]), owes(null, { attempt_without_steps: true }), owes([2, 9], {}, [1001])],
+      [false, false, false]);
+    const stopped = { capture_stopped: { reason: "disk" } };
+    equal([owes([2, 4], stopped, [1000]), owes([2, 9], stopped, [1000])], [true, false]);
   },
 
   "the read line never says live while reads fail"() {
