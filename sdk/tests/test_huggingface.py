@@ -10,7 +10,8 @@ pytest.importorskip("accelerate")
 import tensorquill  # noqa: E402
 from accelerate import Accelerator  # noqa: E402
 from tensorquill.integrations.huggingface import TensorQuillCallback  # noqa: E402
-from test_batch_plan_capture import Text, TextStream, prefetched, start, steps, trainer_records, units  # noqa: E402
+from test_batch_plan_capture import (  # noqa: E402
+    Embedded, Text, TextStream, groups, prefetched, start, steps, trainer_records, units)
 
 
 class Model(nn.Module):
@@ -395,6 +396,129 @@ def test_a_real_trainer_and_a_prefetching_loop_say_the_same_of_their_batches(
     looped = steps(session)
     assert units(looped, stream) == units(trained, stream) and looped[0]["batch_plan"] == trained[0]["batch_plan"]
     assert not any("input_tokens" in r["data"] for r in trained + looped)
+
+
+class FourTexts(torch.utils.data.IterableDataset):
+    def __iter__(self):
+        return (Text(4)[i] for i in range(4))
+
+
+PLANNED = {"batch_plan": {"microbatches": 1}, "batch_refs": True, "batch_stats": True}
+TWO_PASSES = {"num_train_epochs": 2}
+
+
+def _joined(held):
+    """A fetch's batches as one new batch with the rows of each."""
+    return [{key: torch.cat([batch[key] for batch in held]) for key in held[0]}] if held else held
+
+
+def _twice(held):
+    """A fetch's first batch, the same object, in the place of each."""
+    return held[:1] * len(held)
+
+
+def _train_fetched(tmp_path, dataset, length, fetched=list, trained=list, **options):
+    """A real Trainer's records and final weights, with updates of one microbatch. Each fetch asks for two batches of
+    two rows: `fetched` is what it gives the callback, and `trained` what the Trainer then trains of that."""
+    class Fetching(transformers.Trainer):
+        def get_batch_samples(self, *args, **kwargs):
+            held, count = super().get_batch_samples(*args, **kwargs)
+            return fetched(held), count
+
+    class Between(transformers.TrainerCallback):
+        def on_train_begin(self, args, state, control, **kwargs):
+            seen = trainer.get_batch_samples
+
+            def get_batch_samples(iterator, asked, *rest):
+                held, count = seen(iterator, 2 * asked, *rest)
+                return trained(held), count
+
+            trainer.get_batch_samples = get_batch_samples
+
+    torch.manual_seed(0)
+    model, sink = Embedded(), tensorquill.MemorySink()
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), per_device_train_batch_size=2, save_strategy="no",
+                                           report_to="none", disable_tqdm=True, use_cpu=True, **length)
+    trainer = Fetching(model=model, args=args, train_dataset=dataset,
+                       callbacks=[TensorQuillCallback(sink=sink, quiet=True, **options), Between()])
+    trainer.train()
+    return [r for r in sink.records if r.get("seq") is None], model.net.weight.detach().clone()
+
+
+def _ended(records):
+    """The passes that any record says have ended."""
+    said = [r["batch_units"] for r in records]
+    return sorted({name for unit in said for name in unit.get("ended", [])}
+                  | {g["pass"] for unit in said for g in unit["groups"] if "end" in g})
+
+
+@pytest.mark.parametrize("dataset,length,updates,ends", [
+    (Text(16), TWO_PASSES, 8, ["loader:1", "loader:2"]),
+    (FourTexts(), {"max_steps": 4}, 4, ["loader:1"]),
+], ids=["samples", "stream"])
+def test_a_batch_made_of_the_fetched_ones_says_only_what_it_shows_and_ends_no_pass(
+        tmp_path, dataset, length, updates, ends):
+    """The Trainer trains one new batch of four rows in place of the two it fetched, and later finds the loader empty.
+    The new batch has its own counts and shape. What the fetched ones were drawn with is not known of it, and they were
+    never trained, so no end is known either."""
+    from tensorquill.reply_endings import ReplyEndings
+
+    options = {**PLANNED, "reply_endings": ReplyEndings(2, sequence_end=True)}
+    control, _ = _train_fetched(tmp_path, dataset, length, **options)
+    assert _ended(control) == ends
+    assert {(r["data"]["input_tokens"], r["data"]["reply_endings"]["replies"]) for r in control} == {(6, 2)}
+
+    records, weights = _train_fetched(tmp_path, dataset, length, trained=_joined, **options)
+    assert len(records) == updates and _ended(records) == []
+    for record in records:
+        data, [group] = record["data"], record["batch_units"]["groups"]
+        assert (data["batches"], data["input_tokens"], data["reply_endings"]["replies"]) == (1, 12, 4)
+        assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+        assert (group["n"], group["rows"], group["indices"]) == (1, 4, None)
+
+    off, unwatched = _train_fetched(tmp_path, dataset, length, trained=_joined, enabled=False, **options)
+    del options["batch_plan"]
+    plain, unplanned = _train_fetched(tmp_path, dataset, length, trained=_joined, **options)
+    assert [r["data"] for r in plain] == [r["data"] for r in records]
+    assert off == [] and not any({"batch_plan", "batch_units"} & r.keys() for r in plain)
+    assert torch.equal(unwatched, weights) and torch.equal(unplanned, weights)
+
+
+def test_a_batch_made_of_the_fetched_ones_is_named_by_its_own_ids(tmp_path):
+    made = []
+
+    def ids(batch):
+        return batch["input_ids"][:, 0].tolist()
+
+    def joined(held):
+        new = _joined(held)
+        made.extend(ids(batch) for batch in new)
+        return new
+
+    records, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, trained=joined, ids=ids, **PLANNED)
+    refs = [r["data"]["microbatches"][0]["ref"] for r in records]
+    assert [ref["indices"] for ref in refs] == made and not any("batch_index" in ref for ref in refs)
+    assert [r["batch_units"]["groups"][0]["indices"] for r in records] == [4] * 8
+
+
+@pytest.mark.parametrize("fetched", [list, _twice], ids=["two objects", "one object twice"])
+def test_a_fetched_batch_that_is_never_trained_leaves_its_pass_open(tmp_path, fetched):
+    """Each fetch's second batch is dropped, the pass's last one among them. A later fetch that finds the loader empty
+    does not make the one trained before it the last."""
+    whole, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, **PLANNED)
+    kept, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=fetched, trained=lambda held: held[:1], **PLANNED)
+    assert _ended(whole) == ["loader:1", "loader:2"] and _ended(kept) == []
+    assert groups(kept) == [[(1, 2, False)]] * 8
+    assert [r["data"] for r in kept] == [r["data"] for r in whole[::2]]
+
+
+def test_one_object_fetched_twice_keeps_what_each_draw_was(tmp_path):
+    whole, twice = (_train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=fetched, **PLANNED)[0]
+                    for fetched in (list, _twice))
+    refs = [r["data"]["microbatches"][0]["ref"] for r in whole]
+    assert [ref["batch_index"] for ref in refs] == [*range(8)] * 2
+    assert sorted(index for ref in refs[:8] for index in ref["indices"]) == list(range(16))
+    assert [(r["data"], r["batch_units"]) for r in twice] == [(r["data"], r["batch_units"]) for r in whole]
 
 
 def test_trainer_observed_checkpoint_destination(tmp_path):
