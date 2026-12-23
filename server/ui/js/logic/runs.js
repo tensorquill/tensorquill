@@ -1,5 +1,5 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
-import { coversReport, omittedRanks } from "./reports.js";
+import { coversReport, hasCurrentReport, omittedRanks } from "./reports.js";
 import { joinRanks, runStanding } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
@@ -82,8 +82,13 @@ export function reportsAsked(run, kept) {
 
 export function comparisonChanged(summary, status) {
   const covers = status?.replica?.covers;
-  return Boolean(covers) && joinRanks(summary.ranks, status).some(({ rank, report }) =>
-    report && Object.hasOwn(covers, rank) && !coversReport(covers[rank], report));
+  return joinRanks(summary.ranks, status).some((rank) =>
+    Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
+}
+
+// A moving cursor can skip one known run and reveal another, leaving the count unchanged.
+export function listingChanged(known, listed, token, reads) {
+  return !token && reads > 1 && known.some((run) => !listed.has(run.run_id));
 }
 
 export function runsCounts(rows) {
