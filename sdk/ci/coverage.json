@@ -14802,7 +14802,17 @@
       "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[300-legacy]",
       "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-absent]",
       "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-current]",
-      "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]"
+      "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]",
+      "tests/test_records_folder_sessions.py::test_a_folder_retry_needs_each_rank_to_return_even_after_restart",
+      "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-1]",
+      "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-50]",
+      "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-1]",
+      "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-50]",
+      "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-absent]",
+      "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-current]",
+      "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-legacy]",
+      "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-absent]",
+      "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]"
     ]
   },
   "exceptions": [
@@ -16844,7 +16854,17 @@
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[300-legacy]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-absent]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-current]",
-        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]"
+        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]",
+        "tests/test_records_folder_sessions.py::test_a_folder_retry_needs_each_rank_to_return_even_after_restart",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-50]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-50]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-current]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-legacy]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]"
       ]
     },
     {
@@ -18763,7 +18783,17 @@
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[300-legacy]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-absent]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-current]",
-        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]"
+        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]",
+        "tests/test_records_folder_sessions.py::test_a_folder_retry_needs_each_rank_to_return_even_after_restart",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-50]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-50]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-current]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-legacy]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]"
       ]
     },
     {
@@ -20152,7 +20182,17 @@
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[300-legacy]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-absent]",
         "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-current]",
-        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]"
+        "tests/test_sender_session_order.py::test_resuming_an_earlier_file_keeps_its_position_among_other_uploads[50-legacy]",
+        "tests/test_records_folder_sessions.py::test_a_folder_retry_needs_each_rank_to_return_even_after_restart",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[skipped-50]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-1]",
+        "tests/test_records_folder_sessions.py::test_a_split_archive_does_not_start_a_new_job[valid-50]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-current]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[flight-legacy]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-absent]",
+        "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]"
       ]
     },
     {
