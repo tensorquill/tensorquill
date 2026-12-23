@@ -8,7 +8,8 @@
 use std::sync::atomic::Ordering;
 use std::time::Instant;
 
-use arrow::array::{Array, Int64Array};
+use arrow::array::{Array, BooleanArray, Int64Array};
+use arrow::compute::filter_record_batch;
 use arrow::record_batch::RecordBatch;
 use tonic::Status;
 
@@ -68,19 +69,22 @@ impl Ingest {
         &self,
         key: &Key,
         buffer: &mut RankBuffer,
-        batch: RecordBatch,
+        batch: &RecordBatch,
+        keep: &BooleanArray,
         slice: bool,
         tally: &StreamTally,
     ) -> Result<(RecordBatch, Reservation), Status> {
         let reserve = |proofs: &mut proving::Proofs| {
-            let copy = if slice {
+            let copy = if keep.true_count() < batch.num_rows() {
+                Some(filter_record_batch(batch, keep).map_err(|error| Status::internal(error.to_string()))?)
+            } else if slice {
                 let rows = (0..batch.num_rows()).collect::<Vec<_>>();
-                Some(crate::proof::take_rows(&batch, &rows).map_err(Status::internal)?)
+                Some(crate::proof::take_rows(batch, &rows).map_err(Status::internal)?)
             } else {
                 None
             };
-            let bytes = batch_bytes(copy.as_ref().unwrap_or(&batch));
-            let charge = if slice {
+            let bytes = batch_bytes(copy.as_ref().unwrap_or(batch));
+            let charge = if copy.is_some() {
                 self.reserve_out_of(&mut Reservation::default(), bytes, Some(proofs))
             } else {
                 self.reserve_rows(bytes, tally, proofs)
@@ -94,7 +98,7 @@ impl Ingest {
                 reserve(&mut buffer.proofs)?.ok_or_else(|| Status::resource_exhausted("ingest buffer full"))?
             }
         };
-        Ok((copy.unwrap_or(batch), charge))
+        Ok((copy.unwrap_or_else(|| batch.clone()), charge))
     }
 
     pub(super) async fn accept(
@@ -513,16 +517,21 @@ impl Ingest {
         tally: &StreamTally,
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Part, buffer).await?;
-        let sent = batch.clone();
-        let (batch, first, last, discarded, discarded_rows) = keep_new_rows(batch, watermark)?;
+        let sent = batch;
+        let (keep, first, last, discarded, discarded_rows) = keep_new_rows(&sent, watermark)?;
         let open = buffer.attempt == attempt && !buffer.batches.is_empty();
         let base = if open { buffer.part_base } else { watermark };
         let mut late = std::collections::BTreeSet::new();
         if !discarded.is_empty() {
-            let kept = batch
+            let kept = sent
                 .column_by_name("step")
                 .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
-                .map(|steps| steps.values().to_vec())
+                .map(|steps| {
+                    keep.values()
+                        .set_indices()
+                        .map(|row| steps.value(row))
+                        .collect::<Vec<_>>()
+                })
                 .unwrap_or_default();
             for &step in &discarded {
                 if base.is_none_or(|base| step > base)
@@ -533,18 +542,18 @@ impl Ingest {
                 }
             }
         }
-        if batch.num_rows() > 0 {
+        if keep.true_count() > 0 {
             if buffer.sealed {
                 self.flush(key, buffer).await?;
             }
             if buffer
                 .batches
                 .first()
-                .is_some_and(|held| held.schema() != batch.schema() || buffer.attempt != attempt)
+                .is_some_and(|held| held.schema() != sent.schema() || buffer.attempt != attempt)
             {
                 self.flush(key, buffer).await?;
             }
-            let (batch, reserved) = self.reserve_piece(key, buffer, batch, slice, tally).await?;
+            let (batch, reserved) = self.reserve_piece(key, buffer, &sent, &keep, slice, tally).await?;
             #[cfg(test)]
             injected::here(&key.0, injected::Point::Reserved);
             if buffer.batches.is_empty() {
@@ -617,9 +626,9 @@ impl Ingest {
         tally: &StreamTally,
     ) -> Result<u64, Status> {
         let watermark = self.watermark(key, attempt, ObjectFamily::Scalars, buffer).await?;
-        let sent = batch.clone();
-        let (batch, first, last, _, discarded_rows) = keep_new_seqs(batch, watermark)?;
-        if batch.num_rows() == 0 {
+        let sent = batch;
+        let (keep, first, last, _, discarded_rows) = keep_new_seqs(&sent, watermark)?;
+        if keep.true_count() == 0 {
             let (holding, not_newer) = self
                 .judge(
                     key,
@@ -642,11 +651,11 @@ impl Ingest {
             .scalars
             .batches
             .first()
-            .is_some_and(|held| held.schema() != batch.schema() || buffer.scalars.attempt != attempt)
+            .is_some_and(|held| held.schema() != sent.schema() || buffer.scalars.attempt != attempt)
         {
             self.flush(key, buffer).await?;
         }
-        let (batch, reserved) = self.reserve_piece(key, buffer, batch, slice, tally).await?;
+        let (batch, reserved) = self.reserve_piece(key, buffer, &sent, &keep, slice, tally).await?;
         #[cfg(test)]
         injected::here(&key.0, injected::Point::Reserved);
         buffer.seq_watermarks.insert(attempt, Some(last));

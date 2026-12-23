@@ -211,6 +211,11 @@ async fn the_first_copy_waits_for_space_in_the_quota() {
     check_ledger_charge(wide_attempts(&[(1, 1), (2, 0), (2, 1)], 1 << 20), true).await;
 }
 
+#[tokio::test]
+async fn filtered_rows_wait_for_space_in_the_quota() {
+    check_ledger_charge(wide_attempts(&[(1, 0), (1, 1), (1, 2)], 1 << 20), true).await;
+}
+
 /// A keep-alive confirms read-ahead has returned the receive permits. Compare the live allocations
 /// on this runtime before and after the write, allowing less than half a row for transport overhead.
 async fn check_ledger_charge(batch: RecordBatch, fill_first: bool) {
