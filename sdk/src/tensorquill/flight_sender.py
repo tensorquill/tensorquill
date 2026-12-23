@@ -1382,9 +1382,13 @@ class FlightSender:
                     for following in self._file_sessions({owner}, end, schema):
                         write(metadata_for(0, [], asking=True, before=following))
 
-            def checked_prefix() -> list[int] | None:
+            def checked_prefix(batch: Any = None) -> list[int] | None:
                 if not sent or sent != saved or self._attempt is not None or not prefix_attempts:
                     return None
+                if len(prefix_attempts) == 1 and batch is not None:
+                    here = _readable_attempts(batch, self.rank)
+                    if here and here[0] in prefix_attempts:
+                        return None
                 group = []
                 for attempts in self._file_sessions(prefix_attempts, 0, schema, saved):
                     if group:
@@ -1453,7 +1457,7 @@ class FlightSender:
                         if first_session and self._attempt is None:
                             check_file_order(proof.batch, end)
                         metadata = metadata_for(end, proof.steps, start=start, skipped=proof.skipped_units,
-                                                prefix=checked_prefix())
+                                                prefix=checked_prefix(proof.batch))
                         write(metadata, proof.batch)
                         sent = life["sent"] = end
                         life["batches"] += 1

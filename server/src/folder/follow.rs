@@ -1241,25 +1241,34 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if known.is_empty() {
             return Ok(());
         }
-        let mut unseen: HashSet<_> = known.iter().copied().collect();
+        let mut here = sessions(batch, self.key.rank).peekable();
+        if known.len() == 1 && here.peek() == known.first() {
+            return Ok(());
+        }
+        let mut remaining: HashSet<_> = known.iter().copied().collect();
         if resume {
             self.find_session(0, start, sig, |id, readable| {
-                readable && unseen.remove(&id) && known.iter().rev().take(2).all(|id| !unseen.contains(id))
+                readable && remaining.remove(&id) && known.iter().rev().take(2).all(|id| !remaining.contains(id))
             })
             .await
             .map_err(SinkError::Busy)?;
-            let prefix: Vec<_> = known.iter().rev().filter(|id| !unseen.contains(id)).take(2).collect();
+            let prefix: Vec<_> = known
+                .iter()
+                .rev()
+                .filter(|id| !remaining.contains(id))
+                .take(2)
+                .collect();
             metadata["file_prefix"] = json!([start, prefix]);
-            if !prefix.is_empty() {
-                unseen.extend(known);
+            if end >= sig.len || here.peek().is_none() {
+                return Ok(());
             }
+            remaining.extend(known);
         }
-        let mut here = sessions(batch, self.key.rank).peekable();
-        if end >= sig.len || here.peek().is_none() || here.any(|attempt| unseen.contains(&attempt)) {
+        if here.peek().is_none() || here.any(|attempt| remaining.contains(&attempt)) {
             return Ok(());
         }
         if let Some((anchor, _)) = self
-            .find_session(end, sig.len, sig, |id, readable| readable && unseen.contains(&id))
+            .find_session(end, sig.len, sig, |id, readable| readable && remaining.contains(&id))
             .await
             .map_err(SinkError::Busy)?
         {
