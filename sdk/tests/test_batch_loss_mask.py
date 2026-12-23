@@ -1511,6 +1511,29 @@ def test_a_loader_pass_counts_the_one_shot_indices_it_refers_to(dataset, rows):
     assert noted["batch_units"]["groups"] == [{"pass": "loader:1", "rows": rows, **group}]
 
 
+@pytest.mark.parametrize("kind", ["scalar tensor", "other type"])
+def test_a_shape_that_is_no_tuple_is_not_asked_whether_it_is_true(kind):
+    """A type registered with `default_collate` may put any object in a batch, with any `shape`. The truth of a tensor
+    waits for its device, and one that raises would hide the tensor after it, whose three entries show that the two
+    indices are not its rows."""
+    asked = []
+
+    class Scalar(torch.Tensor):
+        def __bool__(self):
+            asked.append(kind)
+            raise RuntimeError("its truth cannot be read")
+
+    class Other:
+        __bool__ = Scalar.__bool__
+
+    shape = torch.tensor(2).as_subclass(Scalar) if kind == "scalar tensor" else Other()
+    loader = DataLoader(_ListDataset([{}] * 4), batch_size=2)
+    three, two = _groups_of(loader, [
+        ([0, 1], {"about": SimpleNamespace(shape=shape), "x": torch.zeros(n, 2, device="meta")}) for n in (3, 2)])
+    assert asked == []
+    assert [(g["indices"], g["rows"]) for g in (three, two)] == [(2, None), (2, 2)]
+
+
 @pytest.mark.parametrize("placeholders", [None, [None, None]])
 def test_a_stream_s_pass_infers_no_indices_where_none_were_given(placeholders):
     """PyTorch's sampler for a stream yields None for each sample: those name nothing, read from an iterator too."""

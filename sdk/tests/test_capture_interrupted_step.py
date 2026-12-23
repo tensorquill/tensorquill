@@ -62,6 +62,7 @@ from torch import nn
 
 import tensorquill
 from tensorquill import capture, capture_step
+from tensorquill._batch_plan import SessionPlan
 from tensorquill.sink import JsonlSink, end_marker_path, read_end_marker
 
 from _said import nothing_said
@@ -2102,3 +2103,79 @@ def test_a_handler_that_flushes_or_closes_and_returns_inside_a_later_optimizers_
             as_none = _differences(cut_none, got[before])
             assert not as_clean or not as_none, f"{where}:\n  " + "\n  ".join((as_none + as_clean)[:12])
     assert reached >= 10
+
+
+# ---- a cut inside the batch plan's part of a step's end --------------------------------------------------------------
+
+
+def _planned_run(path: Path, cut: tuple | None, *, told: bool, flush: bool, more: bool) -> tuple[bool, dict]:
+    """A step of one microbatch where the plan has two, so its update is whole only if its pass ended there. Then a step
+    cut at `cut` (code, line), not made where `cut` is None, and with `more` a whole one. With `told` the loader ran
+    out before the cut step, which trains the next pass's first batch. Without it the cut step trains the pass's last
+    batch, and the loader runs out after it. Gives whether the cut came, and what the file and its reader say."""
+    from torch.utils.data import DataLoader
+
+    from test_batch_plan_capture import Stream, start, states
+
+    path.parent.mkdir()
+    model, session = start(sink=JsonlSink(path))
+    loader = DataLoader(Stream(1 if told else 2), batch_size=1)
+    fired = [False]
+
+    def new_pass() -> tuple:
+        return session.loader_pass(loader), iter(loader)
+
+    def train(passed, batches) -> None:
+        batch = next(batches)
+        model(batch).sum().backward()
+        passed.data(inputs=batch)
+
+    def run_out(passed, batches) -> None:
+        assert next(batches, None) is None
+        passed.exhausted()
+
+    first = new_pass()
+    train(*first)
+    session.step()
+    if flush:
+        session.flush()
+    if told:
+        run_out(*first)
+    if cut is not None:
+        train(*(new_pass() if told else first))
+        with contextlib.suppress(Cut), _cut_at(*cut, fired):
+            session.step()
+        if not told:
+            run_out(*first)
+    if more:
+        session.data(epoch=1)
+        session.data(epoch=1)
+        session.step()
+    session.close()
+    assert session.writer_error is None, repr(session.writer_error)
+    return fired[0], {"units": [r["batch_units"] for r in _records(path) if "batch_units" in r],
+                      "marker": read_end_marker(path).get("batch_pass_end"), "grouping": states(path)["grouping"]}
+
+
+@pytest.mark.parametrize("more", [False, True], ids=["last_step", "another_step"])
+@pytest.mark.parametrize("flush", [False, True], ids=["in_the_ring", "flushed"])
+@pytest.mark.parametrize("told", [False, True], ids=["ends_after_the_cut", "ended_before_the_cut"])
+def test_a_cut_in_the_batch_plans_step_leaves_each_pass_as_if_that_step_was_never_made(tmp_path, told, flush, more):
+    """A cut at each line of `SessionPlan.step`: the file and its reader say what they say where that step was never
+    made. An end known before the cut is kept, so the short update is whole, and is named once. The end of a pass whose
+    last microbatch went with the cut step is not told. Before, by the line of the cut, the first end was lost or named
+    twice, and the second was told."""
+    kwargs = {"told": told, "flush": flush, "more": more}
+    _, clean = _planned_run(tmp_path / "clean" / "plan.rank0.jsonl", None, **kwargs)
+    assert clean["grouping"] == ("matched" if told else "unavailable")
+    code, lines = _code_lines("step", SessionPlan)
+    reached, wrong = 0, {}
+    for line in lines:
+        fired, got = _planned_run(tmp_path / str(line) / "plan.rank0.jsonl", (code, line), **kwargs)
+        if not fired:
+            continue  # a line this case does not run
+        reached += 1
+        if got != clean:
+            wrong[line] = got
+    assert reached >= 8, f"the cut reached {reached} lines of SessionPlan.step"
+    assert not wrong, f"by line: {wrong}, and where the step was never made: {clean}"
