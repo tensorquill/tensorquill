@@ -679,6 +679,64 @@ async fn an_archived_prefix_and_a_late_close_do_not_change_who_returned_after_re
     }
 }
 
+/// Stop between a rank's claim by heartbeat and its first batch, then let it finish.
+async fn retry_after_heartbeat(rank: i32, prefix: bool) -> Value {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry-beat");
+    let storage = Storage::new(store.clone(), "".into());
+    let settings = || IngestConfig {
+        judge_intake: true,
+        silent_floor: Duration::ZERO,
+        ..let_go_config()
+    };
+    let server = start_over(store.clone(), settings()).await;
+    if prefix {
+        finished_rank(&server.ingest, run, 1, 2, ATTEMPT - 1, 0).await;
+    }
+    for (member, attempt) in [(1, ATTEMPT + 1), (0, ATTEMPT)] {
+        finished_rank(&server.ingest, run, member, 2, attempt, 1).await;
+        judge_rank(&server.ingest, run, member, attempt, 1, false).await;
+    }
+    server.ingest.write_watchdog().await;
+    assert_eq!(
+        storage.read_status(run).await.unwrap().unwrap()["run_state"]["state"],
+        "healthy"
+    );
+    if rank == 1 {
+        finished_rank(&server.ingest, run, 0, 2, RESUMED, 2).await;
+        judge_rank(&server.ingest, run, 0, RESUMED, 2, false).await;
+    }
+    let attempt = RESUMED + i64::from(rank);
+    heartbeat(&server.address, run, rank, attempt).await;
+    server.ingest.write_watchdog().await;
+    drop(server);
+
+    let again = start_over(store, settings()).await;
+    assert_eq!(again.ingest.restore_watchdog().await.unwrap(), 1);
+    finished_rank(&again.ingest, run, rank, 2, attempt, 3).await;
+    judge_rank(&again.ingest, run, rank, attempt, 3, false).await;
+    again.ingest.write_watchdog().await;
+    storage.read_status(run).await.unwrap().unwrap()
+}
+
+#[tokio::test]
+async fn a_first_heartbeat_before_restart_does_not_let_an_old_close_finish_the_retry() {
+    for prefix in [false, true] {
+        let status = retry_after_heartbeat(0, prefix).await;
+        assert_eq!(status["summary"], "degraded");
+        assert_eq!(status["missing_ranks"], json!([1]));
+        assert_eq!(status["run_state"]["state"], "unknown");
+    }
+}
+
+#[tokio::test]
+async fn a_returning_heartbeat_before_restart_lets_the_last_rank_finish_the_retry() {
+    for prefix in [false, true] {
+        let status = retry_after_heartbeat(1, prefix).await;
+        assert_eq!(status["summary"], "finished");
+        assert_eq!(status["run_state"]["state"], "healthy");
+    }
+}
+
 #[tokio::test]
 async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");

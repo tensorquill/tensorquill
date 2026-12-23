@@ -23,6 +23,7 @@ pub fn status_key(status: &Value) -> String {
         "summary": status["summary"],
         "running": status["server_running"],
         "world_size": status["world_size"],
+        "members": status["restart"].as_array().map(|ranks| ranks.iter().filter_map(|r| r.get("member_attempt").map(|attempt| (&r["rank"], attempt))).collect::<Vec<_>>()),
         "previous": status["restart"].as_array().map(|ranks| ranks.iter().filter(|r| r["previous_job"] == true).map(|r| &r["rank"]).collect::<Vec<_>>()),
         "declared": status["restart"].as_array().map(|ranks| ranks.iter().filter_map(|r| r.get("declared_size").map(|size| (&r["rank"], size))).collect::<Vec<_>>()),
         "missing": status["missing_ranks"],
