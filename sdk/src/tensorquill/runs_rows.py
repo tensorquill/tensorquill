@@ -152,30 +152,74 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
         row["last_step"] = step
     row["started_from_records"] = _iso((first or {}).get("ts"))
     evidence, look = _read_evidence_file(records)
-    if evidence is not None:
-        from .evidence_rank import with_run_end
-
-        evidence = with_run_end(evidence, read_end_marker(records))
     if evidence is None:
         row["evidence"] = {**look, "rank": rank}
         if look["state"] == "missing":
             row["evidence"]["detail"] = f"{look['detail']}: write it with python -m tensorquill {records}"
         return row
-    stale = look["state"] == "older_than_records"
+    from .evidence_rank import with_run_end
+    from .evidence_status import RUN_STATES
+
+    incidents = evidence.get("incidents") or []
+    stated, whole = _stated_run_state(evidence)
+    said = []
+    if look["state"] == "older_than_records":
+        said.append(f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file")
+    if whole:
+        evidence = with_run_end(evidence, read_end_marker(records))
+        state = max((stated, evidence["run_state"]["state"]), key=RUN_STATES.index)
+    else:
+        reasons = evidence["run_state"].get("reasons") if isinstance(evidence.get("run_state"), Mapping) else None
+        evidence = {**evidence, "run_state": {"reasons": [r for r in reasons if isinstance(r, Mapping)]
+                                              if isinstance(reasons, list) else []}}
+        state = _not_whole_state(stated, incidents)
+        said.append(f"{Path(look['path']).name} {_NOT_WHOLE}. Write it again with python -m tensorquill {records}")
     row["evidence"] = {
         "state": look["state"], "rank": rank, "path": look["path"],
-        **({"detail": f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file"}
-           if stale else {}),
+        **({"detail": "; ".join(said)} if said else {}),
         **({"compact": True} if isinstance(evidence.get("compact"), Mapping) else {}),
     }
-    incidents = evidence.get("incidents") or []
-    row["run_state"] = (evidence.get("run_state") or {}).get("state")
+    row["run_state"] = state
     row["incidents"] = _by_class(incidents)
     row["first_incident"] = _first(incidents)
     row["kinds_checked"] = _kinds_checked(evidence.get("kind_checks"))
     if (below := _below_precision(evidence.get("kind_checks"))) is not None:
         row["below_precision"] = below
     return _with_freshness(row, freshness([(evidence, look, step)], step))
+
+
+_NOT_WHOLE = ("states no whole run_state (an earlier version or another tool wrote it), so the row is unhealthy by a "
+              "failure the file states or an incident it lists that is no observation, and otherwise unknown, never "
+              "healthy")
+
+
+def _stated_run_state(evidence: Mapping[str, Any]) -> tuple[str | None, bool]:
+    """The worst state an evidence file's `run_state` states, its own `state` and each reason's (None when it
+    states none this version knows), and whether the block is whole: an object with a state this version knows and
+    a list of reasons, none or more, each an object with such a state. `build_evidence` writes a whole one, with an
+    empty list for a clean run. A file from before `run_state`, or another tool's, is not whole: what it leaves
+    out is not a "healthy"."""
+    from .evidence_status import RUN_STATES
+
+    found = evidence.get("run_state")
+    found = found if isinstance(found, Mapping) else {}
+    reasons = found.get("reasons")
+    states = [found.get("state"), *((r.get("state") if isinstance(r, Mapping) else None)
+                                    for r in (reasons if isinstance(reasons, list) else ()))]
+    known = [state for state in states if isinstance(state, str) and state in RUN_STATES]
+    whole = isinstance(reasons, list) and len(known) == len(states)
+    return (max(known, key=RUN_STATES.index) if known else None), whole
+
+
+def _not_whole_state(stated: str | None, incidents: Iterable[Any]) -> str:
+    """The row's state from an evidence file whose `run_state` is not whole (`_stated_run_state`): `unhealthy`
+    when the file states it or lists an incident the run-state classifier counts as a failure, and otherwise
+    `unknown`."""
+    from .evidence_status import run_state
+
+    listed = [incident for incident in incidents if isinstance(incident, Mapping)]
+    by_incidents = run_state(incidents=listed, steps_judged=True, status=None, status_expected=False)["state"]
+    return "unhealthy" if "unhealthy" in (stated, by_incidents) else "unknown"
 
 
 def _several_run_ids_row(several: list[Mapping[str, Any]], row: dict[str, Any]) -> dict[str, Any]:
@@ -380,6 +424,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     shared: list[tuple[Path, dict[str, Any] | None, dict[str, Any]]] = []
     split: dict[int, str] = {}
     looked: list[tuple[dict[str, Any] | None, dict[str, Any], int | None]] = []
+    not_whole: dict[int, str] = {}
     for number in sorted(files):
         records = files[number]
         if number in (more or {}):
@@ -405,6 +450,9 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
             no_evidence[number] = f"{look['state']}: {look['detail']}"
         else:
             per_rank[number] = {**evidence, "last_step": step, "run_end": read_end_marker(records)}
+            stated, whole = _stated_run_state(evidence)
+            if not whole:
+                not_whole[number] = _not_whole_state(stated, ())
     in_shared: dict[int, str] = {}
     notes = []
     for records, evidence, look in shared:
@@ -444,6 +492,10 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     if stale:
         notes.append(f"the records of {ranks(stale)} have grown since their evidence files were written; the row is as "
                      "of those files")
+    if not_whole:
+        notes.append(f"the evidence file{'s' if len(not_whole) != 1 else ''} of {ranks(sorted(not_whole))} "
+                     f"state{'s' if len(not_whole) == 1 else ''} no whole run_state (an earlier version or another tool "
+                     f"wrote {'them' if len(not_whole) != 1 else 'it'}), so the run is not listed as healthy")
     shared_evidence = [evidence for _, evidence, _ in shared if evidence is not None]
     if not per_rank and not shared_evidence:
         if split and not no_evidence:
@@ -468,6 +520,8 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     _all_ranks_cells(row, combined)
     if beyond:
         row["run_state"] = max((row.get("run_state") or "unknown", "unknown"), key=RUN_STATES.index)
+    if not_whole:
+        row["run_state"] = max((row.get("run_state") or "unknown", *not_whole.values()), key=RUN_STATES.index)
     if shared_evidence:
         groups = [g["incident"] for g in combined.get("incident_groups") or () if isinstance(g.get("incident"), Mapping)]
         counted = {_incident_identity(incident) for incident in groups}
