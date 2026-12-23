@@ -1402,6 +1402,41 @@ export const tests = {
     }
   }),
 
+  "matching run totals cannot hide a rank whose stored step or attempt changed between reads": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      for (const change of ["status", "summary", "attempt"]) {
+        const run = "changed-rank-" + change + "-" + view;
+        let current = false;
+        page.serve((path) => {
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] };
+          const answer = runAnswers(run, { state: "finished", ranks: [0, 1] })(path);
+          if (current) return answer;
+          // Rank 0 still sets the run's last step. Both reports match the comparison.
+          if (path.endsWith("/status")) {
+            answer.ranks[1].last_step = change === "status" ? 8 : 7;
+            answer.replica.covers[1] = [1, 7];
+          } else if (path.endsWith("/" + run)) {
+            answer.ranks[1].last_step = change === "summary" ? 8 : 7;
+            if (change === "attempt") answer.ranks[1].attempt = 2;
+            answer.ranks[1].report = { attempt: 1, last_step: 7 };
+          } else if (path.endsWith("/1/report")) answer.last_step = 7;
+          return answer;
+        });
+        const { shell, main, text } = await page.open({ view, run }, { polls: false });
+        equal(main.querySelectorAll(".stroke-clear").length, 0, run);
+        equal(shell.shown().live, true, run);
+        if (view === "run") {
+          check(!text(".facts").includes("up to date"), text(".facts"));
+          if (change === "summary") check(text(".verdict").includes("steps 8 to 9 not judged yet"), text(".verdict"));
+        }
+        current = true;
+        await shell.refresh();
+        equal(shell.shown().live, false, run);
+        check(main.querySelector(".stroke-clear"), text(".headline") + text(".verdict"));
+      }
+    }
+  }),
+
   "the runs list waits for matching last steps whether the listing or the summary is newer": onOpenPage(async (page) => {
     for (const listing of [8, 9]) {
       const run = "different-steps-" + listing;

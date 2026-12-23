@@ -1801,6 +1801,7 @@
     "a missing incidents response fails the read on both pages until the server returns an empty list",
     "stored steps missing from the summary keep both pages waiting even with a comparison mark",
     "the runs list waits for matching last steps whether the listing or the summary is newer",
+    "matching run totals cannot hide a rank whose stored step or attempt changed between reads",
     "a comparison missing a rank cannot clear the run or its listing",
     "a live neighbor cannot keep a finished run's unresolved details on every poll",
     "a new comparison mark extends the wait only until ten minutes without progress",

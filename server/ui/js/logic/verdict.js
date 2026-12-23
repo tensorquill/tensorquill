@@ -149,7 +149,7 @@ export function verdictLines(options) {
     detector = "The page read " + plural(options.ranks.length, "rank", "ranks") + " of the run and not the other " + formatStep(standing.omitted) +
       ", so nothing here says whether the run is healthy.";
   } else if (options.pending) {
-    detector = READS_PENDING;
+    detector = withClause(READS_PENDING);
   } else if (parts?.outdated) {
     detector = withClause(parts.outdated);
   } else if (readingWhy(options.reading)) {

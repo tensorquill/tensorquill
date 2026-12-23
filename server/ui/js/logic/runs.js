@@ -85,8 +85,12 @@ export function comparisonChanged(summary, status, listing) {
   const covers = status?.replica?.covers;
   const ranks = joinRanks(summary.ranks, status);
   if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;
-  return ranks.some((rank) =>
-    Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
+  return ranks.some((rank) => {
+    if (!hasCurrentReport(rank)) return false;
+    if (Number.isFinite(rank.attempt) && rank.attempt !== rank.report.attempt) return true;
+    if (rank.entry.last_step !== undefined && rank.last_step !== rank.entry.last_step) return true;
+    return Number.isFinite(rank.last_step) && !coversReport(covers?.[rank.rank], rank.report);
+  });
 }
 
 // A moving cursor can skip one known run and reveal another, leaving the count unchanged.
