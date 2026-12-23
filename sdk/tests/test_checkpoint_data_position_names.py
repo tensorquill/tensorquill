@@ -31,7 +31,8 @@ def test_a_module_whose_name_only_holds_a_data_word_is_not_the_data_position(key
     assert _keys(state) == ({"model": ["net", key], "optimizer": ["optimizer"]}, None)
 
 
-@pytest.mark.parametrize("key", ["dataset_proj", "dataset_embedding", "sampler_head", "sampler", "training.dataset_proj"])
+@pytest.mark.parametrize("key", ["dataset_proj", "dataset_embedding", "sampler_head", "sampler",
+                                 "training.dataset_proj"])
 def test_a_modules_state_dict_under_a_data_word_is_the_model_not_the_data_position(key):
     net = nn.Linear(4, 4)
     top, _, last = key.rpartition(".")
