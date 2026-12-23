@@ -552,7 +552,7 @@ fn with_judge(store: &Arc<object_store::memory::InMemory>) -> Arc<Ingest> {
     )
 }
 
-async fn finished_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, world: i32, attempt: i64, step: i64) {
+pub(super) async fn finished_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, world: i32, attempt: i64, step: i64) {
     let mut rows = ingest.folder_rows(run, rank).unwrap();
     let steps = step..step + 1;
     let mut meta = v3_keys(run, rank, &steps, (step + 1) * 10);
@@ -567,7 +567,7 @@ async fn finished_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, world: i32, a
         .unwrap();
 }
 
-async fn judge_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, attempt: i64, step: i64, spike: bool) {
+pub(super) async fn judge_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, attempt: i64, step: i64, spike: bool) {
     let incidents = if spike {
         json!([{"kind":"update_spike","severity":"critical","steps":[step,step]}])
     } else {

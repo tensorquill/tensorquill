@@ -990,8 +990,9 @@ def _duplicates(ranks: Mapping[int, RankCross]) -> tuple[dict[str, Any] | None, 
     return ({k: v for k, v in found.items() if k != "kind"} if found else None), _ranks_compared(_hashed_steps(records))
 
 
-def _object(ranks: Mapping[int, RankCross], replica: RunReplica, tolerance: float) -> dict[str, Any]:
-    duplicates, compared = _duplicates(ranks)
+def _object(ranks: Mapping[int, RankCross], replica: RunReplica, tolerance: float, *,
+            batches: tuple[dict[str, Any] | None, list[int]] | None = None) -> dict[str, Any]:
+    duplicates, compared = batches if batches is not None else _duplicates(ranks)
     result = dict(replica.current())
     if "legacy" in result:
         result["legacy"] = sorted(result["legacy"], key=lambda entry: (entry["step"], entry["rank"]))
@@ -1224,7 +1225,7 @@ class _Run:
     `RankCross` it was given, and when its cross-rank object may be made next (`Judge`)."""
 
     __slots__ = ("replica", "given", "next_at", "took", "remakes", "remake_look", "last_remake", "last_made",
-                 "pending_sent")
+                 "pending_sent", "retry_batches")
 
     def __init__(self, tolerance: float) -> None:
         self.replica = RunReplica(tolerance)
@@ -1236,6 +1237,7 @@ class _Run:
         self.last_remake = -(10**9)
         self.last_made: dict[str, Any] | None = None
         self.pending_sent = False
+        self.retry_batches: tuple[dict[int, tuple[int, int]], dict[str, Any] | None, list[int]] | None = None
 
 
 class _Stopped(Exception):
@@ -1891,7 +1893,14 @@ class Judge:
         ended = self._ended(run_folder)
         held.replica.look_at({rank: cross.progress() for rank, cross in crosses.items()}, ended)
         status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
-        made = _with_whole(_object(crosses, held.replica, self.tolerance), crosses,
+
+        # Each forward feed adds a part. A rebuild, even at the same last step, replaces the generation.
+        def batch_inputs() -> dict[int, tuple[int, int]]:
+            return {rank: (cross.generation, len(cross.names)) for rank, cross in crosses.items()}
+
+        retry = held.retry_batches
+        batches = retry[1:] if retry is not None and retry[0] == batch_inputs() else None
+        made = _with_whole(_object(crosses, held.replica, self.tolerance, batches=batches), crosses,
                            stops=_ev_whole.stops_from_status(status), ended=ended)
         made["replica"]["covers"] = covers
         made["replica"]["made_with"] = self.made_with()
@@ -1913,6 +1922,10 @@ class Judge:
             whole = False
             body = self._not_made(run, made, f"the intake refused its size ({message})")
             status, code, message = self.put(f"/v1/judge/runs/{_quote(run)}/cross-rank", body)
+        if status == 503 and code == "watchdog_disabled":
+            held.retry_batches = (batch_inputs(), made["duplicate_batches"], made["ranks_compared"])
+        else:
+            held.retry_batches = None
         if status == 204:
             self.dirty.discard(run)
             self._said.pop(("cross", run), None)

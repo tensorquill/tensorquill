@@ -136,6 +136,39 @@ def test_a_new_part_is_ordered_alone_and_fed_in_the_store_readers_order(tmp_path
         jd.report_body(fresh.report(store / "runs" / "active" / "rank=0", fresh.ranks[("active", 0)]))
 
 
+def test_a_backfill_at_the_same_part_count_changes_a_retried_comparison(tmp_path):
+    store = tmp_path / "store"
+    sent = []
+    judge, _ = _judge(store)
+
+    def put(path, body):
+        if path.endswith("/cross-rank"):
+            sent.append(json.loads(body))
+            return 503, "watchdog_disabled", "status recording is off"
+        return 204, "", ""
+
+    def part(rank, first):
+        rows = _records("late", rank, first, 3)
+        for row in rows:
+            row["data"] = {"batches": 1, "data_rank": rank,
+                           "batch_hash": "v2:shared" if row["step"] == 0 else f"v2:{rank}-{row['step']}"}
+        return _part(store, "late", rank, 1, rows)
+
+    judge.put = put
+    part(0, 0)
+    judge.look()
+    assert sent[-1]["ranks_compared"] == []
+    initial = part(1, 2)
+    judge.look()
+    assert sent[-1]["ranks_compared"] == [0, 1]
+    assert sent[-1]["duplicate_batches"] is None
+    initial.unlink()
+    part(1, 0)
+    judge.look()
+    assert sent[-1]["replica"]["covers"] == sent[-2]["replica"]["covers"] == {"0": [1, 3], "1": [1, 3]}
+    assert sent[-1]["duplicate_batches"]["step"] == 0
+
+
 def _odd_rank_folder(folder: Path) -> None:
     """A rank folder holding what a store should not, besides its attempts: a part at its root, a nested folder,
     a folder named like a part, a nested folder of this rank and of another, an attempt `attempts.json` does not
