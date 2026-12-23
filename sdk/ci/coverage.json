@@ -13502,7 +13502,8 @@
       "tests/test_heartbeat_interval.py::test_a_numpy_number_of_seconds_is_kept",
       "tests/test_batch_plan_capture.py::test_lightning_hands_the_plan_on_and_counts_alone_are_known",
       "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
-      "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]"
+      "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
+      "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -14707,7 +14708,6 @@
       "tests/test_batch_plan_ranks.py::test_a_stored_result_that_does_not_fit_is_not_taken",
       "tests/test_batch_plan_ranks.py::test_a_sum_that_differs_is_one_incident_of_the_run[over]",
       "tests/test_batch_plan_ranks.py::test_a_sum_that_differs_is_one_incident_of_the_run[under]",
-      "tests/test_batch_plan_ranks.py::test_a_world_that_shrank_across_attempts_is_compared_in_each_launch",
       "tests/test_batch_plan_ranks.py::test_an_unknown_launch_is_waited_for_and_then_missing",
       "tests/test_batch_plan_ranks.py::test_an_unknown_rank_s_records_are_not_counted",
       "tests/test_batch_plan_ranks.py::test_an_update_without_known_rows_is_not_summed",
@@ -14863,7 +14863,29 @@
       "tests/test_batch_plan_words.py::test_the_listing_never_reads_healthy_what_it_did_not_compare_across_ranks[ranks of no known launch]",
       "tests/test_batch_plan_words.py::test_the_listing_never_reads_healthy_what_it_did_not_compare_across_ranks[ranks of two launches]",
       "tests/test_batch_plan_words.py::test_the_listing_never_reads_healthy_what_it_did_not_compare_across_ranks[ranks with different plans]",
-      "tests/test_batch_plan_words.py::test_the_listing_of_one_rank_s_file_says_its_job_s_plan_was_not_compared"
+      "tests/test_batch_plan_words.py::test_the_listing_of_one_rank_s_file_says_its_job_s_plan_was_not_compared",
+      "tests/test_batch_plan.py::test_a_step_that_only_makes_the_optimizer_s_state_is_never_called_a_fault",
+      "tests/test_batch_plan.py::test_workers_that_end_on_short_batches_are_no_fault_of_a_healthy_stream[own collate]",
+      "tests/test_batch_plan.py::test_workers_that_end_on_short_batches_are_no_fault_of_a_healthy_stream[proven]",
+      "tests/test_batch_plan_capture.py::test_a_pass_left_early_is_not_told_as_ended_at_the_close",
+      "tests/test_batch_plan_capture.py::test_a_pass_that_ended_after_the_last_step_is_told_at_the_close[1]",
+      "tests/test_batch_plan_capture.py::test_a_pass_that_ended_after_the_last_step_is_told_at_the_close[2]",
+      "tests/test_batch_plan_capture.py::test_a_pass_that_ended_after_the_last_step_is_told_at_the_close[50]",
+      "tests/test_batch_plan_capture.py::test_a_stream_s_short_batch_is_noted_as_a_worker_s_last[3 workers]",
+      "tests/test_batch_plan_capture.py::test_a_stream_s_short_batch_is_noted_as_a_worker_s_last[drop_last]",
+      "tests/test_batch_plan_capture.py::test_a_stream_s_short_batch_is_noted_as_a_worker_s_last[no worker]",
+      "tests/test_batch_plan_rank.py::test_a_job_that_shrank_to_one_rank_concludes_nothing_of_its_batch",
+      "tests/test_batch_plan_rank.py::test_a_worker_s_last_batch_accounts_for_exactly_the_rows_it_lacks",
+      "tests/test_batch_plan_rank.py::test_short_batches_beyond_one_a_worker_are_a_mismatch",
+      "tests/test_batch_plan_ranks.py::test_a_job_of_one_rank_that_grew_concludes_nothing_from_there_on",
+      "tests/test_batch_plan_ranks.py::test_a_rank_that_trained_nothing_in_an_update_needs_no_samples",
+      "tests/test_batch_plan_ranks.py::test_a_worker_s_short_batch_is_no_fault_of_the_job[7-unavailable]",
+      "tests/test_batch_plan_ranks.py::test_a_worker_s_short_batch_is_no_fault_of_the_job[9-mismatch]",
+      "tests/test_batch_plan_ranks.py::test_a_world_that_changed_between_launches_concludes_nothing_from_there_on[both right]",
+      "tests/test_batch_plan_ranks.py::test_a_world_that_changed_between_launches_concludes_nothing_from_there_on[wrong after it]",
+      "tests/test_batch_plan_ranks.py::test_a_world_that_changed_between_launches_concludes_nothing_from_there_on[wrong before the change]",
+      "tests/test_batch_plan_ranks.py::test_ranks_whose_samples_nothing_names_are_not_added_up[16]",
+      "tests/test_batch_plan_ranks.py::test_ranks_whose_samples_nothing_names_are_not_added_up[8]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -16138,7 +16160,8 @@
         "tests/test_seeded_failures_paired_dtype.py::test_the_toy_pair_runs_on_cpu_and_says_what_each_recorded_and_where_they_differ",
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
-        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]"
+        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
       ]
     },
     {
@@ -18276,7 +18299,8 @@
         "tests/test_seeded_failures_paired_dtype.py::test_the_toy_pair_runs_on_cpu_and_says_what_each_recorded_and_where_they_differ",
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
-        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]"
+        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
       ]
     },
     {
@@ -21552,7 +21576,8 @@
         "tests/test_seeded_failures_paired_dtype.py::test_the_toy_pair_runs_on_cpu_and_says_what_each_recorded_and_where_they_differ",
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
-        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]"
+        "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
       ]
     },
     {

@@ -14,7 +14,9 @@ or the run's end can still settle: it degrades nothing, and its kind never reads
 
 **A short group** is legitimate only when the policy permits it and its pass is known to have been exhausted there. It
 is a mismatch once a later microbatch of the same pass is trained. Otherwise it is unresolved, and the end of the run
-does not make it legitimate: a loop can stop anywhere in a pass.
+does not make it legitimate: a loop can stop anywhere in a pass. A stream's workers each end on at most one short
+batch: rows known to be missing for that are accounted for, and where they are not known, one short update a worker in
+each pass is unresolved and one more is a mismatch.
 
 **The end of the run** is no record. `result(end)` takes it from the reader (`verified_end`), so evidence made of bare
 records alone is the same however they are fed, and a shortfall there is `pending` with `batch_plan_incomplete_trace`.
@@ -55,7 +57,7 @@ REASONS = {
     INCOMPLETE: "the updates recorded fall short of the plan and no clean end of the run is known",
     INVALID: "the stored batch plan cannot be read",
     MISSING: "the record that holds the batch plan of these updates is not there",
-    RANKS_MISSING: "the plan is the whole job's, which one rank's records cannot show",
+    RANKS_MISSING: "the plan is the whole job's, which one rank's records cannot show, or its world size changed",
 }
 
 
@@ -91,11 +93,20 @@ def read_units(record: Mapping[str, Any]) -> dict[str, Any] | None:
             return None
         key = group.get("pass")
         groups.append({"pass": key if isinstance(key, str) else None, "n": group["n"], "end": group.get("end") is True,
+                       "stream": _read_stream(group.get("stream")),
                        **{unit: _count(group.get(unit)) for unit in (*_plan.UNITS, "indices")}})
     ended, launch = note.get("ended"), note.get("launch")
     return {"plan": note["plan"], "groups": groups,
             "ended": [key for key in ended if isinstance(key, str)] if isinstance(ended, list) else [],
             "launch": launch if isinstance(launch, str) else None}
+
+
+def _read_stream(held: Any) -> tuple[int, int | None] | None:
+    """A group's `stream` when it is whole: its loader's workers, each of which may end on one short batch, and the rows
+    its batches lack because a worker's share ended (None: not known). A group that lacks none says nothing."""
+    if not isinstance(held, list) or len(held) != 2 or not _count(held[0]):
+        return None
+    return held[0], _count(held[1])
 
 
 def trained(plan: Mapping[str, Any], groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -194,6 +205,7 @@ class BatchPlan:
         self.hole: dict[str, Any] | None = None
         self.waits_for_ranks = False
         self.based = 0
+        self.worlds: set[int | None] = set()
         self.newest: Mapping[str, Any] | None = None
         self._start(None)
 
@@ -203,6 +215,7 @@ class BatchPlan:
         self.done = 0
         self.sure = True
         self.passes: set[str] = set()
+        self.worker_ends: dict[str, int] = {}
         self.steps = 0
         self.first: int | None = None
         self.noted = False
@@ -287,6 +300,7 @@ class BatchPlan:
         if found is None:
             self._without_plan(INVALID, step)
             return
+        self.worlds.add(found["world_size"])
         if self.held is not None and self.held["digest"] == found["digest"]:
             return
         if self.held is None:
@@ -378,7 +392,8 @@ class BatchPlan:
             if found is not None:
                 short["grouping"] = found
         if any(unit in plan for unit in _plan.UNITS) and not self.job_wide():
-            found = self._units(plan, groups, stated, step)
+            resized = plan["scope"] == "job" and len(self.worlds) > 1
+            found = self._gap("units", RANKS_MISSING, step) if resized else self._units(plan, groups, stated, step)
             if found is not None:
                 short["units"] = found
         if short:
@@ -464,6 +479,9 @@ class BatchPlan:
             if leftover:
                 self.compared["units"] -= 1
                 return self._gap("units", PASS_UNKNOWN, step)
+            if unit == "rows" and count < plan[unit] == count + sum((g["stream"] or (0, 0))[1] or 0 for g in own):
+                self.tails["legitimate"] += 1
+                continue
             if count < plan[unit] and short is None:
                 short = (f"the update holds fewer {unit} than planned, and its pass went on", plan[unit], count,
                          {"unit": unit})
@@ -471,8 +489,9 @@ class BatchPlan:
 
     def _short(self, short, groups, step) -> None:
         """An update smaller than planned: whether its pass ended there decides."""
-        entry = {"step": step, "pass": groups[-1]["pass"] if groups else None, "short": short,
-                 "upto": step}
+        workers, missing = groups[-1]["stream"] or (0, 0) if groups else (0, 0)
+        entry = {"step": step, "pass": groups[-1]["pass"] if groups else None, "short": short, "upto": step,
+                 "workers": workers if missing is None else 0}
         if any(g["end"] for g in groups) and not self._last_is_short(short, groups):
             self.tails["legitimate"] += 1
             self.proven = entry if groups[-1]["end"] else None
@@ -522,6 +541,12 @@ class BatchPlan:
 
     def _went_on(self, entry: dict[str, Any]) -> None:
         for category, (reason, planned, observed, facts) in entry["short"].items():
+            if category == "units" and self.worker_ends.get(entry["pass"], 0) < entry["workers"]:
+                self.worker_ends[entry["pass"]] = self.worker_ends.get(entry["pass"], 0) + 1
+                if len(self.worker_ends) > 16:
+                    del self.worker_ends[next(iter(self.worker_ends))]
+                self._unresolved({**entry, "short": {category: ()}})
+                continue
             self._hit(category, entry["step"], reason, planned, observed, **facts)
 
     def _leave_open(self) -> None:

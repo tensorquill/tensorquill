@@ -87,7 +87,7 @@ def test_two_categories_at_one_step_each_fire_once(tmp_path, restart):
 
 def rank_file(folder, run, rank, rows, plan, *, world=2, launch="one", **more):
     """One rank's records file of one microbatch an update, closed, with its evidence file; `launch` None has none."""
-    held = [{**record, "run_id": run, "rank": rank} for record in records(*((1, n) for n in rows), plan=plans.checked_plan(plan))]
+    held = [{**record, "run_id": run, "rank": rank, "data": {"batch_hash": f"v2:{record['step']}-{rank}"}} for record in records(*((1, n) for n in rows), plan=plans.checked_plan(plan))]
     held[0]["batch_plan"]["world_size"] = world
     if launch is not None:
         held[0]["batch_units"]["launch"] = launch

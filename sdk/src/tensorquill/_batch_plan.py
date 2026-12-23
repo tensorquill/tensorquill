@@ -7,9 +7,13 @@ Two record keys come of it, written only by a session with a plan:
   attempt): `{"v": 1, "digest", "plan", "world_size", "completed"}`. `completed` is how many updates were done before
   the session, as `start_step` or `resume_state` gave it.
 - `batch_units`, on every record: `{"plan": <digest>, "groups": [...], "ended"?: [...], "launch"?}`. A group is one
-  pass's training microbatches since the step before: `{"pass", "n", "rows", "examples", "indices", "end"?}`, a unit
-  None when one of its microbatches did not say it. `end` says the pass is known to be exhausted at the group's last
-  microbatch; `ended` names a pass whose exhaustion was seen only after its last microbatch's step was recorded.
+  pass's training microbatches since the step before: `{"pass", "n", "rows", "examples", "indices", "end"?,
+  "stream"?}`, a unit None when one of its microbatches did not say it. `end` says the pass is known to be exhausted
+  at the group's last microbatch; `ended` names a pass whose exhaustion was seen only after its last microbatch's step
+  was recorded, and the close puts `end` on the last record's group, which no later record can name. `stream` is
+  `[workers, missing]`, written for a stream that several workers draw from: each may end on one short batch, and
+  `missing` is how many rows the group's batches lack for that, None where nothing proves it. A group that lacks none
+  has no `stream`.
 
 Only shapes and host numbers are read: no tensor's values, so nothing here waits for a device."""
 from __future__ import annotations
@@ -111,6 +115,22 @@ def one_row_an_index(loader: Any) -> bool:
         return False
 
 
+def stream_batches(loader: Any) -> tuple[int, int | None] | None:
+    """For the loader of a stream that keeps short batches: how many workers draw from it, each of which ends its share
+    on at most one short batch (PyTorch's `_IterableDatasetFetcher`), and the rows of a whole batch where each sample is
+    known to become one row (`default_collate`), so that fewer rows prove the end of a worker's share. None for any
+    other loader."""
+    try:
+        from torch.utils.data import DataLoader, IterableDataset, default_collate
+
+        if not isinstance(loader, DataLoader) or not isinstance(loader.dataset, IterableDataset) or loader.drop_last:
+            return None
+        known = type(loader) is DataLoader and loader.collate_fn is default_collate
+        return max(loader.num_workers, 1), whole(loader.batch_size) if known else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def pass_length(loader: Any) -> int | None:
     """How many batches a pass of a map-style loader gives, None for a stream (its length may be wrong) or no length."""
     try:
@@ -138,11 +158,19 @@ class BatchNote:
     """One training microbatch as the plan counts it. A watched loader and the Trainer callback make one themselves
     and hand it over as `batch_units`; a caller's mapping is read into one by `noted`."""
 
-    __slots__ = ("pass_key", "rows", "examples", "indices", "end")
+    __slots__ = ("pass_key", "rows", "examples", "indices", "end", "stream")
 
     def __init__(self, pass_key: str | None = None, rows: int | None = None, examples: int | None = None,
-                 indices: int | None = None, end: bool = False) -> None:
+                 indices: int | None = None, end: bool = False, stream: tuple[int, int | None] | None = None) -> None:
         self.pass_key, self.rows, self.examples, self.indices, self.end = pass_key, rows, examples, indices, end
+        self.stream: tuple[int, int | None] | None = None
+        if stream is not None:
+            workers, full = stream
+            missing = full - rows if full is not None and rows is not None and rows <= full else None
+            if workers > 1:
+                self.stream = (workers, missing)
+            elif missing:
+                self.end = True
 
 
 def noted(units: Any, *, indices: Any, batch: Any, epoch: Any) -> tuple[BatchNote, str | None]:
@@ -200,9 +228,14 @@ def add_note(groups: list[dict[str, Any]], note: BatchNote) -> None:
         for unit in (*UNITS, "indices"):
             group[unit] = _sum(group[unit], getattr(note, unit))
         group.pop("end", None)
+        if note.stream is not None:
+            held = group.get("stream", [0, 0])
+            group["stream"] = [note.stream[0], _sum(held[1], note.stream[1])]
     else:
         group = {"pass": note.pass_key, "n": 1, "rows": note.rows, "examples": note.examples, "indices": note.indices}
         groups.append(group)
+        if note.stream is not None:
+            group["stream"] = list(note.stream)
     if note.end:
         group["end"] = True
 
@@ -251,6 +284,9 @@ class SessionPlan:
 
     def step(self, groups: list[dict[str, Any]] | None, current: int, first: bool) -> dict[str, Any]:
         """The record keys of the step being committed."""
+        for group in groups or ():
+            if group.get("stream", (0, None))[1] == 0:
+                del group["stream"]
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
         self.said = (current, self.ended)
         if self.ended:
@@ -261,6 +297,15 @@ class SessionPlan:
             keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
                                   "completed": self.completed}
         return keys
+
+    def at_close(self, row: dict[str, Any]) -> dict[str, Any] | None:
+        """The newest step's row with its pass named as ended, when its loader said so after that step: no record comes
+        after it to say it. None when there is nothing to add."""
+        units = row.get("batch_units")
+        groups = units["groups"] if units else ()
+        if not groups or groups[-1]["pass"] not in self.ended:
+            return None
+        return {**row, "batch_units": {**units, "groups": [*groups[:-1], {**groups[-1], "end": True}]}}
 
     def take_back(self, step: int) -> None:
         """The record of `step` is not written: the next one names the ended passes it named."""

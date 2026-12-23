@@ -24,7 +24,7 @@ from transformers.trainer_callback import CallbackHandler
 from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ._progress import read_progress, save_progress
-from .._batch_plan import BatchNote, pass_length, rows_of
+from .._batch_plan import BatchNote, pass_length, rows_of, stream_batches
 from ..capture_options import RestoredProgress
 from ..capture import Session, init
 from ..data import (
@@ -920,6 +920,7 @@ class _TrainerBatchWatch:
         self._plan = getattr(session, "_batch_plan", None)
         self._pass_key: str | None = None
         self._length = pass_length(train_dataloader) if self._plan is not None else None
+        self._stream = stream_batches(train_dataloader) if self._plan is not None else None
 
         self._sampler_target: Any = None
         self._tap: Any = None
@@ -1081,7 +1082,8 @@ class _TrainerBatchWatch:
             dataset=self._dataset,
             reply_counts=reply,
             batch_units=(None if self._plan is None or self._pass_key is None else
-                         BatchNote(self._pass_key, rows_of(inputs), end=meta is not None and meta["end"])),
+                         BatchNote(self._pass_key, rows_of(inputs), end=meta is not None and meta["end"],
+                                   stream=self._stream)),
         )
 
     def close(self) -> None:

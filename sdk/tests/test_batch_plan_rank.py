@@ -684,3 +684,35 @@ def test_an_earlier_pass_s_end_explains_fewer_rows_where_only_rows_are_planned()
 def test_a_category_with_a_fault_and_a_gap_reads_as_the_fault():
     found = judged(rows({"microbatches": 2, "tail": "flush"}, [note(n=3)], [note(None, n=1)]))
     assert states(found)["grouping"] == "mismatch" and gaps(found) == {("grouping", eb.PASS_UNKNOWN)}
+
+
+# --- a stream's workers ----------------------------------------------------------------------------
+
+
+def streamed(count, workers, missing, key=A):
+    return {**note(key, n=1, rows=count), "stream": [workers, missing]}
+
+
+def test_a_worker_s_last_batch_accounts_for_exactly_the_rows_it_lacks():
+    plan = {"microbatches": 1, "rows": 4}
+    whole = note(n=1, rows=4)
+    found = judged(rows(plan, [whole], [streamed(3, 3, 1)], [streamed(2, 3, 2)], [whole]))
+    assert states(found)["units"] == "matched" and not found["not_checked"]
+    assert hits(judged(rows(plan, [whole], [streamed(2, 3, 1)], [whole]))) == [("units", 1, 4, 2)]
+
+
+def test_short_batches_beyond_one_a_worker_are_a_mismatch():
+    plan, whole, short = {"microbatches": 1, "rows": 4}, streamed(4, 2, None), streamed(3, 2, None)
+    found = judged(rows(plan, [whole], [short], [short], [whole]))
+    assert not found["incidents"] and gaps(found) == {("units", eb.PASS_UNKNOWN)}
+    assert hits(judged(rows(plan, [whole], [short], [short], [short], [whole]))) == [("units", 3, 4, 3)]
+    again = [streamed(3, 2, None, B)] * 2
+    found = judged(rows(plan, [short], [short], *([one] for one in again), [streamed(4, 2, None, B)]))
+    assert not found["incidents"], "each pass has its own"
+
+
+def test_a_job_that_shrank_to_one_rank_concludes_nothing_of_its_batch():
+    plan = {"rows": 16, "scope": "job"}
+    records = [*rows(plan, [note()], world=2), *rows(plan, [note(rows=8)], attempt=8, completed=1, world=1)]
+    found = judged(records)
+    assert not found["incidents"] and gaps(found) == {("units", eb.RANKS_MISSING)}

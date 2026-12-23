@@ -137,7 +137,7 @@ def test_a_stream_ends_where_its_loader_says_so_after_the_step():
     for _ in range(2):
         loop(session, session.watch_loader(DataLoader(Stream(3), batch_size=2)), model, every=1)
     records = steps(session)
-    assert groups(records) == [[(1, None, False)]] * 4
+    assert groups(records) == [[(1, None, False)]] * 3 + [[(1, None, True)]], "the last end is told at the close"
     assert [r["batch_units"].get("ended") for r in records] == [None, None, ["loader:1"], None]
 
 
@@ -158,7 +158,7 @@ class Wrong(Stream):
 def test_a_stream_s_own_length_is_no_proof_that_its_pass_ended():
     model, session = start({"microbatches": 1})
     loop(session, session.watch_loader(DataLoader(Wrong(4), batch_size=1)), model, every=1)
-    assert groups(steps(session)) == [[(1, None, False)]] * 4
+    assert groups(steps(session)) == [[(1, None, False)]] * 3 + [[(1, None, True)]], "not at its second batch"
 
 
 @pytest.mark.parametrize("cut", ["break", "islice"])
@@ -595,36 +595,57 @@ class TextStream(IterableDataset):
         return (Text(5)[i] for i in range(5))
 
 
-@pytest.mark.parametrize("stream", [False, True])
-def test_a_real_trainer_run_gives_rows_passes_and_ends(tmp_path, stream):
+class SharedStream(IterableDataset):
+    """Ten samples, each worker its share."""
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        return (Text(10)[i] for i in range(info.id, 10, info.num_workers))
+
+
+class Embedded(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.net = torch.nn.Embedding(8, 8)
+
+    def forward(self, input_ids, labels=None):
+        return {"loss": torch.nn.functional.cross_entropy(self.net(input_ids).flatten(0, 1), labels.flatten())}
+
+
+def trainer_records(tmp_path, dataset, plan, **options):
     transformers = pytest.importorskip("transformers")
     pytest.importorskip("accelerate")
     from tensorquill.integrations.huggingface import TensorQuillCallback
 
-    class Model(torch.nn.Module):
-        def __init__(self):
-            super().__init__()
-            self.net = torch.nn.Embedding(8, 8)
-
-        def forward(self, input_ids, labels=None):
-            return {"loss": torch.nn.functional.cross_entropy(self.net(input_ids).flatten(0, 1), labels.flatten())}
-
     sink = tq.MemorySink()
-    callback = TensorQuillCallback(sink=sink, run_id="hf", quiet=True, batch_plan={**FLUSH, "rows": 4})
+    callback = TensorQuillCallback(sink=sink, run_id="hf", quiet=True, batch_plan=plan)
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), report_to="none", save_strategy="no",
+                                          disable_tqdm=True, use_cpu=True, **options)
+    transformers.Trainer(model=Embedded(), args=args, train_dataset=dataset, callbacks=[callback]).train()
+    return [r for r in sink.records if r.get("seq") is None]
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_real_trainer_run_gives_rows_passes_and_ends(tmp_path, stream):
     length = {"max_steps": 3, "per_device_train_batch_size": 1} if stream else {
         "num_train_epochs": 2, "per_device_train_batch_size": 2}
-    args = transformers.TrainingArguments(output_dir=str(tmp_path), **length,
-                                          gradient_accumulation_steps=2, report_to="none", save_strategy="no",
-                                          disable_tqdm=True, use_cpu=True)
-    transformers.Trainer(model=Model(), args=args, train_dataset=TextStream() if stream else Text(10),
-                         callbacks=[callback]).train()
-    records = [r for r in sink.records if r.get("seq") is None]
+    records = trainer_records(tmp_path, TextStream() if stream else Text(10), {**FLUSH, "rows": 4},
+                              gradient_accumulation_steps=2, **length)
     if stream:  # the short fetch says the pass is over; the Trainer carries its batch into the next update
         assert groups(records) == [[(2, 2, False)], [(2, 2, False)], [(1, 1, True), (2, 2, False)]]
         return
     assert groups(records) == [[(2, 4, False)], [(2, 4, False)], [(1, 2, True)]] * 2
     assert [r["batch_units"]["groups"][0]["pass"] for r in records] == ["loader:1"] * 3 + ["loader:2"] * 3
     assert [r["microbatches"] for r in records] == [2, 2, 1] * 2 and not any("microbatches_noted" in r for r in records)
+
+
+def test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault(tmp_path):
+    records = trainer_records(tmp_path, SharedStream(), {"microbatches": 1, "rows": 2}, max_steps=6,
+                              per_device_train_batch_size=2, dataloader_num_workers=2)
+    assert [g[0][1] for g in groups(records)] == [2, 2, 2, 2, 1, 1]
+    assert {tuple(g["stream"]) for r in records for g in r["batch_units"]["groups"]} == {(2, None)}
+    evidence = tq.build_evidence(records)
+    assert not [i for i in evidence["incidents"] if i["kind"] == "batch_plan_mismatch"]
 
 
 def test_lightning_hands_the_plan_on_and_counts_alone_are_known(tmp_path):
@@ -652,3 +673,45 @@ def test_lightning_hands_the_plan_on_and_counts_alone_are_known(tmp_path):
     records = [r for r in sink.records if r.get("seq") is None]
     assert [r["microbatches"] for r in records] == [2, 2, 1] and "batch_plan" in records[0]
     assert all(r["batch_units"]["groups"] == [] for r in records)
+
+
+class Texts(IterableDataset):
+    def __init__(self, n):
+        self.n = n
+
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        at, of = (info.id, info.num_workers) if info else (0, 1)
+        return iter([{"input_ids": torch.zeros(3, dtype=torch.long)} for _ in range(at, self.n, of)])
+
+
+@pytest.mark.parametrize("workers, options, expected", [
+    (0, {}, [(4, False, None), (4, False, None), (1, True, None)]),
+    (3, {}, [(3, False, [3, 1]), (3, False, [3, 1]), (3, True, [3, 1])]),
+    (0, {"drop_last": True}, [(4, False, None), (4, True, None)]),
+], ids=["no worker", "3 workers", "drop_last"])
+def test_a_stream_s_short_batch_is_noted_as_a_worker_s_last(workers, options, expected):
+    _, session = start({"microbatches": 1, "rows": 4})
+    for _ in session.watch_loader(DataLoader(Texts(9), batch_size=4, num_workers=workers, **options)):
+        session.step()
+    held = [g for r in steps(session) for g in r["batch_units"]["groups"]]
+    assert [(g["rows"], g.get("end", False), g.get("stream")) for g in held] == expected
+
+
+@pytest.mark.parametrize("every", [1, 2, 50])
+def test_a_pass_that_ended_after_the_last_step_is_told_at_the_close(every):
+    model, session = start({"microbatches": 2, "tail": "flush"}, every=every)
+    for number, batch in enumerate(session.watch_loader(DataLoader(Stream(5), batch_size=1))):
+        model(batch).sum().backward()
+        if number % 2 or number == 4:
+            session.step()
+    assert [g[-1][2] for g in groups(steps(session))] == [False, False, True]
+
+
+def test_a_pass_left_early_is_not_told_as_ended_at_the_close():
+    model, session = start({"microbatches": 1})
+    for batch in session.watch_loader(DataLoader(Stream(5), batch_size=1)):
+        model(batch).sum().backward()
+        session.step()
+        break
+    assert groups(steps(session)) == [[(1, None, False)]]

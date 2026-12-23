@@ -5955,6 +5955,11 @@ class Session:
                     self._updates_tracker.place_late_reasons(self._next_step - 1, bool(self._steps))
                 except Exception:  # noqa: BLE001
                     pass
+                if self._batch_plan is not None and self._ring_amp:
+                    row = self._batch_plan.at_close(self._ring_amp[-1])
+                    if row is not None:
+                        self._ring_amp[-1] = row
+                        self._mark_held("amp")
                 self._flush(hold_newest=False)
                 self._put_scalar_records()
             if abandon is not None:

@@ -25,8 +25,9 @@ def note(rows=8, key=A, n=1, end=False, examples=None):
     return {"pass": key, "n": n, "rows": rows, "examples": examples, "indices": None, **({"end": True} if end else {})}
 
 
-def rank_rows(rank, *updates, plan=JOB, world=2, launch="one", launch_at=0, attempt=None, start=0, completed=None):
-    """One attempt of one rank: an update is its groups, or `(groups, passes that ended since)`."""
+def rank_rows(rank, *updates, plan=JOB, world=2, launch="one", launch_at=0, attempt=None, start=0, completed=None, read=True):
+    """One attempt of one rank: an update is its groups, or `(groups, passes that ended since)`. Each rank reads samples of
+    its own, or with `read` False nothing says which it read."""
     kept = bp.checked_plan(plan)
     made = []
     for at, update in enumerate(updates):
@@ -35,6 +36,7 @@ def rank_rows(rank, *updates, plan=JOB, world=2, launch="one", launch_at=0, atte
                  **({"launch": launch} if at == launch_at and launch else {})}
         made.append({"step": start + at, "rank": rank, "attempt": 10 + rank if attempt is None else attempt, "run_id": "r",
                      "ts": 100.0 + at, "microbatches": sum(g["n"] for g in groups), "batch_units": units,
+                     **({"data": {"batch_hash": f"v2:{start + at}-{rank}"}} if read and groups else {}),
                      **({"batch_plan": {"v": 1, "digest": bp.digest(kept), "plan": kept, "world_size": world,
                                         "completed": start if completed is None else completed}} if at == 0 else {})})
     return made
@@ -219,16 +221,53 @@ def test_launches_and_attempts_are_never_added_together():
     assert states(found)["units"] == "unavailable" and not found["incidents"]
 
 
-def test_a_world_that_shrank_across_attempts_is_compared_in_each_launch():
-    """Three ranks train steps 0 to 3, and two resume from step 2 with twice the rows each. Rank 2 never comes back: its
-    steps 2 and 3 were rolled back by the others and are not missing anything."""
+@pytest.mark.parametrize("first, second, state, found_at", [(4, 6, "unavailable", []), (5, 6, "mismatch", [0]), (4, 7, "unavailable", [])],
+                         ids=["both right", "wrong before the change", "wrong after it"])
+def test_a_world_that_changed_between_launches_concludes_nothing_from_there_on(first, second, state, found_at):
+    """Three ranks train steps 0 to 3, and two resume from step 2 with more rows each. What the first launch showed whole
+    stands; no job's batch is put together after the change, right or wrong."""
     plan = {"microbatches": 1, "rows": 12, "scope": "job"}
-    rows = [row for rank in range(3) for row in rank_rows(rank, *[[note(4)]] * 4, plan=plan, world=3, launch="one")]
-    rows += [row for rank in range(2) for row in rank_rows(rank, *[[note(6)]] * 3, plan=plan, world=2, launch="two",
+    rows = [row for rank in range(3) for row in rank_rows(rank, *[[note(first)]] * 4, plan=plan, world=3, launch="one")]
+    rows += [row for rank in range(2) for row in rank_rows(rank, *[[note(second)]] * 3, plan=plan, world=2, launch="two",
                                                           attempt=20 + rank, start=2)]
     found = everywhere(rows, (0, 1, 2))
-    assert states(found) == {"units": "matched", "plan_inconsistent": "matched"}, found["not_checked"]
-    assert [(e["world_size"], e["updates_compared"], e["steps"]) for e in found["launches"]] == [(3, 2, [0, 1]), (2, 3, [2, 4])]
+    assert states(found) == {"units": state, "plan_inconsistent": "matched"} and [i["step"] for i in found["incidents"]] == found_at
+    assert gaps(found) == [("units", eb.RANKS_MISSING, [0, 1])]
+    assert [(e["world_size"], e["updates_compared"], e["steps"]) for e in found["launches"]] == [(3, 2, [0, 1]), (2, 0, None)]
+
+
+def test_a_job_of_one_rank_that_grew_concludes_nothing_from_there_on():
+    plan = {"microbatches": 1, "rows": 12, "scope": "job"}
+    rows = [*rank_rows(0, *[[note(12)]] * 2, plan=plan, world=1, launch="one"),
+            *(row for rank in range(2) for row in rank_rows(rank, [note(6)], plan=plan, launch="two", attempt=20 + rank, start=2))]
+    found = everywhere(rows, (0, 1))
+    assert states(found)["units"] == "unavailable" and gaps(found) == [("units", eb.RANKS_MISSING, [0, 1])]
+
+
+@pytest.mark.parametrize("planned", [8, 16])
+def test_ranks_whose_samples_nothing_names_are_not_added_up(planned):
+    """Both ranks trained on 8 rows, the same ones or others: neither 8 nor 16 for the job can be said."""
+    plan = {**JOB, "rows": planned}
+    found = everywhere([*rank_rows(0, [note(8)], plan=plan), *rank_rows(1, [note(8)], plan=plan, read=False)], (0, 1))
+    assert states(found)["units"] == "unavailable" and not found["incidents"]
+    [gap] = found["not_checked"]
+    assert gap["check"] == eb.UNITS_UNKNOWN and "sample indices" in gap["reason"] and "ranks" not in gap
+    assert found["launches"][0]["sums"]["rows"] is None
+
+
+@pytest.mark.parametrize("short, state", [(7, "unavailable"), (9, "mismatch")])
+def test_a_worker_s_short_batch_is_no_fault_of_the_job(short, state):
+    """The pass goes on after it, as a stream's does when one of its workers is done; too many rows are a fault still."""
+    last = {**note(short), "stream": [3, None]}
+    found = everywhere([*rank_rows(0, *[[note(8)]] * 3), *rank_rows(1, [last], [note(8)], [note(8)])], (0, 1))
+    assert states(found)["units"] == state
+    assert gaps(found) == ([("units", eb.PASS_UNKNOWN, None)] if state == "unavailable" else [])
+
+
+def test_a_rank_that_trained_nothing_in_an_update_needs_no_samples():
+    plan = {"microbatches": 1, "rows": 8, "scope": "job"}
+    found = everywhere([*rank_rows(0, [note(8)], plan=plan), *rank_rows(1, [], plan=plan)], (0, 1))
+    assert states(found)["units"] == "matched"
 
 
 def test_ranks_that_name_different_world_sizes_or_scopes_conclude_nothing():

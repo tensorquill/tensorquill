@@ -174,9 +174,17 @@ def test_a_tail_is_proven_and_never_by_a_clean_close(tmp_path):
                 if loop.held == 2 or number == 4:
                     loop.update()
     ahead = run("ahead", stepped_first)
-    assert ahead["batch_plan"]["tails"] == {"legitimate": 1, "unresolved": 1}, "no record is left to say the last end"
-    assert codes(ahead) == {("grouping", "batch_pass_unknown")} and found(ahead) == {}
-    assert ahead["kind_checks"][KIND]["value"] == "unavailable" and ahead["run_state"]["state"] == "degraded"
+    assert ahead["batch_plan"]["tails"] == {"legitimate": 2, "unresolved": 0}, "the close tells the last end"
+    assert codes(ahead) == set() and found(ahead) == {} and ahead["kind_checks"][KIND]["value"] == "checked"
+
+    def left_early(loop):
+        for batch in loop.session.watch_loader(DataLoader(Stream(5), batch_size=1)):
+            loop.backward(batch)
+            loop.update()
+            break
+    early = run("early", left_early)
+    assert codes(early) == {("grouping", "batch_pass_unknown")} and found(early) == {}
+    assert early["kind_checks"][KIND]["value"] == "unavailable" and early["run_state"]["state"] == "degraded"
 
     def sliced(loop):
         loop.epoch(itertools.islice(loop.session.watch_loader(DataLoader(Items(20))), 5), 2, "flush")
@@ -382,18 +390,61 @@ def test_records_given_in_parts_say_what_the_whole_says(tmp_path):
 
 
 def test_a_plan_adds_no_recompile_and_no_graph_break(tmp_path):
-    model = torch.nn.Sequential(torch.nn.Linear(2, 4), torch.nn.Linear(4, 1))
-    session = tq.init(model, sink=tq.JsonlSink(tmp_path / "compiled.jsonl"), run_id="compiled", every=2, quiet=True, system=False,
-                      batch_plan={"microbatches": 2, "tail": "flush", "rows": 8}, auto_step=False)
-    counts = torch._dynamo.testing.CompileCounter()
-    model.compile(backend=counts, fullgraph=True)
-    with torch._dynamo.config.patch(error_on_recompile=True):
+    """The frames compiled after each batch are those of a session without a plan, all of them at the first batch."""
+    def compiled(name, **given):
+        torch._dynamo.reset()
+        model = torch.nn.Sequential(torch.nn.Linear(2, 4), torch.nn.Linear(4, 1))
+        session = tq.init(model, sink=tq.JsonlSink(tmp_path / f"{name}.jsonl"), run_id=name, every=2, quiet=True, system=False,
+                          auto_step=False, **given)
+        counts, seen = torch._dynamo.testing.CompileCounter(), []
+        model.compile(backend=counts, fullgraph=True)
         for _ in range(2):
             for number, batch in enumerate(session.watch_loader(DataLoader(Items(16), batch_size=4))):
                 model(batch).sum().backward()
+                seen.append(counts.frame_count)
                 if number % 2:
                     session.step()
-    session.close()
-    assert counts.frame_count == 1
-    check = tq.build_evidence(tmp_path / "compiled.jsonl")
+        session.close()
+        return seen
+
+    with_plan = compiled("plan", batch_plan={"microbatches": 2, "tail": "flush", "rows": 8})
+    assert with_plan == compiled("bare") and len(with_plan) == 8 and len(set(with_plan)) == 1 and with_plan[0] > 0
+    check = tq.build_evidence(tmp_path / "plan.jsonl")
     assert states(check)["grouping"] == states(check)["units"] == "matched"
+
+
+class Texts(IterableDataset):
+    def __iter__(self):
+        info = torch.utils.data.get_worker_info()
+        return iter([{"input_ids": torch.ones(2, dtype=torch.long)} for _ in range(info.id, 20, info.num_workers)])
+
+
+def stacked(samples):
+    return {"input_ids": torch.stack([one["input_ids"] for one in samples])}
+
+
+@pytest.mark.parametrize("collate, state", [(None, "matched"), (stacked, "unavailable")], ids=["proven", "own collate"])
+def test_workers_that_end_on_short_batches_are_no_fault_of_a_healthy_stream(tmp_path, collate, state):
+    loop = Loop(tmp_path / "stream.jsonl", {"microbatches": 1, "rows": 4})
+    loader = loop.session.watch_loader(DataLoader(Texts(), batch_size=4, num_workers=3, collate_fn=collate,
+                                                  persistent_workers=True))
+    for _ in range(2):
+        for batch in loader:
+            loop.backward(batch["input_ids"].float())
+            loop.update()
+    evidence = loop.close()
+    assert [rows for _, rows in counted(loop.path)] == [4, 4, 4, 3, 3, 2] * 2
+    assert states(evidence)["units"] == state and found(evidence) == {}
+
+
+def test_a_step_that_only_makes_the_optimizer_s_state_is_never_called_a_fault(tmp_path):
+    """TorchTitan's `init_optim_state` and DeepSpeed's take one step with zero gradients before the first batch: a step
+    before any batch is not known to be a fault, also where a loader is already watched."""
+    loop = Loop(tmp_path / "state.jsonl", {"microbatches": 1, "rows": 2})
+    loader = loop.session.watch_loader(DataLoader(Items(4), batch_size=2))
+    for parameter in loop.model.parameters():
+        parameter.grad = torch.zeros_like(parameter)
+    loop.optimizer.step()
+    loop.epoch(loader, 1, "flush")
+    evidence = loop.close()
+    assert found(evidence) == {} and ("grouping", "batch_count_unknown") in codes(evidence)

@@ -1,7 +1,8 @@
 """Compare what a declared batch plan records with an independent trace, over two ranks, a save and a resume.
 
     torchrun --standalone --nproc-per-node 2 sdk/examples/batch_plan_check.py            # two GPUs, NCCL
-    torchrun --master-addr 127.0.0.1 --nproc-per-node 2 sdk/examples/batch_plan_check.py --cpu   # two processes, Gloo
+    torchrun --master-addr 127.0.0.1 --local-addr 127.0.0.1 --nproc-per-node 2 sdk/examples/batch_plan_check.py --cpu
+                                                                                         # two processes, Gloo
 
 Each rank trains 10 rows in microbatches of 2 with an accumulation of 2, so every pass has two whole updates and a short
 last one. The first launch trains one pass and saves, the second resumes and trains the other. The script keeps its own

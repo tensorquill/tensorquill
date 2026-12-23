@@ -68,7 +68,7 @@ from typing import Any
 
 import torch
 
-from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of
+from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of, stream_batches
 from .jsontext import loads as _json_loads
 from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
 from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
@@ -1377,6 +1377,7 @@ class WatchedLoader:
         self._indices = self._target is not None
         self._plan = getattr(session, "_batch_plan", None)
         self._one_row = self._plan is not None and ids is None and one_row_an_index(loader)
+        self._stream = stream_batches(loader) if self._plan is not None else None
         self._pass: str | None = None
         self._length: int | None = None
 
@@ -1474,7 +1475,7 @@ class WatchedLoader:
         if self._pass is not None:
             rows, count = rows_of(batch), index_count(values)
             kwargs["batch_units"] = BatchNote(self._pass, count if rows is None and self._one_row else rows, None, count,
-                                              batch_index + 1 == self._length)
+                                              batch_index + 1 == self._length, self._stream)
         self._session.data(values, **kwargs)
 
 
