@@ -219,9 +219,7 @@ impl Ingest {
                         self.own_folder(&parsed.0)?;
                         None
                     };
-                    self.told(&parsed, Comeback::Unknown, || {
-                        self.watchdog.stream_opened(&parsed, Instant::now())
-                    });
+                    self.stream_opens(&parsed, stream_id);
                     let mut streams = locked(&self.streams);
                     streams.entry(parsed.clone()).or_default().push(OpenStream {
                         id: stream_id,
@@ -304,7 +302,8 @@ impl Ingest {
         })
     }
 
-    /// One batch of a rank, as a stream takes it: its metadata read and checked against the rank, the
+    /// One batch of a rank, as a stream takes it: its metadata read and checked against the rank, a run only the
+    /// stream's opening brought back put back as it settled when the batch names an earlier attempt (`stream_named`), the
     /// attempt its first batch names placed as a claim (`source.named`; `stream_id` is the stream's, none for
     /// the folder's rows), the rows taken (`accept`), and its run manifest stored. Returns the end
     /// message's keys (`end_keys`), read once the batch is taken.
@@ -325,6 +324,9 @@ impl Ingest {
         if let Some(keepalive) = keepalive_of(&batch, &metadata) {
             self.answer_keepalive(keepalive, ack);
             return Ok((false, None));
+        }
+        if let Some(stream_id) = stream_id.filter(|_| !source.named) {
+            self.stream_named(key, stream_id, metadata.sender_attempt).await?;
         }
         if let (false, Some(sender)) = (source.named, metadata.sender_attempt) {
             self.place(key, Some(sender), &[]).await?;
@@ -496,8 +498,10 @@ impl Ingest {
 
     /// Records how a stream ended (`close`): cleanly, with or without its end, or not (an error or a
     /// drop, or a declared end that did not come). A stream of an attempt that does not own the rank no
-    /// longer counts, and its end changes nothing (contract 1).
+    /// longer counts, and its end changes nothing (contract 1). One that ends having sent no batch named no attempt, so
+    /// a run its opening brought back stays back (`comeback_stands`).
     pub(super) fn stream_ended(&self, key: &Key, stream_id: u64, close: StreamClose) {
+        self.comeback_stands(&key.0, Some(stream_id));
         let (counted, historical) = {
             let mut streams = locked(&self.streams);
             let open = streams.get_mut(key);

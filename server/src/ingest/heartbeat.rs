@@ -95,6 +95,13 @@ impl Ingest {
 
     /// A heartbeat, refused when its run's folder is another run's: its attempt placed (and the beat refused when that
     /// cannot be stored), then taken unless its attempt does not own the rank, with its capture stop if it says one.
+    /// One of an attempt the store's order places before the one a rank of a settled run let go of settled with is
+    /// nothing new, as a folder's beat of it is (`older_than_settled`), and so is one of a rank that run's status left
+    /// out (`left_out_of_settled`): the run is not brought back, and stays as it settled. Until Dec 23, 2026 either
+    /// brought the run back as a resume, since the order of a rank not held was not read before the comeback: a run
+    /// given up for good read active again, every rank of it with a fresh window. Either is nothing new as well about a
+    /// run only a stream's opening has brought back so far (`stream_opens`), and any other beat lets that comeback stand
+    /// (`comeback_stands`).
     pub(super) async fn beat(&self, beat: Heartbeat, stack: Option<serde_json::Value>) -> Result<(), Status> {
         let key = (beat.run_id.clone(), beat.rank);
         self.own_folder(&key.0)?;
@@ -103,6 +110,12 @@ impl Ingest {
         if self.config.watchdog_interval.is_zero() {
             self.recall(&key).await?;
         }
+        if let Some(attempt) = beat.attempt {
+            if self.older_than_settled(&key, attempt).await? || self.left_out_of_settled(&key, attempt).await? {
+                return Ok(());
+            }
+        }
+        self.comeback_stands(&key.0, None);
         self.told(&key, how, || ());
         if let Some(attempt) = beat.attempt {
             self.place(&key, Some(attempt), &[]).await?;

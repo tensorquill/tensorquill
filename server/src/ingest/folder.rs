@@ -25,7 +25,9 @@ impl Ingest {
     /// `UNAVAILABLE` when that cannot be stored, as a heartbeat is); then [`Watchdog::folder_beat`] takes
     /// it. It may be called at every look, changed or not (a look with the same `(attempt, beat)` is no
     /// beat, and costs a lookup; one that shows nothing new about a rank of a run this server let go of
-    /// changes nothing, `nothing_new`), and at least once a beat interval, so the rank's freshness is
+    /// changes nothing, `nothing_new`, a beat of an attempt placed before the one the rank settled with among
+    /// them, `older_than_settled`, and one of a rank the run's status left out, `left_out_of_settled`), and at
+    /// least once a beat interval, so the rank's freshness is
     /// judged as the file is seen; never with a time from the file. Returns whether the look was a beat.
     /// A run ID or rank a stream could not name is refused with `INVALID_ARGUMENT`, as a stream's
     /// descriptor is.
@@ -34,7 +36,7 @@ impl Ingest {
         let how = beat.attempt.map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
         if let Some(attempt) = beat.attempt {
-            if self.older_than_settled(&key, attempt).await? {
+            if self.older_than_settled(&key, attempt).await? || self.left_out_of_settled(&key, attempt).await? {
                 return Ok(false);
             }
         }
@@ -61,7 +63,8 @@ impl Ingest {
     /// (refused with `UNAVAILABLE` when that cannot be stored), then a claim, so an end of an attempt placed
     /// before the owner is not taken (`false`). `false` too for a look that shows nothing new about a rank
     /// of a run this server let go of (`nothing_new`), an end of an attempt placed before the one the rank settled
-    /// with among them (`older_than_settled`), which changes nothing.
+    /// with (`older_than_settled`) and one of a rank the run's status left out (`left_out_of_settled`) among them,
+    /// which changes nothing.
     pub async fn folder_end(
         &self,
         run_id: &str,
@@ -73,7 +76,7 @@ impl Ingest {
         let how = end.as_ref().and(attempt).map_or(Comeback::Unknown, Comeback::Attempt);
         let _pinned = self.pinned(&key.0);
         if let (Some(_), Some(attempt)) = (&end, attempt) {
-            if self.older_than_settled(&key, attempt).await? {
+            if self.older_than_settled(&key, attempt).await? || self.left_out_of_settled(&key, attempt).await? {
                 return Ok(false);
             }
         }

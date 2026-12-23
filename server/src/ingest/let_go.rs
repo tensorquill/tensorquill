@@ -2,10 +2,13 @@
 //! go of when none of its buffers is busy ([`buffer_busy`], `Ingest::idle_runs`, `Ingest::note_settled`,
 //! `Ingest::evict_settled`, `Ingest::evict_runs`), its status kept in a bounded memory ([`LetGoRuns`], [`Remembered`],
 //! pinned while in use by [`Pinned`]), against which later news of it is judged: nothing new changes nothing
-//! (`Ingest::nothing_new`, `Ingest::refusal_remembered`, `Ingest::older_than_settled`), anything else brings the run back
-//! first (`Ingest::recall`, `Ingest::come_back`). It may use the parent's types and methods and the watchdog's.
+//! (`Ingest::nothing_new`, `Ingest::refusal_remembered`, `Ingest::older_than_settled`, `Ingest::left_out_of_settled`),
+//! anything else brings the run back first (`Ingest::recall`, `Ingest::come_back`). A stream's opening names no attempt
+//! and brings the run back; the run is put back as it settled when every stream opened on it since turns out to be of an
+//! earlier attempt ([`Reopened`], `Ingest::stream_opens`, `Ingest::stream_named`, `Ingest::comeback_stands`). It may use
+//! the parent's types and methods and the watchdog's.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
@@ -76,13 +79,119 @@ impl Ingest {
         if !self.watchdog.holds(key) {
             self.come_back(key, how);
         }
+        self.owner_streams_told(key);
+        tell()
+    }
+
+    /// Tells the watchdog how many of the rank's streams are the owner's (`told`).
+    fn owner_streams_told(&self, key: &Key) {
         let of_the_owner = locked(&self.streams).get(key).map_or(0, |open| {
             open.iter()
                 .filter(|open| open.counted && !open.replay && open.attempt.is_some())
                 .count()
         });
         self.watchdog.owner_streams(key, of_the_owner);
-        tell()
+    }
+
+    /// A stream of `key` opens, told as `told` tells news of no attempt known: a run remembered comes back as a resume,
+    /// every unfinished rank with a fresh window, since the server cannot tell the stream from a new attempt's own
+    /// before its first batch. What was remembered of the run is kept (`reopened`) while every stream opened on it since
+    /// has sent no batch, `stream_id` among them: until Dec 23, 2026 it went with the comeback, so the stream of an
+    /// earlier attempt's process still alive left a run given up for good active, not abandoned (`stream_named`).
+    pub(super) fn stream_opens(&self, key: &Key, stream_id: u64) {
+        let _telling = self.telling.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+        {
+            let mut let_go = locked(&self.let_go);
+            let mut reopened = locked(&self.reopened);
+            if let Some(run) = reopened.get_mut(&key.0) {
+                run.unnamed.insert(stream_id);
+            } else if !self.watchdog.holds(key) {
+                if let Some(remembered) = self.come_back_from(&mut let_go, key, Comeback::Unknown) {
+                    let unnamed = HashSet::from([stream_id]);
+                    reopened.insert(key.0.clone(), Reopened { remembered, unnamed });
+                }
+            }
+        }
+        self.owner_streams_told(key);
+        self.watchdog.stream_opened(key, Instant::now());
+    }
+
+    /// The first batch of stream `stream_id` of `key` names `attempt`, its sender's, or none. Nothing unless the run is
+    /// one only streams' openings have brought back so far (`reopened`) and this is one of them. A batch that names no
+    /// attempt, the attempt the rank settled with or one the store's order does not place before it is news: the
+    /// comeback stands. One that names an earlier attempt (`older_than_settled`), or the attempt of a rank the settled
+    /// status left out (`left_out_of_settled`), is not, and once no stream opened on the run since is still to send its
+    /// first batch, the run is put back as it settled ([`Watchdog::take_up_settled`]), the streams that count opened on
+    /// it again: what the batch then says is applied as to a run held all along, whose rank a stream of an earlier
+    /// attempt leaves as it was. Under `telling` for writing, so no news is told between. The status may have been
+    /// written, or read, with the run back in between, as that of a run held reads while such a stream has named
+    /// nothing; the next pass writes it as it settled. One read of the store's order or two, only for such a stream.
+    pub(super) async fn stream_named(&self, key: &Key, stream_id: u64, attempt: Option<i64>) -> Result<(), Status> {
+        let unnamed = |reopened: &HashMap<String, Reopened>| {
+            reopened.get(&key.0).is_some_and(|run| run.unnamed.contains(&stream_id))
+        };
+        if !unnamed(&locked(&self.reopened)) {
+            return Ok(());
+        }
+        let earlier = match attempt {
+            Some(attempt) => {
+                self.older_than_settled(key, attempt).await? || self.left_out_of_settled(key, attempt).await?
+            }
+            None => false,
+        };
+        let _telling = self.telling.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut reopened = locked(&self.reopened);
+        if !unnamed(&reopened) {
+            return Ok(());
+        }
+        let Some(mut run) = reopened.remove(&key.0).filter(|_| earlier) else {
+            return Ok(());
+        };
+        run.unnamed.remove(&stream_id);
+        if !run.unnamed.is_empty() {
+            reopened.insert(key.0.clone(), run);
+            return Ok(());
+        }
+        drop(reopened);
+        if let Ok(status) = serde_json::from_str::<serde_json::Value>(&run.remembered.status) {
+            let now = Instant::now();
+            self.watchdog.take_up_settled(&key.0, &status, now);
+            let streams = locked(&self.streams);
+            for (open, of_the_rank) in streams.iter().filter(|(open, _)| open.0 == key.0) {
+                for _ in of_the_rank.iter().filter(|stream| stream.counted) {
+                    self.watchdog.stream_opened(open, now);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A run only streams' openings have brought back so far (`reopened`) stays back, what was remembered of it
+    /// forgotten: on news that is not of an earlier attempt (`stream` none: a heartbeat), and when stream `stream` ends
+    /// having sent no batch, since a stream that named no attempt may be a new attempt's own.
+    pub(super) fn comeback_stands(&self, run_id: &str, stream: Option<u64>) {
+        let mut reopened = locked(&self.reopened);
+        if reopened
+            .get(run_id)
+            .is_some_and(|run| stream.is_none_or(|stream| run.unnamed.contains(&stream)))
+        {
+            reopened.remove(run_id);
+        }
+    }
+
+    /// What `read` finds in what is remembered of the settled run of `key`: of a run let go of whose rank the watchdog
+    /// does not hold, recalled from the store first (`recall`), or of one only streams' openings have brought back so
+    /// far (`reopened`), which the watchdog holds. None for any other rank. The caller holds the run pinned.
+    async fn of_settled<R>(&self, key: &Key, read: impl Fn(&Remembered) -> R) -> Result<Option<R>, Status> {
+        let reopened = locked(&self.reopened).get(&key.0).map(|run| read(&run.remembered));
+        if reopened.is_some() || self.watchdog.holds(key) {
+            return Ok(reopened);
+        }
+        self.recall(key).await?;
+        Ok(match locked(&self.let_go).get(&key.0) {
+            Some(Some(run)) => Some(read(run)),
+            _ => None,
+        })
     }
 
     /// Whether `key` is a rank the watchdog does not hold of a settled run remembered (`let_go`) that had refused a
@@ -100,21 +209,18 @@ impl Ingest {
             })
     }
 
-    /// Whether a folder's beat or end naming `attempt` is of an attempt older than the one a rank of a settled run let
-    /// go of settled with: one the store's order of the rank (`attempts.json`) places before it. Such news is nothing
-    /// new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1), and
-    /// taking it as news brought the run back as a resume, the rank starting again. An attempt the order does
-    /// not hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a
-    /// rank not held of a run remembered whose attempt is another; the caller holds the run pinned.
+    /// Whether a heartbeat, a stream's first batch, or a folder's beat or end, naming `attempt` is of an attempt older than
+    /// the one a rank of a settled run let go of settled with (`of_settled`: or of one only streams' openings have
+    /// brought back so far): one the store's order of the rank (`attempts.json`) places before it. Such
+    /// news is nothing new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1),
+    /// and taking it as news brought the run back as a resume, the rank starting again. An attempt the order does not
+    /// hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a rank not
+    /// held of a run remembered whose attempt is another; the caller holds the run pinned.
     pub(super) async fn older_than_settled(&self, key: &Key, attempt: i64) -> Result<bool, Status> {
-        if self.watchdog.holds(key) {
-            return Ok(false);
-        }
-        self.recall(key).await?;
-        let settled = match locked(&self.let_go).get(&key.0) {
-            Some(Some(run)) => run.ranks.get(&key.1).map(crate::watchdog::LetGo::attempt),
-            _ => None,
-        };
+        let settled = self
+            .of_settled(key, |run| run.ranks.get(&key.1).map(crate::watchdog::LetGo::attempt))
+            .await?
+            .flatten();
         let Some(settled) = settled.filter(|settled| *settled != attempt) else {
             return Ok(false);
         };
@@ -125,6 +231,32 @@ impl Ingest {
             .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))?;
         Ok(order.is_some_and(|order| {
             matches!((order.position(attempt), order.position(settled)), (Some(older), Some(newer)) if older < newer)
+        }))
+    }
+
+    /// Whether a heartbeat, a stream's first batch, or a folder's beat or end, naming `attempt` is of a rank the status a
+    /// settled run was let go of with left out (`of_settled`): one that status does not name, though the store's order
+    /// of the rank (`attempts.json`) holds `attempt` and the server had
+    /// first seen the rank's owner by the time the status was written, as `Progress::omitted_at` reads a rank taken up
+    /// beside a status that does not name it. It is a rank of an earlier, larger job whose process is still alive, and
+    /// its beat is nothing new: taken as news it brought the run back as a resume, every rank it named with a fresh
+    /// window, so a run given up for good read active again. An attempt the order does not hold is a new claim (the
+    /// job started again with more ranks), and is news. One read of the store, only for a rank neither held nor named
+    /// of a run remembered; the caller holds the run pinned.
+    pub(super) async fn left_out_of_settled(&self, key: &Key, attempt: i64) -> Result<bool, Status> {
+        let left_out = |run: &Remembered| (!run.ranks.contains_key(&key.1)).then_some(run.written_at_ms);
+        let Some(written_at_ms) = self.of_settled(key, left_out).await?.flatten() else {
+            return Ok(false);
+        };
+        let order = self
+            .storage
+            .read_attempts(&key.0, key.1)
+            .await
+            .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))?;
+        Ok(order.is_some_and(|order| {
+            let owner_seen_by_then =
+                |owner: &crate::storage::AttemptEntry| (1..=written_at_ms).contains(&owner.first_seen_ms);
+            order.contains(attempt) && order.entries.last().is_some_and(owner_seen_by_then)
         }))
     }
 
@@ -177,10 +309,11 @@ impl Ingest {
         self.come_back_from(&mut let_go, key, how);
     }
 
-    /// [`Ingest::come_back`], the memory's lock held.
-    fn come_back_from(&self, let_go: &mut LetGoRuns, key: &Key, how: Comeback) {
+    /// [`Ingest::come_back`], the memory's lock held. Returns what the run was taken up from, for a stream's opening to
+    /// keep (`stream_opens`).
+    fn come_back_from(&self, let_go: &mut LetGoRuns, key: &Key, how: Comeback) -> Option<Remembered> {
         let Some(Some(remembered)) = let_go.remove(&key.0) else {
-            return;
+            return None;
         };
         let resume = match how {
             Comeback::Same => false,
@@ -197,11 +330,15 @@ impl Ingest {
                 let resumed = resume.then_some(key.1);
                 self.watchdog.take_up(&key.0, &status, resume, resumed, Instant::now());
             }
-            Err(error) => crate::say_err!(
-                "tensorquill-server: the remembered status of {} cannot be read: {error}",
-                key.0
-            ),
+            Err(error) => {
+                crate::say_err!(
+                    "tensorquill-server: the remembered status of {} cannot be read: {error}",
+                    key.0
+                );
+                return None;
+            }
         }
+        Some(remembered)
     }
 
     /// Of the runs settled in `statuses` (finished or abandoned), those none of whose rank buffers holds rows
@@ -349,6 +486,7 @@ impl Ingest {
             buffers.remove(key);
         }
         let gone = |run: &String| evicted.contains_key(run);
+        locked(&self.reopened).retain(|run, _| !gone(run));
         locked(&self.held).retain(|key, _| !gone(&key.0));
         locked(&self.reports).retain(|key, _| !gone(&key.0));
         locked(&self.stored).retain(|key, _| !gone(&key.0));
@@ -381,6 +519,15 @@ fn buffer_busy(buffer: &Arc<tokio::sync::Mutex<RankBuffer>>) -> bool {
     !held.batches.is_empty() || !held.scalars.batches.is_empty() || !held.owed.is_empty() || held.sealed
 }
 
+/// A settled run a stream's opening alone brought back (`Ingest::stream_opens`): what was remembered of it, and the
+/// streams opened on it since that have sent no batch yet. It is kept until one of them turns out not to be of an earlier
+/// attempt, or other news comes (`Ingest::comeback_stands`), and the run then stays back; or until each has named an
+/// earlier attempt, and the run is then put back as it settled (`Ingest::stream_named`).
+pub(super) struct Reopened {
+    remembered: Remembered,
+    unnamed: HashSet<u64>,
+}
+
 /// A run pinned in what is remembered of the runs let go of ([`Ingest::pinned`]), until dropped.
 pub(super) struct Pinned<'a> {
     let_go: &'a Mutex<LetGoRuns>,
@@ -395,10 +542,12 @@ impl Drop for Pinned<'_> {
 
 /// What is remembered of one settled run let go of (`Ingest::let_go`): each rank's digest, compared against a
 /// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`written_at_ms`,
-/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
+/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4), and when
+/// that status was written, against which a rank it does not name is judged (`Ingest::left_out_of_settled`).
 pub(super) struct Remembered {
     ranks: HashMap<i32, crate::watchdog::LetGo>,
     status: String,
+    written_at_ms: i64,
 }
 
 impl Remembered {
@@ -414,6 +563,7 @@ impl Remembered {
         Some(Self {
             ranks,
             status: kept.to_string(),
+            written_at_ms: status["written_at_ms"].as_i64().unwrap_or(0),
         })
     }
 }
