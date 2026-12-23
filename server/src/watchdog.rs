@@ -189,11 +189,12 @@
 //! in every state, survive a restart, and go only when a newer attempt owns the rank. A run whose
 //! ranks are all stopped or finished reads `capture_stopped`; with another rank active, `degraded`.
 //!
-//! The beat also says the last step the session committed before it stopped
-//! (`capture_stopped_step`, `DETECTOR_RULES_CONTRACT.md` part 7): the entry's `capture_stopped`
-//! holds it as `step`, beside `reason`, kept with the reason and over a restart. Step 0 and null
-//! (none committed) are different values, and a beat from a sender older than the key gives no
-//! `step` key at all.
+//! The beat also says the step of the last write to the sink the session knew had completed when it
+//! noticed the stop (`capture_stopped_step`, `DETECTOR_RULES_CONTRACT.md` part 7): the entry's
+//! `capture_stopped` holds it as `step`, beside `reason`, kept with the reason and over a restart. It is
+//! not the last step trained, and can lag by a block whose write was in flight at the notice. Step 0 and
+//! null (no completed write known) are different values, and a beat from a sender older than the key
+//! gives no `step` key at all, which says nothing of the step.
 //!
 //! # Dropped rows
 //!
@@ -545,7 +546,7 @@ pub struct Progress {
     /// a row sent again after its acknowledgement counted again.
     scalars_not_newer: u64,
     /// The owner attempt's capture stopped (contract 3), its reason, since when the server saw
-    /// it, and the last step committed before it stopped as the beat said it ([`StoppedAt`]).
+    /// it, and the step of the last completed sink write it knew of then, as the beat said it ([`StoppedAt`]).
     /// Kept whatever state the rank reads, until a newer attempt owns the rank.
     capture_stopped: Option<(String, Instant, StoppedAt)>,
     /// The stall the rank was in when its stream dropped (wave AH, P1-1): the state it read then
@@ -1219,8 +1220,8 @@ impl Watchdog {
     }
 
     /// [`capture_stopped`](Self::capture_stopped) with the step the beat said capture stopped at
-    /// ([`StoppedAt`]), kept with the first reason: the step a session committed last does not
-    /// change once it has stopped.
+    /// ([`StoppedAt`]), kept with the first reason: the last completed sink write a session knew of
+    /// when it noticed the stop does not change once it has stopped.
     pub fn capture_stopped_at(&self, key: &Key, reason: &str, step: StoppedAt, now: Instant) {
         self.with(key, now, |p| p.stop_capture(reason, step, now));
     }

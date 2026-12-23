@@ -104,9 +104,10 @@ pub(super) fn pauses_of<'a>(pauses: &'a mut BTreeMap<String, Pauses>, phase: &st
     pauses.entry(phase.to_string()).or_default()
 }
 
-/// The last step a session committed before its capture stopped, as its heartbeat said it
-/// (`capture_stopped_step`, part 7): None from a sender older than the key, which says nothing,
-/// `Some(None)` when it committed none, `Some(Some(step))` otherwise. Step 0 is a step.
+/// The step of the last write to the sink a session knew had completed when it noticed its capture had
+/// stopped, as its heartbeat said it (`capture_stopped_step`, part 7): None from a sender older than the key,
+/// which says nothing, `Some(None)` when it knew of none, `Some(Some(step))` otherwise. Step 0 is a step. Not
+/// the last step trained: it can lag by a block whose write was in flight at the notice, the conservative side.
 pub type StoppedAt = Option<Option<i64>>;
 
 /// The longest exception type name an end keeps (`RankEnd::Closed`): Python's `type(error).__name__`.
@@ -126,7 +127,8 @@ pub fn liveness_reason(why: &str) -> String {
 pub enum RankEnd {
     /// `close()` with capture running: `outcome` `closed`, or `raised` with the exception's type name.
     Closed { outcome: String, exception: Option<String> },
-    /// Capture had stopped, then `close()`: the stop's reason, and the last step committed ([`StoppedAt`]).
+    /// Capture had stopped, then `close()`: the stop's reason, and the step of the last completed sink write
+    /// known ([`StoppedAt`]).
     CaptureStopped { reason: String, step: StoppedAt },
     /// A stream that declared the end message and closed cleanly without one. Never read from a sender.
     WithoutNotice,
@@ -141,7 +143,7 @@ impl RankEnd {
         }
     }
 
-    /// A stopped capture's end, with the last step committed, or none (null).
+    /// A stopped capture's end, with the step of the last completed sink write known, or none (null).
     pub fn capture_stopped(reason: &str, step: Option<i64>) -> Self {
         let reason = if reason.is_empty() { "unknown" } else { reason };
         RankEnd::CaptureStopped {
@@ -233,7 +235,7 @@ pub struct FolderBeat {
     pub work: Option<i64>,
     /// The stop's reason once capture has stopped, as a heartbeat's `capture_stopped` reads.
     pub capture_stopped: Option<String>,
-    /// The last step committed before the stop, as a heartbeat's `capture_stopped_step` reads.
+    /// The step of the last completed sink write known at the stop, as a heartbeat's `capture_stopped_step` reads.
     pub capture_stopped_step: StoppedAt,
 }
 
