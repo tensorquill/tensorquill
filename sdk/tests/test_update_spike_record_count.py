@@ -1,13 +1,20 @@
-"""`update_spike`'s `records` in `kind_checks` counts the records its rule reads: those with update sizes and the
-run's own gradient total. Once any record holds the pre-clipping `clip_grad_norm` that total is `clip_grad_norm` for
-the whole run, and the rule passes over a record without it, so such a record is no history of the kind.
+"""`update_spike`'s `records` in `kind_checks` is its rule's own history: the pairs of records it compared and
+the first record of them. A record the rule passes over is no history: one without the run's gradient total (once
+any record holds the pre-clipping `clip_grad_norm` that is the total of the whole run), one the loss scaler skipped,
+one of another attempt than the record before, one that shares no parameter with it. A rule that was given records
+with update sizes and compared no pair is not `checked`: the kind reads `unavailable`, with an `update_pairs` entry
+under `not_checked` that says which records were passed over.
 """
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tensorquill import evidence
+
+from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
 
 NEEDS = "update_rms with grad_norm or clip_grad_norm (updates=True)"
 
@@ -25,14 +32,124 @@ def _run(clip_from: int | None) -> list[dict]:
     return rows
 
 
-@pytest.mark.parametrize("clip_from,records", [(299, 1), (250, 50)])
-def test_records_that_lack_the_runs_gradient_total_are_no_history_of_update_spike(clip_from, records):
-    """Clipping seen from step 299 leaves the rule one record and no pair to compare; from step 250, fifty records
-    and 49 pairs, under the hundred of its first baseline. Neither is a verdict on the jump at step 200."""
-    found = evidence.build_evidence(_run(clip_from))
+def _entry(found: dict) -> dict | None:
+    return next((entry for entry in found.get("not_checked", ()) if entry["check"] == "update_pairs"), None)
+
+
+def test_a_run_whose_rule_compared_no_pair_reads_unavailable_and_says_which_records_it_passed_over():
+    """Clipping seen at step 299 alone makes `clip_grad_norm` the run's total, which only that record holds: the rule
+    had one record and no pair. Update sizes were recorded on 300 steps, so this is not a rule still waiting for
+    its second record, and it is not a verdict on the jump at step 200."""
+    found = evidence.build_evidence(_run(299))
+    reason = ("none of the comparisons of update_spike was made, so nothing was judged: of 300 record(s) with update"
+              " sizes, 299 lack a finite clip_grad_norm, the run's gradient total")
+    assert _entry(found) == {"check": "update_pairs", "kinds": ["update_spike"], "records": 300, "compared": 0,
+                             "passed_over": {"no_total": 299}, "step": 0, "reason": reason}
     assert found["kind_checks"]["update_spike"] == {
-        "value": "checked", "records": records, "records_needed": 102, "enough_history": False, "needs": NEEDS}
-    assert evidence.input_counts(_run(clip_from))["update"] == records
+        "value": "unavailable", "records": 1, "records_needed": 102, "enough_history": False, "needs": NEEDS,
+        "check": "update_pairs", "reason": reason}
+    assert found["run_state"]["state"] == "degraded"
+    assert evidence.input_counts(_run(299))["update"] == 1
+
+
+def test_pairs_compared_but_fewer_than_the_first_baseline_stay_checked_without_enough_history():
+    """Clipping seen from step 250 leaves the rule fifty records and 49 pairs, under the hundred of its first
+    baseline: checked and still warming up, with nothing said under `not_checked`."""
+    found = evidence.build_evidence(_run(250))
+    assert _entry(found) is None
+    assert found["kind_checks"]["update_spike"] == {
+        "value": "checked", "records": 50, "records_needed": 102, "enough_history": False, "needs": NEEDS}
+    assert evidence.input_counts(_run(250))["update"] == 50
+
+
+def _rows(count: int, **by_step) -> list[dict]:
+    """`count` steps with a gradient norm and one ordinary update size; `by_step` gives a function of the step
+    for any field to replace or add (None leaves the field out)."""
+    rows = []
+    for step in range(count):
+        row = {"schema_version": 1, "run_id": "pairs", "rank": 0, "attempt": 0, "step": step, "ts": float(step),
+               "grad_norm": 1.0, "update_rms": {"w": 1e-3 * (1 + 0.01 * (step % 3))}}
+        for field, value in by_step.items():
+            if value(step) is None:
+                row.pop(field, None)
+            else:
+                row[field] = value(step)
+        rows.append(row)
+    return rows
+
+
+PASSED_OVER = {
+    "no parameter shared": (
+        _rows(300, update_rms=lambda step: {"a" if step % 2 else "b": 1e-3}),
+        300, {"no_shared": 299}, "299 share no parameter with the record before"),
+    "one record an attempt": (
+        _rows(3, attempt=lambda step: step + 1),
+        3, {"other_attempt": 2}, "2 follow a record of another attempt"),
+    "every later step skipped by the loss scaler": (
+        _rows(10, step_skipped=lambda step: step > 0, grad_scale=lambda step: 1024.0),
+        10, {"skipped": 9}, "9 were skipped by the loss scaler"),
+    "no finite size after the first": (
+        _rows(5, update_rms=lambda step: {"w": "nan" if step else 1e-3}),
+        5, {"no_size": 4}, "4 hold no finite size"),
+    "a total that is not finite, then another attempt": (
+        _rows(4, grad_norm=lambda step: "inf" if step in (1, 2) else 1.0, attempt=lambda step: 1 + (step == 3)),
+        4, {"no_total": 2, "other_attempt": 1},
+        "2 lack a finite grad_norm, the run's gradient total; 1 follow a record of another attempt"),
+}
+
+
+@pytest.mark.parametrize("name", PASSED_OVER)
+def test_each_cause_that_leaves_the_rule_no_pair_is_counted_and_said(name):
+    rows, records, passed_over, words = PASSED_OVER[name]
+    found = evidence.build_evidence(rows)
+    entry = _entry(found)
+    assert (entry["records"], entry["compared"], entry["passed_over"]) == (records, 0, passed_over)
+    assert entry["reason"] == ("none of the comparisons of update_spike was made, so nothing was judged: of"
+                               f" {records} record(s) with update sizes, {words}")
+    check = found["kind_checks"]["update_spike"]
+    assert (check["value"], check["check"], check["records"], check["enough_history"]) == (
+        "unavailable", "update_pairs", 1, False)
+
+
+def test_a_rule_waiting_for_its_second_record_is_checked_without_enough_history_and_the_run_healthy():
+    """One record with update sizes is a rule that has not been given a pair yet, not one that compared none of
+    the pairs it was given: the kind is checked from its first record, and warming up degrades no run."""
+    found = evidence.build_evidence(_rows(1))
+    assert _entry(found) is None
+    assert found["kind_checks"]["update_spike"] == {
+        "value": "checked", "records": 1, "records_needed": 102, "enough_history": False, "needs": NEEDS}
+    assert found["run_state"]["state"] == "healthy"
+
+
+def test_pairs_that_do_not_join_up_are_not_counted_as_the_history_the_rule_needs():
+    """150 records whose parameter changes name every second step: the rule compares the 75 pairs inside each two
+    steps and none across them, under the hundred of its first baseline. It is checked, and has not enough
+    history, though 150 records hold update sizes and a total."""
+    found = evidence.build_evidence(_rows(150, update_rms=lambda step: {f"p{step // 2}": 1e-3}))
+    assert _entry(found) is None
+    assert found["kind_checks"]["update_spike"] == {
+        "value": "checked", "records": 76, "records_needed": 102, "enough_history": False, "needs": NEEDS}
+
+
+def test_a_judge_that_compared_no_pair_so_far_judges_the_records_that_follow():
+    """A prefix of five records that share no parameter reads unavailable; fed 120 records that do, and then a
+    jump, the same judge reads checked with enough history and finds the jump, as `build_evidence` does on each
+    prefix."""
+    apart = _rows(5, update_rms=lambda step: {f"p{step}": 1e-3})
+    rows = apart + [{**row, "step": row["step"] + 5} for row in _rows(120)]
+    rows.append({**rows[-1], "step": 125, "update_rms": {"w": 0.5}})
+    judge = evidence.RankJudge()
+    assert judge.feed([dict(row) for row in apart]) == "ok"
+    first = judge.evidence()
+    assert (first["kind_checks"]["update_spike"]["value"], _entry(first)["passed_over"]) == ("unavailable", {"no_shared": 4})
+    assert first == evidence.build_evidence([dict(row) for row in apart])
+    assert judge.feed([dict(row) for row in rows[5:]]) == "ok"
+    whole = judge.evidence()
+    assert whole == evidence.build_evidence([dict(row) for row in rows])
+    assert [(incident["kind"], incident["step"]) for incident in whole["incidents"]] == [("update_spike", 125)]
+    assert _entry(whole) is None
+    assert whole["kind_checks"]["update_spike"] == {
+        "value": "checked", "records": 121, "records_needed": 102, "enough_history": True, "needs": NEEDS}
 
 
 @pytest.mark.parametrize("clip_from", [None, 0])
@@ -42,3 +159,30 @@ def test_a_run_whose_every_record_holds_its_gradient_total_counts_each_and_finds
     assert [(incident["kind"], incident["step"]) for incident in found["incidents"]] == [("update_spike", 200)]
     assert found["kind_checks"]["update_spike"] == {
         "value": "checked", "records": 300, "records_needed": 102, "enough_history": True, "needs": NEEDS}
+
+
+@pytest.mark.skipif(not HAS_PYARROW, reason="pyarrow is not installed")
+@pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is not built")
+def test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked(tmp_path):
+    """Through the judge worker, the server's intake and the store readers: rank 0 clips at step 299 alone and
+    rank 1 never, so rank 0's report holds the `update_pairs` entry and calls the kind unavailable, rank 1's finds
+    the jump at step 200, and the all-ranks view names each rank by its value."""
+    from test_judge_worker import _rank_differences, _write
+
+    records = tmp_path / "records"
+    records.mkdir()
+    rows = {0: _run(299), 1: [{**row, "rank": 1} for row in _run(None)]}
+    files = {rank: _write(records, "late", rank, own) for rank, own in rows.items()}
+    served = Served(tmp_path, records, tmp_path / "store")
+    try:
+        served.wait_for(lambda: judged(served.store, "late", {0: 299, 1: 299}), "both ranks judged through step 299")
+        assert [d for rank, path in files.items() for d in _rank_differences(served, "late", rank, path)] == []
+        reports = {rank: json.loads((served.store / "runs" / "late" / f"rank={rank}" / "incidents.json").read_text())
+                   for rank in rows}
+        assert _entry(reports[0])["passed_over"] == {"no_total": 299} and _entry(reports[1]) is None
+        assert [reports[rank]["kind_checks"]["update_spike"]["value"] for rank in (0, 1)] == ["unavailable", "checked"]
+        assert [(i["kind"], i["step"]) for i in reports[1]["incidents"]] == [("update_spike", 200)]
+        check = evidence.all_ranks_evidence(served.store / "runs" / "late")["kind_checks"]["update_spike"]
+        assert check["value"] == "unavailable" and check["ranks"] == {"checked": [1], "unavailable": [0]}, check
+    finally:
+        assert served.stop() == 0, served.said()
