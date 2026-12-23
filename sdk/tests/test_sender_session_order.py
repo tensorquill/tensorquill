@@ -283,6 +283,56 @@ def test_only_readable_records_can_place_a_known_session_in_a_split_file(tmp_pat
 
 
 @needs_server
+@pytest.mark.parametrize("discard", ["null_step", "missing_seq", "another_source", "new_hint"])
+def test_a_replay_anchor_survives_a_batch_without_accepted_rows_only_for_its_source(tmp_path, discard):
+    import pyarrow as pa
+    import pyarrow.flight as fl
+
+    from conftest import ProofSource
+    from tensorquill import flight
+    from test_records_folder_sessions import order, owner, stop
+
+    path, store = tmp_path / f"{RUN}.rank0.jsonl", tmp_path / "store"
+    path.write_text(line(RUN, 0, attempt=100))
+    source = ProofSource(RUN)
+    schema = pa.schema([field.with_nullable(True) if field.name == "step" else field for field in flight.sent_schema()])
+    fields = pa.schema([field for field in schema if field.name not in flight.PROOF_COLUMNS])
+    with Server(store, tmp_path / "state") as server:
+        assert FlightSender(path, server.endpoint, RUN).close(30)
+        with fl.FlightClient(server.endpoint) as client:
+            writer, reader = client.do_put(fl.FlightDescriptor.for_path("runs", RUN, "rank=0"), schema)
+
+            def send(rows, end, **extra):
+                batch, proof = source.prove(pa.RecordBatch.from_pylist(rows, schema=fields), end)
+                metadata = {"schema_version": 3, "run_id": RUN, "rank": 0, "file_replay": True,
+                            "end_byte_offset": end, **proof, **extra}
+                writer.write_with_metadata(batch, pa.py_buffer(json.dumps(metadata).encode()))
+
+            send([], 0, file_before=[100])
+            if discard in ("another_source", "new_hint"):
+                source.source_id = "1" * 64
+            if discard == "new_hint":
+                send([], 0, file_before=[100])
+            row = {"schema_version": 2, "run_id": RUN, "rank": 0, "attempt": 500, "step": 1, "record_version": 1}
+            send([{**row, **({"record_version": 2} if discard == "missing_seq" else {"step": None})}], 100)
+            send([{**row, "attempt": 300, "step": 2}], 200)
+            send([{**row, "attempt": 100, "step": 3}], 300)
+            writer.done_writing()
+            replies = []
+            while (reply := reader.read()) is not None:
+                replies.append(json.loads(reply.to_pybytes()))
+            writer.close()
+            assert replies[-1]["end_byte_offset"] == 300
+        stop(server)
+    assert stored(store, RUN) == [0, 2, 3]
+    assert rank_of(store, RUN)["dropped_rows"] == 1
+    if discard == "another_source":
+        assert (order(store, RUN), owner(store, RUN)) == ([100, 300], (300, 2))
+    else:
+        assert (order(store, RUN), owner(store, RUN)) == ([300, 100], (100, 3))
+
+
+@needs_server
 @pytest.mark.parametrize("batch_steps", [1, 50])
 @pytest.mark.parametrize("first", [0, 500])
 def test_the_first_known_session_places_an_entire_prefix(tmp_path, batch_steps, first):

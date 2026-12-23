@@ -808,9 +808,10 @@ impl Ingest {
                         .any(|open| open.counted && !open.replay && open.attempt == Some(owner))
                 })
             });
+            // Only accepted rows use the hint. A batch may have skipped or dropped every row.
             let before = file
                 .before
-                .take()
+                .take_if(|(id, _)| !rows.is_empty() || file.source.as_ref().is_some_and(|source| source != id))
                 .filter(|(id, _)| Some(id) == file.source.as_ref())
                 .map(|(_, id)| id);
             changed |= order.place_file(rows, &mut file.latest, before, live, now_ms);
