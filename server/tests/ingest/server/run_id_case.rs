@@ -510,6 +510,38 @@ async fn a_store_question_reserves_the_name_only_for_a_sender_that_claims_an_att
     }
 }
 
+async fn query_with_manifest(server: &TestServer, manifest: serde_json::Value) {
+    let mut put = open(server, 0).await;
+    let mut metadata = v3_metadata(RUN, 0, 0, 0, 0);
+    metadata["run_manifest"] = manifest;
+    super::keepalive_answer::send_empty(&put, metadata.to_string());
+    assert_eq!(put.ack().await, Ok(0));
+    assert!(send(server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    assert!(put.finish().await.is_empty());
+}
+
+#[tokio::test]
+async fn only_a_stored_manifest_keeps_the_name_after_an_anonymous_query() {
+    for rejected in [
+        serde_json::json!({"run_id": "another-run"}),
+        serde_json::json!("not an object"),
+        serde_json::json!({"run_id": RUN, "config": "x".repeat(70_000)}),
+    ] {
+        let store = Arc::new(Folding::default());
+        let server = unwatched(store.clone()).await;
+        query_with_manifest(&server, rejected).await;
+        assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+        assert!(run_folders(&(store as Arc<dyn ObjectStore>)).await.is_empty());
+        send(&server, OTHER, 0..1).await.unwrap();
+        assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+    }
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
+    query_with_manifest(&server, serde_json::json!({"run_id": RUN})).await;
+    assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [RUN]);
+}
+
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
 #[tokio::test]
 async fn where_the_store_tells_cases_apart_both_runs_are_taken() {
