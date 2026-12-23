@@ -27,6 +27,8 @@ const OTHER: &str = "RUN-A";
 struct Folding {
     inner: InMemory,
     fail_case_check: AtomicBool,
+    fail_order: AtomicBool,
+    land_order: AtomicBool,
     /// Every folder and object by its path in lower case, as it was first written.
     named: std::sync::Mutex<HashMap<String, StorePath>>,
 }
@@ -66,7 +68,19 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
-        async move { self.inner.put_opts(&self.found(at, true), payload, opts).await }.boxed()
+        async move {
+            if at.filename() == Some("attempts.json") && self.fail_order.swap(false, Ordering::SeqCst) {
+                if self.land_order.load(Ordering::SeqCst) {
+                    self.inner.put_opts(&self.found(at, true), payload, opts).await?;
+                }
+                return Err(object_store::Error::Generic {
+                    store: "Folding",
+                    source: "order write failed".into(),
+                });
+            }
+            self.inner.put_opts(&self.found(at, true), payload, opts).await
+        }
+        .boxed()
     }
 
     fn put_multipart_opts<'a, 'b, 'c>(
@@ -436,6 +450,29 @@ async fn a_rejected_batch_with_no_run_data_leaves_its_name_free() {
     assert_eq!(rejected.ack().await, Err(Code::InvalidArgument));
     assert!(run_folders(&(store as Arc<dyn ObjectStore>)).await.is_empty());
     send(&server, OTHER, 0..1).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_failed_first_write_keeps_the_name_if_it_landed() {
+    for landed in [true, false] {
+        let store = Arc::new(Folding::default());
+        let server = unwatched(store.clone()).await;
+        store.fail_order.store(true, Ordering::SeqCst);
+        store.land_order.store(landed, Ordering::SeqCst);
+        assert!(send(&server, RUN, 0..1)
+            .await
+            .unwrap_err()
+            .contains("order write failed"));
+        let alias = send(&server, OTHER, 0..1).await;
+        if landed {
+            assert!(alias.unwrap_err().contains(RUN));
+            assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [RUN]);
+        } else {
+            alias.unwrap();
+            assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
+            assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+        }
+    }
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
