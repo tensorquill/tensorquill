@@ -520,8 +520,17 @@ impl Ingest {
                 .as_ref()
                 .and_then(|open| open.iter().find(|open| open.id == stream_id));
             let counted = this.is_none_or(|open| open.counted);
+            // A process that claimed the upload's session while the upload was open is that session now.
+            let claimed = |attempt: Option<i64>| {
+                open.as_ref().is_some_and(|open| {
+                    open.iter().any(|other| {
+                        other.id != stream_id && other.counted && !other.replay && other.attempt == attempt
+                    })
+                })
+            };
             let historical = this.is_some_and(|open| {
-                open.replay && (open.attempt.is_none() || open.attempt != self.watchdog.owner(key))
+                open.replay
+                    && (open.attempt.is_none() || open.attempt != self.watchdog.owner(key) || claimed(open.attempt))
             });
             if let Some(open) = open {
                 open.retain(|open| open.id != stream_id);
