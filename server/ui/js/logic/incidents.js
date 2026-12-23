@@ -256,7 +256,15 @@ export function incidentEvidence(listed, summary, status, reports) {
     }
   }
   const held = (summary.ranks || []).map(({ rank, report }) => ({ ...report, rank }));
-  return { incidents: mergeIncidents(rows, status, held), pending };
+  const incidents = mergeIncidents(rows, status, held);
+  const reasons = status?.run_state?.reasons;
+  if (!pending && Array.isArray(reasons) && reasons.length) {
+    // The status can name a kind without a rank or step, including a last known incident.
+    const seen = new Set(incidents.map(({ kind }) => kind));
+    pending = reasons.some((reason) => ["incidents", "observations", "reports_unavailable"].includes(reason?.code) &&
+      Array.isArray(reason.kinds) && reason.kinds.some((kind) => typeof kind === "string" && !seen.has(kind)));
+  }
+  return { incidents, pending };
 }
 
 export function mergeIncidents(rankIncidents, status, reports) {

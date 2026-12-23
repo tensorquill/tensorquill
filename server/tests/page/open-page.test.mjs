@@ -480,6 +480,44 @@ export const tests = {
     }
   }),
 
+  "a kind named in the status stays unresolved until its incident arrives": onOpenPage(async (page) => {
+    const incident = { state: "unhealthy", code: "incidents", kinds: ["non_finite"], detail: "1 incident listed: non_finite" };
+    const unavailable = { state: "unhealthy", code: "reports_unavailable", kinds: ["non_finite"],
+      detail: "Some stored reports from the judge could not be read. The last status listed incidents: non_finite" };
+    const observation = { state: "healthy", code: "observations", kinds: ["grad_spike"],
+      detail: "1 observation listed, not counted as failures: grad_spike" };
+    const spike = { rank: 0, kind: "grad_spike", class: "observation", step: 4 };
+    for (const reason of [incident, unavailable, observation]) {
+      const run = "status-ahead-" + reason.code;
+      const hit = reason === observation ? spike : NAN;
+      let current = false;
+      page.serve((path) => {
+        const counts = current ? { [hit.class]: 1 } : {};
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1,
+          status_written_ms: 1, incidents: counts }] };
+        return runAnswers(run, { state: "finished", runState: reason.state, reasons: [current && reason === unavailable ? incident : reason],
+          summary: { incidents: counts }, incidents: current ? [hit] : [] })(path);
+      });
+      const list = await page.open({ view: "runs" }, { polls: false });
+      const { shell, main, text } = await page.open({ view: "run", run }, { polls: false });
+      const lists = () => main.querySelector(".checked-lists").children;
+      check(!lists()[1].textContent.includes(hit.kind), lists()[1].textContent);
+      check(lists()[2].textContent.includes(hit.kind), lists()[2].textContent);
+      check(!lists()[0].textContent.includes(hit.kind), "no confirmed incident yet");
+      equal(main.querySelectorAll(".incident-row").length, 0);
+      check(!text(".facts").includes("up to date"), text(".facts"));
+      equal(list.text(".headline"), reason === observation ? "No run is known to need a look, but of 1 run 1 is not judged whole." : "1 of 1 run needs a look.");
+      equal(shell.shown().live && list.shell.shown().live, true);
+      current = true;
+      await shell.refresh();
+      await list.shell.refresh();
+      equal(shell.shown().live || list.shell.shown().live, false);
+      equal(main.querySelectorAll(".incident-row").length, 1);
+      check(lists()[0].textContent.includes(hit.kind), lists()[0].textContent);
+      check(lists()[1].textContent.includes(hit === NAN ? "grad_spike" : "non_finite"), lists()[1].textContent);
+    }
+  }),
+
   "a report arriving after the first draw can restart the incident read": onOpenPage(async (page) => {
     const run = "late-incident-report";
     const answer = runAnswers(run, { state: "finished", incidents: [NAN] });
