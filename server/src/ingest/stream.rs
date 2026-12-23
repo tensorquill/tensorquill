@@ -211,15 +211,22 @@ impl Ingest {
                         .map_err(|taken| Status::invalid_argument(taken.to_string()))?;
                     pending = Some((parsed, reservation));
                 }
-                if let Some((parsed, reservation)) = pending.take() {
-                    // With status writes disabled an empty stream leaves no run to watch or restore.
-                    if reservation.is_some()
-                        && self.config.watchdog_interval.is_zero()
-                        && !matches!(message.payload, DecodedPayload::RecordBatch(_))
-                    {
-                        pending = Some((parsed, reservation));
-                        continue;
+                // With status writes disabled, wait for a batch the stream can take before
+                // making a run to watch. The descriptor alone leaves nothing to restore.
+                if let Some((parsed, Some(_))) = &pending {
+                    if self.config.watchdog_interval.is_zero() {
+                        let DecodedPayload::RecordBatch(batch) = &message.payload else {
+                            continue;
+                        };
+                        let metadata = batch_metadata(parsed, &message.inner.app_metadata)?;
+                        check_unique_fields(batch)?;
+                        if let Some(keepalive) = keepalive_of(batch, &metadata) {
+                            self.answer_keepalive(keepalive, ack);
+                            continue;
+                        }
                     }
+                }
+                if let Some((parsed, reservation)) = pending.take() {
                     if let Some(reservation) = reservation {
                         reservation.keep();
                     }
