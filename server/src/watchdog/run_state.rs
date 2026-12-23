@@ -110,10 +110,21 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
             entry_of.entry(rank).or_insert(entry);
         }
     }
+    // A rank kept for liveness from the job before a retry is not one this job has judged.
+    let previous: std::collections::HashSet<i64> = status["restart"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice)
+        .iter()
+        .filter(|carry| carry["previous_job"] == true)
+        .filter_map(|carry| carry["rank"].as_i64())
+        .collect();
     let current = |rank: &i32| -> bool {
         let Some(report) = reports.get(rank).filter(|report| !report.behind) else {
             return false;
         };
+        if previous.contains(&i64::from(*rank)) {
+            return false;
+        }
         entry_of.get(&i64::from(*rank)).is_some_and(|entry| {
             entry["attempt"].as_i64().unwrap_or(0) == report.attempt
                 && entry["attempt_without_steps"] != true

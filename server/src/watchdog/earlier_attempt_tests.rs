@@ -713,8 +713,15 @@ fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
 #[test]
 fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
     let t0 = Instant::now();
-    for old_size in [2, 4] {
-        let dog = Watchdog::new(config());
+    for (old_size, sized_late, restarted) in [
+        (2, false, false),
+        (4, false, false),
+        (2, true, false),
+        (4, true, false),
+        (2, true, true),
+        (4, true, true),
+    ] {
+        let mut dog = Watchdog::new(config());
         for rank in 0..old_size {
             steps(
                 &dog,
@@ -726,7 +733,22 @@ fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
             );
             dog.stream_closed(&key(rank), closed(), at(t0, 1));
         }
-        steps(&dog, 0, 200, 9000, Some(2), at(t0, 300));
+        if sized_late {
+            // The first batch of the retry's owner says no size; its second does.
+            steps(&dog, 0, 200, 9000, None, at(t0, 299));
+            if restarted {
+                let again = Watchdog::new(config());
+                assert_eq!(again.restore(RUN, &status(&dog, at(t0, 299)), at(t0, 299)), Ok(true));
+                for rank in 0..old_size {
+                    again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 299));
+                }
+                again.stream_opened(&key(0), at(t0, 299));
+                dog = again;
+            }
+            dog.batch(&key(0), 200, Some(10), Some(2), at(t0, 300));
+        } else {
+            steps(&dog, 0, 200, 9000, Some(2), at(t0, 300));
+        }
         dog.stream_closed(&key(0), closed(), at(t0, 301));
         let first = status(&dog, at(t0, 302));
         assert_eq!(read(&first), json!(["active", 2, [0], []]));
@@ -766,11 +788,23 @@ fn a_rank_with_a_longer_history_must_still_return_for_the_retry() {
     steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
     dog.stream_closed(&key(0), closed(), at(t0, 11));
     assert_eq!(read(&status(&dog, at(t0, 12))), json!(["active", 2, [0], []]));
-    assert_eq!(read(&status(&dog, at(t0, 71))), json!(["degraded", 2, [0], [1]]));
+    let mut partial = status(&dog, at(t0, 71));
+    assert_eq!(read(&partial), json!(["degraded", 2, [0], [1]]));
 
-    steps(&dog, 1, 20, 75_000, Some(2), at(t0, 75));
-    dog.stream_closed(&key(1), closed(), at(t0, 76));
-    assert_eq!(read(&status(&dog, at(t0, 150))), json!(["finished", 2, [0, 1], []]));
+    // A server whose clock is behind the status takes the run up: the rank that returns to it
+    // is first seen before the time the status says, and has still returned.
+    partial["written_at_ms"] = json!(1_000_000);
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &partial, at(t0, 72)), Ok(true));
+    for rank in 0..2 {
+        again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 72));
+    }
+    assert_eq!(read(&status(&again, at(t0, 73))), json!(["degraded", 2, [0], [1]]));
+    for dog in [&dog, &again] {
+        steps(dog, 1, 20, 75_000, Some(2), at(t0, 75));
+        dog.stream_closed(&key(1), closed(), at(t0, 76));
+        assert_eq!(read(&status(dog, at(t0, 150))), json!(["finished", 2, [0, 1], []]));
+    }
 }
 
 #[test]
@@ -785,6 +819,22 @@ fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
     dog.stream_closed(&key(0), closed(), at(t0, 6));
     steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
     dog.stream_closed(&key(0), closed(), at(t0, 11));
+    let reconnecting = status(&dog, at(t0, 12));
+    assert_eq!(reconnecting["ranks"][1]["state"], "reconnecting");
+    let clean = |attempt| RankReport {
+        attempt,
+        last_step: Some(9),
+        ..Default::default()
+    };
+    let mut reports = BTreeMap::from([(0, clean(40)), (1, clean(110))]);
+    let state = run_state_with_intake(&reconnecting, &reports, true);
+    assert_eq!(state["state"], "unknown");
+    assert_eq!(state["reasons"][0]["ranks"], json!([1]));
+    reports.get_mut(&1).unwrap().kinds.push("update_spike".into());
+    let incident = run_state(&reconnecting, &reports);
+    assert_eq!(incident["state"], "unhealthy");
+    assert_eq!(incident["reasons"][0]["kinds"], json!(["update_spike"]));
+
     let partial = status(&dog, at(t0, 100));
     assert_eq!(partial["ranks"][1]["state"], "lost");
 
@@ -795,7 +845,10 @@ fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
     }
     steps(&again, 1, 20, 102_000, Some(2), at(t0, 102));
     again.stream_closed(&key(1), closed(), at(t0, 103));
-    assert_eq!(read(&status(&again, at(t0, 200))), json!(["finished", 2, [0, 1], []]));
+    let returned = status(&again, at(t0, 200));
+    assert_eq!(read(&returned), json!(["finished", 2, [0, 1], []]));
+    reports.insert(1, clean(20));
+    assert_eq!(run_state(&returned, &reports)["state"], "healthy");
 }
 
 #[test]

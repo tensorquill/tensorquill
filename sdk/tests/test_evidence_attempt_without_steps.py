@@ -69,6 +69,13 @@ def test_l6_run_state_reads_a_rank_started_again_with_nothing_stored_as_unknown(
     status = _status([{"rank": 0, "attempt": 1, "last_step": 9}])
     found = ev.run_state(incidents=[], steps_judged=True, status=status, judged_ranks=[0], judged_attempts={0: 1})
     assert found["state"] == "healthy"
+    # The matching report still belongs to the previous job until the rank returns.
+    status["restart"] = [{"rank": 0, "previous_job": True}]
+    found = ev.run_state(incidents=[], steps_judged=True, status=status, judged_ranks=[0], judged_attempts={0: 1})
+    assert found["state"] == "unknown" and found["reasons"][0]["ranks"] == [0]
+    found = ev.run_state(incidents=[{"kind": "update_spike", "rank": 0}], steps_judged=True, status=status,
+                         judged_ranks=[0], judged_attempts={0: 1})
+    assert found["state"] == "unhealthy" and found["reasons"][0]["kinds"] == ["update_spike"]
     # Another attempt than the one judged, with steps stored, is not current either.
     status = _status([{"rank": 0, "attempt": 3, "last_step": 12}])
     found = ev.run_state(incidents=[], steps_judged=True, status=status, judged_ranks=[0], judged_attempts={0: 1})

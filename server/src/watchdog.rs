@@ -478,6 +478,12 @@ pub struct Progress {
     /// historical attempts without the server having watched any of them participate.
     member: Option<i64>,
     joined: u64,
+    /// The owner replaced a member of the current job with a batch that said no size: whether
+    /// that started a retry is known only when a later batch of the same owner says one.
+    unsized_change: bool,
+    /// The owner this server itself saw take the rank from an owner it knew: one no status
+    /// written before could have left out, whatever the clocks say.
+    returned: Option<i64>,
     /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
     /// rank taken up from none.
     status_ms: i64,
@@ -609,6 +615,12 @@ struct Job {
     restored_ms: i64,
 }
 
+struct PendingOrder {
+    order: AttemptOrder,
+    // A heartbeat can place a new claim before the first event creates the rank.
+    prior_owner: Option<i64>,
+}
+
 /// Progress of every rank that has connected, shared by the stream tasks and the writer.
 pub struct Watchdog {
     config: WatchdogConfig,
@@ -623,7 +635,7 @@ pub struct Watchdog {
     /// panic tells the watchdog the stream ended, and a poisoned lock would end every status pass of
     /// every run. A panic inside an event leaves at most that rank's record half changed, until its
     /// next event changes it again; the status is written from it again at every pass.
-    pending_orders: Mutex<HashMap<Key, AttemptOrder>>,
+    pending_orders: Mutex<HashMap<Key, PendingOrder>>,
     status_turns: Mutex<HashMap<String, StatusTurn>>,
     /// When the server last said that it runs ([`Watchdog::running`]), none until it first does. Locked after `ranks`,
     /// never before.
@@ -801,11 +813,12 @@ impl Watchdog {
         let mut ranks = self.ranks_at(now);
         f(ranks.entry(key.clone()).or_insert_with(|| {
             let mut progress = Progress::new(now);
-            if let Some(order) = locked(&self.pending_orders).remove(key) {
+            if let Some(PendingOrder { order, prior_owner }) = locked(&self.pending_orders).remove(key) {
                 progress.attempt = order.newest().unwrap_or(0);
                 progress.order = order;
                 progress.order_loaded = true;
-                progress.previous_member();
+                progress.previous_member(prior_owner);
+                progress.owner_was(prior_owner);
             }
             progress
         }))
@@ -996,7 +1009,10 @@ impl Watchdog {
         let ranks = locked(&self.ranks);
         match ranks.get(key) {
             Some(p) => p.order.clone(),
-            None => locked(&self.pending_orders).get(key).cloned().unwrap_or_default(),
+            None => locked(&self.pending_orders)
+                .get(key)
+                .map(|pending| pending.order.clone())
+                .unwrap_or_default(),
         }
     }
 
@@ -1026,7 +1042,8 @@ impl Watchdog {
         let window = self.config.start_limit;
         let mut ranks = self.ranks_at(now);
         let Some(p) = ranks.get_mut(key) else {
-            locked(&self.pending_orders).insert(key.clone(), order);
+            let prior_owner = order.newest();
+            locked(&self.pending_orders).insert(key.clone(), PendingOrder { order, prior_owner });
             return;
         };
         {
@@ -1037,7 +1054,7 @@ impl Watchdog {
                     p.take_attempt(newest, now, window);
                 }
             }
-            p.previous_member();
+            p.previous_member(p.order.newest());
         }
     }
 
@@ -1071,11 +1088,15 @@ impl Watchdog {
         let mut ranks = locked(&self.ranks);
         match ranks.get_mut(key) {
             Some(p) => {
+                let before = p.order.newest();
                 p.order = order;
                 p.order_loaded = true;
+                p.owner_was(before);
             }
             None => {
-                locked(&self.pending_orders).insert(key.clone(), order);
+                let mut pending = locked(&self.pending_orders);
+                let prior_owner = pending.get(key).and_then(|saved| saved.prior_owner);
+                pending.insert(key.clone(), PendingOrder { order, prior_owner });
             }
         }
     }
@@ -1362,6 +1383,7 @@ impl Watchdog {
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
             let replacing = p.member.is_some_and(|member| member != attempt);
+            let shared = size.is_some_and(|size| size > 1 && key.1 < size);
             // A store query or a skipped prefix can arrive before any attempt owns this rank.
             if p.member != Some(attempt) && p.order.newest().is_some() {
                 let mut jobs = locked(&self.jobs);
@@ -1371,17 +1393,28 @@ impl Watchdog {
                     job.retry = job.retry.max(p.joined);
                     // A member of this job changed owners. A rank still on an earlier job
                     // is catching up instead, even if the first to return already closed.
-                    if size.is_some_and(|size| size > 1 && key.1 < size)
-                        && replacing
-                        && p.joined == job.retry
-                        && job.changed_at != Some(now)
-                    {
+                    let changed = replacing && p.joined == job.retry;
+                    if shared && changed && job.changed_at != Some(now) {
                         job.retry = job.retry.saturating_add(1);
                         job.changed_at = Some(now);
                     }
+                    p.unsized_change = changed && size.is_none();
                     p.member = Some(attempt);
                     p.joined = job.retry;
                 }
+            } else if p.unsized_change && shared && p.member == Some(attempt) {
+                // The size came after the owner's first batch: the change it made counts now,
+                // unless another rank of the same retry has counted it since.
+                p.unsized_change = false;
+                let mut jobs = locked(&self.jobs);
+                let job = jobs.entry(key.0.clone()).or_default();
+                job.retry = job.retry.max(p.joined);
+                if p.joined == job.retry && job.changed_at != Some(now) {
+                    job.retry = job.retry.saturating_add(1);
+                    job.changed_at = Some(now);
+                }
+                p.joined = job.retry;
+                p.created = p.attempt_since.unwrap_or(now);
             }
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
@@ -1588,7 +1621,7 @@ impl Watchdog {
                     progress.last_change = now;
                 }
             }
-            if let Some(order) = locked(&self.pending_orders).remove(&key) {
+            if let Some(PendingOrder { order, .. }) = locked(&self.pending_orders).remove(&key) {
                 progress.order = order;
                 progress.order_loaded = true;
                 if let Some(newest) = progress.order.newest() {

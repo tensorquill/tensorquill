@@ -86,6 +86,8 @@ Each `restart` entry in `watchdog.json` can include `declared_size` for a size r
 first step and `previous_job` for a rank retained from the previous job. A heartbeat can announce a
 new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined
 the job by sending a batch for that rank. It is `null` if none has joined yet.
+An optional `unsized_change` flag remembers an owner change until the new owner reports
+a shared world size. A restart during that wait must still account for the other ranks.
 
 The server starts a new job when it observes a separate retry. Older records lack a shared job ID,
 so several sessions in one uninterrupted archive cannot show which other ranks joined each session.

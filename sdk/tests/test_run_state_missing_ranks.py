@@ -140,6 +140,11 @@ def test_the_stamps_change_when_the_count_does():
     one, two = (_status(list(range(2, 1002)), n) for n in (500, 499))
     assert evidence._status_stamp(one, None) != evidence._status_stamp(two, None)
     assert evidence._grace_alert_key(one, None, None) != evidence._grace_alert_key(two, None, None)
+    # An old participant stops counting as judged even before the missing-rank grace expires.
+    current = _status([], world=2)
+    old = {**current, "restart": [{"rank": 1, "previous_job": True}]}
+    assert evidence._status_stamp(current, None) != evidence._status_stamp(old, None)
+    assert evidence._grace_alert_key(current, None, None) != evidence._grace_alert_key(old, None, None)
 
 
 def test_the_text_says_how_many_more():

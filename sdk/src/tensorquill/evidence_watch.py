@@ -82,10 +82,11 @@ def _not_stored_stamp(status: Mapping[str, Any] | None) -> tuple[Any, ...]:
 
 
 def _omitted_stamp(status: Mapping[str, Any] | None) -> tuple[Any, ...]:
-    """The count of missing ranks a status does not list, for the watcher's stamps: nothing for a
-    status with no count, so its stamp is as before."""
+    """Missing ranks beyond the list and participants still counted only in the previous job."""
     omitted = _ev_liveness._missing_omitted(status)
-    return (("omitted", omitted),) if omitted else ()
+    stamp = (("omitted", omitted),) if omitted else ()
+    previous = tuple(_ev_status._previous_job_ranks(status)) if status else ()
+    return stamp + (("previous_job", previous),) if previous else stamp
 
 
 def _grace_alert_key(status: Mapping[str, Any] | None, status_age: float | None, other_stamp: Any) -> Any:

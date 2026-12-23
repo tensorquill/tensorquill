@@ -263,6 +263,8 @@ impl Progress {
             sized_by: None,
             member: None,
             joined: 0,
+            unsized_change: false,
+            returned: None,
             status_ms: 0,
             restarted: None,
             fresh: None,
@@ -306,7 +308,17 @@ impl Progress {
     }
 
     pub(super) fn omitted_at(&self, written_ms: i64) -> bool {
-        self.status_ms == 0 && (1..=written_ms).contains(&self.owner_first_seen_ms())
+        self.status_ms == 0
+            && self.returned != Some(self.owner())
+            && (1..=written_ms).contains(&self.owner_first_seen_ms())
+    }
+
+    /// The order changed while this server held the rank: a newest attempt other than `before`,
+    /// the owner known until then, is a return seen here and not one a status left out.
+    pub(super) fn owner_was(&mut self, before: Option<i64>) {
+        if before.is_some() && self.order.newest() != before {
+            self.returned = self.order.newest();
+        }
     }
 
     pub(super) fn previous_job(&self, latest: u64) -> bool {
@@ -314,9 +326,10 @@ impl Progress {
     }
 
     // With recording off across a restart there is no status to take up. Remember
-    // which owner participated before a new stream withdraws its stored end.
-    pub(super) fn previous_member(&mut self) {
+    // the prior owner even when its stream dropped before sending an end.
+    pub(super) fn previous_member(&mut self, prior_owner: Option<i64>) {
         if self.member.is_none() && self.status_ms == 0 {
+            self.member = prior_owner;
             if let Some(end) = &self.order.end {
                 if let (Some(owner), Some(job)) = (end["attempt"].as_i64(), end["job"].as_u64()) {
                     self.member = Some(owner);
@@ -824,6 +837,9 @@ impl Progress {
         if self.previous_job(latest) {
             carry["previous_job"] = json!(true);
         }
+        if self.unsized_change {
+            carry["unsized_change"] = json!(true);
+        }
         if self.rows_not_newer > 0 {
             carry["rows_not_newer"] = json!(self.rows_not_newer);
         }
@@ -1020,6 +1036,8 @@ impl Progress {
             world_size: declared.or(world_size),
             member,
             joined: u64::from(carry["previous_job"] != true),
+            unsized_change: carry["unsized_change"] == true,
+            returned: None,
             sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
             restarted: None,
