@@ -418,7 +418,7 @@ class RankJudge:
         self.inputs = _ev_checks._InputCounts(self._grad_key)
         self.unread_columns = _ev_checks._ColumnsUnread()
         self.said = {field: _ev_moe._Said(field) for field in ("moe_refused", "update_not_read", "grads_not_read",
-                                                       "layers_not_read")}
+                                                       "weights_not_read", "layers_not_read")}
         self.routers_read = _ev_moe._RoutersRead()
         self.negative = _ev_moe._NegativeCounts()
         self.moe_source = _ev_moe._MoeSource()
@@ -851,6 +851,9 @@ class RankJudge:
         grads_unread = _ev_gradients.grads_not_read_entry(self.said["grads_not_read"])
         if grads_unread is not None:
             not_checked.append(grads_unread)
+        weights_unread = _ev_weights.weights_not_read_entry(self.said["weights_not_read"].first)
+        if weights_unread is not None:
+            not_checked.append(weights_unread)
         layers_unread = _ev_activations.layers_not_read_entry(self.said["layers_not_read"])
         if layers_unread is not None:
             not_checked.append(layers_unread)

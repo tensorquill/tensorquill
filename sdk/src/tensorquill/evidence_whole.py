@@ -19,7 +19,7 @@ a module after it in the order `evidence.py`'s docstring gives.
 from __future__ import annotations
 
 import math
-from collections import deque
+from bisect import insort
 from functools import cmp_to_key
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -80,9 +80,9 @@ def label_of(record: Mapping[str, Any]) -> dict[str, Any] | None:
 
 def _slim(record: Mapping[str, Any]) -> dict[str, Any]:
     """What the combination reads of a step record: its step and attempt, its gradient and weight norms, its total
-    and the gradients it says were not read."""
+    and the gradients and weights it says were not read."""
     out: dict[str, Any] = {"step": record["step"], "attempt": record.get("attempt", 0)}
-    for key in ("grad_norms", "weight_norms"):
+    for key in ("grad_norms", "weight_norms", "weights_not_read"):
         value = record.get(key)
         if isinstance(value, Mapping):
             out[key] = dict(value)
@@ -140,6 +140,20 @@ def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[flo
     return math.sqrt(squares), by_rank, [], read
 
 
+def _weights_refused(row: Mapping[str, Any], params: Mapping[str, Any], group: tuple[int, ...]) -> set[str]:
+    """The parameters sharded over `group` whose slice, one with elements, the rank's weight check did not read: those
+    its record names, and those it has no norm of where its extra_json, which would name them, could not be read."""
+    said, norms = row.get("weights_not_read", {}), row.get("weight_norms")
+    unread = "label_unread" in row and norms is not None
+    return {name for name, entry in params.items() if entry["local"] and tuple(entry["ranks"]) == group
+            and (name in said or (unread and name not in norms))}
+
+
+def _weights_read(row: Mapping[str, Any]) -> bool:
+    """Whether the rank's weight check read a norm (an empty slice's is 0)."""
+    return any(_number(norm) is not None for norm in row.get("weight_norms", {}).values())
+
+
 def combine_step(
     step: int,
     rows: Mapping[int, Mapping[str, Any]],
@@ -154,7 +168,8 @@ def combine_step(
     agrees on the group and the whole element count, the slices' counts add up to it, and every rank with a
     non-empty slice recorded a value. The group's total is the root of the sum of its parameters' whole values'
     squares, with each parameter the labels do not name (one that is not sharded) taken once, from the group's
-    lowest rank. `missing(rank)` says why a rank of a group has no record of the step: `(why, reason, more)`."""
+    lowest rank. `missing(rank)` says why a rank of a group has no record of the step: `(why, reason, more)`. The
+    weight slices a rank refused are listed also where another rank of the group is missing."""
     out: dict[str, Any] = {"step": step, "launch": launch, "groups": [], "not_checked": []}
     entries = out["not_checked"]
     groups: dict[tuple[int, ...], set[str]] = {}
@@ -165,6 +180,14 @@ def combine_step(
         names = sorted(groups[group])
         made: dict[str, Any] = {"ranks": list(group), "params": {}}
         out["groups"].append(made)
+        refused = {rank: _weights_refused(rows[rank], labels.get(rank, {}).get("params", {}), group)
+                   for rank in group if rank in rows}
+        refusals = [_entry(
+            "weights_not_read", [rank], f"{_ranks_said([rank])} could not read its non-empty weight slices"
+            + (" (its record has no norm of them, and its extra_json, which would say why, could not be read)"
+               if "label_unread" in rows[rank] else "")
+            + ", so these whole weight norms are not combined", step=step, parameters=names_refused, group=list(group))
+            for rank, names_refused in sorted(refused.items()) if names_refused]
         absent = [rank for rank in group if rank not in rows]
         if absent:
             seen: dict[tuple[str, str], tuple[list[int], dict[str, Any]]] = {}
@@ -174,6 +197,7 @@ def combine_step(
                 held[0].append(rank)
             for (why, reason), (ranks, more) in seen.items():
                 entries.append(_entry(why, ranks, reason, step=step, group=list(group), **more))
+            entries.extend(refusals)
             continue
         locals_: dict[str, dict[int, int]] = {}
         bad_count: list[str] = []
@@ -198,7 +222,8 @@ def combine_step(
         unread: dict[int, set[str]] = {}
         no_gradient: set[str] = set()
         combined: dict[str, float] = {}
-        weighed = [rank for rank in group if isinstance(rows[rank].get("weight_norms"), Mapping)]
+        weighed = [rank for rank in group
+                   if isinstance(rows[rank].get("weight_norms"), Mapping) or rows[rank].get("weights_not_read")]
         for name, counts in locals_.items():
             item: dict[str, Any] = {}
             if any_grads:
@@ -213,7 +238,8 @@ def combine_step(
                     item["grad_norm"] = {"whole": value, "by_rank": by_rank, "slice": True}
                     combined[name] = value
             if weighed and len(weighed) == len(group):
-                value, by_rank, missed, _ = _combine({rank: rows[rank]["weight_norms"].get(name) for rank in group}, counts)
+                values = {rank: rows[rank].get("weight_norms", {}).get(name) for rank in group if name not in refused[rank]}
+                value, by_rank, missed, _ = _combine(values, counts)
                 if not missed:
                     item["weight_norm"] = {"whole": value, "by_rank": by_rank, "slice": True}
             if item:
@@ -223,6 +249,7 @@ def combine_step(
                                   f"no weight check on {_ranks_said(r for r in group if r not in weighed)} at this step,"
                                   f" where {_ranks_said(weighed)} ran one: the whole weight norms are not made",
                                   step=step, group=list(group)))
+        entries.extend(refusals)
         for rank, missed in sorted(unread.items()):
             said = rows[rank].get("grads_not_read") or frozenset()
             entries.append(_entry(
@@ -471,21 +498,66 @@ class RankSlices:
     """What the judge keeps of one rank for the whole values between looks: the label each attempt wrote, and the
     newest `STEPS_HELD` step records, slim (`_slim`, its own copies, never the caller's maps), which `newest_whole`
     resolves across attempts as the readers do, so a step a later attempt rolled back is never the newest. Ranks further apart than
-    the window read `not_yet` until the one behind catches up."""
+    the window read `not_yet` until the one behind catches up. The newest are told by attempt, in the order the attempts
+    first came (`labels`) whatever their numbers, then by step. A late row goes to its place among them, so what is held
+    is what the same rows leave when they come in order, and no row let go is newer than one held.
 
-    __slots__ = ("rank", "labels", "rows")
+    Weights can be checked less often than the window is long, so of the newest attempt's weight checks that left it are
+    kept, until another attempt begins, the newest that refused a slice of each shard group (`refused`, one record a
+    group) and the steps of the newest `STEPS_HELD` that read a norm (`checked`). A rank's own later check does not end
+    its refusal: `newest_whole` looks for one that every rank of the group made."""
+
+    __slots__ = ("rank", "labels", "rows", "refused", "checked")
 
     def __init__(self, rank: int) -> None:
         self.rank = rank
         self.labels: dict[Any, dict[str, Any] | None] = {}
-        self.rows: deque[dict[str, Any]] = deque(maxlen=STEPS_HELD)
+        self.rows: list[dict[str, Any]] = []
+        self.refused: dict[tuple[int, ...], dict[str, Any]] = {}
+        self.checked: set[int] = set()
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> None:
         for record in records:
             if not _is_step(record) or record.get("rank", 0) != self.rank:
                 continue
+            known = len(self.labels)
             _keep_label(self.labels, record)
-            self.rows.append(_slim(record))
+            if len(self.labels) > known:  # another attempt begins
+                self.refused, self.checked = {}, set()
+            order = list(self.labels)
+            insort(self.rows, _slim(record), key=lambda row: (order.index(row["attempt"]), row["step"]))
+            if len(self.rows) > STEPS_HELD:
+                self._let_go(self.rows.pop(0))
+
+    def _let_go(self, row: dict[str, Any]) -> None:
+        """Keep what the weight check on a row that left the window says: that it read a norm, and what it refused."""
+        attempt, step = row["attempt"], row["step"]
+        if attempt != next(reversed(self.labels)) or step == self.rows[0]["step"]:
+            return  # of an attempt replaced since, or written again on a row still held
+        self.checked.discard(step)
+        if _weights_read(row):
+            self.checked.add(step)
+        if len(self.checked) > STEPS_HELD:
+            self.checked.remove(min(self.checked))
+        self.refused = {group: kept for group, kept in self.refused.items() if kept["step"] != step}
+        if row.get("weights_not_read") or ("label_unread" in row and "weight_norms" in row):
+            label = self.labels[attempt]  # until it comes, the row is kept under no group
+            groups: set[tuple[int, ...]] = {tuple(e["ranks"]) for e in label["params"].values()} if label else {()}
+            for group in groups:
+                if (not label or _weights_refused(row, label["params"], group)) and (
+                        group not in self.refused or step > self.refused[group]["step"]):
+                    self.refused[group] = row
+
+
+def _steps_read(held: RankSlices, rows: Iterable[Mapping[str, Any]], launch: Any) -> set[int]:
+    """The steps of the start `launch` at which a rank's weight check read a norm, still held (in `rows`, resolved) or
+    let go. None of a rank whose records of that start are refused (`rank_not_global`)."""
+    mine = {attempt: label["rank"] for attempt, label in held.labels.items()
+            if label is not None and label["launch"] == launch}
+    if any(rank not in (None, held.rank) for rank in mine.values()):
+        return set()
+    steps = {row["step"] for row in rows if row["attempt"] in mine and _weights_read(row)}
+    return steps | held.checked if next(reversed(held.labels), None) in mine else steps
 
 
 def _of_group(entry: Mapping[str, Any], group: list[int]) -> bool:
@@ -499,13 +571,21 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
     attempts began last), each shard group's newest step that every rank of the group wrote, with its whole
     values and each rank's slice beside them, the newest weight check every rank of the group ran, and under
     `not_checked` what kept a value out, with the ranks named: those at that step, and the ranks missing from the
-    newest step any rank of the group wrote. None when no rank's records label a slice. Bounded for the status:
-    past `BY_RANK_MOST` slice values the ranks' values are left out, past `PARAMS_MOST` parameters the
-    parameters too (the total stays), each said. `held_out` is `whole_series`'s."""
+    newest step any rank of the group wrote. A newer weight check in which a rank refused a slice takes the place of
+    that weight check: only what it combined is shown, and its refusal is listed with its own step, whatever steps
+    without a weight check, or with one that only some ranks of the group made, came since. A later check every rank
+    of the group made ends it, also where some rank has let go of that check (`RankSlices.checked`). The newest is told
+    by its step, not by when it came, and a refusal some rank has let go of (`RankSlices.refused`) is read with the
+    other ranks' rows of its step: it is listed, the norms of its step are not shown. None when no rank's records label
+    a slice. Bounded for the status: past `BY_RANK_MOST` slice values the ranks' values are left out, past
+    `PARAMS_MOST` parameters the parameters too (the total stays), each said. `held_out` is `whole_series`'s."""
     data = {rank: (held.labels, _ev_records.resolve_attempts(list(held.rows))) for rank, held in ranks.items()}
     if not any(label is not None for labels, _ in data.values() for label in labels.values()):
         return None
     series = _series(data, stops=dict(stops or {}), ended=ended, held_out=held_out)
+    gone = {row["step"] for held in ranks.values() for row in held.refused.values()}
+    past = _series({rank: (labels, [*ranks[rank].refused.values(), *(row for row in rows if row["step"] in gone)])
+                    for rank, (labels, rows) in data.items()}, stops={}, ended=(), held_out=held_out)["steps"]
     entries: list[dict[str, Any]] = []
     block: dict[str, Any] = {"v": WHOLE_VERSION, "launch": None, "groups": [], "not_checked": entries}
     if series["not_combined"]:
@@ -518,6 +598,8 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
         launch = steps[-1]["launch"]
         block["launch"] = launch
         mine = [entry for entry in steps if entry["launch"] == launch]
+        read = {rank: _steps_read(ranks[rank], rows, launch) for rank, (_, rows) in data.items()
+                if rank not in (held_out or {})}
         for group in sorted({tuple(g["ranks"]) for entry in mine for g in entry["groups"]}):
             ranks_of = list(group)
             made: dict[str, Any] = {"ranks": ranks_of, "step": None, "params": {}}
@@ -534,14 +616,28 @@ def newest_whole(ranks: Mapping[int, RankSlices], *, stops: Mapping[int, Any] | 
                 if "grad_norm" in found:
                     made["grad_norm"] = found["grad_norm"]
                 entries.extend(n for n in newest["not_checked"] if _of_group(n, ranks_of))
-                for entry in reversed(complete):
-                    weighed = next(g for g in entry["groups"] if g["ranks"] == ranks_of)["params"]
-                    weights = {name: item["weight_norm"] for name, item in weighed.items() if "weight_norm" in item}
-                    if weights:
-                        made["weights"] = {"step": entry["step"], "params": weights}
-                        break
             if having and having[-1] is not (complete[-1] if complete else None):
                 entries.extend(n for n in having[-1]["not_checked"] if _of_group(n, ranks_of) and n["why"] in MISSING_WHYS)
+            # The steps of the refusals let go, and the newest check every rank made that some rank has let go of.
+            let_go = {row["step"] for rank in group if rank in ranks for row in ranks[rank].refused.values()}
+            by_all = set.intersection(*(read.get(rank, set()) for rank in group))
+            recovered = max(by_all - {entry["step"] for entry in complete}, default=-1)
+            checks = [e for e in past if e["launch"] == launch and e["step"] in let_go] + having
+            for entry in sorted(checks, key=lambda e: e["step"], reverse=True):  # at one step, the one let go first
+                if entry["step"] < recovered:
+                    break
+                weighed = next((g["params"] for g in entry["groups"] if g["ranks"] == ranks_of), {})
+                weights = {name: item["weight_norm"] for name, item in weighed.items() if "weight_norm" in item}
+                if weights and entry["step"] not in let_go:
+                    made["weights"] = {"step": entry["step"], "params": weights}
+                refused = any(_of_group(n, ranks_of) and n["why"] == "weights_not_read" for n in entry["not_checked"])
+                if refused:
+                    # A rank is said to have no record there only while every rank's window reaches back to that step.
+                    reached = bool(complete) and complete[0]["step"] <= entry["step"]
+                    entries += [n for n in entry["not_checked"] if _of_group(n, ranks_of) and n not in entries and (
+                        n["why"] in ("weights_not_read", "weight_check_partial") or reached and n["why"] in MISSING_WHYS)]
+                if weights or refused:
+                    break
     entries.extend(series["not_checked"])
     return _bounded(block)
 

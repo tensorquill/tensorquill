@@ -19,6 +19,20 @@ from . import evidence_common as _ev_common
 from . import evidence_steps as _ev_steps
 
 
+def weights_not_read_entry(first: Mapping[str, tuple[int, str]]) -> dict[str, Any] | None:
+    """Name each refused weight once, with the first reason its capture gave."""
+    if not first:
+        return None
+    names = sorted(first)
+    return {
+        "check": "weight_norms",
+        "kinds": ["stalled_weights"],
+        "parameters": names,
+        "reason": "weight norm not read for " + "; ".join(f"{name}: {first[name][1]}" for name in names),
+        "step": min(step for step, _ in first.values()),
+    }
+
+
 def _optimizer_evidence(ownership: Mapping[str, Any] | None, stalled: list[str]) -> dict[str, Any]:
     if not ownership:
         return {"state": "unknown", "reason": "not recorded by this capture"}
@@ -81,7 +95,11 @@ def detect_stalled_weights(
     - not listed, a parameter seen before with a gradient: the streak starts again, with or
       without a gradient there. The list leaves out a parameter the check found changed and
       one it could not compare, and either breaks the streak; neither ends the parameter's
-      history, so a later streak can still fire.
+      history, so a later streak can still fire;
+    - refused (named in `weights_not_read`): the streak starts again, on a row without the list
+      too. That check and the next one that reads the weight, its new baseline, compare it with
+      nothing, so neither shows that it changed. That field travels in `extra_json`: a weight check
+      whose `extra_json` could not be read refused each weight it neither has a norm of nor lists.
 
     A row whose total gradient norm is not finite adds nothing to a streak (mixed-precision
     loss scaling skips those optimizer steps on purpose) but its resets apply. A `grad_norm` the
@@ -91,7 +109,8 @@ def detect_stalled_weights(
     meant to move (STEP_AND_EVIDENCE_CONTRACT.md, section 1): a streak carries across it. So is
     a step on which the scaler skipped some optimizers and applied others (`step_skipped_part`,
     WAVE_AE_CONTRACT.md, section 4): the record does not say whose update was applied. Within
-    one attempt a row without the list is no weight check, and every streak holds across it.
+    one attempt a row without the list is no weight check, and every streak but a refused weight's holds
+    across it.
 
     **A learning rate of 0** (since Dec 13, 2026). A weight check is not judged when every record since the
     weight check before, this one included, carries `lr` (one rate a parameter group of the optimizer whose step
@@ -123,7 +142,8 @@ def detect_stalled_weights(
     an earlier check first), how many were (`trained_before`), and the optimizer evidence for
     them; `stalled_total` counts every parameter that stalled at any step. `trained_before`
     counts a parameter that was missing from the list at an earlier check: it changed there,
-    or the check could not compare it, and the record does not say which. A parameter never
+    or the check could not compare it, and the record does not say which (a refusal and the
+    baseline after it, which the records do say, are not counted). A parameter never
     seen changing and one seen changing or not compared are different findings: with bf16 or
     fp16 weights and no float32 master copy, an update smaller than the weight's spacing
     rounds away from the first step (norm weights near 1.0 at a small learning rate), while a
@@ -288,6 +308,8 @@ class _StalledWeights:
         self.streak: dict[str, int] = {}
         self.order: dict[str, int] = {}
         self.changed: set[str] = set()
+        self.refused: set[str] = set()  # not read at their last weight check, so the next compares them with nothing
+        self.read_since: set[str] | None = None  # read at or since a check that lost its reasons: any other is refused
         self.reported: set[str] = set()
         self.klass: dict[str, str] = {}
         self.info: dict[str, dict[str, Any]] = {}
@@ -337,6 +359,7 @@ class _StalledWeights:
             attempt = record.get("attempt", 0)
             if index and attempt != attempt_before:
                 self.rate_zero, self.rate_step = None, None
+                self.refused, self.read_since = set(), None
                 for name in streak:
                     streak[name] = 0
                 for name in self._pending() if self.waits else ():
@@ -345,13 +368,32 @@ class _StalledWeights:
             at, rates = int(record["step"]), _ev_common._lr_list(record)
             zero = rates is not None and not any(rates) and (self.rate_step is None or at == self.rate_step + 1)
             self.rate_zero, self.rate_step = zero and self.rate_zero is not False, at
-            unchanged = _ev_common._unchanged_names(record)
+            not_read = _ev_common._object(record, "weights_not_read")
+            not_compared = self.refused.union(not_read)
+            norms, unchanged = _ev_common._object(record, "weight_norms"), _ev_common._unchanged_names(record)
+            if not_compared:
+                self.refused = {name for name in not_compared if name in not_read or name not in norms}
+            read = self.read_since
+            if isinstance(record.get("weight_norms"), Mapping) and _class_not_read(record):
+                # The names refused went with its extra_json, and one may not have had a gradient yet: keep those read.
+                self.read_since = {*norms, *(unchanged or ())}
+                read = self.read_since if read is None else read & self.read_since
+                not_read = dict.fromkeys(streak.keys() - self.read_since)
+            elif read is not None and norms:
+                self.read_since = read.union(norms)
             if unchanged is None:
+                if norms.keys() & not_compared or (read is not None and norms.keys() - read):
+                    self.rate_zero = None  # a refused weight is read again: the next check's interval starts here
+                for name in streak.keys() & not_read.keys():
+                    streak[name] = 0
+                for name in self._pending() if self.waits and not_read else ():
+                    if name in not_read:
+                        self._settle(name, "unread", None)
                 continue
             total = _ev_common._wire_float(record.get("grad_norm"))
             evidence = (total is None or total is _ev_common._UNCARRIED or math.isfinite(total)) and _ev_steps.skipped_by(record) is None
             grads = _ev_common._object(record, "grad_norms")
-            unchanged_set = set(unchanged)
+            unchanged_set = set(unchanged).difference(not_read)
             for name in streak:
                 if name not in unchanged_set:
                     streak[name] = 0
@@ -365,7 +407,8 @@ class _StalledWeights:
                     streak.setdefault(name, 0)
                 if name in streak and name not in self.order:
                     self.order[name] = len(self.order)
-            changed.update(name for name in streak if name not in unchanged_set)
+            changed.update(name for name in streak if name not in unchanged_set and name not in not_compared
+                           and (read is None or name in read))
             exempt, self.rate_zero = self.rate_zero is True, None
             if exempt:
                 for name in streak:

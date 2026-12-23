@@ -17,6 +17,7 @@ import statistics
 from collections import deque
 from typing import Any, Iterable, Mapping
 
+from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
 from . import evidence_system as _ev_system
 from . import evidence_common as _ev_common
 from . import evidence_gradients as _ev_gradients
@@ -116,7 +117,10 @@ def weight_jumps(records: list[dict[str, Any]]) -> dict[str, Any] | None:
     Two checks are compared only within one attempt: the first check after a reload is the new
     baseline, and the change across the reload is no jump (wave AJ, A10, the author's decision of
     Nov 22). `checks` still counts every check. `weight_norm_trends` starts again at a reload too
-    (Dec 2, 2026)."""
+    (Dec 2, 2026). Nor is a tensor compared across a check that refused it: the next check that reads it
+    is its new baseline. A check that refused every tensor holds no norm, so it is not one of `checks`; it is
+    known by its `weights_not_read`, or by its empty `weight_norms` where its `extra_json`, which holds that
+    field, could not be read."""
     rows = sorted(records, key=lambda r: r["step"])
     return _Measurements(_ev_common._gradient_key(rows)).feed(rows).weight_jumps()
 
@@ -213,6 +217,7 @@ class _Measurements:
         self.first_check: tuple[int, Mapping[str, Any]] | None = None
         self.attempt_checks = 0
         self.last_check: tuple[int, Any, Mapping[str, Any]] | None = None
+        self.all_refused = False  # whether a check since `last_check` refused every weight
         self.best: dict[str, dict[str, Any]] = {}
         self.head_probes = 0
         self.head_read = 0
@@ -245,6 +250,10 @@ class _Measurements:
                 self._update_sizes(step, sizes)
             if _ev_common._weight_check(record):
                 self._weight_check(step, record)
+            elif _ev_common._object(record, "weights_not_read") or (
+                    isinstance(record.get("weight_norms"), Mapping)
+                    and isinstance(mark := record.get(COLUMNS_NOT_READ), ColumnsNotRead) and "extra_json" in mark):
+                self.all_refused = True
             if isinstance(probe, dict) and "error" not in probe and isinstance(probe.get("head"), dict):
                 self._head(step, probe["head"])
         return self
@@ -276,7 +285,8 @@ class _Measurements:
             self.attempt_checks = 0
         self.attempt_checks += 1
         self.last_check = (step, attempt, norms)
-        if before is None or before[1] != attempt:
+        refused, self.all_refused = self.all_refused, False
+        if refused or before is None or before[1] != attempt:
             return
         best = self.best
         for name, value in norms.items():

@@ -149,7 +149,7 @@ from .evidence_trends import (
 from .evidence_weights import (
     BELOW_PRECISION_INCIDENT, BELOW_PRECISION_REASON, BELOW_PRECISION_SHOWN, BELOW_PRECISION_VALUES, SIXTEEN_BIT_DTYPES,
     _StallTrack, _StalledWeights, _class_not_read, _held_as_16bit, _joined_evidence, _optimizer_evidence,
-    detect_stalled_weights,
+    detect_stalled_weights, weights_not_read_entry,
 )
 from .evidence_frozen import FROZEN_CHECK, FROZEN_KIND, FrozenWeightsChanged, frozen_input
 from .evidence_liveness import (

@@ -84,10 +84,11 @@ _IDENTITY_KEYS = ("schema_version", "run_id", "rank", "attempt", "step")
 _NOTE_KEYS = ("moe_refused", "update_not_read", "grads_not_read", "layers_named")
 #: Record keys that say how an observation was made, each a map from a module or router to what
 #: the capture said of it, once (DETECTOR_RULES_CONTRACT.md, part 7): `layers_not_read` (module to
-#: why it could not be read) and `moe_source` (router to its `form` and `point`). They are not
+#: why it could not be read) and `moe_source` (router to its `form` and `point`). `weights_not_read`
+#: (weight to why its norm could not be read) is said at each check that refused it. They are not
 #: series and are in no list of series (WAVE_AF_CONTRACT.md, section 2, EV-01: they were listed
 #: under `left_out.not_compared`). Where the two runs differ in one, `provenance_differs` says so.
-_PROVENANCE_KEYS = ("layers_not_read", "moe_source")
+_PROVENANCE_KEYS = ("layers_not_read", "moe_source", "weights_not_read")
 
 _KIND_ORDER = {"layers": 0, "moe": 0, "scalars": 1, "grad_norms": 2, "grad_norm": 3, "update_rms": 4, "weight_norms": 5}
 _RANK_NON_FINITE, _RANK_MOVING, _RANK_CONSTANT = 0, 1, 2
@@ -730,7 +731,8 @@ def divergence_summary(result: Mapping[str, Any]) -> str:
     differs = result.get("provenance_differs") or {}
     if differs:
         words = {"layers_not_read": "which modules the capture could not read",
-                 "moe_source": "how the routers' counts were read"}
+                 "moe_source": "how the routers' counts were read",
+                 "weights_not_read": "which weights' norms the capture could not read"}
         lines.append("The runs differ in " + " and in ".join(words.get(key, key) for key in differs)
                      + f" ({', '.join(differs)}): what is compared was not observed the same way in both.")
     return "\n".join(line for line in lines if line)

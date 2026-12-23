@@ -810,8 +810,13 @@ class UpdateTracker:
                 by_device.setdefault(rms.device, []).append((index, rms))
             for items in by_device.values():
                 stacked = torch.stack([rms for _, rms in items]).to(buf).abs_()
-                _copy_rows(buf, self._index(tuple(index for index, _ in items)),
-                           torch.stack((stacked, torch.ones_like(stacked)), dim=1), self._rows_by_put)
+                rows = torch.stack((stacked, torch.ones_like(stacked)), dim=1)
+                indices = tuple(index for index, _ in items)
+                # A complete ordered step needs no host-to-device index, even on its first update.
+                if len(by_device) == 1 and len(indices) == len(buf) and indices == tuple(range(len(buf))):
+                    buf.copy_(rows)
+                else:
+                    _copy_rows(buf, self._index(indices), rows, self._rows_by_put)
             self._rows_by.setdefault(id(optimizer), set()).update(index for index, _ in found)
             if self._readers_possible:
                 self._reading_step = next_step - 1 if late else next_step

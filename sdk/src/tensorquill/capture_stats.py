@@ -12,6 +12,7 @@ name here, so `tensorquill.capture.<name>` still resolves.
   `_evaluating`, `_skip_forward`), and `_short`, an exception in one line for a reason.
 - The watched blocks (`_select_layers`, `_block_layers`, `LayerFilter`).
 - The norm-of-squares sums that do not overflow (`_add_square`, `_norm_of_squares`, `_foreach_norm`).
+- Whether an exception is a signal handler's, so the job's to raise on (`_from_signal_handler`).
 
 The two rules stated at the top of `capture.py` hold for every hook here. A hook is made by its factory
 (`_stats_hook` returns it) when `Session` registers it, before the model's first compiled call, so the function registered
@@ -25,6 +26,7 @@ package: `capture.py`, `capture_routers.py` and `capture_options.py` import it.
 from __future__ import annotations
 
 import math
+import signal
 from typing import Any, Callable, Sequence
 
 import torch
@@ -632,6 +634,28 @@ def _norm_of_squares(s: float, e: float) -> float:
         return math.inf
 
 
+def _from_signal_handler(error: BaseException) -> bool:
+    """Whether `error` was raised by a Python signal handler installed now (its traceback passes through one), not
+    by the code the signal interrupted: an `Exception` a handler raises inside a hand-over to the writer (an alarm's
+    `TimeoutError`) is the job's, raised on, not a failure of capture's that stops it. Asked only on the exception
+    path; never raises."""
+    try:
+        handlers = set()
+        for signum in signal.valid_signals():
+            handler = signal.getsignal(signum)
+            code = getattr(handler, "__code__", None) or getattr(getattr(handler, "__func__", None), "__code__", None)
+            if code is not None:
+                handlers.add(code)
+        tb = error.__traceback__
+        while tb is not None:
+            if tb.tb_frame.f_code in handlers:
+                return True
+            tb = tb.tb_next
+    except Exception:  # noqa: BLE001
+        pass
+    return False
+
+
 def _foreach_norm(
     tensors: list[torch.Tensor], dtype: torch.dtype | None
 ) -> tuple[torch.Tensor, ...] | list[torch.Tensor]:
@@ -639,8 +663,9 @@ def _foreach_norm(
     if foreach is not None:
         try:
             return foreach(tensors, 2, dtype=dtype)
-        except (RuntimeError, TypeError):
-            pass
+        except (RuntimeError, TypeError) as error:
+            if _from_signal_handler(error):
+                raise
     return [torch.linalg.vector_norm(t, 2, dtype=dtype) for t in tensors]
 
 

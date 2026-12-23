@@ -534,8 +534,9 @@ class _StepAccount:
         self.pending_lr: list[float] | None = None
         self.pending_amp: dict[str, Any] = {}
 
-        self.commit_cut: tuple[int, int, int, bool, int, int] | None = None
-        self.commit_abandoned: tuple[int, int] | None = None
+        # Both end with what the next weight check compares with: the last norms, and which were not read exactly.
+        self.commit_cut: tuple[int, int, int, bool, int, int, tuple[Any, Any]] | None = None
+        self.commit_abandoned: tuple[int, int, tuple[Any, Any]] | None = None
         # A step's end, close() and flush() on different threads take turns with the ring (`take_ring`).
         self.end_lock = threading.Condition(threading.RLock())
         self.end_owner: int | None = None
@@ -1016,11 +1017,11 @@ class _StepAccount:
             s._prev_weight = None if s._weights_before is None else s._weights_before.clone()
             if s._not_exact_before is not None:
                 s._weights_not_exact = s._not_exact_before
-            s._record_weights()
+            not_read = s._record_weights()
             s._grad_ring()[len(s._steps) - 1, :, 2:].copy_(s._grad[:, 2:])
             s._grad[:, 2:].zero_()
             s._mark_held("grad")
-            s._ring_weight_seen[-1] = s._weight_seen_now()
+            s._ring_weight_seen[-1] = s._weight_seen_now(not_read)
         if first and s._probe_fn is not None and not s._probe_ranks and s._ring_probe[-1] is not None:
             self.probe_owed = True
 
@@ -1436,7 +1437,9 @@ class _StepAccount:
                 return
         s._say_router_problems(stacklevel=4 + self.wrapped)
         me = threading.get_ident()
-        self.commit_cut = (len(s._steps), current, s._steps_committed, s._probe_off_written, me, s._suggested_step())
+        baseline = s._prev_weight, getattr(s, "_weights_not_exact", frozenset())
+        self.commit_cut = (len(s._steps), current, s._steps_committed, s._probe_off_written, me, s._suggested_step(),
+                           baseline)
         row = len(s._steps)
         cut = self.commit_cut
         if cut is not None and cut[0] != row:
@@ -1460,7 +1463,7 @@ class _StepAccount:
             self.weight_check_owed = False
             s._weights_before = None if s._prev_weight is None else s._prev_weight.clone()
             s._not_exact_before = getattr(s, "_weights_not_exact", None)
-            s._record_weights()
+            not_read = s._record_weights()
         elif check_due and skipped:
             self.weight_check_owed = True
         self.recheck = weights_checked
@@ -1477,7 +1480,7 @@ class _StepAccount:
             s._grad_ring()[row].copy_(s._grad)
             s._grad.zero_()
         s._ring_grad_seen.append(s._grads_recorded)
-        s._ring_weight_seen.append(s._weight_seen_now() if weights_checked else False)
+        s._ring_weight_seen.append(s._weight_seen_now(not_read) if weights_checked else False)
         if s._clip_unread is not None:
             unread, s._clip_unread = s._clip_unread, None
             s._clip_recorded = False
@@ -1817,7 +1820,7 @@ class _StepAccount:
         """Whether a close on another thread waits for this thread's step end (`take_ring`)."""
         return self.close_asked is not None and self.end_owner == threading.get_ident()
 
-    def entered_inside_step_end(self, what: str) -> tuple[bool, tuple[int, int] | None]:
+    def entered_inside_step_end(self, what: str) -> tuple[bool, tuple[int, int, tuple[Any, Any]] | None]:
         """Handle re-entrant `flush()` or `close()` called on the training thread mid-commit, hand-over, or follower."""
         s = self.session
         me = threading.get_ident()
@@ -1829,14 +1832,14 @@ class _StepAccount:
             self.put_late_back(late[1])
         cut = self.commit_cut
         if cut is not None and cut[4] == me:
-            current, committed = cut[1], cut[2]
+            current, committed, baseline = cut[1], cut[2], cut[6]
             self.take_back_step()
             self._warn(
                 f"TensorQuill took step {current} back: {what} was called (from a signal handler) while that step's "
                 "end was being written, so its record is not written and the next step ended takes its number.",
                 stacklevel=4,
             )
-            return False, (current, committed)
+            return False, (current, committed, baseline)
         running = s._hand_over_saved
         if running is not None and running[0] == me:
             if what == "flush()":
@@ -1848,9 +1851,9 @@ class _StepAccount:
     def mend_abandoned(self) -> None:
         """Discard partial ring entries written after a re-entrant `flush()`/`close()` took the step back."""
         s = self.session
-        current, committed = self.commit_abandoned  # type: ignore[misc]
+        current, committed, baseline = self.commit_abandoned  # type: ignore[misc]
         self.commit_abandoned = None
-        s._mend_abandoned_ring(current, committed)
+        s._mend_abandoned_ring(current, committed, baseline)
 
     def clear_on_stop(self) -> None:
         self.probe_owed = False

@@ -26,7 +26,6 @@ import os
 import queue
 import shlex
 import shutil
-import signal
 import tempfile
 import sys
 import threading
@@ -139,7 +138,7 @@ from .capture_stats import (
     _restore_versions, _NotRecomputed, _add_compiled, _copy_rows, _entropy_update_compiled, _row_max_compiled, _set_row_compiled, _mark_static,
     _leaf_layers, _block_layers, _root_leaf, _select_layers, _recomputing, _Evaluating, _evaluating, _Held,
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
-    _SQUARE_GROW, _norm_of_squares, _foreach_norm,
+    _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm,
 )
 from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
@@ -354,28 +353,6 @@ def _records_lines(records_file: Path, run_id: str | None, world: int) -> tuple[
         f"TensorQuill: recording {named}{ranks} to {path}. Read it with: {command}",
         f"TensorQuill: closed; the records of {named}{' (rank 0)' if world > 1 else ''} are in {path}. Open the page with: {serve_command}",
     )
-
-
-def _from_signal_handler(error: BaseException) -> bool:
-    """Whether `error` was raised by a Python signal handler installed now (its traceback passes through one), not
-    by the code the signal interrupted: an `Exception` a handler raises inside a hand-over to the writer (an alarm's
-    `TimeoutError`) is the job's, raised on, not a failure of capture's that stops it. Asked only on the exception
-    path; never raises."""
-    try:
-        handlers = set()
-        for signum in signal.valid_signals():
-            handler = signal.getsignal(signum)
-            code = getattr(handler, "__code__", None) or getattr(getattr(handler, "__func__", None), "__code__", None)
-            if code is not None:
-                handlers.add(code)
-        tb = error.__traceback__
-        while tb is not None:
-            if tb.tb_frame.f_code in handlers:
-                return True
-            tb = tb.tb_next
-    except Exception:  # noqa: BLE001
-        pass
-    return False
 
 
 def _finite_or_text(value: float) -> float | str:
@@ -1044,6 +1021,7 @@ class Session:
         self._exact_weights = self.device.type != "mps"
         self._rows_by_put = self.device.type == "mps"
         self._prev_weight: torch.Tensor | None = None
+        self._weights_retried: set[int] = set()
         self._weight_dtypes: dict[str, int] = {}
         self._weight_16bit: frozenset[int] = frozenset()
         self._spread: torch.Tensor | None = None
@@ -1544,7 +1522,7 @@ class Session:
         """
         return _ownership(self._holding(), self._model_param_ids, self.param_names, self._params, self.auto_step, raw)
 
-    def _weight_seen_now(self) -> dict[str, Any]:
+    def _weight_seen_now(self, not_read: dict[str, str]) -> dict[str, Any]:
         """What a weight check keeps for the writer (`_decode`): the ownership and dtypes the record says, the
         16-bit names, and, for `_moved_without_grad` (no record carries them), `holders`, how many optimizers
         that have stepped hold this model's parameters, `foreign`, whether any of those holds a tensor that is
@@ -1585,7 +1563,7 @@ class Session:
         return {"ownership": self._optimizer_ownership(), "held": self._optimizer_ownership(raw=True),
                 "dtypes": self._weight_dtypes, "sixteen": self._weight_16bit,
                 "holders": holders, "foreign": foreign, "read_at_step": read_at_step,
-                "zero_reasons": self._zero_buffers.copy()}
+                "zero_reasons": self._zero_buffers.copy(), "not_read": not_read}
 
     def _may_give_back(self, optimizer: Any) -> bool:
         """Whether something could set a gradient on `optimizer`'s parameters between this session's read
@@ -2434,7 +2412,7 @@ class Session:
         return idx
 
     @torch.no_grad()
-    def _record_weights(self) -> None:
+    def _record_weights(self) -> dict[str, str]:
         n_params = len(self._params)
         dtype = torch.float64 if self._exact_weights else torch.float32
         current = torch.zeros(n_params, dtype=dtype, device=self._grad.device)
@@ -2442,6 +2420,7 @@ class Session:
         dtypes: dict[str, int] = {}
         sixteen: list[int] = []
         unread: list[int] = []
+        not_read: dict[str, str] = {}
         inexact: list[int] = []
         for index, param in enumerate(self._params):
             data = param.detach()
@@ -2470,18 +2449,41 @@ class Session:
             exact = self._exact_weights and device.type != "mps"
             out = dtype if exact else (torch.float32 if param_dtype in _LOW_PRECISION else None)
             indices = tuple(i for i, _ in items)
+            if not exact:
+                inexact.extend(indices)
             try:
                 norms = torch.stack(_foreach_norm([data for _, data in items], out))
                 if norms.device != current.device:
                     norms = norms.to(current.device)
                 norms = norms.to(current)
-            except Exception:  # noqa: BLE001
-                unread.extend(indices)
+            except Exception as error:  # noqa: BLE001
+                if _from_signal_handler(error):
+                    raise
+                # A single unsupported tensor can abort a batched reduction. Write the survivors
+                # directly, without uploading a new index. NaN also excludes the next comparison.
+                self._weights_retried.update(indices)
+                for index, data in items:
+                    try:
+                        norm, = _foreach_norm([data], out)
+                        if norm.device != current.device and current.device.type == "cpu":
+                            current[index].fill_(math.nan)
+                            not_read[self.param_names[index]] = "weight norm reduction would require a host wait"
+                            continue
+                        current[index].copy_(norm, non_blocking=True)
+                    except Exception as failure:  # noqa: BLE001
+                        if _from_signal_handler(failure):
+                            raise
+                        current[index].fill_(math.nan)
+                        not_read[self.param_names[index]] = f"weight norm reduction raised {type(failure).__name__[:80]}"
                 continue
-            if not exact:
-                inexact.extend(indices)
             if len(items) == n_params:
                 current.copy_(norms)
+            elif (self._weights_retried and indices not in self._grad_idx_cache
+                    and not self._weights_retried.isdisjoint(indices)):
+                # A group retried before may have no index on the device, and making one is a blocking
+                # copy on CUDA. Write its rows through views, as the retry does.
+                for index, norm in zip(indices, norms.unbind()):
+                    current[index].copy_(norm)
             else:
                 _copy_rows(current, self._index(indices), norms, self._rows_by_put)
         if unread:
@@ -2498,10 +2500,9 @@ class Session:
             if blind or before:
                 self._grad[:, 3].index_fill_(0, self._index(tuple(sorted(blind | before))), -1.0)
         if self._exact_weights:
-            if self._prev_weight is None:
-                self._prev_weight = current
-            else:
-                self._prev_weight.copy_(current)
+            # Replaced, never written in place: a step end taken back goes back to the one before (`commit_cut`).
+            self._prev_weight = current
+        return not_read
 
     _updates_off_said = False
 
@@ -2773,7 +2774,7 @@ class Session:
         number = self._suggested_step()
         cut = self._step_account.commit_cut
         if cut is not None:
-            rows, _, committed, _, _, previous = cut
+            rows, _, committed, _, _, previous, _ = cut
             return committed, previous, rows
         return self._steps_committed, number, len(self._ring_scalars)
 
@@ -4492,7 +4493,7 @@ class Session:
             cut, self._step_account.commit_cut = self._step_account.commit_cut, None
             checkpoint = self._pending_checkpoint
             if cut is not None:
-                row, current, steps_committed, probe_off_written, _, _ = cut
+                row, current, steps_committed, probe_off_written, _, _, baseline = cut
                 if row < len(self._ring_checkpoint):
                     checkpoint = self._ring_checkpoint[row] or checkpoint
                 for name in _RING_LISTS:
@@ -4500,6 +4501,8 @@ class Session:
                 self._next_step, self._steps_committed, self._probe_off_written = (
                     current, steps_committed, probe_off_written,
                 )
+                # The next weight check compares with the last one recorded, not with the one lost here.
+                self._prev_weight, self._weights_not_exact = baseline
             self._grads_recorded = self._clip_recorded = self._update_recorded = False
             on_take_back()
             self._grads_partial = self._read_all = self._by_hand = False
@@ -4757,10 +4760,11 @@ class Session:
             except Exception:  # noqa: BLE001  the training's own exception is what goes on
                 pass
 
-    def _mend_abandoned_ring(self, current: int, committed: int) -> None:
+    def _mend_abandoned_ring(self, current: int, committed: int, baseline: tuple[Any, Any]) -> None:
         for name in _RING_LISTS:
             del getattr(self, name)[:]
         self._next_step, self._steps_committed = current, committed
+        self._prev_weight, self._weights_not_exact = baseline
 
     def _clear_ring_lists(self) -> None:
         names = _RING_LISTS
@@ -6471,6 +6475,11 @@ class Session:
                 if isinstance(weight_seen[i], dict):
                     record["optimizer_ownership"] = weight_seen[i]["ownership"]
                     record["weight_dtypes"] = weight_seen[i]["dtypes"]
+                    not_read = weight_seen[i].get("not_read")
+                    if not_read:
+                        record["weights_not_read"] = not_read
+                        for name in not_read:
+                            del record["weight_norms"][name]
                 if any(row[3] >= 0 for row in rows):
                     record["weights_unchanged"] = [
                         name for name, row in zip(names, rows) if row[3] > 0
