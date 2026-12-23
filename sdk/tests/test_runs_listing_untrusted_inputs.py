@@ -200,3 +200,95 @@ def test_the_command_line_and_the_mcp_server_list_an_older_evidence_file_as_the_
     assert line.split()[:3] == ["old", "old", "unknown"]
     answer = {row["run_id"]: row for row in tool(Source(tmp_path / "good.rank0.jsonl"), "list_runs")["runs"]}
     assert answer["old"]["run_state"] == "unknown"
+
+
+def manifest_of(run: str, **changed) -> dict:
+    return {"schema_version": 1, "run_id": run, "project": "p", "name": run, "created_at": "2026-01-01T00:00:00Z",
+            "tags": ["kept"], **changed}
+
+
+def local_pair(folder: Path, changed: dict) -> Path:
+    """Two runs of one project as local files: `good`, and `bad` whose manifest has `changed`."""
+    for run in ("good", "bad"):
+        write(folder / f"{run}.rank0.jsonl", records(run, steps=5))
+        (folder / f"{run}.run.json").write_text(json.dumps(manifest_of(run, **(changed if run == "bad" else {}))),
+                                                encoding="utf-8")
+    return folder
+
+
+def store_pair(folder: Path, changed: dict) -> Path:
+    """The same two runs as run folders of a server's store."""
+    for run in ("good", "bad"):
+        (folder / "runs" / run / "rank=0").mkdir(parents=True)
+        (folder / "runs" / run / "run.json").write_text(
+            json.dumps(manifest_of(run, **(changed if run == "bad" else {}))), encoding="utf-8")
+    return folder
+
+
+WRONG_TYPES = [
+    ("tags", 7, "tags", []),
+    ("tags", 1.5, "tags", []),
+    ("tags", True, "tags", []),
+    ("tags", "abc", "tags", []),
+    ("tags", {"a": 1}, "tags", []),
+    ("tags", ["a", 1, None, ["x"], {"k": "v"}, "b"], "tags", ["a", "b"]),
+    ("tags", None, "tags", []),
+    ("group", ["a"], "group", None),
+    ("group", 3, "group", None),
+    ("group", "sweep-1", "group", "sweep-1"),
+]
+
+
+@pytest.mark.parametrize("pair", [local_pair, store_pair])
+@pytest.mark.parametrize("field,value,cell,read", WRONG_TYPES, ids=lambda value: json.dumps(value))
+def test_a_manifest_field_of_the_wrong_type_is_read_as_absent_and_every_run_is_listed(tmp_path, pair, field, value, cell, read):
+    rows = rows_of(pair(tmp_path, {field: value}))
+    assert sorted(rows) == ["bad", "good"]
+    assert rows["bad"][cell] == read
+    assert (rows["bad"]["has_manifest"], rows["bad"]["project"], rows["bad"]["name"]) == (True, "p", "bad")
+    assert (rows["good"]["tags"], rows["good"]["started"]) == (["kept"], "2026-01-01T00:00:00Z")
+
+
+@pytest.mark.parametrize("created_at", [1_700_000_000, 1.5, True, ["2026-01-01T00:00:00Z"], {"at": 1}, ""],
+                         ids=lambda value: json.dumps(value))
+def test_a_start_time_that_is_not_text_is_not_the_run_s_start_and_the_runs_are_still_ordered(tmp_path, created_at):
+    local = rows_of(local_pair(tmp_path / "local", {"created_at": created_at}))
+    assert sorted(local) == ["bad", "good"]
+    assert local["bad"]["started"] == "1970-01-01T00:16:40Z"
+    stored = rows_of(store_pair(tmp_path / "store", {"created_at": created_at}))
+    assert sorted(stored) == ["bad", "good"]
+    assert stored["bad"]["started"] is None
+    assert [row["run_id"] for row in tensorquill.list_runs(tmp_path / "store")] == ["good", "bad"]
+
+
+@pytest.mark.parametrize("text", ["not json", "[1, 2]", "7", ""])
+def test_a_manifest_that_is_no_json_object_leaves_its_run_listed_without_one(tmp_path, text):
+    local_pair(tmp_path, {})
+    (tmp_path / "bad.run.json").write_text(text, encoding="utf-8")
+    rows = rows_of(tmp_path)
+    assert sorted(rows) == ["bad", "good"]
+    assert (rows["bad"]["has_manifest"], rows["bad"]["project"]) == (False, "uncategorized")
+    assert rows["good"]["has_manifest"] is True
+
+
+@pytest.mark.parametrize("pair", [local_pair, store_pair])
+@pytest.mark.parametrize("changed", [{"tags": 7}, {"created_at": 1_700_000_000}], ids=lambda value: json.dumps(value))
+def test_the_command_line_and_the_mcp_server_list_every_run_beside_such_a_manifest(tmp_path, pair, changed):
+    folder = pair(tmp_path, changed)
+    printed = command("runs", str(folder))
+    assert printed.returncode == 0, printed.stderr
+    assert "Traceback" not in printed.stderr
+    assert "project p (2 runs)" in printed.stdout
+    as_json = command("runs", str(folder), "--json")
+    assert as_json.returncode == 0, as_json.stderr
+    assert sorted(row["run_id"] for row in json.loads(as_json.stdout)) == ["bad", "good"]
+    started = tmp_path / "good.rank0.jsonl" if pair is local_pair else tmp_path / "runs" / "good"
+    answer = tool(Source(started), "list_runs")
+    assert sorted(row["run_id"] for row in answer["runs"]) == ["bad", "good"]
+    assert answer["projects"] == {"p": 2}
+
+
+def test_the_mcp_server_compares_a_run_whose_manifest_has_fields_of_the_wrong_type(tmp_path):
+    local_pair(tmp_path, {"tags": 7, "created_at": 1_700_000_000, "group": ["a"]})
+    answer = tool(Source(tmp_path / "good.rank0.jsonl"), "compare_runs", {"runs": ["good", "bad"]})
+    assert [run["run_id"] for run in answer["runs"]] == ["good", "bad"]

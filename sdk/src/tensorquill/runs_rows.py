@@ -669,16 +669,20 @@ def _store_row(run: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def run_row(run: Mapping[str, Any]) -> dict[str, Any]:
+    """One run's row. A manifest is any JSON object (the server stores what a sender gives it), so a field of the
+    wrong type is read as absent: `group` and `created_at` that are not text, `tags` that is not a list, and an
+    entry of `tags` that is not text."""
     manifest = run.get("manifest")
     block = _manifest.run_block(run["run_id"], manifest)
+    tags = (manifest or {}).get("tags")
     row: dict[str, Any] = {
         **block,
-        "group": (manifest or {}).get("group"),
-        "tags": list((manifest or {}).get("tags") or ()),
+        "group": _manifest._text((manifest or {}).get("group")),
+        "tags": [tag for tag in tags if isinstance(tag, str)] if isinstance(tags, list) else [],
         "has_manifest": manifest is not None,
         "source": run["source"],
         "path": str(run["path"]),
-        "started": (manifest or {}).get("created_at"),
+        "started": _manifest._text((manifest or {}).get("created_at")),
         "run_state": None,
         "last_step": None,
         "incidents": None,
