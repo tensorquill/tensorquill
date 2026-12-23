@@ -180,3 +180,37 @@ async fn a_stream_of_many_files_is_told_before_its_rows_are_due() {
         "nothing told of 40 files while the stream is open"
     );
 }
+
+#[tokio::test]
+async fn a_flush_tells_interleaved_streams_their_own_offsets_and_counts() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = crate::lane_aa3_support::start_with(dir.path(), held_config()).await;
+    let mut streams = Vec::new();
+    for _ in 0..6 {
+        streams.push((open(&server, true).await, Vec::new()));
+    }
+    let mut step = 0;
+    for first in [true, false] {
+        for (index, (put, ends)) in streams.iter_mut().enumerate() {
+            let rows = if first { index + 2 } else { 1 };
+            let source = file(step, rows as i64);
+            source.send(put, 0, rows).await;
+            ends.push(source.starts[rows]);
+            step += rows as i64;
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while server.ingest.held(RUN, 0).is_none_or(|held| held.last_step != step - 1) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    }
+    for (index, (put, ends)) in streams.into_iter().enumerate() {
+        let replies = finish(put).await;
+        assert_eq!(offsets(&replies), ends);
+        assert_eq!(verdicts(&replies[0]), [index as u64 + 3, 0, 0, 0, 0, 0]);
+        assert_eq!(verdicts(&replies[1]), [0; 6]);
+        assert!(replies.iter().all(|reply| reply["ledger"] == 1));
+    }
+}

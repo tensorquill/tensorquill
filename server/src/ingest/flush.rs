@@ -5,7 +5,7 @@
 //! ([`Ingest::shutdown`], [`Ingest::stop`]). It may use the parent's types and methods (the proof's
 //! among them: `append_ledgers`) and the store's.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -92,11 +92,16 @@ impl Ingest {
         }
         self.flush_scalars(key, buffer).await?;
         self.append_ledgers(key, &mut buffer.proofs, &mut buffer.since).await?;
-        let mut owed = VecDeque::from(std::mem::take(&mut buffer.owed));
+        let owed = std::mem::take(&mut buffer.owed);
+        let last_at: HashMap<_, _> = owed
+            .iter()
+            .enumerate()
+            .map(|(at, stream)| (stream.ack.id, at))
+            .collect();
         let idle = buffer.batches.is_empty() && buffer.scalars.batches.is_empty();
         let mut told = false;
-        while let Some(mut stream) = owed.pop_front() {
-            let last = !owed.iter().any(|later| later.ack.same_channel(&stream.ack));
+        for (at, mut stream) in owed.into_iter().enumerate() {
+            let last = last_at[&stream.ack.id] == at;
             if let Some(offset) = stream.offset.take() {
                 told = true;
                 let mut reply = self.acknowledgement(offset);

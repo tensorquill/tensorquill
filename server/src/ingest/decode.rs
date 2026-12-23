@@ -133,8 +133,8 @@ pub fn decode_put(messages: Vec<FlightData>) -> Result<Vec<DecodedBatch>, Status
             rank: key.1,
             schema_version: metadata.schema_version,
             end_byte_offset: metadata.end_byte_offset,
-            step_rows: rows.pieces.collect::<Result<_, _>>()?,
-            scalar_rows: rows.scalar_pieces.collect::<Result<_, _>>()?,
+            step_rows: rows.pieces.collect(),
+            scalar_rows: rows.scalar_pieces.collect(),
             dropped: rows.dropped,
             attempts: rows.attempts,
         });
