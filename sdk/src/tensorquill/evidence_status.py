@@ -540,6 +540,15 @@ def capture_stopped_words(stopped: Mapping[Any, Mapping[str, Any]]) -> str | Non
     return f"{who}: nothing is judged there since"
 
 
+def _previous_job_ranks(status: Mapping[str, Any]) -> Iterable[int]:
+    """Ranks retained for liveness whose reports belong to the previous job."""
+    restart = status.get("restart")
+    if isinstance(restart, list):
+        for entry in restart:
+            if isinstance(entry, Mapping) and entry.get("previous_job") is True and type(entry.get("rank")) is int:
+                yield entry["rank"]
+
+
 def _not_current_by_status(status: Mapping[str, Any], judged: Mapping[int, int | None]) -> dict[int, str]:
     """The judged ranks that the server's status says were judged by an earlier attempt, with why:
     the status marks the rank `attempt_without_steps` (the job was started again and the new
@@ -683,6 +692,10 @@ def run_state(
         expected |= set(_ev_liveness._missing_counted(status))
         for rank in sorted(expected - judged):
             unknown.setdefault(rank, "the server's status expects it and it has not connected")
+        # A retained rank's incidents still count, but its report cannot clear the new job.
+        for rank in _previous_job_ranks(status):
+            if rank in listed:
+                unknown.setdefault(rank, "the rank has not returned for this job")
         for rank, why in _not_current_by_status(status, judged_attempts or {}).items():
             unknown.setdefault(rank, why)
         for rank in _capture_stopped_ranks(status):
