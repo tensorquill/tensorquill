@@ -5,8 +5,10 @@ Lightning is imported only by this module, so the core SDK keeps no dependency o
 
 from __future__ import annotations
 
+import inspect
 import sys
 import weakref
+from collections import UserDict
 from functools import wraps
 from pathlib import Path
 from typing import Any
@@ -54,6 +56,31 @@ class _Metrics(L.loggers.Logger):
                 self.session.log(values, step=self.completed)
         except Exception:
             pass
+
+
+class _ObservedStep:
+    """A strategy's `training_step` during a fit, which first reads the batch it is given. Every start hook has run by
+    then, the module's and the strategy's too, and the step has not changed the batch yet."""
+
+    def __init__(self, callback: TensorQuillCallback, strategy: Any) -> None:
+        self.callback: TensorQuillCallback | None = callback
+        self.strategy, self.original = strategy, strategy.training_step
+        self.replaced = vars(strategy).get("training_step")
+        strategy.training_step = self
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        if self.callback is not None and self.callback._in_batch:
+            self.callback._batch = _input_ids(args[0] if args else None)
+        return self.original(*args, **kwargs)
+
+    def release(self) -> None:
+        """Another callback of the fit may have put its own over this one. The last of them to close takes off both."""
+        self.callback, held = None, vars(self.strategy)
+        while isinstance(top := held.get("training_step"), _ObservedStep) and top.callback is None:
+            if top.replaced is None:
+                del held["training_step"]
+            else:
+                held["training_step"] = top.replaced
 
 
 def _during_fit(hook: Any) -> Any:
@@ -130,8 +157,12 @@ class TensorQuillCallback(L.Callback):
         self._awaiting_backward = False
         self._candidate: torch.Tensor | None = None
         self._identify_loss = False
-        self._backwards = 0
+        self._backwards: int | None = 0  # None when a batch's backward ran again: the update's batches are not known.
         self._in_batch = False
+        self._count_rows = False
+        self._batch: dict[str, Any] | None = None  # The batch started, until its backward. Read as its step begins.
+        self._observed: _ObservedStep | None = None
+        self._rows_step: int | None = None  # The step the newest rows were recorded for.
         self._sanity: Any = None
         self._saving: tuple[Any, Any] | None = None
         self._loaded: dict[str, Any] | None = None
@@ -275,6 +306,18 @@ class TensorQuillCallback(L.Callback):
         except Exception:
             self._count_batches = False
         try:
+            # `training_step(self, dataloader_iter)` is given an iterator, and no batch to read.
+            self._count_rows = (self._count_batches and (kwargs.get("batch_plan") or {}).get("rows") is not None
+                                and "dataloader_iter" not in inspect.signature(pl_module.training_step).parameters)
+        except Exception:
+            self._count_rows = False
+        if self._count_rows:
+            try:
+                self._observed = _ObservedStep(self, trainer.strategy)
+            except Exception:
+                self._count_rows = False
+                warn_safely("TensorQuill could not observe Lightning training steps. Their batches' rows are unknown.")
+        try:
             self._identify_loss = (self.loss_name is not None and len(trainer.optimizers) == 1
                                    and not isinstance(trainer.optimizers[0], torch.optim.LBFGS)
                                    and type(trainer.precision_plugin) in (Precision, MixedPrecision))
@@ -300,6 +343,8 @@ class TensorQuillCallback(L.Callback):
             self._loss, self._backwards, self._awaiting_backward = None, 0, False
             self._identify(None)
         self._in_batch = True
+        # Its rows are unknown until `training_step` is given it, as the start hooks after this one may change it.
+        self._batch = {"given": batch} if self._count_rows else None
         if self._metrics is not None:
             self._metrics.start = self._metrics.session.next_step
             self._metrics.publish = False
@@ -308,6 +353,7 @@ class TensorQuillCallback(L.Callback):
     def on_train_batch_end(self, trainer: L.Trainer, pl_module: L.LightningModule, outputs: Any,
                            batch: Any, batch_idx: int) -> None:
         self._in_batch = False
+        self._batch = None
         logger = self._metrics
         if logger is not None and logger.start is not None:
             if logger.session.next_step == logger.start + 1:
@@ -318,7 +364,19 @@ class TensorQuillCallback(L.Callback):
             logger.start = None
 
     @_during_fit
+    def on_train_epoch_end(self, trainer: L.Trainer, pl_module: L.LightningModule) -> None:
+        self._batch = None  # A batch that cancelled its epoch has no `on_train_batch_end`.
+
+    @_during_fit
     def on_before_zero_grad(self, trainer: L.Trainer, pl_module: L.LightningModule, optimizer: Any) -> None:
+        rows_step, self._rows_step = self._rows_step, None
+        if rows_step is not None and self.session is not None:
+            try:
+                if self.session.next_step == rows_step:
+                    # That step never ended, as in a cancelled epoch. Its rows go with the gradients cleared here.
+                    self.session.record_microbatches(None)
+            except Exception:
+                warn_safely("TensorQuill could not drop the rows of batches whose gradients were cleared.")
         self._backwards = 0
         self._loss = None
         self._awaiting_backward = False
@@ -338,17 +396,27 @@ class TensorQuillCallback(L.Callback):
             self._identify(self._candidate)
         self._awaiting_backward = False
         if self._count_batches and self._in_batch:
-            self._backwards += 1
+            if self._backwards is not None:
+                self._backwards += 1
             self._in_batch = False
+            if self._count_rows and self.session is not None:
+                batch, self._batch = self._batch, None
+                try:
+                    self._rows_step = self.session.next_step
+                    self.session.record_batch_rows(batch=batch)
+                except Exception:
+                    warn_safely("TensorQuill could not record the rows of a trained batch.")
 
     @_during_fit
     def on_before_backward(self, trainer: L.Trainer, pl_module: L.LightningModule, loss: Any) -> None:
+        again, self._awaiting_backward = self._awaiting_backward, True
+        if again or not self._in_batch:
+            # The closure ran again for this batch, and the gradients may have been cleared in between.
+            self._backwards = None
         if self.session is not None and self.loss_name is not None and not isinstance(self.session, DisabledSession):
-            if self._awaiting_backward and self._in_batch:
+            if again and self._in_batch:
                 self._loss = None
-                self._backwards = 0
                 self._identify(None)
-            self._awaiting_backward = True
             try:
                 if loss.numel() != 1:
                     self._loss = _NON_SCALAR
@@ -368,7 +436,8 @@ class TensorQuillCallback(L.Callback):
             if self._awaiting_backward:
                 self._identify(None)
             if self.session is not None and self._count_batches:
-                self.session.record_microbatches(self._backwards or None)
+                # None has the session count notes, and a closure that ran again may have noted its batch each time.
+                self.session.record_microbatches("unknown" if self._backwards is None else self._backwards or None)
                 self._backwards = 0
             if self._loss is _UNREADABLE:
                 self._loss = None
@@ -495,15 +564,42 @@ class TensorQuillCallback(L.Callback):
                     vars(strategy).pop("save_checkpoint", None)
             except Exception:
                 warn_safely("TensorQuill could not release the Lightning save observer.")
+        if self._observed is not None:
+            observed, self._observed = self._observed, None
+            try:
+                observed.release()
+            except Exception:
+                warn_safely("TensorQuill could not release the Lightning step observer.")
         self._loss = None
         self._backwards = 0
         self._candidate, self._identify_loss = None, False
-        self._in_batch = self._count_batches = self._awaiting_backward = False
+        self._in_batch = self._count_batches = self._count_rows = self._awaiting_backward = False
+        self._batch = self._rows_step = None
         self._loss_warned = False
         self._loaded, self._loaded_step = None, 0
         if self.session is not None:
             session, self.session = self.session, None
             session.close(_exception=exception)
+
+
+def _input_ids(batch: Any) -> dict[str, Any] | None:
+    """The `input_ids` a batch gives now, kept apart from later changes to the batch and to their shape.
+
+    Only a `dict` with the standard look-up or a `UserDict` is asked, and only for a key it holds, as a `defaultdict`
+    would make a missing one. A `UserDict` subclass answers by its own look-up. If that refuses the key, what it holds
+    inside is not read instead. Any other batch is not asked. Its rows are unknown, and so are those of a batch that
+    raises."""
+    try:
+        held = vars(batch).get("data") if isinstance(batch, UserDict) else batch
+        if (issubclass(type(held), dict) and type(held).__getitem__ is dict.__getitem__
+                and dict.__contains__(held, "input_ids")):
+            ids = batch["input_ids"]
+            # The detached tensor shares the tokens and keeps its shape when a step changes the batch's own in place.
+            # The batch's own stays beside it, so that what the callback holds can be told by identity.
+            return {"input_ids": ids.detach() if isinstance(ids, torch.Tensor) else ids, "given": ids}
+    except Exception:
+        pass
+    return None
 
 
 def _parent(path: Any) -> Path | None:

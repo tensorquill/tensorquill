@@ -1,13 +1,18 @@
+import copy
+import itertools
 import sys
+from collections import UserDict, defaultdict
 
 import pytest
 import torch
 from torch import nn
+from torch.utils.data import DataLoader
 
 L = pytest.importorskip("lightning.pytorch")
 
 import tensorquill  # noqa: E402
 from tensorquill.integrations.lightning import TensorQuillCallback  # noqa: E402
+from test_batch_plan_capture import Embedded, groups  # noqa: E402
 
 
 class Module(L.LightningModule):
@@ -953,3 +958,787 @@ def test_an_unfinished_backward_cannot_contribute_to_the_next_batch(tmp_path):
         callback.on_fit_end(trainer, module)
     assert sink.records[0]["scalars"]["train/loss"] == 3
     assert tensorquill.training_loss(sink.records[0]) == {"value": 3., "name": "train/loss", "contributions": 1}
+
+
+# ---- A batch plan: the rows of the batches that were trained --------------------------------------------
+
+
+class Tokens(Embedded, L.LightningModule):
+    """Trains on what `choose(session, batch_idx, batch)` makes of each batch, with no loss where that is None."""
+
+    def __init__(self, callback, choose):
+        super().__init__()
+        self.callback, self.choose = callback, choose
+
+    def training_step(self, batch, batch_idx):
+        batch = self.choose(self.callback.session, batch_idx, batch)
+        return None if batch is None else self(**batch)["loss"]
+
+    def validation_step(self, batch, batch_idx):
+        self(**batch)
+
+    def configure_optimizers(self):
+        return torch.optim.SGD(self.parameters(), lr=0.01)
+
+
+class Accumulating(L.strategies.SingleDeviceStrategy):
+    """Accumulates on its own, as DeepSpeed does, so Lightning has it step on every batch."""
+
+    handles_gradient_accumulation = True
+
+
+def _tokens(rows, width=3):
+    ids = torch.arange(rows * width).reshape(rows, width) % 8
+    return {"input_ids": ids, "labels": ids}
+
+
+def _sized(*rows):
+    return [_tokens(n) for n in rows]
+
+
+def _fit_tokens(tmp_path, module, batches, val=None, **options):
+    options = {"max_epochs": 1, "accumulate_grad_batches": 2, **options}
+    trainer = L.Trainer(default_root_dir=tmp_path, callbacks=[module.callback], logger=False, accelerator="cpu",
+                        devices=1, num_sanity_val_steps=0, enable_checkpointing=False, enable_progress_bar=False,
+                        enable_model_summary=False, **options)
+    trainer.fit(module, DataLoader(batches, batch_size=None), val and DataLoader(val, batch_size=None))
+
+
+def _same_as_plain(tmp_path, plan, batches, choose, *, limit=None, val=None):
+    """The records of a fit on `batches`, two an update, each the same in every field and type as the one of a plain
+    loop that tells the public session what it trained. `choose` may change its batch in place, so the loop states the
+    rows of a copy taken before."""
+    from test_integration_twins import assert_same_records
+
+    fitted, plain = tmp_path / "fit.rank0.jsonl", tmp_path / "plain.rank0.jsonl"
+
+    def options(path):
+        return dict(run_id="rows", batch_plan=plan, sink=tensorquill.JsonlSink(path), capture="full", every=2,
+                    system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True)
+
+    callback = TensorQuillCallback(**options(fitted))
+    torch.manual_seed(0)
+    _fit_tokens(tmp_path, Tokens(callback, choose), batches, val, limit_train_batches=limit,
+                val_check_interval=1 if val else None)
+
+    torch.manual_seed(0)
+    model = Embedded()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    last = (limit or len(batches)) - 1
+    with tensorquill.init(model, data_wait=True, **options(plain)) as session:
+        held, total = 0, 0
+        for index, batch in enumerate(itertools.islice(DataLoader(batches, batch_size=None), limit)):
+            given = copy.copy(batch)
+            trained = choose(session, index, batch)
+            if trained is not None:
+                loss = model(**trained)["loss"] / 2
+                loss.backward()
+                session.record_training_loss(loss)
+                session.record_batch_rows(batch=given)
+                held, total = held + 1, total + loss.detach()
+            if index % 2 or index == last:
+                session.record_microbatches(held)
+                session.log({"train/loss": total})
+                optimizer.step()
+                optimizer.zero_grad()
+                held, total = 0, 0
+            for seen in val or ():
+                with session.phase("eval"), torch.no_grad():
+                    model(**seen)
+                    session.tick()
+    return assert_same_records(fitted, plain)
+
+
+@pytest.mark.parametrize("batches, skip, options, rows, expected, states", [
+    (_sized(1, 3, 2, 2), None, {}, 4, [[(2, 4, False)]] * 2, ("matched", "matched")),
+    (_sized(1, 3, 2, 2, 3), None, {}, 4, [[(2, 4, False)]] * 2 + [[(1, 3, False)]], ("unavailable", "unavailable")),
+    (_sized(1, 3, 2, 2, 1, 3), None, {"limit": 3}, 4, [[(2, 4, False)], [(1, 2, False)]],
+     ("unavailable", "unavailable")),
+    (_sized(1, 3, 2, 2), 0, {}, 4, [[(1, 3, False)], [(2, 4, False)]], ("unavailable", "unavailable")),
+    (_sized(1, 3, 2, 2), None, {"val": _sized(5)}, 4, [[(2, 4, False)]] * 2, ("matched", "matched")),
+    ([_tokens(1, width) for width in (4, 8, 6, 5)], None, {}, 2, [[(2, 2, False)]] * 2, ("matched", "matched")),
+    ([_tokens(1), tuple(_tokens(3).values()), *_sized(2, 2)], None, {}, 4, [[(2, None, False)], [(2, 4, False)]],
+     ("matched", "unavailable")),
+], ids=["accumulated", "short last update", "limited pass", "skipped backward", "evaluated between", "packed rows",
+        "custom batch"])
+def test_lightning_batch_plan_rows_follow_backward(tmp_path, batches, skip, options, rows, expected, states):
+    """A batch counts the rows its shape shows once its loss was back-propagated. The shape shows no example, no sample
+    and no end of a pass, so a short last update stays unresolved, and rows it does not show are unknown."""
+    def choose(session, index, batch):
+        if index == skip:
+            return None
+        return batch if isinstance(batch, dict) else dict(zip(("input_ids", "labels"), batch))
+
+    plan = {"microbatches": 2, "tail": "flush", "rows": rows}
+    records = _same_as_plain(tmp_path, plan, batches, choose, **options)
+    assert groups(records) == expected
+    held = [g for r in records for g in r["batch_units"]["groups"]]
+    assert {(g["pass"], g["examples"], g["indices"]) for g in held} == {(None, None, None)}
+    assert not any("data" in r for r in records), "a row count is no data note"
+    found = tensorquill.build_evidence(tmp_path / "fit.rank0.jsonl")["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == states
+
+
+def test_lightning_explicit_units_take_precedence(tmp_path):
+    """A batch that `training_step` notes itself keeps that note alone: the one row it cut out, the row's examples and
+    the end of the pass. The shape speaks for the other batches, and says nothing of their examples."""
+    def choose(session, index, batch):
+        if index in (2, 3):
+            return batch
+        session.data([2 * index], epoch=0, batch_units={"rows": 1, "examples": 5, "pass_end": index == 4})
+        return {key: value[:1] for key, value in batch.items()}
+
+    plan = {"microbatches": 2, "tail": "flush", "rows": 2, "examples": 10}
+    records = _same_as_plain(tmp_path, plan, _sized(2, 3, 1, 1, 4), choose)
+    assert [r["batch_units"]["groups"] for r in records] == [
+        [{"pass": "epoch:0", "n": 2, "rows": 2, "examples": 10, "indices": 2}],
+        [{"pass": None, "n": 2, "rows": 2, "examples": None, "indices": None}],
+        [{"pass": "epoch:0", "n": 1, "rows": 1, "examples": 5, "indices": 1, "end": True}]]
+    found = tensorquill.build_evidence(tmp_path / "fit.rank0.jsonl")
+    assert found["batch_plan"]["categories"]["grouping"]["state"] == "matched"
+    assert found["batch_plan"]["categories"]["units"]["not_checked"] == ["batch_units_unknown"]
+    assert [g["units"] for g in found["not_checked"] if g["check"] == "batch_units_unknown"] == [["examples"]]
+    assert found["batch_plan"]["tails"] == {"legitimate": 1, "unresolved": 0}, "the end `training_step` stated"
+
+
+@pytest.mark.parametrize("units, planned, rows, state", [
+    (None, 6, 6, "matched"), ({"rows": 1}, 2, 2, "matched"), ({"rows": None}, 2, None, "unavailable"),
+], ids=["not noted", "noted", "noted as unknown"])
+def test_lightning_rows_are_the_step_s_input_unless_it_notes_them(tmp_path, units, planned, rows, state):
+    """`training_step` trains one of the three rows it is given. A callback sees only the three, so a step that cuts
+    its batch has to note the rows it trains. A note that leaves them unknown is not filled in from the shape."""
+    def choose(session, index, batch):
+        if units is not None:
+            session.data([index], batch_units=units)
+        return {key: value[:1] for key, value in batch.items()}
+
+    plan = {"microbatches": 2, "tail": "flush", "rows": planned}
+    records = _same_as_plain(tmp_path, plan, _sized(3, 3, 3, 3), choose)
+    assert groups(records) == [[(2, rows, False)]] * 2
+    found = tensorquill.build_evidence(tmp_path / "fit.rank0.jsonl")["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", state)
+
+
+@pytest.mark.parametrize("change", ["popped", "replaced"])
+def test_lightning_rows_are_those_given_to_a_step_that_changes_its_batch(tmp_path, change):
+    """`training_step` takes `input_ids` out of its batch, or puts the same tokens back as one row, and trains them all.
+    The rows are those the batch had when the step began."""
+    rows, tokens, batches = [], [], _sized(1, 3, 2, 2)
+
+    def choose(session, index, batch):
+        rows.append(len(batch["input_ids"]))
+        if change == "popped":
+            batch = {"input_ids": batch.pop("input_ids"), **batch}
+        else:
+            batch["input_ids"] = batch["input_ids"].reshape(1, -1)
+        tokens.append(batch["input_ids"].flatten().tolist())
+        return batch
+
+    records = _same_as_plain(tmp_path, {"microbatches": 2, "tail": "flush", "rows": 4}, batches, choose)
+    assert rows == [1, 3, 2, 2] * 2, "given to the steps of the fit, then of the plain loop"
+    assert tokens == [batch["input_ids"].flatten().tolist() for batch in batches] * 2, "and all trained"
+    assert groups(records) == [[(2, 4, False)]] * 2
+    found = tensorquill.build_evidence(tmp_path / "fit.rank0.jsonl")["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "matched")
+
+
+@pytest.mark.parametrize("case, planned, rows, state", [
+    ("given", 2, 2, "matched"), ("turned", 2, 2, "matched"),
+    ("wrapped", 2, 2, "matched"), ("overridden", 2, 2, "matched"), ("withheld", 4, None, "unavailable")])
+def test_lightning_rows_are_those_a_plain_loop_states_of_the_same_batch(tmp_path, case, planned, rows, state):
+    """Every step trains a copy of two rows of three tokens. One then turns its batch's `input_ids` in place, which
+    leaves three rows of two there, and has still trained two. A `UserDict` gives its `input_ids` as a `dict` does, and
+    so does a subclass whose own look-up finds them. One that refuses them has unknown rows, whatever it holds inside:
+    here four rows that no step trains. The records are those of a plain loop that states the rows its step was given,
+    and the weights those of a fit with capture off."""
+    from test_integration_twins import assert_same_records
+
+    class Overridden(UserDict):
+        def __getitem__(self, key):
+            return super().__getitem__(key)
+
+    class Withheld(UserDict):
+        def __getitem__(self, key):
+            if key == "input_ids":
+                raise KeyError(key)
+            return super().__getitem__(key)
+
+    def prepared(batch):
+        ids = batch["input_ids"]
+        if case == "wrapped":
+            return UserDict(features=ids, input_ids=ids)
+        if case == "overridden":
+            return Overridden(features=ids, input_ids=ids)
+        return Withheld(features=ids, input_ids=torch.zeros(4, 3)) if case == "withheld" else batch
+
+    def loss_of(model, batch):
+        ids = batch["features" if "features" in batch else "input_ids"]
+        trained = ids.clone()
+        loss = model(trained, trained)["loss"]
+        if case == "turned":
+            ids.transpose_(0, 1)
+        seen.append((len(trained), len(ids)))
+        return loss
+
+    class Prepared(Tokens):
+        def on_after_batch_transfer(self, batch, dataloader_idx):
+            return prepared(batch)
+
+        def training_step(self, batch, batch_idx):
+            return loss_of(self, batch)
+
+    def options(sink):
+        return dict(run_id="rows", batch_plan={"microbatches": 1, "rows": planned}, sink=sink, capture="full", every=2,
+                    system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True)
+
+    fitted, plain = tmp_path / "fit.rank0.jsonl", tmp_path / "plain.rank0.jsonl"
+    seen, off = [], tensorquill.MemorySink()
+    torch.manual_seed(0)
+    model = Embedded()
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    with tensorquill.init(model, data_wait=True, **options(tensorquill.JsonlSink(plain))) as session:
+        for batch in DataLoader(_sized(2, 2), batch_size=None):
+            batch = prepared(batch)
+            # The detached tensor keeps its shape when the step turns the batch's own.
+            given = batch if isinstance(batch, UserDict) else {"input_ids": batch["input_ids"].detach()}
+            loss = loss_of(model, batch)
+            loss.backward()
+            session.record_training_loss(loss)
+            session.record_batch_rows(batch=given)
+            session.record_microbatches(1)
+            session.log({"train/loss": loss.detach()})
+            optimizer.step()
+            optimizer.zero_grad()
+
+    for enabled, sink in ((False, off), (True, tensorquill.JsonlSink(fitted))):
+        torch.manual_seed(0)
+        module = Prepared(TensorQuillCallback(enabled=enabled, **options(sink)), None)
+        _fit_tokens(tmp_path, module, _sized(2, 2), accumulate_grad_batches=1)
+        assert torch.equal(module.net.weight, model.net.weight)
+    assert not off.records
+    assert seen == [(2, 3 if case == "turned" else 2)] * 6, "rows trained, then rows left in the batch's own tensor"
+    records = assert_same_records(fitted, plain)
+    assert groups(records) == [[(1, rows, False)]] * 2
+    found = tensorquill.build_evidence(fitted)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", state)
+
+
+@pytest.mark.parametrize("hook", ["callback", "module", "strategy"])
+@pytest.mark.parametrize("start, given, units, incidents", [
+    ((2, 3), (1, 6), {"state": "unavailable", "compared": 0, "not_checked": ["batch_pass_unknown"]}, []),
+    ((1, 6), (2, 3), {"state": "mismatch", "compared": 1}, [(2, 4, "rows")]),
+], ids=["joined", "split"])
+def test_lightning_rows_are_those_left_after_every_start_hook(tmp_path, hook, start, given, units, incidents):
+    """Lightning starts a batch with its callbacks in order, then the module, then the strategy, and only then calls
+    `training_step`. One that comes after this callback gives both keys another shape, so the step trains other rows
+    than the batch started with, and than the plan has. More rows than planned are a mismatch. Fewer stay unresolved,
+    as the shape does not show the end of a pass. The records are those of a plain loop that states the rows it trains,
+    and the weights those of a fit with capture off."""
+    from test_integration_twins import assert_same_records
+
+    batches, entered, off = [_tokens(*start), _tokens(*start)], [], tensorquill.MemorySink()
+    fitted, plain = tmp_path / "fit.rank0.jsonl", tmp_path / "plain.rank0.jsonl"
+
+    def reshape(by, batch):
+        if by == hook:
+            assert batch["input_ids"].shape == start
+            batch.update({key: value.reshape(given) for key, value in batch.items()})
+
+    class Later(L.Callback):
+        def on_train_batch_start(self, trainer, pl_module, batch, batch_idx):
+            reshape("callback", batch)
+
+    class Reshaping(Tokens):
+        def on_train_batch_start(self, batch, batch_idx):
+            reshape("module", batch)
+
+    class Starting(L.strategies.SingleDeviceStrategy):
+        def on_train_batch_start(self, batch, batch_idx):
+            reshape("strategy", batch)
+
+    def choose(session, index, batch):
+        entered.append(tuple(batch["input_ids"].shape))
+        return batch
+
+    def options(sink):
+        return dict(run_id="rows", batch_plan={"microbatches": 2, "tail": "flush", "rows": 2 * start[0]}, sink=sink,
+                    capture="full", every=2, system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True)
+
+    torch.manual_seed(0)
+    model, total = Embedded(), 0
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    with tensorquill.init(model, data_wait=True, **options(tensorquill.JsonlSink(plain))) as session:
+        for index, batch in enumerate(DataLoader(batches, batch_size=None)):
+            reshape(hook, batch)
+            loss = model(**choose(session, index, batch))["loss"] / 2
+            loss.backward()
+            session.record_training_loss(loss)
+            session.record_batch_rows(batch=batch)
+            total = total + loss.detach()
+            if index:
+                session.record_microbatches(2)
+                session.log({"train/loss": total})
+                optimizer.step()
+
+    for enabled, sink in ((False, off), (True, tensorquill.JsonlSink(fitted))):
+        torch.manual_seed(0)
+        callback = TensorQuillCallback(enabled=enabled, **options(sink))
+        module, strategy = Reshaping(callback, choose), Starting("cpu")
+        steps = strategy.training_step, module.training_step
+        trainer = L.Trainer(default_root_dir=tmp_path, callbacks=[callback, Later()], strategy=strategy, logger=False,
+                            accelerator="cpu", devices=1, max_epochs=1, accumulate_grad_batches=2,
+                            enable_checkpointing=False, enable_progress_bar=False, enable_model_summary=False)
+        trainer.fit(module, DataLoader(batches, batch_size=None))
+        assert torch.equal(module.net.weight, model.net.weight)
+        assert (strategy.training_step, module.training_step) == steps, "the fit leaves both as they were"
+    assert not off.records
+    assert entered == [given] * 6, "given to the steps of the plain loop, then of each fit"
+    assert groups(tensorquill.load_records(fitted)) == [[(2, 2 * given[0], False)]]
+    found = tensorquill.build_evidence(fitted)
+    assert found["batch_plan"]["categories"]["grouping"] == {"state": "matched", "compared": 1}
+    assert found["batch_plan"]["categories"]["units"] == units
+    assert [(i["planned"], i["observed"], i["unit"]) for i in found["incidents"]
+            if i["kind"] == "batch_plan_mismatch"] == incidents
+    assert_same_records(fitted, plain)
+
+
+def test_lightning_rows_are_unknown_after_a_start_hook_takes_the_input_ids_away(tmp_path):
+    """The batch starts with two rows of `input_ids`, and the module's own start hook puts them under another key. The
+    step is given no `input_ids`, so its rows are unknown. The two the batch started with do not stand in for them."""
+    class Renaming(Tokens):
+        def on_train_batch_start(self, batch, batch_idx):
+            batch["features"] = batch.pop("input_ids")
+
+    def choose(session, index, batch):
+        return {"input_ids": batch["features"], "labels": batch["labels"]}
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 1, "rows": 2})
+    _fit_tokens(tmp_path, Renaming(callback, choose), _sized(2), accumulate_grad_batches=1)
+    assert groups(sink.records) == [[(1, None, False)]]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "unavailable")
+
+
+@pytest.mark.parametrize("options, asks", [
+    ({"batch_plan": {"microbatches": 2, "tail": "flush", "rows": 4}}, True),
+    ({"batch_plan": {"microbatches": 2, "tail": "flush"}}, False),
+    ({}, False),
+    ({"batch_plan": {"rows": 4}, "enabled": False}, False),
+], ids=["rows", "counts alone", "no plan", "capture off"])
+def test_lightning_asks_for_the_rows_of_a_batch_once_after_its_backward(tmp_path, monkeypatch, options, asks):
+    """Not when the batch starts, not for one with no loss, and not at all unless the plan has rows."""
+    done = []
+    monkeypatch.setattr(tensorquill.Session, "record_batch_rows",
+                        lambda self, *, batch: done.append(("rows", len(batch["input_ids"]))))
+
+    class Watched(Tokens):
+        def on_before_backward(self, loss):
+            done.append("backward")
+
+    def choose(session, index, batch):
+        done.append(len(batch["input_ids"]))
+        return None if index == 1 else batch
+
+    callback = TensorQuillCallback(sink=tensorquill.MemorySink(), quiet=True, **options)
+    _fit_tokens(tmp_path, Watched(callback, choose), _sized(1, 2, 3, 4))
+    expected = [1, "backward", ("rows", 1), 2, 3, "backward", ("rows", 3), 4, "backward", ("rows", 4)]
+    assert done == [event for event in expected if asks or type(event) is not tuple]
+
+
+def test_rows_that_cannot_be_recorded_change_neither_the_fit_nor_its_counts(tmp_path, monkeypatch, caplog):
+    """The session raises for every batch's rows, and a warning is an error. The weights are still those of a fit
+    without TensorQuill, and each update keeps its count. Its rows are unknown."""
+    import warnings
+
+    def fail(*args, **kwargs):
+        raise RuntimeError("row observation")
+
+    class Unobserved(L.Callback):
+        session = None
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    control, module = [Tokens(each, lambda session, index, batch: batch) for each in (Unobserved(), callback)]
+    module.load_state_dict(control.state_dict())
+    _fit_tokens(tmp_path, control, _sized(1, 3, 2, 2))
+    monkeypatch.setattr(tensorquill.Session, "record_batch_rows", fail)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        _fit_tokens(tmp_path, module, _sized(1, 3, 2, 2))
+    assert "could not record the rows" in caplog.text
+    assert torch.equal(module.net.weight, control.net.weight)
+    assert [r["microbatches"] for r in sink.records] == [2, 2]
+    assert groups(sink.records) == [[], []]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert found["grouping"] == {"state": "matched", "compared": 2}
+    assert found["units"] == {"state": "unavailable", "compared": 0, "not_checked": ["batch_units_unknown"]}
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_lightning_explicit_units_outlive_rows_that_cannot_be_recorded(tmp_path, monkeypatch):
+    """The session raises for the rows of the first update's two batches, and a warning is an error. `training_step`
+    noted the two rows it trained of each, and those notes stand. The next update notes nothing and has the rows of its
+    own batches alone. The weights are those of a fit without TensorQuill."""
+    failed, record = [], tensorquill.Session.record_batch_rows
+
+    def fail_first(self, **given):
+        if self.next_step == 0:
+            failed.append(given)
+            raise RuntimeError("row observation")
+        record(self, **given)
+
+    def choose(session, index, batch):
+        if index > 1:
+            return batch
+        if session is not None:
+            session.data([index], epoch=0, batch_units={"rows": 2})
+        return {key: value[:2] for key, value in batch.items()}
+
+    sink, unobserved = tensorquill.MemorySink(), L.Callback()
+    unobserved.session = None
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    control, module = [Tokens(each, choose) for each in (unobserved, callback)]
+    module.load_state_dict(control.state_dict())
+    _fit_tokens(tmp_path, control, _sized(5, 6, 1, 3))
+    monkeypatch.setattr(tensorquill.Session, "record_batch_rows", fail_first)
+    _fit_tokens(tmp_path, module, _sized(5, 6, 1, 3))
+    assert len(failed) == 2
+    assert torch.equal(module.net.weight, control.net.weight)
+    assert [r["microbatches"] for r in sink.records] == [2, 2]
+    assert [r["batch_units"]["groups"] for r in sink.records] == [
+        [{"pass": "epoch:0", "n": 2, "rows": 4, "examples": None, "indices": 2}],
+        [{"pass": None, "n": 2, "rows": 4, "examples": None, "indices": None}]]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "matched")
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+@pytest.mark.parametrize("case", ["mapping", "user dict"])
+def test_lightning_rows_of_a_batch_that_cannot_be_read_are_unknown(tmp_path, case):
+    """The second of three batches raises when anything but `training_step` reads or copies it. The `UserDict` reads
+    and trains as usual and raises for its `__dict__` alone. A warning is an error. The rows of that batch are unknown,
+    not the two of the batch before it, and the third batch has its own. The weights are those of a fit without
+    TensorQuill."""
+    from collections.abc import Mapping
+
+    class Sealed(Mapping):
+        def __init__(self, batch):
+            self.batch = batch
+
+        def refuse(self, *args):
+            raise RuntimeError("sealed batch")
+
+        __getitem__ = __iter__ = __len__ = __copy__ = __deepcopy__ = refuse
+
+    class SealedDict(UserDict):
+        def __getattribute__(self, name):
+            if name == "__dict__":
+                raise RuntimeError("sealed batch")
+            return super().__getattribute__(name)
+
+    kind = Sealed if case == "mapping" else SealedDict
+
+    class Sealing(Tokens):
+        def on_after_batch_transfer(self, batch, dataloader_idx):
+            return kind(batch) if len(batch["input_ids"]) == 3 else batch
+
+    def choose(session, index, batch):
+        return batch.batch if isinstance(batch, Sealed) else batch
+
+    sink, unobserved = tensorquill.MemorySink(), L.Callback()
+    unobserved.session = None
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 1, "rows": 2})
+    control, module = [Sealing(each, choose) for each in (unobserved, callback)]
+    module.load_state_dict(control.state_dict())
+    for each in (control, module):
+        _fit_tokens(tmp_path, each, _sized(2, 3, 2), accumulate_grad_batches=1)
+    assert torch.equal(module.net.weight, control.net.weight)
+    assert [r["microbatches"] for r in sink.records] == [1, 1, 1]
+    before, sealed, after = groups(sink.records)
+    assert before == after == [(1, 2, False)]
+    assert [rows for _, rows, _ in sealed if rows is not None] == []
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert found["grouping"] == {"state": "matched", "compared": 3}
+    assert found["units"] == {"state": "unavailable", "compared": 2, "not_checked": ["batch_units_unknown"]}
+
+
+@pytest.mark.parametrize("case, held, state", [
+    ("manual", [], "unavailable"), ("manual and noted", [(1, 2, False)], "matched"),
+    ("LBFGS", [], "unavailable"), ("strategy", [], "unavailable")])
+def test_lightning_rows_need_one_backward_a_batch(tmp_path, case, held, state):
+    """Manual steps, a closure that runs again and a strategy that accumulates on its own leave the rows unknown, except
+    where `training_step` notes them."""
+    manual = case.startswith("manual")
+
+    class Other(Tokens):
+        automatic_optimization = not manual
+
+        def training_step(self, batch, batch_idx):
+            loss = super().training_step(batch, batch_idx)
+            if not manual:
+                return loss
+            optimizer = self.optimizers()
+            optimizer.zero_grad()
+            self.manual_backward(loss)
+            optimizer.step()
+
+        def configure_optimizers(self):
+            if case == "LBFGS":
+                return torch.optim.LBFGS(self.parameters(), lr=0.1, max_iter=2)
+            return super().configure_optimizers()
+
+    def choose(session, index, batch):
+        if case == "manual and noted":
+            session.data([index], batch=batch)
+        return batch
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"rows": 2})
+    options = {"strategy": Accumulating("cpu")} if case == "strategy" else {"accumulate_grad_batches": 1}
+    _fit_tokens(tmp_path, Other(callback, choose), _sized(2, 2), **options)
+    assert groups(sink.records) == [held] * 2
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert found["units"]["state"] == state
+
+
+class Cancelled(Tokens):
+    """Leaves its first epoch at the second batch, in the middle of an update."""
+
+    def on_train_batch_start(self, batch, batch_idx):
+        return -1 if self.current_epoch == 0 and batch_idx == 1 else None
+
+
+def test_a_cancelled_accumulation_adds_no_rows_to_the_next_update(tmp_path):
+    """Lightning clears the gradients of an epoch left in the middle of an update, so that batch trained nothing. Its
+    three rows are not the next update's, which has its own four."""
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    _fit_tokens(tmp_path, Cancelled(callback, lambda session, index, batch: batch), _sized(3, 1), max_epochs=2)
+    record, = sink.records
+    assert record["microbatches"] == 2
+    assert groups([record]) == [[(2, 4, False)]]
+    found = tensorquill.build_evidence(sink.records)
+    assert found["batch_plan"]["categories"]["units"] == {"state": "matched", "compared": 1}
+    assert not [i for i in found["incidents"] if i["kind"] == "batch_plan_mismatch"]
+
+
+def test_rows_lost_after_a_cancelled_accumulation_are_unknown(tmp_path, monkeypatch):
+    """The update after the cancelled batch cannot record its second batch's rows. The cancelled three and its own first
+    three would pass for the rows of its two batches. They are unknown instead, the next update has its four, and the
+    weights are those of a fit without TensorQuill."""
+    asked, record = [], tensorquill.Session.record_batch_rows
+
+    def lose_the_third(self, *, batch):
+        asked.append(len(batch["input_ids"]))
+        if len(asked) == 3:
+            raise RuntimeError("row observation")
+        record(self, batch=batch)
+
+    sink, unobserved = tensorquill.MemorySink(), L.Callback()
+    unobserved.session = None
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    control, module = [Cancelled(each, lambda session, index, batch: batch) for each in (unobserved, callback)]
+    module.load_state_dict(control.state_dict())
+    _fit_tokens(tmp_path, control, _sized(3, 1), max_epochs=3)
+    monkeypatch.setattr(tensorquill.Session, "record_batch_rows", lose_the_third)
+    _fit_tokens(tmp_path, module, _sized(3, 1), max_epochs=3)
+    assert asked == [3, 3, 1, 3, 1], "the cancelled batch, then two updates of two"
+    assert torch.equal(module.net.weight, control.net.weight)
+    assert [r["microbatches"] for r in sink.records] == [2, 2]
+    lost, kept = groups(sink.records)
+    assert 6 not in [rows for _, rows, _ in lost]
+    assert kept == [(2, 4, False)]
+    found = tensorquill.build_evidence(sink.records)
+    units = found["batch_plan"]["categories"]["units"]
+    assert (units["state"], units["compared"]) == ("unavailable", 1), "the second update alone is compared"
+    assert not [i for i in found["incidents"] if i["kind"] == "batch_plan_mismatch"]
+
+
+def test_lightning_rows_stay_unknown_where_the_step_draws_its_batches(tmp_path, monkeypatch):
+    """With `training_step(self, dataloader_iter)` Lightning starts a step with the batch drawn in the step before, so
+    the shape a callback is given is not the trained batch's. The batches are still counted."""
+    started, trained, asked = [], [], []
+    monkeypatch.setattr(tensorquill.Session, "record_batch_rows",
+                        lambda self, *, batch: asked.append(batch and len(batch["input_ids"])))
+
+    class Drawing(Tokens):
+        def on_train_batch_start(self, batch, batch_idx):
+            started.append(batch and len(batch["input_ids"]))
+
+        def training_step(self, dataloader_iter):
+            batch, _, _ = next(dataloader_iter)
+            trained.append(len(batch["input_ids"]))
+            return self(**batch)["loss"]
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 1, "rows": 4})
+    _fit_tokens(tmp_path, Drawing(callback, None), _sized(4, 2, 4), accumulate_grad_batches=1)
+    assert (started, trained, asked) == ([None, 4, 2], [4, 2, 4], [])
+    assert [r["microbatches"] for r in sink.records] == [1, 1, 1]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "unavailable")
+
+
+@pytest.mark.parametrize("case, kept", [
+    ("no loss", [True, False, False, False]), ("cancelled", [True, False, False]), ("raised", [True, False]),
+    ("counts alone", [False, False, False, False])])
+def test_lightning_lets_go_of_a_batch_with_no_backward(tmp_path, case, kept):
+    """For a plan with rows the callback keeps a batch, or a copy of it, from its start to its backward. One that gets
+    no backward is gone at the next hook: the batch's end, the epoch's where the batch cancelled it, or the end of a
+    fit that raised."""
+    seen = []
+
+    class Untrained(Tokens):
+        def look(self):
+            held = list(vars(self.callback).values())
+            held += [value for each in held if isinstance(each, dict) for value in each.values()]
+            seen.append(any(value is self.batch or value is self.batch["input_ids"] for value in held))
+
+        def on_train_batch_start(self, batch, batch_idx):
+            self.batch = batch
+            self.look()
+            return -1 if case == "cancelled" else None
+
+        def on_train_batch_end(self, outputs, batch, batch_idx):
+            self.look()
+
+        def on_train_epoch_end(self):
+            self.look()
+
+    def choose(session, index, batch):
+        if case == "raised":
+            raise RuntimeError("no loss")
+
+    plan = {"microbatches": 1} if case == "counts alone" else {"rows": 2}
+    module = Untrained(TensorQuillCallback(sink=tensorquill.MemorySink(), quiet=True, batch_plan=plan), choose)
+    try:
+        _fit_tokens(tmp_path, module, _sized(2))
+    except RuntimeError:
+        assert case == "raised"
+    module.look()
+    assert seen == kept
+
+
+def test_a_closure_run_again_leaves_the_update_unknown(tmp_path):
+    """An optimizer that clears the gradients of its first closure and runs it again, as a sharpness-aware one does,
+    leaves only the last batch in the update. That is neither the two batches nor the four rows it was given."""
+    class Rerun(torch.optim.SGD):
+        def step(self, closure):
+            closure()
+            self.zero_grad()
+            return super().step(closure)
+
+    class Sharp(Tokens):
+        def configure_optimizers(self):
+            return Rerun(self.parameters(), lr=0.01)
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    _fit_tokens(tmp_path, Sharp(callback, lambda session, index, batch: batch), _sized(1, 3, 2, 2))
+    assert [r.get("microbatches") for r in sink.records] == [None, None]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("unavailable", "unavailable")
+
+
+@pytest.mark.parametrize("loss_name", ["train/loss", None])
+def test_a_closure_run_again_by_optimizer_step_leaves_that_update_unknown(tmp_path, loss_name):
+    """A module's `optimizer_step` may run the closure, clear the gradients and step with the closure again. Lightning
+    announces the second run alone, and the update holds only its batch: neither the two batches nor the four rows. The
+    next update runs its closure once and is known again. Both hold for a callback that logs no loss."""
+    class Twice(Tokens):
+        def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
+            if batch_idx == 1:
+                optimizer_closure()
+                optimizer.zero_grad()
+            optimizer.step(closure=optimizer_closure)
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, loss_name=loss_name,
+                                   batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    _fit_tokens(tmp_path, Twice(callback, lambda session, index, batch: batch), _sized(1, 3, 2, 2))
+    assert [r.get("microbatches") for r in sink.records] == [None, 2]
+    assert groups(sink.records) == [[], [(2, 4, False)]]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    one_missing = {"state": "unavailable", "compared": 1, "not_checked": ["batch_count_unknown"]}
+    assert (found["grouping"], found["units"]) == (one_missing, one_missing)
+
+
+@pytest.mark.parametrize("update", [0, 1], ids=["first update", "later update"])
+@pytest.mark.parametrize("by", ["module", "optimizer"])
+def test_a_closure_run_again_over_explicit_notes_leaves_that_update_unknown(tmp_path, by, update):
+    """`training_step` notes every batch, so the batch whose closure runs again is noted twice, and the gradients were
+    cleared in between. The three notes are neither the update's batches nor its rows. Both are unknown, which is no
+    mismatch, also where the update before it is known. The other updates keep their own two batches and four rows, and
+    the weights are those of a fit without TensorQuill."""
+    noted, again = [], 2 * update + 1
+
+    class Once(torch.optim.SGD):
+        steps = 0
+
+        def step(self, closure):
+            self.steps += 1
+            if self.steps == update + 1:
+                closure()
+                self.zero_grad()
+            return super().step(closure)
+
+    class Twice(Tokens):
+        def optimizer_step(self, epoch, batch_idx, optimizer, optimizer_closure):
+            if by == "module" and batch_idx == again:
+                optimizer_closure()
+                optimizer.zero_grad()
+            optimizer.step(closure=optimizer_closure)
+
+        def configure_optimizers(self):
+            return Once(self.parameters(), lr=0.01) if by == "optimizer" else super().configure_optimizers()
+
+    def choose(session, index, batch):
+        if session is not None:
+            noted.append(index)
+            session.data([index], batch_units={"rows": len(batch["input_ids"])})
+        return batch
+
+    sink, unobserved = tensorquill.MemorySink(), L.Callback()
+    unobserved.session = None
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 2, "tail": "flush", "rows": 4})
+    control, module = [Twice(each, choose) for each in (unobserved, callback)]
+    module.load_state_dict(control.state_dict())
+    for each in (control, module):
+        _fit_tokens(tmp_path, each, _sized(1, 3, 2, 2, 3, 1))
+    assert noted == sorted([*range(6), again]), "one batch is noted twice"
+    assert torch.equal(module.net.weight, control.net.weight)
+    counts, held = [2, 2, 2], [[(2, 4, False)]] * 3
+    counts[update], held[update] = None, []
+    assert [r.get("microbatches") for r in sink.records] == counts
+    assert groups(sink.records) == held
+    found = tensorquill.build_evidence(sink.records)
+    assert not [i for i in found["incidents"] if i["kind"] == "batch_plan_mismatch"]
+    for name in ("grouping", "units"):
+        judged = found["batch_plan"]["categories"][name]
+        assert (judged["state"], judged["compared"]) == ("unavailable", 2), "the other two updates are compared"
+
+
+def test_lightning_rows_are_not_made_up_for_a_missing_input_ids(tmp_path):
+    """A batch may make up a key that is looked up, as a `defaultdict` does. One with no `input_ids` keeps the keys it
+    has, and its rows are unknown, while its microbatch is still counted."""
+    given, made = [], []
+
+    def factory():
+        made.append("input_ids")
+        return torch.zeros(4, 3)
+
+    class Features(Tokens):
+        def on_after_batch_transfer(self, batch, dataloader_idx):
+            given.append(defaultdict(factory, features=batch))
+            return given[-1]
+
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_plan={"microbatches": 1, "rows": 4})
+    _fit_tokens(tmp_path, Features(callback, lambda session, index, batch: batch["features"]), _sized(1),
+                accumulate_grad_batches=1)
+    assert made == []
+    assert [list(batch) for batch in given] == [["features"]]
+    assert groups(sink.records) == [[(1, None, False)]]
+    found = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+    assert (found["grouping"]["state"], found["units"]["state"]) == ("matched", "unavailable")
