@@ -33,25 +33,24 @@
 //! of is taken up from what is stored of it and its status written with the object; with the status file off the
 //! object is kept nowhere.
 
-use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 
 use futures::future::BoxFuture;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 
 use super::{behind, folder_key, locked, reported, Comeback, Ingest, Key, Stored, RESTORE_CONCURRENCY};
 use crate::judge::{check_cross_rank, read_report, with_attempt_order, JudgeIntake, Refusal, CROSS_RANK_KEYS};
 use crate::storage::StoredParts;
-use crate::watchdog::RankReport;
+use crate::watchdog::{rank_taken, RankReport};
 
 /// What the intake holds of a run the watchdog holds: the last cross-rank object, by its version (a count
-/// of the objects taken, so a new one rewrites the status), and the ranks whose stored report was looked
-/// for. A run is here once the cross-rank fields of its status written before (if any) have been taken up.
+/// of the objects taken, so a new one rewrites the status), and whether its stored reports have been read.
+/// A run is here once the cross-rank fields of its status written before (if any) have been taken up.
 #[derive(Default)]
 pub(super) struct IntakeRun {
     pub(super) cross_rank: Option<(u64, Value)>,
-    pub(super) looked: HashSet<i32>,
+    pub(super) reports_loaded: bool,
     /// The judge gave a report or a cross-rank object of the run since the last status pass began: the statuses
     /// that pass writes may be from before it, so the pass does not let the run go (`Ingest::evict_runs`).
     pub(super) given: bool,
@@ -140,7 +139,7 @@ impl Ingest {
     }
 
     /// I3 to I5, I7: `report`, the judge's text, read and checked, stored as the rank's `incidents.json` with
-    /// `attempt_order` added, and held for the run state when the watchdog holds the rank. A run ID no run can
+    /// `attempt_order` added, and held for the run state when the watchdog holds the run. A run ID no run can
     /// have (`read::possible_run_id`, the rule a stream's run ID is taken by: its characters, and no longer
     /// than a folder's name) is `404` before the store is asked.
     async fn take_report(&self, run_id: &str, rank: i32, report: Vec<u8>) -> Result<(), Refusal> {
@@ -206,7 +205,7 @@ impl Ingest {
             return Ok(());
         }
         self.told(&key, Comeback::Same, || {
-            if !self.watchdog.holds(&key) {
+            if !self.watchdog.holds(&key) && self.watchdog.rank_keys(run_id).is_empty() {
                 return;
             }
             let at = reported(&taken);
@@ -313,7 +312,7 @@ impl Ingest {
             .entry(run_id.to_string())
             .or_insert_with(|| IntakeRun {
                 cross_rank: version.zip(cross_rank),
-                looked: HashSet::new(),
+                reports_loaded: false,
                 given: false,
             });
     }
@@ -321,8 +320,9 @@ impl Ingest {
     /// Before a status pass, with the intake on: whether the run's status written before has been taken up
     /// (read once when it was not, as at a start or when the run came back; a read that fails is logged and
     /// tried at the next pass, and the run's status is not written meanwhile, so it does not lose the
-    /// cross-rank object it holds), and each rank the watchdog holds whose report was not looked for yet has
-    /// its stored `incidents.json` taken (`load_stored_report`), 32 ranks at a time.
+    /// cross-rank object it holds), and the reports of every stored rank have been read. The run's first
+    /// pass also needs ranks of earlier jobs, absent from the watchdog after a restart or eviction. New
+    /// reports enter memory on receipt, so one listing suffices until the run is let go of again.
     pub(super) async fn intake_loaded(&self, run_id: &str) -> bool {
         if !locked(&self.intake).contains_key(run_id) {
             match self.storage.read_status(run_id).await {
@@ -335,39 +335,27 @@ impl Ingest {
                 }
             }
         }
-        let keys: Vec<Key> = {
-            let intake = locked(&self.intake);
-            let looked = intake.get(run_id).map(|run| &run.looked);
-            self.watchdog
-                .rank_keys(run_id)
-                .into_iter()
-                .filter(|key| looked.is_none_or(|looked| !looked.contains(&key.1)))
-                .collect()
-        };
-        if keys.is_empty() {
+        if locked(&self.intake).get(run_id).is_some_and(|run| run.reports_loaded) {
             return true;
         }
-        let results: Vec<_> = futures::stream::iter(keys)
-            .map(|key| async move { (self.load_stored_report(&key).await, key) })
-            .buffer_unordered(RESTORE_CONCURRENCY)
-            .collect()
-            .await;
-        let mut intake = locked(&self.intake);
-        for (result, key) in results {
-            match result {
-                Ok(()) => {
-                    if let Some(run) = intake.get_mut(&key.0) {
-                        run.looked.insert(key.1);
-                    }
-                }
-                Err(error) => crate::say_err!(
-                    "tensorquill-server: the stored report of {} rank {} is read at the next pass: {error}",
-                    key.0,
-                    key.1
-                ),
-            }
+        if let Err(error) = self.load_run_reports(run_id).await {
+            crate::say_err!("tensorquill-server: the stored reports of {run_id} are read at the next pass: {error}");
+            return false;
         }
-        true
+        if let Some(run) = locked(&self.intake).get_mut(run_id) {
+            run.reports_loaded = true;
+            return true;
+        }
+        false
+    }
+
+    async fn load_run_reports(&self, run_id: &str) -> Result<(), crate::storage::Error> {
+        let ranks = self.storage.list_ranks(run_id).await?;
+        futures::stream::iter(ranks.into_iter().filter(|rank| rank_taken(i64::from(*rank))))
+            .map(|rank| async move { self.load_stored_report(&(run_id.to_string(), rank)).await })
+            .buffer_unordered(RESTORE_CONCURRENCY)
+            .try_collect()
+            .await
     }
 
     /// I8: the rank's stored `incidents.json` held for the run state when it has none, if it is a report (the
@@ -400,7 +388,7 @@ impl Ingest {
             return Ok(());
         }
         let _telling = self.telling.read().unwrap_or_else(std::sync::PoisonError::into_inner);
-        if self.watchdog.holds(key) {
+        if locked(&self.intake).contains_key(&key.0) {
             locked(&self.stored).entry(key.clone()).or_insert(Stored {
                 newest,
                 behind_since: None,

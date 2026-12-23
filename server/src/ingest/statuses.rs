@@ -305,7 +305,7 @@ impl Ingest {
     ) -> HashMap<String, String> {
         let mut as_written = HashMap::new();
         for (run_id, status) in statuses {
-            if self.config.judge_intake && !locked(&self.intake).contains_key(&run_id) {
+            if self.config.judge_intake && !locked(&self.intake).get(&run_id).is_some_and(|run| run.reports_loaded) {
                 continue;
             }
             let turn = self.watchdog.status_turn(&run_id);
