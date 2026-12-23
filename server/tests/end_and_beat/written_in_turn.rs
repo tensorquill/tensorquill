@@ -213,8 +213,14 @@ async fn a_repeated_key_cannot_make_a_stored_comparison_unreadable() {
         (reserved, replica.into_bytes()),
         // Written first, the reader put the value its text held in the object's place, or called the body no JSON.
         (reserved, body(format!(r#"{{"{reserved}":"123"}}"#), "null".to_string())),
-        (reserved, body(format!(r#"{{"{reserved}":"x","a":1}}"#), "null".to_string())),
-        (reserved, format!(r#"{{"{reserved}":"{{{}}}"}}"#, top_inner.replace('"', "\\\"")).into_bytes()),
+        (
+            reserved,
+            body(format!(r#"{{"{reserved}":"x","a":1}}"#), "null".to_string()),
+        ),
+        (
+            reserved,
+            format!(r#"{{"{reserved}":"{{{}}}"}}"#, top_inner.replace('"', "\\\"")).into_bytes(),
+        ),
     ] {
         let refusal = ingest.put_cross_rank_text(run, text).await.unwrap_err();
         assert_eq!(refusal.status, 400);
