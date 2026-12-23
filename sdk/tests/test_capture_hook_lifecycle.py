@@ -484,9 +484,11 @@ def test_init_after_the_first_compiled_call_warns_and_says_which_blocks_it_does_
 
 
 def test_init_after_blocks_compiled_one_by_one_were_called_names_the_layers_inside_them_and_reads_the_rest():
-    """With every layer watched and each block compiled on its own and called before `init`, the layers inside
-    the blocks are not read and the head, outside them, is. The record names the missing layers, the reader
-    judges the head and lists the others as not judged, and one warning says it."""
+    """With every layer watched and each block compiled on its own and called before `init`, the head, outside
+    the blocks, is read, and no layer inside a block is left both unread and unnamed. Where PyTorch does not run
+    a hook put on after a block's code was made (2.15), the record names those layers, the reader judges the
+    head and lists the others as not judged, and one warning says it. Where it compiles the block again for the
+    new hook (2.6), they are read, and nothing is named or said."""
     torch._dynamo.reset()
     torch.manual_seed(0)
     model, x = Net(), torch.randn(4, 8)
@@ -503,15 +505,21 @@ def test_init_after_blocks_compiled_one_by_one_were_called_names_the_layers_insi
         session.close()
     records = _steps(session)
     inside = ["blocks.0.0", "blocks.1.0", "blocks.2.0"]
+    read = sorted(records[0]["layers"])
+    named = sorted(records[0].get("layers_not_read", {}))
 
-    assert [sorted(r["layers"]) for r in records] == [["head"]] * 4
-    assert sorted(records[0]["layers_not_read"]) == inside
-    assert len(_late(warned)) == 1
+    assert read in (["head"], [*inside, "head"]) and sorted(read + named) == [*inside, "head"]
+    assert [sorted(r["layers"]) for r in records] == [read] * 4
+    assert all("layers_not_read" not in r for r in records[1:])
+    assert len(_late(warned)) == (1 if named else 0)
     evidence = tensorquill.build_evidence(records)
-    [entry] = [item for item in evidence["not_checked"] if item.get("check") == "layers"]
-    assert entry["coverage"] == "partial" and entry["modules"] == inside
-    assert evidence["kind_checks"]["dead_activations"]["modules_not_judged"] == inside
-    assert evidence["run_state"]["state"] == "degraded"
+    if named:
+        [entry] = [item for item in evidence["not_checked"] if item.get("check") == "layers"]
+        assert entry["coverage"] == "partial" and entry["modules"] == inside
+        assert evidence["kind_checks"]["dead_activations"]["modules_not_judged"] == inside
+        assert evidence["run_state"]["state"] == "degraded"
+    else:
+        assert not [item for item in evidence.get("not_checked", []) if item.get("check") == "layers"]
 
 
 def test_a_model_that_is_read_names_no_block_whatever_was_compiled_before():
