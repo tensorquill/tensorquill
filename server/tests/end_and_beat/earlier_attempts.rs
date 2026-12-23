@@ -870,6 +870,12 @@ async fn enabling_recording_counts_only_ends_from_the_current_job() {
 
 #[tokio::test]
 async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
+    for clock_set_back in [false, true] {
+        retry_missing_a_finished_rank(clock_set_back).await;
+    }
+}
+
+async fn retry_missing_a_finished_rank(clock_set_back: bool) {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
     let storage = Storage::new(store.clone(), "".into());
     let start = || {
@@ -890,9 +896,15 @@ async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
     finished_rank(&ingest, run, 0, 2, RESUMED, 1).await;
     judge_rank(&ingest, run, 0, RESUMED, 1, false).await;
     ingest.write_watchdog().await;
-    let before = storage.read_status(run).await.unwrap().unwrap();
+    let mut before = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(before["missing_ranks"], json!([1]), "{before}");
     assert_eq!(before["run_state"]["state"], "unknown");
+    drop(ingest);
+    if clock_set_back {
+        // The status says an hour later than the clock of the server that starts on it.
+        before["written_at_ms"] = json!(before["written_at_ms"].as_i64().unwrap() + 3_600_000);
+        storage.write_status(run, &before).await.unwrap();
+    }
     let again = start();
     assert_eq!(again.restore_watchdog().await.unwrap(), 1);
     again.write_watchdog().await;

@@ -788,11 +788,23 @@ fn a_rank_with_a_longer_history_must_still_return_for_the_retry() {
     steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
     dog.stream_closed(&key(0), closed(), at(t0, 11));
     assert_eq!(read(&status(&dog, at(t0, 12))), json!(["active", 2, [0], []]));
-    assert_eq!(read(&status(&dog, at(t0, 71))), json!(["degraded", 2, [0], [1]]));
+    let mut partial = status(&dog, at(t0, 71));
+    assert_eq!(read(&partial), json!(["degraded", 2, [0], [1]]));
 
-    steps(&dog, 1, 20, 75_000, Some(2), at(t0, 75));
-    dog.stream_closed(&key(1), closed(), at(t0, 76));
-    assert_eq!(read(&status(&dog, at(t0, 150))), json!(["finished", 2, [0, 1], []]));
+    // A server whose clock is behind the status takes the run up: the rank that returns to it
+    // is first seen before the time the status says, and has still returned.
+    partial["written_at_ms"] = json!(1_000_000);
+    let again = Watchdog::new(config());
+    assert_eq!(again.restore(RUN, &partial, at(t0, 72)), Ok(true));
+    for rank in 0..2 {
+        again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 72));
+    }
+    assert_eq!(read(&status(&again, at(t0, 73))), json!(["degraded", 2, [0], [1]]));
+    for dog in [&dog, &again] {
+        steps(dog, 1, 20, 75_000, Some(2), at(t0, 75));
+        dog.stream_closed(&key(1), closed(), at(t0, 76));
+        assert_eq!(read(&status(dog, at(t0, 150))), json!(["finished", 2, [0, 1], []]));
+    }
 }
 
 #[test]

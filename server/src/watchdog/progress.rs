@@ -264,6 +264,7 @@ impl Progress {
             member: None,
             joined: 0,
             unsized_change: false,
+            returned: None,
             status_ms: 0,
             restarted: None,
             fresh: None,
@@ -307,7 +308,17 @@ impl Progress {
     }
 
     pub(super) fn omitted_at(&self, written_ms: i64) -> bool {
-        self.status_ms == 0 && (1..=written_ms).contains(&self.owner_first_seen_ms())
+        self.status_ms == 0
+            && self.returned != Some(self.owner())
+            && (1..=written_ms).contains(&self.owner_first_seen_ms())
+    }
+
+    /// The order changed while this server held the rank: a newest attempt other than `before`,
+    /// the owner known until then, is a return seen here and not one a status left out.
+    pub(super) fn owner_was(&mut self, before: Option<i64>) {
+        if before.is_some() && self.order.newest() != before {
+            self.returned = self.order.newest();
+        }
     }
 
     pub(super) fn previous_job(&self, latest: u64) -> bool {
@@ -1026,6 +1037,7 @@ impl Progress {
             member,
             joined: u64::from(carry["previous_job"] != true),
             unsized_change: carry["unsized_change"] == true,
+            returned: None,
             sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
             restarted: None,

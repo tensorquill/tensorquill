@@ -481,6 +481,9 @@ pub struct Progress {
     /// The owner replaced a member of the current job with a batch that said no size: whether
     /// that started a retry is known only when a later batch of the same owner says one.
     unsized_change: bool,
+    /// The owner this server itself saw take the rank from an owner it knew: one no status
+    /// written before could have left out, whatever the clocks say.
+    returned: Option<i64>,
     /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
     /// rank taken up from none.
     status_ms: i64,
@@ -815,6 +818,7 @@ impl Watchdog {
                 progress.order = order;
                 progress.order_loaded = true;
                 progress.previous_member(prior_owner);
+                progress.owner_was(prior_owner);
             }
             progress
         }))
@@ -1084,8 +1088,10 @@ impl Watchdog {
         let mut ranks = locked(&self.ranks);
         match ranks.get_mut(key) {
             Some(p) => {
+                let before = p.order.newest();
                 p.order = order;
                 p.order_loaded = true;
+                p.owner_was(before);
             }
             None => {
                 let mut pending = locked(&self.pending_orders);
