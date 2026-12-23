@@ -151,6 +151,40 @@ def test_a_matching_offset_resumes_after_the_accepted_prefix(tmp_path, legacy, g
 
 
 @needs_server
+@pytest.mark.parametrize("offset", ["current", "legacy", "absent"])
+@pytest.mark.parametrize("appended", [300, 50])
+def test_resuming_an_earlier_file_keeps_its_position_among_other_uploads(tmp_path, offset, appended):
+    from test_records_folder_sessions import order, owner, stop
+
+    path, store = tmp_path / f"{RUN}.rank0.jsonl", tmp_path / "store"
+    other = tmp_path / "other" / path.name
+    other.parent.mkdir()
+    prefix = line(RUN, 0, attempt=100)
+    path.write_text(prefix)
+    other.write_text(line(RUN, 1, attempt=200))
+    with Server(store, tmp_path / "state") as server:
+        for upload in (path, other):
+            assert FlightSender(upload, server.endpoint, RUN).close(30)
+        stop(server)
+    assert order(store, RUN) == [100, 200]
+    saved = offset_path(path)
+    if offset == "absent":
+        saved.unlink()
+    elif offset == "legacy":
+        data = json.loads(saved.read_text())
+        del data["attempts"]
+        saved.write_text(json.dumps(data))
+    path.write_text(prefix + line(RUN, 2, attempt=appended))
+    with Server(store, tmp_path / "state") as server:
+        sender = FlightSender(path, server.endpoint, RUN)
+        assert sender.close(30), sender.last_error
+        assert sender.verdicts["stored"] == 1 and sender.verdicts["replayed"] == (offset == "absent")
+        stop(server)
+    assert stored(store, RUN) == [0, 1, 2]
+    assert (order(store, RUN), owner(store, RUN)) == ([100, appended, 200], (200, 1))
+
+
+@needs_server
 @pytest.mark.parametrize("way,archive", [("send_file", [200, 100]), ("send", [200, 100]),
                                           ("send_file", [500, 400]), ("send", [500, 400])])
 def test_an_archive_cannot_end_a_live_trainer_without_heartbeats(tmp_path, way, archive):

@@ -202,6 +202,36 @@ def test_a_session_appended_while_the_server_was_down_comes_after_the_one_it_had
         assert (order(store, "r"), owner(store, "r")) == ([FIRST, SECOND], (SECOND, 149))
 
 
+@pytest.mark.parametrize("resume", [True, False])
+@pytest.mark.parametrize("appended", [300, 50])
+def test_a_folder_keeps_its_place_after_another_file_was_sent(tmp_path, resume, appended):
+    from tensorquill.flight import send_file
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+
+    def read(text):
+        path.write_text(text)
+        with Server(store, tmp_path / "state", records=folder) as server:
+            assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+            stop(server)
+
+    prefix = lines("r", [0], attempt=100)
+    read(prefix)
+    other = tmp_path / "r.rank0.jsonl"
+    other.write_text(lines("r", [1], attempt=200))
+    with Server(store, tmp_path / "state") as server:
+        assert send_file(other, server.endpoint, "r", timeout=30)
+        stop(server)
+    assert order(store, "r") == [100, 200]
+    if not resume:
+        (store / "folder" / "r.rank0.jsonl.json").unlink()
+    read(prefix + lines("r", [2], attempt=appended))
+    assert stored(store, "r") == [0, 1, 2]
+    assert (order(store, "r"), owner(store, "r")) == ([100, appended, 200], (200, 1))
+
+
 def test_a_file_read_again_from_its_start_by_a_server_started_again_keeps_the_sessions_order(tmp_path):
     folder, store = tmp_path / "rec", tmp_path / "store"
     path = two_sessions(folder, "r")

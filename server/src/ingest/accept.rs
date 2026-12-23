@@ -729,16 +729,7 @@ impl Ingest {
 
     /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
     /// before a restart, or before the rank's last end), by the receipts and relocated lines in the attempt's ledger.
-    pub(super) async fn stored_before(
-        &self,
-        key: &Key,
-        attempt: i64,
-        source_id: Option<&str>,
-        began: Option<i64>,
-    ) -> Result<bool, Status> {
-        let (Some(source), Some(began)) = (source_id, began.filter(|began| *began > 0)) else {
-            return Ok(false);
-        };
+    async fn stored_before(&self, key: &Key, attempt: i64, source: &str, began: i64) -> Result<bool, Status> {
         let (run_id, rank) = key;
         let opened = async {
             let writer = Writer::of_this_process(&self.store_id().await?)?;
@@ -799,12 +790,14 @@ impl Ingest {
             if proof.source_id.is_some() && file.source != proof.source_id {
                 file.source.clone_from(&proof.source_id);
                 file.latest = None;
-                if let Some(newest) = order.newest() {
-                    if self
-                        .stored_before(key, newest, file.source.as_deref(), proof.start)
-                        .await?
-                    {
-                        file.latest = Some(newest);
+                // A different file may have added sessions since this offset was saved.
+                // Recover the furthest place reached by this file, just as a replay from zero would.
+                if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
+                    for entry in order.entries.iter().rev() {
+                        if self.stored_before(key, entry.attempt, source, start).await? {
+                            file.latest = Some(entry.attempt);
+                            break;
+                        }
                     }
                 }
             }
