@@ -47,20 +47,35 @@ class Beat:
         self.told.append((reason, step))
 
 
+WRITER_SECONDS = 20.0  # a bound on the wait for the writer's end, so a writer that never ends fails the test
+
+
 @pytest.mark.parametrize("steps,expected", [(0, None), (1, 0), (3, 2)])
 def test_a_stopped_session_tells_its_heartbeat_the_last_step_it_committed(tmp_path, steps, expected):
-    """Fail before the seam: the call gave no step, so the beat carried null even after steps."""
+    """Fail before the seam: the call gave no step, so the beat carried null even after steps.
+
+    The step told is the last one the writer wrote, and the writer is another thread: the newest step stays with
+    the training thread until it is handed over, and a step handed over is not yet in the file. So every step is
+    handed over (`flush`) and the writer is ended behind them and waited for before the stop; the file then holds
+    exactly the steps made, and the beat names the last of them."""
     model = nn.Linear(4, 4)
     opt = torch.optim.SGD(model.parameters(), lr=0.1)
-    session = tensorquill.init(model, run_id="seam-stop", every=1, sink=tensorquill.JsonlSink(tmp_path / "seam.rank0.jsonl"))
+    path = tmp_path / "seam.rank0.jsonl"
+    session = tensorquill.init(model, run_id="seam-stop", every=1, sink=tensorquill.JsonlSink(path))
     try:
         for _ in range(steps):
             opt.zero_grad()
             model(torch.ones(2, 4)).sum().backward()
             opt.step()
+        session.flush()
+        session._queue.put(None)  # the writer's end of queue, behind every step: it writes them all and ends
+        session._worker.join(WRITER_SECONDS)
+        assert not session._worker.is_alive(), "the writer did not end"
         beat = session._sink.heartbeat = Beat()
         session._stop(RuntimeError("the sink failed"), reason="sink_error")
-        assert beat.told == [("sink_error", expected)]  # step 0 is a step; none committed is None
+        stored = [json.loads(line)["step"] for line in path.read_text().splitlines()]
+        assert stored == list(range(steps))  # each step made is in the file, once and in order
+        assert beat.told == [("sink_error", expected)]  # step 0 is a step; none written is None
     finally:
         session.close()
 
