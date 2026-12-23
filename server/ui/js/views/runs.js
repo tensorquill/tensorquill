@@ -136,7 +136,7 @@ async function readRun(run) {
   const [summary, status, listed] = await Promise.all([
     read(apiPath("runs", id)),
     read(apiPath("runs", id, "status"), { missing: true }),
-    read(apiPath("runs", id, "incidents"), { missing: true }),
+    read(apiPath("runs", id, "incidents")),
   ]);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));

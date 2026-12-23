@@ -693,6 +693,29 @@ export const tests = {
     check(line.includes("read again every 5 s while this tab shows"), "before: " + line);
   }),
 
+  "a missing incidents response fails the read on both pages until the server returns an empty list": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "missing-incidents-" + view;
+      const answer = runAnswers(run, { state: "finished" });
+      let missing = true;
+      const asked = page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        return missing && path.endsWith("/incidents") ? NONE : answer(path);
+      });
+      const { shell, main, text } = await atFixedClock(NOW, () => page.open({ view, run }));
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+      if (view === "runs") {
+        equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+        check(text(".failed-read").includes("/incidents answered 404"), text(".failed-read"));
+      } else equal(shell.shown().failures, 1);
+      missing = false;
+      await atFixedClock(NOW + 5000, () => page.until(() => main.querySelector(".stroke-clear"), () => main.textContent));
+      equal(asked.filter((path) => path.endsWith("/incidents")).length, 2);
+      equal(shell.shown().failures, 0);
+      equal(shell.shown().live, false);
+    }
+  }),
+
   "a run whose reads failed is read again on the runs page, though every run is over": onOpenPage(async (page) => {
     let busy = true;
     page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "unread", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
