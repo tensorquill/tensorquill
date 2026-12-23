@@ -43,6 +43,7 @@ What it reads:
   annotated or not, to where it is made. A star import is read as an import of every name it brings: those in the
   module's __all__, or else those with no leading underscore that it makes or hands on. A name bound more than once may
   stand for each thing it is bound to, but one that a function binds to something of the package is its own there.
+  Names assigned as a tuple or a list each stand for their own value, up to a starred one.
   session.loader_pass(loader) is the public call.
 
 Limits, each shown by a case below that passes unseen: a name built at run time; a private name read through
@@ -379,6 +380,18 @@ def _stands_for(node: ast.AST | None, bound: Mapping[str, set[tuple[str, ...]]])
     return {(*owner, name) for owner in owners}
 
 
+def _pairs(target: ast.expr, value: ast.expr | None):
+    """Each target of an assignment with the value it takes: a tuple or a list given a tuple or a list is read item by
+    item, up to a starred one."""
+    if isinstance(target, (ast.Tuple, ast.List)) and isinstance(value, (ast.Tuple, ast.List)):
+        for item, given in zip(target.elts, value.elts):
+            if isinstance(item, ast.Starred) or isinstance(given, ast.Starred):
+                return
+            yield from _pairs(item, given)
+    else:
+        yield target, value
+
+
 def _bindings(
     nodes: Iterable[ast.AST], path: str, around: Mapping[str, set[tuple[str, ...]]] = {}
 ) -> dict[str, set[tuple[str, ...]]]:
@@ -395,11 +408,13 @@ def _bindings(
             for alias, dotted in zip(node.names, _imported_modules(node, path)[1:]):
                 own.setdefault(alias.asname or alias.name, set()).add(dotted)
         elif isinstance(node, (ast.Assign, ast.AnnAssign)):
-            paths = _stands_for(node.value, own) or _stands_for(node.value, around)
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            for target in targets:
-                if paths and isinstance(target, ast.Name):
-                    own.setdefault(target.id, set()).update(paths)
+            # Every value is read before any name is bound, as Python does: a, b = b, a.
+            taken = [(name, _stands_for(value, own) or _stands_for(value, around))
+                     for target in targets for name, value in _pairs(target, node.value)]
+            for name, paths in taken:
+                if paths and isinstance(name, ast.Name):
+                    own[name.id] = own.get(name.id, set()) | paths
     return {**around, **own}
 
 
