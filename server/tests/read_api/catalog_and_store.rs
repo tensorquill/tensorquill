@@ -877,6 +877,13 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
     status("no-range", json!([]));
     object("runs/no-range/rank=3/attempt=1/part-x.parquet");
     object("runs/no-range/rank=4/attempt=1/scalars-1.parquet");
+    status("ledger", json!([]));
+    object("runs/ledger/rank=1/attempt=0/ledger/part-1-1.parquet");
+    object("runs/ledger/rank=2/attempt=0/ledger/scalars-1-1.parquet");
+    status("parts", json!([]));
+    object("runs/parts/rank=1/attempt=0/part-1-1.parquet");
+    object("runs/parts/rank=2/attempt=0/scalars-1-1.parquet");
+    object("runs/parts/rank=3/part-1-1.parquet");
     std::fs::create_dir_all(store_dir.join("runs/empty")).unwrap();
     let local: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&store_dir).unwrap());
     let settings = CatalogConfig {
@@ -903,6 +910,8 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
         "ranks-no-run-has",
         "ranks-named",
         "no-range",
+        "ledger",
+        "parts",
         "empty",
     ] {
         for path in ["", "/ranks", "/incidents"].map(|below| format!("/v1/runs/{run}{below}")) {
@@ -928,8 +937,10 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
     assert_eq!(
         json!(brief),
         json!([
+            ["ledger", 0, null, {}],
             ["no-range", 0, null, {}],
             ["no-rank", 1, 5, {}],
+            ["parts", 3, null, {}],
             ["rank-twice", 1, 5, {}],
             ["ranks-named", 1, 5, {}],
             ["ranks-no-run-has", 1, 5, {}],
@@ -944,6 +955,7 @@ async fn a_store_edited_by_hand_gives_the_same_bytes_on_both_paths() {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread")]
 async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500() {
+    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let store_dir = dir.path().join("store");
     std::fs::create_dir_all(&store_dir).unwrap();
@@ -989,14 +1001,11 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
         "runs/denied/watchdog.json",
         r#"{"written_at_ms": 9, "summary": "active", "ranks": []}"#,
     );
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(
-            store_dir.join("runs/denied/watchdog.json"),
-            std::fs::Permissions::from_mode(0o000),
-        )
-        .unwrap();
-    }
+    std::fs::set_permissions(
+        store_dir.join("runs/denied/watchdog.json"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
     write("runs/shape/rank=0/incidents.json", "[]");
     // A part and a run folder that are links to run-a's.
     let source = std::fs::read_dir(store_dir.join("runs/run-a/rank=0/attempt=1"))
@@ -1013,6 +1022,11 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
         r#"{"written_at_ms": 6, "summary": "active", "ranks": [{"rank": 0}]}"#,
     );
     std::os::unix::fs::symlink(store_dir.join("runs/run-a"), store_dir.join("runs/linked")).unwrap();
+    let attempt = store_dir.join("runs/ledger/rank=0/attempt=1");
+    let ledger = attempt.join("ledger");
+    std::fs::create_dir_all(&ledger).unwrap();
+    std::fs::copy(&source, attempt.join(source.file_name().unwrap())).unwrap();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o000)).unwrap();
     let settings = CatalogConfig {
         setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
         ..CatalogConfig::default()
@@ -1029,8 +1043,13 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
         listen(Api::new(config(), local.clone(), "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader()))))
             .await;
     let plain = listen(Api::new(config(), local.clone(), "".into())).await;
+    for address in [indexed, plain] {
+        let (status, body) = get(address, "/v1/runs/ledger").await;
+        assert_eq!(status, 200, "{body}");
+        assert_eq!(body["ranks"][0]["rank"], 0);
+    }
     let mut paths = vec!["/v1/runs".to_string()];
-    for run in ["broken", "linkpart", "linked", "skipped", "shape", "floaty"] {
+    for run in ["broken", "linkpart", "linked", "skipped", "shape", "floaty", "ledger"] {
         for rest in [
             "",
             "/status",
@@ -1051,6 +1070,7 @@ async fn unreadable_store_content_gives_the_same_bytes_on_both_paths_and_no_500(
             assert!(from_store.1.contains("store_unavailable"), "{path}: {from_store:?}");
         }
     }
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o700)).unwrap();
     for path in [
         "/v1/runs/broken/status",
         "/v1/runs/broken/ranks/0/report",

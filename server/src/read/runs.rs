@@ -301,7 +301,7 @@ impl StoreReader {
         let held: Vec<(i32, bool)> = futures::stream::iter(unlisted)
             .map(|rank| async move {
                 let dir = self.rank_dir(run_id, rank);
-                let objects = self.list_all(&dir).await?;
+                let objects = self.list_rank(&dir).await?;
                 let files = objects.iter().any(|object| {
                     let name = object.location.filename().unwrap_or_default();
                     (name.starts_with("part-") && name_steps(&object.location).is_some())
