@@ -45,14 +45,25 @@ pub fn status_key(status: &Value) -> String {
 /// server). Where the newest says no size, or one that does not cover its own rank, the size is the largest any rank
 /// last said and every rank is judged, as for every run until Dec 22, 2026.
 fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
-    let again = started_again(members);
+    let retry = started_again(members);
+    let again = retry.map(|(p, replaced)| (p.owner(), replaced));
     // A clean end of the job that was replaced cannot finish even an in-range rank of this one.
     // After a restart an omitted rank can come back from its stored parts or beat file, without its close.
     let written = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0);
     let prior_close = |p: &Progress| {
         let omitted = p.status_ms == 0 && (1..=written).contains(&p.owner_first_seen_ms());
         (p.stream == Stream::Finished || omitted)
-            && again.is_some_and(|(newest, replaced)| p.owner().abs_diff(replaced) < p.owner().abs_diff(newest))
+            && retry.is_some_and(|(current, _)| {
+                // Rank clocks need not agree. Use the server's order and allow members
+                // already on the same retry to close before its last rank arrives.
+                let before = p.owner_first_seen_ms() < current.owner_first_seen_ms()
+                    || p.last_change < current.created
+                    || omitted && p.owner_first_seen_ms() == current.owner_first_seen_ms();
+                before
+                    && (p.order.entries.len() < current.order.entries.len()
+                        || p.world_size
+                            .is_some_and(|old| old > 1 && Some(old) != current.world_size))
+            })
     };
     let newest = members
         .iter()
@@ -93,16 +104,16 @@ fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Pr
 /// The attempt of the run that was started again last, and the one it replaced, on a rank its own size covers. A world
 /// of one does not count: processes that share no process group each say it, and one of them started again alone leaves
 /// the same files as a larger job started again on one rank. The others may be training, so they are judged.
-fn started_again(members: &[(i32, &Progress)]) -> Option<(i64, i64)> {
+fn started_again<'a>(members: &[(i32, &'a Progress)]) -> Option<(&'a Progress, i64)> {
     let covered = members
         .iter()
         .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| own > 1 && *rank < own));
     covered
         .filter_map(|(_, p)| match p.order.entries.as_slice() {
-            [.., replaced, newest] => Some((newest.first_seen_ms, newest.attempt, replaced.attempt)),
+            [.., replaced, newest] => Some(((newest.first_seen_ms, newest.attempt), *p, replaced.attempt)),
             _ => None,
         })
-        .max()
+        .max_by_key(|(key, _, _)| *key)
         .map(|(_, newest, replaced)| (newest, replaced))
 }
 

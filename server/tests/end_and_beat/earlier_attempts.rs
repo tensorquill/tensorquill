@@ -587,20 +587,22 @@ async fn a_smaller_job_keeps_the_incident_of_an_earlier_rank_after_eviction() {
     let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "earlier-spike");
     let storage = Storage::new(store.clone(), "".into());
     let ingest = with_judge(&store);
-    for rank in 0..2 {
-        finished_rank(&ingest, run, rank, 2, ATTEMPT, 0).await;
-        judge_rank(&ingest, run, rank, ATTEMPT, 0, rank == 1).await;
+    for rank in 0..4 {
+        finished_rank(&ingest, run, rank, 4, ATTEMPT, 0).await;
+        judge_rank(&ingest, run, rank, ATTEMPT, 0, rank == 3).await;
     }
-    finished_rank(&ingest, run, 0, 1, RESUMED, 1).await;
-    judge_rank(&ingest, run, 0, RESUMED, 1, false).await;
+    for rank in 0..2 {
+        finished_rank(&ingest, run, rank, 2, RESUMED, 1).await;
+        judge_rank(&ingest, run, rank, RESUMED, 1, false).await;
+    }
     ingest.write_watchdog().await;
     let before = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(before["run_state"]["state"], "unhealthy");
     assert!(!ingest.watchdog_statuses().contains_key(run));
-    let comparison = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null});
+    let comparison = json!({"duplicate_batches":null,"ranks_compared":[0,1],"replica":null});
     ingest.put_cross_rank(run, comparison).await.unwrap();
     let after = storage.read_status(run).await.unwrap().unwrap();
-    assert_eq!(after["ranks"].as_array().unwrap().len(), 1);
+    assert_eq!(after["ranks"].as_array().unwrap().len(), 2);
     assert_eq!(after["run_state"]["state"], "unhealthy");
 }
 
