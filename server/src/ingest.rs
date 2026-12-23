@@ -74,11 +74,9 @@
 //! offset 0 it is the store question, after rows it is acknowledged to the rows' end), and the end counts
 //! only once the request has ended without error and the rank's rows are stored: then the watchdog is
 //! told the stream closed with its end, or, for a stream that declared it and sent none, as a dropped
-//! stream (`watchdog::StreamClose`). A sender older than the keys is read as before. Neither key ever
-//! refuses a batch: the metadata is read and checked as the base reads it, with neither key known to that
-//! pass, and the two keys are read after in passes of their own whose failure refuses nothing
-//! ([`end_keys`]: an `end_version` that cannot be read declares the end message, a `rank_end` that cannot be
-//! read is no end).
+//! stream (`watchdog::StreamClose`). A sender older than the keys is read as before. The end keys
+//! are read separately after the batch is taken so that they cannot refuse it ([`end_keys`]).
+//! An unreadable `end_version` declares an end. An unreadable `rank_end` or `file_end_attempt` is no end.
 //!
 //! The folder route's reader (`--records`, lane FR-2) hands the server what it reads from a records
 //! folder through entries that do what a stream's do: [`FolderRows`] for a rank's rows, and
@@ -300,7 +298,7 @@ struct Heartbeat {
 }
 
 #[derive(Deserialize)]
-struct BatchMetadata {
+struct BatchMetadata<'a> {
     schema_version: i64,
     run_id: String,
     rank: i32,
@@ -314,8 +312,8 @@ struct BatchMetadata {
     ///
     /// This struct must never refuse unknown keys: a key added here later is how a newer
     /// sender keeps working with this server.
-    #[serde(default)]
-    run_manifest: Option<Box<serde_json::value::RawValue>>,
+    #[serde(default, borrow)]
+    run_manifest: Option<&'a serde_json::value::RawValue>,
     /// The attempt of the session whose process sends this stream (contract 1, senders from
     /// Nov 19, 2026 on): a claim, as a heartbeat's `attempt` is. It attributes the stream to that
     /// attempt, and an attempt first seen in this stream's rows is placed just before it.
@@ -324,12 +322,9 @@ struct BatchMetadata {
     /// An upload of a records file. Its rows give file order, never a process claim.
     #[serde(default)]
     file_replay: bool,
-    /// The session a file's end marker belongs to, never a claim.
-    #[serde(default)]
-    file_end_attempt: Option<i64>,
     /// A bounded group of session IDs further on in a replay. Only an existing entry can anchor the prefix.
-    #[serde(default)]
-    file_before: Option<Box<serde_json::value::RawValue>>,
+    #[serde(default, borrow)]
+    file_before: Option<&'a serde_json::value::RawValue>,
     /// Where the batch begins in the sender's file (senders from wave AE on; RS10). A claim, read
     /// only to name a refused batch's bytes when the server knows nothing of where they began (see
     /// `Ingest::confirm_refusal`); never an acknowledgement and never a position the server keeps.
@@ -1425,7 +1420,7 @@ const MALFORMED_BATCH: &str = "a malformed record batch, which the Arrow IPC rea
 
 /// A batch's `app_metadata`, read and checked against the stream's run and rank: a version this
 /// server does not read, or another run or rank than the descriptor's, refuses the stream.
-fn batch_metadata(key: &Key, app_metadata: &[u8]) -> Result<BatchMetadata, Status> {
+fn batch_metadata<'a>(key: &Key, app_metadata: &'a [u8]) -> Result<BatchMetadata<'a>, Status> {
     let metadata: BatchMetadata = serde_json::from_slice(app_metadata).map_err(|error| {
         match integer_over(app_metadata, "world_size", crate::watchdog::world_size_taken) {
             Some(world_size) => world_refused(world_size),

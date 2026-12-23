@@ -226,6 +226,43 @@ async fn an_end_that_cannot_be_read_is_no_end() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_end_for_an_unreadable_or_different_attempt_keeps_the_rows_without_closing_the_rank() {
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), config()).await;
+    for (run, attempt, finished) in [
+        ("file-end-invalid", json!("invalid"), false),
+        ("file-end-undeclared", json!("invalid"), false),
+        ("file-end-other", json!(ATTEMPT + 1), false),
+        ("file-end-matching", json!(ATTEMPT), true),
+    ] {
+        let mut keys = v3_keys(run, 0, &(0..1), 10);
+        keys["file_replay"] = json!(true);
+        if run != "file-end-undeclared" {
+            keys["end_version"] = json!(1);
+        }
+        keys["rank_end"] = json!({"state": "closed", "outcome": "closed"});
+        keys["file_end_attempt"] = attempt;
+        let (acks, ended) = put(
+            &server.address,
+            messages(run, batch(run, 0..1), &keys.to_string(), true),
+        )
+        .await;
+        assert!(ended.is_none(), "{run}: refused {ended:?}");
+        assert_eq!(acks, [10], "{run}");
+        assert_eq!(stored_steps(dir.path(), run), [0], "{run}");
+        let got = closed_entry(&server, run).await;
+        assert_eq!(got["attempt"], ATTEMPT, "{run}: {got}");
+        let (state, end) = if finished {
+            ("finished", "closed")
+        } else {
+            ("reconnecting", "without_notice")
+        };
+        assert_eq!(got["state"], state, "{run}: {got}");
+        assert_eq!(got["ended"]["state"], end, "{run}: {got}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_end_version_of_any_value_but_null_declares_the_end_message() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path(), config()).await;

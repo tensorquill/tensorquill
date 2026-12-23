@@ -360,7 +360,8 @@ mod tests {
             let rows = proved(&reader.next().unwrap().unwrap(), 0, 10);
             let mut metadata = v3_metadata("r", 0, 0, 10, 1);
             metadata["source_id"] = json!(source.repeat(64));
-            let metadata = batch_metadata(&key, metadata.to_string().as_bytes()).unwrap();
+            let text = metadata.to_string();
+            let metadata = batch_metadata(&key, text.as_bytes()).unwrap();
             ingest.accept(&key, rows, &metadata, &ack, None).await.unwrap();
         }
         assert_eq!(ingest.buffer(&key).lock().await.owed.len(), 2, "one a file");

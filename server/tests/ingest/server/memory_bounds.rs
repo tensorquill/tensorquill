@@ -265,7 +265,17 @@ async fn check_order_charge(batch: RecordBatch, dropped: usize) {
 
 #[tokio::test]
 async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
-    check_ledger_charge(batch_with(0, [0], &"y".repeat(1 << 20)), false).await;
+    check_ledger_charge(batch_with(0, [0], &"y".repeat(1 << 20)), false, "future_key").await;
+}
+
+#[tokio::test]
+async fn a_pending_ledger_keeps_one_copy_of_replay_metadata() {
+    check_ledger_charge(batch(0, [0]), false, "file_before").await;
+}
+
+#[tokio::test]
+async fn a_pending_ledger_keeps_one_copy_of_the_run_manifest() {
+    check_ledger_charge(batch(0, [0]), false, "run_manifest").await;
 }
 
 fn wide_attempts(rows: &[(i64, i64)], bytes: usize) -> RecordBatch {
@@ -276,22 +286,22 @@ fn wide_attempts(rows: &[(i64, i64)], bytes: usize) -> RecordBatch {
 
 #[tokio::test]
 async fn a_ledger_between_attempts_keeps_the_rest_of_the_message_charged() {
-    check_ledger_charge(wide_attempts(&[(1, 0), (2, 0), (3, 0)], 1 << 20), false).await;
+    check_ledger_charge(wide_attempts(&[(1, 0), (2, 0), (3, 0)], 1 << 20), false, "future_key").await;
 }
 
 #[tokio::test]
 async fn the_first_copy_waits_for_space_in_the_quota() {
-    check_ledger_charge(wide_attempts(&[(1, 1), (2, 0), (2, 1)], 1 << 20), true).await;
+    check_ledger_charge(wide_attempts(&[(1, 1), (2, 0), (2, 1)], 1 << 20), true, "future_key").await;
 }
 
 #[tokio::test]
 async fn filtered_rows_wait_for_space_in_the_quota() {
-    check_ledger_charge(wide_attempts(&[(1, 0), (1, 1), (1, 2)], 1 << 20), true).await;
+    check_ledger_charge(wide_attempts(&[(1, 0), (1, 1), (1, 2)], 1 << 20), true, "future_key").await;
 }
 
 /// A keep-alive confirms read-ahead has returned the receive permits. Compare the live allocations
 /// on this runtime before and after the write, allowing less than half a row for transport overhead.
-async fn check_ledger_charge(batch: RecordBatch, fill_first: bool) {
+async fn check_ledger_charge(batch: RecordBatch, fill_first: bool, key: &str) {
     const EACH: usize = 1 << 20;
     let store = TestStore::new();
     store.knobs.hold_ledgers.store(true, Ordering::SeqCst);
@@ -308,7 +318,7 @@ async fn check_ledger_charge(batch: RecordBatch, fill_first: bool) {
         put.send(wide_attempts(&[(1, 0)], EACH * 17 / 2), 5).await;
         until("the first row held", || server.ingest.held(RUN, 0).is_some()).await;
     }
-    let metadata = json!({"run_id": RUN, "rank": 0, "end_byte_offset": 10, "future_key": "x".repeat(EACH)});
+    let metadata = json!({"run_id": RUN, "rank": 0, "end_byte_offset": 10, (key): "x".repeat(EACH)});
     put.send_with_metadata(batch, metadata.to_string()).await;
     until("the ledger to wait", || {
         store

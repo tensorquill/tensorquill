@@ -105,7 +105,7 @@ impl Ingest {
         &self,
         key: &Key,
         batch: RecordBatch,
-        metadata: &BatchMetadata,
+        metadata: &BatchMetadata<'_>,
         ack: &AckSender,
         file: Option<&mut FileOrder>,
     ) -> Result<(), Status> {

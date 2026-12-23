@@ -13,49 +13,55 @@ use crate::watchdog::RankEnd;
 /// The end message's keys of one batch's metadata (the folder route's page, section 9; senders from lane
 /// FR-3 on): whether it declares the end message (`end_version`, on every batch of a stream that sends its
 /// rank's end at its close), and the rank's end it carries (`rank_end`, on the empty last batch of the
-/// sender's own close, [`RankEnd::from_end_message`]).
+/// sender's own close, [`RankEnd::from_end_message`]) and the attempt a file end belongs to.
 ///
-/// Read in passes of their own, after the metadata was read and checked as the base reads it
-/// (`batch_metadata`, which knows neither key), so that no value of either refuses a batch the base takes:
-/// a failure here refuses nothing. First both keys at once; when that fails (a lone surrogate escape or
-/// bytes that are not UTF-8 in a string, a number past the float range, a key given twice: anything in
-/// them serde_json refuses to read, which the base passes over under an unknown key), each key alone:
+/// Read after `batch_metadata` so that a failure here refuses nothing. First read the keys together.
+/// If serde_json rejects a value or a duplicate key, read the declaration separately from the end.
 /// - an `end_version` that cannot be read declares the end message: the key is there and not null, and
 ///   only a sender of the end message writes it. So that stream's clean close with no end that can be
 ///   read is a dropped stream (`without_notice`), never `finished`: less than the run may be, never more.
-/// - a `rank_end` that cannot be read is no end, as one that can be read and is not an end.
+/// - an unreadable `rank_end` or `file_end_attempt` is no end.
 ///
-/// An `end_version` of any value but null declares it; null and an absent key do not.
-pub(super) fn end_keys(app_metadata: &[u8]) -> (bool, Option<RankEnd>) {
+/// A non-null `end_version` or `file_end_attempt` declares an end, even if the attempt cannot be read.
+pub(super) fn end_keys(app_metadata: &[u8]) -> (bool, Option<RankEnd>, Option<i64>) {
     #[derive(Deserialize)]
     struct Both {
         #[serde(default)]
         end_version: Option<Lenient>,
         #[serde(default)]
         rank_end: Option<EndObject>,
+        #[serde(default)]
+        file_end_attempt: Option<i64>,
     }
     #[derive(Deserialize)]
     struct Version {
         #[serde(default)]
         end_version: Option<Lenient>,
+        #[serde(default)]
+        file_end_attempt: Option<serde::de::IgnoredAny>,
     }
     #[derive(Deserialize)]
     struct End {
         #[serde(default)]
         rank_end: Option<EndObject>,
+        #[serde(default)]
+        file_end_attempt: Option<i64>,
     }
     let end = |object: Option<EndObject>| match object {
         Some(EndObject(Some(fields))) => RankEnd::from_end_message(&serde_json::Value::Object(fields)),
         _ => None,
     };
     if let Ok(both) = serde_json::from_slice::<Both>(app_metadata) {
-        return (both.end_version.is_some(), end(both.rank_end));
+        let declared = both.end_version.is_some() || both.file_end_attempt.is_some();
+        return (declared, end(both.rank_end), both.file_end_attempt);
     }
-    let declared = serde_json::from_slice::<Version>(app_metadata).map_or(true, |keys| keys.end_version.is_some());
-    let rank_end = serde_json::from_slice::<End>(app_metadata)
-        .ok()
-        .and_then(|keys| end(keys.rank_end));
-    (declared, rank_end)
+    let declared = serde_json::from_slice::<Version>(app_metadata).map_or(true, |keys| {
+        keys.end_version.is_some() || keys.file_end_attempt.is_some()
+    });
+    match serde_json::from_slice::<End>(app_metadata) {
+        Ok(keys) => (declared, end(keys.rank_end), keys.file_end_attempt),
+        Err(_) => (declared, None, None),
+    }
 }
 
 /// A value of a batch's end keys, read whatever it is: a scalar kept, an array or object consumed
