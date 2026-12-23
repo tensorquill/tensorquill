@@ -361,22 +361,81 @@ async fn a_failed_case_check_must_be_retried_before_writing_runs() {
     assert!(first.unwrap_err().to_string().contains("temporary read error"));
 }
 
-#[tokio::test]
-async fn a_stream_that_stored_nothing_leaves_its_folder_free() {
-    let store = Arc::new(Folding::default());
-    let server = started_with(
-        store.clone(),
+async fn unwatched(store: Arc<dyn ObjectStore>) -> TestServer {
+    started_with(
+        store,
         IngestConfig {
             watchdog_interval: Duration::ZERO,
             ..manual()
         },
     )
-    .await;
+    .await
+}
+
+#[tokio::test]
+async fn a_stream_that_stored_nothing_leaves_its_folder_free() {
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
     assert!(open(&server, 0).await.finish().await.is_empty());
     assert!(run_folders(&(store.clone() as Arc<dyn ObjectStore>)).await.is_empty());
     send(&server, OTHER, 0..1).await.unwrap();
     assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
     assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
+}
+
+#[tokio::test]
+async fn only_the_last_empty_stream_releases_the_name_even_on_disconnect() {
+    let server = unwatched(Arc::new(Folding::default())).await;
+    let first = open(&server, 0).await;
+    let sender = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let address = server.address.clone();
+    let _second = sender
+        .spawn(async move { open_at(&address, RUN, 1, None).await })
+        .await
+        .unwrap();
+    until("both descriptors", || server.ingest.messages_received() == 2).await;
+    assert!(first.finish().await.is_empty());
+    assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    let errors = server.ingest.stream_errors();
+    sender.shutdown_background();
+    until("the second stream to disconnect", || {
+        server.ingest.stream_errors() > errors
+    })
+    .await;
+    send(&server, OTHER, 0..1).await.unwrap();
+}
+
+#[tokio::test]
+async fn an_empty_close_cannot_release_a_heartbeat_or_another_streams_write() {
+    for heartbeat in [false, true] {
+        let server = unwatched(Arc::new(Folding::default())).await;
+        let empty = open(&server, 0).await;
+        until("the empty stream to open", || server.ingest.messages_received() == 1).await;
+        if heartbeat {
+            beat(&server, RUN).await.unwrap();
+        } else {
+            send(&server, RUN, 0..1).await.unwrap();
+        }
+        assert!(empty.finish().await.is_empty());
+        assert!(send(&server, OTHER, 0..1).await.unwrap_err().contains(RUN));
+    }
+}
+
+#[tokio::test]
+async fn a_rejected_batch_with_no_run_data_leaves_its_name_free() {
+    let store = Arc::new(Folding::default());
+    let server = unwatched(store.clone()).await;
+    let mut rejected = open(&server, 0).await;
+    rejected
+        .send_with_metadata(batch(0, 0..1), "bad metadata".to_string())
+        .await;
+    assert_eq!(rejected.ack().await, Err(Code::InvalidArgument));
+    assert!(run_folders(&(store as Arc<dyn ObjectStore>)).await.is_empty());
+    send(&server, OTHER, 0..1).await.unwrap();
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
