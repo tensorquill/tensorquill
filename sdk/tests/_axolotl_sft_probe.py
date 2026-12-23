@@ -38,6 +38,8 @@ def compiler_log(trace):
     from importlib import import_module
     from unittest.mock import patch
 
+    from torch._dynamo.exc import Unsupported
+
     frame = import_module("torch._dynamo.convert_frame")
     guards = import_module("torch._dynamo.guards")
     format_error = frame.format_error_msg
@@ -46,7 +48,8 @@ def compiler_log(trace):
 
     def report(error, code, *args, **kwargs):
         message = format_error(error, code, *args, **kwargs)
-        failures.append((type(error).__name__, str(error), message, code.co_filename,
+        kind = "Unsupported" if type(error) is Unsupported else str(type(error))
+        failures.append((kind, str(error), message, code.co_filename,
                          code.co_firstlineno, code.co_name))
         return message
 
@@ -452,7 +455,7 @@ def compare(off, on):
 
 
 def suite(root, *, cuda=False, compile_only=False):
-    from test_axolotl_sft_lora import FAULTS, check_graphs, check_restart, check_returns
+    from test_axolotl_sft_lora import FAULTS, check_frames, check_graphs, check_restart, check_returns
 
     def arm(name, mode, **options):
         trace = launch(root, name, mode, cuda=cuda, **options)
@@ -508,8 +511,9 @@ def suite(root, *, cuda=False, compile_only=False):
     compare(normal, normal_on)
     for key in ("weights", "gradients", "states", "batches"):
         same(normal[key], first[key])
-    for trace in (first, again, captured, restored):
-        check_graphs(trace)
+    check_graphs(first, again, captured, restored)
+    for trace in (padded, normal, normal_on):
+        assert check_frames(trace) == first["suppressed"]
     print("Inductor numerical and shape controls passed")
 
 

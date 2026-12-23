@@ -1,6 +1,7 @@
 """CPU contracts for the optional Axolotl CLI exercise in _axolotl_sft_probe.py."""
 
 import copy
+from importlib import import_module
 import json
 from pathlib import Path
 import runpy
@@ -287,10 +288,44 @@ def check_returns(trace):
                    for call, graph, shapes in trace["returned"]), "missing compiled training shape"
 
 
-def check_graphs(trace):
-    check_returns(trace)
+def check_frames(trace):
     frames = trace["frames"]
-    assert frames["total"] == frames["ok"] > 0, ("not all frames converted", frames)
+    failures = trace.get("suppressed", [])
+    assert frames["total"] == frames["ok"] + len(failures) and frames["ok"] > 0, (
+        "not all frames converted", frames)
+    if not failures:
+        return failures
+
+    gradient = "requires_grad_() intermediate leaked as output"
+    generator = "Attempt to trace generator"
+    expected = [
+        ("peft.peft_model", 2390, "forward", gradient),
+        ("peft.peft_model", 1034, "_enable_peft_forward_hooks", generator),
+        ("peft.tuners.lora.model", 557, "_enable_peft_forward_hooks", generator),
+        ("transformers.utils.generic", 1157, "wrapper", gradient),
+        ("transformers.utils.output_capturing", 326, "wrapper", "Reconstruction failure"),
+    ]
+    assert len(failures) == len(expected)
+    for failure, (module, line, function, reason) in zip(failures, expected, strict=True):
+        kind, cause, stack, source, first, name = failure
+        assert (kind, source, first, name) == ("Unsupported", import_module(module).__file__, line, function)
+        assert cause.partition("\n")[0] == reason
+        if reason == "Reconstruction failure":
+            assert "Developer debug context: DictIterator()" in cause
+        assert stack.startswith(f"WON'T CONVERT {function} {source} line {line} ")
+        assert "Traceback (most recent call last):" in stack and "tensorquill" not in (cause + stack).lower()
+    return failures
+
+
+def check_graphs(first, *controls):
+    check_returns(first)
+    failures = check_frames(first)
+    if failures:
+        assert len(controls) == 3, "native skips require two off runs, capture and restored shapes"
+    for trace in controls:
+        check_returns(trace)
+        assert check_frames(trace) == failures
+        assert trace["frames"] == first["frames"]
 
 
 def graph_trace():
