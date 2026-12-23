@@ -499,6 +499,58 @@ def test_an_internal_of_the_batch_plan_counts_whatever_it_is_called_and_whoever_
     assert plan_uses(sources)[path] == {name: [line]}
 
 
+@pytest.mark.parametrize(
+    "data", ["def loader_plan(session): ...\ndef end_loader_pass(session, key): ...\n", ""],
+    ids=["data has them", "data has them no more"])
+@pytest.mark.parametrize(
+    "exports",
+    [
+        "plan = data.loader_plan\nended = data.end_loader_pass\n",
+        "plan: object = data.loader_plan\nended: object = data.end_loader_pass\n",
+        'plan = getattr(data, "loader_plan")\nended = getattr(data, "end_loader_pass", None)\n',
+        'plan: object = getattr(data, "loader_plan")\nended: object = getattr(data, "end_loader_pass", None)\n',
+    ],
+    ids=["plain", "annotated", "getattr", "annotated getattr"],
+)
+def test_the_plan_helpers_of_data_count_however_the_core_exports_them_and_once_data_has_them_no_more(exports, data):
+    path = "integrations/accelerator.py"
+    added = {"relay.py": "from . import data\n" + exports, "data.py": data}
+    sources, line = _appended(path, "from ..relay import plan, ended", added)
+    assert plan_uses(sources) == {path: {"loader_plan": [line], "end_loader_pass": [line]}}
+
+
+@pytest.mark.parametrize(
+    ("text", "name"),
+    [
+        ("from ..relay import count", "rows_of"),
+        ("from ..relay import note", "BatchNote"),
+        ("from ..again import kept", "loader_plan"),
+        ("from .. import data; here: object = data; here.loader_plan", "loader_plan"),
+        ('import tensorquill as tq; here = getattr(tq, "data"); here.loader_plan', "loader_plan"),
+    ],
+    ids=["annotated by the core", "getattr by the core", "one after the other", "the module annotated",
+         "the module by getattr"],
+)
+def test_an_annotated_assignment_and_a_literal_getattr_are_followed_like_a_plain_assignment(text, name):
+    path = "integrations/accelerator.py"
+    sources, line = _appended(path, text, {
+        "relay.py": "from . import _batch_plan, data\ncount: object = _batch_plan.rows_of\n"
+        'note = getattr(_batch_plan, "BatchNote")\nsame: object = data.loader_plan\n',
+        "again.py": 'from . import relay\nkept = getattr(relay, "same")\n',
+    })
+    assert plan_uses(sources) == {path: {name: [line]}}
+
+
+def test_public_names_exported_the_same_ways_and_a_frameworks_own_are_no_internals_of_the_batch_plan():
+    sources, _ = _appended(
+        "integrations/accelerator.py",
+        'from ..relay import info, tap, later; own: object = getattr(trainer, "loader_plan", None); own.rows_of',
+        {"relay.py": 'from . import data\ninfo: object = data.dataset_info\ntap = getattr(data, "tap_sampler")\n'
+         "later: object\n"},
+    )
+    assert plan_uses(sources) == {}
+
+
 def test_public_calls_are_no_internals_of_the_batch_plan_and_a_wrapper_of_the_core_passes_unseen():
     path = "integrations/accelerator.py"
     sources, _ = _appended(
