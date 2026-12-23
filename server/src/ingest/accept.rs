@@ -734,7 +734,8 @@ impl Ingest {
         let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
         if let Some((file, proof)) = file {
-            if file.source != proof.source_id {
+            // A batch skipping an entire line or member has no source. It is still the same file.
+            if proof.source_id.is_some() && file.source != proof.source_id {
                 file.source.clone_from(&proof.source_id);
                 file.latest = None;
                 if let Some(newest) = order.newest() {

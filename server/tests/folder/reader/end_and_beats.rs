@@ -1000,3 +1000,56 @@ async fn withdrawing_a_refused_end_parks_the_reader_until_the_next_marker() {
     .await;
     run.abort();
 }
+
+/// A skipped line between sessions does not start a fresh search for the suffix.
+#[tokio::test]
+async fn a_replacement_reads_ahead_only_once_even_with_skipped_lines_between_sessions() {
+    static STAMPS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir(&records).unwrap();
+    let path = records.join("fr-back.rank0.jsonl");
+    let tail = records_line("fr-back", 100, 9);
+    std::fs::write(&path, &tail).unwrap();
+    order_after_reading(&records, "fr-back", 100, &store, &store).await;
+    let mut text = String::new();
+    for attempt in 300..306 {
+        text.push_str(&records_line("fr-back", attempt, 0));
+        text.push_str(&"x".repeat(200));
+        text.push('\n');
+    }
+    std::fs::write(&path, text + &tail).unwrap();
+    let mut f = Follower::new(
+        RankKey {
+            run_id: "fr-back".into(),
+            rank: 0,
+        },
+        records_name("fr-back.rank0.jsonl").unwrap(),
+        records,
+        Arc::new(Fr4Sink::new(ingest_on(&store, 1))),
+        Arc::new(OffsetStore::local(&store).unwrap()),
+        shared(),
+        ReadConfig {
+            stamp: |meta| {
+                STAMPS.fetch_add(1, Ordering::SeqCst);
+                tensorquill_server::folder::file_stamp(meta)
+            },
+            batch_bytes: 128,
+            max_line_bytes: 128,
+            ..read_config(1)
+        },
+        Progress::default(),
+        None,
+    );
+    for _ in 0..13 {
+        assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    }
+    assert_eq!(f.read_to(), size(&path));
+    assert_eq!(order_kept(&store, "fr-back").await, [300, 301, 302, 303, 304, 305, 100]);
+    // One open at startup, one per pass, and at most one for the unread suffix.
+    assert!(
+        STAMPS.load(Ordering::SeqCst) <= 15,
+        "{} opens",
+        STAMPS.load(Ordering::SeqCst)
+    );
+}
