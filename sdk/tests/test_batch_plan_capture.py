@@ -1158,6 +1158,78 @@ def test_halves_at_the_one_place_of_a_stream_s_batch_prove_no_end(tmp_path, work
     assert (held["grouping"], held["units"]) == found
 
 
+@pytest.mark.parametrize("cut", [False, True], ids=["taken back", "cut in its commit"])
+@pytest.mark.parametrize("first,last,proven", [
+    ([[0, 1]], [[2]], True),
+    ([[0, 1]], [[2], [2]], True),
+    ([[0, 1]], [[None], [2]], True),
+    ([[0, 1]], [[1], [2]], True),
+    ([[0, 1]], [[None], [1], [2]], True),
+    ([[None, 1], [0, 1]], [[2]], True),
+    ([[0, 1]], [[2], [None]], False),
+    ([[None, 1]], [[2], [2]], False),
+    ([[None, 1]], [[None], [2]], False),
+    ([[0, 0]], [[2], [2]], False),
+], ids=["no retry", "same place again", "missing", "repeated", "missing, then repeated", "missing in the first update",
+        "missing in the retry", "recorded missing", "recorded missing, then missing", "recorded repeated"])
+def test_a_refused_place_costs_a_stream_its_end_only_where_its_step_is_recorded(tmp_path, monkeypatch, first, last,
+                                                                                proven, cut):
+    """Ten rows by four: the short last batch shows that the stream ran out, but only while the places are in order.
+    Each update is tried with each of its lists of places, and every try but the last is taken back. A place missing or
+    repeated in one of those costs nothing. One in a recorded step costs the pass its end, whatever is taken back after
+    it, until the loop says that the loader ran out."""
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt
+
+    for exhausted in (False, True):
+        path = tmp_path / str(exhausted) / "plan.rank0.jsonl"
+        path.parent.mkdir()
+        _, session = start({**FLUSH, "rows": 8}, sink=tq.JsonlSink(path))
+        loader = DataLoader(Texts(10), batch_size=4)
+        passed, batches = session.loader_pass(loader), list(loader)
+        for drawn, tries in ((batches[:2], first), (batches[2:], last)):
+            for number, places in enumerate(tries, 1):
+                for batch, place in zip(drawn, places):
+                    passed.data(inputs=batch, batch_index=place)
+                if number == len(tries):
+                    session.step()
+                elif cut:
+                    with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+                        patched.setattr(session, "_commit_scalars", interrupted)
+                        session.step()
+                else:
+                    session._step_account.take_back_step()
+        if exhausted:
+            passed.exhausted()
+        session.close()
+        written = [r for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
+        ended = proven or exhausted
+        assert groups(written) == [[(2, 8, False)], [(1, 2, ended)]]
+        held, found = states(path), "matched" if ended else "unavailable"
+        assert (held["grouping"], held["units"]) == (found, found)
+
+
+def test_a_worker_s_short_batch_counts_again_once_a_refused_place_is_taken_back():
+    """Two workers give ten rows as 4, 4, 1 and 1. The rows their last batches lack are known only from places in
+    order, and a try that was taken back is no part of that order."""
+    loader = DataLoader(Texts(10), batch_size=4, num_workers=2)
+    batches = list(loader)
+    for refused in ([None, 3], [1, 3], [2, None], [2, 2]):
+        _, session = start({**FLUSH, "rows": 8})
+        passed = session.loader_pass(loader)
+        for drawn, places in ((batches[:2], [0, 1]), (batches[2:], refused), (batches[2:], [2, 3])):
+            for batch, place in zip(drawn, places):
+                passed.data(inputs=batch, batch_index=place)
+            if places is refused:
+                session._step_account.take_back_step()
+            else:
+                session.step()
+        records = steps(session)
+        assert groups(records) == [[(2, 8, False)], [(2, 2, False)]]
+        assert records[1]["batch_units"]["groups"][0]["stream"] == [2, 6], refused
+        assert states(records)["units"] == "matched"
+
+
 NOTE = _batch_plan.BatchNote("loader:9", 4, 4, 4, True)
 
 

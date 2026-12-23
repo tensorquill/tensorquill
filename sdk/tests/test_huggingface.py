@@ -3,6 +3,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Sized
 from pathlib import Path
 
 import pytest
@@ -733,6 +734,54 @@ def test_one_object_that_two_fetches_gave_has_the_draw_of_neither(tmp_path):
     assert (data["batches"], data["input_tokens"], group["n"], group["rows"], group["indices"]) == (1, 6, 1, 2, None)
     assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
     assert [r["data"] for r in records[:1] + records[2:]] == [whole[at]["data"] for at in (0, 3, 4, 5, 6, 7)]
+
+
+@pytest.mark.parametrize("options", [{"batch_refs": True}, {"batch_plan": {"microbatches": 1}}], ids=["refs", "plan"])
+@pytest.mark.parametrize("prepared", [False, True], ids=["sized iterator", "generator"])
+def test_a_fetch_override_finds_a_length_only_where_its_iterator_has_one(tmp_path, prepared, options):
+    """An unprepared `DataLoader` gives an iterator with a length, which an override can ask for. Accelerate's prepared
+    one gives a generator, which has none, and an override that looks for one first must not find it. Capture changes
+    nothing that is trained, and each batch is recorded as it was drawn."""
+    sized, sink = [], tensorquill.MemorySink()
+
+    class Asking(transformers.Trainer):
+        def get_train_dataloader(self):
+            loader = torch.utils.data.DataLoader(self.train_dataset, batch_size=2)
+            return self.accelerator.prepare(loader) if prepared else loader
+
+        def get_batch_samples(self, epoch_iterator, num_batches, *args, **kwargs):
+            sized[-1].append(isinstance(epoch_iterator, Sized))
+            if sized[-1][-1] or not prepared:
+                num_batches = min(num_batches, len(epoch_iterator))
+            return super().get_batch_samples(epoch_iterator, num_batches, *args, **kwargs)
+
+    def train(*callbacks):
+        sized.append([])
+        torch.manual_seed(0)
+        model = Model()
+        args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=2, per_device_train_batch_size=2,
+                                               save_strategy="no", report_to="none", disable_tqdm=True, use_cpu=True)
+        trainer = Asking(model=model, args=args, train_dataset=_data(4), callbacks=list(callbacks))
+        try:
+            trainer.train()
+        finally:
+            for callback in callbacks:
+                callback.close()
+        assert trainer.state.global_step == len(model.losses) == 2
+        return model.losses, nn.utils.parameters_to_vector(model.parameters()).tolist()
+
+    plain = train()
+    assert train(TensorQuillCallback(enabled=False, **options)) == plain
+    assert train(TensorQuillCallback(sink=sink, quiet=True, **options)) == plain
+    assert sized == [[not prepared] * 2] * 3
+    records = [r for r in sink.records if r.get("seq") is None]
+    assert [r["data"]["batch_hash"] for r in records] == [tensorquill.batch_hash(drawn) for drawn in ([0, 1], [2, 3])]
+    if "batch_refs" in options:
+        assert [mb["ref"] for r in records for mb in r["data"]["microbatches"]] == [
+            {"indices": [0, 1], "batch_index": 0}, {"indices": [2, 3], "batch_index": 1}]
+    else:
+        rows = None if prepared else 2  # with no `input_ids`, only PyTorch's own `DataLoader` shows them
+        assert groups(records) == [[(1, rows, False)], [(1, rows, True)]]
 
 
 def test_trainer_observed_checkpoint_destination(tmp_path):
