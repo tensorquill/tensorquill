@@ -210,13 +210,16 @@ _DISCOVERY = {"__import__": ["name"], "import_module": ["name", "package"],
               "version": ["distribution_name"], "distribution": ["distribution_name"]}
 
 
-def _sought(node, constants):
+def _sought(node, constants, aliases):
     """The package looked up by name: an import by string, an installed version or an entry of sys.modules."""
     if isinstance(node, ast.Call):
         func = ast.unparse(node.func)
+        func = aliases.get(func, func)
         names = ["key"] if func.endswith("sys.modules.get") else _DISCOVERY.get(func.split(".")[-1], [])
         given = dict(zip(names, node.args)) | {option.arg: option.value for option in node.keywords}
         found = [_literal(given[name], constants) for name in names if name in given]
+        if found and found[0] and found[0].lstrip(".").removeprefix("tensorquill.").split(".")[0] == "integrations":
+            return "integrations"
         return next((name for name in found if name and not name.startswith(".")), None)
     elif isinstance(node, ast.Subscript) and ast.unparse(node.value).endswith("sys.modules"):
         return _literal(node.slice, constants)
@@ -281,10 +284,14 @@ def _marks(tree):
     parents = {child: parent for parent in ast.walk(tree) for child in ast.iter_child_nodes(parent)}
     constants = {}
     lists = {}
+    aliases = {}
     for binding in ast.walk(tree):
+        if isinstance(binding, ast.ImportFrom) and binding.module in {"importlib", "importlib.metadata", "builtins"}:
+            aliases.update({part.asname: part.name for part in binding.names if part.asname and part.name in _DISCOVERY})
         if isinstance(binding, ast.Assign) and isinstance(binding.targets[0], ast.Name):
             if isinstance(binding.value, (ast.Tuple, ast.List, ast.Set)):
                 lists[binding.targets[0].id] = binding.value
+    allowed = sys.stdlib_module_names | _EXTERNAL
     torch_names = {"torch"}
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
@@ -296,8 +303,13 @@ def _marks(tree):
                     key = _literal(expr, constants)
                     if key in {"_fingerprint", "step_skipped", "dataset_name"}:
                         yield expr.lineno
-        sought = _sought(node, constants)
-        if sought and sought.split(".")[0] not in {"", *sys.stdlib_module_names, *_EXTERNAL}:
+                    if key and key.split(".")[0] not in allowed:
+                        body = parents[node] if isinstance(node, ast.comprehension) else node
+                        values = {**constants, node.target.id: key}
+                        if any(_sought(part, values, aliases) == key for part in ast.walk(body)):
+                            yield expr.lineno
+        sought = _sought(node, constants, aliases)
+        if sought and sought.split(".")[0] not in allowed:
             yield node.lineno
         if isinstance(node, (ast.Import, ast.ImportFrom)):
             for part in node.names:

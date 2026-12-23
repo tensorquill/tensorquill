@@ -330,11 +330,14 @@ def undocumented(source, api):
         calls |= {node: helper for node in within if isinstance(node, ast.Call)
                   and (helper := helpers.get(_runs(node, names)))}
     inside = {call: ChainMap({}, bound) for call in calls}
+    owners = {item: cls.name for cls in classes for item in ast.walk(cls) if isinstance(item, ast.Attribute)}
     reads = [(bound, nodes), *((inside[call], [*ast.walk(helper)]) for call, helper in calls.items())]
     for cls in classes:
         if path := next(filter(None, (_path(base, bound) for base in cls.bases)), None):
             known = api.get(_short(path))  # what its class has, such as `session`, stays the SDK's when set here
             theirs = _names(_resolve(_sources(PACKAGE), known.symbol, known.file)[1]) if known else set()
+            used.update((item.lineno, f"{path}.{name}") for name, item in _definitions(cls)
+                        if name in theirs and name.startswith("_"))
             bound |= {cls.name: path} | {f"{path}.{name}": None for name in _names(cls) - theirs}
             reads.append((ChainMap({"self": path, "super()": path}, bound), [*ast.walk(cls)]))
     for names, within in reads * 3:  # a function may stand below its call, or hand on what it was given
@@ -343,13 +346,23 @@ def undocumented(source, api):
             if helper := calls.get(node):
                 own = inside[node]
                 params = [arg.arg for arg in helper.args.posonlyargs + helper.args.args]
-                handed = [*zip(params[1:] if helper in methods else params, node.args), *_keywords(node)]
+                if helper in methods and not any(ast.unparse(d) == "staticmethod" for d in helper.decorator_list):
+                    params = params[1:]
+                handed = [*zip(params, node.args), *_keywords(node)]
                 given += [(ast.Name(name), value, names, own) for name, value in handed]
-                given += [(node, item.value, own, names) for item in _scope(helper) if isinstance(item, ast.Return)]
+                for item in _scope(helper):
+                    if isinstance(item, ast.Return):
+                        given.append((node, item.value, own, names))
+                    elif isinstance(item, ast.Expr) and isinstance(item.value, ast.Yield):
+                        given.append((node, item.value.value, own, names))
             for target, value, read, write in given:
                 for part, held in _pairs(target, value):
                     if path := _path(held, read):
                         (bound if isinstance(part, ast.Attribute) else write)[ast.unparse(part)] = path
+                        if part in owners and ast.unparse(part.value) == "self":
+                            for instance, cls in made.items():
+                                if cls == owners[part]:
+                                    bound[f"{instance}.{part.attr}"] = path
     inner = {node.value for node in nodes if isinstance(node, ast.Attribute)}
     for names, within in reads:
         for node in within:
@@ -374,6 +387,6 @@ def test_documented_names_and_framework_imports_are_allowed(api):
 
 
 def test_the_listed_examples_use_only_documented_names(api):
-    found = {path.name: undocumented(path.read_text(encoding="utf-8"), api)
-             for name in EXAMPLES if (path := SDK / "examples" / f"{name}.py").exists()}
+    paths = (SDK / "examples" / f"{name}.py" for name in EXAMPLES)
+    found = {path.name: undocumented(path.read_text(encoding="utf-8"), api) for path in paths}
     assert "trl_sft_lora.py" in found and not any(found.values()), found
