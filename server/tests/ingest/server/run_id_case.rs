@@ -37,6 +37,7 @@ struct Folding {
     fail_order: AtomicBool,
     land_order: AtomicBool,
     order_checks: AtomicUsize,
+    block_manifest: bool,
     manifest_fault: Option<ManifestFault>,
     manifest_checks: AtomicUsize,
     run_listings: AtomicUsize,
@@ -81,6 +82,9 @@ impl ObjectStore for Folding {
     {
         async move {
             if at.filename() == Some("run.json") {
+                if self.block_manifest {
+                    return std::future::pending().await;
+                }
                 if let Some(fault) = self.manifest_fault {
                     if fault == ManifestFault::LostReply {
                         self.inner.put_opts(&self.found(at, true), payload, opts).await?;
@@ -601,6 +605,23 @@ async fn a_failed_manifest_write_releases_the_name_only_when_the_manifest_is_abs
             Unreadable => assert!(folders.is_empty()),
         }
     }
+}
+
+#[tokio::test]
+async fn cancelling_a_pending_manifest_write_keeps_the_name() {
+    let store = Arc::new(Folding {
+        block_manifest: true,
+        ..Folding::default()
+    });
+    let storage = Storage::new(store, "".into());
+    storage.store_id().await.unwrap();
+    let manifest = serde_json::json!({"run_id": RUN});
+    {
+        let mut writing = std::pin::pin!(storage.write_manifest(RUN, &manifest));
+        assert!(futures::poll!(&mut writing).is_pending());
+        assert!(storage.own_folder(OTHER).is_err());
+    }
+    assert!(storage.own_folder(OTHER).is_err());
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
