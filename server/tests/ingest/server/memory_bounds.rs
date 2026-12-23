@@ -17,7 +17,11 @@ fn keepalive(k: i64) -> String {
 }
 
 fn send_empty(put: &Put, metadata: String) {
-    let empty = proved(&RecordBatch::new_empty(schema()), 0, 0);
+    send_empty_with(put, schema(), metadata);
+}
+
+fn send_empty_with(put: &Put, schema: Arc<Schema>, metadata: String) {
+    let empty = proved(&RecordBatch::new_empty(schema), 0, 0);
     for mut message in arrow_flight::utils::batches_to_flight_data(&empty.schema(), [&empty])
         .unwrap()
         .into_iter()
@@ -186,24 +190,48 @@ async fn batches_waiting_on_a_slow_store_are_counted_in_the_budget_or_the_quota(
     }
 }
 
-/// A keep-alive confirms read-ahead has returned the receive permits. The part is already stored, but
-/// its ledger still waits. Compare the live allocations on this runtime before and after the write.
 #[tokio::test]
 async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
+    check_ledger_charge(batch_with(0, [0], &"y".repeat(1 << 20)), false).await;
+}
+
+fn wide_attempts(rows: &[(i64, i64)], bytes: usize) -> RecordBatch {
+    let mut columns = attempt_batch(rows).columns().to_vec();
+    *columns.last_mut().unwrap() = Arc::new(StringArray::from(vec!["y".repeat(bytes); rows.len()]));
+    RecordBatch::try_new(attempt_schema(), columns).unwrap()
+}
+
+#[tokio::test]
+async fn a_ledger_between_attempts_keeps_the_rest_of_the_message_charged() {
+    check_ledger_charge(wide_attempts(&[(1, 0), (2, 0), (3, 0)], 1 << 20), false).await;
+}
+
+#[tokio::test]
+async fn the_first_copy_waits_for_space_in_the_quota() {
+    check_ledger_charge(wide_attempts(&[(1, 1), (2, 0), (2, 1)], 1 << 20), true).await;
+}
+
+/// A keep-alive confirms read-ahead has returned the receive permits. Compare the live allocations
+/// on this runtime before and after the write, allowing less than half a row for transport overhead.
+async fn check_ledger_charge(batch: RecordBatch, fill_first: bool) {
     const EACH: usize = 1 << 20;
     let store = TestStore::new();
     store.knobs.hold_ledgers.store(true, Ordering::SeqCst);
-    let server = start_on(
-        store.clone(),
-        IngestConfig {
-            flush_steps: 1,
-            ..manual()
-        },
-        None,
-    )
-    .await;
-    let mut put = open(&server, 0).await;
-    put.send(batch_with(0, [0], &"y".repeat(EACH)), 10).await;
+    let config = IngestConfig {
+        quota_bytes: 9 * EACH,
+        flush_steps: if fill_first { 2 } else { 1 },
+        ..manual()
+    };
+    let server = start_on(store.clone(), config, None).await;
+    let schema = batch.schema();
+    let mut put = open_with(&server.address, RUN, 0, None, schema.clone()).await;
+    if fill_first {
+        // Leave less than one row free. The next batch waits for this row's ledger before it can fit.
+        put.send(wide_attempts(&[(1, 0)], EACH * 17 / 2), 5).await;
+        until("the first row held", || server.ingest.held(RUN, 0).is_some()).await;
+    }
+    let metadata = json!({"run_id": RUN, "rank": 0, "end_byte_offset": 10, "future_key": "x".repeat(EACH)});
+    put.send_with_metadata(batch, metadata.to_string()).await;
     until("the ledger to wait", || {
         store
             .knobs
@@ -214,7 +242,7 @@ async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
             .any(|write| write.contains("/ledger/"))
     })
     .await;
-    send_empty(&put, keepalive(7));
+    send_empty_with(&put, schema, keepalive(7));
     let answer = tokio::time::timeout(SLOW_BOUND, put.acks.next())
         .await
         .unwrap()
@@ -225,8 +253,12 @@ async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
     let held = thread_memory::held();
     let charged = server.ingest.buffered_bytes();
     store.knobs.hold_ledgers.store(false, Ordering::SeqCst);
+    if fill_first {
+        assert_eq!(put.ack().await, Ok(5));
+    }
     assert_eq!(put.ack().await, Ok(10));
     let freed = held - thread_memory::held();
+    assert!(charged >= EACH, "only {charged} bytes for the metadata alone");
     assert!(
         freed < (charged + EACH / 2) as isize,
         "{freed} bytes freed for {charged} charged"
