@@ -67,7 +67,8 @@ from .flight_proxy import (
 )
 from .flight_auth import (
     TOKEN_ENV, TLS_CA_ENV, SERVE_TOKEN_FOLDER, SERVE_TOKEN_FILE, HANDS_OVER_TOKENS, _SAID_TOKEN_FILES, serve_token_path,
-    private_folder, _say_token_file, served_token, _SAID_CLEARTEXT, _say_cleartext_token, _read_tls_root_certs,
+    private_folder, _say_token_file, served_token, _SAID_CLEARTEXT, _say_cleartext_token, _unsendable_token_words,
+    _read_tls_root_certs,
 )
 from .flight_heartbeat import (
     HEARTBEAT_SECONDS, BEAT_TIMEOUT_SECONDS, LAST_BEAT_SECONDS, FIRST_BEAT_HOLD_SECONDS, STACK_SECONDS, STACK_FRAMES,
@@ -76,7 +77,7 @@ from .flight_heartbeat import (
 from .flight_sender import (
     KEEPALIVE_SECONDS, KEEPALIVE_FLOOR, CALL_END_SECONDS, KEEPALIVE_ENV, KEEPALIVE_KEY, KEEPALIVE_MISSED, BATCH_STEPS,
     BATCH_SECONDS, BATCH_BYTES, BACKOFF_BASE, BACKOFF_CAP, CLOSE_TIMEOUT, ACK_DRAIN_SECONDS, POLL_SECONDS, END_VERSION,
-    END_VERSION_KEY, RANK_END_KEY, CLOSED_END, keepalive_seconds_from_env, _keepalive_floor, FlightSender,
+    END_VERSION_KEY, RANK_END_KEY, CLOSED_END, keepalive_seconds_from_env, _keepalive_floor, _close_seconds, FlightSender,
     _over_the_servers_limits,
 )
 
@@ -100,7 +101,9 @@ def send_file(
     file again says the same), and False while the server refused a batch of the file for good
     (`FlightSender.refused_in_file`, which the offset file keeps too, so every later send of the file says False
     until it goes from its first byte to another store, run or rank, which is said). A rank the server refuses (100,000 or more, lane AR-7) is not sent:
-    that is said once and False returned at once, with no connection made."""
+    that is said once and False returned at once, with no connection made. A `timeout` no thread can wait
+    (infinity, NaN, more than `threading.TIMEOUT_MAX`, not a number) is said once and 60 s waited."""
+    timeout = _close_seconds(timeout, 60.0, "send_file")
     return FlightSender(
         path, endpoint, run_id, rank, token=token, tls_root_certs=tls_root_certs, _said_from=2
     ).close(timeout)
