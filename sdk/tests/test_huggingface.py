@@ -553,6 +553,20 @@ def _train_fetched(tmp_path, dataset, length, fetched=list, trained=list, **opti
     return [r for r in sink.records if r.get("seq") is None], model.net.weight.detach().clone()
 
 
+def test_a_batch_an_override_joins_has_its_own_counts_and_not_what_its_parts_were_drawn_with(tmp_path):
+    """The Trainer's own `get_batch_samples` gives one new batch of four rows for the two it drew. That is fewer than
+    were asked for, which does not say that the loader ran out, and the indices drawn first are not the new batch's."""
+    whole, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, **PLANNED)
+    records, _ = _train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=_joined, **PLANNED)
+    assert _ended(whole) == ["loader:1", "loader:2"]
+    assert len(records) == 8 and _ended(records) == []
+    for record in records:
+        data, [group] = record["data"], record["batch_units"]["groups"]
+        assert (data["batches"], data["input_tokens"]) == (1, 12)
+        assert (group["n"], group["rows"], group["indices"]) == (1, 4, None)
+        assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+
+
 def _ended(records):
     """The passes that any record says have ended."""
     said = [r["batch_units"] for r in records]

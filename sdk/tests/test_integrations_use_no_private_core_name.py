@@ -1108,3 +1108,16 @@ def test_a_module_that_does_not_parse_fails(path):
 def test_a_missing_source_folder_fails():
     with pytest.raises(FileNotFoundError):
         read_sources(Path(__file__).resolve().parent / "no_such_source_folder")
+
+
+_BAD = "def bad():\n    from .. import data as api\n    return api.loader_plan\n"
+_GOOD = "def good():\n    from .. import tracker as api\n    return api.warn_safely\n"
+
+
+@pytest.mark.parametrize(("text", "at"), [(_BAD + _GOOD, 2), (_GOOD + _BAD, 5)], ids=["bad first", "good first"])
+def test_a_name_that_two_functions_bind_to_two_modules_is_each_function_s_own(text, at):
+    path = "integrations/accelerator.py"
+    control, _ = _appended(path, _GOOD)
+    assert plan_uses(control) == {}
+    sources, line = _appended(path, text)
+    assert plan_uses(sources) == {path: {"loader_plan": [line + at]}}
