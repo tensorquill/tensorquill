@@ -20,6 +20,7 @@ import tensorquill as tq
 from tensorquill.send import _rank_end
 from tensorquill import _batch_plan
 from tensorquill.sink import end_marker_path, read_end_marker, write_end_marker
+from test_integration_twins import assert_same_records
 
 FLUSH = {"microbatches": 2, "tail": "flush"}
 
@@ -803,35 +804,45 @@ def prefetched(session, loader, model=None, every=2, skip=0, updates=None, late=
             return
 
 
-def test_a_prefetching_loop_records_what_a_loop_over_a_watched_loader_does():
-    held = []
-    for ahead in (False, True):
-        model, session = start({**FLUSH, "rows": 4})
+def same_records(tmp_path, plan, train):
+    """Run `train(session, model, ahead)` twice from the same weights, over a watched loader and fetching ahead. Every
+    field of the two files must be the same, its type too. Returns the records of the one that fetched ahead."""
+    paths = [tmp_path / name / "plan.rank0.jsonl" for name in ("watched", "prefetched")]
+    for ahead, path in enumerate(paths):
+        torch.manual_seed(0)
+        model, session = start(plan, sink=tq.JsonlSink(path), capture="full", data_wait=True)
+        train(session, model, bool(ahead))
+        session.close()
+    return assert_same_records(paths[1], paths[0])
+
+
+def test_a_prefetching_loop_records_what_a_loop_over_a_watched_loader_does(tmp_path):
+    def train(session, model, ahead):
         loader = DataLoader(Points(), batch_size=2)
         for epoch in range(2):
             if ahead:
-                prefetched(session, loader, model, epoch=epoch, shuffle=False)
+                prefetched(session, loader, model, epoch=epoch, shuffle=False, batch_ref=True)
             else:
-                loop(session, session.watch_loader(loader, epoch=epoch), model)
-        held.append(steps(session))
-    assert recorded(held[0]) == recorded(held[1])
-    assert groups(held[1]) == [[(2, 4, False)], [(2, 4, False)], [(1, 2, True)]] * 2
-    assert [r["batch_units"]["groups"][0]["pass"] for r in held[1]] == ["loader:1"] * 3 + ["loader:2"] * 3
+                loop(session, session.watch_loader(loader, epoch=epoch, batch_refs=True), model)
+
+    rows = same_records(tmp_path, {**FLUSH, "rows": 4}, train)
+    assert all(r["layers"] and r["grad_norms"] and r["data"]["microbatches"] and "data_wait" in r for r in rows)
+    assert groups(rows) == [[(2, 4, False)], [(2, 4, False)], [(1, 2, True)]] * 2
+    assert [r["batch_units"]["groups"][0]["pass"] for r in rows] == ["loader:1"] * 3 + ["loader:2"] * 3
 
 
 @pytest.mark.parametrize("options", [{}, {"num_workers": 3}, {"drop_last": True}],
                          ids=["no worker", "3 workers", "drop_last"])
-def test_a_prefetched_stream_shows_its_workers_ends_as_a_watched_one_does(options):
-    held = []
-    for ahead in (False, True):
-        _, session = start({"microbatches": 1, "rows": 4})
+def test_a_prefetched_stream_shows_its_workers_ends_as_a_watched_one_does(tmp_path, options):
+    def train(session, _, ahead):
         loader = DataLoader(Texts(9), batch_size=4, **options)
         if ahead:
-            prefetched(session, loader, every=1)
+            prefetched(session, loader, every=1, epoch=0, batch_ref=True)
         else:
-            loop(session, session.watch_loader(loader), None, every=1)
-        held.append(steps(session))
-    assert units(held[0], stream=True) == units(held[1], stream=True) and groups(held[1])[-1][0][2]
+            loop(session, session.watch_loader(loader, batch_refs=True), None, every=1)
+
+    rows = same_records(tmp_path, {"microbatches": 1, "rows": 4}, train)
+    assert units(rows, stream=True) and groups(rows)[-1][0][2]
 
 
 def test_a_stream_s_placeholders_are_no_indices_and_the_ids_a_loop_gives_are():
@@ -1109,6 +1120,40 @@ def test_half_a_stream_s_batch_is_no_proof_that_the_stream_ended(tmp_path, worke
     written = [r["batch_units"] for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
     assert [sum(g["n"] for g in held["groups"]) for held in written] == updates
     assert any("end" in g for held in written for g in held["groups"]) is ended
+    held = states(path)
+    assert (held["grouping"], held["units"]) == found
+
+
+@pytest.mark.parametrize("workers,samples,rows,updates,ended,found", [
+    (0, 40, 4, [2, 1], False, ("unavailable", "unavailable")),
+    (0, 40, 8, [2, 2], False, ("matched", "mismatch")),
+    (0, 6, 4, [2, 1], True, ("matched", "matched")),
+    (2, 64, 4, [2, 1], False, ("unavailable", "unavailable")),
+    (2, 64, 8, [2, 2, 2], False, ("matched", "mismatch")),
+    (2, 4, 8, [2], True, ("matched", "matched")),
+], ids=["no worker, lone half", "no worker, half the rows", "no worker, ended",
+        "2 workers, lone half", "2 workers, half the rows", "2 workers, ended"])
+def test_halves_at_the_one_place_of_a_stream_s_batch_prove_no_end(tmp_path, workers, samples, rows, updates, ended,
+                                                                  found):
+    """The same cut with no rows stated: each half has the place of the loader's batch it came from, 0 for the first.
+    A place given twice shows that this pass cuts its batches. So no half excuses a short update, nor does one alone in
+    the last update. The pass's own `exhausted` does, and so does a worker's short batch that was given whole."""
+    path = tmp_path / "plan.rank0.jsonl"
+    _, session = start({**FLUSH, "rows": rows}, sink=tq.JsonlSink(path))
+    loader = DataLoader(Texts(samples), batch_size=4, num_workers=workers)
+    passed = session.loader_pass(loader)
+    halves = ((at, half) for at, batch in enumerate(loader) for half in batch["input_ids"].split(2))
+    for update, count in enumerate(updates, 1):
+        for at, half in itertools.islice(halves, count):
+            passed.data(inputs={"input_ids": half}, batch_index=at)
+        if ended and update == len(updates):
+            passed.exhausted()
+        session.step()
+    session.close()
+    assert (next(halves, None) is None) is ended, "the stream has more to give wherever the loop left it early"
+    written = [r for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
+    ends = [False] * (len(updates) - 1) + [ended]
+    assert groups(written) == [[(count, 2 * count, end)] for count, end in zip(updates, ends)]
     held = states(path)
     assert (held["grouping"], held["units"]) == found
 

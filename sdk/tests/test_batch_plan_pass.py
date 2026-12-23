@@ -1,5 +1,7 @@
 """What a plain PyTorch loop's notes hold where a batch, its sample indices or its reference are awkward to read: rows
 only of a batch that was read to its end, and the indices whatever holds them."""
+import warnings
+
 import pytest
 import torch
 from torch.utils.data import DataLoader
@@ -35,6 +37,31 @@ def test_rows_are_unknown_where_the_batch_was_not_read_to_its_end(inputs, rows):
     assert (group["n"], group["rows"], group["indices"]) == (1, rows, 4)
 
 
+class Counted(list):
+    """A field of text that counts the entries read of it."""
+
+    read = 0
+
+    def __iter__(self):
+        for text in super().__iter__():
+            self.read += 1
+            yield text
+
+
+def test_text_is_not_read_without_a_limit_to_reach_the_tensor_after_it():
+    """Text says nothing of the rows, but it is read all the same, so it counts towards the 256 entries that are looked
+    at. What comes after them was not reached, and the rows are unknown."""
+    _, session = start({"rows": 4})
+    text = Counted(["a"] * 512)
+    passed = session.loader_pass(DataLoader(Points(8), batch_size=4))
+    passed.data([0, 1, 2, 3], inputs={"text": text, "x": torch.empty(4, 3)})
+    session.step()
+    [record] = steps(session)
+    [group] = record["batch_units"]["groups"]
+    assert text.read <= 257, "one more than 256 shows that there are more"
+    assert (group["n"], group["rows"], group["indices"]) == (1, None, 4)
+
+
 class Once(tuple):
     """Sample indices that can be read one time."""
 
@@ -68,3 +95,32 @@ def test_indices_keep_their_hash_reference_and_count_whatever_holds_them(held, r
     [microbatch], [group] = record["data"]["microbatches"], record["batch_units"]["groups"]
     assert record["data"].get("batch_hash") == tq.batch_hash([0, 1])
     assert (microbatch["ref"], group["n"], group["indices"]) == (kept, 1, 2)
+
+
+@pytest.mark.parametrize("ahead", [False, True], ids=["session", "pass"])
+def test_indices_that_cannot_be_read_are_unknown_and_take_nothing_else_with_them(ahead):
+    """The second index raises, so the first is not counted, hashed or kept either. The tokens, the rows, the place and
+    the end it shows do not come of the indices and are recorded. The warning names the indices, at the line that noted
+    them, and nothing is raised where warnings are errors."""
+    def indices():
+        yield 0
+        raise RuntimeError("planted")
+
+    _, session = start()
+    ones = torch.ones(2, 3, dtype=torch.long)
+    note = session.loader_pass(DataLoader(Points(4), batch_size=2)).data if ahead else session.data
+    fields = {"batch": {"input_ids": ones, "labels": ones}, "epoch": 0, "batch_ref": True}
+    with pytest.warns(RuntimeWarning, match="sample indices") as said:
+        note(indices(), batch_index=0, **fields)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        note(indices(), batch_index=1, **fields)
+    session.step()
+    [record] = steps(session)
+    data, [group] = record["data"], record["batch_units"]["groups"]
+    assert "batch_hash" not in data
+    assert [mb["ref"] for mb in data["microbatches"]] == [{"batch_index": 0}, {"batch_index": 1}]
+    assert (data["batches"], data["epoch"], data["input_tokens"], data["loss_tokens"]) == (2, 0, 12, 8)
+    shown = {"pass": "loader:1", "end": True} if ahead else {"pass": "epoch:0"}
+    assert group == {"n": 2, "rows": 4, "examples": None, "indices": None, **shown}
+    assert [warning.filename for warning in said] == [__file__]

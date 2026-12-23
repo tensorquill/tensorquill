@@ -643,6 +643,28 @@ def test_one_object_fetched_twice_keeps_what_each_draw_was(tmp_path):
     assert [(r["data"], r["batch_units"]) for r in twice] == [(r["data"], r["batch_units"]) for r in whole]
 
 
+def test_one_object_that_two_fetches_gave_has_the_draw_of_neither(tmp_path):
+    """The first fetch's second batch still waits to be trained when the next fetch gives that object again. Unlike one
+    fetch that gives an object twice, nothing tells which draw is trained: it has its own counts, no indices and no
+    place. The others keep theirs, and no end is said at the pass's last place, since one of the two was left out."""
+    fetches, once = [], {"num_train_epochs": 1}
+
+    def fetched(held):
+        fetches.append(held)
+        return [fetches[0][1], *held[1:]] if len(fetches) == 2 else held
+
+    def trained(held):
+        return held[:1] if len(fetches) == 1 else held
+
+    whole, _ = _train_fetched(tmp_path, Text(16), once, **PLANNED)
+    records, _ = _train_fetched(tmp_path, Text(16), once, fetched=fetched, trained=trained, **PLANNED)
+    assert _ended(whole) == ["loader:1"] and _ended(records) == []
+    data, [group] = records[1]["data"], records[1]["batch_units"]["groups"]
+    assert (data["batches"], data["input_tokens"], group["n"], group["rows"], group["indices"]) == (1, 6, 1, 2, None)
+    assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+    assert [r["data"] for r in records[:1] + records[2:]] == [whole[at]["data"] for at in (0, 3, 4, 5, 6, 7)]
+
+
 def test_trainer_observed_checkpoint_destination(tmp_path):
     class Redirected(transformers.Trainer):
         def _get_output_dir(self, trial):
