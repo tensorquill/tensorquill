@@ -1452,8 +1452,8 @@ fn batch_metadata(key: &Key, app_metadata: &[u8]) -> Result<BatchMetadata, Statu
 /// the attempts of the rows kept in the order they first appear.
 #[derive(Default)]
 struct DecodedRows {
-    pieces: Vec<(i64, RecordBatch)>,
-    scalar_pieces: Vec<(i64, RecordBatch)>,
+    pieces: rows::AttemptRuns,
+    scalar_pieces: rows::AttemptRuns,
     dropped: Dropped,
     attempts: Vec<i64>,
     /// The rows dropped, by their place in the batch as given, with the key each lacked.

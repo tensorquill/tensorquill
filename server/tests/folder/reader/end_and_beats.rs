@@ -935,3 +935,121 @@ async fn end_markers_that_appear_for_many_parked_ranks_at_once_are_all_read() {
     assert!(reader.stop(Duration::from_secs(10)).await.is_some());
     ingest.stop([flusher]).await.unwrap();
 }
+
+#[tokio::test]
+async fn withdrawing_a_refused_end_parks_the_reader_until_the_next_marker() {
+    static STAMPS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("fr-end.rank0.jsonl");
+    write_records(&path, "fr-end", 0..1);
+    let sink = Arc::new(StandIn::default());
+    let poll = Duration::from_millis(50);
+    let mut f = Follower::new(
+        RankKey {
+            run_id: "fr-end".into(),
+            rank: 0,
+        },
+        records_name("fr-end.rank0.jsonl").unwrap(),
+        dir.path().to_path_buf(),
+        sink.clone(),
+        Arc::new(Memory::default()),
+        shared(),
+        ReadConfig {
+            poll,
+            stamp: |meta| {
+                STAMPS.fetch_add(1, Ordering::SeqCst);
+                tensorquill_server::folder::file_stamp(meta)
+            },
+            ..read_config(500)
+        },
+        Progress::default(),
+        None,
+    );
+    assert_eq!(catch_up(&mut f).await, Step::CaughtUp);
+    end_marker(&path, "closed", size(&path));
+    sink.refuse_ends.store(1, Ordering::SeqCst);
+    f.look_now().await;
+    f.pass().await.unwrap();
+    assert_eq!(sink.refuse_ends.load(Ordering::SeqCst), 0);
+    std::fs::remove_file(dir.path().join("fr-end.rank0.end.json")).unwrap();
+    f.look_now().await;
+    assert_eq!(f.pass().await.unwrap(), Step::CaughtUp);
+
+    let (changes, listing) = tokio::sync::watch::channel(0);
+    STAMPS.store(0, Ordering::SeqCst);
+    let run = tokio::spawn(f.with_changes(listing).run());
+    let mut last_read = std::time::Instant::now();
+    let mut count = 0;
+    wait_for("no file reads for four polls", Duration::from_secs(3), || {
+        let reads = STAMPS.load(Ordering::SeqCst);
+        if reads != count {
+            count = reads;
+            last_read = std::time::Instant::now();
+        }
+        reads > 0 && last_read.elapsed() >= poll * 4
+    })
+    .await;
+    assert!(!sink.events().iter().any(|e| matches!(e, Event::End(_, Some(_), _))));
+    end_marker(&path, "closed", size(&path));
+    changes.send(1).unwrap();
+    wait_for("the new marker is delivered", Duration::from_secs(3), || {
+        sink.events()
+            .iter()
+            .any(|e| matches!(e, Event::End(_, Some(_), Some(1))))
+    })
+    .await;
+    run.abort();
+}
+
+/// A skipped line between sessions does not start a fresh search for the suffix.
+#[tokio::test]
+async fn a_replacement_reads_ahead_only_once_even_with_skipped_lines_between_sessions() {
+    static STAMPS: AtomicUsize = AtomicUsize::new(0);
+    let dir = tempfile::tempdir().unwrap();
+    let (records, store) = (dir.path().join("records"), dir.path().join("store"));
+    std::fs::create_dir(&records).unwrap();
+    let path = records.join("fr-back.rank0.jsonl");
+    let tail = records_line("fr-back", 100, 9);
+    std::fs::write(&path, &tail).unwrap();
+    order_after_reading(&records, "fr-back", 100, &store, &store).await;
+    let mut text = String::new();
+    for attempt in 300..306 {
+        text.push_str(&records_line("fr-back", attempt, 0));
+        text.push_str(&"x".repeat(200));
+        text.push('\n');
+    }
+    std::fs::write(&path, text + &tail).unwrap();
+    let mut f = Follower::new(
+        RankKey {
+            run_id: "fr-back".into(),
+            rank: 0,
+        },
+        records_name("fr-back.rank0.jsonl").unwrap(),
+        records,
+        Arc::new(Fr4Sink::new(ingest_on(&store, 1))),
+        Arc::new(OffsetStore::local(&store).unwrap()),
+        shared(),
+        ReadConfig {
+            stamp: |meta| {
+                STAMPS.fetch_add(1, Ordering::SeqCst);
+                tensorquill_server::folder::file_stamp(meta)
+            },
+            batch_bytes: 128,
+            max_line_bytes: 128,
+            ..read_config(1)
+        },
+        Progress::default(),
+        None,
+    );
+    for _ in 0..13 {
+        assert!(matches!(f.pass().await.unwrap(), Step::Read(_)));
+    }
+    assert_eq!(f.read_to(), size(&path));
+    assert_eq!(order_kept(&store, "fr-back").await, [300, 301, 302, 303, 304, 305, 100]);
+    // One open at startup, one per pass, and at most one for the unread suffix.
+    assert!(
+        STAMPS.load(Ordering::SeqCst) <= 15,
+        "{} opens",
+        STAMPS.load(Ordering::SeqCst)
+    );
+}

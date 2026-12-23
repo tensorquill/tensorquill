@@ -338,38 +338,56 @@ fn refuse_negative_steps(batch: &RecordBatch) -> Result<(), Status> {
     }
 }
 
-/// Splits a batch into runs of consecutive rows with the same `attempt`. A batch from a
-/// sender that predates attempts has no such column and is attempt 0. Of a batch of several runs each is a copy, not a
-/// slice, which would keep the whole message in memory, and be charged for it, while the run waits in the buffer.
-fn split_by_attempt(batch: RecordBatch) -> Result<Vec<(i64, RecordBatch)>, Status> {
-    let Some(column) = batch.column_by_name("attempt") else {
-        return Ok(vec![(0, batch)]);
-    };
-    let attempts = column
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .filter(|attempts| attempts.null_count() == 0)
-        .ok_or_else(|| Status::invalid_argument("column `attempt` is null or of the wrong type"))?
-        .values();
-    if attempts.iter().any(|attempt| *attempt < 0) {
-        return Err(Status::invalid_argument("column `attempt` holds a negative value"));
+/// Validate the whole batch before placement, but only copy a run when it is taken.
+/// A slice kept in a buffer would hold every other run's bytes until the buffer flushed.
+#[derive(Default)]
+pub(super) struct AttemptRuns {
+    pub(super) batch: Option<RecordBatch>,
+    start: usize,
+}
+
+impl Iterator for AttemptRuns {
+    type Item = Result<(i64, RecordBatch), Status>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let batch = self.batch.as_ref()?;
+        let Some(attempts) = batch.column_by_name("attempt") else {
+            return Some(Ok((0, self.batch.take()?)));
+        };
+        let attempts = attempts
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .expect("validated attempts");
+        let run = attempts.values()[self.start..]
+            .chunk_by(|one, next| one == next)
+            .next()?;
+        let attempt = run[0];
+        if run.len() == batch.num_rows() {
+            return Some(Ok((attempt, self.batch.take()?)));
+        }
+        let end = self.start + run.len();
+        let rows = (self.start..end).collect::<Vec<_>>();
+        self.start = end;
+        let copy = crate::proof::take_rows(batch, &rows).map_err(Status::internal);
+        Some(copy.map(|rows| (attempt, rows)))
     }
-    let Some(first) = attempts.first().copied() else {
-        return Ok(Vec::new());
-    };
-    if attempts.iter().all(|attempt| *attempt == first) {
-        return Ok(vec![(first, batch)]);
+}
+
+fn split_by_attempt(batch: RecordBatch) -> Result<AttemptRuns, Status> {
+    if let Some(column) = batch.column_by_name("attempt") {
+        let attempts = column
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .filter(|attempts| attempts.null_count() == 0)
+            .ok_or_else(|| Status::invalid_argument("column `attempt` is null or of the wrong type"))?;
+        if attempts.values().iter().any(|attempt| *attempt < 0) {
+            return Err(Status::invalid_argument("column `attempt` holds a negative value"));
+        }
     }
-    let mut runs = Vec::new();
-    let mut start = 0;
-    for run in attempts.chunk_by(|one, next| one == next) {
-        let end = start + run.len();
-        let rows: Vec<usize> = (start..end).collect();
-        let copy = crate::proof::take_rows(&batch, &rows).map_err(Status::internal)?;
-        runs.push((run[0], copy));
-        start = end;
-    }
-    Ok(runs)
+    Ok(AttemptRuns {
+        batch: Some(batch),
+        start: 0,
+    })
 }
 
 /// Takes a data batch apart (`accept`). Rows that cannot be
@@ -387,10 +405,10 @@ pub(super) fn decoded_rows(batch: RecordBatch) -> Result<DecodedRows, Refused> {
             refuse_negative_seqs(&scalars).map_err(plain)?;
             split_by_attempt(scalars).map_err(plain)?
         }
-        None => Vec::new(),
+        None => AttemptRuns::default(),
     };
-    let pieces = if !scalar_pieces.is_empty() && batch.num_rows() == 0 {
-        Vec::new()
+    let pieces = if scalar_pieces.batch.is_some() && batch.num_rows() == 0 {
+        AttemptRuns::default()
     } else {
         split_by_attempt(batch).map_err(plain)?
     };
