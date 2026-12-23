@@ -4,7 +4,7 @@
 //! against the first run's and answered as the first run's, and its status replaced the first run's.
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
@@ -29,6 +29,8 @@ struct Folding {
     fail_case_check: AtomicBool,
     fail_order: AtomicBool,
     land_order: AtomicBool,
+    order_checks: AtomicUsize,
+    run_listings: AtomicUsize,
     /// Every folder and object by its path in lower case, as it was first written.
     named: std::sync::Mutex<HashMap<String, StorePath>>,
 }
@@ -106,6 +108,9 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
+        if opts.head && at.filename() == Some("attempts.json") {
+            self.order_checks.fetch_add(1, Ordering::SeqCst);
+        }
         if opts.head && at.as_ref() == "STORE.JSON" && self.fail_case_check.swap(false, Ordering::SeqCst) {
             return async {
                 Err(object_store::Error::Generic {
@@ -138,6 +143,9 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
+        if prefix.is_some_and(|p| p.as_ref() == "runs") {
+            self.run_listings.fetch_add(1, Ordering::SeqCst);
+        }
         async move {
             let prefix = prefix.map(|prefix| self.found(prefix, false));
             self.inner.list_with_delimiter(prefix.as_ref()).await
@@ -391,6 +399,8 @@ async fn a_stream_that_stored_nothing_leaves_its_folder_free() {
     let store = Arc::new(Folding::default());
     let server = unwatched(store.clone()).await;
     assert!(open(&server, 0).await.finish().await.is_empty());
+    assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+    assert_eq!(store.order_checks.load(Ordering::SeqCst), 0);
     assert!(run_folders(&(store.clone() as Arc<dyn ObjectStore>)).await.is_empty());
     send(&server, OTHER, 0..1).await.unwrap();
     assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
@@ -464,6 +474,8 @@ async fn a_failed_first_write_keeps_the_name_if_it_landed() {
             .unwrap_err()
             .contains("order write failed"));
         let alias = send(&server, OTHER, 0..1).await;
+        assert_eq!(store.run_listings.load(Ordering::SeqCst), 1);
+        assert_eq!(store.order_checks.load(Ordering::SeqCst), 1);
         if landed {
             assert!(alias.unwrap_err().contains(RUN));
             assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [RUN]);

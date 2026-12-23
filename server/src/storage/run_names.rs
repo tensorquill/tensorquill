@@ -19,7 +19,7 @@ pub(super) type RunNames = Option<Mutex<HashMap<String, RunName>>>;
 
 pub(super) struct RunName {
     run_id: String,
-    /// Some while only pending streams have reserved the name. None once the run owns it.
+    /// Some while only streams and placements have reserved the name. None once the run owns it.
     pending: Option<usize>,
 }
 
@@ -27,18 +27,17 @@ pub(super) struct RunName {
 pub(crate) struct Reservation<'a> {
     names: &'a Mutex<HashMap<String, RunName>>,
     lower: String,
-}
-
-impl Reservation<'_> {
-    pub(crate) fn keep(self) {
-        locked(self.names).get_mut(&self.lower).unwrap().pending = None;
-    }
+    /// Keep ownership on drop, including cancellation during a write whose outcome is unknown.
+    pub(crate) keep: bool,
 }
 
 impl Drop for Reservation<'_> {
     fn drop(&mut self) {
         let mut names = locked(self.names);
-        if let Some(count) = &mut names.get_mut(&self.lower).unwrap().pending {
+        let name = names.get_mut(&self.lower).unwrap();
+        if self.keep {
+            name.pending = None;
+        } else if let Some(count) = &mut name.pending {
             *count -= 1;
             if *count == 0 {
                 names.remove(&self.lower);
@@ -73,8 +72,8 @@ impl Storage {
     /// of the store, and refuses nothing before the store's ID was read (`Storage::load_run_names`), which the binary
     /// does before it listens.
     pub fn own_folder(&self, run_id: &str) -> Result<(), RunIdTaken> {
-        if let Some(reservation) = self.reserve_folder(run_id)? {
-            reservation.keep();
+        if let Some(mut reservation) = self.reserve_folder(run_id)? {
+            reservation.keep = true;
         }
         Ok(())
     }
@@ -83,9 +82,8 @@ impl Storage {
         let Some(Some(names)) = self.run_names.get() else {
             return Ok(None);
         };
-        let lower = run_id.to_ascii_lowercase();
         let mut held = locked(names);
-        let name = held.entry(lower.clone()).or_insert_with(|| RunName {
+        let name = held.entry(run_id.to_ascii_lowercase()).or_insert_with(|| RunName {
             run_id: run_id.to_string(),
             pending: Some(0),
         });
@@ -97,7 +95,11 @@ impl Storage {
         }
         Ok(name.pending.as_mut().map(|count| {
             *count += 1;
-            Reservation { names, lower }
+            Reservation {
+                names,
+                lower: run_id.to_ascii_lowercase(),
+                keep: false,
+            }
         }))
     }
 
@@ -105,9 +107,9 @@ impl Storage {
     pub(crate) fn if_unowned(&self, run_id: &str, forget: impl FnOnce()) {
         if let Some(Some(names)) = self.run_names.get() {
             let names = locked(names);
-            if !names
+            if names
                 .get(&run_id.to_ascii_lowercase())
-                .is_some_and(|name| name.run_id == run_id && name.pending.is_none())
+                .is_none_or(|name| name.run_id != run_id || name.pending.is_some())
             {
                 forget();
             }
