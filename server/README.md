@@ -50,8 +50,14 @@ The run's `watchdog.json` says whether each rank is making progress ("Rank state
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their
 relative order. To place a new prefix before a known session, the folder reader or SDK may scan
-ahead through the rest of the file. Use a [matching SDK and server](../sdk/README.md#sending-a-run-later)
-so uploading history cannot take over an open trainer's rank or end its session.
+ahead through the rest of the file. When resuming at a saved offset, the server may also read
+earlier attempts' ledger receipts to find the file's place among other uploads.
+
+Upgrade the server first, then the SDK. Use [matching releases](../sdk/README.md#sending-a-run-later)
+before uploading history alongside a live trainer. Protocol 8 allows optional `file_replay`,
+`file_before` and `file_end_attempt` fields to distinguish uploads from live claims, place sessions
+and identify the session that ended. Older senders can claim a live rank during replay. Older
+servers can accept an upload but misorder sessions when the sender's clock moves back.
 
 At the store root the server keeps `store.json`, which names the store with a random ID written
 once, by the first server to find none. Every acknowledgement carries it, so a sender can tell a
@@ -186,7 +192,15 @@ next status pass (`--watchdog-seconds`) can still save the end.
 With `--watchdog-seconds 0` the server writes no `watchdog.json`. It saves a clean close in the
 optional `end` field of the rank's existing `attempts.json`. The server can also save an end
 there during shutdown. On restart, the close counts only if it still matches the owner and the
-latest stored step. A newer status takes precedence.
+latest stored step. A newer status takes precedence. Two optional fields help recover a close.
+`end.job` records which job the rank joined. `end.after_status_ms` identifies the preceding status
+so a server clock change cannot make that status appear newer than the close.
+
+When a run with an existing status reopens while status writes are off, the server leaves an empty
+`watchdog-recheck/<run_id>` marker at the store root. At each start the ingest server checks the
+marked run's attempt order and latest stored steps, even if its old status says it finished or
+was abandoned. The server clears the marker after writing a new status. If removal fails, it
+checks the run again at the next start.
 
 **A rank read from a records folder.** With `--records` a rank has no stream: its liveness is its
 beat file, judged by this server's own clock. Once no beat has been seen for three of the file's
@@ -231,6 +245,15 @@ or across machines on a network filesystem, run only one ingest server per store
 On a store that folds case, run IDs such as `Run` and `run` share a folder, so only one spelling
 can write to it. If the server cannot determine whether the store folds case, startup fails.
 Retry once the store is readable.
+
+**Rechecking a reopened run.** A `cannot recheck` error stops the ingest server at startup, even
+with `--watchdog-seconds 0`. Serving the old status could show an earlier job's finish for a retry.
+The server preserves the marker and previous status. Restore access to the named run's files or
+repair the damaged file, then rerun the same server command. Enable status writes to refresh the
+status and clear the marker.
+
+An unreadable status on an unmarked run still allows startup. With status writes off, an upload
+to that run gets `UNAVAILABLE` without an acknowledged offset until the status can be read.
 
 A write to a local store goes into a staging file beside the object (`<object name>#<n>`) and is
 renamed into place. A server killed in the middle of one leaves the staging file, which nothing
@@ -474,13 +497,21 @@ reader of the server reads (valid UTF-8, no lone surrogate escape, no number a d
 nesting no deeper than 127). One body is handled at a time: another call waits 2 s for it, then `503
 busy`.
 
-If a comparison write fails, the server returns `503` and keeps the last accepted comparison.
-Resubmit the comparison after the store recovers. With `--watchdog-seconds 0`, rank reports still
-work, but a valid comparison for a stored run gets `503 watchdog_disabled`. Enable status writes
-before retrying it.
+If a comparison write fails, the server returns `503` and keeps the last accepted comparison in
+memory. A disk sync can fail after the new file becomes visible. The server tries to restore the
+accepted comparison before replying and retries on the next status pass if needed. Readers can
+see the refused comparison until the repair succeeds, and a crash can leave it on disk.
 
-At a start, and when a run comes back, the stored reports that are current are taken up again, so a
-run judged before a restart reads judged with no judge running.
+Resubmit a refused comparison after the store recovers. The Python judge retries at the next
+judge interval, including after `503 watchdog_disabled`. With `--watchdog-seconds 0`, rank reports
+still work, but a comparison cannot be saved until status writes are enabled.
+
+When the intake is on, it loads current stored reports at startup and when a run returns. A run
+judged before a restart can still read as judged while the judge is down. If a rank report
+cannot be read, the server still updates liveness. It records `reports_unavailable`
+and keeps known incidents visible or reports health as `unknown` until the read succeeds. If the
+intake cannot load the previous status, the server leaves it untouched to protect the stored
+comparison.
 
 **Off by default.** The intake is on only when `TENSORQUILL_JUDGE_TOKEN` holds a token of at least
 32 printable characters at the start, and then the server must ingest with `--http-listen`. Every

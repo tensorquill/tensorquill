@@ -294,6 +294,10 @@ async fn a_read_of_one_rank_says_whether_the_rank_or_the_run_is_missing() {
             let dir = store.dir.path().join("runs").join(folder);
             let original = dir.metadata().unwrap().permissions();
             std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o111)).unwrap();
+            if std::fs::read_dir(&dir).is_ok() {
+                std::fs::set_permissions(&dir, original).unwrap();
+                continue;
+            }
             let (status, body) = get_closed(address, &format!("/v1/runs/no-status/ranks/{rank}/{read}")).await;
             std::fs::set_permissions(&dir, original).unwrap();
             assert_eq!(
