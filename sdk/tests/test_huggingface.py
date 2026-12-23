@@ -525,9 +525,10 @@ def _twice(held):
     return held[:1] * len(held)
 
 
-def _train_fetched(tmp_path, dataset, length, fetched=list, trained=list, **options):
+def _train_fetched(tmp_path, dataset, length, fetched=list, trained=list, collate=None, **options):
     """A real Trainer's records and final weights, with updates of one microbatch. Each fetch asks for two batches of
-    two rows: `fetched` is what it gives the callback, and `trained` what the Trainer then trains of that."""
+    two rows: `fetched` is what it gives the callback, and `trained` what the Trainer then trains of that. `collate`
+    makes the loader's batches in place of the Trainer's own collator."""
     class Fetching(transformers.Trainer):
         def get_batch_samples(self, *args, **kwargs):
             held, count = super().get_batch_samples(*args, **kwargs)
@@ -547,7 +548,7 @@ def _train_fetched(tmp_path, dataset, length, fetched=list, trained=list, **opti
     model, sink = Embedded(), tensorquill.MemorySink()
     args = transformers.TrainingArguments(output_dir=str(tmp_path), per_device_train_batch_size=2, save_strategy="no",
                                            report_to="none", disable_tqdm=True, use_cpu=True, **length)
-    trainer = Fetching(model=model, args=args, train_dataset=dataset,
+    trainer = Fetching(model=model, args=args, train_dataset=dataset, data_collator=collate,
                        callbacks=[TensorQuillCallback(sink=sink, quiet=True, **options), Between()])
     trainer.train()
     return [r for r in sink.records if r.get("seq") is None], model.net.weight.detach().clone()
@@ -635,18 +636,49 @@ def test_a_fetched_batch_that_is_never_trained_leaves_its_pass_open(tmp_path, fe
 
 
 def test_one_object_fetched_twice_keeps_what_each_draw_was(tmp_path):
-    whole, twice = (_train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=fetched, **PLANNED)[0]
-                    for fetched in (list, _twice))
+    """The collator gives one object for both draws of each fetch, and each draw has indices of its own. The object is
+    trained twice, in the order drawn, and each time has the indices and the place of that draw."""
+    fetches, made = [], []
+    length = {**TWO_PASSES, "dataloader_pin_memory": False}  # pinning would copy the object at each draw
+
+    def collate(samples):
+        made.append(Unmoved({key: torch.stack([sample[key] for sample in samples]) for key in samples[0]}))
+        return made[-1] if len(made) % 2 else made[-2]
+
+    def fetched(held):
+        fetches.append(held)
+        return held
+
+    whole, _ = _train_fetched(tmp_path, Text(16), length, **PLANNED)
+    twice, _ = _train_fetched(tmp_path, Text(16), length, fetched=fetched, collate=collate, **PLANNED)
+    assert [held[0] is held[1] for held in fetches if held] == [True] * 8
     refs = [r["data"]["microbatches"][0]["ref"] for r in whole]
     assert [ref["batch_index"] for ref in refs] == [*range(8)] * 2
     assert sorted(index for ref in refs[:8] for index in ref["indices"]) == list(range(16))
     assert [(r["data"], r["batch_units"]) for r in twice] == [(r["data"], r["batch_units"]) for r in whole]
 
 
-def test_one_object_that_two_fetches_gave_has_the_draw_of_neither(tmp_path):
-    """The first fetch's second batch still waits to be trained when the next fetch gives that object again. Unlike one
-    fetch that gives an object twice, nothing tells which draw is trained: it has its own counts, no indices and no
-    place. The others keep theirs, and no end is said at the pass's last place, since one of the two was left out."""
+def test_a_batch_given_again_in_place_of_another_has_its_own_counts_and_not_the_others_draw(tmp_path):
+    """Each fetch draws two batches and gives the first one twice, so the second is never trained. The first time, that
+    batch has the indices and the place it was drawn with. The second time it has its own counts alone: the second
+    draw's indices and place are those of the batch left out. No end is said, since a pass's last batch is left out."""
+    whole, twice = (_train_fetched(tmp_path, Text(16), TWO_PASSES, fetched=fetched, **PLANNED)[0]
+                    for fetched in (list, _twice))
+    assert len(twice) == len(whole) == 16
+    assert [(r["data"], r["batch_units"]["groups"]) for r in twice[::2]] == [
+        (r["data"], r["batch_units"]["groups"]) for r in whole[::2]]
+    for record in twice[1::2]:
+        data, [group] = record["data"], record["batch_units"]["groups"]
+        assert (data["batches"], data["input_tokens"]) == (1, 6)
+        assert (group["n"], group["rows"], group["indices"]) == (1, 2, None)
+        assert not {"batch_hash", "sampler_epoch"} & data.keys() and "ref" not in data["microbatches"][0]
+    assert _ended(whole) == ["loader:1", "loader:2"] and _ended(twice) == []
+
+
+def test_one_object_drawn_once_that_two_fetches_gave_keeps_its_draw(tmp_path):
+    """The first fetch's second batch still waits to be trained when the next fetch gives it in place of the first one
+    that fetch drew. The loader gave that object once, so its ids and its place are those of that draw. The batch it
+    stands in for was never trained, so no end is said at the pass's last place."""
     fetches, once = [], {"num_train_epochs": 1}
 
     def fetched(held):
@@ -658,6 +690,44 @@ def test_one_object_that_two_fetches_gave_has_the_draw_of_neither(tmp_path):
 
     whole, _ = _train_fetched(tmp_path, Text(16), once, **PLANNED)
     records, _ = _train_fetched(tmp_path, Text(16), once, fetched=fetched, trained=trained, **PLANNED)
+    assert _ended(whole) == ["loader:1"] and _ended(records) == []
+    data, [group] = records[1]["data"], records[1]["batch_units"]["groups"]
+    ref = data["microbatches"][0]["ref"]
+    assert (data["batches"], data["input_tokens"], group["n"], group["rows"], group["indices"]) == (1, 6, 1, 2, 2)
+    assert ref["batch_index"] == 1 and data["batch_hash"] == tensorquill.batch_hash(ref["indices"])
+    assert [index % 7 for index in ref["indices"]] == fetches[0][1]["input_ids"][:, 0].tolist()
+    assert [r["data"] for r in records] == [whole[at]["data"] for at in (0, 1, 3, 4, 5, 6, 7)]
+
+
+class Unmoved(dict):
+    """A batch whose own `to` gives back the same object, so that a loader can give one object for two draws."""
+
+    def to(self, *args, **kwargs):
+        return self
+
+
+def test_one_object_that_two_fetches_gave_has_the_draw_of_neither(tmp_path):
+    """The collator gives one object for the pass's second and third draws, which two fetches make, each with indices of
+    its own. Both draws still wait when that object is trained. Unlike one fetch that gives an object twice, nothing
+    tells which draw is trained: it has its own counts, no indices and no place. The others keep theirs, and no end is
+    said at the pass's last place, since one of the two was left out."""
+    fetches, made = [], []
+    once = {"num_train_epochs": 1, "dataloader_pin_memory": False}  # pinning would copy the object at each draw
+
+    def collate(samples):
+        made.append(Unmoved({key: torch.stack([sample[key] for sample in samples]) for key in samples[0]}))
+        return made[1] if len(made) == 3 else made[-1]
+
+    def fetched(held):
+        fetches.append(held)
+        return held
+
+    def trained(held):
+        return held[:1] if len(fetches) == 1 else held
+
+    whole, _ = _train_fetched(tmp_path, Text(16), once, **PLANNED)
+    records, _ = _train_fetched(tmp_path, Text(16), once, fetched=fetched, trained=trained, collate=collate, **PLANNED)
+    assert fetches[0][1] is fetches[1][0] and whole[1]["data"]["batch_hash"] != whole[2]["data"]["batch_hash"]
     assert _ended(whole) == ["loader:1"] and _ended(records) == []
     data, [group] = records[1]["data"], records[1]["batch_units"]["groups"]
     assert (data["batches"], data["input_tokens"], group["n"], group["rows"], group["indices"]) == (1, 6, 1, 2, None)
