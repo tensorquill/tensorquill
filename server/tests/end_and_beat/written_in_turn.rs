@@ -3,7 +3,7 @@
 //! until what the judge gave is in its status. And what a sender waits for at its end when the store does not take the
 //! status that has it.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use object_store::memory::InMemory;
 use object_store::path::Path as StorePath;
@@ -23,6 +23,9 @@ struct HeldStatus {
     hold_lookup: AtomicBool,
     hold_next: AtomicBool,
     refuse_read: AtomicBool,
+    refuse_report: AtomicBool,
+    refuse_earlier: AtomicBool,
+    unjudged_reads: AtomicUsize,
     refuse: AtomicBool,
     fail_after_put: AtomicBool,
     came: Notify,
@@ -77,6 +80,17 @@ impl ObjectStore for HeldStatus {
             return Err(object_store::Error::Generic {
                 store: "HeldStatus",
                 source: "cannot read the last status".into(),
+            });
+        }
+        if at.as_ref().ends_with("rank=1/incidents.json") {
+            self.unjudged_reads.fetch_add(1, Ordering::SeqCst);
+        }
+        if (at.as_ref().ends_with("rank=0/incidents.json") && self.refuse_report.load(Ordering::SeqCst))
+            || (at.as_ref().ends_with("rank=2/incidents.json") && self.refuse_earlier.load(Ordering::SeqCst))
+        {
+            return Err(object_store::Error::Generic {
+                store: "HeldStatus",
+                source: "report unavailable".into(),
             });
         }
         self.inner.get_opts(at, opts).await
@@ -276,18 +290,33 @@ async fn a_failed_sync_does_not_leave_a_refused_comparison_on_the_store() {
         ingest.put_cross_rank(run, previous).await.unwrap();
         store.fail_after_put.store(true, Ordering::SeqCst);
         store.refuse.store(outage, Ordering::SeqCst);
-        assert_eq!(ingest.put_cross_rank(run, cross_rank()).await.unwrap_err().status, 503);
+        store.hold_next.store(true, Ordering::SeqCst);
+        let mut give = ingest.put_cross_rank(run, cross_rank());
+        assert!(futures::poll!(&mut give).is_pending());
+        tokio::time::timeout(BOUND, store.came.notified()).await.unwrap();
+        if !outage {
+            ingest.folder_lines(run, 0, 3, 0).await.unwrap();
+        }
+        let mut pass = Box::pin(ingest.write_watchdog());
+        assert!(futures::poll!(&mut pass).is_pending());
+        store.through.notify_one();
+        assert_eq!(give.await.unwrap_err().status, 503);
         let check = |status: Value| {
             assert_eq!(status["ranks_compared"], json!([0]));
             assert_eq!(status["cross_rank_unread"], json!({"later":"old"}));
             assert!(status.get("duplicate_batches").is_none());
         };
         check(ingest.watchdog_statuses()[run].clone());
-        if outage {
-            store.refuse.store(false, Ordering::SeqCst);
-            ingest.write_watchdog().await;
+        if !outage {
+            check(storage.read_status(run).await.unwrap().unwrap());
         }
-        check(storage.read_status(run).await.unwrap().unwrap());
+        store.refuse.store(false, Ordering::SeqCst);
+        pass.await;
+        let status = storage.read_status(run).await.unwrap().unwrap();
+        if !outage {
+            assert_eq!(status["ranks"][0]["lines_skipped"], 3);
+        }
+        check(status);
         ingest.stop([]).await.unwrap();
         let again = Ingest::new(
             storage.clone(),
@@ -300,6 +329,106 @@ async fn a_failed_sync_does_not_leave_a_refused_comparison_on_the_store() {
         again.put_report(run, 0, report(run, None)).await.unwrap();
         again.write_watchdog().await;
         check(storage.read_status(run).await.unwrap().unwrap());
+    }
+}
+
+#[tokio::test]
+async fn one_unreadable_report_does_not_hide_a_clean_end_or_clear_an_incident() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "bad-report");
+    let (ingest, storage) = one_rank(&store, run, false).await;
+    ingest
+        .put_report(run, 0, report(run, Some("loss_spike")))
+        .await
+        .unwrap();
+    let comparison = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null});
+    ingest.put_cross_rank(run, comparison).await.unwrap();
+    let again = Ingest::new(
+        storage.clone(),
+        IngestConfig {
+            judge_intake: true,
+            ..let_go_config()
+        },
+    );
+    again.restore_watchdog().await.unwrap();
+    store.refuse_report.store(true, Ordering::SeqCst);
+    again
+        .folder_end(run, 0, Some(RankEnd::closed("closed", None)), Some(ATTEMPT))
+        .await
+        .unwrap();
+    assert_eq!(again.watchdog_statuses()[run]["summary"], "finished");
+    again.write_watchdog().await;
+    let status = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(status["summary"], "finished");
+    assert_eq!(status["run_state"]["state"], "unhealthy");
+    assert!(status["run_state"].to_string().contains("loss_spike"));
+    assert_eq!(status["ranks_compared"], json!([0]));
+    again.put_cross_rank(run, cross_rank()).await.unwrap();
+    assert_eq!(
+        storage.read_status(run).await.unwrap().unwrap()["duplicate_batches"],
+        duplicates()
+    );
+    store.refuse_report.store(false, Ordering::SeqCst);
+    again.write_watchdog().await;
+    let restored = storage.read_status(run).await.unwrap().unwrap();
+    assert!(restored["run_state"].to_string().contains("loss_spike"));
+    assert!(!restored["run_state"].to_string().contains("ranks_unknown"));
+}
+
+#[tokio::test]
+async fn an_unreadable_earlier_rank_keeps_health_uncertain_until_a_successful_read() {
+    use super::earlier_attempts::{finished_rank, judge_rank};
+    for incident in [true, false] {
+        let (store, run) = (Arc::new(HeldStatus::default()), "earlier-outage");
+        let storage = Storage::new(store.clone(), "".into());
+        let start = || {
+            Ingest::new(
+                storage.clone(),
+                IngestConfig {
+                    judge_intake: true,
+                    ..let_go_config()
+                },
+            )
+        };
+        let ingest = start();
+        for rank in 0..3 {
+            finished_rank(&ingest, run, rank, 3, ATTEMPT, 0).await;
+        }
+        judge_rank(&ingest, run, 2, ATTEMPT, 0, incident).await;
+        let resumed = ATTEMPT + 600_000;
+        finished_rank(&ingest, run, 0, 1, resumed, 1).await;
+        judge_rank(&ingest, run, 0, resumed, 1, false).await;
+        ingest.write_watchdog().await;
+        let expected = if incident { "unhealthy" } else { "healthy" };
+        assert_eq!(
+            storage.read_status(run).await.unwrap().unwrap()["run_state"]["state"],
+            expected
+        );
+
+        store.refuse_earlier.store(true, Ordering::SeqCst);
+        store.unjudged_reads.store(0, Ordering::SeqCst);
+        let comparison = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null});
+        ingest.put_cross_rank(run, comparison).await.unwrap();
+        ingest.write_watchdog().await;
+        ingest.stop([]).await.unwrap();
+        assert_eq!(store.unjudged_reads.load(Ordering::SeqCst), 1);
+
+        let again = start();
+        again.restore_watchdog().await.unwrap();
+        again.write_watchdog().await;
+        let partial = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(partial["summary"], "finished");
+        assert_eq!(partial["ranks_compared"], json!([0]));
+        assert_eq!(
+            partial["run_state"]["state"],
+            if incident { "unhealthy" } else { "unknown" }
+        );
+        assert_eq!(partial["run_state"].to_string().contains("update_spike"), incident);
+        store.refuse_earlier.store(false, Ordering::SeqCst);
+        again.write_watchdog().await;
+        let recovered = storage.read_status(run).await.unwrap().unwrap();
+        assert_eq!(recovered["run_state"]["state"], expected);
+        assert_eq!(recovered["run_state"].to_string().contains("update_spike"), incident);
+        assert!(!recovered["run_state"].to_string().contains("reports_unavailable"));
     }
 }
 

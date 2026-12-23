@@ -35,7 +35,8 @@ impl Ingest {
     /// Takes up the watching of every run a stopped server left unfinished, from the
     /// `watchdog.json` it wrote last, before this server serves any stream (see `watchdog`
     /// for what is carried and the rules). One listing of `runs/` and one small read per run,
-    /// 32 at a time; finished and abandoned runs are left as they are. A run whose status
+    /// 32 at a time. A settled run needs another pass only if stored judge reports could not
+    /// be read at the previous pass. A run whose status
     /// cannot be used is logged and watched afresh when its ranks connect. What a server killed
     /// before its next status had not written is read from the store too: the ranks of an unfinished
     /// run its status does not name, and every rank of a run with no status (with the status file
@@ -76,6 +77,17 @@ impl Ingest {
                     }
                     Ok(false) => {
                         if let Some(remembered) = Remembered::of(&status) {
+                            if self.config.judge_intake
+                                && !self.config.watchdog_interval.is_zero()
+                                && status["run_state"]["reasons"].as_array().is_some_and(|reasons| {
+                                    reasons.iter().any(|reason| reason["code"] == "reports_unavailable")
+                                })
+                            {
+                                self.watchdog.take_up(&run_id, &status, false, None, now);
+                                taken_up.extend(self.watchdog.rank_keys(&run_id));
+                                restored += 1;
+                                continue;
+                            }
                             settled.push((
                                 status["written_at_ms"].as_i64().unwrap_or(0),
                                 run_id.clone(),
@@ -230,9 +242,6 @@ impl Ingest {
     /// only this file to tell that the server is still watching a run in which nothing moves.
     pub async fn write_watchdog(&self) {
         if self.config.judge_intake {
-            for run_id in self.watchdog.run_ids() {
-                self.intake_loaded(&run_id).await;
-            }
             for run in locked(&self.intake).values_mut() {
                 run.given = false;
             }
@@ -368,18 +377,20 @@ impl Ingest {
     ) -> HashMap<String, String> {
         let mut as_written = HashMap::new();
         for (run_id, status) in statuses {
-            if self.config.judge_intake && !locked(&self.intake).get(&run_id).is_some_and(|run| run.reports_loaded) {
-                continue;
-            }
             let turn = self.watchdog.status_turn(&run_id);
             let mut last = turn.lock().await;
             if last.is_some_and(|last| last > made) {
                 continue;
             }
+            if self.config.judge_intake && !self.intake_loaded(&run_id).await {
+                continue;
+            }
             match self.write_status_made(&run_id, status, made, None).await {
                 Ok(watched) => {
                     *last = Some(made);
-                    if idle.contains(&run_id) {
+                    if idle.contains(&run_id)
+                        && locked(&self.intake).get(&run_id).is_none_or(|run| run.reports_loaded())
+                    {
                         as_written.insert(run_id, watched);
                     }
                 }
@@ -425,6 +436,9 @@ impl Ingest {
             }
         }
         status["run_state"] = crate::watchdog::run_state_with_intake(&status, &reports, self.config.judge_intake);
+        if let Some(run) = locked(&self.intake).get(run_id) {
+            run.note_unavailable(&mut status["run_state"]);
+        }
         let watched = crate::watchdog::status_key(&status);
         let signature = serde_json::json!({
             "watched": watched,

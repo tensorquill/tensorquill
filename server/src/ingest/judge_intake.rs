@@ -33,12 +33,12 @@
 //! of is taken up from what is stored of it and its status written with the object; with the status file off the
 //! object is refused.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use futures::future::BoxFuture;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
 
@@ -53,10 +53,42 @@ use crate::watchdog::{rank_taken, RankReport};
 #[derive(Default)]
 pub(super) struct IntakeRun {
     pub(super) cross_rank: Option<Comparison>,
-    pub(super) reports_loaded: bool,
+    /// None before listing, then only the ranks whose reports could not be read.
+    reports_left: Option<Vec<i32>>,
+    last_incidents: BTreeSet<String>,
     /// The judge gave a report or a cross-rank object of the run since the last status pass began: the statuses
     /// that pass writes may be from before it, so the pass does not let the run go (`Ingest::evict_runs`).
     pub(super) given: bool,
+}
+
+impl IntakeRun {
+    pub(super) fn reports_loaded(&self) -> bool {
+        self.reports_left.as_ref().is_some_and(Vec::is_empty)
+    }
+
+    /// A lost read must not clear a previously reported incident, even if the rank belongs
+    /// to an earlier job and therefore does not appear among the current ranks.
+    pub(super) fn note_unavailable(&self, state: &mut Value) {
+        if self.reports_loaded() {
+            return;
+        }
+        let mut detail = "Some stored reports from the judge could not be read.".to_string();
+        let severity = if self.last_incidents.is_empty() {
+            "unknown"
+        } else {
+            detail.push_str(" The last status listed incidents: ");
+            detail.push_str(&self.last_incidents.iter().cloned().collect::<Vec<_>>().join(", "));
+            "unhealthy"
+        };
+        if state["state"] != "unhealthy" {
+            state["state"] = json!(severity);
+        }
+        if let Some(reasons) = state["reasons"].as_array_mut() {
+            reasons.push(
+                json!({"state":severity, "code":"reports_unavailable", "kinds":self.last_incidents, "detail":detail}),
+            );
+        }
+    }
 }
 
 /// Where a status holds the keys of the cross-rank object that the server does not read, as they were given: under
@@ -424,8 +456,17 @@ impl Ingest {
     /// start as when the run comes back), gives the intake its cross-rank object. (Until lane 2S's third round
     /// `restore_watchdog` also called this with the status it had read: the same status, read once more here.)
     fn seed_intake(&self, run_id: &str, text: Option<&[u8]>) {
+        let mut last_incidents = BTreeSet::new();
         let cross_rank = text.and_then(|text| {
-            let object = cross_rank_of_status(&serde_json::from_slice(text).ok()?)?;
+            let status: Value = serde_json::from_slice(text).ok()?;
+            if let Some(reasons) = status["run_state"]["reasons"].as_array() {
+                for reason in reasons.iter().filter(|reason| reason["state"] == "unhealthy") {
+                    if let Some(kinds) = reason["kinds"].as_array() {
+                        last_incidents.extend(kinds.iter().filter_map(Value::as_str).map(String::from));
+                    }
+                }
+            }
+            let object = cross_rank_of_status(&status)?;
             let original = OriginalFields::read(&object, text, true);
             Some(Comparison {
                 version: self.next_intake_version(),
@@ -437,17 +478,14 @@ impl Ingest {
             .entry(run_id.to_string())
             .or_insert_with(|| IntakeRun {
                 cross_rank,
-                reports_loaded: false,
+                reports_left: None,
+                last_incidents,
                 given: false,
             });
     }
 
-    /// Before a status pass, with the intake on: whether the run's status written before has been taken up
-    /// (read once when it was not, as at a start or when the run came back; a read that fails is logged and
-    /// tried at the next pass, and the run's status is not written meanwhile, so it does not lose the
-    /// cross-rank object it holds), and the reports of every stored rank have been read. The run's first
-    /// pass also needs ranks of earlier jobs, absent from the watchdog after a restart or eviction. New
-    /// reports enter memory on receipt, so one listing suffices until the run is let go of again.
+    /// In the run's status turn, protect a previous comparison until the status itself can be read.
+    /// Missing report reads leave health uncertain but do not prevent liveness or comparison writes.
     pub(super) async fn intake_loaded(&self, run_id: &str) -> bool {
         if !locked(&self.intake).contains_key(run_id) {
             match self.storage.read_status_text(run_id).await {
@@ -460,27 +498,47 @@ impl Ingest {
                 }
             }
         }
-        if locked(&self.intake).get(run_id).is_some_and(|run| run.reports_loaded) {
-            return true;
-        }
-        if let Err(error) = self.load_run_reports(run_id).await {
-            crate::say_err!("tensorquill-server: the stored reports of {run_id} are read at the next pass: {error}");
-            return false;
-        }
+        let retry = {
+            let intake = locked(&self.intake);
+            let Some(run) = intake.get(run_id) else { return false };
+            if run.reports_loaded() {
+                return true;
+            }
+            run.reports_left.clone()
+        };
+        let ranks = match retry {
+            Some(ranks) => ranks,
+            None => match self.storage.list_ranks(run_id).await {
+                Ok(ranks) => ranks,
+                Err(error) => {
+                    crate::say_err!("tensorquill-server: cannot list the stored reports of {run_id}: {error}");
+                    return true;
+                }
+            },
+        };
+        let pending = futures::stream::iter(ranks.into_iter().filter(|rank| rank_taken(i64::from(*rank))))
+            .map(|rank| async move {
+                let result = self.load_stored_report(&(run_id.to_string(), rank)).await;
+                if let Err(error) = result {
+                    crate::say_err!(
+                        "tensorquill-server: cannot read the stored report of {run_id} rank {rank}: {error}"
+                    );
+                    return Some(rank);
+                }
+                None
+            })
+            .buffer_unordered(RESTORE_CONCURRENCY)
+            .filter_map(futures::future::ready)
+            .collect::<Vec<_>>()
+            .await;
         if let Some(run) = locked(&self.intake).get_mut(run_id) {
-            run.reports_loaded = true;
+            if pending.is_empty() {
+                run.last_incidents.clear();
+            }
+            run.reports_left = Some(pending);
             return true;
         }
         false
-    }
-
-    async fn load_run_reports(&self, run_id: &str) -> Result<(), crate::storage::Error> {
-        let ranks = self.storage.list_ranks(run_id).await?;
-        futures::stream::iter(ranks.into_iter().filter(|rank| rank_taken(i64::from(*rank))))
-            .map(|rank| async move { self.load_stored_report(&(run_id.to_string(), rank)).await })
-            .buffer_unordered(RESTORE_CONCURRENCY)
-            .try_collect()
-            .await
     }
 
     /// I8: the rank's stored `incidents.json` held for the run state when it has none, if it is a report (the
