@@ -1,12 +1,14 @@
-"""How many beats the heartbeat sends for `set_phase`: none for a phase it already has, and at most two every
-`PHASE_GAP_SECONDS` for changes, the latest phase last, while the beat of every interval goes on. Two, not one: a
-phase left and entered again since the last beat is told as left first, since the server dates a pause from the beat
-at which the phase changed and reads work that moved after it as the pause's end.
+"""Which `set_phase` calls the heartbeat tells the server: none that names the phase it already has, and every real
+change at once, by a beat of its own, also when a beat has only just gone. The beat of every interval, the stop's
+beat, the counter's beat and the close are as they were.
 
-Until Dec 23, 2026 every call sent a beat, whether or not the phase changed, with no pause between them: against a
-local tensorquill-server at a 1 s interval, 5 s of `session.set_phase("train")` once a step sent 10,695 beats and 5 s
-of one `session.not_a_step()` a step sent 13,078, where 5 s of steps alone sent 5 (macOS, arm64, CPU, Python 3.12.3,
-pyarrow 26.0.1). The beat file already left out a phase it had and kept its phase writes a gap apart."""
+Until Dec 23, 2026 every call sent a beat, whether or not the phase changed: against a local tensorquill-server at a
+1 s interval, 5 s of `session.set_phase("train")` once a step sent 10,695 beats, where 5 s of steps alone sent 5
+(macOS, arm64, CPU, Python 3.12.3, pyarrow 26.0.1). A first correction also held a real change back until a quarter
+second had gone since the beat before it, and told the changes inside that time as one. That is gone: a change is a
+fact the server dates from the beat that tells it (`server/src/watchdog/progress.rs`), so none is held back. The
+waits below are bounded by their median over many changes, far under that quarter second and far over a round trip
+on this machine (about half a millisecond)."""
 from __future__ import annotations
 
 import json
@@ -15,7 +17,7 @@ import time
 
 import pytest
 
-from tensorquill import flight, flight_heartbeat
+from tensorquill import flight
 
 
 @pytest.fixture
@@ -51,7 +53,7 @@ def _until(condition, timeout: float = 30.0) -> None:
     end = time.monotonic() + timeout
     while not condition():
         assert time.monotonic() < end, "timed out waiting"
-        time.sleep(0.01)
+        time.sleep(0.001)
 
 
 def _started(server, interval: float = 30.0) -> flight.Heartbeat:
@@ -60,6 +62,10 @@ def _started(server, interval: float = 30.0) -> flight.Heartbeat:
     beat.counter = lambda: 0
     _until(lambda: beat.sent >= 1)
     return beat
+
+
+def _median(values: list[float]) -> float:
+    return sorted(values)[len(values) // 2]
 
 
 def test_a_phase_the_heartbeat_already_has_sends_no_beat(server):
@@ -82,115 +88,102 @@ def test_a_phase_the_heartbeat_already_has_sends_no_beat(server):
         beat.close()
 
 
-def test_a_changed_phase_is_told_long_before_the_next_interval(server):
+def test_the_same_phase_given_as_another_spelling_of_it_sends_no_beat(server):
     beat = _started(server)
     try:
-        time.sleep(flight.PHASE_GAP_SECONDS + 0.1)
-        asked = time.monotonic()
-        beat.set_phase("checkpoint")
-        _until(lambda: server.bodies[-1]["phase"] == "checkpoint")
-        assert server.times[-1] - asked < 5.0
-        assert beat.last_error is None
-    finally:
-        beat.close()
-
-
-def test_changes_are_told_at_most_once_a_gap_and_the_latest_phase_last(server):
-    beat = _started(server)
-    try:
+        beat.set_phase("e" * 60)  # told as its first 40 characters
+        _until(lambda: server.bodies[-1]["phase"] == "e" * 40)
+        beat.set_phase("train")
+        _until(lambda: server.bodies[-1]["phase"] == "train")
         before = len(server.bodies)
-        began = time.monotonic()
-        changes = 0
-        while time.monotonic() - began < 1.5:
-            beat.set_phase("not_a_step")
-            beat.set_phase("train")
-            changes += 2
-        beat.set_phase("eval")
-        _until(lambda: server.bodies[-1]["phase"] == "eval")
-        lasted = server.times[-1] - began
-        sent = len(server.bodies) - before
-        assert changes > 1000
-        assert 1 <= sent <= 2 * (lasted / flight.PHASE_GAP_SECONDS + 2), (sent, lasted, changes)
-        times = server.times[before:]
-        apart = [later - earlier for earlier, later in zip(times, times[2:])]
-        assert all(gap >= flight.PHASE_GAP_SECONDS * 0.8 for gap in apart), apart  # never three beats inside a gap
-        time.sleep(0.6)
-        assert server.bodies[-1]["phase"] == "eval" and len(server.bodies) == before + sent
+        for _ in range(500):
+            beat.set_phase("")  # an empty name is `train`
+        time.sleep(0.5)
+        assert len(server.bodies) == before
     finally:
         beat.close()
 
 
-def test_a_pause_left_and_entered_again_inside_the_gap_is_told_as_left_first(server, monkeypatch):
-    monkeypatch.setattr(flight_heartbeat, "PHASE_GAP_SECONDS", 1.0)
+def test_each_real_change_is_told_at_once_also_right_after_a_beat(server):
+    """Twenty changes, each made the moment the server took the beat for the one before: the worst time for a rule
+    that spaces beats apart. Each is told by one beat of its own, in order, with the work of that moment."""
     work = {"done": 0}
     beat = flight.Heartbeat(server.endpoint, "run", 0, interval=30.0, stack_seconds=None)
     try:
         beat.counter = lambda: work["done"]
         _until(lambda: beat.sent >= 1)
-        time.sleep(1.1)
-        beat.set_phase("not_a_step")
-        _until(lambda: server.bodies[-1]["phase"] == "not_a_step")
         before = len(server.bodies)
-        beat.set_phase("train")  # the pause ends, steps are taken and the next pause begins, all inside the gap
-        work["done"] = 30
-        beat.set_phase("not_a_step")
-        _until(lambda: len(server.bodies) >= before + 2)
-        time.sleep(0.3)
+        names = ["not_a_step", "train", "eval", "train", "checkpoint", "train", "not_a_step", "train", "probe", "train"] * 2
+        waits = []
+        for place, name in enumerate(names):
+            work["done"] += 30
+            asked = time.monotonic()
+            beat.set_phase(name)
+            _until(lambda: len(server.bodies) > before + place)
+            waits.append(server.times[before + place] - asked)
+        time.sleep(0.4)
         told = server.bodies[before:]
-        assert [body["phase"] for body in told] == ["train", "not_a_step"]
-        assert "work" not in told[0] and "stack" not in told[0]  # the work is counted with the phase of this moment
-        assert told[1]["work"] == 30
-        assert server.times[before + 1] - server.times[before] < 0.5
+        assert [body["phase"] for body in told] == names  # one beat a change: none joined, none told twice
+        assert [body["work"] for body in told] == [30 * (place + 1) for place in range(len(names))]
+        assert _median(waits) < 0.1, waits
+        assert sum(waits) < 2.5, waits
+        assert beat.last_error is None
     finally:
         beat.close()
 
 
-def test_a_stretch_of_another_phase_over_inside_the_gap_is_told_too(server, monkeypatch):
-    monkeypatch.setattr(flight_heartbeat, "PHASE_GAP_SECONDS", 1.0)
-    beat = _started(server)
+def test_a_change_right_after_the_beat_of_an_interval_is_told_at_once(server):
+    beat = _started(server, interval=0.3)
     try:
-        before = len(server.bodies)
-        beat.set_phase("eval")
-        beat.set_phase("checkpoint")
-        beat.set_phase("train")
-        _until(lambda: len(server.bodies) >= before + 2)
-        time.sleep(0.3)
-        assert [body["phase"] for body in server.bodies[before:]] == ["checkpoint", "train"]
+        waits = []
+        for name in ["eval", "train"] * 4:
+            seen = len(server.bodies)
+            _until(lambda: len(server.bodies) > seen and server.bodies[-1]["phase"] != name)  # the interval's beat
+            asked = time.monotonic()
+            beat.set_phase(name)
+            _until(lambda: server.bodies[-1]["phase"] == name)
+            waits.append(server.times[-1] - asked)
+        assert _median(waits) < 0.1, waits
     finally:
         beat.close()
 
 
-def test_a_change_to_a_phase_the_server_has_not_is_one_beat(server, monkeypatch):
-    monkeypatch.setattr(flight_heartbeat, "PHASE_GAP_SECONDS", 1.0)
+def test_changes_closer_together_than_a_beat_takes_end_with_the_phase_of_that_moment(server):
+    """One thread sends one beat at a time, so changes made while a beat is on its way are told by the next beat,
+    which names the phase of its moment. Nothing waits beyond that, and nothing follows the last change's beat."""
     beat = _started(server)
     try:
         before = len(server.bodies)
+        began = time.monotonic()
+        changes = 0
+        while time.monotonic() - began < 1.0:
+            beat.set_phase("not_a_step")
+            beat.set_phase("train")
+            changes += 2
         beat.set_phase("eval")
-        beat.set_phase("train")
-        beat.set_phase("checkpoint")
-        _until(lambda: len(server.bodies) > before)
+        _until(lambda: server.bodies[-1]["phase"] == "eval")
         time.sleep(0.5)
-        assert [body["phase"] for body in server.bodies[before:]] == ["checkpoint"]
+        told = [body["phase"] for body in server.bodies[before:]]
+        assert changes > 1000
+        assert told[-1] == "eval" and told.count("eval") == 1
+        assert set(told[:-1]) <= {"not_a_step", "train"}
+        assert len(told) <= changes + 1
     finally:
         beat.close()
 
 
-def test_a_phase_entered_again_while_no_beat_is_taken_is_still_told_as_left_once_one_is(server):
+def test_a_change_made_while_no_beat_is_taken_is_told_by_the_first_beat_that_is(server):
     beat = _started(server, interval=0.1)
     try:
-        beat.set_phase("not_a_step")
-        _until(lambda: server.bodies[-1]["phase"] == "not_a_step")
         before = len(server.bodies)
         server.refuse = True
-        beat.set_phase("train")
-        beat.set_phase("not_a_step")
+        beat.set_phase("eval")
         _until(lambda: server.refused >= 3)
         assert beat.last_error is not None
         server.refuse = False
-        _until(lambda: len(server.bodies) >= before + 2)
-        assert [body["phase"] for body in server.bodies[before:before + 2]] == ["train", "not_a_step"]
-        _until(lambda: len(server.bodies) >= before + 4)
-        assert {body["phase"] for body in server.bodies[before + 2:]} == {"not_a_step"}  # told once, not at every beat
+        _until(lambda: len(server.bodies) > before)
+        assert server.bodies[before]["phase"] == "eval"
+        _until(lambda: beat.last_error is None)
     finally:
         beat.close()
 
@@ -208,46 +201,97 @@ def test_the_beat_of_every_interval_goes_on_under_calls_that_change_nothing(serv
         beat.close()
 
 
-def test_an_interval_shorter_than_the_gap_is_not_slowed_to_the_gap(server):
-    beat = _started(server, interval=0.05)
+def test_the_beat_of_every_interval_goes_on_after_a_change_is_told(server):
+    beat = _started(server, interval=0.2)
     try:
+        beat.set_phase("eval")
+        _until(lambda: server.bodies[-1]["phase"] == "eval")
         before = len(server.bodies)
-        began = time.monotonic()
-        while time.monotonic() - began < 1.0:
-            beat.set_phase("not_a_step")
-            beat.set_phase("train")
-        sent = len(server.bodies) - before
-        assert 8 <= sent <= 30, sent
+        time.sleep(1.2)
+        after = server.bodies[before:]
+        assert 3 <= len(after) <= 8, len(after)
+        assert {body["phase"] for body in after} == {"eval"}
     finally:
         beat.close()
 
 
-def test_a_stop_the_attempt_and_the_close_do_not_wait_for_the_gap(server, monkeypatch):
-    monkeypatch.setattr(flight_heartbeat, "PHASE_GAP_SECONDS", 20.0)
+def test_a_counter_handed_over_and_a_stop_are_told_at_once_right_after_a_beat(server):
     beat = flight.Heartbeat(server.endpoint, "run", 0, interval=30.0, stack_seconds=None)
     try:
         _until(lambda: beat.sent >= 1, timeout=flight.FIRST_BEAT_HOLD_SECONDS + 30.0)
+        assert "work" not in server.bodies[-1]
         asked = time.monotonic()
-        beat.counter = lambda: 7  # just after a beat, with no changed phase waiting
+        beat.counter = lambda: 7
         _until(lambda: server.bodies[-1].get("work") == 7)
+        assert server.times[-1] - asked < 5.0
         beat.set_phase("eval")
-        time.sleep(0.4)
-        assert server.bodies[-1]["phase"] == "train"  # held back: a beat has just gone
+        _until(lambda: server.bodies[-1]["phase"] == "eval")
+        asked = time.monotonic()
         beat.stop_capture("sink_error", step=3)
         _until(lambda: server.bodies[-1].get("capture_stopped") == "sink_error")
+        assert server.times[-1] - asked < 5.0
         assert server.bodies[-1]["phase"] == "eval" and server.bodies[-1]["capture_stopped_step"] == 3
-        assert server.times[-1] - asked < 10.0
-        beat.set_phase("train")
-        time.sleep(0.4)
-        assert server.bodies[-1]["phase"] == "eval"
-        closing = time.monotonic()
-        beat.close()
-        assert time.monotonic() - closing < 2.0 and beat.exit_thread() is None
+        asked = time.monotonic()
+        beat.set_phase("train")  # a change after the stop is told as any other, and says the stop too
+        _until(lambda: server.bodies[-1]["phase"] == "train")
+        assert server.times[-1] - asked < 5.0
+        assert server.bodies[-1]["capture_stopped"] == "sink_error" and server.bodies[-1]["work"] == 7
     finally:
         beat.close()
 
 
-def test_a_session_that_marks_a_stretch_every_step_sends_a_few_beats_not_one_a_step(server, tmp_path, monkeypatch):
+def test_a_close_right_after_a_change_ends_the_thread_and_no_beat_follows_it(server):
+    beat = _started(server, interval=0.05)
+    name = beat._thread.name
+    try:
+        beat.set_phase("eval")
+        closing = time.monotonic()
+        beat.close()
+        assert time.monotonic() - closing < 2.0
+        assert beat.exit_thread() is None
+        assert name not in [thread.name for thread in threading.enumerate()]
+        time.sleep(0.2)
+        after = len(server.bodies)
+        beat.set_phase("checkpoint")  # nothing is left to tell it, and nothing is raised
+        beat.set_phase("checkpoint")
+        time.sleep(0.4)
+        assert len(server.bodies) == after
+        assert name not in [thread.name for thread in threading.enumerate()]
+    finally:
+        beat.close()
+
+
+def test_a_session_that_names_the_phase_it_is_in_every_step_sends_no_beat_for_it(server, tmp_path, monkeypatch):
+    torch = pytest.importorskip("torch")
+    import tensorquill
+
+    monkeypatch.chdir(tmp_path)
+    model = torch.nn.Linear(4, 4)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    session = tensorquill.init(model, run_id="names", endpoint=server.endpoint, heartbeat_seconds=30.0)
+    try:
+        heartbeat = session._sink.heartbeat
+        _until(lambda: heartbeat.sent >= 1)
+        time.sleep(0.3)
+        before = len(server.bodies)
+        began = time.monotonic()
+        steps = 0
+        while time.monotonic() - began < 1.0:
+            session.set_phase("train")
+            optimizer.zero_grad()
+            model(torch.randn(2, 4)).pow(2).mean().backward()
+            optimizer.step()
+            steps += 1
+        time.sleep(0.4)
+        assert steps > 50
+        assert len(server.bodies) == before, (len(server.bodies) - before, steps)
+    finally:
+        session.close()
+
+
+def test_each_not_a_step_stretch_of_a_session_is_told_as_it_begins_and_as_it_ends(server, tmp_path, monkeypatch):
+    """A stretch marked every step is two real changes a step. Both are told at once, every time: the server reads
+    `not_a_step` as a pause and dates it from that beat, so none is held back or joined with the one after it."""
     torch = pytest.importorskip("torch")
     import tensorquill
 
@@ -260,20 +304,26 @@ def test_a_session_that_marks_a_stretch_every_step_sends_a_few_beats_not_one_a_s
         _until(lambda: heartbeat.sent >= 1)
         time.sleep(0.3)
         before = len(server.bodies)
-        began = time.monotonic()
-        steps = 0
-        while time.monotonic() - began < 1.5:
+        rounds = 15
+        waits = []
+        for turn in range(rounds):
+            asked = time.monotonic()
             with session.not_a_step():
+                _until(lambda: len(server.bodies) > before + 2 * turn)
+                waits.append(server.times[before + 2 * turn] - asked)
                 with torch.no_grad():
                     model(torch.randn(2, 4))
-            session.set_phase("train")
+                asked = time.monotonic()
+            _until(lambda: len(server.bodies) > before + 2 * turn + 1)
+            waits.append(server.times[before + 2 * turn + 1] - asked)
             optimizer.zero_grad()
             model(torch.randn(2, 4)).pow(2).mean().backward()
             optimizer.step()
-            steps += 1
-        lasted = time.monotonic() - began
-        sent = len(server.bodies) - before
-        assert steps > 50
-        assert sent <= 2 * (lasted / flight.PHASE_GAP_SECONDS + 2), (sent, steps, lasted)
+        time.sleep(0.4)
+        told = server.bodies[before:]
+        assert [body["phase"] for body in told] == ["not_a_step", "train"] * rounds
+        works = [body["work"] for body in told]
+        assert works == sorted(works) and works[-1] > works[0]  # each beat carries the work of its moment
+        assert _median(waits) < 0.1, waits
     finally:
         session.close()
