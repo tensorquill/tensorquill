@@ -709,3 +709,29 @@ fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
         (&json!("unhealthy"), &json!(["update_spike"]))
     );
 }
+
+#[test]
+fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
+    let t0 = Instant::now();
+    for old_size in [2, 4] {
+        let dog = Watchdog::new(config());
+        for rank in 0..old_size {
+            steps(
+                &dog,
+                rank,
+                500 + i64::from(rank),
+                1000 + i64::from(rank),
+                Some(old_size),
+                t0,
+            );
+            dog.stream_closed(&key(rank), closed(), at(t0, 1));
+        }
+        steps(&dog, 0, 200, 9000, Some(2), at(t0, 300));
+        dog.stream_closed(&key(0), closed(), at(t0, 301));
+        assert_eq!(read(&status(&dog, at(t0, 302))), json!(["active", 2, [0], []]));
+        assert_eq!(read(&status(&dog, at(t0, 361))), json!(["degraded", 2, [0], [1]]));
+        steps(&dog, 1, 195, 12000, Some(2), at(t0, 400));
+        dog.stream_closed(&key(1), closed(), at(t0, 401));
+        assert_eq!(read(&status(&dog, at(t0, 402))), json!(["finished", 2, [0, 1], []]));
+    }
+}

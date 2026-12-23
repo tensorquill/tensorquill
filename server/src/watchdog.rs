@@ -1248,6 +1248,9 @@ impl Watchdog {
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
+                if p.sized_by.is_some_and(|previous| previous != attempt) {
+                    p.created = p.attempt_since.unwrap_or(now);
+                }
                 p.world_size = size;
                 p.sized_by = Some(attempt);
             }

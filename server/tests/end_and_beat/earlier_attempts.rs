@@ -627,3 +627,45 @@ async fn a_report_of_an_omitted_rank_replaces_the_one_read_at_restart() {
     let after = storage.read_status(run).await.unwrap().unwrap();
     assert_eq!(after["run_state"]["state"], "unhealthy");
 }
+
+#[tokio::test]
+async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
+    let storage = Storage::new(store.clone(), "".into());
+    let start = || {
+        Ingest::new(
+            Storage::new(store.clone(), "".into()),
+            IngestConfig {
+                judge_intake: true,
+                silent_floor: Duration::ZERO,
+                ..let_go_config()
+            },
+        )
+    };
+    let ingest = start();
+    for rank in 0..3 {
+        finished_rank(&ingest, run, rank, 3, ATTEMPT, 0).await;
+        judge_rank(&ingest, run, rank, ATTEMPT, 0, false).await;
+    }
+    finished_rank(&ingest, run, 0, 2, RESUMED, 1).await;
+    judge_rank(&ingest, run, 0, RESUMED, 1, false).await;
+    ingest.write_watchdog().await;
+    let before = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(before["missing_ranks"], json!([1]), "{before}");
+    assert_eq!(before["run_state"]["state"], "unknown");
+    let again = start();
+    assert_eq!(again.restore_watchdog().await.unwrap(), 1);
+    again.write_watchdog().await;
+    let after = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(after["missing_ranks"], json!([1]), "{after}");
+    assert_eq!(after["run_state"]["state"], "unknown");
+    finished_rank(&again, run, 1, 2, RESUMED + 1, 1).await;
+    again.write_watchdog().await;
+    let returned = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(returned["summary"], "finished");
+    assert_eq!(returned["run_state"]["state"], "unknown");
+    judge_rank(&again, run, 1, RESUMED + 1, 1, false).await;
+    again.write_watchdog().await;
+    let judged = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(judged["run_state"]["state"], "healthy");
+}

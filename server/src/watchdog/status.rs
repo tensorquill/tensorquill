@@ -44,20 +44,31 @@ pub fn status_key(status: &Value) -> String {
 /// last said and every rank is judged, as for every run until Dec 22, 2026.
 fn judged<'a>(members: &[(i32, &'a Progress)]) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
     let again = started_again(members);
+    // A clean end of the job that was replaced cannot finish even an in-range rank of this one.
+    // After a restart an omitted rank can come back from its stored parts or beat file, without its close.
+    let written = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0);
+    let prior_close = |p: &Progress| {
+        let omitted = p.status_ms == 0 && (1..=written).contains(&p.owner_first_seen_ms());
+        (p.stream == Stream::Finished || omitted)
+            && again.is_some_and(|(newest, replaced)| p.owner().abs_diff(replaced) < p.owner().abs_diff(newest))
+    };
     let newest = members
         .iter()
+        .filter(|(_, p)| !prior_close(p))
         .filter(|(_, p)| !left_behind(p, again))
         .filter_map(|(rank, p)| Some((p.owner_first_seen_ms(), p.declared_size()?, *rank)))
         .max();
     if let Some((seen, Some(size), rank)) = newest {
         if rank < size {
-            let before = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0).min(seen);
+            let before = written.min(seen);
             let earlier = |rank: i32, p: &Progress| {
                 let left = left_behind(p, again);
                 p.declared_size().flatten().is_some_and(|own| rank < own || left)
                     || p.status_ms == 0 && (left || (1..before).contains(&p.owner_first_seen_ms()))
             };
-            let kept = members.iter().filter(|(rank, p)| *rank < size || !earlier(*rank, p));
+            let kept = members
+                .iter()
+                .filter(|(rank, p)| !prior_close(p) && (*rank < size || !earlier(*rank, p)));
             return (Some(size), kept.copied().collect());
         }
     }
