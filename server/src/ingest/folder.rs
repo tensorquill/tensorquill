@@ -205,6 +205,10 @@ impl FolderRows {
         Ok(self.ingest.watchdog.order(&self.key).attempts())
     }
 
+    pub(crate) fn caught_up(&mut self) {
+        self.source.file.new_owner = None;
+    }
+
     pub(crate) fn before(&mut self, source: &str, attempt: i64) {
         self.source.file.before = Some((source.into(), attempt));
     }

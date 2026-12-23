@@ -790,6 +790,7 @@ impl Ingest {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
         let previous = order.newest();
+        let mut prefix = None;
         let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
         if let Some((file, proof)) = file {
@@ -804,6 +805,7 @@ impl Ingest {
             if proof.source_id.is_some() && file.source != proof.source_id {
                 file.source.clone_from(&proof.source_id);
                 file.latest = None;
+                file.new_owner = None;
                 // A different file may have added sessions since this offset was saved.
                 // Recover the furthest place reached by this file, just as a replay from zero would.
                 if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
@@ -822,6 +824,10 @@ impl Ingest {
                 .filter(|(id, _)| Some(id) == file.source.as_ref())
                 .map(|(_, id)| id);
             changed |= order.place_file(rows, &mut file.latest, before, live, now_ms);
+            if order.newest() != previous {
+                prefix = file.new_owner;
+                file.new_owner = order.newest();
+            }
         } else {
             for attempt in rows {
                 changed |= order.place_rows(*attempt, claim, now_ms);
@@ -849,7 +855,7 @@ impl Ingest {
         // A scalar-only session also owns the rank, without a training step.
         if let Some(owner) = newest.filter(|_| replay && newest != previous) {
             self.told(key, Comeback::Attempt(owner), || {
-                self.watchdog.attempt_seen(key, owner, Instant::now())
+                self.watchdog.attempt_after_prefix(key, owner, prefix, Instant::now())
             });
             self.reconcile_streams(key);
         }

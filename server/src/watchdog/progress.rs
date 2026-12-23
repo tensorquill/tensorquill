@@ -16,7 +16,7 @@ use super::{
     BeatClock, Progress, StoredRank, WatchdogConfig, CAPTURE_REASON_CHARS, CRITICAL_THRESHOLDS, GAPS_KEPT,
     HEARTBEAT_MIN_STALE, HEARTBEAT_STALE_INTERVALS, OTHER_PHASES, PHASES_KEPT, PHASE_ROUNDING, TRAIN,
 };
-use crate::storage::{AttemptOrder, PlacedBy};
+use crate::storage::AttemptOrder;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stream {
@@ -343,18 +343,6 @@ impl Progress {
     /// knew nothing of yet just takes the attempt.
     pub(super) fn take_attempt(&mut self, attempt: i64, now: Instant, window: Duration) {
         let known = self.attempt != 0 || self.last_step.is_some() || self.attempt_since.is_some();
-        // Successive sessions of an open file can arrive in separate batches.
-        // The prefix did not independently claim or finish the rank.
-        if self.stream == Stream::Open
-            && self.before_open.is_none()
-            && self
-                .order
-                .entries
-                .last()
-                .is_some_and(|entry| entry.by == PlacedBy::Rows)
-        {
-            self.member = None;
-        }
         self.attempt = attempt;
         let reopened = self.leave_earlier_attempt(now, window);
         if known || reopened {
