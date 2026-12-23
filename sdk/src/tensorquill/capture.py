@@ -5130,7 +5130,9 @@ class Session:
             kept = ("the writer has not finished, so the steps already handed to it are written only as far as it "
                     "gets before the process ends")
         else:
-            kept = "the steps already handed to the writer are still written while the sink takes them"
+            kept = ("the steps already handed to the writer are written only as the sink takes them, and close() "
+                    f"waits no more than {STOPPED_CLOSE_SECONDS:g} s for it, so those it has not taken when the "
+                    "process ends are lost")
         _warn(
             said if said is not None else
             f"TensorQuill stopped capturing for this session: {what}. Training goes on and does not wait; {kept}, "
@@ -5365,9 +5367,10 @@ class Session:
         TensorQuill (a framework integration's callback, say), and say so once in a warning that names it.
 
         Capture stops as it does when its sink fails: training goes on and does not wait, every public call then
-        returns at once, the steps already handed to the writer are still written, and `close()` leaves a stop
-        notice beside the records file instead of the end marker, so the file reads as `capture_stopped`, never
-        as closed. On a session that is closed or whose capture has already stopped it does nothing and says
+        returns at once, the steps already handed to the writer are written as the sink takes them (`close()`
+        waits `STOPPED_CLOSE_SECONDS` for it, so a sink slower than that loses the rest when the process ends),
+        and `close()` leaves a stop notice beside the records file instead of the end marker, so the file reads
+        as `capture_stopped`, never as closed. On a session that is closed or whose capture has already stopped it does nothing and says
         nothing. Never raises; under `python -W error` the warning is logged on the `tensorquill` logger instead.
 
         A loop that ends its steps by hand (`auto_step=False`) goes on calling `step()` or `record_step()` after a

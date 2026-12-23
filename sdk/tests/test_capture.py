@@ -738,7 +738,8 @@ def test_a_slow_sink_stops_capture_instead_of_making_training_wait(monkeypatch):
     assert [r["step"] for r in sink.records] == [0, 1, 2]
     assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == [
         f"TensorQuill stopped capturing for this session: {session.writer_error}. Training goes on and does not "
-        "wait; the steps already handed to the writer are still written while the sink takes them, no later "
+        "wait; the steps already handed to the writer are written only as the sink takes them, and close() waits "
+        "no more than 1 s for it, so those it has not taken when the process ends are lost, no later "
         "step is written, nor a scalar still pending, and the records file gets no end marker: once the writer has "
         "ended, <name>.stop.json beside it says capture stopped, with the reason and the step, so the file reads as "
         "stopped, not as closed. The cause is session.writer_error."
