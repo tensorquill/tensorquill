@@ -2,8 +2,9 @@
 //! go of when none of its buffers is busy ([`buffer_busy`], `Ingest::idle_runs`, `Ingest::note_settled`,
 //! `Ingest::evict_settled`, `Ingest::evict_runs`), its status kept in a bounded memory ([`LetGoRuns`], [`Remembered`],
 //! pinned while in use by [`Pinned`]), against which later news of it is judged: nothing new changes nothing
-//! (`Ingest::nothing_new`, `Ingest::refusal_remembered`, `Ingest::older_than_settled`), anything else brings the run back
-//! first (`Ingest::recall`, `Ingest::come_back`). It may use the parent's types and methods and the watchdog's.
+//! (`Ingest::nothing_new`, `Ingest::refusal_remembered`, `Ingest::older_than_settled`, `Ingest::left_out_of_settled`),
+//! anything else brings the run back first (`Ingest::recall`, `Ingest::come_back`). It may use the parent's types and
+//! methods and the watchdog's.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex};
@@ -100,12 +101,12 @@ impl Ingest {
             })
     }
 
-    /// Whether a folder's beat or end naming `attempt` is of an attempt older than the one a rank of a settled run let
-    /// go of settled with: one the store's order of the rank (`attempts.json`) places before it. Such news is nothing
-    /// new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1), and
-    /// taking it as news brought the run back as a resume, the rank starting again. An attempt the order does
-    /// not hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a
-    /// rank not held of a run remembered whose attempt is another; the caller holds the run pinned.
+    /// Whether a heartbeat, or a folder's beat or end, naming `attempt` is of an attempt older than the one a rank of a
+    /// settled run let go of settled with: one the store's order of the rank (`attempts.json`) places before it. Such
+    /// news is nothing new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1),
+    /// and taking it as news brought the run back as a resume, the rank starting again. An attempt the order does not
+    /// hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a rank not
+    /// held of a run remembered whose attempt is another; the caller holds the run pinned.
     pub(super) async fn older_than_settled(&self, key: &Key, attempt: i64) -> Result<bool, Status> {
         if self.watchdog.holds(key) {
             return Ok(false);
@@ -125,6 +126,35 @@ impl Ingest {
             .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))?;
         Ok(order.is_some_and(|order| {
             matches!((order.position(attempt), order.position(settled)), (Some(older), Some(newer)) if older < newer)
+        }))
+    }
+
+    /// Whether a heartbeat naming `attempt` is of a rank the status a settled run was let go of with left out: one that
+    /// status does not name, though the store's order of the rank (`attempts.json`) holds `attempt` and the server had
+    /// first seen the rank's owner by the time the status was written, as `Progress::omitted_at` reads a rank taken up
+    /// beside a status that does not name it. It is a rank of an earlier, larger job whose process is still alive, and
+    /// its beat is nothing new: taken as news it brought the run back as a resume, every rank it named with a fresh
+    /// window, so a run given up for good read active again. An attempt the order does not hold is a new claim (the
+    /// job started again with more ranks), and is news. One read of the store, only for a rank neither held nor named
+    /// of a run remembered; the caller holds the run pinned.
+    pub(super) async fn left_out_of_settled(&self, key: &Key, attempt: i64) -> Result<bool, Status> {
+        if self.watchdog.holds(key) {
+            return Ok(false);
+        }
+        self.recall(key).await?;
+        let written_at_ms = match locked(&self.let_go).get(&key.0) {
+            Some(Some(run)) if !run.ranks.contains_key(&key.1) => run.written_at_ms,
+            _ => return Ok(false),
+        };
+        let order = self
+            .storage
+            .read_attempts(&key.0, key.1)
+            .await
+            .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))?;
+        Ok(order.is_some_and(|order| {
+            let owner_seen_by_then =
+                |owner: &crate::storage::AttemptEntry| (1..=written_at_ms).contains(&owner.first_seen_ms);
+            order.contains(attempt) && order.entries.last().is_some_and(owner_seen_by_then)
         }))
     }
 
@@ -395,10 +425,12 @@ impl Drop for Pinned<'_> {
 
 /// What is remembered of one settled run let go of (`Ingest::let_go`): each rank's digest, compared against a
 /// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`written_at_ms`,
-/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4).
+/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4), and when
+/// that status was written, against which a rank it does not name is judged (`Ingest::left_out_of_settled`).
 pub(super) struct Remembered {
     ranks: HashMap<i32, crate::watchdog::LetGo>,
     status: String,
+    written_at_ms: i64,
 }
 
 impl Remembered {
@@ -414,6 +446,7 @@ impl Remembered {
         Some(Self {
             ranks,
             status: kept.to_string(),
+            written_at_ms: status["written_at_ms"].as_i64().unwrap_or(0),
         })
     }
 }

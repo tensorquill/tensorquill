@@ -178,12 +178,87 @@ async fn a_beat_of_an_earlier_attempt_leaves_a_finished_run_finished() {
         let (dir, run) = (tempfile::tempdir().unwrap(), "earlier-beat");
         let server = finished(dir.path(), run, way).await;
         heartbeat(&server.address, run, 0, ATTEMPT).await;
+        assert_eq!(
+            server.ingest.watchdog_statuses().contains_key(run),
+            way == "held",
+            "{way}: whether the run is held after the beat"
+        );
+        server.ingest.write_watchdog().await;
+        let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+        assert_eq!(
+            json!([status["summary"], shown(&status["ranks"][0])]),
+            json!(["finished", ["finished", RESUMED, 7, "closed"]]),
+            "{way}"
+        );
+    }
+}
+
+/// A job started again and then given up for good, both of its ranks lost: one heartbeat over Flight from the earlier
+/// attempt's process of rank 0, still alive, changes nothing of either rank, and one from a job started after it is
+/// that job's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_beat_of_an_earlier_attempt_leaves_an_abandoned_run_abandoned() {
+    for way in WAYS {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "earlier-beat-given-up");
+        let config = IngestConfig {
+            abandon_after: Duration::from_millis(300),
+            ..config_of(way)
+        };
+        let mut server = start(dir.path(), config.clone()).await;
+        for (rank, attempt, steps) in [(0, ATTEMPT, 0..5), (0, RESUMED, 5..8), (1, RESUMED, 0..8)] {
+            let metadata = meta_of(run, rank, &steps, 10 * steps.end, attempt, None);
+            let rows = msgs_of(run, rank, batch_of(run, rank, attempt, steps), &metadata, true);
+            let (_, ended) = put(&server.address, rows).await;
+            assert!(ended.is_none(), "{ended:?}");
+        }
+        let read = |status: &Value| {
+            let ranks: Vec<Value> = status["ranks"].as_array().unwrap().iter().map(shown).collect();
+            json!([status["abandoned"], ranks])
+        };
+        let lost = json!(["lost", RESUMED, 7, "without_notice"]);
+        let given_up = json!([true, [lost, lost]]);
+        until("the run given up", || {
+            let statuses = server.ingest.watchdog_statuses();
+            statuses.get(run).is_some_and(|status| read(status) == given_up)
+        })
+        .await;
+        server.ingest.write_watchdog().await;
+        assert_eq!(
+            server.ingest.watchdog_statuses().contains_key(run),
+            way != "let go of",
+            "{way}"
+        );
+        if way == "found after a restart" {
+            drop(server);
+            server = start(dir.path(), config).await;
+            assert_eq!(server.ingest.restore_watchdog().await.unwrap(), 0);
+        }
+        let written = || read(&serde_json::from_str(&status_text(dir.path(), run)).unwrap());
+        assert_eq!(written(), given_up, "{way}");
+
+        heartbeat(&server.address, run, 0, ATTEMPT).await;
+        assert_eq!(
+            server.ingest.watchdog_statuses().contains_key(run),
+            way == "held",
+            "{way}: whether the run is held after the earlier attempt's beat"
+        );
+        server.ingest.write_watchdog().await;
+        assert_eq!(written(), given_up, "{way}: after the earlier attempt's beat");
+
+        heartbeat(&server.address, run, 0, RESUMED + 1).await;
         let status = server.ingest.watchdog_statuses()[run].clone();
         assert_eq!(
             shown(&status["ranks"][0]),
-            json!(["finished", RESUMED, 7, "closed"]),
-            "{way}"
+            json!(["reconnecting", RESUMED + 1, null, null]),
+            "{way}: after the beat of a job started after it"
         );
+        // A run held all along counts its ranks' time without a stream from when the streams dropped.
+        if way != "held" {
+            assert_eq!(
+                status["abandoned"], false,
+                "{way}: after the beat of a job started after it"
+            );
+        }
     }
 }
 
@@ -351,7 +426,89 @@ async fn a_late_rank_of_a_larger_job_leaves_the_smaller_one_finished() {
             } else {
                 heartbeat(&server.address, run, 2, ATTEMPT).await;
             }
-            assert_eq!(judged(&server, run), json!(["finished", 1, [0]]), "{way}, {late}");
+            // The beat does not bring back a run let go of, so the status is read where a reader finds it.
+            server.ingest.write_watchdog().await;
+            let status: Value = serde_json::from_str(&status_text(dir.path(), run)).unwrap();
+            assert_eq!(
+                json!([
+                    status["summary"],
+                    status["world_size"],
+                    ranks_named(&status.to_string())
+                ]),
+                json!(["finished", 1, [0]]),
+                "{way}, {late}"
+            );
+        }
+    }
+}
+
+/// A job of three ranks killed and started again with one, which was then given up for good: one heartbeat over Flight of
+/// a rank only the killed job had, whose process is still alive, changes nothing, and one of a job started after both
+/// on that rank is that job's start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_beat_of_a_larger_jobs_rank_leaves_the_smaller_one_abandoned() {
+    for way in WAYS {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "late-rank-given-up");
+        let config = IngestConfig {
+            abandon_after: Duration::from_millis(300),
+            ..config_of(way)
+        };
+        let mut server = start(dir.path(), config.clone()).await;
+        killed_job_of_three(&server, run).await;
+        let rows = batch_of(run, 0, RESUMED, 2..4);
+        let (_, ended) = put(
+            &server.address,
+            msgs_of(run, 0, rows, &sized(run, 0, &(2..4), 40, RESUMED, 1), true),
+        )
+        .await;
+        assert!(ended.is_none(), "{ended:?}");
+        let read = |status: &Value| {
+            let ranks: Vec<Value> = status["ranks"].as_array().unwrap().iter().map(shown).collect();
+            json!([status["summary"], status["abandoned"], status["world_size"], ranks])
+        };
+        let given_up = json!(["stalled", true, 1, [["lost", RESUMED, 3, "without_notice"]]]);
+        until("the run given up", || {
+            let statuses = server.ingest.watchdog_statuses();
+            statuses.get(run).is_some_and(|status| read(status) == given_up)
+        })
+        .await;
+        server.ingest.write_watchdog().await;
+        assert_eq!(
+            server.ingest.watchdog_statuses().contains_key(run),
+            way != "let go of",
+            "{way}"
+        );
+        if way == "found after a restart" {
+            drop(server);
+            server = start(dir.path(), config).await;
+            assert_eq!(server.ingest.restore_watchdog().await.unwrap(), 0);
+        }
+        let written = || read(&serde_json::from_str(&status_text(dir.path(), run)).unwrap());
+        assert_eq!(written(), given_up, "{way}");
+
+        heartbeat(&server.address, run, 2, ATTEMPT).await;
+        assert_eq!(
+            server.ingest.watchdog_statuses().contains_key(run),
+            way == "held",
+            "{way}: whether the run is held after the killed job's beat"
+        );
+        server.ingest.write_watchdog().await;
+        assert_eq!(written(), given_up, "{way}: after the killed job's beat");
+
+        heartbeat(&server.address, run, 2, RESUMED + 1).await;
+        let status = server.ingest.watchdog_statuses()[run].clone();
+        let came = &status["ranks"][1];
+        assert_eq!(
+            json!([came["rank"], came["attempt"], came["last_step"]]),
+            json!([2, RESUMED + 1, null]),
+            "{way}: after the beat of a job started after both"
+        );
+        // A run held all along counts its ranks' time without a stream from when the streams dropped.
+        if way != "held" {
+            assert_eq!(
+                status["abandoned"], false,
+                "{way}: after the beat of a job started after both"
+            );
         }
     }
 }
