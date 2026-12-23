@@ -42,7 +42,7 @@ from .flight_proxy import (
     ADDRESS_PROXY_ENABLED_VARIABLE, ADDRESS_PROXY_VARIABLE, _address_proxy_may_take, _grpc_proxy_unusable,
     _proxy_channel_options, _say_proxy_unusable, _say_trace_with_proxy_credentials, proxy_named, proxy_unusable_words,
 )
-from .flight_auth import TOKEN_ENV, _read_tls_root_certs, _say_cleartext_token, served_token
+from .flight_auth import TOKEN_ENV, _read_tls_root_certs, _say_cleartext_token, _unsendable_token_words, served_token
 from .flight_heartbeat import FIRST_BEAT_HOLD_SECONDS
 
 
@@ -223,6 +223,8 @@ class FlightSender:
         self._location = _location(endpoint)
         self._token = token if token is not None else os.environ.get(TOKEN_ENV)
         self._from_serve = token is None and not self._token
+        self._token_named = ("token=" if token is not None else TOKEN_ENV if self._token
+                             else "the file python -m tensorquill serve keeps")
         _say_cleartext_token(self._location, self._token)
         self._tls_root_certs = (
             _read_tls_root_certs(tls_root_certs)
@@ -515,6 +517,8 @@ class FlightSender:
         if left:
             reason = f" ({self.last_error})" if self.last_error is not None else ""
             through = self._through_proxy() if self.last_error is not None else ""
+            if self.last_error is not None:
+                through += _unsendable_token_words(self._token, self._token_named)
             _say_line(lambda: (
                 f"tensorquill: {left} bytes of {self.path} were not confirmed by "
                 f"{self.endpoint}{reason}. The local file is complete; streaming resumes from "
@@ -642,7 +646,7 @@ class FlightSender:
                 else:
                     message = (f"tensorquill: streaming to {self.endpoint} is failing ({self.last_error}). Training "
                                f"continues and {self.path} stays complete; the sender keeps retrying.")
-                    message += self._through_proxy()
+                    message += self._through_proxy() + _unsendable_token_words(self._token, self._token_named)
                 _say_line(lambda: message)
             if self._closing.is_set():
                 if time.monotonic() >= self._deadline or isinstance(self.last_error, LocalFileUnreadable):

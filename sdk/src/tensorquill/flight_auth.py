@@ -1,6 +1,7 @@
 """What a sender presents to the server: its token (`TOKEN_ENV`, or the one `python -m tensorquill serve` hands
 to the senders of the same user on the same host in a private file, `serve_token_path` and `served_token`), the
-line said once when a token would go in cleartext beyond loopback (`_say_cleartext_token`), and the TLS roots of a
+line said once when a token would go in cleartext beyond loopback (`_say_cleartext_token`), the sentence for a token
+no request header carries (`_unsendable_token_words`), and the TLS roots of a
 `grpcs://` server (`TLS_CA_ENV`, `_read_tls_root_certs`). `judge.serve_main` writes the token file read here.
 Moved out of `flight.py`, which still exports every name defined here.
 
@@ -140,6 +141,32 @@ def _say_cleartext_token(location: str, token: str | None) -> None:
              "Said once.", stacklevel=3)
     except Exception:  # noqa: BLE001  nothing here may stop a run
         pass
+
+
+def _unsendable_token_words(token: str | None, named: str) -> str:
+    """A sentence for a line about a failing stream when `token` holds a character outside printable ASCII (space to
+    `~`), else nothing. gRPC refuses such a value for a request header before anything is sent ("Invalid metadata"),
+    so no stream and no beat with it reaches the server: with pyarrow 26.0.1 every byte outside 0x20 to 0x7e was
+    refused, first, last or in between, and every byte inside arrived unchanged, a blank at the end among them
+    (macOS, arm64, Dec 23, 2026). The usual one is the line break a secret file mounted as a variable ends with.
+
+    The sentence names where the token was given (`named`: `token=`, the variable) and whether it only ends with a
+    line break; never the token, its length or the place of the character. Nothing about the token changes here: it
+    is sent as given, since the server compares tokens whole and a trimmed token would be another token. Never
+    raises."""
+    try:
+        if not token or all(" " <= character <= "~" for character in token):
+            return ""
+        if all(" " <= character <= "~" for character in token.rstrip("\r\n")):
+            found, without = "ends with a line break", "the line break"
+        else:
+            found, without = ("holds a character that is not printable ASCII (a line break, a tab or a letter outside "
+                              "ASCII)"), "that character"
+        return (f" The token given in {named} {found}, which gRPC cannot put in a request header: it refuses each "
+                "stream and each beat on this machine before anything is sent (its \"Invalid metadata\"). The token is "
+                f"used as given, not trimmed, since the server compares tokens whole; set it again without {without}.")
+    except Exception:  # noqa: BLE001  explaining a failure must never be one
+        return ""
 
 
 def _read_tls_root_certs(tls_root_certs: bytes | str | os.PathLike[str] | None) -> bytes | None:

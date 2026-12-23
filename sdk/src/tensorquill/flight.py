@@ -67,7 +67,8 @@ from .flight_proxy import (
 )
 from .flight_auth import (
     TOKEN_ENV, TLS_CA_ENV, SERVE_TOKEN_FOLDER, SERVE_TOKEN_FILE, HANDS_OVER_TOKENS, _SAID_TOKEN_FILES, serve_token_path,
-    private_folder, _say_token_file, served_token, _SAID_CLEARTEXT, _say_cleartext_token, _read_tls_root_certs,
+    private_folder, _say_token_file, served_token, _SAID_CLEARTEXT, _say_cleartext_token, _unsendable_token_words,
+    _read_tls_root_certs,
 )
 from .flight_heartbeat import (
     HEARTBEAT_SECONDS, BEAT_TIMEOUT_SECONDS, LAST_BEAT_SECONDS, FIRST_BEAT_HOLD_SECONDS, STACK_SECONDS, STACK_FRAMES,
