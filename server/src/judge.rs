@@ -126,6 +126,15 @@ pub trait JudgeIntake: Send + Sync {
     /// A run's cross-rank object, checked with [`check_cross_rank`]: held for the run and written into every
     /// status of it (I6, I7).
     fn put_cross_rank<'a>(&'a self, run_id: &'a str, object: Value) -> BoxFuture<'a, Result<(), Refusal>>;
+
+    /// The HTTP body, for intakes that keep numbers beyond the range of a JSON `Value`'s integers.
+    fn put_cross_rank_text<'a>(&'a self, run_id: &'a str, text: Vec<u8>) -> BoxFuture<'a, Result<(), Refusal>> {
+        Box::pin(async move { self.put_cross_rank(run_id, read_cross_rank(&text)?).await })
+    }
+}
+
+pub(crate) fn read_cross_rank(text: &[u8]) -> Result<Value, Refusal> {
+    serde_json::from_slice(text).map_err(|error| Refusal::bad(format!("the body is not JSON: {error}")))
 }
 
 /// What the intake keeps of a report's text once it passes [`read_report`]: where it stops, and what the run
