@@ -1,14 +1,4 @@
 import { capital, formatStep, plural, rankList, stepText } from "./words.js";
-import { leftOut } from "./ranks.js";
-
-export function joinRanks(ranks, status) {
-  const entries = new Map();
-  for (const entry of status && Array.isArray(status.ranks) ? status.ranks : []) {
-    if (entry && typeof entry.rank === "number" && !entries.has(entry.rank)) entries.set(entry.rank, entry);
-  }
-  return (ranks || []).filter((rank) => !leftOut(rank?.rank, entries.has(rank?.rank), status))
-    .map((rank) => Object.assign({}, rank, { entry: entries.get(rank && rank.rank) || null }));
-}
 
 // How many ranks of the run its summary leaves out. It lists the lowest that the store holds and counts the others, those of an earlier,
 // larger job (`leftOut`) among them.
@@ -82,8 +72,9 @@ export function judgedThrough(ranks, last, first) {
 
 const REPORT_FACTS = ["attempt", "last_step", "steps", "rebuilds"];
 
-export function reportMatches(report, summary) {
+export function reportMatches(report, summary, rank) {
   if (!report || typeof report !== "object" || !summary || typeof summary !== "object") return false;
+  if (rank !== undefined && report.rank !== undefined && report.rank !== rank) return false;
   return REPORT_FACTS.every((key) => typeof summary[key] !== "number" || report[key] === summary[key]);
 }
 
@@ -139,6 +130,10 @@ export function readingSentence(options) {
 }
 
 export { earlierOf, omittedWords, upToDate, withEarlier };
+
+export function coversReport(mark, report) {
+  return Array.isArray(mark) && mark.length === 2 && mark[0] === (report.attempt ?? 0) && mark[1] === report.last_step;
+}
 
 // Accept the judge's comparison only for the exact inputs shown with it.
 export function currentWeighting(status, reports) {

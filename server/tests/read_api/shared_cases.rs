@@ -201,6 +201,7 @@ impl Store {
                 })
                 .collect(),
             on_disk: true,
+            end: None,
         };
         self.storage.write_attempts(RUN, 0, &order).await.unwrap();
     }

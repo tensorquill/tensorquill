@@ -68,6 +68,8 @@ pub struct AttemptOrder {
     /// The order is the one in the store's `attempts.json`. False for a rank whose store has no
     /// such file yet (stored before contract 1, or nothing stored): written at the first placement.
     pub on_disk: bool,
+    /// The last clean close recorded while the status file was off, for recovery only.
+    pub end: Option<serde_json::Value>,
 }
 
 impl AttemptOrder {
@@ -93,6 +95,7 @@ impl AttemptOrder {
                 })
                 .collect(),
             on_disk: false,
+            end: None,
         }
     }
 
@@ -123,6 +126,54 @@ impl AttemptOrder {
             first_seen_ms: now_ms,
         });
         true
+    }
+
+    /// Insert the first occurrences of a file's sessions in file order. A late row of an earlier
+    /// session cannot move the insertion point backwards. Established entries never move.
+    pub(crate) fn place_file(
+        &mut self,
+        rows: &[i64],
+        latest: &mut Option<i64>,
+        before: Option<i64>,
+        live: Option<i64>,
+        now_ms: i64,
+    ) -> bool {
+        let mut previous = latest.filter(|a| Some(*a) != live).and_then(|a| self.position(a));
+        let anchor = rows
+            .iter()
+            .find_map(|a| self.position(*a))
+            .or_else(|| before.or(live).and_then(|a| self.position(a)));
+        let mut changed = false;
+        for &attempt in rows {
+            // Rows of an open session cannot transfer its ownership or authorise an archived end.
+            if Some(attempt) == live {
+                continue;
+            }
+            if let Some(at) = self.position(attempt) {
+                previous = previous.max(Some(at));
+                continue;
+            }
+            let at = match (previous, anchor, self.entries.last()) {
+                (Some(at), _, _) => at + 1,
+                (None, Some(at), _) => at,
+                (None, _, Some(newest)) if newest.by == PlacedBy::Claim || attempt < newest.attempt => {
+                    self.entries.len() - 1
+                }
+                _ => self.entries.len(),
+            };
+            self.entries.insert(
+                at,
+                AttemptEntry {
+                    attempt,
+                    by: PlacedBy::Rows,
+                    first_seen_ms: now_ms,
+                },
+            );
+            previous = Some(at);
+            changed = true;
+        }
+        *latest = previous.map(|at| self.entries[at].attempt);
+        changed
     }
 
     /// Places an attempt seen in rows that `sender` sent (the stream's `sender_attempt`, none from
@@ -185,7 +236,7 @@ impl AttemptOrder {
     }
 
     pub fn to_json(&self, run_id: &str, rank: i32) -> serde_json::Value {
-        serde_json::json!({
+        let mut document = serde_json::json!({
             "schema_version": 1,
             "run_id": run_id,
             "rank": rank,
@@ -194,7 +245,11 @@ impl AttemptOrder {
                 "by": entry.by.as_str(),
                 "first_seen_ms": entry.first_seen_ms,
             })).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(end) = &self.end {
+            document["end"] = end.clone();
+        }
+        document
     }
 
     /// The order an `attempts.json` holds; `None` when it is not one (another schema, an attempt
@@ -206,6 +261,7 @@ impl AttemptOrder {
         let mut order = Self {
             entries: Vec::new(),
             on_disk: true,
+            end: document.get("end").cloned(),
         };
         for entry in document["attempts"].as_array()? {
             let attempt = entry["attempt"].as_i64()?;

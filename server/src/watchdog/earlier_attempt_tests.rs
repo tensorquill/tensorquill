@@ -709,3 +709,93 @@ fn the_incidents_of_a_rank_of_the_larger_job_are_still_listed() {
         (&json!("unhealthy"), &json!(["update_spike"]))
     );
 }
+
+#[test]
+fn an_earlier_close_does_not_finish_a_retry_without_its_other_rank() {
+    let t0 = Instant::now();
+    for old_size in [2, 4] {
+        let dog = Watchdog::new(config());
+        for rank in 0..old_size {
+            steps(
+                &dog,
+                rank,
+                500 + i64::from(rank),
+                1000 + i64::from(rank),
+                Some(old_size),
+                t0,
+            );
+            dog.stream_closed(&key(rank), closed(), at(t0, 1));
+        }
+        steps(&dog, 0, 200, 9000, Some(2), at(t0, 300));
+        dog.stream_closed(&key(0), closed(), at(t0, 301));
+        let first = status(&dog, at(t0, 302));
+        assert_eq!(read(&first), json!(["active", 2, [0], []]));
+        let clean = |attempt| RankReport {
+            attempt,
+            last_step: Some(9),
+            ..Default::default()
+        };
+        let reports = BTreeMap::from([(0, clean(200)), (1, clean(501))]);
+        let state = run_state_with_intake(&first, &reports, true);
+        assert_eq!(state["state"], "unknown");
+        assert_eq!(state["reasons"][0]["ranks"], json!([1]));
+        assert_eq!(read(&status(&dog, at(t0, 361))), json!(["degraded", 2, [0], [1]]));
+        steps(&dog, 1, 195, 12000, Some(2), at(t0, 400));
+        dog.stream_closed(&key(1), closed(), at(t0, 401));
+        assert_eq!(read(&status(&dog, at(t0, 402))), json!(["finished", 2, [0, 1], []]));
+    }
+}
+
+#[test]
+fn a_retry_follows_the_arrival_of_the_owners_when_their_clocks_disagree() {
+    let t0 = Instant::now();
+    let dog = Watchdog::new(config());
+    for (rank, attempt) in [(0, 100), (1, 180)] {
+        steps(&dog, rank, attempt, 1_000 + i64::from(rank), Some(2), t0);
+        dog.stream_closed(&key(rank), closed(), at(t0, 1));
+    }
+    steps(&dog, 0, 200, 9_000, Some(2), at(t0, 300));
+    dog.stream_closed(&key(0), closed(), at(t0, 301));
+    assert_eq!(read(&status(&dog, at(t0, 400))), json!(["degraded", 2, [0], [1]]));
+    steps(&dog, 1, 110, 12_000, Some(2), at(t0, 401));
+    dog.stream_closed(&key(1), closed(), at(t0, 402));
+    assert_eq!(read(&status(&dog, at(t0, 500))), json!(["finished", 2, [0, 1], []]));
+}
+
+#[test]
+fn a_heartbeat_only_retry_does_not_leave_extra_ranks_owing_steps_after_a_resize() {
+    let t0 = Instant::now();
+    for restart in [false, true] {
+        for size in [1, 2] {
+            let mut dog = killed_job_of_four(t0, Some(4));
+            for rank in 0..4 {
+                claimed(&dog, rank, 200 + i64::from(rank), 9_000 + i64::from(rank), at(t0, 11));
+            }
+            if restart {
+                let again = Watchdog::new(config());
+                assert_eq!(again.restore(RUN, &status(&dog, at(t0, 12)), at(t0, 13)), Ok(true));
+                for rank in 0..4 {
+                    again.load_order(&key(rank), dog.order(&key(rank)), at(t0, 13));
+                }
+                dog = again;
+            }
+            for rank in 0..size {
+                steps(
+                    &dog,
+                    rank,
+                    300 + i64::from(rank),
+                    20_000 + i64::from(rank),
+                    Some(size),
+                    at(t0, 20),
+                );
+                dog.stream_closed(&key(rank), closed(), at(t0, 21));
+            }
+            let final_status = status(&dog, at(t0, 2000));
+            assert_eq!(
+                read(&final_status),
+                json!(["finished", size, (0..size).collect::<Vec<_>>(), []])
+            );
+            assert_eq!(final_status["incidents"], json!([]));
+        }
+    }
+}

@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "./api.js";
 import { reporter } from "./dom.js";
 import {
-  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook,
+  failureReport, findIncident, firstStepRanks, firstStored, hasCurrentReport, incidentEvidence, joinRanks, judgedThrough, mergeIncidents, omittedRanks, reportMatches, stateNow, statusLook,
 } from "./logic.js";
 
 export const PAGE_RANKS = 16;
@@ -48,6 +48,7 @@ export async function loadRun(runId, options) {
     status,
     old,
     ranks,
+    listed,
     incidents,
     starts,
     last: lastStep,
@@ -91,6 +92,7 @@ export function withReads(data, given) {
   const known = typeof data.summary.last_step === "number";
   const first = Math.min(data.last, known ? firstStored(data.starts, attempts.attempts) : firstStored(data.starts.slice(0, 1), []));
   return Object.assign({}, data, {
+    ...incidentEvidence(data.listed, data.summary, data.status, reports.reports),
     first,
     judged: judgedThrough(data.ranks, data.last, first),
     reports: reports.reports,
@@ -254,7 +256,7 @@ class RunReader {
     try {
       const report = await this.read(apiPath("runs", this.runId, "ranks", want.rank, "report"), { missing: true });
       if (!report) throw new Error("no report");
-      entry = reportMatches(report, want.summary) ? { report, current: true, failed: null, unmatched: false }
+      entry = reportMatches(report, want.summary, want.rank) ? { report: { rank: want.rank, ...report }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
     } catch (error) {
       entry = { report: kept, current: false, failed: error, unmatched: false };

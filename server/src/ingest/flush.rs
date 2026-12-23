@@ -356,7 +356,7 @@ mod tests {
             let mut metadata = v3_metadata("r", 0, 0, 10, 1);
             metadata["source_id"] = json!(source.repeat(64));
             let metadata = batch_metadata(&key, metadata.to_string().as_bytes()).unwrap();
-            ingest.accept(&key, rows, &metadata, &ack).await.unwrap();
+            ingest.accept(&key, rows, &metadata, &ack, None).await.unwrap();
         }
         assert_eq!(ingest.buffer(&key).lock().await.owed.len(), 2, "one a file");
         ingest.detach(&key, &ack).await;

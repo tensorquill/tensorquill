@@ -126,12 +126,13 @@ export function tickLabels(splits) {
 
 // `values` to their `decimals`-th decimal: all in one plain form where that fits, else each in its shorter form, 4.001e10 or 0.0012.
 function lineNumbers(values, decimals) {
+  if (decimals > 100) return values.map(String);
   const fixed = (value) => value.toFixed(Math.max(0, decimals));
   const plain = values.map((value) => (decimals <= 0 && Math.abs(value) >= 1000 ? formatStep(value) : fixed(value)));
   if (plain.every(fits) && values.some((value) => Math.abs(value) >= 1e-3)) return plain;
   return values.map((value) => {
     const size = Number(value.toExponential().split("e")[1]);
-    const [mantissa, exponent] = value.toExponential(Math.max(0, decimals + size)).split("e");
+    const [mantissa, exponent] = value.toExponential(Math.min(100, Math.max(0, decimals + size))).split("e");
     const power = trimZeros(mantissa) + "e" + Number(exponent);
     // From 1e21 on toFixed writes a power itself.
     return size < 9 && trimZeros(fixed(value)).length <= power.length ? trimZeros(fixed(value)) : power;

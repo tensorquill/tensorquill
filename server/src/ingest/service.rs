@@ -225,8 +225,8 @@ impl FlightService for IngestService {
                     let given = matches!(close, StreamClose::Clean(Some(_)));
                     if let Some(key) = end.key.as_ref().filter(|_| given) {
                         ingest.stream_ended(key, stream_id, close.clone());
-                        let (ingest, run_id) = (ingest.clone(), key.0.clone());
-                        let written = tokio::spawn(async move { ingest.status_written(&run_id).await });
+                        let (ingest, key) = (ingest.clone(), key.clone());
+                        let written = tokio::spawn(async move { ingest.end_written(&key).await });
                         let _ = tokio::time::timeout(END_HOLDS, written).await;
                     }
                     drop(ack);
@@ -240,6 +240,9 @@ impl FlightService for IngestService {
                             stream_id,
                             result.as_ref().map_or(StreamClose::Dropped, Clone::clone),
                         );
+                        if ingest.config.watchdog_interval.is_zero() && matches!(result, Ok(StreamClose::Clean(None))) {
+                            ingest.end_written(key).await;
+                        }
                     }
                     end.say(result.as_ref().err());
                 }

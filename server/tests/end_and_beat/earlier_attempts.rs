@@ -539,3 +539,135 @@ async fn a_folders_batch_refused_for_a_row_of_another_run_places_nothing() {
         "{rank}"
     );
 }
+
+use tensorquill_server::judge::JudgeIntake;
+
+fn with_judge(store: &Arc<object_store::memory::InMemory>) -> Arc<Ingest> {
+    Ingest::new(
+        Storage::new(store.clone(), "".into()),
+        IngestConfig {
+            judge_intake: true,
+            ..let_go_config()
+        },
+    )
+}
+
+async fn finished_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, world: i32, attempt: i64, step: i64) {
+    let mut rows = ingest.folder_rows(run, rank).unwrap();
+    let steps = step..step + 1;
+    let mut meta = v3_keys(run, rank, &steps, (step + 1) * 10);
+    meta["world_size"] = json!(world);
+    rows.put(batch_of(run, rank, attempt, steps), meta.to_string().as_bytes())
+        .await
+        .unwrap();
+    rows.close().await.unwrap();
+    ingest
+        .folder_end(run, rank, Some(RankEnd::closed("closed", None)), Some(attempt))
+        .await
+        .unwrap();
+}
+
+async fn judge_rank(ingest: &Arc<Ingest>, run: &str, rank: i32, attempt: i64, step: i64, spike: bool) {
+    let incidents = if spike {
+        json!([{"kind":"update_spike","severity":"critical","steps":[step,step]}])
+    } else {
+        json!([])
+    };
+    let report = json!({"schema_version": 1, "source": "tensorquill-server", "engine":"python",
+        "run_id":run,"rank":rank,"attempt":attempt,"last_step":step,
+        "incidents":incidents,"not_checked":[],"kind_checks":{}});
+    ingest
+        .put_report(run, rank, report.to_string().into_bytes())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn a_smaller_job_keeps_the_incident_of_an_earlier_rank_after_eviction() {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "earlier-spike");
+    let storage = Storage::new(store.clone(), "".into());
+    let ingest = with_judge(&store);
+    for rank in 0..4 {
+        finished_rank(&ingest, run, rank, 4, ATTEMPT, 0).await;
+        judge_rank(&ingest, run, rank, ATTEMPT, 0, rank == 3).await;
+    }
+    for rank in 0..2 {
+        finished_rank(&ingest, run, rank, 2, RESUMED, 1).await;
+        judge_rank(&ingest, run, rank, RESUMED, 1, false).await;
+    }
+    ingest.write_watchdog().await;
+    let before = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(before["run_state"]["state"], "unhealthy");
+    assert!(!ingest.watchdog_statuses().contains_key(run));
+    let comparison = json!({"duplicate_batches":null,"ranks_compared":[0,1],"replica":null});
+    ingest.put_cross_rank(run, comparison).await.unwrap();
+    let after = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(after["ranks"].as_array().unwrap().len(), 2);
+    assert_eq!(after["run_state"]["state"], "unhealthy");
+}
+
+#[tokio::test]
+async fn a_report_of_an_omitted_rank_replaces_the_one_read_at_restart() {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "omitted-report");
+    let storage = Storage::new(store.clone(), "".into());
+    let ingest = with_judge(&store);
+    for rank in 0..2 {
+        finished_rank(&ingest, run, rank, 2, ATTEMPT, 0).await;
+        judge_rank(&ingest, run, rank, ATTEMPT, 0, false).await;
+    }
+    finished_rank(&ingest, run, 0, 1, RESUMED, 1).await;
+    judge_rank(&ingest, run, 0, RESUMED, 1, false).await;
+    ingest.write_watchdog().await;
+    let again = with_judge(&store);
+    again.restore_watchdog().await.unwrap();
+    let comparison = json!({"duplicate_batches":null,"ranks_compared":[0],"replica":null});
+    again.put_cross_rank(run, comparison).await.unwrap();
+    let before = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(before["run_state"]["state"], "healthy");
+    judge_rank(&again, run, 1, ATTEMPT, 0, true).await;
+    again.write_watchdog().await;
+    let after = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(after["run_state"]["state"], "unhealthy");
+}
+
+#[tokio::test]
+async fn a_retry_is_missing_a_previously_finished_rank_even_after_a_restart() {
+    let (store, run) = (Arc::new(object_store::memory::InMemory::new()), "retry");
+    let storage = Storage::new(store.clone(), "".into());
+    let start = || {
+        Ingest::new(
+            Storage::new(store.clone(), "".into()),
+            IngestConfig {
+                judge_intake: true,
+                silent_floor: Duration::ZERO,
+                ..let_go_config()
+            },
+        )
+    };
+    let ingest = start();
+    for rank in 0..3 {
+        finished_rank(&ingest, run, rank, 3, ATTEMPT, 0).await;
+        judge_rank(&ingest, run, rank, ATTEMPT, 0, false).await;
+    }
+    finished_rank(&ingest, run, 0, 2, RESUMED, 1).await;
+    judge_rank(&ingest, run, 0, RESUMED, 1, false).await;
+    ingest.write_watchdog().await;
+    let before = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(before["missing_ranks"], json!([1]), "{before}");
+    assert_eq!(before["run_state"]["state"], "unknown");
+    let again = start();
+    assert_eq!(again.restore_watchdog().await.unwrap(), 1);
+    again.write_watchdog().await;
+    let after = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(after["missing_ranks"], json!([1]), "{after}");
+    assert_eq!(after["run_state"]["state"], "unknown");
+    finished_rank(&again, run, 1, 2, RESUMED + 1, 1).await;
+    again.write_watchdog().await;
+    let returned = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(returned["summary"], "finished");
+    assert_eq!(returned["run_state"]["state"], "unknown");
+    judge_rank(&again, run, 1, RESUMED + 1, 1, false).await;
+    again.write_watchdog().await;
+    let judged = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(judged["run_state"]["state"], "healthy");
+}

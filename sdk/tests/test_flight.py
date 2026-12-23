@@ -132,12 +132,15 @@ def test_offset_file_matches_file_size_after_close(tmp_path, store, server):
     # 50 steps per batch, and the metadata the server contract names: batch metadata version 3 since the upload
     # proof (Dec 4, 2026; 2 since protocol 5, wave AL, D6; 1 before), with the file's source ID (the SHA-256 of its
     # first line, newline included) and no unit skipped.
-    assert [b["max_step"] for b in store.batches] == [49, 99, 119]
+    # Before a split replay the sender asks once for the rank's current session.
+    question, *data = store.batches
+    assert (question["file_replay"], question["rows"], question["end_byte_offset"]) == (True, 0, 0)
+    assert [b["max_step"] for b in data] == [49, 99, 119]
     first_line = path.read_bytes().split(b"\n", 1)[0] + b"\n"
-    assert store.batches[0] == {"schema_version": 3, "run_id": "run-a", "rank": 0, "min_step": 0,
-                                "max_step": 49, "rows": 50, "start_byte_offset": 0,
-                                "end_byte_offset": store.batches[0]["end_byte_offset"],
-                                "source_id": hashlib.sha256(first_line).hexdigest(), "skipped": []}
+    assert data[0] == {"schema_version": 3, "run_id": "run-a", "rank": 0, "min_step": 0,
+                       "max_step": 49, "rows": 50, "start_byte_offset": 0,
+                       "end_byte_offset": data[0]["end_byte_offset"],
+                       "file_replay": True, "source_id": hashlib.sha256(first_line).hexdigest(), "skipped": []}
     assert store.batches[-1]["end_byte_offset"] == path.stat().st_size
 
 
