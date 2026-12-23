@@ -84,7 +84,7 @@ export async function render(target, route, ctx, again) {
   }
   if (!ctx.current()) return;
   const live = isLive(data.summary.state);
-  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again);
+  data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
   if (again && seen) {
     ctx.read(data.readsOn);

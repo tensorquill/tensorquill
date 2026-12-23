@@ -104,6 +104,8 @@ const drawers = ["heatmap.js"].map((name) => fileURLToPath(new URL("../../ui/js/
 
 // What a judgement shown on the page is made of; a view that writes one of these decides it itself.
 const DECISIONS = [
+  /not of the run's newest job/, /seconds_since_progress|heartbeat_age_seconds/, /\.length\s*\+\s*\(summary\.ranks_omitted/,
+  /run\.state === "unknown"/,
   /"clear"/, /"not_checked"/, /"invariant"/, /"anomaly"/, /"observation"/,
   /"gpu"/, /"cpu"/, /"untested"/, /\.proven\b/, /caught on/i, /planted failure/i,
   /nothing fired/i, /up to date/i, /every stored step/i, /not judged/i, /dashed outline/i, /read again/i,
@@ -782,6 +784,13 @@ export const tests = {
 
   async "every view module loads with the names it imports"() {
     for (const name of files) await import(new URL("../../ui/js/views/" + name, import.meta.url));
+  },
+
+  "report logic depends only on words"() {
+    const reports = strip(readFileSync(new URL("../../ui/js/logic/reports.js", import.meta.url), "utf8"));
+    for (const [, path] of reports.matchAll(/^\s*import\s+(?:[^;]+?\s+from\s+)?["']([^"']+)["']/gm)) {
+      if (path !== "./words.js") throw new Error("report logic imports " + path);
+    }
   },
 
   "no view decides a mark, a caption or a fact itself"() {

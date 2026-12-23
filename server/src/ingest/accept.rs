@@ -16,9 +16,10 @@ use tonic::Status;
 use super::injected;
 use super::{
     after_a_fault, batch_bytes, decoded_rows, keep_new_rows, keep_new_seqs, proving, put_result, refuse_other_ranks,
-    refused_at, rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, Ingest, Key, Owed,
+    refused_at, rows_refused, AckSender, BatchMetadata, BatchNews, Comeback, DecodedRows, FileOrder, Ingest, Key, Owed,
     RankBuffer, Refused, StreamTally, Taken, SOURCES_KEPT,
 };
+use crate::ledger::{Ledger, Writer};
 use crate::lock::locked;
 use crate::storage::{AttemptOrder, ObjectFamily};
 
@@ -67,6 +68,7 @@ impl Ingest {
         batch: RecordBatch,
         metadata: &BatchMetadata,
         ack: &AckSender,
+        file: Option<&mut FileOrder>,
     ) -> Result<(), Status> {
         let (end_byte_offset, claimed_start) = (metadata.end_byte_offset, metadata.start_byte_offset);
         let (world_size, sender) = (metadata.world_size, metadata.sender_attempt);
@@ -130,7 +132,9 @@ impl Ingest {
             }
         };
         refuse_other_ranks(key, pieces.iter().chain(&scalar_pieces).map(|(_, rows)| rows))?;
-        self.place(key, sender, &attempts).await?;
+        if file.is_none() || (attempts.is_empty() && !dropped_rows.is_empty()) {
+            self.place(key, sender, &attempts).await?;
+        }
         let buffer = self.buffer(key);
         let mut buffer = self.hold(&buffer).await;
         if self.closed.load(Ordering::SeqCst) {
@@ -184,6 +188,18 @@ impl Ingest {
                     return Err(status);
                 }
             }
+        }
+        if let Some(file) = file {
+            // A gzip member with a conflicting line count refuses the entire batch above.
+            let mut next = file.clone();
+            if let Err(status) = self
+                .place_batch(key, sender, &attempts, Some((&mut next, &checked)))
+                .await
+            {
+                proving::abandon(&mut buffer);
+                return Err(status);
+            }
+            *file = next;
         }
         let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());
         let world_size = world_size.filter(|_| sender.is_none() || sender == owner);
@@ -248,6 +264,9 @@ impl Ingest {
         }
         if question {
             let mut reply = self.acknowledgement(0);
+            if metadata.file_replay {
+                reply["owner_attempt"] = owner.into();
+            }
             proving::Proofs::default().acknowledged(ack.id, &mut reply);
             ack.acknowledge(0, put_result(&reply));
             return Ok(());
@@ -648,6 +667,34 @@ impl Ingest {
         Ok(())
     }
 
+    /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
+    /// before a restart, or before the rank's last end), by the receipts of the attempt's ledger.
+    pub(super) async fn stored_before(
+        &self,
+        key: &Key,
+        attempt: i64,
+        source_id: Option<&str>,
+        began: Option<i64>,
+    ) -> Result<bool, Status> {
+        let (Some(source), Some(began)) = (source_id, began.filter(|began| *began > 0)) else {
+            return Ok(false);
+        };
+        let (run_id, rank) = key;
+        let opened = async {
+            let writer = Writer::of_this_process(&self.store_id().await?)?;
+            Ledger::open(&self.storage, run_id, *rank, attempt, writer).await
+        };
+        let ledger = opened.await.map_err(|error| {
+            Status::unavailable(format!(
+                "cannot read the ledger of {run_id} rank {rank} attempt {attempt}: {error}"
+            ))
+        })?;
+        let state = ledger.state();
+        let range = state.receipts.get(source).and_then(|held| held.first());
+        let line = state.receipt_lines.get(source).and_then(|held| held.first());
+        Ok(range.is_some_and(|held| held[0] < began) || line.is_some_and(|held| held[0] < began))
+    }
+
     /// Gives every attempt not known yet its place in the rank's order (contract 1): `claim`, the
     /// attempt a process names as its own, after every attempt known; `rows`, attempts seen only in
     /// rows that `claim`'s process sent, just before it. A new place is written to `attempts.json`
@@ -656,6 +703,16 @@ impl Ingest {
     /// server acknowledged is then always the one a restarted server reads. A run whose folder is another run's is
     /// refused first (a folder's beat or end marker comes here with nothing before it).
     pub(super) async fn place(&self, key: &Key, claim: Option<i64>, rows: &[i64]) -> Result<(), Status> {
+        self.place_batch(key, claim, rows, None).await
+    }
+
+    async fn place_batch(
+        &self,
+        key: &Key,
+        claim: Option<i64>,
+        rows: &[i64],
+        file: Option<(&mut FileOrder, &proving::BatchProof)>,
+    ) -> Result<(), Status> {
         self.own_folder(&key.0)?;
         let lock = locked(&self.order_locks).entry(key.clone()).or_default().clone();
         let _held = lock.lock().await;
@@ -664,9 +721,39 @@ impl Ingest {
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |since| since.as_millis() as i64);
+        let previous = order.newest();
+        let replay = file.is_some();
         let mut changed = claim.is_some_and(|attempt| order.place_claim(attempt, now_ms));
-        for attempt in rows {
-            changed |= order.place_rows(*attempt, claim, now_ms);
+        if let Some((file, proof)) = file {
+            if file.source != proof.source_id {
+                file.source.clone_from(&proof.source_id);
+                file.latest = None;
+                if let Some(newest) = order.newest() {
+                    if self
+                        .stored_before(key, newest, file.source.as_deref(), proof.start)
+                        .await?
+                    {
+                        file.latest = Some(newest);
+                    }
+                }
+            }
+            let live = previous.filter(|&owner| {
+                locked(&self.streams).get(key).is_some_and(|streams| {
+                    streams
+                        .iter()
+                        .any(|open| open.counted && !open.replay && open.attempt == Some(owner))
+                })
+            });
+            let before = file
+                .before
+                .take()
+                .filter(|(id, _)| Some(id) == file.source.as_ref())
+                .map(|(_, id)| id);
+            changed |= order.place_file(rows, &mut file.latest, before, live, now_ms);
+        } else {
+            for attempt in rows {
+                changed |= order.place_rows(*attempt, claim, now_ms);
+            }
         }
         if !changed {
             return Ok(());
@@ -678,7 +765,15 @@ impl Ingest {
             )));
         }
         order.on_disk = true;
+        let newest = order.newest();
         self.watchdog.set_order(key, order, Instant::now());
+        // A scalar-only session also owns the rank, without a training step.
+        if let Some(owner) = newest.filter(|_| replay && newest != previous) {
+            self.told(key, Comeback::Attempt(owner), || {
+                self.watchdog.attempt_seen(key, owner, Instant::now())
+            });
+            self.reconcile_streams(key);
+        }
         Ok(())
     }
 }
