@@ -20,7 +20,8 @@ use tonic::{Status, Streaming};
 use super::injected;
 use super::{
     after_a_fault, batch_metadata, check_unique_fields, end_keys, keepalive_of, parse_descriptor, proving, put_result,
-    AckSender, Comeback, Decoder, InHand, Ingest, Key, OpenStream, Reservation, StreamTally, MANIFEST_MAX_BYTES,
+    AckSender, Comeback, Decoder, InHand, Ingest, Key, OpenStream, Reservation, StreamSource, StreamTally,
+    MANIFEST_MAX_BYTES,
 };
 use crate::lock::locked;
 use crate::watchdog::{RankEnd, StreamClose};
@@ -174,7 +175,7 @@ impl Ingest {
         ack: &AckSender,
     ) -> Result<StreamClose, Status> {
         let mut decoder = Decoder::new();
-        let mut named = false;
+        let mut source = StreamSource::default();
         let (mut declared, mut rank_end) = (false, None);
         let tally = &ack.tally;
         let mut queued: Option<Result<DecodedFlightData, Status>> = None;
@@ -211,6 +212,7 @@ impl Ingest {
                     streams.entry(parsed.clone()).or_default().push(OpenStream {
                         id: stream_id,
                         attempt: None,
+                        replay: false,
                         counted: true,
                     });
                     *key = Some(parsed);
@@ -234,7 +236,7 @@ impl Ingest {
             let take = self.take_batch(
                 key,
                 Some(stream_id),
-                &mut named,
+                &mut source,
                 batch,
                 &message.inner.app_metadata,
                 ack,
@@ -293,14 +295,14 @@ impl Ingest {
     }
 
     /// One batch of a rank, as a stream takes it: its metadata read and checked against the rank, the
-    /// attempt its first batch names placed as a claim (`named`; `stream_id` is the stream's, none for
+    /// attempt its first batch names placed as a claim (`source.named`; `stream_id` is the stream's, none for
     /// the folder's rows), the rows taken (`accept`), and its run manifest stored. Returns the end
     /// message's keys (`end_keys`), read once the batch is taken.
     pub(super) async fn take_batch(
         &self,
         key: &Key,
         stream_id: Option<u64>,
-        named: &mut bool,
+        source: &mut StreamSource,
         batch: RecordBatch,
         app_metadata: &[u8],
         ack: &AckSender,
@@ -312,7 +314,7 @@ impl Ingest {
             self.answer_keepalive(keepalive, ack);
             return Ok((false, None));
         }
-        if let (false, Some(sender)) = (*named, metadata.sender_attempt) {
+        if let (false, Some(sender)) = (source.named, metadata.sender_attempt) {
             self.place(key, Some(sender), &[]).await?;
             self.told(key, Comeback::Attempt(sender), || {
                 self.watchdog.attempt_seen(key, sender, Instant::now())
@@ -322,21 +324,57 @@ impl Ingest {
                     .get_mut(key)
                     .and_then(|streams| streams.iter_mut().find(|open| open.id == stream_id))
                 {
+                    open.replay = false;
                     open.attempt = Some(sender);
                 }
             }
-            *named = true;
+            source.named = true;
             self.reconcile_streams(key);
         }
         let question = batch.num_rows() == 0 && metadata.end_byte_offset == 0;
-        self.accept(key, batch, &metadata, ack).await?;
+        let replay = metadata.file_replay && !source.named;
+        self.accept(
+            key,
+            batch,
+            &metadata,
+            ack,
+            (replay && !question).then_some(&mut source.file),
+        )
+        .await?;
+        if replay && question && source.file.before.is_none() {
+            let hints = metadata
+                .file_before
+                .as_ref()
+                .filter(|raw| raw.get().len() <= 4096)
+                .and_then(|raw| serde_json::from_str::<Vec<i64>>(raw.get()).ok());
+            if let (Some(id), Some(hints)) = (
+                metadata.source_id.as_ref().filter(|id| crate::proof::is_source_id(id)),
+                hints,
+            ) {
+                let order = self.watchdog.order(key);
+                if let Some(anchor) = hints.into_iter().find(|&id| order.contains(id)) {
+                    source.file.before = Some((id.as_str().into(), anchor));
+                }
+            }
+        }
+        if let Some(stream_id) = stream_id.filter(|_| replay) {
+            if let Some(open) = locked(&self.streams)
+                .get_mut(key)
+                .and_then(|streams| streams.iter_mut().find(|open| open.id == stream_id))
+            {
+                open.replay = true;
+                open.attempt = source.file.latest;
+            }
+        }
         if !question {
             ack.tally.accepted.store(metadata.end_byte_offset, Ordering::SeqCst);
         }
         if let Some(manifest) = metadata.run_manifest.take() {
             self.store_manifest(&key.0, manifest).await;
         }
-        Ok(end_keys(app_metadata))
+        let (declared, end) = end_keys(app_metadata);
+        let matches = !replay || metadata.file_end_attempt.is_none_or(|a| Some(a) == source.file.latest);
+        Ok((declared, end.filter(|_| matches)))
     }
 
     /// The keep-alive a message read ahead of a batch still being taken is (`run_stream`): a batch of no rows whose
@@ -416,23 +454,30 @@ impl Ingest {
     /// drop, or a declared end that did not come). A stream of an attempt that does not own the rank no
     /// longer counts, and its end changes nothing (contract 1).
     pub(super) fn stream_ended(&self, key: &Key, stream_id: u64, close: StreamClose) {
-        let counted = {
+        let (counted, historical) = {
             let mut streams = locked(&self.streams);
             let open = streams.get_mut(key);
-            let counted = open
+            let this = open
                 .as_ref()
-                .and_then(|open| open.iter().find(|open| open.id == stream_id))
-                .is_none_or(|open| open.counted);
+                .and_then(|open| open.iter().find(|open| open.id == stream_id));
+            let counted = this.is_none_or(|open| open.counted);
+            let historical = this.is_some_and(|open| {
+                open.replay && (open.attempt.is_none() || open.attempt != self.watchdog.owner(key))
+            });
             if let Some(open) = open {
                 open.retain(|open| open.id != stream_id);
                 if open.is_empty() {
                     streams.remove(key);
                 }
             }
-            counted
+            (counted, historical)
         };
         if counted {
-            self.watchdog.stream_closed(key, close, Instant::now());
+            if historical {
+                self.watchdog.stream_superseded(key, Instant::now());
+            } else {
+                self.watchdog.stream_closed(key, close, Instant::now());
+            }
         }
     }
 
@@ -444,7 +489,7 @@ impl Ingest {
         let now = Instant::now();
         let mut streams = locked(&self.streams);
         for open in streams.get_mut(key).into_iter().flatten() {
-            if open.counted && open.attempt.is_some_and(|attempt| attempt != owner) {
+            if open.counted && !open.replay && open.attempt.is_some_and(|attempt| attempt != owner) {
                 open.counted = false;
                 self.watchdog.stream_superseded(key, now);
             }

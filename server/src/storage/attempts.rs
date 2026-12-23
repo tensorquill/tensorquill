@@ -125,6 +125,54 @@ impl AttemptOrder {
         true
     }
 
+    /// Insert the first occurrences of a file's sessions in file order. A late row of an earlier
+    /// session cannot move the insertion point backwards. Established entries never move.
+    pub(crate) fn place_file(
+        &mut self,
+        rows: &[i64],
+        latest: &mut Option<i64>,
+        before: Option<i64>,
+        live: Option<i64>,
+        now_ms: i64,
+    ) -> bool {
+        let mut previous = latest.filter(|a| Some(*a) != live).and_then(|a| self.position(a));
+        let anchor = rows
+            .iter()
+            .find_map(|a| self.position(*a))
+            .or_else(|| before.or(live).and_then(|a| self.position(a)));
+        let mut changed = false;
+        for &attempt in rows {
+            // Rows of an open session cannot transfer its ownership or authorise an archived end.
+            if Some(attempt) == live {
+                continue;
+            }
+            if let Some(at) = self.position(attempt) {
+                previous = previous.max(Some(at));
+                continue;
+            }
+            let at = match (previous, anchor, self.entries.last()) {
+                (Some(at), _, _) => at + 1,
+                (None, Some(at), _) => at,
+                (None, _, Some(newest)) if newest.by == PlacedBy::Claim || attempt < newest.attempt => {
+                    self.entries.len() - 1
+                }
+                _ => self.entries.len(),
+            };
+            self.entries.insert(
+                at,
+                AttemptEntry {
+                    attempt,
+                    by: PlacedBy::Rows,
+                    first_seen_ms: now_ms,
+                },
+            );
+            previous = Some(at);
+            changed = true;
+        }
+        *latest = previous.map(|at| self.entries[at].attempt);
+        changed
+    }
+
     /// Places an attempt seen in rows that `sender` sent (the stream's `sender_attempt`, none from
     /// an older sender). True when it was not known.
     pub fn place_rows(&mut self, attempt: i64, sender: Option<i64>, now_ms: i64) -> bool {

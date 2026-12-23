@@ -17,9 +17,8 @@ use tonic::Status;
 
 use super::{
     batch_metadata, decoded_rows, folder_key, refuse_other_ranks, AckSender, Comeback, DecodedRows, Heartbeat, Ingest,
-    Key, StreamTally, NEXT_ACK,
+    Key, StreamSource, StreamTally, NEXT_ACK,
 };
-use crate::ledger::{Ledger, Writer};
 use crate::watchdog::{FolderBeat, RankEnd};
 
 impl Ingest {
@@ -169,7 +168,7 @@ impl Ingest {
                 idle_release: true,
             },
             acks,
-            named: false,
+            source: StreamSource::default(),
             seen: Vec::new(),
             began: None,
         })
@@ -195,7 +194,7 @@ pub struct FolderRows {
     key: Key,
     ack: AckSender,
     acks: mpsc::UnboundedReceiver<Result<PutResult, Status>>,
-    named: bool,
+    source: StreamSource,
     /// The attempts the rows kept so far name.
     seen: Vec<i64>,
     /// Where in the file the first batch put begins.
@@ -215,7 +214,7 @@ impl FolderRows {
         self.began.get_or_insert(metadata.start_byte_offset.unwrap_or(0));
         self.place_in_file_order(&batch, metadata.source_id.as_deref()).await?;
         self.ingest
-            .take_batch(&self.key, None, &mut self.named, batch, app_metadata, &self.ack)
+            .take_batch(&self.key, None, &mut self.source, batch, app_metadata, &self.ack)
             .await
             .map(|_| ())
     }
@@ -253,7 +252,11 @@ impl FolderRows {
             let order = self.ingest.watchdog.order(&self.key);
             let after = match order.newest() {
                 Some(newest) if attempt < newest && !order.contains(attempt) => {
-                    self.seen.contains(&newest) || self.stored_before(newest, source_id).await?
+                    self.seen.contains(&newest)
+                        || self
+                            .ingest
+                            .stored_before(&self.key, newest, source_id, self.began)
+                            .await?
                 }
                 _ => false,
             };
@@ -263,28 +266,6 @@ impl FolderRows {
             self.seen.push(attempt);
         }
         Ok(())
-    }
-
-    /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
-    /// before a restart, or before the rank's last end), by the receipts of the attempt's ledger.
-    async fn stored_before(&self, attempt: i64, source_id: Option<&str>) -> Result<bool, Status> {
-        let (Some(source), Some(began)) = (source_id, self.began.filter(|began| *began > 0)) else {
-            return Ok(false);
-        };
-        let (ingest, (run_id, rank)) = (&self.ingest, &self.key);
-        let opened = async {
-            let writer = Writer::of_this_process(&ingest.store_id().await?)?;
-            Ledger::open(&ingest.storage, run_id, *rank, attempt, writer).await
-        };
-        let ledger = opened.await.map_err(|error| {
-            Status::unavailable(format!(
-                "cannot read the ledger of {run_id} rank {rank} attempt {attempt}: {error}"
-            ))
-        })?;
-        let state = ledger.state();
-        let range = state.receipts.get(source).and_then(|held| held.first());
-        let line = state.receipt_lines.get(source).and_then(|held| held.first());
-        Ok(range.is_some_and(|held| held[0] < began) || line.is_some_and(|held| held[0] < began))
     }
 
     /// The highest offset acknowledged so far (every row before it stored), none before the first. The

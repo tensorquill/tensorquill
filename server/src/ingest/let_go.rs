@@ -78,7 +78,7 @@ impl Ingest {
         }
         let of_the_owner = locked(&self.streams).get(key).map_or(0, |open| {
             open.iter()
-                .filter(|open| open.counted && open.attempt.is_some())
+                .filter(|open| open.counted && !open.replay && open.attempt.is_some())
                 .count()
         });
         self.watchdog.owner_streams(key, of_the_owner);

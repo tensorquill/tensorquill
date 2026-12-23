@@ -322,6 +322,15 @@ struct BatchMetadata {
     /// attempt, and an attempt first seen in this stream's rows is placed just before it.
     #[serde(default)]
     sender_attempt: Option<i64>,
+    /// An upload of a records file. Its rows give file order, never a process claim.
+    #[serde(default)]
+    file_replay: bool,
+    /// The session a file's end marker belongs to, never a claim.
+    #[serde(default)]
+    file_end_attempt: Option<i64>,
+    /// A bounded group of session IDs further on in a replay. Only an existing entry can anchor the prefix.
+    #[serde(default)]
+    file_before: Option<Box<serde_json::value::RawValue>>,
     /// Where the batch begins in the sender's file (senders from wave AE on; RS10). A claim, read
     /// only to name a refused batch's bytes when the server knows nothing of where they began (see
     /// `Ingest::confirm_refusal`); never an acknowledgement and never a position the server keeps.
@@ -339,12 +348,27 @@ struct BatchMetadata {
     keepalive: Option<metadata::KeepaliveValue>,
 }
 
+#[derive(Default)]
+struct StreamSource {
+    named: bool,
+    file: FileOrder,
+}
+
+/// The latest accepted session in the part of this file already read.
+#[derive(Clone, Default)]
+struct FileOrder {
+    source: Option<Arc<str>>,
+    latest: Option<i64>,
+    before: Option<(Arc<str>, i64)>,
+}
+
 /// One `DoPut` stream of a rank: the attempt its first batch named, and whether it counts for the
 /// rank's stream state (it does until it turns out to be a stream of an attempt that does not own
 /// the rank).
 struct OpenStream {
     id: u64,
     attempt: Option<i64>,
+    replay: bool,
     counted: bool,
 }
 

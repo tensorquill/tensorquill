@@ -721,3 +721,53 @@ async fn each_rank_gets_its_own_dropped_row_line_on_stderr() {
         );
     }
 }
+
+/// A process can come back on a session first seen in a file. Another file must not take
+/// its place, even if its clock is ahead. Each entire file batch needs just one order write.
+#[tokio::test]
+async fn file_replay_respects_a_live_claim_of_an_already_stored_session() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let store = TestStore::new();
+    let server = start_on(
+        store.clone(),
+        IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        },
+        None,
+    )
+    .await;
+    let replay =
+        |end| serde_json::json!({"run_id": RUN, "rank": 0, "file_replay": true, "end_byte_offset": end}).to_string();
+    let mut first = open_attempts(&server).await;
+    first.send_with_metadata(attempt_batch(&[(300, 8)]), replay(10)).await;
+    assert_eq!(first.finish().await, [10]);
+
+    let mut live = open_attempts(&server).await;
+    let claim =
+        |end| serde_json::json!({"run_id": RUN, "rank": 0, "sender_attempt": 300, "end_byte_offset": end}).to_string();
+    live.send_with_metadata(attempt_batch(&[(300, 9)]), claim(10)).await;
+    assert_eq!(live.ack().await, Ok(10));
+    for (start, count) in [(400, 10), (500, 50)] {
+        let rows: Vec<_> = (start..start + count).rev().map(|attempt| (attempt, 0)).collect();
+        store.knobs.fail_order_puts.store(1, SeqCst);
+        let mut failed = open_attempts(&server).await;
+        failed.send_with_metadata(attempt_batch(&rows), replay(count)).await;
+        assert_eq!(failed.ack().await, Err(Code::Unavailable));
+        assert_eq!(server.ingest.watchdog_statuses()[RUN]["ranks"][0]["attempt"], 300);
+
+        let writes = store.knobs.order_puts.load(SeqCst);
+        let mut file = open_attempts(&server).await;
+        file.send_with_metadata(attempt_batch(&rows), replay(count)).await;
+        assert_eq!(file.finish().await, [count]);
+        assert_eq!(store.knobs.order_puts.load(SeqCst) - writes, 1);
+    }
+    live.send_with_metadata(attempt_batch(&[(300, 10)]), claim(20)).await;
+    assert_eq!(live.ack().await, Ok(20));
+    let rank = &server.ingest.watchdog_statuses()[RUN]["ranks"][0];
+    assert_eq!(rank["attempt"], 300);
+    assert_eq!(rank["last_step"], 10);
+    assert_eq!(rank["state"], "active");
+    live.finish().await;
+}
