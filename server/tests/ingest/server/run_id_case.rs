@@ -189,9 +189,13 @@ async fn beat(server: &TestServer, run: &str) -> Result<(), String> {
 /// A server on `store` that stores every batch as it comes, the store's ID read first as the binary reads it before it
 /// listens.
 async fn started(store: Arc<dyn ObjectStore>) -> TestServer {
+    started_with(store, manual()).await
+}
+
+async fn started_with(store: Arc<dyn ObjectStore>, config: IngestConfig) -> TestServer {
     let config = IngestConfig {
         flush_steps: 1,
-        ..manual()
+        ..config
     };
     let server = start_on(store, config, None).await;
     server.ingest.store_id().await.unwrap();
@@ -355,6 +359,24 @@ async fn a_failed_case_check_must_be_retried_before_writing_runs() {
     assert_eq!(storage.read_status(RUN).await.unwrap().unwrap()["run_id"], RUN);
     assert!(alias.is_err());
     assert!(first.unwrap_err().to_string().contains("temporary read error"));
+}
+
+#[tokio::test]
+async fn a_stream_that_stored_nothing_leaves_its_folder_free() {
+    let store = Arc::new(Folding::default());
+    let server = started_with(
+        store.clone(),
+        IngestConfig {
+            watchdog_interval: Duration::ZERO,
+            ..manual()
+        },
+    )
+    .await;
+    assert!(open(&server, 0).await.finish().await.is_empty());
+    assert!(run_folders(&(store.clone() as Arc<dyn ObjectStore>)).await.is_empty());
+    send(&server, OTHER, 0..1).await.unwrap();
+    assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await, [OTHER]);
+    assert!(!server.ingest.watchdog_statuses().contains_key(RUN));
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
