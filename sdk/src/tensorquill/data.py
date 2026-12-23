@@ -1353,8 +1353,8 @@ class LoaderPass:
             self._key, self._length = self._plan.new_pass(), pass_length(loader)
             self._one_row, self._stream = not ids and one_row_an_index(loader), stream_batches(loader)
             # As the pass's last microbatch found them: the newest step recorded, the groups of the update in progress,
-            # and the pass's last place before that update and in it.
-            self._placed: tuple[Any, Any, int, int] = (self._plan.said, None, -1, -1)
+            # and the pass's last place before that update and in it, None once a place was refused.
+            self._placed: tuple[Any, Any, int | None, int | None] = (self._plan.said, None, -1, -1)
 
     @at_the_caller
     def data(self, indices: Any = None, *, inputs: Any = None, batch_index: int | None = None,
@@ -1388,31 +1388,34 @@ class LoaderPass:
         rows, count = rows_of(batch), index_count(indices)
         if rows is None and self._one_row and stacked(batch) in (None, count):
             rows = count
-        self._check_place(place)
-        return BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length, self._stream)
+        return BatchNote(self._key, rows, None, count, place is not None and place + 1 == self._length,
+                         self._check_place(place))
 
-    def _check_place(self, place: int | None) -> None:
-        """Take a stream's short batch as the last of a worker's only while each microbatch has a place after the one
-        before it. One that has not may be a part of a batch: from then on the pass's rows prove no end, nor do those
-        the update in progress holds. A place given in an update that was taken back may be given again."""
+    def _check_place(self, place: int | None) -> tuple[int, int | None] | None:
+        """The stream as this microbatch shows it. A short batch is taken as the last of a worker's only while each
+        microbatch has a place after the one before it. One that has not may be a part of a batch: from then on the
+        pass's rows prove no end, nor do those the update in progress holds. An update that was taken back counts for
+        nothing: its places may be given again, and one refused in it costs no proof."""
         workers, full = self._stream or (0, None)
         if full is None:
-            return
+            return self._stream
         said, groups = self._plan.said, self._session._data_step.groups
         recorded, held, before, last = self._placed
         if said is not recorded:
             before = last
         elif groups is not held:
             last = before
-        if place is not None and place > last:
+        if place is not None and last is not None and place > last:
             self._placed = said, groups, before, place
-            return
-        self._stream = workers, None
-        for group in groups:
-            if group["pass"] == self._key:
-                group.pop("end", None)
-                if "stream" in group:
-                    group["stream"][1] = None
+            return self._stream
+        if last is not None:  # the first one refused: what this update noted before it proves no end either
+            for group in groups:
+                if group["pass"] == self._key:
+                    group.pop("end", None)
+                    if "stream" in group:
+                        group["stream"][1] = None
+        self._placed = said, groups, before, None
+        return workers, None
 
     def exhausted(self) -> None:
         """Say that the loader ran out: after the pass's last microbatch is noted, or when a later fetch finds nothing.
