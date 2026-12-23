@@ -176,7 +176,7 @@ impl Ingest {
     ) -> Result<StreamClose, Status> {
         let mut decoder = Decoder::new();
         let mut source = StreamSource::default();
-        let mut pending = None;
+        let mut _reservation = None;
         let (mut declared, mut rank_end) = (false, None);
         let tally = &ack.tally;
         let mut queued: Option<Result<DecodedFlightData, Status>> = None;
@@ -203,32 +203,16 @@ impl Ingest {
                 }
             };
             if key.is_none() {
-                if let (None, Some(descriptor)) = (&pending, &message.inner.flight_descriptor) {
+                if let Some(descriptor) = &message.inner.flight_descriptor {
                     let parsed = parse_descriptor(descriptor)?;
-                    let reservation = self
-                        .storage
-                        .reserve_folder(&parsed.0)
-                        .map_err(|taken| Status::invalid_argument(taken.to_string()))?;
-                    pending = Some((parsed, reservation));
-                }
-                // With status writes disabled, wait for a batch the stream can take before
-                // making a run to watch. The descriptor alone leaves nothing to restore.
-                if let Some((parsed, Some(_))) = &pending {
+                    // Without status writes, a stream alone leaves no run to restore.
                     if self.config.watchdog_interval.is_zero() {
-                        let DecodedPayload::RecordBatch(batch) = &message.payload else {
-                            continue;
-                        };
-                        let metadata = batch_metadata(parsed, &message.inner.app_metadata)?;
-                        check_unique_fields(batch)?;
-                        if let Some(keepalive) = keepalive_of(batch, &metadata) {
-                            self.answer_keepalive(keepalive, ack);
-                            continue;
-                        }
-                    }
-                }
-                if let Some((parsed, reservation)) = pending.take() {
-                    if let Some(reservation) = reservation {
-                        reservation.keep();
+                        _reservation = self
+                            .storage
+                            .reserve_folder(&parsed.0)
+                            .map_err(|taken| Status::invalid_argument(taken.to_string()))?;
+                    } else {
+                        self.own_folder(&parsed.0)?;
                     }
                     self.told(&parsed, Comeback::Unknown, || {
                         self.watchdog.stream_opened(&parsed, Instant::now())
@@ -332,7 +316,9 @@ impl Ingest {
         app_metadata: &[u8],
         ack: &AckSender,
     ) -> Result<(bool, Option<RankEnd>), Status> {
-        self.own_folder(&key.0)?;
+        if stream_id.is_none() {
+            self.own_folder(&key.0)?;
+        }
         let mut metadata = batch_metadata(key, app_metadata)?;
         check_unique_fields(&batch)?;
         if let Some(keepalive) = keepalive_of(&batch, &metadata) {
@@ -395,6 +381,9 @@ impl Ingest {
                 open.replay = true;
                 open.attempt = source.file.latest;
             }
+        }
+        if !question || metadata.run_manifest.is_some() {
+            self.own_folder(&key.0)?;
         }
         if !question {
             ack.tally.accepted.store(metadata.end_byte_offset, Ordering::SeqCst);
@@ -507,6 +496,9 @@ impl Ingest {
                 self.watchdog.stream_superseded(key, Instant::now());
             } else {
                 self.watchdog.stream_closed(key, close, Instant::now());
+            }
+            if self.config.watchdog_interval.is_zero() {
+                self.storage.if_unowned(&key.0, || self.watchdog.forget_unused(key));
             }
         }
     }

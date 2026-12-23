@@ -819,6 +819,16 @@ impl Watchdog {
         });
     }
 
+    pub(crate) fn forget_unused(&self, key: &Key) {
+        let mut ranks = locked(&self.ranks);
+        if ranks
+            .get(key)
+            .is_some_and(|rank| rank.open_streams == 0 && !rank.order.on_disk)
+        {
+            ranks.remove(key);
+        }
+    }
+
     /// `clean` is true when the sender ended the stream itself, as `close()` does: a stream from a sender
     /// older than the end message ([`StreamClose::Clean`] with no end), or one that ended in an error
     /// ([`StreamClose::Dropped`]).

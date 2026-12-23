@@ -101,6 +101,19 @@ impl Storage {
         }))
     }
 
+    /// Drop an unused stream's progress without racing a heartbeat or another writer of its run.
+    pub(crate) fn if_unowned(&self, run_id: &str, forget: impl FnOnce()) {
+        if let Some(Some(names)) = self.run_names.get() {
+            let names = locked(names);
+            if !names
+                .get(&run_id.to_ascii_lowercase())
+                .is_some_and(|name| name.run_id == run_id && name.pending.is_none())
+            {
+                forget();
+            }
+        }
+    }
+
     /// Learns once whether the store folds case, by whether it answers for its `store.json` (which must exist) under the
     /// name in capitals, and if it does, the runs it holds.
     pub(super) async fn load_run_names(&self) -> Result<(), Error> {

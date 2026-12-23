@@ -314,6 +314,13 @@ impl Storage {
         self.rank_dir(run_id, rank).join(ATTEMPTS_FILE)
     }
 
+    pub(crate) async fn attempts_absent(&self, run_id: &str, rank: i32) -> bool {
+        matches!(
+            self.store.head(&self.attempts_path(run_id, rank)).await,
+            Err(object_store::Error::NotFound { .. })
+        )
+    }
+
     /// The rank's `attempts.json` (contract 1), `None` when there is none. A file that cannot be
     /// read as one is logged and taken as none: the rank is then read in numeric order, as a store
     /// written before the file existed, rather than refused for good.
