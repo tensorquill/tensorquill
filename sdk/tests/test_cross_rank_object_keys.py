@@ -74,6 +74,44 @@ def test_a_key_the_server_does_not_read_is_kept_over_a_restart(tmp_path):
         assert (again.get("cross_rank_unread"), again["duplicate_batches"]) == (UNREAD, DUPLICATES)
 
 
+def test_integer_extensions_keep_their_exact_values_after_a_kill_and_rewrite(tmp_path):
+    store = tmp_path / "store"
+    numbers = [2**64 - 1, 2**64, 2**64 + 1, -(2**63), -(2**63) - 1]
+    unread = {"summary": numbers, "later": {"ids": numbers}, "$serde_json::private::Number": "123"}
+    duplicates = {**DUPLICATES, "later": {"ids": numbers}, "class": 2**64 + 1}
+    replica = {"steps": [], "replica_drift": [], "tolerance": 0.1, "ids": numbers}
+    body = {**OBJECT, **unread, "duplicate_batches": duplicates, "replica": replica}
+
+    def check(server):
+        code, reply = get(server, "/v1/runs/r/status")
+        assert code == 200
+        for document in (status(store, "r"), reply):
+            assert document["summary"] == "finished"
+            assert document["cross_rank_unread"] == unread
+            assert all(type(number) is int for number in document["cross_rank_unread"]["summary"])
+            assert document["replica"] == replica
+            assert document["duplicate_batches"] == duplicates
+            assert document["incidents"] == [{**duplicates, "kind": "duplicate_batches", "class": "invariant"}]
+
+    with Server(store, tmp_path / "state", judge=True) as server:
+        finished(server, store, "r")
+        headers = {"Authorization": "Bearer " + TOKEN, "Content-Type": "application/json"}
+        # The same extension twice takes the last value, as an ordinary key does.
+        text = b'{"summary": 1, ' + json.dumps(body).encode()[1:]
+        path = "/v1/judge/runs/r/cross-rank"
+        assert request(server.http, "PUT", path, headers, text) == (204, b"")
+        check(server)
+        for invalid in (2**64 + 1, {"$serde_json::private::Number": "1"}, 1.0):
+            assert give(server, "r", {**body, "ranks_compared": [invalid]})[0] == 400
+        assert request(server.http, "PUT", path, headers, text.replace(b"0.1", b"1e999"))[0] == 400
+        check(server)
+        server.kill()
+    with Server(store, tmp_path / "state", judge=True) as server:
+        put(server.endpoint, "r", 0, range(5, 7))
+        assert until(lambda: status(store, "r")["ranks"][0]["last_step"] == 6), server.said()
+        check(server)
+
+
 def nested(depth):
     value = 1
     for _ in range(depth):

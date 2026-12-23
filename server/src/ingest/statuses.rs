@@ -14,7 +14,7 @@ use futures::StreamExt;
 
 #[cfg(test)]
 use super::injected;
-use super::{behind, reported, Ingest, Key, Remembered, RESTORE_CONCURRENCY};
+use super::{behind, judge_intake::Comparison, reported, Ingest, Key, Remembered, RESTORE_CONCURRENCY};
 use crate::lock::locked;
 use crate::storage::AttemptEntry;
 use crate::watchdog::{rank_taken, RankReport, StoredRank, DEFAULT_WATCHDOG_INTERVAL, RUNNING_EVERY};
@@ -308,7 +308,7 @@ impl Ingest {
     /// come together share a write. Nothing to wait for with the status file off, for a run no rank of which is held
     /// (its last status has been written). Stop waits for the current judge request before writing final statuses,
     /// so a comparison in progress must finish its write even during shutdown.
-    pub(super) async fn status_written(&self, run_id: &str, candidate: Option<(u64, serde_json::Value)>) -> bool {
+    pub(super) async fn status_written(&self, run_id: &str, candidate: Option<Comparison>) -> bool {
         if self.config.watchdog_interval.is_zero() || self.watchdog.rank_keys(run_id).is_empty() {
             return candidate.is_none();
         }
@@ -385,10 +385,10 @@ impl Ingest {
         run_id: &str,
         mut status: serde_json::Value,
         made: Instant,
-        candidate: Option<&(u64, serde_json::Value)>,
+        candidate: Option<&Comparison>,
     ) -> Result<String, crate::storage::Error> {
         // A comparison can be accepted or refused while this status is waiting for its turn.
-        self.cross_rank_into(run_id, &mut status, candidate);
+        let original = self.cross_rank_into(run_id, &mut status, candidate);
         let replica_version = status
             .as_object_mut()
             .and_then(|status| status.remove("replica_version"))
@@ -431,7 +431,13 @@ impl Ingest {
             return Ok(watched);
         }
         let started = Instant::now();
-        self.storage.write_status(run_id, &status).await?;
+        if let Some(original) = original {
+            self.storage
+                .write_status_document(run_id, &original.status(&status))
+                .await?;
+        } else {
+            self.storage.write_status(run_id, &status).await?;
+        }
         self.note_settled(run_id, &status, started);
         locked(&self.written).insert(run_id.to_string(), (signature, started));
         Ok(watched)
