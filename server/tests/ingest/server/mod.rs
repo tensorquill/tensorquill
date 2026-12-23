@@ -490,6 +490,7 @@ mod store {
         /// new attempt and read once per rank a server takes up.
         pub order_gets: AtomicUsize,
         pub order_puts: AtomicUsize,
+        pub order_bytes: AtomicUsize,
         /// Reads of an `attempts.json` in progress, and the most at once.
         pub order_gets_in_flight: AtomicUsize,
         pub max_order_gets_in_flight: AtomicUsize,
@@ -584,6 +585,9 @@ mod store {
                 }
                 if location.as_ref().ends_with("attempts.json") {
                     self.knobs.order_puts.fetch_add(1, Ordering::SeqCst);
+                    self.knobs
+                        .order_bytes
+                        .fetch_add(payload.content_length(), Ordering::SeqCst);
                     self.wait().await;
                     while self.knobs.hold_orders.load(Ordering::SeqCst) {
                         tokio::time::sleep(Duration::from_millis(5)).await;

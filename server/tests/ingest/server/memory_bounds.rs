@@ -575,3 +575,51 @@ async fn a_sender_that_never_reads_its_acknowledgements_is_ended() {
     assert_eq!(ended, Code::ResourceExhausted);
     assert!((1000..SENT / 2).contains(&answers), "{answers} answers");
 }
+
+/// Alternate sessions in both families of a full folder batch. While the order write is blocked
+/// only the decoded rows and their proof need to be live. The individual parts can wait.
+#[tokio::test]
+async fn interleaved_folder_rows_wait_for_placement_without_a_copy_per_part() {
+    use tensorquill_server::convert::convert_lines;
+
+    const QUOTA: usize = 1 << 20;
+    let store = TestStore::new();
+    store.knobs.hold_orders.store(true, Ordering::SeqCst);
+    let ingest = Ingest::new(
+        Storage::new(store.clone(), "".into()),
+        IngestConfig {
+            quota_bytes: QUOTA,
+            ..manual()
+        },
+    );
+    let mut folder = ingest.folder_rows(RUN, 0).unwrap();
+    let lines: Vec<_> = (0..500)
+        .map(|i| {
+            let attempt = i % 2 + 1;
+            if i % 4 < 2 {
+                json!({"schema_version":1, "run_id":RUN, "rank":0, "attempt":attempt,
+                "step":i, "ts":1.0, "grad_norm":1.0})
+            } else {
+                json!({"schema_version":2, "record":"scalars", "run_id":RUN, "rank":0, "attempt":attempt,
+                "step":999, "ts":1.0, "seq":i, "scalars":{"loss":1.25}})
+            }
+            .to_string()
+        })
+        .collect();
+    let batch = convert_lines(lines.iter().map(String::as_bytes), RUN).unwrap().batch;
+    assert_eq!(batch.num_rows(), 500);
+    let batch = proved(&batch, 0, 500);
+    let meta = v3_metadata(RUN, 0, 0, 500, 500).to_string();
+
+    let before = thread_memory::held();
+    let mut put = Box::pin(folder.put(batch, meta.as_bytes()));
+    assert!(futures::poll!(&mut put).is_pending());
+    assert_eq!(store.knobs.order_puts.load(Ordering::SeqCst), 1);
+    let extra = thread_memory::held() - before;
+    assert!(extra < QUOTA as isize, "{extra} bytes waiting on placement");
+    store.knobs.hold_orders.store(false, Ordering::SeqCst);
+    put.await.unwrap();
+    assert_eq!(folder.close().await.unwrap(), Some(500));
+    assert_eq!(ingest.watchdog_statuses()[RUN]["ranks"][0]["last_step"], 497);
+    assert_eq!(ingest.buffered_bytes(), 0);
+}

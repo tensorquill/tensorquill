@@ -60,6 +60,14 @@ impl Fr4Sink {
 pub struct Fr4Rows(FolderRows);
 
 impl RankRows for Fr4Rows {
+    async fn known_attempts(&mut self) -> Result<Vec<i64>, SinkError> {
+        self.0.known_attempts().await.map_err(sink_error)
+    }
+
+    fn before(&mut self, source: &str, attempt: i64) {
+        self.0.before(source, attempt);
+    }
+
     async fn put(&mut self, batch: RecordBatch, metadata: Value) -> Result<(), SinkError> {
         let metadata = serde_json::to_vec(&metadata).map_err(|error| SinkError::Failed(error.to_string()))?;
         self.0.put(batch, &metadata).await.map_err(sink_error)
