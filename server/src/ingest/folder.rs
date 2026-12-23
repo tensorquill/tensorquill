@@ -223,6 +223,14 @@ impl FolderRows {
         self.source.file.before = Some((source.into(), attempt));
     }
 
+    /// The attempt the file's end marker names, when the file shows it by no row that can be stored: the rows of the
+    /// next batches that cannot be stored are dropped and counted under it, in its ledger, while the batch names no
+    /// attempt of its own and the rank has no owner. Nothing is placed in the rank's order by it and the end is not
+    /// taken: the rank has no owner after it either. None takes the word back.
+    pub(crate) fn count_under(&mut self, attempt: Option<i64>) {
+        self.source.file.count_under = attempt;
+    }
+
     /// One batch, as a stream's batch is taken: `Ok` once its rows are held (stored and acknowledged
     /// when a part is written, not before), or the status a stream would have ended with (nothing of the
     /// batch kept but what a stream would have kept).

@@ -77,7 +77,10 @@
 //! no beat to go stale yet, and may end while its lines are read), and that of a rank whose end the folder gives. A rank
 //! that waits on ingest before that has its beat and its end handed on when the file's first line names their attempt
 //! (then the file's only one: a session appends after the ones before it), so a rank whose rows ingest has not taken yet
-//! reads as ended with its beat rather than starting. A beat file the server cannot
+//! reads as ended with its beat rather than starting. An end whose attempt the file shows only by lines that are not
+//! stored is never handed on, so it places and ends nothing; while the file is as it was at that look, its attempt is
+//! given to the rows as the one to count under what ingest drops when nothing else says whose it is
+//! (`RankRows::count_under`). A beat file the server cannot
 //! read (`ingest::read_beat_file`: its marker, version, run, rank, or more than 64 KiB) is no beat file for
 //! liveness, said with that reason, until one is read. The rows are closed once the folder says the rank ended and
 //! everything is acknowledged, and opened again when the file grows past that end or is replaced.
@@ -309,7 +312,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     source: Option<(u64, String)>,
     /// The attempts of the rows, beats and ends handed on: each has its place in the rank's order.
     placed: HashSet<i64>,
-    /// An end naming only discarded rows of this file, already checked.
+    /// An end naming only discarded rows of this file, already checked. It is not handed on; while the file is as it
+    /// was then, its attempt is the one rows ingest cannot store are counted under (`RankRows::count_under`).
     discarded_end: Option<(FileSig, i64)>,
     /// How many times the first line was read for that (for a test).
     first_line_reads: u64,
@@ -1400,7 +1404,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         let with_rows = batch.num_rows() > 0;
         let attempts = with_rows.then(|| sessions(&batch, self.key.rank).collect::<Vec<_>>());
         self.add_manifest(&mut metadata).await;
+        let discarded = self.discarded_end.filter(|(sig, _)| self.sig == Some(*sig));
         let rows = self.rows.as_mut().expect("opened above");
+        rows.count_under(discarded.map(|(_, attempt)| attempt));
         let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
             .catch_unwind()
             .await;

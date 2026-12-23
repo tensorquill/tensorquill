@@ -40,6 +40,11 @@ def test_lines_of_an_unread_version_beside_a_file_of_their_attempt_are_dropped_a
         told = {key: entry.get(key) for key in ("dropped_rows", "dropped_row_keys", "lines_left_out")}
         assert told == {"dropped_rows": unread, "dropped_row_keys": {"unsupported_schema_version": unread}, "lines_left_out": None}
         assert "of a schema_version this server does not read" in server.said()
+        # A beat is its process's claim to the rank. An end marker beside lines of which none is stored says whose they
+        # are and no more: their attempt gets no place in the rank's order, and the rank is not ended by it.
+        assert (server.store / "runs/r/rank=0/attempts.json").exists() == (beside == "beat")
+        if beside == "end":
+            assert (entry["attempt"], entry["state"], entry.get("ended"), server.stored("r")) == (0, "active", None, [])
 
 
 @pytest.mark.parametrize("unread, beside", [(5, None), (120, None), (5, 2)])

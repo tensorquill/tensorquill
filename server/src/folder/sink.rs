@@ -81,6 +81,10 @@ pub trait RankRows: Send + 'static {
     /// The next such session in this file, beyond the batch about to be sent.
     fn before(&mut self, _source: &str, _attempt: i64) {}
 
+    /// The attempt to count under the rows of the batches after this that cannot be stored, while nothing else says
+    /// whose they are; none takes it back. It gives the attempt no place and no end.
+    fn count_under(&mut self, _attempt: Option<i64>) {}
+
     /// One batch with its metadata (the keys today's sender puts on a batch, `end_byte_offset` the position
     /// after it). Returns once the batch is taken, which is not stored. An error ends these rows: the reader
     /// makes new ones and sends again from the offset last stored.

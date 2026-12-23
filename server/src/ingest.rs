@@ -361,6 +361,9 @@ struct FileOrder {
     new_owner: Option<i64>,
     before: Option<(Arc<str>, i64)>,
     prefix: Option<FilePrefix>,
+    /// The folder reader's word on whose a file's rows are when nothing else says (`FolderRows::count_under`): the
+    /// attempt rows that cannot be stored are counted under. It places no attempt and owns nothing.
+    count_under: Option<i64>,
 }
 
 #[derive(Clone)]
