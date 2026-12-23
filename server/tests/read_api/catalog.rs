@@ -226,6 +226,20 @@ async fn a_catalog_fed_by_events_answers_and_reopens_rebuilds_and_meets_a_new_st
     assert_eq!(answers(&catalog), fed_answers);
     catalog.stop().await;
 
+    // An early schema 3 lacked the expiry column, as did schema 2. Both can be clean and pass quick_check.
+    for version in [3, 2] {
+        let db = rusqlite::Connection::open(&setup.file).unwrap();
+        db.execute_batch("ALTER TABLE runs DROP COLUMN active_until_ms")
+            .unwrap();
+        db.pragma_update(None, "user_version", version).unwrap();
+        drop(db);
+        let (catalog, _fed) = setup.start().await;
+        assert_eq!(catalog.action(), StartAction::Build(BuildWhy::Version));
+        built(&catalog).await;
+        assert_eq!(answers(&catalog), fed_answers);
+        catalog.stop().await;
+    }
+
     // The file deleted: built again from the store, with the same answers.
     for suffix in ["", "-wal", "-shm"] {
         let mut path = setup.file.as_os_str().to_os_string();

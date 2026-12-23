@@ -7,7 +7,7 @@
 //! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
 //! 2026) it was the first manifest's until a status named one, whatever later manifests said.
 //! `runs.active_until_ms` is the time from which a status that says `active` no longer says it of now
-//! (`read::active_until_ms`), null for any other; it came on Dec 22, 2026, before any release, so the number stays 3.
+//! (`read::active_until_ms`), null for any other. An early schema 3 file without it is rebuilt at startup.
 //! `ranks.end_state` is the rank's `ended` in the status, as JSON text; schema 2 took it from a key that no
 //! server writes, so it was null for every rank. Schema 1
 //! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
@@ -366,6 +366,12 @@ pub(crate) fn read_facts(
     if !facts.quick_check_ok {
         return Ok(facts);
     }
+    // Two versions of the runs table carried schema number 3.
+    facts.user_version_ok = connection.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_until_ms')",
+        [],
+        |row| row.get(0),
+    )?;
     let key = |name: &str| -> rusqlite::Result<Option<String>> {
         match connection
             .query_row("SELECT value FROM catalog WHERE key = ?1", [name], |row| row.get(0))
