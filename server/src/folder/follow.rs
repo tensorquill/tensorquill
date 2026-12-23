@@ -2556,7 +2556,7 @@ mod gzip_first_line_tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("first.rank0.jsonl.gz");
         std::fs::write(&path, bytes).unwrap();
-        let (found, read) = first_line_attempt(&path, super::super::file_stamp, None).unwrap();
+        let (found, read, _) = first_line_attempt(&path, super::super::file_stamp, None).unwrap();
         assert!(read);
         (found.attempt, found.complete)
     }
