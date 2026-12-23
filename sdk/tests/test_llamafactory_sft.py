@@ -153,8 +153,10 @@ def check_counts(rows, *, packed=False, informed=False, missing=False):
     for r in train:
         i = 2 * r["step"]
         if missing and i == 2:
-            assert "microbatches" not in r and r["microbatches_noted"] == 1
-            assert r["batch_units"]["groups"] == []
+            assert r["microbatches"] == 2 and r["microbatches_noted"] == 1
+            group, = r["batch_units"]["groups"]
+            assert group["n"] == group["rows"] == group["indices"] == 1
+            assert r["data"]["loss_tokens"] == 4
             continue
         group, = r["batch_units"]["groups"]
         assert r["microbatches"] == group["n"] == group["rows"] == group["indices"] == 2
@@ -170,8 +172,8 @@ def check_counts(rows, *, packed=False, informed=False, missing=False):
     if missing:
         plan = tq.build_evidence(rows)["batch_plan"]
         for key in ("units", "grouping"):
-            assert plan["categories"][key] == dict(state="unavailable", compared=4, not_checked=["batch_count_unknown"])
-        assert plan["observed"]["rows"] is plan["observed"]["microbatches"] is None
+            assert plan["categories"][key] == dict(state="unavailable", compared=4, not_checked=["batch_counts_disagree"])
+        assert (plan["observed"]["rows"], plan["observed"]["microbatches"]) == (9, 10)
 
 
 def replay(rows):
@@ -231,7 +233,7 @@ def check_resume(rows, start, source):
     assert not any(h["kind"] == "non_finite" for h in evidence["incidents"])
 
 
-def loop(path, *, start=0, source="trainer", faults=None, packed=False, informed=False, omit=False, readers=None):
+def loop(path, *, start=0, source="trainer", faults=None, packed=False, informed=False, omit=False, readers=None, unknown=False):
     with torch.random.fork_rng(devices=[]):
         torch.random.default_generator.manual_seed(17)
         model = torch.nn.Linear(1, 1)
@@ -246,9 +248,7 @@ def loop(path, *, start=0, source="trainer", faults=None, packed=False, informed
             s.checkpoint_files(path.parent, event="load")
         for i in range(2 * start, 10):
             batch = inputs(i, packed)
-            if omit and i == 2:
-                s.record_microbatches("unknown")
-            else:
+            if not (omit and i == 2):
                 layout = dict(lengths=[[17, 13]], position_policy="reset", padding_side="right") if informed else None
                 s.data([i], batch=batch, shift_labels=True, pad_token_id=0, packed=layout,
                        batch_units={"rows": 1, "examples": 2} if informed else {"rows": 1})
@@ -260,6 +260,7 @@ def loop(path, *, start=0, source="trainer", faults=None, packed=False, informed
             s.record_training_loss(loss, log=True)
             if i % 2:
                 assert torch.isfinite(model.weight.grad).all()
+                s.record_microbatches("unknown" if unknown and i == 3 else 2)
                 optimizer.step()
                 optimizer.zero_grad()
         s.log({"eval/loss": float("nan")}, step=0)
@@ -286,6 +287,15 @@ def test_llamafactory_batch_plan(tmp_path):
     partial, terms = loop(tmp_path / "partial.jsonl", omit=True)
     check_counts(partial, missing=True)
     check_loss(partial, terms, {})
+    unknown, terms = loop(tmp_path / "unknown.jsonl", omit=True, unknown=True)
+    missing = steps(unknown)[1]
+    assert "microbatches" not in missing and missing["microbatches_noted"] == 1
+    assert missing["batch_units"]["groups"] == []
+    plan = tq.build_evidence(unknown)["batch_plan"]
+    for key in ("units", "grouping"):
+        assert plan["categories"][key] == dict(state="unavailable", compared=4, not_checked=["batch_count_unknown"])
+    assert plan["observed"]["rows"] is plan["observed"]["microbatches"] is None
+    check_loss(unknown, terms, {})
 
 
 @pytest.mark.parametrize("start,source", [(4, "tensorquill"), (2, "tensorquill"), (2, "trainer"), (1, "tensorquill")])

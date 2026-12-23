@@ -26,6 +26,7 @@ import sys
 from unittest.mock import patch
 import warnings
 
+import pytest
 import torch
 
 SDK = Path(__file__).resolve().parents[1]
@@ -59,7 +60,7 @@ def fixture(root):
                 ids, _ = checks.example(i, n)
                 prompt, answer = " ".join(map(str, ids[:4])), " ".join(map(str, ids[4:]))
                 assert tokenizer.encode(prompt) + tokenizer.encode(answer) == ids
-                items.append(dict(instruction=prompt, output=answer))
+                items.append(dict(instruction=prompt, input="", output=answer))
         (root / f"{name}.json").write_text(json.dumps(items))
         info[name] = {"file_name": f"{name}.json"}
     (root / "dataset_info.json").write_text(json.dumps(info))
@@ -154,7 +155,8 @@ def observe(trainer, opts, stack):
     current = None
 
     def hooks():
-        return [list(module._forward_hooks) for module in model.modules()]
+        return [(name, key) for name, module in model.named_modules()
+                for key, hook in module._forward_hooks.items() if hook.__module__.startswith("tensorquill")]
 
     trace["before"] = hooks()
 
@@ -184,7 +186,6 @@ def observe(trainer, opts, stack):
 
                 def note(*args, **kwargs):
                     if mode == "lifecycle" and len(trace["completed"]) == 2:
-                        active.record_microbatches("unknown")
                         return
                     if opts["interrupt"] and len(trace["completed"]) == 4:
                         trace["observer_failure"] = True
@@ -206,6 +207,8 @@ def observe(trainer, opts, stack):
             return (loss, out) if return_outputs else loss
         index = len(trace["batches"])
         if opts["interrupt"] and index == 4:
+            if cuda:
+                torch.cuda.nvtx.range_pop()
             raise RuntimeError("interrupted fifth microbatch")
         assert not return_outputs and current is None
         batch = {k: inputs[k].detach().clone() for k in ("input_ids", "labels", "attention_mask", "position_ids")
@@ -258,6 +261,15 @@ def observe(trainer, opts, stack):
     if cuda:
         # Watch the frame without inserting a caller between Trainer and the native writer.
         code = trainer._save_checkpoint.__func__.__code__
+        if opts["interrupt"]:
+            cb, = capture
+            close = cb.close
+
+            def close_after_error():
+                with phase("close"):
+                    close()
+
+            training.enter_context(patch.object(cb, "close", close_after_error))
         previous = sys.getprofile()
 
         def profile(frame, event, arg):
@@ -360,7 +372,7 @@ def compare(a, b):
 
 
 def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=None, start=0,
-           packed=False, eval_nan=False, interrupt=False, fallback=False):
+           packed=False, eval_nan=False, interrupt=False, fallback=False, bare_reference=None):
     import yaml
     from tensorquill.sink import read_end_marker
 
@@ -379,7 +391,7 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
                per_device_train_batch_size=1, per_device_eval_batch_size=2, gradient_accumulation_steps=2,
                max_steps=5, learning_rate=0.001, lr_scheduler_type="constant", weight_decay=0., optim="adamw_torch",
                logging_steps=1, logging_nan_inf_filter=True, eval_strategy="steps", eval_steps=3,
-               save_steps=1 if faults == checks.FAULTS else 2, seed=17, data_seed=17, report_to="none",
+               save_steps=1 if faults == checks.FAULTS or start == 1 else 2, seed=17, data_seed=17, report_to="none",
                overwrite_cache=True, use_cpu=not cuda, bf16=cuda, full_determinism=True, disable_tqdm=True,
                output_dir=str(folder / "out"), dataloader_num_workers=0, dataloader_pin_memory=cuda)
     if mode == "parity":
@@ -405,6 +417,8 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
         env["CUDA_VISIBLE_DEVICES"] = ""
     entry = ["-c", "from llamafactory.train.tuner import run_exp; run_exp()"] if mode == "direct" else [
         str(checks.LAUNCHER)]
+    if bare_reference is not None:
+        env["PYTHONPATH"] = str(SDK / "src")
     command = [sys.executable, "-B", *entry, "train.yaml", "max_steps=5"]
     if cuda:
         command = ["nsys", "profile", "--trace=cuda,nvtx", "--export=sqlite", "-o", "cuda", *command]
@@ -414,13 +428,23 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
         result = subprocess.run(command, cwd=folder, env=env, stdout=f, stderr=subprocess.STDOUT, timeout=300)
     (folder / "exit").write_text(str(result.returncode))
     log = (folder / "run.log").read_text()
-    assert (folder / "trace.pt").is_file() and result.returncode == int(interrupt), (name, log[-3000:])
+    assert result.returncode == int(interrupt), (name, log[-3000:])
+    if bare_reference is not None:
+        assert not (folder / "trace.pt").exists()
+        check_checkpoints(folder, bare_reference, 0, 5, 2, mode == "direct", run)
+        if mode == "direct":
+            assert not list(records.glob("*"))
+        else:
+            assert read_end_marker(path)["outcome"] == "closed"
+            checks.check_loss(read(path), [b["term"] for b in bare_reference["batches"]], {})
+        return
+    assert (folder / "trace.pt").is_file(), (name, log[-3000:])
     trace = torch.load(folder / "trace.pt", weights_only=True, map_location="cpu")
     stop = 2 if interrupt else 5
     if interrupt:
-        assert log.rstrip().endswith("RuntimeError: interrupted fifth microbatch"), log[-1000:]
+        assert "RuntimeError: interrupted fifth microbatch" in log.splitlines(), log[-1000:]
         if mode == "on":
-            assert trace["observer_failure"]
+            assert trace["observer_failure"] and "TensorQuill observation failed" in log
     if cuda:
         check_gpu(folder, start, stop, cfg["save_steps"])
     assert trace["trainer"] == checks.TRAINER and not trace["frames"] and not trace["breaks"]
@@ -428,22 +452,23 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
     assert trace["callbacks"] == (checks.BUILTINS if native else checks.ENABLED)
     inactive = native or mode == "disabled"
     if inactive:
-        assert trace["hooks"] == trace["before"] == trace["after"]
+        assert trace["hooks"] == trace["before"] == trace["after"] == []
     else:
-        assert trace["before"] != trace["hooks"] == trace["after"]
+        assert not trace["before"] and len(trace["hooks"]) == 2 and trace["hooks"] == trace["after"]
     if mode == "lifecycle":
         assert trace["reuse"] and trace["overlap"]
     if mode != "parity":
         saved = check_checkpoints(folder, trace, start, stop, cfg["save_steps"], inactive, run)
     if mode == "drop":
         assert read(path) == previous
-        with checks.pytest.raises(AssertionError, match="without a new capture attempt"):
+        with pytest.raises(AssertionError, match="without a new capture attempt"):
             checks.check_capture(trace, read(path), {r["attempt"] for r in previous})
         print("rejected missing callback after native save", name, flush=True)
         return trace, []
     if mode == "reset":
         assert not cuda and not trace["isolated"]
-        with checks.pytest.raises(AssertionError):
+        assert torch.equal(trace["batches"][0]["position_ids"], checks.inputs(0, True)["position_ids"])
+        with pytest.raises(AssertionError):
             checks.check_inputs(trace["batches"][0], 0, True)
         return trace, []
     terms = check_training(folder, trace, start, stop, packed, faults or {})
@@ -467,7 +492,9 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
         from test_integration_twins import assert_same_records
         assert_same_records(path, folder / "plain.jsonl")
         return trace, rows
-    assert [r["checkpoint"]["save"]["folder"] for r in fresh if "save" in r.get("checkpoint", {})] == saved
+    saves = [(r["step"], r["checkpoint"]["save"]) for r in fresh if "save" in r.get("checkpoint", {})]
+    assert [s["folder"] for _, s in saves] == saved
+    assert all(step == s["after_step"] == int(Path(s["folder"]).name.split("-")[-1])-1 for step, s in saves)
     assert not any("more_saves" in r.get("checkpoint", {}) for r in fresh)
     if resume:
         assert train[0]["checkpoint"]["load"]["folder"] == str(resume)
@@ -590,6 +617,8 @@ def suite(root, cuda):
         compare(reference, clean)
         compare(reference, again)
     else:
+        arm("native", "direct", bare_reference=clean)
+        arm("example", bare_reference=clean)
         arm("parity", "parity")
     for name in ("empty", "stale"):
         records = root / name / "records"
@@ -636,7 +665,7 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--cuda", action="store_true")
     args = parser.parse_args()
-    if not __debug__:
+    if not __debug__ or os.environ.get("PYTHONOPTIMIZE"):
         raise RuntimeError("assertions must be enabled")
     root = args.output.resolve()
     root.mkdir()
@@ -655,6 +684,11 @@ def main():
     for key, expected in pins.items():
         assert version(key) == expected, (key, version(key), expected)
     from llamafactory.train.tuner import run_exp
+    import platform
+    (root / "environment.json").write_text(json.dumps(dict(
+        python=sys.version, platform=platform.platform(), device=torch.cuda.get_device_name() if args.cuda else "cpu",
+        modules={k: sys.modules[k].__file__ for k in (*pins, "tensorquill") if k in sys.modules}
+    ), indent=2))
     assert callable(run_exp) and Path(checks.tq.__file__).resolve() == SDK / "src/tensorquill/__init__.py"
     subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
     with (root / "versions.txt").open("w") as f:
