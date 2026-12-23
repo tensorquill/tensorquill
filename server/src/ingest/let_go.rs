@@ -212,7 +212,7 @@ impl Ingest {
     /// Whether a heartbeat, a stream's first batch, or a folder's beat or end, naming `attempt` is of an attempt older than
     /// the one a rank of a settled run let go of settled with (`of_settled`: or of one only streams' openings have
     /// brought back so far): one the store's order of the rank (`attempts.json`) places before it. Such
-    /// news is nothing new (round 7 of lane FR-4): an attempt that does not own the rank is never taken (contract 1),
+    /// news is nothing new: an attempt that does not own the rank is never taken (contract 1),
     /// and taking it as news brought the run back as a resume, the rank starting again. An attempt the order does not
     /// hold is a new claim, placed after every attempt known, and is news. One read of the store, only for a rank not
     /// held of a run remembered whose attempt is another; the caller holds the run pinned.
@@ -542,7 +542,7 @@ impl Drop for Pinned<'_> {
 
 /// What is remembered of one settled run let go of (`Ingest::let_go`): each rank's digest, compared against a
 /// folder's look or rows, and the run's settled status cut to what takes its ranks up again (`written_at_ms`,
-/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing (round 5 of lane FR-4), and when
+/// `world_size`, `ranks`, `restart`) as compact JSON text, so a comeback awaits nothing, and when
 /// that status was written, against which a rank it does not name is judged (`Ingest::left_out_of_settled`).
 pub(super) struct Remembered {
     ranks: HashMap<i32, crate::watchdog::LetGo>,

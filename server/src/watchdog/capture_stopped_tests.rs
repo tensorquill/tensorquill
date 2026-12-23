@@ -84,7 +84,7 @@ fn the_first_stop_said_keeps_its_step() {
 }
 
 /// What a beat's `capture_stopped_step` reads as: a whole number of at least 0 is the step, null
-/// is none committed, and anything else is read as null too (the key says the sender knows it, and
+/// is no completed write known, and anything else is read as null too (the key says the sender knows it, and
 /// the value names no step); no key is an older sender's, which says nothing.
 #[test]
 fn a_beats_step_is_read_in_three_states() {

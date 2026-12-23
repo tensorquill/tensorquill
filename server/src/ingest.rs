@@ -291,7 +291,8 @@ struct Heartbeat {
     #[serde(default)]
     capture_stopped: Option<serde_json::Value>,
     /// Beside `capture_stopped` (senders from Nov 21, 2026 on, `DETECTOR_RULES_CONTRACT.md` part 7):
-    /// the last step the session committed before it stopped, or null when it committed none.
+    /// the step of the last write to the sink the session knew had completed when it noticed the stop (it can
+    /// lag by a block in flight then), or null when it knew of none.
     /// Absent (an older sender) and null are kept apart: absent is None, null is `Some(Null)`.
     #[serde(default, deserialize_with = "present")]
     capture_stopped_step: Option<serde_json::Value>,
