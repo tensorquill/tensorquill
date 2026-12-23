@@ -81,9 +81,18 @@ impl Storage {
     /// as rank 0's sender gave it (one JSON object, checked by the caller), so that a value this server's parser would
     /// change, an integer past 64 bits, is read back as it was sent.
     pub async fn write_manifest_text(&self, run_id: &str, text: Bytes) -> Result<(), Error> {
-        self.own_folder(run_id)?;
+        let mut reservation = self.reserve_folder(run_id)?;
         let path = self.manifest_path(run_id);
-        self.store.put(&path, PutPayload::from(text.clone())).await?;
+        // Cancellation or a lost reply can leave a manifest behind. Only a definite absence frees the name.
+        if let Some(name) = &mut reservation {
+            name.keep = true;
+        }
+        if let Err(error) = self.store.put(&path, PutPayload::from(text.clone())).await {
+            if let Some(name) = &mut reservation {
+                name.keep = !matches!(self.store.head(&path).await, Err(object_store::Error::NotFound { .. }));
+            }
+            return Err(error.into());
+        }
         self.offer(|| CatalogEvent::Manifest {
             run_id: run_id.to_string(),
             document: text,
