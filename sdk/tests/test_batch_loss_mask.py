@@ -23,6 +23,7 @@ Covers:
 from __future__ import annotations
 
 import json
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,7 +31,7 @@ from typing import Any
 import pytest
 import torch
 from torch import nn
-from torch.utils.data import DataLoader, Dataset, Subset
+from torch.utils.data import DataLoader, Dataset, IterableDataset, Subset
 
 import tensorquill
 from tensorquill import evidence as ev
@@ -1471,3 +1472,124 @@ def test_an_entirely_negative_additive_mask_counts_all_padding():
     record = step.record()
     assert record["pad_tokens"] == 2 and record["non_pad_tokens"] == 0
     assert record["microbatches"][0]["padding_only"] is True
+
+
+# --- 10. A loop that notes its own microbatches: `session.loader_pass` ------------------------
+
+
+class _Stream(IterableDataset):
+    def __iter__(self):
+        return iter(torch.zeros(4, 2))
+
+
+def _planned_session():
+    sink = tensorquill.MemorySink()
+    return sink, tensorquill.init(nn.Linear(2, 1), sink=sink, every=1, auto_step=False, batch_plan={"rows": 2},
+                                  heartbeat_seconds=None, stack_seconds=None)
+
+
+@pytest.mark.parametrize("dataset,rows", [(_ListDataset([{}] * 10), 2), (_Stream(), None)])
+def test_a_loader_pass_counts_the_one_shot_indices_it_refers_to(dataset, rows):
+    """The iterator is read once for the reference, the hash and the plan's count, as `session.data` does. An index is
+    known to be one row on a map-style loader alone, so a stream's rows stay unknown beside its known count."""
+    from tensorquill.data import batch_hash
+
+    sink, session = _planned_session()
+    passed = session.loader_pass(DataLoader(dataset, batch_size=2))
+    passed.data(iter([7, 9]), batch_ref=True, inputs=torch.zeros(2, 2))
+    session.step()
+    session.data(iter([7, 9]), batch_ref=True)
+    session.step()
+    session.close()
+
+    noted, plain = [r for r in sink.records if "step" in r]
+    assert noted["data"] == plain["data"]
+    assert noted["data"]["batch_hash"] == batch_hash([7, 9])
+    assert noted["data"]["microbatches"][0]["ref"]["indices"] == [7, 9]
+    group = {"n": 1, "examples": None, "indices": 2}
+    assert plain["batch_units"]["groups"] == [{"pass": None, "rows": None, **group}]
+    assert noted["batch_units"]["groups"] == [{"pass": "loader:1", "rows": rows, **group}]
+
+
+@pytest.mark.parametrize("placeholders", [None, [None, None]])
+def test_a_stream_s_pass_infers_no_indices_where_none_were_given(placeholders):
+    """PyTorch's sampler for a stream yields None for each sample: those name nothing, read from an iterator too."""
+    sink, session = _planned_session()
+    passed = session.loader_pass(DataLoader(_Stream(), batch_size=2))
+    passed.data(placeholders and iter(placeholders), batch_ref=True, inputs=torch.zeros(2, 2))
+    session.step()
+    session.close()
+
+    [record] = [r for r in sink.records if "step" in r]
+    assert "batch_hash" not in record["data"] and "microbatches" not in record["data"]
+    assert record["batch_units"]["groups"] == [
+        {"pass": "loader:1", "n": 1, "rows": None, "examples": None, "indices": None}]
+
+
+class _Reads:
+    """Notes whatever is read of it, and its `numel` raises."""
+
+    def __init__(self, reads):
+        self._reads = reads
+
+    def __getattr__(self, name):
+        self._reads.append(name)
+        raise AttributeError(name)
+
+    @property
+    def numel(self):
+        self._reads.append("numel")
+        raise ValueError("numel cannot be read")
+
+    def __len__(self):
+        self._reads.append("len")
+        return 2
+
+    def __iter__(self):
+        self._reads.append("iter")
+        return iter([2, 3])
+
+
+class _ReadLoader(DataLoader):
+    """Notes each attribute read of it, its length's included, once it is given `reads`."""
+
+    reads = None
+
+    def __getattribute__(self, name):
+        reads = object.__getattribute__(self, "reads")
+        if reads is not None:
+            reads.append(name)
+        return super().__getattribute__(name)
+
+
+@pytest.mark.parametrize("end", ["close", "stop"])
+def test_a_loader_pass_reads_nothing_once_its_session_closed_or_stopped(end):
+    """A pass kept from before the end and one asked for after it: a batch, indices or a loader whose reading does work
+    or raises is left alone."""
+    reads: list[str] = []
+    sink, session = _planned_session()
+    loader = _ReadLoader(_ListDataset([{}] * 4), batch_size=2)
+    loader.reads = reads
+    kept = session.loader_pass(loader)
+    assert reads, "an open session's pass reads its loader"
+    reads.clear()
+    kept.data([0, 1], inputs=_Reads(reads), batch_index=0)
+    assert reads, "and its batch"
+    session.step()
+    if end == "close":
+        session.close()
+    else:
+        with pytest.warns(RuntimeWarning, match="planted"):
+            session.stop(RuntimeError("planted"))
+    reads.clear()
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for passed in (kept, session.loader_pass(loader)):
+            passed.data(_Reads(reads), inputs=_Reads(reads), batch_index=1, batch_ref=True)
+            passed.exhausted()
+    assert reads == []
+    session.close()
+    records = [r for r in sink.records if "step" in r]
+    assert all(r["data"]["batches"] == 1 and "ended" not in r["batch_units"] for r in records)
+    assert len(records) == 1 or end == "stop"

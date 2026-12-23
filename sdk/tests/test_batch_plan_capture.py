@@ -1,7 +1,6 @@
 """What a session with `init(batch_plan=...)` records: the plan on an attempt's first record, and on every record how
 many training microbatches, rows, examples and sample indices its update held, by pass over the data."""
 import ast
-import contextlib
 import copy
 import inspect
 import itertools
@@ -652,12 +651,22 @@ def test_a_real_trainer_run_gives_rows_passes_and_ends(tmp_path, stream):
 
 
 def test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault(tmp_path):
-    records = trainer_records(tmp_path, SharedStream(), {"microbatches": 1, "rows": 2}, max_steps=6,
-                              per_device_train_batch_size=2, dataloader_num_workers=2)
+    plan = {"microbatches": 1, "rows": 2}
+    records = trainer_records(tmp_path, SharedStream(), plan, max_steps=6, per_device_train_batch_size=2,
+                              dataloader_num_workers=2)
     assert [g[0][1] for g in groups(records)] == [2, 2, 2, 2, 1, 1]
     assert {tuple(g["stream"]) for r in records for g in r["batch_units"]["groups"]} == {(2, None)}
     evidence = tq.build_evidence(records)
     assert not [i for i in evidence["incidents"] if i["kind"] == "batch_plan_mismatch"]
+    from transformers.data.data_collator import default_data_collator
+
+    loader = DataLoader(SharedStream(), batch_size=2, num_workers=2, collate_fn=default_data_collator)
+    _, watched = start(plan)
+    loop(watched, itertools.islice(watched.watch_loader(loader), 6), None, every=1)
+    _, looped = start(plan)
+    prefetched(looped, loader, every=1, updates=6)
+    expected = units(records, stream=True)
+    assert units(steps(watched), stream=True) == expected and units(steps(looped), stream=True) == expected
 
 
 def test_lightning_hands_the_plan_on_and_counts_alone_are_known(tmp_path):
@@ -760,11 +769,11 @@ def recorded(records):
 
 
 def units(records, stream=False):
-    """Each step's number and `batch_units`. A `stream` has no sample indices, and a watched or tapped sampler counts the
-    placeholders its loader draws for them, so that count is left out there."""
-    return [(r["step"], {**r["batch_units"], "groups": [
-        {key: value for key, value in g.items() if not (stream and key == "indices")}
-        for g in r["batch_units"]["groups"]]}) for r in records]
+    """Each step's number and whole `batch_units` as JSON text, which tells 1 from True and shows every null. A `stream`
+    has no sample indices, so none may be counted there."""
+    counted = [g["indices"] for r in records for g in r["batch_units"]["groups"]]
+    assert not stream or counted == [None] * len(counted), "placeholders were counted as sample indices"
+    return [json.dumps([r["step"], r["batch_units"]]) for r in records]
 
 
 def states(records):
@@ -824,6 +833,22 @@ def test_a_prefetched_stream_shows_its_workers_ends_as_a_watched_one_does(option
     assert units(held[0], stream=True) == units(held[1], stream=True) and groups(held[1])[-1][0][2]
 
 
+def test_a_stream_s_placeholders_are_no_indices_and_the_ids_a_loop_gives_are():
+    """PyTorch draws one None a place for every batch of a stream, for its short last one too."""
+    loader = DataLoader(Texts(9), batch_size=4)
+    assert next(iter(loader.batch_sampler)) == [None] * 4
+    _, session = start({"microbatches": 1})
+    loop(session, session.watch_loader(loader, ids=lambda batch: list(range(len(batch["input_ids"])))), None, every=1)
+    passed = session.loader_pass(loader)
+    for given in (None, [None] * 4, [7], ["a", "b"], torch.tensor([3, 4, 5])):
+        passed.data(given, inputs=ids_collate(4))
+        session.step()
+        session.data(given, epoch=0)
+        session.step()
+    counted = [g["indices"] for r in steps(session) for g in r["batch_units"]["groups"]]
+    assert counted == [4, 4, 1] + [None] * 4 + [1, 1, 2, 2, 3, 3]
+
+
 def test_a_loader_found_empty_after_the_flush_ends_its_pass_on_the_next_record():
     model, session = start()
     for _ in range(2):
@@ -880,7 +905,12 @@ def test_a_step_taken_back_leaves_its_prefetched_microbatches_out():
     session._step_account.take_back_step()
     passed.data([2, 3], batch_index=1)
     session.step()
-    assert groups(steps(session)) == [[(1, 2, False)]]
+    passed.data([4, 5])
+    session._step_account.take_back_step()
+    passed.data([4, 5])
+    session.step()
+    passed.exhausted()
+    assert groups(steps(session)) == [[(1, 2, False)], [(1, 2, True)]], "trained again, the last one is recorded"
 
 
 def test_a_resumed_loop_goes_on_from_its_place_in_the_pass():
@@ -931,6 +961,48 @@ def test_only_the_pass_trained_last_can_be_said_to_have_ended_and_once():
         session.data(epoch=0)
         session.step()
     assert [r["batch_units"].get("ended") for r in steps(session)] == [None, None, ["loader:2"], None]
+
+
+@pytest.mark.parametrize("cut", [False, True])
+@pytest.mark.parametrize("told", [False, True])
+def test_an_end_is_told_only_where_the_last_microbatch_of_its_pass_is_recorded(tmp_path, monkeypatch, told, cut):
+    """The first record holds one microbatch where the plan has two. The step after it is taken back, before its end or
+    `cut` inside it. It held the last microbatch of the same pass, so no record can hold that pass's end, or, where the
+    loader had already run out (`told`), one of the next pass, and the end stays."""
+    def interrupted(*_, **__):
+        raise KeyboardInterrupt
+
+    found = {}
+    for flush, more in itertools.product((False, True), repeat=2):
+        path = tmp_path / f"{flush}-{more}.rank0.jsonl"
+        _, session = start(sink=tq.JsonlSink(path))
+        loader = DataLoader(Stream(1 if told else 2), batch_size=1)
+        passed, following = session.loader_pass(loader), session.loader_pass(loader)
+        passed.data()
+        session.step()
+        if flush:
+            session.flush()
+        if told:
+            passed.exhausted()
+        (following if told else passed).data()
+        if cut:
+            with monkeypatch.context() as patched, pytest.raises(KeyboardInterrupt):
+                patched.setattr(session, "_commit_scalars", interrupted)
+                session.step()
+        else:
+            session._step_account.take_back_step()
+        if not told:
+            passed.exhausted()
+        if more:
+            session.data(epoch=0)
+            session.data(epoch=0)
+            session.step()
+        session.close()
+        written = [r["batch_units"] for r in map(json.loads, path.read_text().splitlines()) if "batch_units" in r]
+        assert len(written) == 1 + more
+        said = any("ended" in held or any("end" in g for g in held["groups"]) for held in written)
+        found[flush, more] = (states(path)["grouping"], said or "batch_pass_end" in read_end_marker(path))
+    assert found == dict.fromkeys(found, ("matched", True) if told else ("unavailable", False)), "by (flush, more)"
 
 
 def test_batches_another_thread_drew_are_counted_where_the_loop_trains_them():
@@ -992,15 +1064,28 @@ def test_batch_units_that_cannot_be_read_are_refused_with_nothing_in_their_place
 
 @pytest.mark.parametrize("place", [torch.zeros((), device="meta", dtype=torch.long), True, 1.0, "1"],
                          ids=["tensor", "bool", "float", "text"])
-def test_a_place_that_is_no_whole_number_shows_no_end_and_raises_nothing(place):
-    """The loader's second batch is its last. A meta tensor raises when its value is read."""
+def test_a_place_that_is_no_whole_number_shows_no_end_and_raises_nothing(monkeypatch, place):
+    """The loader's second batch is its last. A tensor's value is not read, and the batch's reference holds no place but a
+    whole number."""
+    read = []
+
+    def item(tensor):
+        read.append(tensor)
+        raise RuntimeError("a meta tensor has no value")
+
     _, session = start()
     passed = session.loader_pass(DataLoader(Points(4), batch_size=2))
-    with warnings.catch_warnings():
+    with warnings.catch_warnings(), monkeypatch.context() as patched:
         warnings.simplefilter("error")
-        passed.data([2, 3], batch_index=place)
+        patched.setattr(torch.Tensor, "item", item)
+        passed.data([2, 3], batch_index=place, batch_ref=True)
     session.step()
-    assert groups(steps(session)) == [[(1, 2, False)]]
+    passed.data([2, 3], batch_index=1, batch_ref=True)
+    session.step()
+    records = steps(session)
+    assert not read and groups(records) == [[(1, 2, False)], [(1, 2, True)]]
+    assert [mb["ref"] for r in records for mb in r["data"]["microbatches"]] == [
+        {"indices": [2, 3]}, {"indices": [2, 3], "batch_index": 1}]
 
 
 def test_a_place_or_indices_left_out_are_not_inferred():
@@ -1017,19 +1102,35 @@ def test_a_place_or_indices_left_out_are_not_inferred():
 
 
 def test_a_note_that_fails_does_not_touch_the_one_after_it():
+    """Indices that raise when they are iterated or counted raise nothing into training. The step's `data` and its groups
+    count the same microbatches, and the notes after it read as they do alone."""
     class Broken:
         def __iter__(self):
             raise ValueError("no indices")
 
-    _, session = start({"microbatches": 1})
-    passed = session.loader_pass(DataLoader(Points(2), batch_size=2))
-    with contextlib.suppress(ValueError):
-        passed.data(Broken(), batch_index=0)
-    session.data([5], epoch=3)
-    session.step()
-    [record] = steps(session)
-    assert record["batch_units"]["groups"][-1] == {
-        "pass": "epoch:3", "n": 1, "rows": None, "examples": None, "indices": 1}
+    class Uncounted(list):
+        @property
+        def numel(self):
+            raise RuntimeError("no count")
+
+    _, clean = start({"microbatches": 1})
+    clean.data([5], epoch=3)
+    clean.step()
+    [alone] = steps(clean)
+    for indices, ref in itertools.product((Broken(), Uncounted([0, 1])), (False, True)):
+        _, session = start({"microbatches": 1})
+        passed = session.loader_pass(DataLoader(Points(2), batch_size=2))
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            passed.data(indices, batch_index=0, batch_ref=ref)
+            session.data([5], epoch=3)
+        session.step()
+        session.data([5], epoch=3)
+        session.step()
+        first, second = steps(session)
+        held = first["batch_units"]["groups"]
+        assert held[-1:] == alone["batch_units"]["groups"] and first["data"]["batches"] == sum(g["n"] for g in held)
+        assert (second["data"], second["batch_units"]) == (alone["data"], alone["batch_units"])
 
 
 def test_inputs_are_read_for_their_shape_alone_whatever_iterable_gave_them():
