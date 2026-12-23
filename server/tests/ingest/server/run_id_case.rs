@@ -4,6 +4,7 @@
 //! against the first run's and answered as the first run's, and its status replaced the first run's.
 
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use futures::future::BoxFuture;
 use futures::FutureExt;
@@ -25,6 +26,7 @@ const OTHER: &str = "RUN-A";
 #[derive(Debug, Default)]
 struct Folding {
     inner: InMemory,
+    fail_case_check: AtomicBool,
     /// Every folder and object by its path in lower case, as it was first written.
     named: std::sync::Mutex<HashMap<String, StorePath>>,
 }
@@ -90,6 +92,15 @@ impl ObjectStore for Folding {
         'b: 'c,
         Self: 'c,
     {
+        if opts.head && at.as_ref() == "STORE.JSON" && self.fail_case_check.swap(false, Ordering::SeqCst) {
+            return async {
+                Err(object_store::Error::Generic {
+                    store: "Folding",
+                    source: "temporary read error".into(),
+                })
+            }
+            .boxed();
+        }
         async move { self.inner.get_opts(&self.found(at, false), opts).await }.boxed()
     }
 
@@ -327,6 +338,23 @@ async fn of_two_such_runs_that_start_at_once_one_is_taken() {
         "{refused:?}"
     );
     assert_eq!(run_folders(&(store as Arc<dyn ObjectStore>)).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_case_check_must_be_retried_before_writing_runs() {
+    let store = Arc::new(Folding::default());
+    let storage = Storage::new(store.clone(), "".into());
+    store.fail_case_check.store(true, Ordering::SeqCst);
+    let first = storage.store_id().await;
+    storage.store_id().await.unwrap();
+    storage
+        .write_status(RUN, &serde_json::json!({"run_id": RUN}))
+        .await
+        .unwrap();
+    let alias = storage.write_status(OTHER, &serde_json::json!({"run_id": OTHER})).await;
+    assert_eq!(storage.read_status(RUN).await.unwrap().unwrap()["run_id"], RUN);
+    assert!(alias.is_err());
+    assert!(first.unwrap_err().to_string().contains("temporary read error"));
 }
 
 /// A store that tells the cases of a letter apart keeps such runs in two folders, as before.
