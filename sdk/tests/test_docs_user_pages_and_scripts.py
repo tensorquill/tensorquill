@@ -165,7 +165,56 @@ def test_modules_not_read_reach_a_tool_as_a_not_checked_entry(tmp_path):
 def test_the_tools_describe_freshness_and_capture_stopped():
     tools = {tool["name"]: flat(tool["description"]) for tool in mcp_server.TOOLS}
     assert "`freshness`, on a local run's row only" in tools["list_runs"]
-    assert "`step` 0 is step 0; `step` null means it committed none" in tools["get_all_ranks_status"]
+    assert "`step` 0 is step 0; `step` null means no write had completed" in tools["get_all_ranks_status"]
+
+
+STOP_STEP = ("can lag a write that was under way, and a completed write is not one synced to disk or acknowledged by a"
+             " remote store")
+
+
+def page_line(name: str, start: str) -> str:
+    [line] = [line for line in (SDK / name).read_text(encoding="utf-8").splitlines() if line.startswith(start)]
+    return line
+
+
+def test_the_stop_step_is_the_sinks_last_completed_write_wherever_it_is_described():
+    """`capture_stopped.step` is the last step of the last block the session's sink took before the stop was told
+    (`Session._stop_step`). The tool and the agent page called it the last step the session committed, and null
+    "committed none" (Dec 23, 2026)."""
+    tool = {tool["name"]: flat(tool["description"]) for tool in mcp_server.TOOLS}["get_all_ranks_status"]
+    said = tool[tool.index("`per_rank[].capture_stopped`"):]
+    agent = page_line("AGENT_INSTRUCTIONS.md", "- **`capture_stopped.step`**")
+    for text in (said, agent):
+        assert "had completed when" in text and STOP_STEP in text and "committed" not in text
+        assert "ep` null means no write had completed" in text and "sender is older than the key" in text
+    assert "`step` 0 is step 0. `step` null means no write had completed. No `step` key means" in agent
+    assert agent.endswith("Keep the three apart.")
+    from tensorquill.flight_heartbeat import Heartbeat
+
+    assert "sink had completed when the stop was told" in flat(Heartbeat.stop_capture.__doc__)
+    assert "committed" not in Heartbeat.stop_capture.__doc__
+
+
+def test_the_pages_explain_update_pairs_beside_clip_groups():
+    """The entry as the code gives it for one record alone, and the two pages naming its keys beside `clip_groups`."""
+    row = {"schema_version": 1, "run_id": "pairs", "rank": 0, "attempt": 0, "step": 0, "ts": 0.0, "grad_norm": 1.0,
+           "update_rms": {"w": 1e-3}}
+    found = ev.build_evidence([row])
+    [entry] = [e for e in found["not_checked"] if e["check"] == "update_pairs"]
+    assert (entry["records"], entry["compared"], entry["passed_over"], entry["step"]) == (1, 0, {}, 0)
+    assert found["kind_checks"]["update_spike"]["value"] == "unavailable" and found["run_state"]["state"] == "degraded"
+    lines = (SDK / "AGENT_INSTRUCTIONS.md").read_text(encoding="utf-8").splitlines()
+    agent = page_line("AGENT_INSTRUCTIONS.md", "- **A check named `update_pairs` under `not_checked`**")
+    assert lines[lines.index(agent) - 1].startswith("- **A check named `clip_groups` under `not_checked`**")
+    for key in ("records", "compared", "passed_over", "step", "no_total", "skipped", "no_size", "other_attempt", "no_shared"):
+        assert f"`{key}`" in agent, key
+    assert "One record alone" in agent and "unavailable" in agent and "`clip_groups`" in agent
+    lines = (SDK / "RUN_ON_YOUR_JOB.md").read_text(encoding="utf-8").splitlines()
+    guide = page_line("RUN_ON_YOUR_JOB.md", "- **Update sizes with no pair compared.**")
+    assert lines[lines.index(guide) - 1].startswith("- **Clipping groups separately.**")
+    for said in ("`update_pairs`", "`not_checked`", "`unavailable`", "`degraded`", "`records`", "`passed_over`",
+                 "first record with update sizes"):
+        assert said in guide, said
 
 
 # --- 2. The stale scripts ----------------------------------------------------------------------------

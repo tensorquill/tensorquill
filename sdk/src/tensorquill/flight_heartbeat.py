@@ -230,9 +230,11 @@ class Heartbeat:
     def stop_capture(self, reason: str, step: int | None = None) -> None:
         """The session stopped capture (contract 3): from now on every beat says so, with `reason`,
         and the next beat goes at once. Each such beat also carries `capture_stopped_step`
-        (detector rules contract, part 7): `step`, the last step the session committed before it
-        stopped, or null when it committed none or the caller gives none. Step 0 is a step, not
-        null. A value that is not a whole number of 0 or more (a bool among them) is sent as null."""
+        (detector rules contract, part 7): `step`, the last step of the last write the session's
+        sink had completed when the stop was told (`Session._stop_step`; it can lag a write under
+        way, and says nothing of a sync to disk or a remote's acknowledgement), or null when none had
+        completed or the caller gives none. Step 0 is a step, not null. A value that is not a whole
+        number of 0 or more (a bool among them) is sent as null."""
         if os.getpid() != self._pid or self.capture_stopped is not None:
             return
         ok = isinstance(step, int) and not isinstance(step, bool) and step >= 0

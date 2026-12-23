@@ -628,4 +628,7 @@ def test_where_capture_stopped_step_0_null_and_no_step_stay_three_things(tmp_pat
     assert call(folder, "get_all_ranks_status", {"rank": 1})["rank"]["capture_stopped"] == {"reason": "sink_error", "step": None}
     assert "capture_stopped" not in call(folder, "get_all_ranks_status", {"rank": 3})["rank"]
     text = {tool["name"]: tool["description"] for tool in mcp_server.TOOLS}["get_all_ranks_status"]
-    assert "`step` 0 is step 0; `step` null means it committed none; no `step` key" in text
+    assert "`step` 0 is step 0; `step` null means no write had completed; no `step` key" in text
+    # What the step is: the sink's last completed write when the stop was told, not a step committed or made durable.
+    assert "`step`, the last step of the last write the session's sink had completed when the stop was told" in text
+    assert "committed" not in text[text.index("`per_rank[].capture_stopped`"):]

@@ -388,7 +388,8 @@ def _report_evidence(
             kind: dict({**rank_checks, **others}[kind]) for kind in _ev_kinds.INCIDENT_CLASSES
         }, incidents)
     evidence["run_state"] = _per_rank_run_state(evidence, status, _status_age(status), steps_judged=bool(report.get("steps")),
-                                                attempt=_ev_records._whole_attempt(report.get("attempt")))
+                                                attempt=_ev_records._whole_attempt(report.get("attempt")),
+                                                order=look.get("stored_order"))
     return evidence
 
 
@@ -568,9 +569,10 @@ def _not_current_by_status(status: Mapping[str, Any], judged: Mapping[int, int |
     rank, and its incidents, out of the view of all ranks until the next status). Only the stored
     order says which is the later, never the numbers: with no order for the rank (none given, or
     a store with no `attempts.json`), or one that does not list both attempts, the rank is named
-    as before. `run_state` gives no order, so there a rank whose status and report name different
-    attempts stays unknown either way: a status from before the judged attempt says nothing of
-    it, and the run is not healthy by it.
+    as before. `run_state` calls this with no order, so there a rank whose status and report name
+    different attempts stays unknown either way: a status from before the judged attempt says
+    nothing of it, and the run is not healthy by it. The order `run_state` is given changes its
+    words alone.
 
     Nor is an entry written before the rank's first batch: attempt 0 with `last_step` null and no
     `attempt_without_steps`. The server gives a rank whose stream is open and that has stored
@@ -625,8 +627,16 @@ def run_state(
     report_awaited: bool = False,
     stopped_here: Mapping[Any, Mapping[str, Any]] | None = None,
     judged_to_stop: Mapping[Any, Any] | None = None,
+    stored_orders: Mapping[int, Sequence[int] | None] | None = None,
 ) -> dict[str, Any]:
     """The run's state from what the evidence holds: `{"state", "reasons"}`.
+
+    `stored_orders`: each judged rank's attempts oldest first as its store holds them (`_not_current_by_status`). It
+    changes the words of `ranks_unknown` and nothing else: a rank that is unknown only because the status shows an
+    attempt stored before the one judged is said as one "with a report newer than the server's status", whose report's
+    findings are listed, after the ranks "without a current report", each group with its own count (Dec 23, 2026; until
+    then such a rank read "nothing is said about incidents on them" beside its listed incidents). The state, the code
+    and `ranks` are the same with or without it.
 
     `judged_to_stop`: the all-ranks view's ranks judged up to their capture's stop, each `{"through_step", "incidents"}`:
     the `ranks_unknown` reason says what was judged of them (`judged_to_stop_words`, Dec 4, 2026).
@@ -666,7 +676,7 @@ def run_state(
     `status_rewritten` carry `clock` when the status was read by a single look (`read_status_once`); `clocks_disagree` is
     `healthy` (listed) or `degraded`, `status_rewritten` (late, or its time went back) `healthy`. `ranks_unknown` lists the lowest `LISTED_RANKS` (1,000) of its ranks and counts
     the others in `ranks_omitted`, written only when some are left out; its `detail` gives the whole
-    count, as the server's (lane AS-1).
+    count, as the server's (lane AS-1), in two parts when some have a report newer than the status (`stored_orders`).
 
     `liveness_not_checked` (WAVE_AS_CONTRACT.md 5.4, Q10 (a)): ranks of a records folder whose
     liveness the server cannot judge (`_liveness_not_checked`) leave `rank_silent` and
@@ -701,6 +711,7 @@ def run_state(
             reasons.append(_reason("unknown", "report_not_current",
                                    f"the incidents are from the server's last current report: {detection.get('reason')}"))
     unknown = dict(unknown_ranks or {})
+    newer: set[int] = set()
     if status is not None:
         judged = set(judged_ranks)
         listed = {r.get("rank") for r in status.get("ranks") or () if isinstance(r, Mapping)}
@@ -715,19 +726,31 @@ def run_state(
         for rank in _previous_job_ranks(status):
             if rank in listed:
                 unknown.setdefault(rank, "the rank has not returned for this job")
+        placed = _not_current_by_status(status, judged_attempts or {}, stored_orders) if stored_orders else None
         for rank, why in _not_current_by_status(status, judged_attempts or {}).items():
-            unknown.setdefault(rank, why)
+            if rank not in unknown:
+                unknown[rank] = why
+                if placed is not None and rank not in placed:
+                    newer.add(rank)
         for rank in _capture_stopped_ranks(status):
             unknown.setdefault(rank, CAPTURE_STOPPED_WHY)
+            newer.discard(rank)
     if unknown:
         ranks = sorted(unknown)
-        judged_said = judged_to_stop_words({n: found for n, found in (judged_to_stop or {}).items() if int(n) in unknown})
-        tail = ("nothing is said about incidents on them" if not judged_said
-                else f"{judged_said}; nothing is said of them after their stop"
-                if all(str(n) in {str(k) for k in (judged_to_stop or {})} for n in ranks)
-                else f"nothing is said about incidents on them, but {judged_said}")
-        reasons.append(_reason("unknown", "ranks_unknown", f"{len(ranks)} rank{'s' if len(ranks) != 1 else ''} without"
-                               f" a current report ({_ev_common._rank_ranges(ranks, 8)}): {tail}", ranks=ranks[:LISTED_RANKS],
+        others, said = [n for n in ranks if n not in newer], []
+        if others:
+            judged_said = judged_to_stop_words({n: found for n, found in (judged_to_stop or {}).items() if int(n) in unknown})
+            tail = ("nothing is said about incidents on them" if not judged_said
+                    else f"{judged_said}; nothing is said of them after their stop"
+                    if all(str(n) in {str(k) for k in (judged_to_stop or {})} for n in others)
+                    else f"nothing is said about incidents on them, but {judged_said}")
+            said.append(f"{len(others)} rank{'s' if len(others) != 1 else ''} without a current report"
+                        f" ({_ev_common._rank_ranges(others, 8)}): {tail}")
+        if newer:
+            said.append(f"{len(newer)} rank{'s' if len(newer) != 1 else ''} with a report newer than the server's status"
+                        f" ({_ev_common._rank_ranges(sorted(newer), 8)}): what {'the' if len(newer) == 1 else 'each'} report"
+                        " found is listed, and the status says nothing of the attempt it judged")
+        reasons.append(_reason("unknown", "ranks_unknown", "; ".join(said), ranks=ranks[:LISTED_RANKS],
                                **({"ranks_omitted": len(ranks) - LISTED_RANKS} if len(ranks) > LISTED_RANKS else {})))
     entries = [r for r in (status.get("ranks") or () if status is not None else ()) if isinstance(r, Mapping)]
     stopped = {r.get("rank"): r["capture_stopped"] for r in entries if r.get("capture_stopped") is not None}
@@ -829,9 +852,10 @@ def freshness_text(block: Any) -> str | None:
 
 def _per_rank_run_state(evidence: Mapping[str, Any], status: Mapping[str, Any] | None,
                         status_age: float | None, steps_judged: bool, attempt: int | None = None,
-                        report_awaited: bool = False) -> dict[str, Any]:
+                        report_awaited: bool = False, order: Sequence[int] | None = None) -> dict[str, Any]:
     """`run_state` of one rank's evidence. `attempt` is the attempt its incidents were judged
-    from: the report's, or the newest of the records the detectors read here."""
+    from: the report's, or the newest of the records the detectors read here. `order` is the rank's
+    attempts oldest first as its store holds them (a look's `stored_order`), for `run_state`'s words."""
     checks = evidence.get("kind_checks")
     stall = checks.get("job_stalled") if isinstance(checks, Mapping) else None
     ended = evidence.get("run_end")
@@ -843,6 +867,7 @@ def _per_rank_run_state(evidence: Mapping[str, Any], status: Mapping[str, Any] |
         status_expected=not (isinstance(stall, Mapping) and stall.get("value") == "not_configured"),
         judged_attempts={rank: attempt} if isinstance(rank := evidence.get("rank"), int) and steps_judged else None,
         report_awaited=report_awaited, stopped_here=stopped_here,
+        stored_orders={rank: order} if isinstance(rank, int) and order else None,
     )
 
 

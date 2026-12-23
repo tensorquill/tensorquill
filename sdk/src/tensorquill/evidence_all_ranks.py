@@ -878,7 +878,7 @@ def combine_rank_evidence(
         judged_ranks=judged, status_expected=status_expected,
         judged_attempts={n: _ev_records._whole_attempt((per_rank[n].get("detection") or {}).get("report_attempt")) for n in judged},
         stopped_here={n: stop for n in counted if (stop := _ev_status._ended_stop(n, per_rank[n].get("run_end"))) is not None},
-        judged_to_stop=combined.get("judged_to_stop"),
+        judged_to_stop=combined.get("judged_to_stop"), stored_orders=stored_orders,
     )
     return combined
 
@@ -1370,7 +1370,8 @@ def _all_ranks_run_state(evidence: Mapping[str, Any], looks: Mapping[int, Mappin
     attempts = {n: _ev_records._whole_attempt((looks[n].get("report") or {}).get("attempt")) for n in judged}
     return _ev_status.run_state(incidents=incidents, steps_judged=steps, status=status, status_age=status_age,
                      not_checked=not_checked, unknown_ranks=unknown, judged_ranks=judged, judged_attempts=attempts,
-                     judged_to_stop=evidence.get("judged_to_stop"))
+                     judged_to_stop=evidence.get("judged_to_stop"),
+                     stored_orders={n: looks[n].get("stored_order") for n in judged})
 
 
 def _all_ranks_source(source: str | Path) -> Path:
