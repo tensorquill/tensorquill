@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import contextlib
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterator, Literal, Mapping, Sequence
 
 from .tracker import RunInfo
 
@@ -201,7 +201,10 @@ class DisabledSession:
                              weighting: Mapping[str, Any] | None = None) -> None:
         return None
 
-    def record_microbatches(self, count: int | None) -> None:
+    def record_microbatches(self, count: int | Literal["unknown"] | None) -> None:
+        return None
+
+    def record_batch_rows(self, *, batch: Any = None, rows: int | None = None) -> None:
         return None
 
     def step(self, step: int | None = None, lr: float | Sequence[float] | None = None,

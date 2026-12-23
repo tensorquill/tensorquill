@@ -3,7 +3,8 @@ the step call (`session.step(microbatches=n)`, `session.record_step(microbatches
 `data()` notes made while the phase is `"train"`. With neither the record has no count, which reads unknown, never 1.
 A count, stated or counted, that differs from the number of the step's notes (`data.batches`, an evaluation's
 included) is the one recorded, with the notes' number beside it (`microbatches_noted`), and the evidence's
-`microbatches` block lists such steps.
+`microbatches` block lists such steps. An automatic update's count can also be said to be unknown
+(`session.record_microbatches("unknown")`): its record has none, and keeps its notes and their number.
 """
 
 from __future__ import annotations
@@ -12,11 +13,14 @@ import json
 
 import pytest
 import torch
+from torch.utils.data import DataLoader
 
 import tensorquill
 from tensorquill import evidence as ev
 from tensorquill import mcp_server
 from tensorquill.flight import record_to_row, row_to_record
+from test_batch_plan import Stream, codes, found, of_two_ranks, states
+from test_incident_batches import batch_of
 from test_not_a_step import BATCH, DIM, EXPERTS, Model, without_wall_clock
 from test_per_block_compile import WIDTH, Block as PerBlock, Stack, _DynamoLog, _entries
 
@@ -403,6 +407,247 @@ def test_automatic_count_preserves_batch_evidence():
     assert "batch_hash" in sink.records[2]["data"]
     session.record_microbatches(False)
     tensorquill.init(model, enabled=False).record_microbatches(False)
+
+
+# --- an automatic count that is not known ----------------------------------------------------------
+
+PLAN = {"microbatches": 2, "tail": "flush", "rows": 8, "updates": 3}
+
+
+def automatic(*updates, plan=None):
+    """A plain loop with automatic steps. Each update is what the loop does before its `optimizer.step()`, in turn:
+    `"train"` trains on a microbatch of 4 rows and says nothing of it, `"data"` also notes it, `"rows"` also states its
+    rows, and anything else is given to `record_microbatches`. Returns the step records."""
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, run_id="micro", sink=sink, every=2, heartbeat_seconds=None, quiet=True,
+                          batch_plan=plan) as session:
+        for update in updates:
+            for said in update:
+                if said not in ("train", "data", "rows"):
+                    session.record_microbatches(said)
+                    continue
+                model(torch.ones(4, 2)).pow(2).mean().backward()
+                if said == "data":
+                    session.data([0, 1, 2, 3], batch_units={"rows": 4})
+                elif said == "rows":
+                    session.record_batch_rows(rows=4)
+            optimizer.step()
+            optimizer.zero_grad()
+    return sink.records
+
+
+def grouped(records):
+    return [[(g["n"], g["rows"]) for g in r["batch_units"]["groups"]] for r in records]
+
+
+def reevaluated(said, enabled=True):
+    """Three updates of one batch each under LBFGS, which evaluates its closure once for the first and the last and
+    several times for the second. Every evaluation notes the batch, so the second update has more notes than batches.
+    `said` is given to `record_microbatches` before it. Returns the step records, the evaluations of each update and
+    the parameters after them."""
+    torch.manual_seed(0)
+    model, batches, evaluations = torch.nn.Linear(2, 1), torch.randn(3, 4, 2), [0, 0, 0]
+    optimizer = torch.optim.LBFGS(model.parameters(), lr=0.1, max_iter=3)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, run_id="micro", sink=sink, every=2, heartbeat_seconds=None, quiet=True,
+                          enabled=enabled, batch_plan={"microbatches": 1, "rows": 4, "updates": 3}) as session:
+        def evaluate(update):
+            optimizer.zero_grad()
+            loss = model(batches[update]).pow(2).mean()
+            loss.backward()
+            evaluations[update] += 1
+            session.data([update], input_tokens=8, loss_tokens=8, batch_units={"rows": 4})
+            return loss
+
+        for update, most in enumerate((1, 3, 1)):
+            optimizer.param_groups[0]["max_iter"] = most
+            session.log(loss=float(update))
+            if update == 1:
+                session.record_microbatches(said)
+            optimizer.step(lambda update=update: evaluate(update))
+    return sink.records, evaluations, [p.detach().clone() for p in model.parameters()]
+
+
+def test_a_repeated_closure_s_notes_are_kept_and_are_no_count_where_the_loop_says_it_is_unknown():
+    """Counted by its notes, as None leaves it, the second update would hold too many microbatches and rows."""
+    records, evaluations, trained = reevaluated("unknown")
+    counted, same, _ = reevaluated(None)
+    repeats = evaluations[1]
+    assert evaluations == same == [1, repeats, 1] and repeats > 1
+    assert [r["microbatches"] for r in counted] == evaluations
+    assert found(tensorquill.build_evidence(counted)) == {("grouping", 1): (1, repeats), ("units", 1): (4, 4 * repeats)}
+
+    assert [r.get("microbatches", "absent") for r in records] == [1, "absent", 1]
+    assert [r.get("microbatches_noted") for r in records] == [None, repeats, None]
+    assert grouped(records) == [[(1, 4)], [], [(1, 4)]]
+    of_the_count = {"microbatches", "microbatches_noted", "batch_plan", "batch_units"}
+    kept, measured = ([{k: v for k, v in r.items() if k not in of_the_count} for r in without_wall_clock(made)]
+                      for made in (records, counted))
+    assert kept == measured and all(r["grad_norms"] and r["scalars"] for r in kept), "nothing else is lost"
+    assert [r["data"]["train_batches"] for r in kept] == evaluations
+
+    evidence = tensorquill.build_evidence(records)
+    assert evidence["microbatches"] == {"known": 2, "unknown": 1, "counts": {"1": 2}}
+    assert found(evidence) == {} and states(evidence)["grouping"] == states(evidence)["units"] == "unavailable"
+    judge = ev.RankJudge(samples=False)
+    for record in records:
+        judge.feed([record])
+    assert [judge.evidence()[key] for key in ("microbatches", "batch_plan")] == [
+        evidence[key] for key in ("microbatches", "batch_plan")]
+    batch = batch_of(records[1])
+    assert (batch["microbatches"], batch["train_batches"]) == (None, repeats)
+    assert batch["batch_hash"] == records[1]["data"]["batch_hash"] is not None
+    assert batch["incomplete"] == ["microbatches_unknown", "references_unavailable"]
+    row = record_to_row(records[1])
+    assert not {"microbatches", "microbatches_noted"} & row.keys(), "no column of its own"
+    assert "microbatches" not in json.loads(row["extra_json"]) and row_to_record(row) == records[1]
+
+    nothing, off, untouched = reevaluated("unknown", enabled=False)
+    assert nothing == [] and off == evaluations and all(torch.equal(a, b) for a, b in zip(untouched, trained))
+
+
+@pytest.mark.parametrize("said, count, noted", [
+    (("unknown",), None, 2), ((5, "unknown"), None, 2), ((None, "unknown"), None, 2),
+    (("unknown", None), 2, None), (("unknown", 2), 2, None), (("unknown", 1), 1, 2), (("unknown", 0), 0, 2),
+], ids=["unknown", "after a number", "after none", "then none", "then as noted", "then fewer", "then zero"])
+def test_the_last_call_before_an_automatic_update_says_its_count(said, count, noted):
+    """The update has two data notes. The next one is counted by its own, whatever was said of this one."""
+    first, second = automatic(("data", "data", *said), ("data",))
+    assert ("microbatches" in first, first.get("microbatches"), first.get("microbatches_noted")) == (
+        count is not None, count, noted)
+    assert first["data"]["train_batches"] == 2
+    assert (second["microbatches"], second.get("microbatches_noted")) == (1, None)
+
+
+def test_an_unknown_count_with_no_notes_adds_nothing_to_the_record():
+    first, second = automatic(("train", "unknown"), ("train", 1))
+    assert not {"data", "microbatches", "microbatches_noted"} & first.keys() and second["microbatches"] == 1
+
+
+@pytest.mark.parametrize("how", ["data", "rows", "train"], ids=["noted", "rows stated", "nothing said"])
+@pytest.mark.parametrize("before", ["data", "rows"], ids=["after notes", "after rows"])
+def test_a_plan_gets_no_group_and_no_verdict_from_an_unknown_count(before, how):
+    """The second update trains on three microbatches where two are planned. With its count unknown it is neither too
+    large nor empty, for one rank and for a job of two, and the updates beside it are compared as ever."""
+    def trained(**plan):
+        whole = (before, before, 2)
+        return automatic(whole, (how, how, how, "unknown"), whole, plan={**PLAN, **plan})
+
+    records = trained()
+    assert [r.get("microbatches", "absent") for r in records] == [2, "absent", 2]
+    assert (records[1].get("microbatches_noted") or 0) == (3 if how == "data" else 0)
+    assert grouped(records) == [[(2, 8)], [], [(2, 8)]], "nor do its rows reach the next update"
+    evidence = tensorquill.build_evidence(records)
+    held = evidence["batch_plan"]
+    assert found(evidence) == {} and {category for category, _ in codes(evidence)} == {"grouping", "units"}
+    assert states(evidence) == {"grouping": "unavailable", "units": "unavailable", "total_updates": "matched",
+                                "plan_inconsistent": "matched"}
+    assert [held["categories"][category]["compared"] for category in ("grouping", "units")] == [2, 2]
+    assert (held["observed"]["microbatches"], held["observed"]["rows"]) == (None, None), "not known is not 0"
+    job = of_two_ranks(trained(scope="job"))
+    assert job["incidents"] == [] and job["categories"]["units"]["state"] == "unavailable"
+    assert job["launches"][0]["sums"]["microbatches"] is None
+
+
+@pytest.mark.parametrize("update, count, groups, faults", [
+    (("rows", "rows", "unknown", 2), 2, [(2, 8)], {}), (("data", "data", "unknown", None), 2, [(2, 8)], {}),
+    (("unknown", 0), 0, [], {("grouping", 1): (2, 0), ("units", 1): (8, 0)}),
+], ids=["a number", "none", "zero"])
+def test_a_count_given_after_an_unknown_one_is_judged_as_ever(update, count, groups, faults):
+    """A number keeps the stated rows, None counts the notes, and zero still says that the update held none."""
+    whole = ("data", "data")
+    records = automatic(whole, update, whole, plan=PLAN)
+    assert records[1]["microbatches"] == count and "microbatches_noted" not in records[1]
+    assert grouped(records) == [[(2, 8)], groups, [(2, 8)]]
+    evidence = tensorquill.build_evidence(records)
+    assert found(evidence) == faults and codes(evidence) == set()
+
+
+def test_an_update_of_unknown_count_hides_no_pass_that_went_on():
+    """The first update holds one microbatch of the two planned, and its pass goes on in the second, whose count is
+    unknown. The loader then runs out. That does not show that the pass ended at the first update."""
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, every=2, heartbeat_seconds=None, quiet=True,
+                          batch_plan={"microbatches": 2, "tail": "flush"}) as session:
+        for size in (1, 2):
+            for number, batch in enumerate(session.watch_loader(DataLoader(Stream(2), batch_size=1)), start=1):
+                model(batch).pow(2).mean().backward()
+                if number % size == 0:
+                    if (size, number) == (1, 2):
+                        session.record_microbatches("unknown")
+                    optimizer.step()
+                    optimizer.zero_grad()
+    assert [[g["n"] for g in r["batch_units"]["groups"]] for r in sink.records] == [[1], [], [2]]
+    evidence = tensorquill.build_evidence(sink.records)
+    assert evidence["batch_plan"]["tails"]["legitimate"] == 0
+    assert found(evidence) == {} and states(evidence)["grouping"] == "unavailable"
+
+
+@pytest.mark.parametrize("cut_in", ["_cadence_probe", "_commit_scalars"], ids=["before", "after"])
+def test_an_unknown_count_marks_one_update_alone(monkeypatch, cut_in):
+    """It is dropped with an update that is cut short, before its count is read or after it. Said inside `not_a_step()`
+    or after the close it marks nothing."""
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, every=2, heartbeat_seconds=None, quiet=True)
+    whole = getattr(session, cut_in)
+
+    def cut(*_, **__):
+        monkeypatch.setattr(session, cut_in, whole)
+        raise KeyboardInterrupt
+
+    def update(*said):
+        session.data([1])
+        for count in said:
+            session.record_microbatches(count)
+        optimizer.step()
+
+    monkeypatch.setattr(session, cut_in, cut)
+    with pytest.raises(KeyboardInterrupt):
+        update("unknown")
+    update()
+    update("unknown")
+    with session.not_a_step():
+        session.record_microbatches("unknown")
+    update()
+    session.close()
+    session.record_microbatches("unknown")
+    assert [r.get("microbatches") for r in sink.records] == [1, None, 1]
+
+
+@pytest.mark.parametrize("value", [True, 2.0, "2", "Unknown", torch.tensor(2), -1],
+                         ids=["bool", "float", "text", "misspelled", "tensor", "negative"])
+def test_an_automatic_count_that_is_neither_a_number_nor_unknown_is_refused(value):
+    """The refused call changes nothing: the count given before it stands."""
+    model = torch.nn.Linear(2, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, sink=sink, heartbeat_seconds=None, quiet=True) as session:
+        session.record_microbatches(3)
+        with pytest.raises((TypeError, ValueError), match="microbatches"):
+            session.record_microbatches(value)
+        optimizer.step()
+    assert [r["microbatches"] for r in sink.records] == [3]
+
+
+def test_a_manual_step_takes_no_unknown_count():
+    """It is given a number at the step call or none at all, and `record_microbatches` still says nothing of it."""
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(torch.nn.Linear(2, 1), sink=sink, auto_step=False, every=2, heartbeat_seconds=None,
+                               quiet=True)
+    for call in (session.step, session.record_step):
+        session.data([1])
+        session.record_microbatches("unknown")
+        with pytest.raises(TypeError, match="microbatches"):
+            call(microbatches="unknown")
+        call()
+    session.close()
+    assert [(r["microbatches"], r.get("microbatches_noted")) for r in sink.records] == [(1, None)] * 2
 
 
 def test_record_grads_stays_outside_autograd():

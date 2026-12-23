@@ -251,6 +251,170 @@ def test_a_closure_that_raises_goes_on_unchanged_and_the_next_step_is_read_as_fo
     _same([r["grad_norms"] for r in sink.records], formed)
 
 
+def _planned_loop(plan=True):
+    """A plain loop with a plan of one microbatch of 4 rows an update, or with none. `train` forms the gradient of a new
+    batch and states its rows and its count, each unless told not to."""
+    model = _model()
+    opt = torch.optim.SGD(model.parameters(), **SGD)
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, weights=False, layers=(), heartbeat_seconds=None,
+                               batch_plan={"microbatches": 1, "rows": 4} if plan else None)
+
+    def train(rows, state=True, count=True):
+        opt.zero_grad()
+        loss = model(torch.randn(rows, 4)).pow(2).mean()
+        loss.backward()
+        if state:
+            session.record_batch_rows(rows=rows)
+        if count:
+            session.record_microbatches(1)
+        return loss
+
+    return session, opt, sink, train
+
+
+def _units(sink: tensorquill.MemorySink) -> list[tuple]:
+    return [(r.get("microbatches"), [(g["n"], g["rows"]) for g in r["batch_units"]["groups"]]) for r in sink.records]
+
+
+@pytest.mark.parametrize("stated", ["before-the-step", "inside-the-closure"])
+@pytest.mark.parametrize("then", ["count-alone", "rows-before-the-step", "rows-inside-the-closure", "data-note"])
+def test_rows_stated_for_a_step_whose_closure_raised_are_not_the_next_ones(stated, then):
+    """The step that raised made no update. The next one has the rows stated or noted for it, and unknown rows where
+    only its count was given."""
+    session, opt, sink, train = _planned_loop()
+
+    def failing():
+        if stated == "inside-the-closure":
+            train(9)
+        raise RuntimeError("from the closure")
+
+    with session:
+        if stated == "before-the-step":
+            train(9)
+        with pytest.raises(RuntimeError, match="from the closure"):
+            opt.step(failing)
+        if then == "rows-inside-the-closure":
+            opt.step(lambda: train(4))
+        else:
+            if then == "data-note":
+                session.data([0, 1, 2, 3], batch_units={"rows": 4})
+            train(4, state=then == "rows-before-the-step")
+            opt.step()
+        train(4)
+        opt.step()
+    known = then != "count-alone"
+    assert _units(sink) == [(1, [(1, 4)] if known else []), (1, [(1, 4)])]
+    assert tensorquill.build_evidence(sink.records)["batch_plan"]["observed"]["rows"] == (8 if known else None)
+
+
+# What the loop does for the step after the one that raised, before that step and inside its closure. "train" trains on
+# a new batch, "rows" also states its rows and "note" also notes it. Anything else is a count.
+@pytest.mark.parametrize("stated", ["before-the-step", "inside-the-closure"])
+@pytest.mark.parametrize("failed", [1, "unknown"])
+@pytest.mark.parametrize("before, inside, known", [
+    (("train",), (), False), (("rows",), (), False), (("note", "unknown"), (), False), (("note",), (), True),
+    (("rows", 1), (), True), ((1, "rows"), (), True), (("rows",), (1,), True), ((1,), ("rows",), True),
+    ((), (1, "rows"), True),
+], ids=["nothing", "rows-alone", "unknown-again", "data-note", "count-after-rows", "count-before-rows",
+        "count-inside-the-closure", "rows-inside-the-closure", "both-inside-the-closure"])
+def test_a_count_stated_for_a_step_whose_closure_raised_is_not_the_next_ones(stated, failed, before, inside, known):
+    """The count goes with the step that raised, as its rows do, and the next step is recorded as if none had raised. It
+    has the count given for it, before its rows, after them or inside its closure, and else the number of its data
+    notes. With neither, its microbatches and its rows are not judged."""
+    def run(raises):
+        session, opt, sink, train = _planned_loop()
+
+        def attempt():
+            train(9, count=False)
+            session.record_microbatches(failed)
+
+        def failing():
+            if stated == "inside-the-closure":
+                attempt()
+            raise RuntimeError("from the closure")
+
+        def say(words):
+            for word in words:
+                if word in (1, "unknown"):
+                    session.record_microbatches(word)
+                else:
+                    train(4, state=word == "rows", count=False)
+                if word == "note":
+                    session.data([0, 1, 2, 3], batch_units={"rows": 4})
+
+        with session:
+            if raises:
+                if stated == "before-the-step":
+                    attempt()
+                with pytest.raises(RuntimeError, match="from the closure"):
+                    opt.step(failing)
+            say(before)
+            opt.step((lambda: say(inside)) if inside else None)
+            train(4)
+            opt.step()
+        categories = tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]
+        return _units(sink), [categories[name]["state"] for name in ("grouping", "units")]
+
+    wanted = ([(1, [(1, 4)]) if known else (None, []), (1, [(1, 4)])], ["matched" if known else "unavailable"] * 2)
+    assert run(raises=True) == run(raises=False) == wanted
+
+
+def test_what_is_stated_between_two_steps_that_raised_is_not_the_next_ones():
+    """The count and the rows given after the first are the second's, which raised too. The next step has rows alone."""
+    session, opt, sink, train = _planned_loop()
+
+    def failing():
+        raise RuntimeError("from the closure")
+
+    with session:
+        for _ in range(2):
+            train(9)
+            with pytest.raises(RuntimeError, match="from the closure"):
+                opt.step(failing)
+        train(4, count=False)
+        opt.step()
+    assert _units(sink) == [(None, [])]
+
+
+@pytest.mark.parametrize("failed", [3, "unknown"])
+def test_a_count_stated_for_a_step_whose_closure_raised_is_dropped_without_a_plan_too(failed):
+    """Each step here follows one that raised: it has no count, that of its data note, or the one given for it."""
+    session, opt, sink, train = _planned_loop(plan=False)
+
+    def failing():
+        session.record_microbatches(failed)
+        raise RuntimeError("from the closure")
+
+    with session:
+        for said in (None, "note", 2):
+            with pytest.raises(RuntimeError, match="from the closure"):
+                opt.step(failing)
+            train(4, state=False, count=False)
+            if said == "note":
+                session.data([0, 1, 2, 3])
+            elif said is not None:
+                session.record_microbatches(said)
+            opt.step()
+    assert [(r.get("microbatches"), r.get("microbatches_noted")) for r in sink.records] == [
+        (None, None), (1, None), (2, None)]
+
+
+@pytest.mark.parametrize("fresh", ["rows", "count-alone", "data-note"])
+def test_a_count_of_none_drops_the_rows_of_a_cancelled_accumulation(fresh):
+    """`record_microbatches(None)` takes back the count, and the rows stated beside it. A data note stays."""
+    session, opt, sink, train = _planned_loop()
+    with session:
+        if fresh == "data-note":
+            session.data([0, 1, 2, 3], batch_units={"rows": 4})
+        train(9)
+        session.record_microbatches(None)
+        if fresh != "data-note":
+            train(4, state=fresh == "rows")
+        opt.step()
+    assert _units(sink) == [(1, [] if fresh == "count-alone" else [(1, 4)])]
+
+
 class _Ignores(torch.optim.Optimizer):
     """Steps on the gradient there before the step, never calls its closure, and doubles `.grad` in place first."""
 

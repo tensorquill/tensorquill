@@ -4,8 +4,11 @@
 Two record keys come of it, written only by a session with a plan:
 
 - `batch_plan`, on the attempt's first record (and again on a step at or below it, after a rollback inside the
-  attempt): `{"v": 1, "digest", "plan", "world_size", "completed"}`. `completed` is how many updates were done before
-  the session, as `start_step` or `resume_state` gave it.
+  attempt): `{"v": 1, "digest", "plan", "world_size", "completed", "completed_known"?}`. `completed` is how many
+  updates were done before the session, as `completed_updates` gave it, or else `start_step` or `resume_state`.
+  `completed_known` is there only where `completed_updates` was given: true beside its number, and false where it is
+  "unknown", or where a session given more than 0 went back below its first step, with a `completed` of 0 that says no
+  more than "0 or more".
 - `batch_units`, on every record: `{"plan": <digest>, "groups": [...], "ended"?: [...], "launch"?}`. A group is one
   pass's training microbatches since the step before: `{"pass", "n", "rows", "examples", "indices", "end"?,
   "stream"?}`, a unit None when one of its microbatches did not say it. `end` says the pass is known to be exhausted
@@ -13,18 +16,24 @@ Two record keys come of it, written only by a session with a plan:
   was recorded, and the close puts `end` on the last record's group, which no later record can name. `stream` is
   `[workers, missing]`, written for a stream that several workers draw from: each may end on one short batch, and
   `missing` is how many rows the group's batches lack for that, None where nothing proves it, as where the loop states
-  the rows or may have cut a batch in parts. A group that lacks none has no `stream`.
+  the rows or may have cut a batch in parts. A group that lacks none has no `stream`. Rows stated with no data note
+  (`Session.record_batch_rows`) are one group of `n` and `rows` alone, on a record that notes no training batch. Its
+  `microbatches` is `n`, or is not there where the loop gave no count in a session that notes its data: the update
+  trained, and on how many microbatches is not known.
 
 Only shapes and host numbers are read: no tensor's values, so nothing here waits for a device."""
 from __future__ import annotations
 
+import gc
 import hashlib
 import itertools
 import json
 import numbers
 import operator
 import threading
+from collections import ChainMap
 from collections.abc import Mapping
+from types import MappingProxyType
 from typing import Any
 
 TAILS = ("flush", "drop", "carry")
@@ -88,12 +97,48 @@ def digest(plan: Mapping[str, Any]) -> str:
     return hashlib.blake2b(text.encode(), digest_size=4).hexdigest()
 
 
+class _Listed:
+    """A batch that is asked for a key only where that makes none in it, and gives what the batch itself gives. Any
+    mapping but a plain `dict` may make a key it does not list, as a `defaultdict` does. A proxy asks the mapping
+    inside it, and a `ChainMap` its maps in turn, the next one also where one refuses: they are looked into for this
+    alone, and no value is read there."""
+
+    def __init__(self, batch: Any) -> None:
+        self.batch, self.keys, self.left = batch, batch.keys, iter(range(MAX_LOOKED_AT))
+
+    def __getitem__(self, key: Any) -> Any:
+        if self.sure(self.batch, key) is None:
+            raise KeyError(key)
+        return self.batch[key]
+
+    def sure(self, one: Any, key: Any) -> bool | None:
+        """Whether `one` is sure to give `key` when asked for it, None where that may make the key."""
+        next(self.left)  # raises after `MAX_LOOKED_AT` mappings: a `ChainMap` may hold itself
+        if isinstance(one, MappingProxyType):
+            return self.sure(gc.get_referents(one)[0], key)
+        if isinstance(one, ChainMap):
+            own = type(one) is not ChainMap  # it may refuse what its maps give, or make what they lack
+            for held in one.maps:
+                given = self.sure(held, key)
+                if given is not False:
+                    return given and not own
+            return None if own else False
+        if type(one) is dict:  # `in` any other mapping may ask it for the key
+            return key in one
+        listed = key in itertools.islice(one.keys(), MAX_LOOKED_AT)
+        return type(one).__getitem__ is dict.__getitem__ if listed else None
+
+
 def rows_of(batch: Any) -> int | None:
-    """The physical rows of a batch whose `input_ids` has two dimensions (rows, tokens), read from its shape."""
+    """The physical rows of a batch whose `input_ids` has two dimensions (rows, tokens), read from its shape. A negative
+    size is no count."""
     try:
+        if type(batch) is not dict and hasattr(batch, "keys"):
+            batch = _Listed(batch)
         ids = batch["input_ids"] if isinstance(batch, Mapping) or hasattr(batch, "keys") else None
         shape = getattr(ids, "shape", None)
-        return whole(shape[0]) if shape is not None and len(shape) == 2 else None
+        rows = whole(shape[0]) if shape is not None and len(shape) == 2 else None
+        return None if rows is None or rows < 0 else rows
     except Exception:  # noqa: BLE001 - a batch's own mapping may raise anything
         return None
 
@@ -300,9 +345,9 @@ class SessionPlan:
     Each update has a `since` of its own, and `take_back` empties those of the updates it drops. A loader pass keeps the
     one it last noted in, and its places there count only while its name is still in it."""
 
-    def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
+    def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int, known: bool | None = None) -> None:
         self.plan, self.digest = plan, digest(plan)
-        self.world_size, self.completed = world_size, completed
+        self.world_size, self.completed, self.known = world_size, completed, known
         self.passes = 0
         self.last_pass: str | None = None
         self.recorded: str | None = None
@@ -311,6 +356,7 @@ class SessionPlan:
         self.last_group: str | None = None
         self.said: tuple[int | None, list[str]] = (None, [])
         self.drawn_on: list[int] = []
+        self.stated: list[dict[str, Any]] = []
         self.at: int | None = None
         self.launch_written = False
         self.warned = False
@@ -350,18 +396,22 @@ class SessionPlan:
             if group.get("stream", (0, None))[1] == 0:
                 del group["stream"]
         at = current if first or self.at is None or current <= self.at else self.at
+        completed, known = self.completed, self.known
+        if known and completed and self.at is not None and current < self.at:
+            completed, known = 0, False  # the count given is of the updates before a later step
         # One statement, its names on one line: an exception that a signal handler raises finds all of them as they
         # were, or all as this step leaves them, and `said` shows `take_back` which.
-        self.since, self.noting.before, self.last_group, self.said, self.recorded, self.ended, self.at = (
-            set(), (self.last_group, self.said, self.recorded, self.since, self.at),
-            groups[-1]["pass"] if groups else None, (current, self.ended), self.last_pass, [], at)
+        self.since, self.noting.before, self.last_group, self.said, self.recorded, self.ended, self.at, self.completed, self.known = (
+            set(), (self.last_group, self.said, self.recorded, self.since, self.at, self.completed, self.known),
+            groups[-1]["pass"] if groups else None, (current, self.ended), self.last_pass, [], at, completed, known)
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
         if self.said[1]:
             units["ended"] = self.said[1]
         keys: dict[str, Any] = {"batch_units": units}
         if at == current:
             keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
-                                  "completed": self.completed}
+                                  "completed": self.completed,
+                                  **({} if self.known is None else {"completed_known": self.known})}
         return keys
 
     def ended_step(self) -> int | None:
@@ -377,16 +427,23 @@ class SessionPlan:
             return None
         return {**row, "batch_units": {**units, "groups": [*groups[:-1], {**groups[-1], "end": True}]}}
 
+    def take_stated(self, count: int | None) -> list[dict[str, Any]]:
+        """The microbatches whose rows were stated since the step before (`Session.record_batch_rows`), as one group.
+        Nothing where they are not as many as `count`, the loop's own number of them."""
+        stated, self.stated = self.stated, []
+        return stated if stated and stated[0]["n"] == count else []
+
     def take_back(self, step: int) -> None:
         """The update in progress is dropped, and the record of `step` where it was made: the next one names the ended
-        passes it named. No record holds the last microbatch of a pass that lost one here, so its end is not told
-        unless it trains another."""
+        passes it named, and the rows stated for it are dropped as its data notes are. No record holds the last
+        microbatch of a pass that lost one here, so its end is not told unless it trains another."""
+        self.stated = []
         lost, self.since = self.since, set()
         dropped = [lost]
         before = getattr(self.noting, "before", None)
         if before is not None and self.said[0] == step:
             self.ended = [*self.said[1], *self.ended]
-            self.last_group, self.said, self.recorded, noted_before, self.at = before
+            self.last_group, self.said, self.recorded, noted_before, self.at, self.completed, self.known = before
             self.noting.before, lost = None, lost | noted_before
             dropped.append(noted_before)
         if self.recorded in lost:

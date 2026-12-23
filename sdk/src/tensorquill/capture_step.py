@@ -523,12 +523,14 @@ class _StepAccount:
         self.step_depth = 0
         self.update_pending = False
         self.outer_frame: tuple[int, Any, Any] | None = None
+        self.closure_running = False
+        self.raised_dropped = False
 
         self.consumed_verdicts: set[int] = set()
         self.consumed_now: set[int] = set()
         self.given_back: set[int] = set()
         self.skip_found: dict[int, tuple[list[torch.Tensor], torch.device, frozenset[int]]] = {}
-        self.microbatches: int | None = None
+        self.microbatches: int | str | None = None  # a str is "unknown" (`Session.record_microbatches`)
         self.pending_lr: list[float] | None = None
         self.pending_amp: dict[str, Any] = {}
 
@@ -575,6 +577,9 @@ class _StepAccount:
             if self.step_depth and not s._by_hand:
                 s._grads_recorded = s._grads_partial = s._read_all = False
                 s._read_now.clear()
+            if self.step_depth and not self.raised_dropped:
+                self.drop_stated()
+            self.raised_dropped = False
             self.step_depth, self.outer_frame = 1, _frame_key(wrapper, optimizer)
             self.in_closure = None
             lead = self.lead() if self.lead is not None else None
@@ -649,6 +654,22 @@ class _StepAccount:
                 raise
             s._stop(error, f"its hook before an optimizer's step raised {_short(error)}")
 
+    def drop_stated(self) -> None:
+        """Drop the count and the rows stated for a step that raised: it made no update."""
+        self.microbatches = None
+        if self.session._batch_plan is not None:
+            self.session._batch_plan.stated = []
+
+    def drop_raised(self) -> None:
+        """Before a count or rows are stated: drop those of a step that raised, which left its key and is no longer on
+        the stack. Once for each such step, so what is stated since for the next one stays. While the step's closure
+        runs the stack is not read: in a compiled step Dynamo warns of `sys._getframe`, and a count may be stated on
+        another thread."""
+        if not self.closure_running and not self.raised_dropped and not _on_stack(
+                self.outer_frame, sys._getframe(1), sys.getrecursionlimit()):
+            self.drop_stated()
+            self.raised_dropped = True
+
     def wrap_closure(self, optimizer: Any, closure: Callable[..., Any], args: Any, kwargs: Any) -> tuple[Any, Any]:
         """Replace `closure` in the step's arguments so gradients are read each time the closure returns."""
         state: dict[str, Any] = {"optimizer": id(optimizer), "leading": self.leading, "read": False, "parked": None}
@@ -656,7 +677,11 @@ class _StepAccount:
         read = _closure_reader()
 
         def closure_then_read(*given: Any, **named: Any) -> Any:
-            out = closure(*given, **named)
+            try:
+                self.closure_running = True
+                out = closure(*given, **named)
+            finally:
+                self.closure_running = False
             if self.in_closure is state:
                 read(self, optimizer, state)
             return out
@@ -1552,7 +1577,12 @@ class _StepAccount:
         if s.auto_step:
             microbatches, self.microbatches = self.microbatches, None
         counted = s._data_step.trained if s._data_step is not None else 0
-        if microbatches is not None or counted:
+        unknown = microbatches == "unknown"
+        if unknown:
+            microbatches = None
+            if counted:
+                self.pending_amp = {**self.pending_amp, _MICROBATCHES_NOTED: counted}
+        elif microbatches is not None or counted:
             self.pending_amp = {**self.pending_amp, _MICROBATCHES: counted if microbatches is None else microbatches}
             if microbatches is not None and counted and counted != microbatches:
                 self.pending_amp[_MICROBATCHES_NOTED] = counted
@@ -1560,10 +1590,15 @@ class _StepAccount:
             self.pending_amp["resume_position"] = s._resume_position
         if s._batch_plan is not None:
             elsewhere = s._batch_plan.drawn_elsewhere()
+            # In a session that notes its data, a step without a note reads as empty. Rows stated for it with no count
+            # say that it was not, so they are kept, and no `microbatches` with them. Where the count is not known,
+            # `microbatches_noted` alone says that it was not, also as 0.
+            uncounted = s._batch_plan.stated if microbatches is None and s._data_step is not None else []
+            stated = s._batch_plan.take_stated(microbatches) or uncounted
+            groups = s._data_step.groups if counted else stated
             self.pending_amp = {**self.pending_amp, **s._batch_plan.step(
-                s._data_step.groups if s._data_step is not None and not elsewhere else None, current,
-                not s._steps_committed)}
-            if elsewhere and microbatches is None:
+                None if elsewhere or unknown else groups, current, not s._steps_committed)}
+            if microbatches is None and (elsewhere or unknown and s._data_step is not None):
                 self.pending_amp.pop(_MICROBATCHES, None)
                 self.pending_amp[_MICROBATCHES_NOTED] = counted
         if s._training_loss is not None:

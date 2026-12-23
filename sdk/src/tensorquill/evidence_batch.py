@@ -49,7 +49,7 @@ RANKS_MISSING = "batch_ranks_missing"
 CODES = (COUNT_UNKNOWN, COUNTS_DISAGREE, PASS_UNKNOWN, UNITS_UNKNOWN, STEPS_MISSING, INCOMPLETE, INVALID, MISSING,
          RANKS_MISSING)
 REASONS = {
-    COUNT_UNKNOWN: "the update's training microbatches were neither noted nor stated",
+    COUNT_UNKNOWN: "nothing says how many training microbatches the update held",
     COUNTS_DISAGREE: "the stated microbatch count differs from the training batches noted",
     PASS_UNKNOWN: "nothing shows that the pass over the data ended at this short update",
     UNITS_UNKNOWN: "the update has a training microbatch whose {units} nothing states",
@@ -66,7 +66,8 @@ def _count(value: Any) -> int | None:
 
 
 def read_plan(record: Mapping[str, Any]) -> dict[str, Any] | None:
-    """A record's `batch_plan` when it is whole (`plan`, `digest`, `world_size`, `completed`), else None."""
+    """A record's `batch_plan` when it is whole (`plan`, `digest`, `world_size`, `completed`, and `known`: its
+    `completed_known`, None where it has none), else None."""
     note = record.get("batch_plan")
     if not isinstance(note, Mapping) or note.get("v") != 1:
         return None
@@ -79,7 +80,10 @@ def read_plan(record: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     if world is not None and not (type(world) is int and world >= 1):
         return None
-    return {"plan": plan, "digest": note["digest"], "world_size": world, "completed": completed}
+    if type(note.get("completed_known", True)) is not bool:
+        return None
+    return {"plan": plan, "digest": note["digest"], "world_size": world, "completed": completed,
+            "known": note.get("completed_known")}
 
 
 def read_units(record: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -116,7 +120,9 @@ class Update:
                  previous: set[str | None]) -> None:
         self.groups = groups
         self.stated = _count(record.get("microbatches"))
-        self.known = bool(groups or previous) or self.stated is not None
+        # A number of notes with no count beside it is no count, and no empty update: the loop said that it cannot tell
+        # (`Session.record_microbatches("unknown")`), or another thread drew the batches.
+        self.known = self.stated is not None or ("microbatches_noted" not in record and bool(groups or previous))
         self.disagree = "microbatches_noted" in record or (
             bool(groups) and self.stated is not None and self.stated != sum(g["n"] for g in groups))
         # A pass that comes back or was already running beside another is not a dropped tail.
@@ -129,7 +135,21 @@ class Update:
         self.unnamed_tail = drop and groups[-1]["pass"] is None and planned < groups[-1]["n"] < 2 * planned
         self.unproven_tail = drop and any(not g["end"] for g in groups[:-1])
         self.count = sum(g["n"] for g in self.own) if groups else self.stated or 0
-        if groups:
+        # Rows stated alone (`Session.record_batch_rows`) are no data note. After them, an update for which nothing is
+        # said is unknown, not empty. What earlier data notes say still holds. Their calls are no count either: with
+        # none stated beside them, the update trained on a number of microbatches that is not known. An older record's
+        # `data` without `train_batches` is of data notes, unless its `batches` is 0.
+        data, mark = record.get("data"), record.get(COLUMNS_NOT_READ)
+        noted = isinstance(data, Mapping) and _count(data.get("train_batches", data.get("batches"))) != 0
+        rows_alone = (len(groups) == 1 and not noted
+                      and all(groups[0][key] is None for key in ("pass", "examples", "indices")))
+        if rows_alone and self.stated is None:
+            self.known = False
+        # A count beside rows stated alone is the loop's own, of what the update trained on: it holds no dropped tail.
+        # Where the `data` column could not be read, the count may be of data notes, which can hold one.
+        if rows_alone and not (isinstance(mark, ColumnsNotRead) and "data_json" in mark):
+            self.unnamed_tail = False
+        if groups and not rows_alone:
             previous.clear()
             previous.update(g["pass"] for g in groups)
 
@@ -247,6 +267,19 @@ class BatchPlan:
         self.hole: dict[str, Any] | None = None
         self.waits_for_ranks = False
         self.based = 0
+        self.prior: int | None = None
+        # For a session that says whether it knows its count: the updates counted so far, the least there were (the last
+        # count taken and the records since, or the records alone), the step numbers so far that no update can have
+        # (None: no count was taken; below 0: there were more updates than numbers), why the newest attempt's count is
+        # not judged, and whether `done` is that count or only the least it can be.
+        self.floor = self.least = 0
+        self.spare: int | None = None
+        self.unsure: tuple[int, str] | None = None
+        self.counted = True
+        # The updates recorded without a plan, which `floor` and `least` hold and the reported `recorded` does not, and
+        # the first step numbers passed over among them: a hole only once a count given later is taken.
+        self.bare = 0
+        self.passed: tuple[int, int] | None = None
         self.worlds: set[int | None] = set()
         self.newest: Mapping[str, Any] | None = None
         self._start(None)
@@ -255,6 +288,8 @@ class BatchPlan:
         self.attempt = attempt
         self.held: dict[str, Any] | None = None
         self.done = 0
+        # The count given to the attempt, which its step numbers cannot bear out: shown, and never judged.
+        self.shown: int | None = None
         self.sure = True
         self.passes: set[str | None] = set()
         self.worker_ends: dict[str, int] = {}
@@ -316,6 +351,8 @@ class BatchPlan:
         before = self.last_step
         if attempt != self.attempt:
             self._leave_open()
+            # What the attempts before this one come to, known only while no number was passed over.
+            self.prior = self.attempted() if self.hole is None and self.unsure is None else None
             self._start(attempt)
         mark = record.get(COLUMNS_NOT_READ)
         unread = isinstance(mark, ColumnsNotRead) and "extra_json" in mark
@@ -333,6 +370,12 @@ class BatchPlan:
                 units = None
         self.last_step = step
         if not self.seen or (self.held is None and units is None and not unread):
+            # None of the plan's updates, and still one that a count given later must hold.
+            self.bare += 1
+            self.floor += 1
+            self.least += 1
+            if self.passed is None and before is not None and step > before + 1:
+                self.passed = (before + 1, step)
             return
         self.records += 1
         self._count_attempt(step, before, unread)
@@ -369,21 +412,35 @@ class BatchPlan:
         """One more attempted update. A number passed over is a hole, inside the attempt or since the one before it: it
         can only add to the count. The first record's own number is the session's starting count, or one more in a loop
         that counts from 1, which the run's first attempt shows. Records that go on from the attempt before without a gap
-        say it themselves, also where the session went back below its start. A number below the start that nothing
-        explains leaves the count unknown."""
+        say it themselves, whatever count the session was given, also where it went back below its start. After a number
+        that was passed over they do not, and a lower count given to the session stands, with a hole. 0 does not: a
+        session told nothing has it too. A number below the start that nothing explains leaves the count unknown. A
+        session that says whether it knows its count is read by `_told`, and so is one that says nothing of it and goes
+        on from an attempt whose count is not judged."""
         missing = None
         if self.first is None:
             self.first = step
-            completed = self.held["completed"] if self.held is not None else None
-            if completed is not None and step == completed + 1 and (before is None or step == before + 1):
-                self.based = 1
-            elif before is not None and step == before + 1:
-                self.done = step - self.based
-            elif completed is not None and step in (completed, completed + 1):
-                self.done = step - self.based if self.based else completed
-            elif completed is not None:
-                missing = (completed, step)
-                self.sure = step > completed
+            completed, known = (self.held["completed"], self.held["known"]) if self.held is not None else (None, None)
+            if known is not None or (self.unsure is not None and before is not None and step == before + 1):
+                missing = self._told(step, completed, known)
+            else:
+                self.unsure, self.counted = None, True
+                if before is not None and step == before + 1 and self.prior == step - self.based:
+                    self.done = self.prior
+                elif completed is not None and step == completed + 1 and (before is None or step == before + 1):
+                    self.based = 1
+                elif before is not None and step == before + 1:
+                    if completed and completed < step - self.based:
+                        missing = (completed + self.based, step)
+                    else:
+                        self.done = step - self.based
+                elif completed is not None and step in (completed, completed + 1):
+                    self.done = step - self.based if self.based else completed
+                elif completed is not None:
+                    missing = (completed, step)
+                    self.sure = step > completed
+                if completed is not None and self.sure and missing is None:
+                    self.spare = step - self.done
             if missing is None and before is not None and step > before + 1:
                 missing = (before + 1, step)
         elif before is not None and step > before + 1:
@@ -391,13 +448,46 @@ class BatchPlan:
         if missing is not None and self.hole is None:
             self.hole = {"expected": missing[0], "step": missing[1]}
         self.steps += 1
-        updates = self.held["plan"].get("updates") if self.held is not None else None
+        self.floor += 1
+        self.least += 1
+        updates =self.held["plan"].get("updates") if self.held is not None else None
         if updates is not None and self.steps == 1 and self.sure and self.done > updates:
             self._hit("plan_inconsistent", step, "more updates were already completed before the session than the plan "
                       "has in all", updates, self.done, unit="updates")
         if updates is not None and self.sure and self.attempted() > updates:
             self._hit("total_updates", step, "more updates were attempted than the plan has", updates, self.attempted(),
                       unit="updates")
+
+    def _told(self, step: int, completed: int | None, known: bool | None) -> tuple[int, int] | None:
+        """The updates before an attempt whose session gave their count (`known`), or said that it does not know it; None
+        goes on from an attempt whose count is not judged. Each update has a step number of its own, so a count is taken
+        only where it is no less than those counted so far and leaves each of them a number. Any other leaves the total
+        not judged, and `done` is then the least there were, which can still be more than the plan has: the last count
+        taken and the records since. A count that is given and not taken leaves the records alone, as two counts that
+        disagree prove nothing. One with too few numbers before it that nothing earlier in the file contradicts is still
+        shown: a loop that resumes in a new file may number its steps from 0 again. Records without a plan hold updates
+        too, which only this counts. Gives as a hole the step numbers that a count taken leaves without an update, or
+        the first that those records pass over."""
+        recorded, room = self.records - 1 + self.bare, step - (self.spare or 0)
+        if known and self.floor <= completed and (self.spare is None or completed <= room):
+            self.floor, self.spare = completed, step - completed
+            if self.spare >= 0:
+                self.unsure, self.counted = None, True
+                self.done = self.least = completed
+                self.based = min(self.spare, 1)
+                return self.passed or ((completed, step) if self.spare > 1 else None)
+            self.shown = completed
+        if known is not None:
+            # A count below what the records alone hold is wrong whatever came before them, so theirs is shown.
+            self.counted = known and completed < recorded == self.floor
+            given = f"the count of updates given at step {step} ({completed}) is"
+            self.unsure = (step, f"how many updates were attempted before step {step} is not known" if not known else
+                           f"{given} less than the {self.floor} counted before it" if completed < self.floor else
+                           f"{given} more than the {min(room, step)} that can come before it")
+        if known:
+            self.least = recorded
+        self.done = self.least
+        return None
 
     def attempted(self) -> int:
         return self.done + self.steps
@@ -416,9 +506,9 @@ class BatchPlan:
 
     def _judge(self, record: Mapping[str, Any], step: int, units: dict[str, Any]) -> None:
         plan, groups = self.held["plan"], units["groups"]
-        self._settle(units, step)
-        self.waits_for_ranks |= self.job_wide() and any(unit in plan for unit in _plan.UNITS)
         update = Update(plan, groups, record, self.passes)
+        self._settle(units, step, update.known)
+        self.waits_for_ranks |= self.job_wide() and any(unit in plan for unit in _plan.UNITS)
         stated = update.stated
         for unit in ("microbatches", *_plan.UNITS, "indices"):
             total = (stated if stated is not None else sum(g["n"] for g in groups)) if unit == "microbatches" else (
@@ -557,9 +647,10 @@ class BatchPlan:
             self.compared[category] -= 1
             self._gap(category, PASS_UNKNOWN, entry["step"])
 
-    def _settle(self, units: dict[str, Any], step: int) -> None:
+    def _settle(self, units: dict[str, Any], step: int, known: bool) -> None:
         """What this record says of the short update before it: its pass went on, ended, or nothing certain. That the pass
-        ended is said by the very next record alone: in a step that was lost it may have gone on."""
+        ended is said by the very next record alone: in a step that was lost, or whose count is not `known`, it may have
+        gone on."""
         passes = [g["pass"] for g in units["groups"] if g["pass"] is not None]
         going = bool(units["groups"])
         if self.proven is not None and going:
@@ -577,7 +668,7 @@ class BatchPlan:
         elif going or units["ended"]:
             self._unresolved(self.open)
         else:
-            self.open["upto"] = step if unbroken else None
+            self.open["upto"] = step if unbroken and known else None
             return
         self.open = None
 
@@ -637,7 +728,10 @@ class BatchPlan:
         if self.lost is not None:
             gap("total_updates", *self.lost)
         elif planned is not None and "total_updates" not in hits:
-            if self.hole is not None:
+            if self.unsure is not None:
+                gap("total_updates", STEPS_MISSING, self.unsure[0])
+                gaps["total_updates", STEPS_MISSING]["reason"] = self.unsure[1]
+            elif self.hole is not None:
                 gap("total_updates", STEPS_MISSING, self.hole["step"])
                 gaps["total_updates", STEPS_MISSING]["reason"] += f" (none from step {self.hole['expected']} up to step {self.hole['step']})"
             elif ended == "incomplete":
@@ -665,14 +759,14 @@ class BatchPlan:
         needed = 1
         if pending:
             needed = self.records + max(planned - attempted if pending.get("total_updates") else 0, 1)
+        before = self.shown if self.shown is not None else self.done if self.held is not None and self.counted else None
         block = {
             **({"plan": dict(plan), "world_size": self.held["world_size"]} if self.held is not None else {}),
             **({"launch": self.launch} if self.launch is not None else {}),
             **({"plans": copy.deepcopy(self.plans)} if len(self.plans) > 1 else {}),
             "categories": states,
-            "updates": {"planned": planned, "attempted": attempted if self.held is not None else None,
-                        "before_session": self.done if self.held is not None else None,
-                        "recorded": self.records, **self.outcomes},
+            "updates": {"planned": planned, "attempted": before + self.steps if before is not None else None,
+                        "before_session": before, "recorded": self.records, **self.outcomes},
             "observed": {**self.observed, "tokens": {**self.tokens, "updates_counted": self.token_steps["counted"],
                                                      "updates_not_counted": self.token_steps["not_counted"]}},
             "tails": tails,

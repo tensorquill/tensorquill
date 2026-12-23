@@ -35,7 +35,7 @@ import warnings
 import weakref
 from dataclasses import dataclass, replace as _replace
 from pathlib import Path
-from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence
+from typing import Any, Callable, Iterable, Iterator, Literal, Mapping, Sequence
 
 import torch
 from torch import nn
@@ -131,7 +131,7 @@ from .readers import _reader_error
 from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
-from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted
+from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted, rows_of, whole
 from .disabled import DisabledSession
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
@@ -1750,14 +1750,55 @@ class Session:
                 self._loss_warned = True
                 _warn("TensorQuill could not identify the training loss for this update.", stacklevel=2)
 
-    def record_microbatches(self, count: int | None) -> None:
+    def record_microbatches(self, count: int | Literal["unknown"] | None) -> None:
         """State the running number of microbatches for the next automatic step, without adding data notes.
 
-        Each call replaces the count. None restores counting from training notes. As with step(), zero
-        means a known empty update. For manual steps give the count to step() or record_step() instead.
+        Each call replaces the count. None restores counting from training notes and drops the rows given to
+        record_batch_rows() since the last step. As with step(), zero means a known empty update. A count given for a
+        step that raised is dropped with it, as its rows are. For manual steps give the count to step() or
+        record_step() instead.
+
+        "unknown" says that the loop cannot tell the count, as where an optimizer runs its closure again and each run
+        notes the same batch. The step's record then has no `microbatches`. Its data notes stay, with their number as
+        `microbatches_noted`, and are no count. The rows given to record_batch_rows() for it are dropped, and a batch
+        plan does not judge its microbatches, rows or examples. The step after it is counted as ever.
         """
         if self.auto_step and not self._closed_call("record_microbatches()") and self._not_a_step is None:
-            self._step_account.microbatches = _check_microbatches(count)
+            unknown = isinstance(count, str) and count == "unknown"
+            stated = "unknown" if unknown else _check_microbatches(count)
+            if self._step_account.step_depth:
+                self._step_account.drop_raised()
+            self._step_account.microbatches = stated
+            if count is None and self._batch_plan is not None:
+                self._batch_plan.stated = []
+
+    def record_batch_rows(self, *, batch: Any = None, rows: int | None = None) -> None:
+        """State the rows of one trained microbatch for `init(batch_plan=...)`, without adding data notes.
+
+        Call it once for each microbatch of the update, on the thread that made the session. Give the `batch`, whose
+        rows are read from the shape of a two-dimensional `input_ids`, or `rows`, a whole number, which wins.
+
+        The calls are no count: they are recorded only for an update whose count is given too, to step(),
+        record_step() or record_microbatches(), and equals their number. Training batches noted with data() or
+        watch_loader() always win. Rows that cannot be read, or calls that disagree with the count, leave the
+        update's rows unknown. Nothing is read without a plan that has `rows`, outside phase `train` or inside
+        not_a_step().
+        """
+        plan = self._batch_plan
+        if (self._closed_call("record_batch_rows()") or plan is None or "rows" not in plan.plan
+                or self._phase != "train" or self._not_a_step is not None
+                or threading.get_ident() != self._data_thread):
+            return
+        if self._step_account.step_depth:
+            self._step_account.drop_raised()
+        held = rows_of(batch) if rows is None else whole(rows)
+        if rows is not None and (held is None or held < 0):
+            held = None
+            if not plan.warned:
+                plan.warned = True
+                _warn("TensorQuill: record_batch_rows(rows=...) must be a whole number of 0 or more. The rows of this "
+                      "update are recorded as unknown; this is said once.", stacklevel=2)
+        add_note(plan.stated, BatchNote(rows=held))
 
     @torch.no_grad()
     def record_grads(self) -> None:
@@ -6938,6 +6979,7 @@ def init(
     checkpoint_readers: Any = None,
     router_readers: Any = None,
     batch_plan: Mapping[str, Any] | None = None,
+    completed_updates: int | Literal["unknown"] | None = None,
 ) -> Session | DisabledSession:
     """Start capturing `model`. Call after `model.to(device)` and before the model's first compiled call.
 
@@ -7337,10 +7379,20 @@ def init(
             once every rank's records are read together. `tail` says what the loop does with the short last group of a
             pass and is needed when `microbatches` is above 1: `"flush"` steps on it, `"drop"` discards it, `"carry"`
             finishes it in the next pass. `start_step`, or the position in `resume_state`, is how many updates were
-            done before this session. A key it does not know, a value of the wrong type, a count below 1 or a missing
-            `tail` raises here, before anything is opened. Without it nothing is recorded for it. It is not filled in
-            from a trainer's own settings. What a microbatch holds is noted by `Session.data` (`batch_units`) and
-            `Session.watch_loader`. Ignored when capture is off.
+            done before this session, unless `completed_updates` says it. A key it does not know, a value of the wrong
+            type, a count below 1 or a missing `tail` raises here, before anything is opened. Without it nothing is
+            recorded for it. It is not filled in from a trainer's own settings. What a microbatch holds is noted by
+            `Session.data` (`batch_units`) and `Session.watch_loader`; a loop that counts its microbatches and notes no
+            data states their rows with `Session.record_batch_rows`. Ignored when capture is off.
+        completed_updates: how many optimizer updates were attempted before this session, for the total of
+            `batch_plan`, when that is not the number of the session's first step. A loop that calls its first update 1
+            gives `start_step=1, completed_updates=0`, and one that resumes at step 4 after three updates gives
+            `completed_updates=3`. Where nothing says how many there were, as where the saved step number also counts
+            batches that were not trained on, give `"unknown"`: the total then reads as unavailable, unless the recorded
+            updates alone are more than the plan has. Anything but that word and a whole number of 0 or more raises here,
+            before anything is opened. Step numbers, saved progress and when probes run stay as they are. The total also
+            reads as unavailable where the recorded steps do not bear the number out. No effect without a plan. Ignored
+            when capture is off.
         enabled: False turns capture off for this session: `init` returns a `DisabledSession`, which has every
             public method and attribute of `Session` and does nothing, and it puts no hook on the model or the
             optimizers, makes no file or folder, starts no thread and opens no stream. Under a process group of
@@ -7381,6 +7433,9 @@ def init(
         return session
     _frozen_options(frozen_check, frozen_samples)
     plan_given = checked_plan(batch_plan)
+    prefix_unknown = isinstance(completed_updates, str) and completed_updates == "unknown"
+    if completed_updates is not None and not prefix_unknown:
+        completed_updates = _explicit_step(completed_updates, 'completed_updates, unless "unknown",')
     if pinned_flush is not _OMITTED and not isinstance(pinned_flush, bool):
         raise ValueError(f"pinned_flush must be True or False, not {pinned_flush!r}")
     if isinstance(routers, str) and routers != "auto":
@@ -7565,7 +7620,9 @@ def init(
         raise
     session.manifest = run_manifest
     if plan_given is not None:
-        session._batch_plan = SessionPlan(plan_given, world_size=_world_size(), completed=session.next_step)
+        session._batch_plan = SessionPlan(
+            plan_given, world_size=_world_size(), known=None if completed_updates is None else not prefix_unknown,
+            completed=session.next_step if completed_updates is None else 0 if prefix_unknown else completed_updates)
     if position:
         session._resume_position = position
         try:

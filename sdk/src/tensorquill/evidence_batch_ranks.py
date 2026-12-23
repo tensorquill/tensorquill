@@ -103,8 +103,13 @@ class _Packed:
 
 
 def slim(record: Mapping[str, Any]) -> dict[str, Any]:
-    """What `RankBatches.feed` reads of a record."""
-    return {**{key: record[key] for key in KEYS if key in record}, "data": {"batch_hash": _read(record)}}
+    """What `RankBatches.feed` reads of a record. One without `data` stays without: that tells rows stated alone."""
+    kept = {key: record[key] for key in (*KEYS, _ev_batch.COLUMNS_NOT_READ) if key in record}
+    data = record.get("data")
+    if isinstance(data, Mapping):
+        counts = {key: data[key] for key in ("batches", "train_batches") if key in data}
+        kept["data"] = {**counts, "batch_hash": _read(record)}
+    return kept
 
 
 def carries(record: Mapping[str, Any]) -> bool:

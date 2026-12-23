@@ -1154,10 +1154,12 @@ def _batch_plan_lines(evidence: Mapping[str, Any]) -> list[str]:
                 text += f" ({', '.join(map(str, codes))})"
             said.append(text)
         updates = block.get("updates")
-        if isinstance(updates, Mapping) and updates.get("attempted") is not None:
+        if isinstance(updates, Mapping) and (updates.get("attempted") is not None or updates.get("recorded")):
             planned = f" of {updates['planned']} planned" if updates.get("planned") is not None else ""
             before = f", {updates['before_session']} of them before the session" if updates.get("before_session") else ""
-            said.append(f"{updates['attempted']} attempted updates{planned}{before}; of the {updates.get('recorded')} "
+            total = (f"{updates['attempted']} attempted updates{planned}{before}" if updates.get("attempted") is not None
+                     else "total attempted updates not known")
+            said.append(f"{total}; of the {updates.get('recorded')} "
                         f"recorded, {updates.get('applied')} applied, {updates.get('skipped')} skipped, "
                         f"{updates.get('partly_skipped')} partly skipped, {updates.get('unknown')} not known")
         if said:

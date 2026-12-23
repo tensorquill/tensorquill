@@ -741,6 +741,43 @@ def test_restored_plan_consistency_uses_the_same_prefix_as_attempted():
     assert not any(i["kind"] == KIND for i in found["incidents"])
 
 
+@pytest.mark.parametrize("first, completed, second, planned, before, state", [
+    ([0, 1, 2, 3], 1, [4, 5], 5, 4, "mismatch"), ([1, 2, 3, 4], 1, [5, 6], 5, 4, "mismatch"),
+    ([0, 1, 2, 3], 0, [4, 5], 5, 4, "mismatch"), ([0, 1, 2, 3], 4, [4, 5], 5, 4, "mismatch"),
+    ([0, 3], 2, [4, 5], 4, 2, "unavailable"), ([0, 3], 2, [4, 5], 3, 2, "mismatch"),
+    ([0, 1, 2, 3], 2, [2, 3, 4], 5, 2, "matched"),
+], ids=["lower", "lower, from 1", "not told", "right", "after a hole", "after a hole, one too many", "rolled back"])
+def test_a_lower_count_at_a_resume_hides_no_update_the_records_hold(
+        tmp_path, first, completed, second, planned, before, state):
+    """Records without a hole before the resume say how many updates there were, whatever count the session was given.
+    After a number that was passed over they do not, and the lower count stands."""
+    def made(labels, **more):
+        return rows({"updates": planned}, *(([note()], {"step": label}) for label in labels), **more)
+
+    records = [*made(first), *made(second, attempt=8, completed=completed)]
+    judge = evidence_rank.RankJudge()
+    for upto, record in enumerate(records, 1):
+        if judge.feed([record]) == "start_over":
+            judge = evidence_rank.RankJudge()
+            judge.feed_all(lambda: [records[:upto]])
+    attempted = before + len(second)
+    for evidence in (judge.evidence(), tq.build_evidence(write(tmp_path / "r.rank0.jsonl", records))):
+        updates = evidence["batch_plan"]["updates"]
+        assert (updates["before_session"], updates["attempted"], updates["recorded"]) == (before, attempted, attempted)
+        found = {"incidents": [i for i in evidence["incidents"] if i["kind"] == KIND]}
+        assert hits(found) == ([("total_updates", second[-1], planned, attempted)] if state == "mismatch" else [])
+        category = evidence["batch_plan"]["categories"]["total_updates"]
+        assert (category["state"], category.get("not_checked")) == (
+            state, [eb.STEPS_MISSING] if state == "unavailable" else None)
+
+
+def test_a_lower_count_stands_over_a_hole_in_records_without_a_plan():
+    """No update of an attempt without a plan is counted, so the number passed over there must still be seen."""
+    bare = [{"step": step, "rank": 0, "attempt": 7, "run_id": "r", "ts": 1.0 + step} for step in (0, 3)]
+    found = judged([*bare, *rows({"updates": 4}, [note()], [note()], attempt=8, completed=2, start=4)])
+    assert found["block"]["updates"]["attempted"] == 4 and gaps(found) == {("total_updates", eb.STEPS_MISSING)}
+
+
 def test_a_missing_batch_units_record_cannot_clear_the_plan():
     records = rows({**DROP, "rows": 8}, [note()], [note(n=3, rows=12)])
     del records[1]["batch_units"]

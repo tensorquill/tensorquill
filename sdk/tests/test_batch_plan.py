@@ -2,6 +2,8 @@
 agree with that count, not with the plan."""
 import itertools
 import time
+from collections import ChainMap, defaultdict
+from types import MappingProxyType, SimpleNamespace
 
 import pytest
 import torch
@@ -10,6 +12,7 @@ from torch.utils.data import DataLoader, Dataset, DistributedSampler, IterableDa
 
 import tensorquill as tq
 from tensorquill.evidence_rank import RankJudge
+from test_batch_plan_ranks import everywhere
 
 KIND = "batch_plan_mismatch"
 
@@ -302,6 +305,237 @@ def test_rows_are_never_taken_from_indices_that_may_not_be_rows(tmp_path):
     examples = run("examples", DataLoader(Items(8), batch_size=4), {"rows": 4, "examples": 4})
     assert codes(examples) == {("units", "batch_units_unknown")}
     assert [g["units"] for g in examples["not_checked"] if g["check"] == "batch_units_unknown"] == [["examples"]]
+
+
+class Named:
+    """A batch that is no mapping: it has `keys` and gives a value by its name, and nothing else."""
+
+    def __init__(self, held):
+        self.held = held
+
+    def keys(self):
+        return self.held.keys()
+
+    def __getitem__(self, name):
+        return self.held[name]
+
+
+@pytest.mark.parametrize("how", ["record_batch_rows", "data", "watch_loader"])
+@pytest.mark.parametrize("kind, names", [
+    (defaultdict, ["features"]), (defaultdict, ["features", "input_ids"]), (Named, ["features", "input_ids"]),
+    (MappingProxyType, ["features"]), (MappingProxyType, ["features", "input_ids"]),
+    (ChainMap, ["features"]), (ChainMap, ["features", "input_ids"]),
+    (lambda held: ChainMap(ChainMap({}), held), ["features", "input_ids"]),
+], ids=["no key", "own key", "no mapping", "proxy no key", "proxy own key", "chain no key", "chain own key",
+        "own key after a chain"])
+def test_rows_are_read_only_from_a_key_the_batch_holds(tmp_path, how, kind, names):
+    """A `defaultdict` makes the key it is asked for, also through a `MappingProxyType` or a `ChainMap`. The loop's
+    batch would change, and four rows be counted where it trained three. A key the batch holds says its rows, also in a
+    batch that is no mapping."""
+    made, seen = [], []
+
+    def make():
+        made.append(1)
+        return torch.ones(4, 3)
+
+    def collate(items):
+        held = dict.fromkeys(names, torch.stack(items))
+        if kind is Named:
+            return Named(held)
+        held = defaultdict(make, held)
+        return held if kind is defaultdict else kind(held)
+
+    loop = Loop(tmp_path / "r.jsonl", {"microbatches": 2, "tail": "flush", "rows": 6})
+    loader = DataLoader(Items(12), batch_size=3, collate_fn=collate)
+    for batch in loop.session.watch_loader(loader) if how == "watch_loader" else loader:
+        loop.backward(batch["features"])
+        if how == "data":
+            loop.session.data(batch=batch)
+        elif how == "record_batch_rows":
+            loop.session.record_batch_rows(batch=batch)
+            loop.session.record_microbatches(loop.held)
+        seen.append(list(batch.keys()))
+        if loop.held == 2:
+            loop.update()
+    evidence = loop.close()
+    assert (made, seen, found(evidence)) == ([], [names] * 4, {})
+    rows = 6 if "input_ids" in names else None
+    groups = [group for record in tq.load_records(loop.path) for group in record["batch_units"]["groups"]]
+    assert loop.trained == [(2, 6)] * 2 and [(group["n"], group["rows"]) for group in groups] == [(2, rows)] * 2
+    assert states(evidence)["grouping"] == "matched"
+    assert states(evidence)["units"] == ("matched" if rows else "unavailable")
+    assert codes(evidence) == (set() if rows else {("units", "batch_units_unknown")})
+
+
+class Refused:
+    """Lists `input_ids`, and refuses to give them."""
+
+    def __getitem__(self, name):
+        if name == "input_ids":
+            raise KeyError(name)
+        return super().__getitem__(name)
+
+
+class First:
+    """Gives the first row alone of what it holds."""
+
+    def __getitem__(self, name):
+        return super().__getitem__(name)[:1]
+
+
+class RefusedDict(Refused, dict):
+    pass
+
+
+class RefusedChain(Refused, ChainMap):
+    pass
+
+
+class FirstDict(First, dict):
+    pass
+
+
+class FirstChain(First, ChainMap):
+    pass
+
+
+def behind(held):
+    """The two maps of a chain: the first would make the `input_ids` that it lacks and the second holds."""
+    return defaultdict(lambda: pytest.fail("a key was made in the loop's batch"), features=held["features"]), held
+
+
+@pytest.mark.parametrize("how", ["record_batch_rows", "data", "watch_loader"])
+@pytest.mark.parametrize("given, wrap", [
+    (None, RefusedDict), (2, FirstDict),
+    (None, lambda held: MappingProxyType(RefusedDict(held))), (2, lambda held: MappingProxyType(FirstDict(held))),
+    (None, RefusedChain), (2, FirstChain),
+    (2, lambda held: MappingProxyType(FirstChain(held))),
+    (None, lambda held: ChainMap(MappingProxyType(RefusedDict(held)))), (2, lambda held: ChainMap(FirstChain(held))),
+    (None, lambda held: FirstChain(*behind(held))), (None, lambda held: MappingProxyType(FirstChain(*behind(held)))),
+], ids=["dict refuses", "dict gives one", "proxy refuses", "proxy gives one", "chain refuses", "chain gives one",
+        "proxy of a chain", "chain of a proxy", "chain of a chain", "chain behind a maker", "proxy behind a maker"])
+def test_rows_a_batch_holds_and_does_not_give_are_never_counted(tmp_path, how, given, wrap):
+    """The loop trains on one row of each microbatch. `input_ids` holds four, as many as planned, and a batch asked for
+    them refuses, or gives the first. The four, read past its own `__getitem__`, would match the plan. An update's rows
+    are those its batches give (`given`), or unknown, and a batch is not asked where that makes a key in it."""
+    def collate(items):
+        ids = torch.stack(items)
+        return wrap({"features": ids[:1], "input_ids": ids})
+
+    loop = Loop(tmp_path / "r.jsonl", {"microbatches": 2, "tail": "flush", "rows": 8})
+    loader = DataLoader(Items(16), batch_size=4, collate_fn=collate)
+    for batch in loop.session.watch_loader(loader) if how == "watch_loader" else loader:
+        loop.backward(batch["features"])
+        if how == "data":
+            loop.session.data(batch=batch, input_tokens=1)  # with its tokens given, it is read for its rows alone
+        elif how == "record_batch_rows":
+            loop.session.record_batch_rows(batch=batch)
+            loop.session.record_microbatches(loop.held)
+        if loop.held == 2:
+            loop.update()
+    evidence = loop.close()
+    rows = [group["rows"] for record in tq.load_records(loop.path) for group in record["batch_units"]["groups"]]
+    assert loop.trained == [(2, 2)] * 2 and rows in ([None] * 2, [given] * 2)
+    assert states(evidence)["grouping"] == "matched" and states(evidence)["units"] != "matched"
+    if rows[0] is None:
+        assert found(evidence) == {} and codes(evidence) == {("units", "batch_units_unknown")}
+
+
+@pytest.mark.parametrize("how", ["record_batch_rows", "data", "watch_loader"])
+@pytest.mark.parametrize("size, rows", [(-1, None), (0, 4)], ids=["negative", "zero"])
+def test_a_negative_size_leaves_the_rows_unknown_and_zero_is_a_count(tmp_path, how, size, rows):
+    """Each update holds a microbatch of four rows and one whose shape says `size`. -1 is no number of rows: those of
+    the update are unknown, not three. 0 is one, and four rows stay four."""
+    batches = itertools.cycle([{"input_ids": SimpleNamespace(shape=(held, 3))} for held in (4, size)])
+    loop = Loop(tmp_path / "r.jsonl", {"microbatches": 2, "tail": "flush", "rows": 4})
+    loader = DataLoader(Items(4), collate_fn=lambda items: next(batches))
+    for batch in loop.session.watch_loader(loader) if how == "watch_loader" else loader:
+        loop.backward(torch.ones(4, 2) * (batch["input_ids"].shape[0] > 0))
+        if how == "data":
+            loop.session.data(batch=batch)
+        elif how == "record_batch_rows":
+            loop.session.record_batch_rows(batch=batch)
+            loop.session.record_microbatches(loop.held)
+        if loop.held == 2:
+            loop.update()
+    evidence = loop.close()
+    groups = [group for record in tq.load_records(loop.path) for group in record["batch_units"]["groups"]]
+    assert [(group["n"], group["rows"]) for group in groups] == [(2, rows)] * 2 and found(evidence) == {}
+    assert states(evidence)["grouping"] == "matched"
+    assert states(evidence)["units"] == ("unavailable" if rows is None else "matched")
+    assert codes(evidence) == ({("units", "batch_units_unknown")} if rows is None else set())
+
+
+def accumulated(path, how, auto=True, **plan):
+    """The records of updates of 2, 3 and 2 microbatches of four rows, where 2 are planned. The loop counts them itself.
+    It states their rows alone (`rows`), also beside an evaluation's data note (`evaluated`), notes the data of each
+    (`data`), or says no more than the count (`count`)."""
+    loop = Loop(path, {"microbatches": 2, "rows": 8, **plan}, auto_step=auto)
+    for size in (2, 3, 2):
+        for _ in range(size):
+            loop.backward(torch.ones(4, 2))
+            if how == "data":
+                loop.session.data(batch_units={"rows": 4})
+            elif how != "count":
+                loop.session.record_batch_rows(rows=4)
+        if how == "evaluated":
+            with loop.session.phase("eval"):
+                loop.session.data([7])
+        if auto:
+            loop.session.record_microbatches(loop.held)
+        loop.optimizer.step()
+        if not auto:
+            loop.session.step(microbatches=loop.held)
+        loop.clear()
+    loop.close()
+    return tq.load_records(path)
+
+
+def of_two_ranks(records):
+    """What every reader says of a job whose two ranks each trained as `records` say."""
+    return everywhere([
+        {**record, "rank": rank, "attempt": 10 + rank, "batch_units": {**record["batch_units"], "launch": "one"},
+         **({"batch_plan": {**record["batch_plan"], "world_size": 2}} if "batch_plan" in record else {})}
+        for rank in range(2) for record in records], (0, 1))
+
+
+@pytest.mark.parametrize("auto", [False, True], ids=["step", "optimizer"])
+@pytest.mark.parametrize("scope", ["rank", "job"])
+@pytest.mark.parametrize("tail", ["drop", "carry"])
+@pytest.mark.parametrize("how, trained", [("rows", None), ("evaluated", 0)], ids=["rows alone", "beside an evaluation"])
+def test_rows_stated_beside_a_count_hide_no_update_that_is_too_large(tmp_path, how, trained, tail, scope, auto):
+    """The count is the loop's own, of what the update trained on: no tail that `drop` discards is in it. The rows add
+    what they show to what the count alone shows, and take nothing back."""
+    plan = {"tail": tail, "scope": scope}
+    bare = accumulated(tmp_path / "count.jsonl", "count", auto, **plan)
+    stated = accumulated(tmp_path / "rows.jsonl", how, auto, **plan)
+    assert counted(tmp_path / "rows.jsonl") == [(2, 8), (3, 12), (2, 8)]
+    assert [record.get("data", {}).get("train_batches") for record in stated] == [trained] * 3
+    alone, beside = tq.build_evidence(bare), tq.build_evidence(stated)
+    assert found(alone) == {("grouping", 1): (2, 3)} and codes(alone) == {("units", "batch_units_unknown")}
+    assert found(beside) == {("grouping", 1): (2, 3), ("units", 1): (8, 12)} and codes(beside) == set()
+    across = of_two_ranks(stated)
+    assert across == of_two_ranks(bare), "nothing names the samples, so the ranks' rows are not added up"
+    assert across["launches"][0]["sums"]["microbatches"] == 14 and not across["incidents"]
+    assert [gap["check"] for gap in across["not_checked"]] == ["batch_units_unknown"] * (scope == "job")
+
+
+@pytest.mark.parametrize("scope", ["rank", "job"])
+@pytest.mark.parametrize("tail", ["drop", "carry"])
+@pytest.mark.parametrize("kept", [True, False], ids=["train_batches", "no train_batches"])
+def test_data_notes_that_name_no_pass_may_still_hold_a_dropped_tail(tmp_path, kept, tail, scope):
+    """A loop notes a batch when it draws it, also one whose group it then drops, and a record does not say whether its
+    count was made of those notes. An older record with `data` and no `train_batches` does not say either."""
+    records = accumulated(tmp_path / "r.jsonl", "data", tail=tail, scope=scope)
+    assert [record["data"]["train_batches"] for record in records] == [2, 3, 2]
+    for record in () if kept else records:
+        del record["data"]["train_batches"]
+    evidence, across, unsure = tq.build_evidence(records), of_two_ranks(records), tail == "drop"
+    assert found(evidence) == ({} if unsure else {("grouping", 1): (2, 3), ("units", 1): (8, 12)})
+    assert codes(evidence) == ({(name, "batch_pass_unknown") for name in ("grouping", "units")} if unsure else set())
+    assert across["launches"][0]["sums"]["microbatches"] == (None if unsure else 14) and not across["incidents"]
+    assert [gap["check"] for gap in across["not_checked"]] == (
+        ["batch_pass_unknown"] * unsure + ["batch_units_unknown"] if scope == "job" else [])
 
 
 def test_a_sampler_that_pads_a_replica_is_counted_as_trained(tmp_path):
