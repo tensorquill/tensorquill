@@ -217,8 +217,12 @@ def watch_sort(trace):
 def check_sorts(trace, vocab):
     assert trace["sort_graphs"] == [0], "missing or repeated sort compilation"
     assert trace["sort_returns"] == [(i, 0, vocab) for i in range(10)], "missing compiled sort execution"
+    assert len(trace["sort_sources"]) == 1
+    stack, graph = trace["sort_sources"][0]
+    assert '/cut_cross_entropy/cce.py", line 46, in sort_logit_avg' in stack and "torch.argsort" in graph
     assert len(trace["compiles"]) == 5
-    assert all(frames.get("ok", 0) > 0 and unique > 0 for frames, _, unique in trace["compiles"])
+    assert all(unique > 0 and frames.get("total", 0) == frames.get("ok", 0)
+               for frames, _, unique in trace["compiles"])
 
 
 def check_memory(controls, captured, ordinary):
@@ -342,7 +346,8 @@ def same(a, b):
 def compare(off, on):
     for key in ("losses", "weights", "gradients", "optimizer"):
         same(off[key], on[key])
-    for key in ("inputs", "history", "compiles", "callbacks", "trainer", "dtype", "device", "sort_graphs", "sort_returns"):
+    for key in ("inputs", "history", "compiles", "callbacks", "trainer", "dtype", "device",
+                "sort_graphs", "sort_returns", "sort_sources"):
         assert off[key] == on[key], key
     assert not Counter(on["waits"]) - Counter(off["waits"]), "new training wait or collective"
 

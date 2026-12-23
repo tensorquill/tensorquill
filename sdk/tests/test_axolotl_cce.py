@@ -312,7 +312,7 @@ def test_capture_off_on_match_loss_gradients_updates():
 
     _, terms, grads, weights, *_ = plain()
     trace = dict(losses=terms, gradients=grads, weights=weights, inputs=[1, 2], history=[1],
-                 optimizer=[1], compiles=[0], waits={}, callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[])
+                 optimizer=[1], compiles=[0], waits={}, callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[], sort_sources=[])
     compare(trace, copy.deepcopy(trace))
     for key in trace:
         changed = copy.deepcopy(trace)
@@ -347,7 +347,7 @@ def test_capture_adds_no_breaks_or_recompiles():
     from _axolotl_cce_run import compare
 
     trace = dict(losses=[1.], weights=[1.], gradients=[1.], optimizer=[1.], inputs=[1], history=[1.],
-                 callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[],
+                 callbacks=["TQ"], trainer="Trainer", dtype="fp32", device="cpu", sort_graphs=[], sort_returns=[], sort_sources=[],
                  compiles=[({}, {}, 1)], waits={("rank0/update/1", "cudaStreamSynchronize"): 1})
     for change in (dict(compiles=[({}, {}, 2)]), dict(compiles=[({}, {"new break": 1}, 1)]),
                    dict(waits={("rank0/update/2", "cudaStreamSynchronize"): 1})):
@@ -373,8 +373,12 @@ def test_filtered_backward_requires_actual_sort_graph_returns():
 
     trace = dict(compiles=[({"total": 1, "ok": 1}, {}, 1)] * 5, sort_graphs=[0],
                  sort_returns=[(i, 0, 512) for i in range(10)])
+    trace["sort_sources"] = [('File "/tmp/cut_cross_entropy/cce.py", line 46, in sort_logit_avg', 'torch.argsort')]
     check_sorts(trace, 512)
-    for change in [dict(sort_graphs=[]), dict(compiles=[({}, {}, 0)]*5), dict(sort_returns=[]),
+    # fullgraph=True goes through convert_frame_assert directly.
+    check_sorts(dict(trace, compiles=[({}, {}, 1)] * 5), 512)
+    for change in [dict(sort_sources=[]), dict(compiles=[({"total": 2, "ok": 1}, {}, 1)]*5),
+                   dict(sort_graphs=[]), dict(compiles=[({}, {}, 0)]*5), dict(sort_returns=[]),
                    dict(sort_returns=trace["sort_returns"][:-1]),
                    dict(sort_returns=[*trace["sort_returns"][:-1], (9, 1, 512)]),
                    dict(sort_graphs=[1])]:
