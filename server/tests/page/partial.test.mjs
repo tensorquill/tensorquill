@@ -129,6 +129,88 @@ export const tests = {
     check(L.checkedParts(reports, [hit], { replica: missing }).fired[0].reason.includes("rank 1"), "missing rank");
   },
 
+  "a batch plan says each category's numbers and calls no attempted update applied"() {
+    const kind = "batch_plan_mismatch";
+    const hit = { kind, rank: 1, attempt: 7, step: 2, category: "grouping", planned: 2, observed: 1, unit: "microbatches",
+      reason: "the update holds fewer microbatches than planned, and its pass went on" };
+    equal(L.classOf(hit), "invariant");
+    check(L.seriesFor(hit).none, "counts are no series");
+    const said = [[hit, ["grouping", "step 2", "rank 1", "1 microbatches", "2 planned", hit.reason]],
+      [{ ...hit, category: "units", planned: 8, observed: 6, unit: "rows" }, ["units", "6 rows", "8 planned"]],
+      [{ ...hit, category: "total_updates", planned: 5, observed: 6, unit: "updates" }, ["total updates", "6 attempted updates", "5 planned"]],
+      [{ ...hit, category: "plan_inconsistent", planned: 5, observed: 9, unit: "updates" }, ["9 attempted updates before the session", "5 planned in all"]],
+      [{ ...hit, rank: undefined, ranks: [0, 1], category: "units", planned: 16, observed: 14, unit: "rows" }, ["across the job", "14 rows"]]];
+    for (const [incident, words] of said) {
+      const sentence = L.incidentSentence(incident);
+      for (const word of words) check(sentence.includes(word), word + " in: " + sentence);
+      check(!sentence.includes("applied"), "attempted is not applied");
+    }
+    check(L.incidentSentence({ ...hit, reason: "<b>x</b>" }).includes("<b>x</b>"), "a run's text stays text");
+  },
+  "a batch plan that waits is never clear, and a fired one still names what was not compared"() {
+    const kind = "batch_plan_mismatch";
+    const states = { grouping: "matched", units: "matched", total_updates: "pending", plan_inconsistent: "matched" };
+    const waiting = { rank: 0, attempt: 1, last_step: 3, not_checked: [],
+      kind_checks: { [kind]: { value: "checked", records: 4, records_needed: 9, enough_history: false, categories: states, pending: ["total_updates"] } },
+      batch_plan: { categories: { total_updates: { state: "pending", waits_for: "batch_plan_incomplete_trace" } } } };
+    let parts = L.checkedParts([waiting], []);
+    equal(parts.clear, []);
+    equal(parts.notChecked[0].value, "not_finished");
+    check(parts.notChecked[0].reason.includes("total updates not finished: waits for the rest of the planned attempted updates"), parts.notChecked[0].reason);
+    const bare = { rank: 0, kind_checks: { [kind]: { value: "checked", enough_history: false } } };
+    equal(L.checkedParts([bare], []).clear, []);
+    const settled = { rank: 0, kind_checks: { [kind]: { value: "checked", enough_history: true, categories: { ...states, total_updates: "matched" } } } };
+    equal(L.checkedParts([settled], []).clear, [kind]);
+    equal(L.checkedParts([settled, waiting], []).clear, []);
+    equal(L.checkedParts([{ rank: 0, kind_checks: { [kind]: { value: "not_configured", needs: "a batch plan" } } }], []).notChecked[0].reason, "needs a batch plan");
+    const gap = { check: "batch_units_unknown", kinds: [kind], category: "units", step: 1, reason: "the update has a training microbatch whose rows nothing states" };
+    const mixed = { ...waiting, not_checked: [gap], kind_checks: { [kind]: { ...waiting.kind_checks[kind], value: "unavailable" } } };
+    parts = L.checkedParts([mixed], []);
+    for (const word of ["units not compared", "at step 1", "total updates not finished"]) check(parts.notChecked[0].reason.includes(word), word);
+    const hit = { kind, rank: 0, step: 2, category: "grouping", planned: 2, observed: 1, unit: "microbatches" };
+    const fired = L.checkedParts([mixed], [hit]).fired[0];
+    for (const word of ["units not compared", "total updates not finished"]) check(fired.reason.includes(word), word);
+  },
+  "the comparison across ranks settles the units of a job's plan, or says why not"() {
+    const kind = "batch_plan_mismatch";
+    const reports = [0, 1].map((rank) => ({ rank, attempt: rank + 1, last_step: 2, not_checked: [],
+      kind_checks: { [kind]: { value: "checked", enough_history: false, categories: { units: "pending" }, pending: ["units"] } },
+      batch_plan: { categories: { units: { state: "pending", waits_for: "batch_ranks_missing" } } } }));
+    const result = { v: 1, scope: "job", launches: [], not_checked: [], incidents: [], check: { value: "checked", records: 3, pending: [] },
+      categories: { units: { state: "matched" }, plan_inconsistent: { state: "matched" } } };
+    const status = (batch_plan, more = {}) => ({ replica: { made_with: { batch_plan: 1 }, covers: { 0: [1, 2], 1: [2, 2] }, batch_plan, ...more } });
+    check(L.checkedParts(reports, []).notChecked[0].reason.includes("every rank's records"), "waits without the job's comparison");
+    equal(L.checkedParts(reports, [], status(result)).clear, [kind]);
+    for (const stale of [{ made_with: {} }, { waiting: { 0: "part" } }, { remake_pending: true }, { covers: { 0: [1, 2], 1: [2, 1] } }]) {
+      equal(L.checkedParts(reports, [], status(result, stale)).clear, []);
+    }
+    const open = { ...result, categories: { ...result.categories, units: { state: "pending", waits_for: "batch_ranks_missing" } } };
+    equal(L.checkedParts(reports, [], status(open)).notChecked[0].value, "not_finished");
+    const gap = { check: "batch_ranks_missing", kinds: [kind], category: "units", step: 1, ranks: [1], reason: "an update lacks a rank of the job" };
+    const missing = L.checkedParts(reports, [], status({ ...result, not_checked: [gap], check: { value: "unavailable" } })).notChecked[0];
+    equal(missing.value, "unavailable");
+    check(missing.reason.includes("rank 1"), missing.reason);
+    const hit = { kind, category: "units", step: 1, ranks: [0, 1], planned: 16, observed: 14, unit: "rows", reason: "fewer" };
+    equal(L.mergeIncidents([], status({ ...result, incidents: [hit] }), reports), [hit]);
+    equal(L.mergeIncidents([], status({ ...result, incidents: [hit] }, { remake_pending: true }), reports), []);
+    check(L.incidentSentence({ kind, category: "plan_inconsistent", step: 0, ranks: [0, 1], reason: "the ranks declare different plans" })
+      .includes("contradicted at step 0 across the job (the ranks declare different plans)"), "ranks that disagree");
+  },
+  "every category of one rank is listed, and the server keeping one of them disputes nothing"() {
+    const kind = "batch_plan_mismatch";
+    const early = { kind, rank: 0, step: 1, category: "grouping", planned: 2, observed: 1, unit: "microbatches" };
+    const over = { ...early, step: 3, category: "total_updates", planned: 3, observed: 4, unit: "updates" };
+    const same = { ...early, category: "units", planned: 8, observed: 4, unit: "rows" };
+    const summary = { ranks: [{ rank: 0, report: { incidents: 1 } }], incidents: { invariant: 1 }, first_incident: { rank: 0, kind, step: 1 } };
+    const evidence = L.incidentEvidence({ incidents: [early] }, summary, {}, [{ rank: 0, incidents: [early, same, over] }]);
+    equal(evidence.incidents.map((i) => i.category).sort(), ["grouping", "total_updates", "units"]);
+    equal(evidence.pending, false);
+    equal(evidence.disputed, []);
+    equal(new Set(L.incidentKeys(evidence.incidents)).size, 3);
+    const moved = L.incidentEvidence({ incidents: [early] }, summary, {}, [{ rank: 0, incidents: [{ ...early, step: 2 }] }]);
+    equal(moved.disputed, [0]);
+  },
+
   "loss_verdict_uses_only_the_backward_source"() {
     const hit = { kind: "non_finite", step: 1, training_loss: { name: "<b>objective</b>", value: "-inf" } };
     check(L.seriesFor(hit).none, "loss has no gradient or logged scalar series");

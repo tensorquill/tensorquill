@@ -914,6 +914,8 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
         return (f"{incident['name']} at step {incident['step']} used {incident['observed']}, "
                 f"expected {incident['expected']} for {incident['objective']} ({incident['rank_reduction']}, "
                 f"{incident['target_count']} targets, tolerance {incident['tolerance']})")
+    if kind == "batch_plan_mismatch":
+        return _batch_plan_text(incident)
     if kind == "non_finite":
         parts = [*incident.get("layers", ()), *incident.get("gradients", ())]
         if isinstance(loss := incident.get("training_loss"), Mapping):
@@ -1099,6 +1101,71 @@ def partial_reason_lines(evidence: Mapping[str, Any], entries: Iterable[Mapping[
             " session.watch_loader, to have it looked for)"]
 
 
+def _batch_plan_text(incident: Mapping[str, Any]) -> str:
+    """One category of `batch_plan_mismatch` as a sentence: what was planned against what was seen, in its unit. An update
+    is always an attempted one here: what became of it is the evidence's `batch_plan.updates`."""
+    category, step = incident.get("category"), incident.get("step")
+    planned, observed, unit = incident.get("planned"), incident.get("observed"), incident.get("unit")
+    where = "across the job" if isinstance(incident.get("ranks"), list) else f"on rank {incident.get('rank')}"
+    numbers = type(planned) is int and type(observed) is int
+    if category == "total_updates" and numbers:
+        text = f"Batch plan, total updates, at step {step} {where}: {observed} attempted updates, {planned} planned"
+    elif category == "plan_inconsistent" and numbers:
+        text = (f"Batch plan contradicted at step {step} {where}: {observed} attempted updates before the session,"
+                f" {planned} planned in all")
+    elif category == "plan_inconsistent":
+        text = f"Batch plan contradicted at step {step} {where}"
+    else:
+        text = f"Batch plan, {category}, at step {step} {where}: {observed} {unit} in the update, {planned} planned"
+    affected = incident.get("affected_updates")
+    more = (f"; {affected} attempted updates affected"
+            if category in ("grouping", "units") and type(affected) is int and affected > 1 else "")
+    return f"{text} ({incident.get('reason')}){more}"
+
+
+BATCH_PLAN_WAITS = {
+    "batch_pass_unknown": "a later microbatch, or the end of the pass, to say whether the short last group may be",
+    "batch_plan_incomplete_trace": "the rest of the planned attempted updates, or a verified clean end of the run",
+    "batch_ranks_missing": "every rank's records, since the plan is the whole job's",
+}
+
+
+def _batch_plan_lines(evidence: Mapping[str, Any]) -> list[str]:
+    """What became of each declared category of a batch plan, a line for the ranks that read the same: `checked` alone
+    would hide a category still waiting, or one that could not be compared beside one that was."""
+    lines: dict[str, list[Any]] = {}
+    across = isinstance(own := evidence.get("batch_plan"), Mapping) and "launches" in own
+    for entry in [evidence, *evidence.get("batch_plan_by_rank", ())]:
+        block = entry.get("batch_plan")
+        categories = block.get("categories") if isinstance(block, Mapping) else None
+        if not isinstance(categories, Mapping):
+            continue
+        said = []
+        for category, found in categories.items():
+            state = found.get("state") if isinstance(found, Mapping) else None
+            if state in (None, "not_declared"):
+                continue
+            if across and "launches" not in block and found.get("waits_for") == "batch_ranks_missing":
+                continue  # the comparison across ranks, on its own line, says it
+            text = f"{str(category).replace('_', ' ')} {state}"
+            if state == "pending":
+                text += f", waiting for {BATCH_PLAN_WAITS.get(found.get('waits_for'), found.get('waits_for'))}"
+            if codes := found.get("not_checked"):
+                text += f" ({', '.join(map(str, codes))})"
+            said.append(text)
+        updates = block.get("updates")
+        if isinstance(updates, Mapping) and updates.get("attempted") is not None:
+            planned = f" of {updates['planned']} planned" if updates.get("planned") is not None else ""
+            before = f", {updates['before_session']} of them before the session" if updates.get("before_session") else ""
+            said.append(f"{updates['attempted']} attempted updates{planned}{before}; of the {updates.get('recorded')} "
+                        f"recorded, {updates.get('applied')} applied, {updates.get('skipped')} skipped, "
+                        f"{updates.get('partly_skipped')} partly skipped, {updates.get('unknown')} not known")
+        if said:
+            lines.setdefault("; ".join(said), []).append("job" if "launches" in block else entry.get("rank"))
+    return [f"Batch plan{' across the job' if ranks == ['job'] else '' if None in ranks else ' ' + _ev_all_ranks._on_ranks(ranks)}: {text}"
+            for text, ranks in lines.items()]
+
+
 def _weighting_lines(evidence):
     lines = []
     for entry in [evidence, *evidence.get("loss_weighting_by_rank", ())]:
@@ -1180,6 +1247,8 @@ def _check_label(item):
     kinds = item.get("kinds")
     if isinstance(code, str) and code.startswith("packed_") and isinstance(kinds, list) and len(kinds) == 1:
         return f"{code}, {kinds[0]}"
+    if isinstance(category := item.get("category"), str):
+        return f"{code}, {category}"
     return code
 
 
@@ -1253,6 +1322,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
         if item["check"] != "resume_lr"
     ]
     notes += _weighting_lines(evidence)
+    notes += _batch_plan_lines(evidence)
     notes += _later_losses(evidence)
     notes += partial_reason_lines(evidence)
     if isinstance(evidence.get("slices"), Mapping) and evidence["slices"].get("words"):
@@ -1497,6 +1567,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
     lines += [f"Not checked {_ev_all_ranks._on_ranks(ranks)} ({_check_label(item)}): {item.get('reason')}"
               for item, ranks in rank_not_checked(evidence) if item.get("check") != "resume_lr"]
     lines += _weighting_lines(evidence)
+    lines += _batch_plan_lines(evidence)
     lines += _later_losses(evidence)
     lines += partial_reason_lines(evidence, [item for item, _ in rank_not_checked(evidence)])
     lines += _source_lines(evidence)

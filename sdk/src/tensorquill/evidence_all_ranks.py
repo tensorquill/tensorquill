@@ -36,6 +36,8 @@ from . import evidence_checks as _ev_checks
 from . import evidence_status as _ev_status
 from . import evidence_replica as _ev_replica
 from . import evidence_loss as _ev_loss
+from . import evidence_batch as _ev_batch
+from . import evidence_batch_ranks as _ev_batch_ranks
 from . import evidence_whole as _ev_whole
 
 
@@ -160,6 +162,8 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
         parts = [incident.get("confirmed_step"), [r.get("router") for r in incident.get("routers") or ()]]
     elif kind == "loss_weighting_mismatch":
         parts = [incident.get("name"), incident.get("objective"), incident.get("rank_reduction")]
+    elif kind == "batch_plan_mismatch":
+        parts = [incident.get("category"), incident.get("unit")]
     elif kind == "non_finite":
         parts = [list(incident.get("layers") or ()), list(incident.get("gradients") or ())]
         if isinstance(loss := incident.get("training_loss"), Mapping):
@@ -842,6 +846,7 @@ def combine_rank_evidence(
         combined["kind_checks"] = checks
         _ev_checks._cross_unread_not_checked({"duplicate_batches": checks["duplicate_batches"]}, not_checked)
     replica_records = None if replica_records is None else list(replica_records)
+    batch_plan = None
     if replica_records is not None:
         listed = [dict(r) for r in replica_records]
         if any("loss_weighting" in r for r in listed):
@@ -853,6 +858,12 @@ def combine_rank_evidence(
                     sources[packet["rank"]][1].append(packet)
             aligned = _ev_loss.Alignment().update(sources)
             _fold_weighting(combined, _ev_checks.weighting_report(aligned), not_checked)
+        if any(_ev_batch_ranks.carries(r) for r in listed):
+            training, _ = _ev_records.set_apart_scalars(_ev_records.in_attempt_order(listed, attempt_order or {}))
+            held = _ev_batch_ranks.of_records(training, _ev_records.resolve_attempts(training, order=attempt_order))
+            over = {n for n, own in per_rank.items() if _ev_batch.verified_end(own.get("run_end"), None, None)} | set(named)
+            batch_plan = _ev_batch_ranks.BatchRanks().update(
+                {rank: (0, held.get(rank) if rank in per_rank else None) for rank in set(per_rank) | set(unknown)}, over)
         if any(_ev_replica._observation(r) is not None for r in listed):
             result, details = _ev_replica._replica_judged(listed, drift_tolerance, attempt_order)
             _ev_replica._fold_replica(combined, _ev_replica._replica_object(result, drift_tolerance), None, run_incidents, not_checked, details)
@@ -862,6 +873,8 @@ def combine_rank_evidence(
                  for rank, own in per_rank.items() if (d := own.get("detection")) and d.get("state") == "current"}
         if len(marks) == len(per_rank):
             _stored_weighting(combined, marks, not_checked)
+        batch_plan = _stored_batch_plan(combined, marks if len(marks) == len(per_rank) else {})
+    _fold_batch_plan(combined, batch_plan, not_checked)
     _ev_checks._cross_unread_not_checked({"replica_drift": (combined.get("kind_checks") or {}).get("replica_drift")}, not_checked)
     if replica_records is not None:
         _fold_activation(combined, activation_across_ranks(replica_records, attempt_order=attempt_order), run_incidents,
@@ -946,6 +959,62 @@ def _fold_weighting(evidence, result, not_checked):
         if other:
             check.update(value="unavailable", check=other["check"], reason=other["reason"])
         checks[_ev_loss.KIND] = check
+
+
+def _stored_batch_plan(evidence: dict[str, Any], marks: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The judge's comparison of the batch plan across ranks, taken out of the view's `replica`, when it covers just the
+    reports the view is made of; else None."""
+    replica = evidence.get("replica") or {}
+    found, made = replica.pop("batch_plan", None), replica.get("made_with")
+    if (not marks or replica.get("covers") != marks or not isinstance(made, Mapping) or made.get("batch_plan") != 1
+            or any(replica.get(key) for key in ("waiting", "not_made", "remake_pending"))):
+        return None
+    return _ev_batch_ranks.stored(found)
+
+
+def _fold_batch_plan(evidence: dict[str, Any], result: Mapping[str, Any] | None, not_checked: list[dict[str, Any]]) -> None:
+    """Put the batch plan across ranks into an all-ranks evidence: the comparison under `batch_plan`, its incidents among
+    the run's, and one kind check whose `categories` are the worst of the ranks' own and the job's. The job's comparison
+    settles the `units` a rank leaves waiting for the others; without it they stay pending."""
+    blocks = {row["rank"]: row["batch_plan"]["categories"] for row in evidence.get("batch_plan_by_rank", ())
+              if isinstance(row["batch_plan"].get("categories"), Mapping)}
+    if result is not None:
+        evidence["batch_plan"] = {key: copy.deepcopy(result[key]) for key in ("scope", "launches", "launches_omitted", "categories")
+                                  if key in result}
+        evidence["run_incidents"].extend(copy.deepcopy(result["incidents"]))
+        not_checked.extend(result["not_checked"])
+        if result["not_checked"] and "ranks" not in evidence:
+            evidence.setdefault("not_checked", []).extend(result["not_checked"])
+    checks = evidence.get("kind_checks") or {}
+    if _ev_batch.KIND not in checks or not (blocks or result):
+        return
+    states: dict[str, list[str]] = {category: [] for category in _ev_batch.CATEGORIES}
+    waiting = []
+    for rank, categories in sorted(blocks.items()):
+        for category in _ev_batch.CATEGORIES:
+            found = categories.get(category)
+            state = found.get("state") if isinstance(found, Mapping) else None
+            if state not in _ev_batch_ranks.SEVERITY:
+                continue
+            if state == "pending" and found.get("waits_for") == _ev_batch.RANKS_MISSING and result is not None:
+                continue
+            states[category].append(state)
+            if state == "pending" and rank not in waiting:
+                waiting.append(rank)
+    across = result["categories"] if result is not None else {}
+    for category, found in across.items():
+        states[category].append(found["state"])
+    merged = {category: _ev_batch_ranks.worst(held) for category, held in states.items()}
+    pending = [category for category, state in merged.items() if state == "pending"]
+    short = bool(waiting) or any(found["state"] == "pending" for found in across.values())
+    check = {key: value for key, value in checks[_ev_batch.KIND].items() if key != "not_enough_history_ranks"}
+    if not short and isinstance(check.get("records"), int):
+        check["records_needed"] = 1
+    check.update(enough_history=not short, categories=merged, **({"pending": pending} if pending else {}),
+                 **({"not_enough_history_ranks": waiting} if waiting else {}))
+    if result is not None and result["not_checked"] and check["value"] != "unavailable":
+        check.update(value="unavailable", check=result["not_checked"][0]["check"], reason=result["not_checked"][0]["reason"])
+    checks[_ev_batch.KIND] = check
 
 
 def activation_across_ranks(
@@ -1042,7 +1111,8 @@ def _skipped_updates_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
 #: The blocks of one rank's evidence or report that say how its observations were made, or what
 #: they measured, carried into the all-ranks view as `<block>_by_rank` (WAVE_AF_CONTRACT.md,
 #: section 2, EV-04): each rank's are its own, so they are not added up or merged.
-RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting")
+RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
+               "batch_plan")
 
 
 def _rank_blocks(found: Mapping[int, Mapping[str, Any]]) -> dict[str, list[dict[str, Any]]]:
@@ -1348,6 +1418,7 @@ def _all_ranks_evidence(
                      replica=found)
     marks = {str(n): [looks[n]["report"].get("attempt"), looks[n]["report"].get("last_step")] for n in counted}
     _stored_weighting(evidence, marks, not_checked)
+    _fold_batch_plan(evidence, _stored_batch_plan(evidence, marks), not_checked)
     _ev_whole.fold_whole(evidence, status)
     _ev_kinds.with_classes(run_incidents)
     if not_checked:

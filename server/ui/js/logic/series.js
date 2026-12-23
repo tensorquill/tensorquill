@@ -1,5 +1,5 @@
 import { finite, formatNumber, formatStep, trimZeros } from "./words.js";
-import { kindWords, PACKED_KINDS } from "./kinds.js";
+import { kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { locate } from "./incidents.js";
 
 const NOT_A_SERIES = {
@@ -79,6 +79,7 @@ export function seriesFor(incident, stepRow) {
     if (found) return { kind: "layer", name: found.module + ".zero_frac", label: "Share of zero activations of " + found.module, rule: null };
   }
   if (kind === "loss_weighting_mismatch") return { none: "The comparison uses the declared objective and independent totals." };
+  if (kind === PLAN_KIND) return { none: "This kind compares the declared batch plan with the training batches counted, not a series of numbers." };
   if (kind === "non_finite") {
     const gradient = Array.isArray(incident.gradients) && typeof incident.gradients[0] === "string" ? incident.gradients[0] : null;
     if (gradient === "<total>") return { kind: "grad_norm", label: "Total gradient norm", rule: null };

@@ -1,6 +1,6 @@
 import { formatNumber, formatStep, joinWords, plural, stepText } from "./words.js";
-import { classOf, kindWords, PACKED_KINDS } from "./kinds.js";
-import { currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
+import { classOf, kindWords, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
+import { currentPlan, currentWeighting, firstStepRank, reportMatchesAttempt } from "./reports.js";
 import { neverConnected, stateWords } from "./ranks.js";
 
 function numbers(values) {
@@ -69,6 +69,7 @@ export function incidentSentence(incident) {
     return capSentence(incident.objective + " at step " + formatStep(incident.step) + " used " + incident.observed +
       ", expected " + incident.expected + " with tolerance " + incident.tolerance + " for " + incident.name);
   }
+  if (incident.kind === PLAN_KIND) return capSentence(planSentence(incident));
   if (incident.kind === "non_finite" && incident.training_loss) {
     const loss = incident.training_loss;
     return capSentence("Non-finite training loss " + loss.name + " = " + loss.value + " at step " + formatStep(incident.step) +
@@ -83,6 +84,23 @@ export function incidentSentence(incident) {
   const ranks = typeof incident.rank === "number" ? "" : rankText(incident);
   return kindWords(incident.kind) + " at " + stepText(span.first, span.last) + (where ? " in " + locationText(where) : "") +
     (ranks ? " on " + ranks : "") + ".";
+}
+
+// An update is an attempted one here: whether it was applied is told by the report's own counts, never by this sentence.
+function planSentence(incident) {
+  const where = " at step " + formatStep(incident.step) + (typeof incident.rank === "number" ? " on rank " + incident.rank : " across the job");
+  const reason = typeof incident.reason === "string" && incident.reason ? " (" + incident.reason + ")" : "";
+  const counted = Number.isFinite(incident.planned) && Number.isFinite(incident.observed);
+  if (incident.category === "plan_inconsistent") {
+    return "Batch plan contradicted" + where + (counted ? ": " + formatStep(incident.observed) + " attempted updates before the session, " +
+      formatStep(incident.planned) + " planned in all" : "") + reason;
+  }
+  if (!counted) return kindWords(PLAN_KIND) + where + reason;
+  if (incident.category === "total_updates") {
+    return "Batch plan, total updates," + where + ": " + formatStep(incident.observed) + " attempted updates, " + formatStep(incident.planned) + " planned" + reason;
+  }
+  return "Batch plan, " + incident.category + "," + where + ": " + formatStep(incident.observed) + " " + incident.unit + " in the update, " +
+    formatStep(incident.planned) + " planned" + reason;
 }
 
 export const LIVENESS_KINDS = ["job_stalled", "rank_silent"];
@@ -234,15 +252,16 @@ function rankOf(incident) {
 const CLASS_RANK = { invariant: 0, anomaly: 1, observation: 2, unknown: 3 };
 
 // The incidents read and each report may have been served at different times.
-// The server keeps the first incident of each kind on each rank.
+// The server keeps the first incident of each kind on each rank, so the other categories of a batch plan are taken from the
+// rank's own report, and the two reads do not disagree for it.
 export function incidentEvidence(listed, summary, status, reports) {
   const rows = Array.isArray(listed?.incidents) ? listed.incidents.slice() : [];
-  const key = (rank, kind) => rank + ":" + kind;
-  const byKind = new Map(rows.map((row) => [key(row.rank, row.kind), row]));
+  const key = (rank, { kind, category }) => rank + ":" + kind + (kind === PLAN_KIND && category ? ":" + category : "");
+  const byKind = new Map(rows.map((row) => [key(row.rank, row), row]));
   const counts = new Map();
   for (const row of rows) counts.set(row.rank, (counts.get(row.rank) || 0) + 1);
   const first = summary.first_incident;
-  let pending = Boolean(first && byKind.get(key(first.rank, first.kind))?.step !== first.step) ||
+  let pending = Boolean(first && rows.find((row) => row.rank === first.rank && row.kind === first.kind)?.step !== first.step) ||
     (summary.incidents && Object.values(summary.incidents).reduce((a, b) => a + b, 0) !== rows.length) ||
     (summary.ranks || []).some(({ rank, report }) => Number.isFinite(report?.incidents) && report.incidents !== (counts.get(rank) || 0));
   // The ranks whose report names an incident that the list does not give at that step: one of the two reads is the older.
@@ -250,10 +269,13 @@ export function incidentEvidence(listed, summary, status, reports) {
   for (const report of reports) {
     const seen = new Set();
     for (const incident of Array.isArray(report.incidents) ? report.incidents : []) {
-      if (typeof incident?.kind !== "string" || seen.has(incident.kind) || (incident.rank ?? report.rank) !== report.rank) continue;
-      seen.add(incident.kind);
-      const found = byKind.get(key(report.rank, incident.kind));
-      if (!found || found.step !== incident.step) disputed.add(report.rank);
+      if (typeof incident?.kind !== "string" || (incident.rank ?? report.rank) !== report.rank) continue;
+      const own = key(report.rank, incident);
+      if (seen.has(own)) continue;
+      const later = incident.kind === PLAN_KIND && seen.has(incident.kind);
+      seen.add(own).add(incident.kind);
+      const found = byKind.get(own);
+      if (found ? found.step !== incident.step : !later) disputed.add(report.rank);
       if (!found) rows.push({ ...incident, rank: report.rank });
     }
   }
@@ -285,6 +307,7 @@ export function mergeIncidents(rankIncidents, status, reports) {
     const replica = status.replica;
     if (replica && typeof replica === "object") {
       more(currentWeighting(status, reports)?.incidents, "loss_weighting_mismatch");
+      more(currentPlan(status, reports)?.incidents, PLAN_KIND);
       more(replica.replica_drift, "replica_drift");
       if (replica.probe && typeof replica.probe === "object") more(replica.probe.incidents, "replica_activation_mismatch");
     }
@@ -333,7 +356,7 @@ function addressKey(incident) {
       if (expert && typeof expert === "object") names.add(String(expert.router || expert.layer || "") + "#" + String(expert.expert));
     }
   }
-  for (const key of ["layer", "reason", "epoch"]) {
+  for (const key of ["layer", "category", "reason", "epoch"]) {
     if (typeof incident[key] === "number" || typeof incident[key] === "string") names.add(key + "=" + incident[key]);
   }
   const sorted = [...names].sort();

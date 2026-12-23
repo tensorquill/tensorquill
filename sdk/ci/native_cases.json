@@ -22,6 +22,7 @@
     "tensorquill-server catalog::tests::a_build_that_has_listed_nothing_yet_does_not_answer_for_a_run_an_event_named",
     "tensorquill-server catalog::tests::a_put_the_store_refuses_offers_nothing",
     "tensorquill-server catalog::tests::a_put_with_no_room_for_its_event_still_stores_and_returns",
+    "tensorquill-server catalog::tests::a_rank_s_incidents_of_one_kind_are_kept_a_category_each",
     "tensorquill-server catalog::tests::a_resync_leaves_nothing_the_store_no_longer_holds",
     "tensorquill-server catalog::tests::a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_servers_rows",
     "tensorquill-server catalog::tests::a_run_listed_for_a_resync_is_read_again_at_the_next_tick",
@@ -233,6 +234,8 @@
     "tensorquill-server watchdog::reconnecting_tests::three_ranks_one_held_one_healthy_drop_and_one_stepping",
     "tensorquill-server watchdog::reconnecting_tests::when_the_grace_period_ends_the_rank_is_lost_and_its_severity_has_not_gone_down",
     "tensorquill-server watchdog::reconnecting_tests::with_every_other_rank_finished_a_killed_critical_rank_leaves_the_job_stalled",
+    "tensorquill-server watchdog::run_state::batch_plan_tests::a_status_without_the_batch_plan_reads_as_before",
+    "tensorquill-server watchdog::run_state::batch_plan_tests::the_batch_plan_across_ranks_counts_only_when_it_covers_the_reports",
     "tensorquill-server watchdog::tests::a_clean_end_is_finished_and_a_dropped_stream_becomes_lost",
     "tensorquill-server watchdog::tests::a_critical_time_below_three_silence_thresholds_waits_for_them",
     "tensorquill-server watchdog::tests::a_declared_pause_before_the_first_batch_is_a_pause",
@@ -1277,6 +1280,7 @@
     "catalog::tests::a_build_that_has_listed_nothing_yet_does_not_answer_for_a_run_an_event_named",
     "catalog::tests::a_put_the_store_refuses_offers_nothing",
     "catalog::tests::a_put_with_no_room_for_its_event_still_stores_and_returns",
+    "catalog::tests::a_rank_s_incidents_of_one_kind_are_kept_a_category_each",
     "catalog::tests::a_resync_leaves_nothing_the_store_no_longer_holds",
     "catalog::tests::a_resync_that_has_listed_nothing_yet_does_not_answer_from_the_last_servers_rows",
     "catalog::tests::a_run_listed_for_a_resync_is_read_again_at_the_next_tick",
@@ -1487,6 +1491,8 @@
     "watchdog::reconnecting_tests::three_ranks_one_held_one_healthy_drop_and_one_stepping",
     "watchdog::reconnecting_tests::when_the_grace_period_ends_the_rank_is_lost_and_its_severity_has_not_gone_down",
     "watchdog::reconnecting_tests::with_every_other_rank_finished_a_killed_critical_rank_leaves_the_job_stalled",
+    "watchdog::run_state::batch_plan_tests::a_status_without_the_batch_plan_reads_as_before",
+    "watchdog::run_state::batch_plan_tests::the_batch_plan_across_ranks_counts_only_when_it_covers_the_reports",
     "watchdog::tests::a_clean_end_is_finished_and_a_dropped_stream_becomes_lost",
     "watchdog::tests::a_critical_time_below_three_silence_thresholds_waits_for_them",
     "watchdog::tests::a_declared_pause_before_the_first_batch_is_a_pause",
@@ -1826,6 +1832,10 @@
     "a new comparison mark extends the wait only until ten minutes without progress",
     "a comparison of other steps or attempts cannot stand in for unread reports",
     "a report that changed between reads cannot clear the list until it matches the summary",
-    "the first look at ranks agrees with the run's active expiry even when the clocks disagree"
+    "the first look at ranks agrees with the run's active expiry even when the clocks disagree",
+    "a batch plan says each category's numbers and calls no attempted update applied",
+    "a batch plan that waits is never clear, and a fired one still names what was not compared",
+    "every category of one rank is listed, and the server keeping one of them disputes nothing",
+    "the comparison across ranks settles the units of a job's plan, or says why not"
   ]
 }

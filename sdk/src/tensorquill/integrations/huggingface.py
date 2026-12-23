@@ -24,6 +24,7 @@ from transformers.trainer_callback import CallbackHandler
 from .. import environment, router_registry as _router_registry
 from .accelerator import Watch, watch_accelerator
 from ._progress import read_progress, save_progress
+from .._batch_plan import BatchNote, pass_length, rows_of
 from ..capture_options import RestoredProgress
 from ..capture import Session, init
 from ..data import (
@@ -241,7 +242,8 @@ class TensorQuillCallback(TrainerCallback):
             self._copies = max(1, sum(cb is self for cb in self._trainer.callback_handler.callbacks))
         except Exception:
             self._copies = 1
-        if (self.batch_stats or self.batch_refs or self.reply_endings is not None) and self._trainer is not None:
+        if ((self.batch_stats or self.batch_refs or self.reply_endings is not None
+             or kwargs.get("batch_plan") is not None) and self._trainer is not None):
             start_epoch, skip_batches = _resume_position(args, state, given, resume_state)
             self._batch_watch = _TrainerBatchWatch(
                 self.session,
@@ -913,6 +915,9 @@ class _TrainerBatchWatch:
         self._pending_order: collections.deque[int] = collections.deque()
         self._pass_of: Callable[[], Any] | None = None
         self._pass_sampler_epoch: Any = None
+        self._plan = getattr(session, "_batch_plan", None)
+        self._pass_key: str | None = None
+        self._length = pass_length(train_dataloader) if self._plan is not None else None
 
         self._sampler_target: Any = None
         self._tap: Any = None
@@ -942,7 +947,7 @@ class _TrainerBatchWatch:
                 try:
                     if isinstance(result, tuple) and len(result) >= 1 and isinstance(result[0], list):
                         if watch._trainer is not None:
-                            watch._on_batch_samples(result[0])
+                            watch._on_batch_samples(result[0], num_batches)
                 except Exception:  # noqa: BLE001
                     pass
                 return result
@@ -980,6 +985,8 @@ class _TrainerBatchWatch:
         if self._pass_of is not None and self._pass_of() is epoch_iterator:
             return
         self._pass_sampler_epoch = None
+        if self._plan is not None:
+            self._pass_key = self._plan.new_pass()
         try:
             self._pass_of = weakref.ref(epoch_iterator)
         except TypeError:
@@ -991,13 +998,19 @@ class _TrainerBatchWatch:
             return self._ids(batch)
         return self._tap.pop_indices() if self._tap is not None else None
 
-    def _on_batch_samples(self, batch_samples: list[Any]) -> None:
+    def _on_batch_samples(self, batch_samples: list[Any], asked: Any = None) -> None:
+        """Pair the fetched microbatches with their indices. A fetch that gave fewer than it was `asked` for found the
+        loader exhausted, so its last microbatch is the pass's last, or the one trained before it if it gave none."""
         if self._epoch < 0:
             self.on_epoch_begin()
+        exhausted = isinstance(asked, int) and len(batch_samples) < asked
+        if self._plan is not None and exhausted and not batch_samples and self._pass_key is not None:
+            held = self._session._data_step
+            self._plan.pass_ended(self._pass_key, held.groups if held is not None else None)
         while len(self._pending_order) > 512:
             old = self._pending_order.popleft()
             self._pending.pop(old, None)
-        for batch in batch_samples:
+        for at, batch in enumerate(batch_samples, 1):
             indices = self._pop_indices(batch)
             bidx = self._batch_index
             self._batch_index += 1
@@ -1023,6 +1036,7 @@ class _TrainerBatchWatch:
                 ),
                 "stats": stats,
                 "reply": reply,
+                "end": self._batch_index == self._length or (exhausted and at == len(batch_samples)),
             }
             self._pending_order.append(key)
 
@@ -1064,6 +1078,8 @@ class _TrainerBatchWatch:
             batch_index=bidx,
             dataset=self._dataset,
             reply_counts=reply,
+            batch_units=(None if self._plan is None or self._pass_key is None else
+                         BatchNote(self._pass_key, rows_of(inputs), end=meta is not None and meta["end"])),
         )
 
     def close(self) -> None:

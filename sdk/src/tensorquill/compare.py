@@ -198,7 +198,7 @@ def _world_over_cap(manifest: Mapping[str, Any] | None) -> int:
 
 
 def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
-    from .evidence_rank import build_evidence
+    from .evidence_rank import _build_evidence
     from .evidence_status import capture_stopped_in
     from .sink import read_end_marker
 
@@ -243,7 +243,7 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
                                    f"{', '.join(map(str, ranks))}")
     records = [r for r in own if _rank_of(r) == picked]
     ended = read_end_marker(path)
-    evidence = build_evidence(records, run_manifest=run.get("manifest") or {}, records_file=path)
+    evidence = _build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     every = [str(path), *map(str, extra)] if extra else None
     return {
@@ -282,7 +282,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     (`run_ends`), and the ranks whose file could not be read, with why (`unread_ranks`)."""
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES
-    from .evidence_rank import build_evidence
+    from .evidence_rank import _build_evidence
     from .evidence_all_ranks import combine_rank_evidence
     from .sink import read_end_marker
 
@@ -348,8 +348,9 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
             by_rank[number], orders_said[number] = _across_files(list(files_of.values()), [Path(p).name for p in files_of])
     per_rank = {}
     for number, own in sorted(by_rank.items()):
-        per_rank[number] = {**build_evidence(own, run_manifest=run.get("manifest") or {}), "last_step": _last_step(own),
-                            "run_end": read_end_marker(Path(paths[number]))}
+        end = read_end_marker(Path(paths[number]))
+        per_rank[number] = {**_build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end),
+                            "last_step": _last_step(own), "run_end": end}
     combined = combine_rank_evidence(per_rank, unknown_ranks=unknown,
                                      replica_records=[r for n in sorted(by_rank) for r in by_rank[n]])
     last = combined.get("last_step")

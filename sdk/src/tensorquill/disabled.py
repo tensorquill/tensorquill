@@ -138,6 +138,7 @@ class DisabledSession:
         reply_endings: Any = None,
         reply_counts: Mapping[str, Any] | None = None,
         packed: Mapping[str, Any] | None = None,
+        batch_units: Mapping[str, Any] | None = None,
     ) -> None:
         return None
 

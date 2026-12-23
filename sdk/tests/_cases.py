@@ -168,6 +168,7 @@ def cases() -> dict[str, list[dict]]:
     out["no run id and no attempt"] = [{"step": s, "ts": float(s), "grad_norm": wobble(s)} for s in range(30)]
     # The size of the optimizer's update: each branch of its rule, and what could not be read.
     out.update(UPDATE_CASES)
+    out.update(batch_plans())
     # Empty loss mask on one microbatch of a two-microbatch accumulated step (mb 1 still has valid targets).
     out["loss mask empty"] = [
         {
@@ -246,6 +247,23 @@ def frozen_weights_changed() -> list[dict]:
                 "since": 5, "positions_changed": 0, "positions_compared": 32, "norm_changed": True}})
         out.append(r)
     return out
+
+
+def batch_plans() -> dict[str, list[dict]]:
+    """Runs under a declared batch plan: one step taken a microbatch early, and one whose rows were not noted."""
+    from tensorquill import _batch_plan
+
+    def run(counts, held, **plan):
+        plan = _batch_plan.checked_plan(plan)
+        digest = _batch_plan.digest(plan)
+        out = [{"step": s, "ts": float(s), "run_id": "planned", "attempt": 1, "microbatches": n, "batch_units": {
+            "plan": digest, "groups": [{"pass": "loader:1", "n": n, "rows": held and held * n, "examples": None,
+                                        "indices": 4 * n}]}} for s, n in enumerate(counts)]
+        out[0]["batch_plan"] = {"v": 1, "digest": digest, "plan": plan, "world_size": 1, "completed": 0}
+        return out
+
+    return {"batch plan, a step taken early": run([2, 1, 2, 2], 4, microbatches=2, tail="flush", rows=8),
+            "batch plan, rows not noted": run([1, 1, 1], None, rows=4)}
 
 
 CASES = cases()

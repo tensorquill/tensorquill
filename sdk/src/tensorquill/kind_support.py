@@ -269,6 +269,15 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
             ("sdk/VERIFICATION.md", "The declared loss weighting comparison was tested on CPU only."),
         ),
     ),
+    "batch_plan_mismatch": (
+        "cpu",
+        "batch_plan_check.py trains two gloo ranks with accumulation, an uneven tail and a resume, exits 1 unless each "
+        "rank's recorded units and their sum equal its own trace and the planted early step is named, on CPU only",
+        (
+            ("sdk/examples/batch_plan_check.py", "PASS early step"),
+            ("sdk/VERIFICATION.md", "The declared batch plan comparison was tested on CPU only."),
+        ),
+    ),
     "replica_drift": (
         "gpu",
         "replica_check.py (with replica_proof.py) exits 1 unless each planted step raises one replica_drift naming the planted parameter; its control arm passed on two L40S over NCCL at ec089de (Nov 24, 2026)",

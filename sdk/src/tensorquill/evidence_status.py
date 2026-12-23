@@ -362,6 +362,7 @@ def _report_evidence(
         **({"checkpoint_tensors": dict(served)} if isinstance(served := report.get("checkpoint_tensors"), Mapping) else {}),
         **({"resume_position": dict(position)} if isinstance(position := report.get("resume_position"), Mapping) else {}),
         **({"loss_weighting": dict(note)} if isinstance(note := report.get("loss_weighting"), Mapping) else {}),
+        **({"batch_plan": dict(planned)} if isinstance(planned := report.get("batch_plan"), Mapping) else {}),
         **({"training_loss": dict(loss)} if isinstance(loss := report.get("training_loss"), Mapping) else {}),
         **({"resume_config": dict(config)} if isinstance(config := report.get("resume_config"), Mapping) else {}),
         **({"head_trends": dict(heads)} if isinstance(heads := report.get("head_trends"), Mapping) and heads else {}),

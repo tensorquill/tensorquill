@@ -129,6 +129,7 @@ from .readers import _reader_error
 from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
+from ._batch_plan import BatchNote, SessionPlan, add_note, checked_plan, noted
 from .disabled import DisabledSession
 from .capture_stats import (
     STATS, _SEEN, _LOW_PRECISION, LayerFilter, _first_tensor, _PLAIN_TYPES, _compiled_subclass, _output_unread,
@@ -1231,6 +1232,7 @@ class Session:
         self._tensor_serials: Any = ({}, itertools.count(1))
         self._next_step = start_step
         self._resume_position: dict[str, Any] | None = None
+        self._batch_plan: SessionPlan | None = None
         self._training_loss: tuple[str, Any, int, bool] | None = None
         self._loss_weighting: dict[str, Any] | None = None
         self._loss_invalid = self._loss_warned = False
@@ -3252,6 +3254,7 @@ class Session:
         reply_endings: Any = None,
         reply_counts: Mapping[str, Any] | None = None,
         packed: Mapping[str, Any] | None = None,
+        batch_units: Mapping[str, Any] | None = None,
     ) -> None:
         """Note one batch drawn for the step in progress: its sample indices (or ids), which
         are hashed (and stored as a bounded retrievable reference only when `batch_ref=True`),
@@ -3271,6 +3274,13 @@ class Session:
         For packed causal rows, pass `packed={"position_policy": "reset", "lengths": [[3, 2]]}`
         or choose continuous positions. Keep independent lengths or declared independent offsets
         for every row. The packed checks store counts only and never infer attention isolation.
+
+        `batch_units=` says what this microbatch holds, for a session with `init(batch_plan=...)`: `{"rows": 4,
+        "examples": 11, "pass_end": True}`, each key optional. `rows` are its physical rows, read from the shape of a
+        two-dimensional `input_ids` in `batch` when not given; `examples` are the original examples in them, which are
+        never inferred; `pass_end` says it is the last microbatch of its pass over the data, without which a short last
+        group is not known to be legitimate. A value that cannot be read is said once and leaves its unit unknown.
+        Counted in phase `train` alone, and ignored without a plan.
 
         `reply_endings=` (a `tensorquill.reply_endings.ReplyEndings`, opt-in) also counts, in `batch`, each assistant
         reply's ending by whether its terminator is a loss target (row 29, `reply_terminator_masked`), kept on the
@@ -3347,6 +3357,24 @@ class Session:
             if observation is not None:
                 self._data_step.packed.append(observation)
             self._data_step.trained += 1
+            if self._batch_plan is not None:
+                self._note_units(batch_units, indices, batch, epoch)
+
+    def _note_units(self, units: Any, indices: Any, batch: Any, epoch: Any) -> None:
+        """Count one training microbatch against the batch plan. Never raises into training."""
+        plan = self._batch_plan
+        try:
+            note, wrong = noted(units, indices=indices, batch=batch, epoch=epoch)
+        except Exception as error:  # noqa: BLE001
+            if _from_signal_handler(error):
+                raise
+            note, wrong = BatchNote(), f"batch_units could not be read ({type(error).__name__})"
+        add_note(self._data_step.groups, note)
+        plan.last_pass = note.pass_key
+        if wrong is not None and not plan.warned:
+            plan.warned = True
+            _warn(f"TensorQuill: {wrong}. That unit of the microbatch is recorded as unknown; this is said once.",
+                  stacklevel=3)
 
     def watch_loader(
         self,
@@ -3931,6 +3959,17 @@ class Session:
             self._launch_parked = False
             read.go()
         return read
+
+    def _write_plan_launch(self, records: list[dict[str, Any]]) -> None:
+        """The launch, by which the ranks' updates are matched, on the first record written once it is known, and
+        again on a record that writes the plan again. On the writer thread, which does not wait for it."""
+        plan, launch = self._batch_plan, self._launch_for_records()
+        if launch is None:
+            return
+        for record in records:
+            if "batch_units" in record and (not plan.launch_written or "batch_plan" in record):
+                record["batch_units"] = {**record["batch_units"], "launch": launch}
+                plan.launch_written = True
 
     def _launch_for_records(self) -> str | None:
         """The launch the records carry, on the writer thread, which never waits for it: what the
@@ -5987,7 +6026,7 @@ class Session:
             return
         try:
             write_end_marker(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
-                             exception=_exception, _stacklevel=4 if blocks is None else 3)
+                             exception=_exception, last_step=self._written_step, _stacklevel=4 if blocks is None else 3)
         except Exception:  # noqa: BLE001
             pass
 
@@ -6361,6 +6400,9 @@ class Session:
                     record["loss_weighting"] = _weighting_values(amp["loss_weighting"])
                 if "resume_position" in amp:
                     record["resume_position"] = amp["resume_position"]
+                for key in ("batch_plan", "batch_units"):
+                    if key in amp:
+                        record[key] = amp[key]
                 by_scaler = "step_skipped" in amp and bool(amp["step_skipped"])
                 by_caller = bool(amp.get(_CALLER_SKIPPED))
                 flag, skipped_of = amp.get(_OPTIMIZER_SKIPPED), None
@@ -6466,6 +6508,8 @@ class Session:
             if self._slices_written is None or state == "confirmed":
                 self._slices_written = state
                 records[0]["slices"] = {"v": 1, "launch": launch, **self._slice_table}
+        if records and self._batch_plan is not None and self._batch_plan.world_size > 1:
+            self._write_plan_launch(records)
         self._updates_tracker.finish_block(
             records,
             updates=updates,
@@ -6820,6 +6864,7 @@ def init(
     dataset_readers: Any = None,
     checkpoint_readers: Any = None,
     router_readers: Any = None,
+    batch_plan: Mapping[str, Any] | None = None,
 ) -> Session | DisabledSession:
     """Start capturing `model`. Call after `model.to(device)` and before the model's first compiled call.
 
@@ -7212,6 +7257,17 @@ def init(
             True, False, a non-empty string or a list of them raises before anything changes.
         frozen_samples: the positions compared per watched tensor (default 64, from 1 to 4096; every element of a
             smaller tensor).
+        batch_plan: what each update should hold, compared with what was trained as `batch_plan_mismatch`: a mapping
+            with any of `microbatches`, `rows`, `examples` (for each update) and `updates` (in all), and `tail` and
+            `scope`. `updates` counts **attempted** optimizer updates: one the loss scaler or the optimizer skipped
+            counts too. `rows` and `examples` are this rank's; with `scope="job"` they are the whole job's, compared
+            once every rank's records are read together. `tail` says what the loop does with the short last group of a
+            pass and is needed when `microbatches` is above 1: `"flush"` steps on it, `"drop"` discards it, `"carry"`
+            finishes it in the next pass. `start_step`, or the position in `resume_state`, is how many updates were
+            done before this session. A key it does not know, a value of the wrong type, a count below 1 or a missing
+            `tail` raises here, before anything is opened. Without it nothing is recorded for it. It is not filled in
+            from a trainer's own settings. What a microbatch holds is noted by `Session.data` (`batch_units`) and
+            `Session.watch_loader`. Ignored when capture is off.
         enabled: False turns capture off for this session: `init` returns a `DisabledSession`, which has every
             public method and attribute of `Session` and does nothing, and it puts no hook on the model or the
             optimizers, makes no file or folder, starts no thread and opens no stream. Under a process group of
@@ -7251,6 +7307,7 @@ def init(
             _tell(f"TensorQuill: capture is off for this session ({why}): nothing is recorded.")
         return session
     _frozen_options(frozen_check, frozen_samples)
+    plan_given = checked_plan(batch_plan)
     if pinned_flush is not _OMITTED and not isinstance(pinned_flush, bool):
         raise ValueError(f"pinned_flush must be True or False, not {pinned_flush!r}")
     if isinstance(routers, str) and routers != "auto":
@@ -7434,6 +7491,8 @@ def init(
         _undo(undo)
         raise
     session.manifest = run_manifest
+    if plan_given is not None:
+        session._batch_plan = SessionPlan(plan_given, world_size=_world_size(), completed=session.next_step)
     if position:
         session._resume_position = position
         try:

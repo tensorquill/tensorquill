@@ -1,6 +1,6 @@
 import { formatStep, plural, rankList } from "./words.js";
-import { CLASSES, classOf, PACKED_KINDS } from "./kinds.js";
-import { currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
+import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
+import { currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
 
 export function checkedShapes(fired) {
   return { fired: CLASSES.find((cls) => fired.some((entry) => entry.cls === cls)) || "unknown", clear: "clear", off: "not_checked" };
@@ -89,6 +89,43 @@ export function partialReason(check, notChecked, kind) {
   return "";
 }
 
+const PLAN_WAITS = {
+  batch_pass_unknown: "a later microbatch, or the end of the pass, to say whether the short last group may be",
+  batch_plan_incomplete_trace: "the rest of the planned attempted updates, or a verified clean end of the run",
+  batch_ranks_missing: "every rank's records, since the plan is the whole job's",
+};
+
+const planWords = (category) => String(category).replace(/_/g, " ");
+
+// What a rank's report leaves open of a batch plan, a line for each category: one still waiting, and one that could not be compared.
+// `job` is the comparison of every rank, which settles the units of a plan for the whole job.
+function planGaps(report, check, job) {
+  const lines = [];
+  const states = check.categories && typeof check.categories === "object" ? check.categories : {};
+  const blocks = report.batch_plan?.categories || {};
+  const open = Array.isArray(check.pending) ? check.pending.slice() : [];
+  for (const [category, state] of Object.entries(states)) if (state === "pending" && !open.includes(category)) open.push(category);
+  for (const category of open) {
+    const code = blocks[category]?.waits_for;
+    if (code !== "batch_ranks_missing" || !job) lines.push(planWaits(category, code));
+  }
+  if (!open.length && check.value === "checked" && check.enough_history === false) lines.push("not finished: waits for later records");
+  for (const gap of Array.isArray(report.not_checked) ? report.not_checked : []) {
+    if (Array.isArray(gap?.kinds) && gap.kinds.includes(PLAN_KIND)) lines.push(planGap(gap));
+  }
+  return lines;
+}
+
+function planWaits(category, code) {
+  return planWords(category) + " not finished: waits for " + (PLAN_WAITS[code] || "later records");
+}
+
+function planGap(gap) {
+  return (typeof gap.category === "string" ? planWords(gap.category) + " not compared: " : "") + (reasonOf(gap) || String(gap.check)) +
+    (Number.isFinite(gap.step) ? " at step " + formatStep(gap.step) : "") +
+    (Array.isArray(gap.ranks) && gap.ranks.length ? " (" + rankList(gap.ranks) + ")" : "");
+}
+
 export function checkedParts(reports, incidents, status, pending) {
   const result = currentWeighting(status, reports);
   const weighting = result && (result.missing || reports.every(report =>
@@ -104,6 +141,10 @@ export function checkedParts(reports, incidents, status, pending) {
     details.push(prefix + block.compared + " compared, " + block.missing + " missing. Step " + last.step + " " + facts);
   };
   describe(weighting, "Loss weighting, ");
+  const plan = currentPlan(status, reports);
+  const jobOpen = plan ? [...plan.not_checked.map(planGap), ...Object.entries(plan.categories)
+    .filter(([, found]) => found.state === "pending").map(([category, found]) => planWaits(category, found.waits_for))] : [];
+  const planOpen = new Set(jobOpen);
   const weightGaps = new Set();
   const packedGaps = new Map();
   const mismatch = "loss_weighting_mismatch";
@@ -137,6 +178,14 @@ export function checkedParts(reports, incidents, status, pending) {
         note(kind, rank, weighting.check.value, reasonOf(weighting.check));
         continue;
       }
+      if (kind === PLAN_KIND && check && check.value !== "not_configured") {
+        const gaps = planGaps(report, check, plan);
+        for (const gap of gaps) planOpen.add(gap);
+        if (gaps.length) {
+          note(kind, rank, check.value === "checked" ? "not_finished" : check.value, gaps.join("; "));
+          continue;
+        }
+      }
       const value = check && typeof check.value === "string" ? check.value : "unknown";
       const part = value === "checked" ? partialReason(check, report.not_checked, kind) : "";
       if (part) note(kind, rank, "partial", part);
@@ -157,7 +206,7 @@ export function checkedParts(reports, incidents, status, pending) {
       if (weighting && entry?.check === "loss_weighting_participants") continue;
       if (entry?.check === "loss_weighting" || entry?.check === "loss_weighting_participants") weightGaps.add(reasonOf(entry));
       if (entry?.check === "training_loss") lossGaps.add(reasonOf(entry));
-      for (const kind of Array.isArray(entry && entry.kinds) ? entry.kinds : []) note(kind, rank, "not_checked", reasonOf(entry));
+      for (const kind of Array.isArray(entry && entry.kinds) ? entry.kinds : []) if (kind !== PLAN_KIND) note(kind, rank, "not_checked", reasonOf(entry));
     }
   });
   for (const kind of PACKED_KINDS) {
@@ -186,7 +235,12 @@ export function checkedParts(reports, incidents, status, pending) {
       if (kind === "non_finite" && laterLosses.length) entry.detail = laterLosses.join("; ");
       if (kind === mismatch && weightGaps.size) entry.reason = [...weightGaps].join("; ");
       if (packedGaps.has(kind)) entry.reason = [...packedGaps.get(kind)].join("; ");
+      if (kind === PLAN_KIND && planOpen.size) entry.reason = [...planOpen].join("; ");
       fired.push(entry);
+      continue;
+    }
+    if (kind === PLAN_KIND && jobOpen.length) {
+      notChecked.push({ kind, reason: [...planOpen].join("; "), value: plan.not_checked.length ? "unavailable" : "not_finished", ranks: null });
       continue;
     }
     const off = [...values.entries()].filter(([, entry]) => entry.value !== "checked");

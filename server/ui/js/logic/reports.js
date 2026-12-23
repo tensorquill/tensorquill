@@ -138,10 +138,10 @@ export function coversReport(mark, report) {
 }
 
 // Accept the judge's comparison only for the exact inputs shown with it.
-export function currentWeighting(status, reports) {
+function currentOf(status, reports, name) {
   const replica = status?.replica;
-  const result = replica?.loss_weighting;
-  if (!result || replica.made_with?.loss_weighting !== 1 || replica.remake_pending || replica.not_made || replica.waiting ||
+  const result = replica?.[name];
+  if (!result || replica.made_with?.[name] !== 1 || replica.remake_pending || replica.not_made || replica.waiting ||
       !Array.isArray(reports) || !reports.length || reports.length !== Object.keys(replica.covers || {}).length) return null;
   const ranks = new Set();
   for (const report of reports) {
@@ -150,6 +150,22 @@ export function currentWeighting(status, reports) {
     if (ranks.has(rank) || !Array.isArray(mark) || mark[0] !== report?.attempt || mark[1] !== report?.last_step) return null;
     ranks.add(rank);
   }
+  return { result, ranks };
+}
+
+// The whole job's side of a batch plan, by the same rule.
+export function currentPlan(status, reports) {
+  const result = currentOf(status, reports, "batch_plan")?.result;
+  const { categories, check, incidents, not_checked: gaps } = result || {};
+  return result?.v === 1 && categories?.units && categories.plan_inconsistent && Array.isArray(incidents) && Array.isArray(gaps) &&
+    incidents.every((i) => i?.kind === "batch_plan_mismatch" && Array.isArray(i.ranks)) && gaps.every((g) => g && typeof g === "object") &&
+    check?.value === (gaps.length ? "unavailable" : "checked") ? result : null;
+}
+
+export function currentWeighting(status, reports) {
+  const current = currentOf(status, reports, "loss_weighting");
+  if (!current) return null;
+  const { result, ranks } = current;
   const { check, compared, missing, last, incidents, not_checked: gaps } = result;
   if (!last || !check || !Number.isInteger(compared) || compared < 0 || !Number.isInteger(missing) || missing < 0 ||
       check.records !== compared || check.value !== (missing ? "unavailable" : "checked") ||

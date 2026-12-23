@@ -32,6 +32,7 @@ from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
 from . import evidence_records as _ev_records
 from . import evidence_loss as _ev_loss
+from . import evidence_batch as _ev_batch
 from . import evidence_moe as _ev_moe
 from . import evidence_steps as _ev_steps
 from . import evidence_gradients as _ev_gradients
@@ -412,6 +413,7 @@ class RankJudge:
         self.activation = _ev_activations._ActivationAnomalies()
         self.non_finite = _ev_steps._NonFinite()
         self.weighting = _ev_loss.LossWeighting()
+        self.batch = _ev_batch.BatchPlan()
         self.layer_overflow = _ev_steps._LayerOverflow()
         self.inputs = _ev_checks._InputCounts(self._grad_key)
         self.unread_columns = _ev_checks._ColumnsUnread()
@@ -720,14 +722,20 @@ class RankJudge:
         self.activation.feed(records)
         self.non_finite.feed(records)
         self.weighting.feed(records)
+        self.batch.feed(records)
         self.layer_overflow.feed(records)
 
     def evidence(self) -> dict[str, Any]:
         """`build_evidence` on every record fed, with the same options. The samples it hands out are
         the judge's own (`_MoeSamples`): a reader must not change them in place."""
+        return self._evidence(None)
+
+    def _evidence(self, end: Mapping[str, Any] | None) -> dict[str, Any]:
+        """`evidence()` of a rank the run's status says ended (`_ev_batch.ended_entry`): only the comparisons that the
+        end settles differ (`BatchPlan.result`)."""
         if self._error is not None:
             raise self._error
-        return _build_evidence([], None, judge=self, rank=self.rank, **self.options)
+        return _build_evidence([], None, judge=self, rank=self.rank, end=end, **self.options)
 
     def moe_flagged(self) -> dict[str, Any]:
         """How many MoE samples had an overloaded or dead expert, and the last step one did, as a server's
@@ -736,10 +744,10 @@ class RankJudge:
         return {"samples": moe.flagged if moe is not None else 0,
                 "last_step": moe.last_flagged if moe is not None else None}
 
-    def _ruled(self) -> dict[str, Any]:
+    def _ruled(self, end: Mapping[str, Any] | None = None) -> dict[str, Any]:
         """What the rules found, as `_build_evidence` puts it into the evidence: the samples, the
         incidents of the rules in their order, `not_checked`, the kind checks, each judged resume's
-        `tensors` and the routers."""
+        `tensors` and the routers. `end` is how the run ended, which no record says (`BatchPlan.result`)."""
         if not self._started:
             self._empty()
         options = self.options
@@ -863,6 +871,10 @@ class RankJudge:
                                     + " and not raised because unreadable extra_json may override the spread")
         if self.weighting.found:
             incidents.append(copy.deepcopy(self.weighting.found))
+        batch = self.batch.result(end)
+        if batch is not None:
+            incidents.extend(batch["incidents"])
+            not_checked.extend(batch["not_checked"])
         counts = self.inputs.result()
         counts.update(self.packed.counts)
         not_checked.extend(copy.deepcopy(list(self.packed.gaps.values())))
@@ -875,8 +887,11 @@ class RankJudge:
         not_checked.extend(copy.deepcopy(list(self.weighting.omissions.values())))
         not_checked.extend(unread_entries)
         counts["token_entropy"] = self.entropy.judged
+        counts["batch_plan"] = batch["records"] if batch is not None else 0
         rank_checks = _ev_checks.kind_checks(counts, not_checked, starve_window=options["starve_window"],
                                   update_window=options["update_window"])
+        if batch is not None:
+            _ev_checks.name_batch_categories(rank_checks, batch)
         if self.non_finite.last_loss is not None:
             rank_checks["non_finite"]["needs"] = _ev_kinds.LOSS_NUMBER_NEEDS
         _ev_moe._name_starting_state(rank_checks, self.starts.starting())
@@ -893,7 +908,7 @@ class RankJudge:
         return {
             "samples": samples, "incidents": incidents, "not_checked": not_checked, "rank_checks": rank_checks,
             "tensors": tensor_entries, "routers": routers, "expert_count": max(router_sizes.values(), default=0),
-            "router_top_k": router_top_k,
+            "router_top_k": router_top_k, "batch_plan": batch["block"] if batch is not None else None,
         }
 
     def _parts(self) -> dict[str, Any]:
@@ -1038,6 +1053,7 @@ def _build_evidence(
     identity_checked: bool = False,
     judge: "RankJudge | None" = None,
     unread_from: Mapping[str, Any] | None = None,
+    end: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """`build_evidence`, with the states of the detectors that read every record kept in `memo` when
     one is given (`watch`), and else in a state made for this read (lane AD11).
@@ -1045,11 +1061,16 @@ def _build_evidence(
     each as it reads it), so they are copied and not checked again. `judge` is a `RankJudge` whose
     records are the source (`RankJudge.evidence`): nothing is read, and its rules' states are used.
     `unread_from` (`watch`, `_unread_entry`) is a `not_checked` entry for a line the source holds that could not be
-    read: it is listed, and every kind it names reads `unavailable` with its reason."""
+    read: it is listed, and every kind it names reads `unavailable` with its reason. `end` is how the run ended, for
+    records that are not read from their file here. Without it a records file's own marker says it, read before the
+    records: a run that closes in between then reads as still open, never as closed with records missing. A status
+    says it where there is no file (`_ev_batch.ended_entry`), and records alone say nothing."""
     _ev_thresholds.check_thresholds(overload_threshold=overload_threshold, drift_tolerance=drift_tolerance,
                      starve_window=starve_window, starve_ratio=starve_ratio,
                      update_window=update_window, below_precision=below_precision, none_given=True)
     held_ranks: list[int] | None = None
+    ended = _records_file(source, records_file)
+    run_end = (dict(end) if end is not None else read_end_marker(ended)) if ended is not None else None
     if judge is not None:
         every_attempt = []
         left_out = 0
@@ -1087,7 +1108,9 @@ def _build_evidence(
             judge = RankJudge(**options)
             judge._take(every_attempt)
     status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
-    ruled = judge._ruled()
+    if run_end is None and end is None and ranks:
+        end = _ev_batch.ended_entry(status, min(ranks))
+    ruled = judge._ruled(run_end if run_end is not None else end)
     samples, incidents, not_checked, rank_checks = (
         ruled["samples"], ruled["incidents"], ruled["not_checked"], ruled["rank_checks"])
     if unread_from is not None:
@@ -1159,12 +1182,13 @@ def _build_evidence(
         "compute_at_risk": at_risk,
         "samples": samples,
         **({"replica": replica} if replica is not None else {}),
-        **({"run_end": read_end_marker(ended)} if (ended := _records_file(source, records_file)) else {}),
+        **({"run_end": run_end} if run_end is not None else {}),
         **({"not_checked": not_checked} if not_checked else {}),
         **({"skipped_updates": skipped} if (skipped := parts["skipped_updates"]) else {}),
         **({"microbatches": counted} if (counted := parts.get("microbatches")) else {}),
         **({"resume_position": dict(position)} if (position := parts.get("resume_position")) else {}),
         **({"loss_weighting": parts["loss_weighting"]} if parts.get("loss_weighting") else {}),
+        **({"batch_plan": ruled["batch_plan"]} if ruled.get("batch_plan") else {}),
         **({"training_loss": loss} if (loss := parts.get("training_loss")) else {}),
         **({"checkpoint_tensors": tensors_block} if (tensors_block := _ev_checks.checkpoint_tensors_block(tensor_entries)) else {}),
         **({"resume_config": config_block} if (config_block := parts.get("resume_config")) else {}),
@@ -1187,7 +1211,7 @@ def _build_evidence(
             check = rank_checks.get(kind)
             if isinstance(check, Mapping) and check.get("value") != "unavailable":
                 rank_checks[kind] = _ev_checks._unavailable(unread_from, **{key: check[key] for key in (
-                    "records", "records_needed", "enough_history", "needs") if key in check})
+                    "records", "records_needed", "enough_history", "needs", "categories", "pending") if key in check})
     others = _ev_checks.other_kind_checks(
         status=status, status_expected=status_expected, not_checked=not_checked,
         flight_recorder=flight_recorder is not None, traincheck=traincheck is not None,
@@ -1196,7 +1220,6 @@ def _build_evidence(
         {kind: {**rank_checks, **others}[kind] for kind in _ev_kinds.INCIDENT_CLASSES}, incidents)
     evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, _ev_status._status_age(status), steps_judged=parts["steps_judged"],
                                                 attempt=parts["attempt"])
-    ended = _records_file(source, records_file)
     return with_writers(evidence, writers_block(ended) if ended else None)
 
 

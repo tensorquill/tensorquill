@@ -166,6 +166,8 @@ def _brief(entry: Mapping[str, Any], rank: int | None = None) -> dict[str, Any]:
         _select_batch(entry, rank, out, out)
     if incident.get("kind") == "loss_weighting_mismatch":
         out.update({key: incident[key] for key in ("objective", "observed", "expected", "tolerance") if key in incident})
+    if incident.get("kind") == "batch_plan_mismatch":
+        out.update({key: incident[key] for key in ("category", "planned", "observed", "unit", "reason") if key in incident})
     if "training_loss" in incident:
         out["training_loss"] = incident["training_loss"]
         if "step_skipped" in incident:
@@ -332,11 +334,11 @@ def _rank_dropped(dropped: Mapping[str, Any] | None, rank: int) -> dict[str, Any
 MEASUREMENT_BLOCKS = ("gradient_trend", "attention_trends", "update_trends", "weight_jumps")
 EVIDENCE_BLOCKS = ("skipped_updates", "skipped_updates_by_rank", "checkpoint_tensors", "checkpoint_tensors_by_rank",
                    "resume_config", "microbatches", "microbatches_by_rank", "training_loss", "training_loss_by_rank",
-                   "loss_weighting", "loss_weighting_by_rank",
+                   "loss_weighting", "loss_weighting_by_rank", "batch_plan", "batch_plan_by_rank",
                    *MEASUREMENT_BLOCKS,
                    *(f"{name}_by_rank" for name in MEASUREMENT_BLOCKS), "moe_source_by_rank")
 KIND_CHECK_KEYS = ("parameters_not_judged", "parameters_not_judged_by_rank", "modules_not_judged", "coverage",
-                   "starting_state",
+                   "starting_state", "categories", "pending", "pending_by_rank",
                    "modules_not_judged_by_rank", "starting_state_by_rank", "routers_not_judged",
                    "routers_not_judged_by_rank", "reasons_not_judged", "reasons_not_judged_by_rank")
 _SKIPS = ("skipped_updates", "skipped_updates_by_rank")
@@ -344,6 +346,7 @@ INCIDENT_BLOCKS = {
     "resume_incomplete": ("checkpoint_tensors", "checkpoint_tensors_by_rank"),
     "resume_config_mismatch": ("resume_config",),
     "loss_weighting_mismatch": ("loss_weighting", "loss_weighting_by_rank"),
+    "batch_plan_mismatch": ("batch_plan", "batch_plan_by_rank"),
     "non_finite": (*_SKIPS, "training_loss", "training_loss_by_rank"),
     **{kind: _SKIPS for kind in ("update_spike", "stalled_weights", "loss_scale_trouble")},
     "grad_spike": (*_SKIPS, "gradient_trend", "gradient_trend_by_rank"),

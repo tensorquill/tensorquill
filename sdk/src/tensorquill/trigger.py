@@ -329,6 +329,13 @@ def _fired_key(run: str | None, rank: Any, kind: Any, step: Any) -> tuple[Any, .
     return (run, rank, kind, step)
 
 
+def _fired_kind(entry: Mapping[str, Any]) -> Any:
+    """The kind a firing holds back. A kind judged in categories (`batch_plan_mismatch`) is one for each, since two of them
+    at the same step are two faults."""
+    category = entry.get("category")
+    return entry["kind"] if category is None else f"{entry['kind']}:{category}"
+
+
 def _who_key(ranks: Iterable[Any]) -> str:
     """The ranks part of a delivery id: `rank0`, `ranks0-3,7`, or `run` for the whole run."""
     numbers = [r for r in ranks if isinstance(r, int)]
@@ -629,6 +636,7 @@ class Trigger:
         except Exception:
             summary = f"Incident at step {incident.get('step')}: {kind}"
         return {"kind": kind, "class": incident_class(kind), "step": _step_key(incident.get("step")),
+                "category": incident.get("category") if kind == "batch_plan_mismatch" else None,
                 "ranks": ranks, "incident": incident, "summary": summary,
                 "assessment": incident.get("assessment")}
 
@@ -647,7 +655,7 @@ class Trigger:
             if isinstance(incident, Mapping) and incident.get("kind") in STALL_KINDS:
                 self._stalls.append(incident)
             if isinstance(incident, Mapping):
-                participants = (incident["ranks"] if incident.get("kind") == "loss_weighting_mismatch"
+                participants = (incident["ranks"] if incident.get("kind") in ("loss_weighting_mismatch", "batch_plan_mismatch")
                                 and isinstance(incident.get("ranks"), list) else [rank])
                 units.append(self._unit(incident, participants, {
                     "incident": incident, "kind": incident.get("kind"), "step": incident.get("step"),
@@ -683,7 +691,7 @@ class Trigger:
                     continue
                 new = list(unit["ranks"])
             else:
-                new = [r for r in unit["ranks"] if not self._was_fired(r, unit["kind"], unit["step"])]
+                new = [r for r in unit["ranks"] if not self._was_fired(r, _fired_kind(unit), unit["step"])]
                 if not new:
                     continue
             delivery_id = f"{self._run_id}/{_who_key(new)}/{unit['kind']}/{unit['step']}"
@@ -693,6 +701,7 @@ class Trigger:
             self._deliveries.append({
                 "id": delivery_id, "run_id": self._run_id,
                 "kind": unit["kind"], "step": unit["step"], "ranks": new,
+                **({"category": unit["category"]} if unit["category"] is not None else {}),
                 **({"assessment": unit["assessment"]} if unit["assessment"] is not None else {}),
                 "first_seen_ms": int(time.time() * 1000),
                 **{target: {"status": "pending", "attempts": 0} for target in targets},
@@ -700,7 +709,7 @@ class Trigger:
             if unit["kind"] in STALL_KINDS:
                 self._episode = self._open_episode(unit["incident"], delivery_id)
             else:
-                self._fired.update(_fired_key(self._run_id, r, unit["kind"], unit["step"]) for r in new)
+                self._fired.update(_fired_key(self._run_id, r, _fired_kind(unit), unit["step"]) for r in new)
         self._save()
 
     @staticmethod
@@ -746,7 +755,8 @@ class Trigger:
             return next((unit for unit in self._units if unit["kind"] in STALL_KINDS), None)
         ranks = set(delivery["ranks"])
         for unit in self._units:
-            if unit["kind"] == delivery["kind"] and unit["step"] == delivery["step"] and ranks & set(unit["ranks"]):
+            if (_fired_kind(unit) == _fired_kind(delivery) and unit["step"] == delivery["step"]
+                    and ranks & set(unit["ranks"])):
                 return unit
         return None
 
@@ -933,7 +943,7 @@ class Trigger:
                     continue
                 run = _delivery_run(delivery)
                 for rank in delivery["ranks"]:
-                    self._fired.add(_fired_key(run, rank, delivery["kind"], delivery["step"]))
+                    self._fired.add(_fired_key(run, rank, _fired_kind(delivery), delivery["step"]))
             by_id = {d.get("id"): d for d in deliveries}
 
             def run_of(episode: Mapping[str, Any]) -> str | None:

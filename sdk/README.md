@@ -150,6 +150,7 @@ for the separate hardware checks.
 | Follow a sampler through prefetch | `tq.sampler_info(loader)` and `tq.tap_sampler(sampler)`. Use the handle’s skip_batches, pop_indices in training order and close. | — | H for batch references when observable. Loop must consume in order. | `tests/test_sampler_tap.py::test_sampler_info_reads_the_sampler_that_draws_its_shuffle_and_rank` `tests/test_sampler_tap.py::test_a_tap_draws_nothing_ahead_and_hands_out_prefetched_batches_across_steps_and_passes` `tests/test_sampler_tap.py::test_a_skip_set_after_prefetch_began_drops_the_queued_prefix_once` `tests/test_sampler_tap.py::test_a_tapped_sampler_pickles_and_copies_as_its_own_class_and_close_gives_its_class_back` |
 | Identify a dataset | `dataset_readers=` for watched inputs, or `tq.data.dataset_info(dataset, ...)` with a session or explicit classes. Explicit facts win. | `tq.Session(…, dataset_readers=…)` `tq.data.dataset_info(…, dataset_readers=…)` `tq.data.dataset_info(…, session=…)` `r.huggingface.HuggingFaceDatasetReader`. Empty keeps plain fields. | H uses session choices with batch metadata. Others need explicit loader or helper use. | `tests/test_dataset_readers.py::test_dataset_identity_follows_the_selected_readers` `tests/test_dataset_readers.py::test_identity_on_records_and_old_incidents_is_unchanged` `tests/test_dataset_readers.py::test_plain_dataset_conventions_without_library_metadata` |
 | Check packed targets | `s.data(batch=batch, packed=layout)` checks [positions and masked targets](#packed-targets). | — | Explicit in the training loop. | `tests/test_packed_targets.py::test_missing_reset_uses_original_lengths` `tests/test_packed_targets.py::test_shifted_targets_are_read_once` `tests/test_packed_targets.py::test_padding_uses_real_extent` |
+| Compare training with a declared batch plan | `tq.init(model, batch_plan={…})` with `s.watch_loader(loader)` or `s.data(…, batch_units={…})`. See [declared batch plan](#declared-batch-plan). | — | H forwards the plan and counts its own batches. L gives microbatch counts only. T refuses it. | `tests/test_batch_plan.py::test_the_declared_plan_is_compared_with_what_was_trained` `tests/test_batch_plan.py::test_each_planted_fault_is_found_alone_at_its_step` `tests/test_batch_plan.py::test_a_tail_is_proven_and_never_by_a_clean_close` |
 | Check reply terminators | Give `tq.reply_endings.reply_endings_for(batch, spec)` as reply_counts to `s.data`. Use `tq.scan` for the separate template check. | — | H with reply_endings and observable inputs. Otherwise explicit. | `tests/test_reply_terminator_rule.py::test_a_plain_loop_finds_the_masked_terminator_at_its_step_and_microbatch` `tests/test_reply_terminator_template.py::test_scan_adds_the_template_check_only_when_asked` |
 | Record checkpoint events and locations | `s.checkpoint(state, ...)`, `s.checkpoint_manifest(manifest, ...)` or `s.checkpoint_files(path, ...)`. Pass path for known file identity, folder or record_folder=True to disclose a redacted location. | `checkpoint_readers=` selects interpreters for raw state or files. Prepared manifests keep their interpretation. | L standard synchronous writer saves and fit restores, known parent opt-in, no queued confirmation. H confirmed writer saves and known load destinations. TRL SFTTrainer exposes the load but its wrapped save is unconfirmed. A resolved main-writer saves and resolved loads, no confirmed sharded completion. L H A opt into location with record_folder=True, bind A. O reported folders including completed async saves with known step. T confirms native synchronous DCP saves and full restores. Known locations require record_folder=True. | `tests/test_checkpoint_manifest_and_is_follower.py::test_mapping_checkpoint_folder_keeps_identity` `tests/test_checkpoint_manifest_and_is_follower.py::test_a_note_taken_before_init_records_the_load_checkpoint_records_but_its_state_id` `tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_a_checkpoint_folder_is_on_the_record_with_its_kind_step_and_folder_and_unread_contents_are_said` |
 | Interpret saves and restores | `checkpoint_readers=` selects classes. Use `tq.checkpoint_manifest(state)` and `tq.load_manifest(state, model)` before init. An explicit empty layout prevents historical inference. | `tq.Session(…, checkpoint_readers=…)` `tq.checkpoint_manifest(…, checkpoint_readers=…)` `tq.load_manifest(…, checkpoint_readers=…)`. Defaults in order `r.huggingface.HuggingFaceCheckpointReader` `r.accelerate.AccelerateCheckpointReader` `r.lightning.LightningCheckpointReader` `r.peft.PeftCheckpointReader` `r.torchdata.TorchDataCheckpointReader` | L passes selected readers on restore. H A O use the session’s directory handling. Only matching evidence is read. T leaves native DCP contents unverified. | `tests/test_checkpoint_readers.py::test_checkpoint_readers_preserve_shipped_records` `tests/test_checkpoint_readers.py::test_checkpoint_history_and_statements_agree` `tests/test_checkpoint_readers.py::test_checkpoint_saved_names_and_config_identity` `tests/test_checkpoint_readers.py::test_loader_state_follows_checkpoint_selection` |
@@ -345,6 +346,52 @@ For causal labels, ignore the target at each document start after column zero, i
 
 The step stores counts per training note in `data.packed`. The incident names the first affected training microbatch and its all-phase note index, both zero-based. An omitted declaration inside a declared update leaves a gap. Wholly undeclared updates provide no packed checks. Use CPU batches or the session's CUDA device with pinned flushing.
 
+### Declared batch plan
+
+Say what each optimizer update should hold, and `batch_plan_mismatch` compares it with the microbatches your loop trained:
+
+```python
+s = tq.init(model, batch_plan={"microbatches": 4, "tail": "flush", "rows": 32, "updates": 10_000})
+for batch in s.watch_loader(loader):
+    ...
+```
+
+Every key is optional but one combination: `tail` is required when `microbatches` is above 1.
+
+| Key | Meaning |
+| --- | --- |
+| `microbatches` | Training microbatches in one update |
+| `tail` | What your loop does with a short last group of a pass: `flush` steps on it, `drop` discards it, `carry` finishes it with the next pass |
+| `rows`, `examples` | Physical rows, or original examples, in one full update |
+| `updates` | **Attempted** optimizer updates of the whole run, a resume's earlier ones included. A skipped update (a loss scaler's, for example) is an attempted one |
+| `scope` | `rank` (default): `rows` and `examples` are each rank's. `job`: they are the sum over all ranks |
+
+The kind has four categories, each judged by itself: `grouping` (microbatches), `units` (rows and examples), `total_updates` and `plan_inconsistent` (the progress restored is already past the plan). One step can have an incident of each.
+
+**What a microbatch holds.** Rows are read from the shape of a two-dimensional `input_ids`. Without one, the number of sample indices stands for the rows only with PyTorch's default collation over a map-style dataset, where one index is one row. With packing, filtering, or a collator of your own, say it: `s.data(batch=batch, batch_units={"rows": 4, "examples": 11})`. A packed or padding-free batch of shape `(1, N)` is one physical row, so declare `rows` in packed rows, or say the rows and examples yourself. Examples are never inferred. Indices are kept as a count of their own, and include the ones a `DistributedSampler` repeats to even out the ranks. Tokens (input, padding and supervised) are added up beside them and compared with nothing.
+
+**When a short group is accepted.** Only with `flush`, and only when something shows the pass ended there: the position reached the length of a map-style loader, the watched loader ran out, the Trainer's own fetch came back short, or you passed `batch_units={"pass_end": True}` with the pass's last microbatch. A loop that leaves early (`break`, `islice`) shows none of these, and neither does closing the session. Such a group is reported as not compared. A short group followed by more of the same pass is a mismatch.
+
+**What a plan does not cover.**
+
+- `drop` accepts a leftover group on the same proof. Whether the loop cleared its gradients is not observed: the Hugging Face Trainer over a stream with no length neither steps on the leftover nor clears it, so declare `flush` there and the next update reads as a mismatch.
+- One plan holds one `microbatches` value, so a schedule that changes it during the run reads as a mismatch.
+- A streaming loader with several workers can give short batches before its pass ends, one from each worker. An update with such a batch did hold fewer rows than planned, and is reported.
+- With `scope: "job"` every rank must train on its own samples. Ranks that read the same ones (tensor or sequence parallel groups) are recognised by their batch hash, and the job's units are then reported as not compared. Use `rank` there. Without a watched loader there is no hash to tell them by.
+
+**States.** Under `batch_plan.categories` each category is one of:
+
+- `matched` or `mismatch`: compared.
+- `pending`: something still to come can settle it, and `waits_for` says what. The run is not degraded, and the kind is not clear either.
+- `unavailable`: it can no longer be compared. A `not_checked` entry says why, and the run is `degraded`.
+- `not_declared`: the plan does not state it.
+
+One update too many is reported when it happens. Too few is reported only once the run is known to have ended cleanly at its last recorded step. After an exception, or a capture that stopped, the total is unavailable instead. Records read without their end marker leave it pending.
+
+`batch_plan.updates` keeps `attempted` apart from what became of the recorded ones: `applied` only where the record says the update was not skipped, then `skipped`, `partly_skipped` and `unknown`. A plan that matches says the attempts were as planned, not that every update was applied.
+
+**Limits.** Whether a dropped group's gradients were cleared before the next group is not observed. `scope: "job"` needs every rank's records, so one rank's evidence leaves `units` pending. PyTorch Lightning gives only the number of microbatches, so rows and examples need `batch_units`. The TorchTitan integration refuses the option. The two-rank check is `examples/batch_plan_check.py`.
+
 ### Batches on numerical incidents
 
 For `non_finite`, `grad_spike`, `activation_spike` and `update_spike`, the incident's `batch` describes the **affected update**. It cannot tell you whether a batch or sample caused the incident. A spike confirmed later keeps the batch where it began. Check the recorded `rank`, `attempt` and `step` together, especially after a rollback. `step_skipped` is null when the job did not report it. Shared groups list the available members in `batches_by_rank`. In MCP, select a rank for that member's batch. The representative's measurements still identify their source rank.
@@ -467,7 +514,7 @@ The command prints the incidents and writes `<input>.evidence.json`. From Python
 - `anomaly`: judged against the run's own baseline, such as update and activation spikes, drift, collapse or attention.
 - `observation`: context that claims no failure. Observations are listed and never make the run state worse.
 
-**What was checked.** Every evidence file gives each of the 43 kinds one of three values, under `kind_checks`, so "no incidents" is never read as "nothing wrong":
+**What was checked.** Every evidence file gives each of the 44 kinds one of three values, under `kind_checks`, so "no incidents" is never read as "nothing wrong":
 
 | Value | Meaning | Run state |
 | --- | --- | --- |
@@ -475,7 +522,7 @@ The command prints the incidents and writes `<input>.evidence.json`. From Python
 | `not_configured` | The capture was never set up to provide it: no record carries the input, or the file was not given | Unchanged |
 | `unavailable` | It was asked for and could not be judged: a `not_checked` entry names the kind, or a server stores the run and its progress status is missing | `degraded` |
 
-Each kind also says whether its rule has had enough history: `records`, `records_needed` and `enough_history`. The summary carries the count, in a line such as `3 of 43 kinds checked, 40 not configured`, with the unavailable kinds by name when there are any.
+Each kind also says whether its rule has had enough history: `records`, `records_needed` and `enough_history`. The summary carries the count, in a line such as `3 of 44 kinds checked, 41 not configured`, with the unavailable kinds by name when there are any.
 
 ## Incident kinds
 
@@ -510,6 +557,7 @@ The table is the code's own (`tensorquill.evidence.INCIDENT_CLASSES`, `KIND_INPU
 | `attention_uniform` | anomaly | probe with attention (probe=) | 4 |
 | `attention_logit_growth` | anomaly | probe with attention (probe=) | 4 |
 | `loss_weighting_mismatch` | invariant | declared loss weighting and independent sums and target counts | 1 |
+| `batch_plan_mismatch` | invariant | a batch plan (batch_plan=) and the training batches noted | 1 |
 | `non_finite` | invariant | layers, grad_norm, clip_grad_norm, grad_norms or an identified training_loss | 1 |
 | `replica_drift` | invariant | replica_spread (replica_group=) | 1 |
 | `memory_growth` | observation | system.cuda (system=True) | 6 |

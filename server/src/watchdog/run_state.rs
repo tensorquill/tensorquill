@@ -161,9 +161,7 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
     // comparison only when its input marks match the reports in this very status.
     let replica = &status["replica"];
     let weighting = &replica["loss_weighting"];
-    let matched = weighting.is_object()
-        && replica["made_with"]["loss_weighting"] == 1
-        && replica["remake_pending"] != true
+    let covered = replica["remake_pending"] != true
         && replica["not_made"].is_null()
         && replica["waiting"].is_null()
         && replica["covers"].as_object().is_some_and(|covers| {
@@ -173,12 +171,27 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
                     !report.behind && covers.get(&rank.to_string()) == Some(&json!([report.attempt, report.last_step]))
                 })
         });
+    let matched = covered && weighting.is_object() && replica["made_with"]["loss_weighting"] == 1;
+    // The declared batch plan across ranks, by the same marks. A comparison still pending gives no reason: its
+    // object lists it under `check.pending`, never under `not_checked`.
+    let batch_plan = &replica["batch_plan"];
+    let batch_matched = covered && batch_plan.is_object() && replica["made_with"]["batch_plan"] == 1;
     if matched
         && weighting["incidents"]
             .as_array()
             .is_some_and(|hits| hits.iter().any(|hit| hit["kind"] == "loss_weighting_mismatch"))
     {
         listed.push("loss_weighting_mismatch".to_string());
+    }
+    if batch_matched {
+        listed.extend(
+            batch_plan["incidents"]
+                .as_array()
+                .map_or(&[][..], Vec::as_slice)
+                .iter()
+                .filter(|incident| incident["kind"] == "batch_plan_mismatch")
+                .map(|_| "batch_plan_mismatch".to_string()),
+        );
     }
     let (observed, counted): (Vec<String>, Vec<String>) = listed
         .into_iter()
@@ -308,6 +321,16 @@ pub fn run_state_with_intake(status: &Value, reports: &BTreeMap<i32, RankReport>
     }
     if matched && weighting["check"]["value"] == "unavailable" && !checks.iter().any(|c| c == "loss_weighting") {
         checks.push("loss_weighting".to_string());
+    }
+    if batch_matched {
+        for gap in batch_plan["not_checked"].as_array().map_or(&[][..], Vec::as_slice) {
+            if let Some(check) = gap["check"]
+                .as_str()
+                .filter(|check| !checks.iter().any(|held| held == check))
+            {
+                checks.push(check.to_string());
+            }
+        }
     }
     if let Some(check) = status["replica"]["probe"]["not_checked"]["check"].as_str() {
         if !checks.iter().any(|held| held == check) {
@@ -576,4 +599,75 @@ fn progress_incidents(status: &Value) -> Vec<Value> {
         incident["newest_step"] = json!(newest);
     }
     vec![incident]
+}
+
+#[cfg(test)]
+mod batch_plan_tests {
+    use super::*;
+
+    fn status(batch_plan: Value) -> Value {
+        json!({"schema_version": 1, "source": "tensorquill-server", "summary": "active", "world_size": 2,
+            "ranks": [{"rank": 0, "state": "active", "last_step": 5, "attempt": 0},
+                      {"rank": 1, "state": "active", "last_step": 5, "attempt": 0}],
+            "missing_ranks": [], "incidents": [],
+            "replica": {"covers": {"0": [0, 5], "1": [0, 5]}, "made_with": {"batch_plan": 1}, "batch_plan": batch_plan}})
+    }
+
+    fn reports() -> BTreeMap<i32, RankReport> {
+        [0, 1]
+            .map(|rank| {
+                (
+                    rank,
+                    RankReport {
+                        last_step: Some(5),
+                        ..Default::default()
+                    },
+                )
+            })
+            .into_iter()
+            .collect()
+    }
+
+    fn state(status: &Value) -> Value {
+        run_state(status, &reports())
+    }
+
+    /// The run-level comparison's incidents and unavailable checks count under the same marks as the loss weighting's,
+    /// and one that still waits for a rank says nothing.
+    #[test]
+    fn the_batch_plan_across_ranks_counts_only_when_it_covers_the_reports() {
+        let plan = |incidents: Value, gaps: Value| {
+            json!({"v": 1, "check": {"value": "checked", "records": 1, "pending": ["units"]},
+                "incidents": incidents, "not_checked": gaps})
+        };
+        let hit = json!([{"kind": "batch_plan_mismatch", "category": "units", "step": 3, "ranks": [0, 1]}]);
+        let gap = json!([{"check": "batch_ranks_missing", "kinds": ["batch_plan_mismatch"]},
+                         {"check": "batch_ranks_missing", "kinds": ["batch_plan_mismatch"]}]);
+        assert_eq!(state(&status(plan(json!([]), json!([]))))["state"], "healthy");
+        let found = state(&status(plan(hit.clone(), json!([]))));
+        assert_eq!(found["state"], "unhealthy");
+        assert_eq!(found["reasons"][0]["kinds"], json!(["batch_plan_mismatch"]));
+        let found = state(&status(plan(json!([]), gap.clone())));
+        assert_eq!(found["state"], "degraded");
+        assert_eq!(found["reasons"][0]["checks"], json!(["batch_ranks_missing"]));
+        for (key, value) in [
+            ("covers", json!({"0": [0, 4], "1": [0, 5]})),
+            ("made_with", json!({"loss_weighting": 1})),
+            ("remake_pending", json!(true)),
+            ("waiting", json!({"1": "part"})),
+            ("not_made", json!("over the cap")),
+        ] {
+            let mut stale = status(plan(hit.clone(), gap.clone()));
+            stale["replica"][key] = value;
+            assert_eq!(state(&stale)["state"], "healthy", "{key}");
+        }
+    }
+
+    #[test]
+    fn a_status_without_the_batch_plan_reads_as_before() {
+        let mut old = status(Value::Null);
+        assert_eq!(state(&old)["state"], "healthy");
+        old["replica"] = json!({"covers": {"0": [0, 5], "1": [0, 5]}, "made_with": {"loss_weighting": 1}});
+        assert_eq!(state(&old)["state"], "healthy");
+    }
 }

@@ -2059,11 +2059,12 @@ fn the_resume_configuration_kind_is_an_observation() {
 /// read, so a protocol-6 binary given the same reports gives the same run state.
 #[test]
 fn the_kinds_of_protocol_7_are_classed() {
-    assert_eq!(INCIDENT_CLASSES.len(), 43);
+    assert_eq!(INCIDENT_CLASSES.len(), 44);
     assert_eq!(incident_class("packed_position_mismatch"), Some("invariant"));
     assert_eq!(incident_class("packed_first_token_supervised"), Some("invariant"));
     assert_eq!(incident_class("packed_padding_supervised"), Some("invariant"));
     assert_eq!(incident_class("loss_weighting_mismatch"), Some("invariant"));
+    assert_eq!(incident_class("batch_plan_mismatch"), Some("invariant"));
     let mut status = two_ranks("active");
     let reports = [0, 1]
         .map(|rank| {

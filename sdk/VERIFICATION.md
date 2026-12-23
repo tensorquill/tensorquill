@@ -71,6 +71,8 @@ The three packed checks were tested on CPU only. On December 21, 2026 with PyTor
 
 The declared loss weighting comparison was tested on CPU only. On December 21, 2026 with PyTorch 2.15.0, `python sdk/examples/loss_check.py` printed `PASS unequal supervised counts`. It caught 1.25 in place of 1.85 and accepted both the token-weighted control and intentional equal weighting.
 
+The declared batch plan comparison was tested on CPU only. On December 23, 2026 with PyTorch 2.15.0, `torchrun --master-addr 127.0.0.1 --nproc-per-node 2 sdk/examples/batch_plan_check.py --cpu` exited 0 with two Gloo processes: each rank's recorded microbatches and rows, and their sum over both ranks, equalled the script's own count over an uneven tail, a save and a resume, and an update stepped too early was named at its step. A copy whose own count was changed by one row exited 1.
+
 The identified training loss branch of `non_finite` was tested on CPU only. On December 21, 2026 with PyTorch 2.15.0, `python sdk/examples/loss_check.py` printed `PASS identified backward loss with finite gradients` for a clean control and three separate signed nonfinite plants. The earlier GPU runs covered other sources.
 
 ## Other lines `tensorquill.kind_support` quotes

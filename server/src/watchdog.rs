@@ -1777,7 +1777,7 @@ impl Watchdog {
 /// claims no failure). Every kind either language reports, the server's or not, is here.
 /// Here since Nov 30, 2026 (one-engine contract I9): the run state and the status's incidents read it, and the
 /// Python judge's reports are classed by it; until then it was in `detect.rs`, with the server's own detectors.
-pub const INCIDENT_CLASSES: [(&str, &str); 43] = [
+pub const INCIDENT_CLASSES: [(&str, &str); 44] = [
     ("moe_imbalance", "anomaly"),
     ("starved_experts", "anomaly"),
     ("grad_spike", "observation"),
@@ -1806,6 +1806,7 @@ pub const INCIDENT_CLASSES: [(&str, &str); 43] = [
     ("attention_logit_growth", "anomaly"),
     ("non_finite", "invariant"),
     ("loss_weighting_mismatch", "invariant"),
+    ("batch_plan_mismatch", "invariant"),
     ("replica_drift", "invariant"),
     ("memory_growth", "observation"),
     ("memory_pressure", "observation"),

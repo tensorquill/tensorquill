@@ -68,6 +68,7 @@ from typing import Any
 
 import torch
 
+from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of
 from .jsontext import loads as _json_loads
 from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
 from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
@@ -872,6 +873,7 @@ class DataStep:
         self._world_size: int | None = None
         self.packed: list[dict[str, Any]] = []
         self._reply: list[tuple[int, Mapping[str, Any]]] = []
+        self.groups: list[dict[str, Any]] = []
 
     def add(
         self,
@@ -1373,6 +1375,10 @@ class WatchedLoader:
             batch_sampler = getattr(loader, "batch_sampler", None)
             self._target = batch_sampler if batch_sampler is not None else getattr(loader, "sampler", None)
         self._indices = self._target is not None
+        self._plan = getattr(session, "_batch_plan", None)
+        self._one_row = self._plan is not None and ids is None and one_row_an_index(loader)
+        self._pass: str | None = None
+        self._length: int | None = None
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._loader, name)
@@ -1392,10 +1398,14 @@ class WatchedLoader:
         iterator, first, done = self._open(fifo)
         if done:
             return
+        key = None
+        if self._plan is not None:
+            key, self._length = self._plan.new_pass(), pass_length(self._loader)
         batch = first
         batch_index = 0
         while True:
             if not self._session_closed():
+                self._pass = key
                 try:
                     self._note(batch, fifo, batch_index)
                 except Exception as error:  # noqa: BLE001 - bookkeeping never stops training
@@ -1407,6 +1417,9 @@ class WatchedLoader:
             try:
                 batch = next(iterator)
             except StopIteration:
+                if key is not None and not self._session_closed():
+                    held = self._session._data_step
+                    self._plan.pass_ended(key, held.groups if held is not None else None)
                 return
 
     def _open(self, fifo: _Fifo | None) -> tuple[Iterator[Any], Any, bool]:
@@ -1458,6 +1471,10 @@ class WatchedLoader:
             from .reply_endings import reply_endings_for
 
             kwargs["reply_counts"] = reply_endings_for(batch, self._reply_endings, pad_token_id=self._pad_token_id)
+        if self._pass is not None:
+            rows, count = rows_of(batch), index_count(values)
+            kwargs["batch_units"] = BatchNote(self._pass, count if rows is None and self._one_row else rows, None, count,
+                                              batch_index + 1 == self._length)
         self._session.data(values, **kwargs)
 
 

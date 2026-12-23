@@ -4,6 +4,8 @@ export const CLASSES = ["invariant", "anomaly", "observation"];
 
 export const PACKED_KINDS = ["packed_position_mismatch", "packed_first_token_supervised", "packed_padding_supervised"];
 
+export const PLAN_KIND = "batch_plan_mismatch";
+
 export const KIND_CLASS = {
   moe_imbalance: "anomaly",
   starved_experts: "anomaly",
@@ -33,6 +35,7 @@ export const KIND_CLASS = {
   attention_logit_growth: "anomaly",
   non_finite: "invariant",
   loss_weighting_mismatch: "invariant",
+  batch_plan_mismatch: "invariant",
   replica_drift: "invariant",
   memory_growth: "observation",
   memory_pressure: "observation",
@@ -96,6 +99,7 @@ export const KIND_WORDS = {
   attention_logit_growth: "Attention logit growth",
   non_finite: "Non-finite values",
   loss_weighting_mismatch: "Loss weighting mismatch",
+  batch_plan_mismatch: "Batch plan mismatch",
   replica_drift: "Replica drift",
   memory_growth: "Memory growth",
   memory_pressure: "Memory pressure",

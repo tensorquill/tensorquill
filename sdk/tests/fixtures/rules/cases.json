@@ -1656,6 +1656,176 @@
    ],
    "says": "four probes: no trend, the block is absent"
   },
+  "batch_plan_early_step": {
+   "expected": {
+    "incident": {
+     "affected_updates": 1,
+     "attempt": 101,
+     "category": "grouping",
+     "kind": "batch_plan_mismatch",
+     "observed": 1,
+     "planned": 2,
+     "rank": 0,
+     "reason": "the update holds fewer microbatches than planned, and its pass went on",
+     "step": 1,
+     "tail": "flush",
+     "unit": "microbatches"
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "attempt": 101,
+     "batch_plan": {
+      "completed": 0,
+      "digest": "18a2610e",
+      "plan": {
+       "microbatches": 2,
+       "scope": "rank",
+       "tail": "flush"
+      },
+      "v": 1,
+      "world_size": 1
+     },
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 2,
+        "n": 2,
+        "pass": "loader:1",
+        "rows": 2
+       }
+      ],
+      "plan": "18a2610e"
+     },
+     "microbatches": 2,
+     "rank": 0,
+     "step": 0
+    },
+    {
+     "attempt": 101,
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 1,
+        "n": 1,
+        "pass": "loader:1",
+        "rows": 1
+       }
+      ],
+      "plan": "18a2610e"
+     },
+     "microbatches": 1,
+     "rank": 0,
+     "step": 1
+    },
+    {
+     "attempt": 101,
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 2,
+        "n": 2,
+        "pass": "loader:1",
+        "rows": 2
+       }
+      ],
+      "plan": "18a2610e"
+     },
+     "microbatches": 2,
+     "rank": 0,
+     "step": 2
+    }
+   ],
+   "says": "Two microbatches an update are planned. Step 1 holds one, and its pass goes on at step 2."
+  },
+  "batch_plan_one_update_too_many": {
+   "expected": {
+    "incident": {
+     "affected_updates": 1,
+     "attempt": 101,
+     "category": "total_updates",
+     "kind": "batch_plan_mismatch",
+     "observed": 3,
+     "planned": 2,
+     "rank": 0,
+     "reason": "more updates were attempted than the plan has",
+     "step": 2,
+     "unit": "updates"
+    }
+   },
+   "part": "evidence",
+   "records": [
+    {
+     "attempt": 101,
+     "batch_plan": {
+      "completed": 0,
+      "digest": "eba3615c",
+      "plan": {
+       "scope": "rank",
+       "updates": 2
+      },
+      "v": 1,
+      "world_size": 1
+     },
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 1,
+        "n": 1,
+        "pass": "loader:1",
+        "rows": 1
+       }
+      ],
+      "plan": "eba3615c"
+     },
+     "microbatches": 1,
+     "rank": 0,
+     "step": 0
+    },
+    {
+     "attempt": 101,
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 1,
+        "n": 1,
+        "pass": "loader:1",
+        "rows": 1
+       }
+      ],
+      "plan": "eba3615c"
+     },
+     "microbatches": 1,
+     "rank": 0,
+     "step": 1
+    },
+    {
+     "attempt": 101,
+     "batch_units": {
+      "groups": [
+       {
+        "examples": null,
+        "indices": 1,
+        "n": 1,
+        "pass": "loader:1",
+        "rows": 1
+       }
+      ],
+      "plan": "eba3615c"
+     },
+     "microbatches": 1,
+     "rank": 0,
+     "step": 2
+    }
+   ],
+   "says": "Two updates are planned and the third is attempted, whether or not it was applied."
+  },
   "capture_stopped_at_step_0": {
    "expected": {
     "status": {

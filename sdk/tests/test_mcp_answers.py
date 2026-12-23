@@ -71,8 +71,8 @@ def test_xc7_a_manifest_written_after_the_first_query_is_seen(tmp_path, monkeypa
     source = mcp_server.Source(path)
     assert source.open(None)["evidence"]["run"]["project"] == "uncategorized"
     built = []
-    real = mcp_server.build_evidence
-    monkeypatch.setattr(mcp_source, "build_evidence", lambda *a, **k: built.append(1) or real(*a, **k))
+    real = mcp_source._build_evidence
+    monkeypatch.setattr(mcp_source, "_build_evidence", lambda *a, **k: built.append(1) or real(*a, **k))
     stamp = path.stat()
     manifest(tmp_path, project="granite", name="baseline")
     assert source.open(None)["evidence"]["run"] == {"project": "granite", "name": "baseline", "run_id": RUN}
@@ -87,6 +87,10 @@ def test_xc7_a_manifest_written_after_the_first_query_is_seen(tmp_path, monkeypa
     # The records did not change, so the detectors did not run again.
     assert (path.stat().st_mtime_ns, path.stat().st_size) == (stamp.st_mtime_ns, stamp.st_size)
     assert built == []
+    with path.open("a", encoding="utf-8") as more:
+        more.write(json.dumps(row(10)) + "\n")
+    source.open(None)
+    assert built == [1], "the count above would see a build"
 
 
 # --- L15 ----------------------------------------------------------------------------------------

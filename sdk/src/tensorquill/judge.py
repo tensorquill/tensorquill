@@ -47,6 +47,8 @@ from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from . import activation_compare as _ac
 from . import evidence_all_ranks as _ev_all_ranks
+from . import evidence_batch as _ev_batch
+from . import evidence_batch_ranks as _ev_batch_ranks
 from . import evidence_checks as _ev_checks
 from . import evidence_common as _ev_common
 from . import evidence_kinds as _ev_kinds
@@ -445,7 +447,7 @@ def report_from_evidence(
         "incidents": incidents,
     }
     for key in ("moe_source", "slices", *_ev_trends.MEASUREMENT_BLOCKS, "skipped_updates", "checkpoint_tensors",
-                "resume_config", "microbatches", "resume_position", "training_loss", "loss_weighting"):
+                "resume_config", "microbatches", "resume_position", "training_loss", "loss_weighting", "batch_plan"):
         if isinstance(evidence.get(key), Mapping) and evidence[key]:
             report[key] = dict(evidence[key])
     return report
@@ -676,6 +678,7 @@ class RankCross:
         self.unread_steps: set[int] = set()
         self.probe_pending: list[dict[str, Any]] = []
         self.weighting: list[dict[str, Any]] = []
+        self.batches = _ev_batch_ranks.RankBatches()
         self.slices = _ev_whole.RankSlices(rank)
 
     def reached(self, record: Mapping[str, Any]) -> None:
@@ -683,6 +686,7 @@ class RankCross:
         if not isinstance(step, int):
             return
         self.note_unread([record], "extra_json")
+        self.batches.arrive(record)
         held = self.attempts.setdefault(record.get("attempt", 0), [step, step, set()])
         held[0], held[1] = min(held[0], step), max(held[1], step)
         observation = _ev_replica._observation(record)
@@ -714,6 +718,7 @@ class RankCross:
             self.reached(record)
         resolved = _ev_records.resolve_attempts(training)
         self.weighting.extend(_ev_loss.distributed(resolved))
+        self.batches.feed(_ev_batch_ranks.counted(resolved))
         self.hashed.extend(_hashed_steps(resolved).get(self.rank, []))
         self.note_unread(resolved, "data_json")
         self.pending.extend(_replica_part(r) for r in training if _observed(r))
@@ -762,6 +767,7 @@ class RunReplica(_ev_replica._ReplicaObservations):
     def __init__(self, tolerance: float) -> None:
         super().__init__(tolerance)
         self.weighting = _ev_loss.Alignment()
+        self.batches = _ev_batch_ranks.BatchRanks()
         self.probes = _ac.ProbeCompare()
         self.shares: dict[tuple[Any, int], Any] = {}
         self.touched: set[tuple[Any, int]] = set()
@@ -1009,6 +1015,11 @@ def _object(ranks: Mapping[int, RankCross], replica: RunReplica, tolerance: floa
     if weighting:
         weighting["incidents"] = [_with_sentence(i) for i in weighting["incidents"]]
         replica_object["loss_weighting"] = weighting
+    batch_plan = replica.batches.update({n: (cross.generation, cross.batches) for n, cross in ranks.items()}, replica.ended)
+    if batch_plan is not None:
+        _ev_kinds.with_classes(batch_plan["incidents"])
+        batch_plan["incidents"] = [_with_sentence(i) for i in batch_plan["incidents"]]
+        replica_object["batch_plan"] = batch_plan
     probes = getattr(replica, "probes", None)
     if probes is not None and probes.asked():
         replica_object["probe"] = _probe_object(probes, replica, ranks)
@@ -1200,9 +1211,12 @@ class _Rank:
     again once dropped), the names of the parts they were fed (relative to the rank's folder; a part is immutable,
     so a name read is never read again), how often the rank was judged again from its first part for a
     `"start_over"`, whether a report is still to be handed over, and the parts its judge raised on (`bad`, with
-    each one's size and time then: tried again once either changes)."""
+    each one's size and time then: tried again once either changes). `waits_end` is whether its last report has a
+    comparison of its batch plan that the rank's end settles, `end` the end its report is made with, and `end_seen` one
+    that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`)."""
 
-    __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at")
+    __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
+                 "waits_end", "end", "end_seen")
 
     def __init__(self) -> None:
         self.judge: _ev_rank.RankJudge | None = None
@@ -1214,10 +1228,30 @@ class _Rank:
         self.skipped_at: tuple[int, int] | None = None
         self.bad: dict[str, tuple[int, int] | None] = {}
         self.waits_at: str | None = None
+        self.waits_end = False
+        self.end: dict[str, Any] | None = None
+        self.end_seen: dict[str, Any] | None = None
 
     def drop(self) -> None:
         """Forget what was judged: the rank is judged again from its first part at the next look."""
         self.judge, self.cross, self.read = None, None, set()
+
+
+def _waits_for_end(report: Mapping[str, Any]) -> bool:
+    """Whether a report's batch plan has a comparison that only the rank's end can still settle. One that waits for the
+    other ranks is the cross-rank object's, not the report's."""
+    block = report.get("batch_plan")
+    categories = block.get("categories") if isinstance(block, Mapping) else None
+    return isinstance(categories, Mapping) and any(
+        isinstance(found, Mapping) and found.get("state") == "pending" and found.get("waits_for") != _ev_batch.RANKS_MISSING
+        for found in categories.values())
+
+
+def _batch_plan_waits(replica: Any) -> bool:
+    """Whether a cross-rank object's batch plan has a comparison that a rank's end can still settle."""
+    found = replica.get("batch_plan") if isinstance(replica, Mapping) else None
+    check = found.get("check") if isinstance(found, Mapping) else None
+    return isinstance(check, Mapping) and bool(check.get("pending"))
 
 
 class _Run:
@@ -1498,6 +1532,7 @@ class Judge:
         self.dirty: set[str] = set()
         self.remake: set[str] = set()
         self.looks = 0
+        self.batch_waits: dict[str, set[int]] = {}
         self._said: dict[Any, str] = {}
         self._stop: threading.Event | None = None
 
@@ -1544,7 +1579,13 @@ class Judge:
                               " again from its first part at the next look")
             if self.looks == 0 and run not in self.dirty and not self._object_covers_reports(run, run_folder):
                 self.dirty.add(run)
-            ended = run in self.runs and self._all_ended(run, run_folder)
+            ended = False
+            if run in self.runs or run in self.batch_waits or any(
+                    state.waits_end for (named, _), state in self.ranks.items() if named == run):
+                try:
+                    ended = self._ends(run, run_folder)
+                except _Stopped:
+                    return
             if ended and run in self.dirty:
                 self.runs[run].next_at = 0.0
             if run in self.dirty and not (stop is not None and stop.is_set()):
@@ -1560,10 +1601,52 @@ class Judge:
                 self._let_go(run)
         self.looks += 1
 
-    def _all_ended(self, run: str, run_folder: Path) -> bool:
-        """Whether the run's status says every rank the judge holds for it ended (`_ended`)."""
+    def _ends(self, run: str, run_folder: Path) -> bool:
+        """What the run's status, read once here, says of its ranks' ends: a rank whose batch plan waits for its end is
+        reported again with it, and the cross-rank object is made again when it waits and another rank ended. True when
+        every rank the judge holds for the run ended (`_ended`) and none of those reports is still to be made, so that a
+        run is never let go with its planned total unreported."""
+        status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
+        reported = True
+        for (named, rank), state in list(self.ranks.items()):
+            if named != run or not state.waits_end:
+                continue
+            try:
+                reported = self._reported_at_end(run, rank, run_folder / f"rank={rank}", state, status) and reported
+            except _Stopped:
+                raise
+            except Exception as error:
+                state.drop()
+                reported = False
+                self._say(("rank", run, rank), f"run {run} rank {rank}: {type(error).__name__}: {error}; judged"
+                          " again from its first part at the next look")
+        over = self._ended(run_folder, status)
+        if run in self.batch_waits and self.batch_waits[run] != over:
+            self.dirty.add(run)
         ranks = {rank for (named, rank), state in self.ranks.items() if named == run and state.cross is not None}
-        return bool(ranks) and ranks <= self._ended(run_folder)
+        return run in self.runs and reported and bool(ranks) and ranks <= over
+
+    def _reported_at_end(self, run: str, rank: int, folder: Path, state: _Rank, status: Mapping[str, Any] | None) -> bool:
+        """Report the rank again with the end its status gives. False when that waits for the next look: the end names a
+        step that is not judged, whose part may not have been listed yet. It waits once, so a step that never comes
+        leaves the comparison unavailable and not pending for ever. A rank left alone at the start, since its stored
+        report was current, is judged from its first part."""
+        end = _ev_batch.ended_entry(status, rank)
+        if end is None or _ev_batch.verified_end(end, None, None) is None:
+            return True
+        if state.judge is None:
+            state.skipped = state.skipped_at = None
+            state.cross, state.read = None, set()
+            if self._rank(run, rank, folder):
+                self.dirty.add(run)
+            if state.judge is None:
+                return False
+        if _newest_of(folder, state.read) != (end["attempt"], end["last_step"]) and state.end_seen != end:
+            state.end_seen = end
+            return False
+        state.end, state.pending = end, True
+        self._report(run, rank, folder, state)
+        return not state.pending
 
     def _let_go(self, run: str) -> None:
         """A run whose every rank ended, its last object handed over: its comparison and the ranks' batch windows are
@@ -1578,10 +1661,12 @@ class Judge:
         everything, so that both are tried again as before. The lines said for the run and those ranks are forgotten
         with them."""
         del self.runs[run]
+        self.batch_waits.pop(run, None)
         released: set[int] = set()
         for (named, rank), state in self.ranks.items():
             if named != run:
                 continue
+            state.waits_end = False
             if state.cross is not None:
                 state.cross.hashed.clear()
                 state.cross.pending = []
@@ -1613,6 +1698,7 @@ class Judge:
                 for i in look["report"]["incidents"]
             ):
                 state.skipped, state.skipped_at = set(names), tuple(look["stored"])
+                state.waits_end = _waits_for_end(look["report"])
                 return False
         for name in [name for name in state.bad if name not in names]:
             del state.bad[name]
@@ -1634,7 +1720,7 @@ class Judge:
                     RankCross(rank), set()
             fed = self._forward(run, rank, folder, state, new)
             if fed:
-                state.pending = True
+                state.pending, state.end = True, None
         if state.pending and state.judge is not None:
             self._report(run, rank, folder, state)
         return fed
@@ -1764,10 +1850,11 @@ class Judge:
         newest = _newest_of(folder, state.read)
         if judge is None or newest is None or not getattr(judge, "count", 0):
             return None
-        made = report_from_evidence(judge.evidence(), attempt=newest[0], last_step=newest[1], steps=judge.count,
+        made = report_from_evidence(judge.evidence() if state.end is None else judge._evidence(state.end), attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
+        state.waits_end = _waits_for_end(made)
         return made
 
     def _report(self, run: str, rank: int, folder: Path, state: _Rank) -> None:
@@ -1830,7 +1917,8 @@ class Judge:
         """What the cross-rank functions read besides the records (`compare_replicas`'s `tolerance`, the judge's
         `drift_tolerance`; `detect_duplicate_batches`'s window, a constant): part of the object's mark."""
         return {"drift_tolerance": self.tolerance, "duplicate_window": DUPLICATE_WINDOW, "columns_not_read": 8,
-                "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "whole_norms": _ev_whole.WHOLE_VERSION}
+                "numerical_settings": 2, "activation_compare": 1, "loss_weighting": 1, "batch_plan": 1,
+                "whole_norms": _ev_whole.WHOLE_VERSION}
 
     def _object_covers_reports(self, run: str, run_folder: Path) -> bool:
         """At the first look: whether the run's status holds a cross-rank object whose mark is what this judge would
@@ -1842,6 +1930,8 @@ class Judge:
             return True
         status = _ev_status.read_watchdog(run_folder / "watchdog.json")
         replica = (status or {}).get("replica")
+        if _batch_plan_waits(replica):
+            self.batch_waits[run] = set()
         if not isinstance(replica, Mapping) or not isinstance(replica.get("covers"), Mapping):
             return False
         made_with = replica.get("made_with")
@@ -1891,6 +1981,7 @@ class Judge:
             self._give(held, self._remade(run, run_folder, crosses))
         self.remake.discard(run)
         ended = self._ended(run_folder)
+        self.batch_waits.pop(run, None)
         held.replica.look_at({rank: cross.progress() for rank, cross in crosses.items()}, ended)
         status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
 
@@ -1902,6 +1993,8 @@ class Judge:
         batches = retry[1:] if retry is not None and retry[0] == batch_inputs() else None
         made = _with_whole(_object(crosses, held.replica, self.tolerance, batches=batches), crosses,
                            stops=_ev_whole.stops_from_status(status), ended=ended)
+        if _batch_plan_waits(made["replica"]):
+            self.batch_waits[run] = ended
         made["replica"]["covers"] = covers
         made["replica"]["made_with"] = self.made_with()
         if waiting:
@@ -1947,10 +2040,11 @@ class Judge:
         if status == 204:
             held.pending_sent = True
 
-    def _ended(self, run_folder: Path) -> set[int]:
+    def _ended(self, run_folder: Path, status: Mapping[str, Any] | None = None) -> set[int]:
         """The ranks the run's status says have ended (`finished` or `capture_stopped`): none of them sends a record
-        again under its launch."""
-        status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
+        again under its launch. `status` is one already read."""
+        if status is None and self.statuses:
+            status = _ev_status.read_watchdog(run_folder / "watchdog.json")
         return {entry["rank"] for entry in (status or {}).get("ranks") or ()
                 if isinstance(entry, Mapping) and _ev_records._whole_attempt(entry.get("rank")) is not None
                 and entry.get("state") in ("finished", "capture_stopped")}
@@ -2077,6 +2171,8 @@ class _Whole:
             for packet in _ev_loss.distributed([record]):
                 self.slim.append({"run_id": packet["run_id"], "rank": rank, "attempt": key[1], "step": step,
                                   "loss_weighting": packet})
+            if _ev_batch_ranks.carries(record):
+                self.slim.append({"run_id": record.get("run_id"), "rank": rank, **_ev_batch_ranks.slim(record), "attempt": key[1]})
             batch = _hashed(record)
             if batch is not None:
                 self.slim.append(batch)
@@ -2095,6 +2191,7 @@ class _Whole:
     def finish(self) -> RankCross:
         resolved = _ev_records.resolve_attempts(self.slim)
         self.cross.weighting = [r["loss_weighting"] for r in resolved if "loss_weighting" in r]
+        self.cross.batches.feed(_ev_batch_ranks.counted(r for r in resolved if _ev_batch_ranks.carries(r)))
         self.cross.hashed.extend(_hashed_steps(resolved).get(self.rank, []))
         self.cross.note_unread(resolved, "data_json")
         self.slim, self.firsts = [], {}

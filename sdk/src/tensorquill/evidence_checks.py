@@ -29,6 +29,7 @@ from . import evidence_gradients as _ev_gradients
 from . import evidence_records as _ev_records
 from . import evidence_weights as _ev_weights
 from . import evidence_loss as _ev_loss
+from . import evidence_batch as _ev_batch
 
 
 COLUMNS_NOT_READ_CHECK = "columns_not_read"
@@ -327,13 +328,14 @@ def input_counts(records: Iterable[Mapping[str, Any]]) -> dict[str, int]:
     counts = _InputCounts(key).feed(records).result()
     counts["update"] = _ev_gradients._UpdateSpikes(key).feed(sorted(records, key=lambda r: r["step"])).history()
     counts["loss_weighting"] = _ev_loss.LossWeighting().feed(records).compared
+    counts["batch_plan"] = _ev_batch.BatchPlan().feed(sorted(records, key=lambda r: r["step"])).records
     counts["token_entropy"] = _ev_moe._RoutingEntropy(_ev_moe._router_sizes(records), _ev_moe._entropy_refusals(records)).feed(records).judged
     return counts
 
 
 class _InputCounts:
     """`input_counts`'s state: the counts so far, fed the records that count in step order (lane 1
-    of the one-engine work: `RankJudge` keeps one). `update`, `loss_weighting` and `token_entropy` are not
+    of the one-engine work: `RankJudge` keeps one). `update`, `loss_weighting`, `batch_plan` and `token_entropy` are not
     counted here: each is its rule's own count of what it compared or judged, set by the caller."""
 
     __slots__ = ("counts", "grad_key", "requested", "skipped_only")
@@ -479,6 +481,16 @@ def kind_checks(
             value = "checked" if records > 0 else "not_configured"
             checks[kind] = {"value": value, **history, **_noted(kind, value)}
     return checks
+
+
+def name_batch_categories(checks: dict[str, dict[str, Any]], batch: Mapping[str, Any]) -> None:
+    """Puts what `BatchPlan.result` says of each category into its kind's check: `categories`, the `pending` ones, and
+    how many records the pending ones wait for, so a kind that is not settled never reads `enough_history`."""
+    check = checks[_ev_batch.KIND]
+    needed = batch["records_needed"]
+    check.update(records_needed=needed, enough_history=check["records"] >= needed, categories=dict(batch["categories"]))
+    if batch["pending"]:
+        check["pending"] = list(batch["pending"])
 
 
 REPORTED_NOTES: dict[str, str] = {

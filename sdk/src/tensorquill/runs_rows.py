@@ -165,11 +165,16 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
     said = []
     if look["state"] == "older_than_records":
         said.append(f"{records.name} has grown since {Path(look['path']).name} was written; the row is as of that file")
+    end = read_end_marker(records)
     if whole:
-        evidence = with_run_end(evidence, read_end_marker(records))
+        evidence = with_run_end(evidence, end)
         state = max((state, evidence["run_state"]["state"]), key=RUN_STATES.index)
     else:
         said.append(f"{Path(look['path']).name} {_NOT_WHOLE}. Write it again with python -m tensorquill {records}")
+    if _written_before_the_end(evidence, end):
+        state = max((state, "unknown"), key=RUN_STATES.index)
+        said.append(f"{Path(look['path']).name} was written before the run ended, so its batch plan is not judged to the "
+                    f"end. Write it again with python -m tensorquill {records}")
     row["evidence"] = {
         "state": look["state"], "rank": rank, "path": look["path"],
         **({"detail": "; ".join(said)} if said else {}),
@@ -231,6 +236,18 @@ def _file_state(evidence: dict[str, Any]) -> tuple[dict[str, Any], str, bool]:
     kept = [r for r in reasons if isinstance(r, Mapping)] if isinstance(reasons, list) else []
     state = "unhealthy" if "unhealthy" in (stated, by_incidents) else "unknown"
     return {**evidence, "run_state": {"reasons": kept}}, state, False
+
+
+def _written_before_the_end(evidence: Mapping[str, Any], end: Mapping[str, Any]) -> bool:
+    """Whether an evidence file leaves a comparison open that its run's end, known now, settles (`BatchPlan.result`):
+    the file was written while the run was still open, so it is no verdict on the whole run."""
+    from .evidence_batch import INCOMPLETE, PASS_UNKNOWN
+
+    block = evidence.get("batch_plan")
+    categories = block.get("categories") if isinstance(block, Mapping) else None
+    return end.get("state") in ("closed", "capture_stopped") and isinstance(categories, Mapping) and any(
+        isinstance(found, Mapping) and found.get("state") == "pending" and found.get("waits_for") in (
+            INCOMPLETE, PASS_UNKNOWN) for found in categories.values())
 
 
 def _several_run_ids_row(several: list[Mapping[str, Any]], row: dict[str, Any]) -> dict[str, Any]:
@@ -437,6 +454,7 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
     looked: list[tuple[dict[str, Any] | None, dict[str, Any], int | None]] = []
     stated: list[str] = []
     not_whole: list[int] = []
+    before_end: list[int] = []
     for number in sorted(files):
         records = files[number]
         if number in (more or {}):
@@ -464,7 +482,11 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         elif evidence is None:
             no_evidence[number] = f"{look['state']}: {look['detail']}"
         else:
-            per_rank[number] = {**evidence, "last_step": step, "run_end": read_end_marker(records)}
+            end = read_end_marker(records)
+            per_rank[number] = {**evidence, "last_step": step, "run_end": end}
+            if _written_before_the_end(evidence, end):
+                stated.append("unknown")
+                before_end.append(number)
             if not whole:
                 not_whole.append(number)
     in_shared: dict[int, str] = {}
@@ -510,6 +532,10 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         notes.append(f"the evidence file{'s' if len(not_whole) != 1 else ''} of {ranks(sorted(not_whole))} "
                      f"state{'s' if len(not_whole) == 1 else ''} no whole run_state (an earlier version or another tool "
                      f"wrote {'them' if len(not_whole) != 1 else 'it'}), so the run is not listed as healthy")
+    if before_end:
+        notes.append(f"the evidence file{'s' if len(before_end) != 1 else ''} of {ranks(before_end)} "
+                     f"{'were' if len(before_end) != 1 else 'was'} written before the run ended, so the batch plan is not "
+                     "judged to the end there and the run is not listed as healthy")
     shared_evidence = [evidence for _, evidence, _ in shared if evidence is not None]
     if not per_rank and not shared_evidence:
         if split and not no_evidence:

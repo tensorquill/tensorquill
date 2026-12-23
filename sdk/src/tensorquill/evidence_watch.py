@@ -42,7 +42,8 @@ def _status_stamp(status: Mapping[str, Any] | None, status_age: float | None) ->
         status.get("recommended_silent_seconds"),
         tuple(
             (r.get("rank"), r.get("state"), r.get("last_step"), r.get("severity"), r.get("phase"),
-             r.get("attempt"), r.get("attempt_without_steps"))
+             r.get("attempt"), r.get("attempt_without_steps"),
+             tuple(map(ended.get, ("state", "outcome"))) if isinstance(ended := r.get("ended"), Mapping) else None)
             for r in ranks
         ),
         status_age is not None,
@@ -379,6 +380,7 @@ def watch(
                 run_id = str(report.get("run_id") or source.name)
                 path = Path(output) if output else Path(f"{run_id}.evidence.json")
             else:
+                ended = read_end_marker(source) if is_records_path(source) else None
                 try:
                     grown = tail.poll()
                     if picked_rank is None and default_rank is not None:
@@ -398,9 +400,8 @@ def watch(
                     if written is None:
                         raise
                     refused, grown = error, True
-                ended = read_end_marker(source) if is_records_path(source) else None
                 seen = ("python", look and look["state"], look and look.get("revision"), stamp, other_stamp,
-                        ended and ended["state"], json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
+                        ended and tuple(ended.get(key) for key in ("state", "outcome", "attempt", "last_step")), json.dumps(adopted, sort_keys=True, default=str), tail.left_out)
                 if not tail.records and refused is None:
                     present = sorted(others_seen - {picked_rank})
                     if rank is None and picked_rank is not None and present and present != told_absent:
@@ -422,7 +423,7 @@ def watch(
                     judge=judge,
                     **{"run_manifest": source, "records_file": source, **build_options, **here,
                        **({"watchdog": status_file} if status_file else {})},
-                    unread_from=_ev_checks._unread_entry(refused) if refused is not None else None,
+                    unread_from=_ev_checks._unread_entry(refused) if refused is not None else None, end=ended,
                 )
                 if look is not None:
                     evidence["detection"] = {**_ev_status._detection(look, "python", picked_rank),

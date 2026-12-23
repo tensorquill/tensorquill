@@ -455,6 +455,18 @@ def score_record_cases():
 
 # -- parts 4 and 5 -----------------------------------------------------------------------------
 
+def _planned(plan, counts):
+    """Records of one pass under a declared batch plan, with `counts` microbatches an update."""
+    from tensorquill import _batch_plan
+
+    plan = _batch_plan.checked_plan(plan)
+    digest = _batch_plan.digest(plan)
+    records = [dict(step=i, rank=0, attempt=101, microbatches=n, batch_units=dict(plan=digest, groups=[
+        {"pass": "loader:1", "n": n, "rows": n, "examples": None, "indices": n}])) for i, n in enumerate(counts)]
+    records[0]["batch_plan"] = dict(v=1, digest=digest, plan=plan, world_size=1, completed=0)
+    return records
+
+
 def evidence_cases():
     import sys
     sys.path.insert(0, str(HERE.parents[1]))
@@ -495,6 +507,18 @@ def evidence_cases():
                                           step_skipped=None, mb=0, train_mb=0, position_policy="reset",
                                           alignment="model", checked=5, violations=2, affected_microbatches=1,
                                           total_violations=2, reason="positions disagree with the reset policy")}},
+        "batch_plan_early_step": {
+            "part": "evidence", "says": "Two microbatches an update are planned. Step 1 holds one, and its pass goes on at step 2.",
+            "records": _planned({"microbatches": 2, "tail": "flush"}, [2, 1, 2]),
+            "expected": {"incident": dict(kind="batch_plan_mismatch", category="grouping", step=1, rank=0, attempt=101,
+                                          reason="the update holds fewer microbatches than planned, and its pass went on",
+                                          planned=2, observed=1, unit="microbatches", tail="flush", affected_updates=1)}},
+        "batch_plan_one_update_too_many": {
+            "part": "evidence", "says": "Two updates are planned and the third is attempted, whether or not it was applied.",
+            "records": _planned({"updates": 2}, [1, 1, 1]),
+            "expected": {"incident": dict(kind="batch_plan_mismatch", category="total_updates", step=2, rank=0, attempt=101,
+                                          reason="more updates were attempted than the plan has", planned=2, observed=3,
+                                          unit="updates", affected_updates=1)}},
         "loss_weighting_mean_of_means": {
             "part": "evidence", "says": "100 targets at 0.5 and 900 at 2 have mean 1.85. Equal microbatch weights give 1.25.",
             "records": [{"step": 1, "training_loss": {"name": "nll", "value": 1.25, "contributions": 2},

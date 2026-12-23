@@ -1,0 +1,241 @@
+"""A session's declared batch plan (`init(batch_plan=...)`) and what each training microbatch counts for
+(`Session.data(batch_units=...)`).
+
+Two record keys come of it, written only by a session with a plan:
+
+- `batch_plan`, on the attempt's first record (and again on a step at or below it, after a rollback inside the
+  attempt): `{"v": 1, "digest", "plan", "world_size", "completed"}`. `completed` is how many updates were done before
+  the session, as `start_step` or `resume_state` gave it.
+- `batch_units`, on every record: `{"plan": <digest>, "groups": [...], "ended"?: [...], "launch"?}`. A group is one
+  pass's training microbatches since the step before: `{"pass", "n", "rows", "examples", "indices", "end"?}`, a unit
+  None when one of its microbatches did not say it. `end` says the pass is known to be exhausted at the group's last
+  microbatch; `ended` names a pass whose exhaustion was seen only after its last microbatch's step was recorded.
+
+Only shapes and host numbers are read: no tensor's values, so nothing here waits for a device."""
+from __future__ import annotations
+
+import hashlib
+import json
+import operator
+from collections.abc import Mapping
+from typing import Any
+
+TAILS = ("flush", "drop", "carry")
+SCOPES = ("rank", "job")
+UNITS = ("rows", "examples")
+COUNTS = ("microbatches", *UNITS, "updates")
+KEYS = (*COUNTS, "tail", "scope")
+MAX_COUNT = 2**63 - 1
+
+
+def whole(value: Any) -> int | None:
+    """`value` as an int when it is a whole number that is not a bool and fits 63 bits, else None."""
+    if isinstance(value, bool):
+        return None
+    try:
+        number = operator.index(value)
+    except Exception:  # noqa: BLE001 - an object's own __index__ may raise anything
+        return None
+    return number if -MAX_COUNT <= number <= MAX_COUNT else None
+
+
+def checked_plan(plan: Any) -> dict[str, Any] | None:
+    """`init(batch_plan=...)` as it is kept and stored, or a `ValueError`. Refused: a plan that is not a mapping, a key
+    that is not one of `KEYS`, a count that is not a whole number of 1 or more, a `tail` or `scope` that is not one of
+    the words, and more than one microbatch an update without a `tail`. Nothing else is: fewer rows than microbatches
+    is possible (a collate that filters can give an empty microbatch), and so are fewer examples than rows (one
+    example cut into several rows)."""
+    if plan is None:
+        return None
+    if not isinstance(plan, Mapping):
+        raise ValueError(f"batch_plan must be a mapping with any of {', '.join(KEYS)}, not {type(plan).__name__}")
+    unknown = sorted(str(key) for key in plan if key not in KEYS)
+    if unknown:
+        raise ValueError(f"batch_plan has no key {', '.join(unknown)}: its keys are {', '.join(KEYS)}")
+    kept: dict[str, Any] = {}
+    for key in COUNTS:
+        if plan.get(key) is None:
+            continue
+        number = whole(plan[key])
+        if number is None or number < 1:
+            raise ValueError(f"batch_plan[{key!r}] must be a whole number of 1 or more, not {plan[key]!r}")
+        kept[key] = number
+    for key, words in (("tail", TAILS), ("scope", SCOPES)):
+        word = plan.get(key)
+        if word is None:
+            continue
+        if not isinstance(word, str) or word not in words:
+            raise ValueError(f"batch_plan[{key!r}] must be one of {', '.join(words)}, not {word!r}")
+        kept[key] = word
+    if kept.get("microbatches", 1) > 1 and "tail" not in kept:
+        raise ValueError("batch_plan needs a tail when microbatches is above 1: \"flush\" steps on the short last group "
+                         "of a pass, \"drop\" discards it, \"carry\" finishes it in the next pass")
+    kept.setdefault("scope", "rank")
+    return kept
+
+
+def digest(plan: Mapping[str, Any]) -> str:
+    text = json.dumps(dict(plan), sort_keys=True, separators=(",", ":"))
+    return hashlib.blake2b(text.encode(), digest_size=4).hexdigest()
+
+
+def rows_of(batch: Any) -> int | None:
+    """The physical rows of a batch whose `input_ids` has two dimensions (rows, tokens), read from its shape."""
+    try:
+        ids = batch["input_ids"] if isinstance(batch, Mapping) or hasattr(batch, "keys") else None
+        shape = getattr(ids, "shape", None)
+        return whole(shape[0]) if shape is not None and len(shape) == 2 else None
+    except Exception:  # noqa: BLE001 - a batch's own mapping may raise anything
+        return None
+
+
+def one_row_an_index(loader: Any) -> bool:
+    """Whether each sample index a loader draws is known to become one row of its batch: PyTorch's `default_collate`
+    over a map-style dataset that is fetched one index at a time. A dataset with a `__getitems__` of its own may give
+    another number of samples, so it is not known there; `Subset` hands its indices on, so the dataset it wraps is
+    asked. Any other collate may filter, pack or cut up its samples."""
+    try:
+        from torch.utils.data import DataLoader, IterableDataset, Subset, default_collate
+
+        if not isinstance(loader, DataLoader) or loader.collate_fn is not default_collate or loader.batch_sampler is None:
+            return False
+        dataset = loader.dataset
+        while type(dataset) is Subset:
+            dataset = dataset.dataset
+        return not isinstance(dataset, IterableDataset) and not hasattr(dataset, "__getitems__")
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def pass_length(loader: Any) -> int | None:
+    """How many batches a pass of a map-style loader gives, None for a stream (its length may be wrong) or no length."""
+    try:
+        from torch.utils.data import DataLoader, IterableDataset
+
+        if not isinstance(loader, DataLoader) or isinstance(loader.dataset, IterableDataset):
+            return None
+        return len(loader)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def index_count(indices: Any) -> int | None:
+    """How many sample indices a microbatch was drawn with, repeats included; None when it cannot be told unread."""
+    if indices is None or isinstance(indices, (str, bytes, bytearray, memoryview)):
+        return None
+    numel = getattr(indices, "numel", None)
+    try:
+        return whole(numel()) if callable(numel) else len(indices)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+class BatchNote:
+    """One training microbatch as the plan counts it. A watched loader and the Trainer callback make one themselves
+    and hand it over as `batch_units`; a caller's mapping is read into one by `noted`."""
+
+    __slots__ = ("pass_key", "rows", "examples", "indices", "end")
+
+    def __init__(self, pass_key: str | None = None, rows: int | None = None, examples: int | None = None,
+                 indices: int | None = None, end: bool = False) -> None:
+        self.pass_key, self.rows, self.examples, self.indices, self.end = pass_key, rows, examples, indices, end
+
+
+def noted(units: Any, *, indices: Any, batch: Any, epoch: Any) -> tuple[BatchNote, str | None]:
+    """What `Session.data` was told of one training microbatch, and what was wrong with `batch_units`, if anything (the
+    caller warns of it once). A value that cannot be read leaves its unit unknown, never 0."""
+    wrong = None
+    if isinstance(units, BatchNote):
+        note = units
+    else:
+        number = whole(epoch)
+        note = BatchNote(None if number is None else f"epoch:{number}")
+        if units is not None and not isinstance(units, Mapping):
+            wrong = f"batch_units must be a mapping, not {type(units).__name__}"
+        elif units is not None:
+            try:
+                given = dict(units)
+            except Exception as error:  # noqa: BLE001
+                given, wrong = {}, f"batch_units could not be read ({type(error).__name__})"
+            unknown = sorted(str(key) for key in given if key not in (*UNITS, "pass_end"))
+            if unknown:
+                wrong = f"batch_units has no key {', '.join(unknown)}"
+            for unit in UNITS:
+                if given.get(unit) is None:
+                    continue
+                number = whole(given[unit])
+                if number is None or number < 0:
+                    wrong = f"batch_units[{unit!r}] must be a whole number of 0 or more"
+                else:
+                    setattr(note, unit, number)
+            end = given.get("pass_end")
+            if end is not None and not isinstance(end, bool):
+                wrong = "batch_units['pass_end'] must be True or False"
+            note.end = end is True
+            if given.get("rows") is not None and note.rows is None:
+                batch = None
+    if note.rows is None and batch is not None:
+        note.rows = rows_of(batch)
+    if note.indices is None:
+        note.indices = index_count(indices)
+    return note, wrong
+
+
+def _sum(held: int | None, more: int | None) -> int | None:
+    return None if held is None or more is None else held + more
+
+
+def add_note(groups: list[dict[str, Any]], note: BatchNote) -> None:
+    """Count one training microbatch into a step's groups, a new group where its pass is another one."""
+    if groups and groups[-1]["pass"] == note.pass_key:
+        group = groups[-1]
+        group["n"] += 1
+        for unit in (*UNITS, "indices"):
+            group[unit] = _sum(group[unit], getattr(note, unit))
+        group.pop("end", None)
+    else:
+        group = {"pass": note.pass_key, "n": 1, "rows": note.rows, "examples": note.examples, "indices": note.indices}
+        groups.append(group)
+    if note.end:
+        group["end"] = True
+
+
+class SessionPlan:
+    """What a session with a plan keeps between steps. `passes` numbers the passes of its watched loaders: a loader
+    wrapped again each epoch always says epoch 0, so the epoch alone would join two passes."""
+
+    def __init__(self, plan: dict[str, Any], *, world_size: int | None, completed: int) -> None:
+        self.plan, self.digest = plan, digest(plan)
+        self.world_size, self.completed = world_size, completed
+        self.passes = 0
+        self.last_pass: str | None = None
+        self.ended: list[str] = []
+        self.at: int | None = None
+        self.launch_written = False
+        self.warned = False
+
+    def new_pass(self) -> str:
+        self.passes += 1
+        return f"loader:{self.passes}"
+
+    def pass_ended(self, key: str, groups: list[dict[str, Any]] | None) -> None:
+        """A pass's loader said it is exhausted: on the step in progress when its last microbatch is there, else named
+        on the next record. A pass no training microbatch came from says nothing."""
+        if key != self.last_pass:
+            return
+        if groups and groups[-1]["pass"] == key:
+            groups[-1]["end"] = True
+        elif key not in self.ended:
+            self.ended.append(key)
+
+    def step(self, groups: list[dict[str, Any]] | None, current: int, first: bool) -> dict[str, Any]:
+        """The record keys of the step being committed."""
+        units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
+        if self.ended:
+            units["ended"], self.ended = self.ended, []
+        keys: dict[str, Any] = {"batch_units": units}
+        if first or self.at is None or current <= self.at:
+            self.at = current
+            keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
+                                  "completed": self.completed}
+        return keys

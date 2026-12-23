@@ -3,7 +3,7 @@ call's whole-number arguments (`_integer`), with `ToolError`, the one way a tool
 
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
 defined here. `Source` looks up `_stamp` and
-`build_evidence` here, so a test that replaces either replaces it in this module.
+`_build_evidence` here, so a test that replaces either replaces it in this module.
 
 Imports: the standard library and, of the package, `evidence_common`, `evidence_records`, `evidence_status`,
 `evidence_rank`, `evidence_all_ranks`, `sink`, `identity`, `manifest` and `jsontext`. It must not import `mcp_server` or
@@ -20,7 +20,7 @@ from typing import Any, Callable, Iterable, Mapping
 from . import manifest as _manifest
 from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError, check as check_identity, in_file, is_scalar_record
-from .evidence_rank import judged_rank, rank_conflict, with_run_end, with_writers, build_evidence
+from .evidence_rank import _build_evidence, judged_rank, rank_conflict, with_run_end, with_writers, build_evidence
 from .sink import GZIP_SUFFIX, RECORDS_SUFFIX, is_records_path, read_end_marker, read_records, writers_block
 from .evidence_common import ALL_RANKS_VIEW
 from . import evidence_all_ranks as _ev_all_ranks
@@ -274,18 +274,23 @@ class Source:
         """One rank's evidence from `records`, the capture's records as last read: an answer that
         also says something of the records themselves reads them once and builds from those."""
 
+        end = read_end_marker(path) if is_records_path(path) else None
+
         def build() -> dict[str, Any]:
             try:
-                return build_evidence([r for r in records if _rank_of(r) == rank], run_manifest=path)
+                return _build_evidence([r for r in records if _rank_of(r) == rank], None, run_manifest=path, end=end)
             except (KeyError, TypeError, ValueError, OverflowError) as error:
                 raise ToolError(f"the detectors could not read the records in {path} ({error!r}).") from None
 
-        evidence = self._keep(("evidence", path, rank), self._capture_stamp(path), build)
+        stamp = self._capture_stamp(path)
+        if stamp is not None and end is not None:
+            stamp = (stamp, *(end.get(key) for key in ("state", "outcome", "attempt", "last_step")))
+        evidence = self._keep(("evidence", path, rank), stamp, build)
         run_id = evidence.get("run_id")
         evidence = {**evidence, "run": _manifest.run_block(run_id, _manifest.find_manifest(path, run_id))}
         if not is_records_path(path):
             return evidence
-        return with_writers(with_run_end(evidence, read_end_marker(path)), writers_block(path))
+        return with_writers(with_run_end(evidence, end), writers_block(path))
 
     def rank_records(self, rank: int | None) -> tuple[
             list[dict[str, Any]], dict[str, dict[str, None]], dict[str, Any], list[dict[str, Any]]] | None:

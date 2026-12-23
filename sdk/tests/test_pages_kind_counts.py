@@ -24,8 +24,8 @@ SDK = Path(__file__).resolve().parents[1]
 QUOTING = ("AGENT_INSTRUCTIONS.md", "README.md")
 STATING = (*QUOTING, "RUN_ON_YOUR_JOB.md", "../README.md")
 
-# "the 43 incident kinds", "each of the 43 kinds", "N of 43 kinds checked", "43 kinds of incident"; and, with its
-# second group, "the 35 incident kinds read from a rank's steps", the ones a judge's report covers.
+# "the 44 incident kinds", "each of the 44 kinds", "N of 44 kinds checked", "44 kinds of incident"; and, with its
+# second group, "the 36 incident kinds read from a rank's steps", the ones a judge's report covers.
 STATED = re.compile(r"\b(\d+) (?:incident )?kinds\b( read from)?")
 # A count line with its numbers: checked, of, not configured and, when the line has them, unavailable.
 COUNT_LINE = re.compile(r"(\d+) of (\d+) kinds checked\b[^\n\"`]*?, (\d+) not configured(?:, (\d+) unavailable)?")
