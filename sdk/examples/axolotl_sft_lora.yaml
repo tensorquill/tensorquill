@@ -1,0 +1,33 @@
+# Local causal Llama and tokenizer. Each unpacked JSON line supplies
+# input_ids, attention_mask and labels. Mask the prompt with -100.
+base_model: ./tiny-llama
+datasets:
+  - path: ./train.jsonl
+    ds_type: json
+plugins:
+  - axolotl_sft_lora.TensorQuillPlugin
+adapter: lora
+lora_target_modules: [q_proj, v_proj]
+lora_r: 4
+lora_alpha: 8
+lora_dropout: 0.0
+sequence_len: 64
+sample_packing: false
+pad_to_sequence_len: false
+curriculum_sampling: true
+shuffle_merged_datasets: false
+micro_batch_size: 1
+gradient_accumulation_steps: 2
+max_steps: 5
+optimizer: adamw_torch
+learning_rate: 0.001
+lr_scheduler: constant
+warmup_steps: 0
+seed: 7
+logging_steps: 1
+logging_nan_inf_filter: true
+save_steps: 2
+load_best_model_at_end: false
+gradient_checkpointing: false
+torch_compile: true
+output_dir: ./out
