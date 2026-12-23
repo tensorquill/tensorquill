@@ -102,12 +102,14 @@ class Heartbeat:
     heartbeats go on, its phase is `train`, no step arrives) and from a frozen or vanished
     process (the heartbeats stop). A change of phase (`set_phase`) is told by a beat of its own, sent no sooner than
     `PHASE_GAP_SECONDS` after the beat before it (the interval, when that is shorter), the phase of that moment in
-    it; a call that names the phase the heartbeat already has sends nothing. A stop of capture, the close and a
+    it; a call that names the phase the heartbeat already has sends nothing. When the phase of that moment is the one
+    the server took last and the rank left it and entered it again in between, a beat naming the phase before it goes
+    first, without the work counter (`_tell`): so two beats a gap at most. A stop of capture, the close and a
     counter handed over do not wait for the gap (a counter handed over while a changed phase is waiting for it goes
-    in that beat, when the gap ends). Measured on Dec 23, 2026 against a local
-    tensorquill-server at a 1 s interval (macOS, arm64, CPU, Python 3.12.3, pyarrow 26.0.1), 5 s each: one
-    `session.not_a_step()` a step sent 21 beats and `session.set_phase("train")` once a step sent 5, as steps alone
-    did, where every call had sent one before (13,078 and 10,695). The thread never raises into training. A failed beat is kept as
+    in that beat, when the gap ends). Measured on Dec 23, 2026 against a local tensorquill-server at a 1 s interval
+    (macOS, arm64, CPU, Python 3.12.3, pyarrow 26.0.1), 5 s each: one `session.not_a_step()` a step sent 30
+    beats and `session.set_phase("train")` once a step sent 5, as steps alone did, where every call had sent one
+    before (13,078 and 10,695). The thread never raises into training. A failed beat is kept as
     `last_error` (None again once a beat is taken) and printed only when the server closed the connection
     as soon as it was accepted (`ConnectionClosedAtOnce`, its `--max-connections` cap), said once on stderr,
     since the stream may be taken while the heartbeat is not; any other failing connection is the sender's
@@ -158,6 +160,9 @@ class Heartbeat:
         self._place: Any = None
         self._place_since = 0.0
         self.phase = "train"
+        self._phases: tuple[str | None, str] = (None, "train")
+        self._told: str | None = None
+        self._told_stretch: Any = None
         self.capture_stopped: str | None = None
         self.capture_stopped_step: int | None = None
         self._stop_told = False
@@ -224,6 +229,7 @@ class Heartbeat:
         phase = str(phase)[:40] or "train"
         if phase == self.phase:
             return
+        self._phases = (self.phase, phase)
         self.phase = phase
         self._changed.set()
 
@@ -283,7 +289,7 @@ class Heartbeat:
             try:
                 if self._stopped.is_set():
                     break
-                client = self._beat(flight, client, headers, timeout=BEAT_TIMEOUT_SECONDS)
+                client = self._tell(flight, client, headers)
             finally:
                 self._call_deadline = None
             self.first_sent.set()
@@ -303,8 +309,28 @@ class Heartbeat:
                 self._sending_last = False
         _close_quietly(client)
 
-    def _beat(self, flight: Any, client: Any, headers: list[Any], timeout: float) -> Any:
-        """Send one beat; the client to use next (None after a failure, so the next beat reconnects)."""
+    def _tell(self, flight: Any, client: Any, headers: list[Any]) -> Any:
+        """Send the beat of this moment, after a beat for the phase before it when the server would otherwise not see
+        that this phase began again; the client to use next.
+
+        The server dates a phase from the beat at which it changed, and reads work that moved after that beat as the
+        end of a pause. So when the phase of this moment is the one the server took last, and the rank left it and
+        entered it again since (`set_phase` calls closer together than the gap, or made while no beat was taken), the
+        phase it was in just before is told first: without the work counter, so that the work done goes with the beat
+        after it and is counted before the pause that began. Without it, a `not_a_step` stretch, 30 steps and a second
+        `not_a_step` stretch inside one gap had the server read the second stretch as the first one going on with
+        its work stopped, a hang, where it was a pause (local tensorquill-server, Dec 23, 2026)."""
+        phases = self._phases
+        if phases[1] == self._told and phases is not self._told_stretch and phases[0] is not None:
+            client = self._beat(flight, client, headers, timeout=BEAT_TIMEOUT_SECONDS, left=phases[0])
+            if self._told != phases[0] or self._stopped.is_set():
+                return client
+            self._call_deadline = time.monotonic() + BEAT_TIMEOUT_SECONDS
+        return self._beat(flight, client, headers, timeout=BEAT_TIMEOUT_SECONDS)
+
+    def _beat(self, flight: Any, client: Any, headers: list[Any], timeout: float, left: str | None = None) -> Any:
+        """Send one beat; the client to use next (None after a failure, so the next beat reconnects). With `left`, the
+        beat names that phase, which the rank has left again, and carries no work counter and no stack (`_tell`)."""
         try:
             if self._from_serve and client is None:
                 self._token = served_token(self._location)
@@ -326,14 +352,16 @@ class Heartbeat:
                 client = flight.FlightClient(self._location, **kwargs)
             stopped = self.capture_stopped
             stopped_step = self.capture_stopped_step
-            payload: dict[str, Any] = {"run_id": self._run_id, "rank": self._rank, "phase": self.phase,
+            phases = self._phases
+            phase = left if left is not None else phases[1]
+            payload: dict[str, Any] = {"run_id": self._run_id, "rank": self._rank, "phase": phase,
                                        "interval_seconds": self.interval}
             if self.attempt is not None:
                 payload["attempt"] = self.attempt
             if stopped is not None:
                 payload["capture_stopped"] = stopped
                 payload["capture_stopped_step"] = stopped_step
-            if self.counter is not None:
+            if self.counter is not None and left is None:
                 payload["work"] = int(self.counter())
                 stack = None if stopped is not None else self._stalled_stack(payload["work"])
                 if stack is not None:
@@ -345,6 +373,8 @@ class Heartbeat:
                 pass
             self.sent += 1
             self.last_error = None
+            if phase != self._told:
+                self._told, self._told_stretch = phase, (phases if left is None else None)
             if stopped is not None:
                 self._stop_told = True
             return client
