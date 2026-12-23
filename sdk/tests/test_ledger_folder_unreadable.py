@@ -7,7 +7,10 @@ import _store_server
 from _store_server import Server, needs_server, put, stored, until
 from conftest import ProofSource
 
-pytestmark = [needs_server, pytest.mark.skipif(os.geteuid() == 0, reason="root reads a folder of any mode")]
+pytestmark = [
+    needs_server,
+    pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="requires Unix permissions as a non-root user"),
+]
 
 
 @pytest.mark.parametrize("mode, goes_on", [(0o000, True), (0o311, True), (0o644, False)], ids=["000", "311", "644"])
