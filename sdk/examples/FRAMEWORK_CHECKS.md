@@ -39,6 +39,112 @@ CUDA_VISIBLE_DEVICES=0 python -m pytest -q -rs -k cuda tests/test_update_spike_f
 
 The ZeRO-2 FP16 case deliberately overflows at step 2 and checks that the engine and the recorded skip agree. The Trainer run uses Inductor on CUDA. Keep the existing GPU checks for full-model behavior, seeded incidents, compilation and overhead.
 
+## Manual steps on two ZeRO ranks
+
+[zero_manual_check.py](zero_manual_check.py) exercises a single data-parallel group in eager mode.
+Use an isolated Python 3.12.3 environment with DeepSpeed built from
+`892ed83e417df01d9d4f21f559a0b88183cf5e4c` (0.20.1+892ed83e4). Verify the installed source
+against that commit before using the result. The script checks build metadata, actual stage,
+optimizer wrapper, partitioning, device, precision and backend. Run from `sdk/` with a new
+output directory. CPU uses torch 2.15.0 or 2.15.0+cpu with FP32 and Gloo.
+The separate CUDA check needs two A100 GPUs on
+one host, torch 2.15.0+cu130, NCCL and Nsight Systems.
+
+**CPU results, Dec 23, 2026.** Both ZeRO-1 and ZeRO-2 passed the clean, overflow and
+unread cases on macOS arm64 with torch 2.15.0. Each rank recorded six attempts.
+Deliberately reporting every microbatch produced 12 records for six attempts and failed the
+comparison for both stages. The largest relative error in a recorded job norm was below 6e-8.
+
+```bash
+set -euo pipefail
+device=cpu  # Set cuda for the separate two-GPU check.
+export DS_ACCELERATOR="$device" OMP_NUM_THREADS=1 TORCH_LOGS=graph_breaks,recompiles
+export PYTHONPATH="$PWD/src"
+if [[ "$device" == cpu && "$(uname)" == Darwin ]]; then
+  export GLOO_SOCKET_IFNAME=lo0
+fi
+out=$(mktemp -d)
+python -m pip check
+python -m pip freeze --all > "$out/packages.txt"
+git rev-parse HEAD > "$out/revision"
+for stage in 1 2; do
+  for scenario in clean overflow unread; do
+    dir="$out/stage-$stage-$scenario"
+    mkdir "$dir"
+    for arm in off on; do
+      for phase in save resume; do
+        profile=(env)
+        if [[ "$device" == cuda ]]; then
+          profile=(timeout 300 nsys profile --trace=cuda,nvtx,osrt --sample=none --wait=all -o "$dir/$arm-$phase")
+        fi
+        "${profile[@]}" torchrun --nnodes=1 --nproc-per-node=2 --rdzv-backend=c10d \
+          --rdzv-endpoint=127.0.0.1:0 --local-addr=127.0.0.1 examples/zero_manual_check.py \
+          --stage "$stage" --device "$device" --case "$scenario" --capture "$arm" \
+          --phase "$phase" --out "$dir" > "$dir/$arm-$phase.log" 2>&1
+      done
+    done
+    python examples/zero_manual_check.py --compare "$dir"
+  done
+done
+```
+
+Each rank trains a four-weight linear model with AdamW and linear warmup. Two backward
+calls make one attempted update. Read the boundary and rates **before** `engine.step()`.
+After a successful return at a boundary, check application separately. The first process pair
+saves after four attempts and a new pair restores the same tag and completes two more.
+Both ranks must report the same launch ID somewhere in each attempt, with a new ID after
+restart. An unreadable boundary stops capture. Training continues and the session counts
+later known boundaries. Only records already handed to the writer can survive that stop.
+The control and capture traces must agree exactly on losses, counters, rates, total
+gradient norms, model parameters, optimizer partitions and state. Each `result.json` includes
+per-rank counts, reference norms, checks left open and measurement limits.
+
+* **Clean** applies six updates. Each rank consumes 24 rows across 12 microbatches.
+* **Overflow** injects an infinite incoming gradient on rank 1 at attempt 2, starting at 0.
+  Both ranks skip once and recover at attempt 3. The scheduler advances only on applications.
+  The engine's positive infinity sentinel stays out of the recorded norms. The changed rate
+  history leaves `resume_lr` unchecked at 4. CUDA should halve the loss scale from 256 to 128.
+* **Unread** withholds the outcome of attempt 2 from capture only. The engine applies six.
+  The records show five known applications, zero known skips and one unknown with a
+  `step_skipped_not_read` reason. The `skip_flag` check reports degraded coverage.
+
+For successful attempt `t`, the pre-clip job norm is `(2.5 + t) * sqrt(30)`. Each rank records
+it with `whole=True`. Never sum those copies. The local pre-reduction norm and reduced shard
+norm in the report are analytic references. ZeRO-1 reduces at the boundary and ZeRO-2
+partitions gradients during accumulation. Both step copied, flattened master partitions.
+Per-parameter gradients, ownership checks and update sizes are disabled in this recording.
+The engine flag alone cannot locate a fault. Resume numbering is manual and makes no
+sample-order claim. These checks exclude ZeRO-3, offload, compilation, other precision or
+optimizer paths, mid-group restart, topology changes and automatic step detection.
+
+The check recomputes each objective from the known inputs and pre-step model weights.
+In FP16 the linear output rounds before the mean. Against an uninterrupted unsharded
+FP32 reference, relative and absolute tolerances are
+1e-6 and 1e-6 for norms and captured losses, 1e-6 and 1e-12 for rates, and 1e-5 and 1e-6
+for FP32 weights and moments. FP16 projections allow one adjacent value. For CUDA compare
+the per-rank `train-` ranges and compiler logs for added host waits, blocking transfers,
+synchronizations, collectives, graph breaks and recompilations. Require none attributable to
+capture. Keep native engine waits and writer-thread waits separate. The script checks the
+live pinned transfer setting. CUDA verification remains pending.
+
+### Copied master weights on CPU
+
+ZeRO steps a flattened copy of the weights, which is not a parameter of the model.
+`tests/_zero_master_diagnostic.py` compares an engine's records with those of a plain loop that
+steps the same copies. Pytest does not collect it. Run it from `sdk/` in the CPU environment and
+shell set up above, with DeepSpeed at the same commit, torch 2.15.0 or 2.15.0+cpu, Gloo and pytest
+installed. Its arguments are the stage and a new directory.
+
+```bash
+for stage in 1 2; do
+  torchrun --nproc-per-node=2 tests/_zero_master_diagnostic.py "$stage" "$out/master-$stage"
+done
+```
+
+Each launch trains one engine with weight checks and one with update sizes. The owner of each weight
+must stay unknown, no update size may be recorded, and the evidence must give the reason. The
+diagnostic runs on CPU only.
+
 ## Implementation references
 
 The examples use installed packages. The following source paths are relative to the sibling checkouts used during implementation.
