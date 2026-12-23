@@ -515,6 +515,8 @@ mod store {
         /// While set, a write of a rank's `attempts.json` waits before it is stored.
         pub hold_orders: AtomicBool,
         pub hold_ledgers: AtomicBool,
+        /// While set, a write of a run's `run.json` waits before it is stored or fails.
+        pub hold_manifests: AtomicBool,
         /// Writes given up before they ended: their future was dropped (a task aborted) while it waited.
         pub abandoned_puts: AtomicUsize,
     }
@@ -623,6 +625,9 @@ mod store {
                     }
                 }
                 while location.as_ref().contains("/ledger/") && self.knobs.hold_ledgers.load(Ordering::SeqCst) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+                while location.as_ref().ends_with("/run.json") && self.knobs.hold_manifests.load(Ordering::SeqCst) {
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
                 let fail = self

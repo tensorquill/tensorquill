@@ -772,6 +772,84 @@ async fn file_replay_respects_a_live_claim_of_an_already_stored_session() {
     live.finish().await;
 }
 
+/// A file's end is the session's as the file saw it. A process that comes back on that session while the upload is
+/// still open keeps the rank: the upload's close ends nothing, and the process's own end does. With no such process
+/// the file's end is the rank's.
+#[tokio::test]
+async fn a_file_end_does_not_finish_a_session_whose_process_came_back_before_the_upload_closed() {
+    use serde_json::json;
+
+    for comes_back in [false, true] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config, None).await;
+        let rank = || server.ingest.watchdog_statuses()[RUN]["ranks"][0].clone();
+        let archived = json!({"state": "closed", "outcome": "closed"});
+        let mut archive = open_attempts(&server).await;
+        let file = json!({
+            "run_id": RUN, "rank": 0, "file_replay": true, "end_byte_offset": 10,
+            "end_version": 1, "rank_end": archived, "file_end_attempt": 300,
+        });
+        archive
+            .send_with_metadata(attempt_batch(&[(300, 8)]), file.to_string())
+            .await;
+        assert_eq!(archive.ack().await, Ok(10));
+        if !comes_back {
+            assert_eq!(archive.finish().await, Vec::<i64>::new());
+            server.ingest.write_watchdog().await;
+            let got = rank();
+            assert_eq!(got["state"], "finished", "{got}");
+            assert_eq!(got["ended"], archived, "{got}");
+            assert_eq!(got["last_step"], 8, "{got}");
+            continue;
+        }
+        let mut live = open_attempts(&server).await;
+        let claim = |end: i64, rank_end: Option<&serde_json::Value>| {
+            json!({
+                "run_id": RUN, "rank": 0, "sender_attempt": 300, "end_byte_offset": end,
+                "end_version": 1, "rank_end": rank_end,
+            })
+            .to_string()
+        };
+        live.send_with_metadata(attempt_batch(&[(300, 9)]), claim(10, None))
+            .await;
+        assert_eq!(live.ack().await, Ok(10));
+        assert_eq!(archive.finish().await, Vec::<i64>::new());
+        for pass in [false, true] {
+            if pass {
+                server.ingest.write_watchdog().await;
+            }
+            let got = rank();
+            assert_eq!(got["attempt"], 300, "{got}");
+            assert_eq!(got["state"], "active", "after a status pass: {pass}: {got}");
+            assert!(got.get("ended").is_none(), "{got}");
+            assert_eq!(got["last_step"], 9, "{got}");
+        }
+        let written = json_in(&store, &format!("runs/{RUN}/watchdog.json")).await;
+        assert!(written["ranks"][0].get("ended").is_none(), "{written}");
+        live.send_with_metadata(attempt_batch(&[(300, 10)]), claim(20, None))
+            .await;
+        assert_eq!(live.ack().await, Ok(20));
+        let got = rank();
+        assert_eq!(
+            (&got["state"], &got["last_step"]),
+            (&json!("active"), &json!(10)),
+            "{got}"
+        );
+        let raised = json!({"state": "closed", "outcome": "raised", "exception": "Stop"});
+        live.send_with_metadata(attempt_batch(&[(300, 11)]), claim(30, Some(&raised)))
+            .await;
+        assert_eq!(live.finish().await, [30]);
+        let got = rank();
+        assert_eq!(got["state"], "finished", "{got}");
+        assert_eq!(got["ended"], raised, "{got}");
+        assert_eq!(got["last_step"], 11, "{got}");
+    }
+}
+
 #[tokio::test]
 async fn a_folder_batch_places_all_its_sessions_in_one_write_before_acknowledging_any_row() {
     use std::sync::atomic::Ordering::SeqCst;

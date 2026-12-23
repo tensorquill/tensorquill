@@ -470,31 +470,36 @@ impl Ingest {
             );
             return;
         }
-        let Ok(manifest) = serde_json::from_str::<serde_json::Value>(raw_text) else {
-            crate::say_err!("tensorquill-server: the run manifest of {run_id} is not valid JSON; not stored");
-            return;
-        };
-        let Some(object) = manifest.as_object() else {
-            crate::say_err!("tensorquill-server: the run manifest of {run_id} is not a JSON object; not stored");
-            return;
-        };
-        if object
-            .get("run_id")
-            .is_some_and(|named| !named.is_null() && named.as_str() != Some(run_id))
+        // The parsed manifest lives for these checks alone, never across the write.
         {
-            crate::say_err!("tensorquill-server: the run manifest sent for {run_id} names another run; not stored");
-            return;
-        }
-        let compact = manifest.to_string().len();
-        if compact > MANIFEST_MAX_BYTES {
-            crate::say_err!(
-                "tensorquill-server: the run manifest of {run_id} is {compact} bytes (limit {MANIFEST_MAX_BYTES}); not stored"
-            );
-            return;
+            let Ok(manifest) = serde_json::from_str::<serde_json::Value>(raw_text) else {
+                crate::say_err!("tensorquill-server: the run manifest of {run_id} is not valid JSON; not stored");
+                return;
+            };
+            let Some(object) = manifest.as_object() else {
+                crate::say_err!("tensorquill-server: the run manifest of {run_id} is not a JSON object; not stored");
+                return;
+            };
+            if object
+                .get("run_id")
+                .is_some_and(|named| !named.is_null() && named.as_str() != Some(run_id))
+            {
+                crate::say_err!("tensorquill-server: the run manifest sent for {run_id} names another run; not stored");
+                return;
+            }
+            let compact = manifest.to_string().len();
+            if compact > MANIFEST_MAX_BYTES {
+                crate::say_err!(
+                    "tensorquill-server: the run manifest of {run_id} is {compact} bytes (limit {MANIFEST_MAX_BYTES}); not stored"
+                );
+                return;
+            }
         }
         if locked(&self.manifests).get(run_id).is_some_and(|last| last == raw_text) {
             return;
         }
+        // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
+        let _copy = Reservation::take(&self.used, raw_text.len());
         let text = Bytes::copy_from_slice(raw_text.as_bytes());
         match self.storage.write_manifest_text(run_id, text).await {
             Ok(()) => {
@@ -515,8 +520,17 @@ impl Ingest {
                 .as_ref()
                 .and_then(|open| open.iter().find(|open| open.id == stream_id));
             let counted = this.is_none_or(|open| open.counted);
+            // A process that claimed the upload's session while the upload was open is that session now.
+            let claimed = |attempt: Option<i64>| {
+                open.as_ref().is_some_and(|open| {
+                    open.iter().any(|other| {
+                        other.id != stream_id && other.counted && !other.replay && other.attempt == attempt
+                    })
+                })
+            };
             let historical = this.is_some_and(|open| {
-                open.replay && (open.attempt.is_none() || open.attempt != self.watchdog.owner(key))
+                open.replay
+                    && (open.attempt.is_none() || open.attempt != self.watchdog.owner(key) || claimed(open.attempt))
             });
             if let Some(open) = open {
                 open.retain(|open| open.id != stream_id);

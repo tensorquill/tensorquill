@@ -21,8 +21,11 @@ fn send_empty(put: &Put, metadata: String) {
 }
 
 fn send_empty_with(put: &Put, schema: Arc<Schema>, metadata: String) {
-    let empty = proved(&RecordBatch::new_empty(schema), 0, 0);
-    for mut message in arrow_flight::utils::batches_to_flight_data(&empty.schema(), [&empty])
+    send_proved(put, proved(&RecordBatch::new_empty(schema), 0, 0), metadata);
+}
+
+fn send_proved(put: &Put, batch: RecordBatch, metadata: String) {
+    for mut message in arrow_flight::utils::batches_to_flight_data(&batch.schema(), [&batch])
         .unwrap()
         .into_iter()
         .skip(1)
@@ -261,6 +264,127 @@ async fn check_order_charge(batch: RecordBatch, dropped: usize) {
     );
     assert_eq!(put.finish().await, Vec::<i64>::new());
     assert_eq!(server.ingest.buffered_bytes(), 0);
+}
+
+#[tokio::test]
+async fn a_pending_order_keeps_one_copy_of_skipped_ranges() {
+    const END: i64 = 65537;
+    for key in ["ignored", "skipped"] {
+        let store = TestStore::new();
+        store.knobs.hold_orders.store(true, Ordering::SeqCst);
+        let server = start_on(
+            store.clone(),
+            IngestConfig {
+                flush_steps: 1,
+                ..manual()
+            },
+            None,
+        )
+        .await;
+        let mut put = open(&server, 0).await;
+        let start = if key == "skipped" { END - 1 } else { 0 };
+        let mut meta = v3_metadata(RUN, 0, 0, END, 1);
+        meta.as_object_mut().unwrap().remove("skipped");
+        meta["sender_attempt"] = json!(7);
+        meta[key] = json!((0..END - 1).map(|i| [i, i + 1]).collect::<Vec<_>>());
+        let metadata = meta.to_string();
+        drop(meta);
+        let bytes = metadata.len();
+        send_proved(&put, proved(&batch(0, [0]), start, END), metadata);
+        until("the attempt order to wait", || {
+            store.knobs.order_puts.load(Ordering::SeqCst) == 1
+        })
+        .await;
+        send_empty(&put, keepalive(7));
+        let reply = tokio::time::timeout(SLOW_BOUND, put.acks.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&reply.app_metadata).unwrap()["keepalive"],
+            7
+        );
+        let held = thread_memory::held();
+        let charged = server.ingest.buffered_bytes();
+        store.knobs.hold_orders.store(false, Ordering::SeqCst);
+        assert_eq!(put.ack().await, Ok(END));
+        let freed = held - thread_memory::held();
+        assert!(charged >= bytes);
+        assert!(
+            freed < (charged + bytes / 2) as isize,
+            "{key}: {freed} freed for {charged} charged"
+        );
+        assert_eq!(put.finish().await, Vec::<i64>::new());
+        assert_eq!(server.ingest.buffered_bytes(), 0);
+    }
+}
+
+/// The quota holds the raw metadata while `run.json` is written. A string as long as the array is the control, and a
+/// stored manifest leaves its text in the store and in the server's memory of what it last wrote.
+#[tokio::test]
+async fn a_pending_manifest_write_keeps_one_copy_of_the_manifest() {
+    const MANIFEST: &str = "runs/run-a/run.json";
+    for (shape, fail) in [("string", false), ("array", false), ("string", true), ("array", true)] {
+        let store = TestStore::new();
+        store.knobs.hold_manifests.store(true, Ordering::SeqCst);
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config, None).await;
+        let mut put = open(&server, 0).await;
+        let pad = match shape {
+            "array" => json!(vec![0; 30_000]),
+            _ => json!("x".repeat(59_999)),
+        };
+        assert_eq!(pad.to_string().len(), 60_001);
+        let mut meta = v3_metadata(RUN, 0, 0, 10, 1);
+        meta["run_manifest"] = json!({"run_id": RUN, "pad": pad});
+        let metadata = meta.to_string();
+        drop(meta);
+        let bytes = metadata.len();
+        send_proved(&put, proved(&batch(0, [0]), 0, 10), metadata);
+        let wrote = |edge: &str| {
+            store
+                .knobs
+                .writes
+                .lock()
+                .unwrap()
+                .contains(&format!("{edge} {MANIFEST}"))
+        };
+        until("the manifest's write to wait", || wrote("begin")).await;
+        assert_eq!(put.ack().await, Ok(10));
+        let mut answered = async |k: i64| {
+            send_empty(&put, keepalive(k));
+            let reply = tokio::time::timeout(SLOW_BOUND, put.acks.next())
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                serde_json::from_slice::<serde_json::Value>(&reply.app_metadata).unwrap()["keepalive"],
+                k
+            );
+        };
+        answered(7).await;
+        let held = thread_memory::held();
+        let charged = server.ingest.buffered_bytes();
+        store.knobs.fail_puts.store(usize::from(fail), Ordering::SeqCst);
+        store.knobs.hold_manifests.store(false, Ordering::SeqCst);
+        until("the manifest's write to end", || wrote("end")).await;
+        answered(8).await;
+        let freed = held - thread_memory::held();
+        assert!(charged >= bytes, "{shape}: {charged} charged for {bytes} bytes");
+        assert!(
+            freed < (charged + bytes / 2) as isize,
+            "{shape}, failed {fail}: {freed} freed for {charged} charged"
+        );
+        let stored = store.inner.get(&MANIFEST.into()).await;
+        assert_eq!(stored.is_ok(), !fail, "{shape}");
+        assert_eq!(put.finish().await, Vec::<i64>::new());
+        assert_eq!(server.ingest.buffered_bytes(), 0);
+    }
 }
 
 #[tokio::test]
