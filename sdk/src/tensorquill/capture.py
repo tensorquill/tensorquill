@@ -1067,7 +1067,7 @@ class Session:
         self._stopped = False
         self.writer_error: BaseException | None = None
         self._stop_reason: str | None = None
-        self._stop_step: int | None = None
+        self._written_step: int | None = None
         self._min_free_bytes = _min_free_bytes(min_free_bytes)
         reserve_file = records_file_of(sink) if self._min_free_bytes else None
         self._reserve_folder: Path | None = reserve_file.parent if reserve_file is not None else None
@@ -2197,13 +2197,17 @@ class Session:
             else:
                 self._prev_weight.copy_(current)
 
+    _updates_off_said = False
+
     def record_updates(self, optimizer: Any) -> None:
         """Read the size of the update `optimizer` has just applied to each of this model's
         parameters, for this step's record (`update_rms`). Needs `init(..., updates=True)`.
 
         Called automatically after every `optimizer.step()` with `auto_step`. Call it yourself
         after the step with `auto_step=False`. An optimizer that is not Adam or AdamW is not
-        read, and the record says why once (`update_not_read`). It never raises. With `auto_step=False`
+        read, and the record says why once (`update_not_read`). It never raises: on a session made without
+        `updates=True` it records nothing and says so once, in a warning that `python -W error` turns into a
+        line on the `tensorquill` logger. With `auto_step=False`
         a step ended without this call says once that it should be made (`auto_step=False`); one whose calls
         were given only optimizers holding none of this model's parameters says that (`no optimizer`).
 
@@ -2218,7 +2222,12 @@ class Session:
         if self._closed_call("record_updates()"):
             return
         if not self.updates:
-            raise RuntimeError("pass updates=True to tensorquill.init to record update sizes")
+            if not self._updates_off_said:
+                self._updates_off_said = True
+                _warn("TensorQuill is not recording update sizes: record_updates() was called on a session made "
+                      "without updates=True (pass updates=True to tensorquill.init). Said once per session.",
+                      stacklevel=3)
+            return
         if self._updates_tracker.read_step(optimizer, self._update, self._next_step, manual=True):
             self._update_recorded = True
         held = self._updates_handed == "held" or self._update_recorded or self._updates_tracker.holds_any(optimizer)
@@ -2331,8 +2340,11 @@ class Session:
         loss does not stall training. Call it before `optimizer.step()`: with automatic
         step counting, the step ends there, and a value logged afterwards belongs to the
         next step. A name logged twice in one step keeps the last value. Images, tables
-        and other non-scalar values raise `TypeError`; pass the tracker the same values
-        it already logs, not a replacement for it.
+        and other non-scalar values raise `TypeError`, as does a Python complex number; pass the tracker the same
+        values it already logs, not a replacement for it. A one-element complex tensor does not raise: a record
+        holds real numbers, so it is left out, said in a warning that names it, and the other values of the call
+        are recorded (log its real and imaginary parts, or its magnitude, as values of their own). The same holds
+        in `log_after_step` and `record_step`.
 
         Under `session.phase("eval")` (or `set_phase("eval")`, which the Lightning and Hugging
         Face callbacks set) a value is recorded on the newest step, the one the evaluation
@@ -2499,7 +2511,10 @@ class Session:
     @staticmethod
     def _scalar_values(items: Mapping[Any, Any]) -> dict[str, Any]:
         """`log`'s checks and copies: Python numbers as `int` or `float`, a one-element tensor copied
-        on its own device (never read). Raises before anything is recorded."""
+        on its own device (never read). Raises before anything is recorded. A one-element complex tensor is left
+        out, judged from its dtype and said in a warning that names it (`_say_complex_left_out`, which never raises),
+        and the values beside it are returned: the copy to a real dtype kept its real part alone, behind a PyTorch
+        warning that `python -W error` raised out of `log`. A caller writes nothing for an empty result."""
         out: dict[str, Any] = {}
         for name, value in items.items():
             if not isinstance(name, str) or not name:
@@ -2513,6 +2528,9 @@ class Session:
                     raise ValueError(f"{name}: {unread}")
                 if tensor.numel() != 1:
                     raise ValueError(f"{name}: expected one value, got shape {tuple(tensor.shape)}")
+                if tensor.is_complex():
+                    _say_complex_left_out(name, tensor.dtype)
+                    continue
                 dtype = torch.float32 if tensor.device.type == "mps" else torch.float64
                 out[name] = tensor.reshape(()).to(dtype, copy=True)
             elif isinstance(value, numbers.Integral):
@@ -3764,7 +3782,9 @@ class Session:
         nor 1, is never read as applied: the record says the update was skipped and, unless the scaler
         skipped it anyway, why its flag could not be read (`step_skipped_not_read`), and the evidence
         names those steps under `not_checked` (`skip_flag`, which makes `grad_spike` and `update_spike`
-        `unavailable`), so the run reads degraded. A flag that
+        `unavailable`), so the run reads degraded. So is a flag that holds no values to read, told from its
+        device and layout alone (one on `meta`, a sparse one): the step is recorded the same way, with the
+        reason as `step_skipped_not_read`, nothing is raised and capture goes on. A flag that
         cannot be given as `skipped` (an optimizer's that is not a 0-d tensor, say) is told instead by
         `skip_flag_not_read`, a sentence saying why: the update reads the same way, with that sentence as
         `step_skipped_not_read`. It takes a str alone (else `TypeError`) and not with `skipped`
@@ -5051,6 +5071,16 @@ class Session:
             )
         return rows
 
+    @property
+    def _stop_step(self) -> int | None:
+        """The step a stopped session names: the last step of the last block its sink took (`_drain`), or None when
+        it took none or capture has not stopped. Never the last step committed: the steps a failed sink left in
+        the queue, and those not yet handed over, are stored nowhere. Final once the writer has ended, which is
+        when the stop notice is written; a beat told at the stop, with the writer still on what was queued,
+        names what was written by then. A write that raised may still have left some of its own block's records
+        in the file, so the file can hold more than this says, never less."""
+        return self._written_step if self._stopped else None
+
     def _stop(self, cause: BaseException, what: str | None = None, reason: str | None = None, *,
               said: str | None = None) -> None:
         """Stop capture for the rest of the session, on the training thread, and say so once.
@@ -5072,7 +5102,8 @@ class Session:
 
         A streamed session's heartbeat is told (contract 3): every later beat carries
         `capture_stopped` with `reason`, a short word (`sink_error`, `writer_behind`, `close_timeout`,
-        `flush_error`, `disk_reserve`), and the next beat goes at once.
+        `flush_error`, `disk_reserve`), and the next beat goes at once. The step told there, in the stop
+        notice and at the stream's end is the last step written, not the last committed (`_stop_step`).
 
         `said` replaces the whole warning: `init` gives its own when no records file could be opened
         (`_open_records_file`), since there is then no file for an end marker or a stop notice to go beside."""
@@ -5083,7 +5114,6 @@ class Session:
         self._stopped = True
         self.writer_error = _without_traceback(cause)
         self._stop_reason = reason or ("sink_error" if cause is self._error else "stopped")
-        self._stop_step = self._next_step - 1 if self._steps_committed else None
         for beat in (getattr(self._sink, "heartbeat", None), self._beat_file):
             if beat is None:
                 continue
@@ -5120,7 +5150,9 @@ class Session:
             kept = ("the writer has not finished, so the steps already handed to it are written only as far as it "
                     "gets before the process ends")
         else:
-            kept = "the steps already handed to the writer are still written while the sink takes them"
+            kept = ("the steps already handed to the writer are written only as the sink takes them, and close() "
+                    f"waits no more than {STOPPED_CLOSE_SECONDS:g} s for it, so those it has not taken when the "
+                    "process ends are lost")
         _warn(
             said if said is not None else
             f"TensorQuill stopped capturing for this session: {what}. Training goes on and does not wait; {kept}, "
@@ -5355,10 +5387,12 @@ class Session:
         TensorQuill (a framework integration's callback, say), and say so once in a warning that names it.
 
         Capture stops as it does when its sink fails: training goes on and does not wait, every public call then
-        returns at once, the steps already handed to the writer are still written, and `close()` leaves a stop
-        notice beside the records file instead of the end marker, so the file reads as `capture_stopped`, never
-        as closed. On a session that is closed or whose capture has already stopped it does nothing and says
-        nothing. Never raises; under `python -W error` the warning is logged on the `tensorquill` logger instead.
+        returns at once, the steps already handed to the writer are written as the sink takes them (`close()`
+        waits `STOPPED_CLOSE_SECONDS` for it, so a sink slower than that loses the rest when the process ends),
+        and `close()` leaves a stop notice beside the records file instead of the end marker, so the file reads
+        as `capture_stopped`, never as closed. On a session that is closed or whose capture has already stopped it
+        does nothing and says nothing. Never raises; under `python -W error` the warning is logged on the
+        `tensorquill` logger instead.
 
         A loop that ends its steps by hand (`auto_step=False`) goes on calling `step()` or `record_step()` after a
         stop, once per step as before: they record nothing, and the stopped session counts its steps. On a model
@@ -5721,6 +5755,8 @@ class Session:
                             pass
                     try:
                         self._sink.write(self._decode(block))
+                        if block.steps:
+                            self._written_step = block.steps[-1]
                     except BaseException as error:  # noqa: BLE001
                         self._error = _without_traceback(error)
                 if self._stopped and self._queue.empty():
@@ -6137,6 +6173,21 @@ def _value_unread(tensor: torch.Tensor) -> str | None:
     if tensor.layout != torch.strided:
         return f"the tensor is a {str(tensor.layout).removeprefix('torch.')} tensor, not a dense one"
     return None
+
+
+@torch.compiler.assume_constant_result
+def _say_complex_left_out(name: str, dtype: torch.dtype) -> None:
+    """The warning for a one-element complex tensor that `_scalar_values` leaves out, made from its name and dtype:
+    the tensor is not passed, so it is neither read nor formatted. Never raises (`_warn`).
+
+    Marked as a constant result for `torch.compile`: while Dynamo traces a function that logs the tensor it calls
+    this once, with the name and the dtype it knows, and compiles nothing for it, so the warning is given once per
+    compilation and not on each call. Traced as an ordinary call, `warnings.warn` is a graph break in the caller's
+    function, and with `python -W error` the function after the break then failed to compile (PyTorch 2.15,
+    `InternalTorchDynamoError` from a warning of Dynamo's own about `.grad`). Run eagerly it warns on each call."""
+    _warn(f"TensorQuill did not record the scalar {name!r}: it is a {str(dtype).removeprefix('torch.')} tensor, and "
+          "a record holds real numbers. The other values of the call are recorded. Log its real and imaginary "
+          "parts, or its magnitude, as values of their own.", stacklevel=4)
 
 
 def _weak_or_strong(value: Any) -> Callable[[], Any]:

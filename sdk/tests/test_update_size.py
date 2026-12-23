@@ -105,8 +105,10 @@ def test_nothing_is_read_unless_asked_for(toy_moe):
     sink = tensorquill.MemorySink()
     session = tensorquill.init(toy_moe, sink=sink, capture="full")
     assert session.updates is False and session._update.numel() == 0 and session._ring_update.numel() == 0
-    with pytest.raises(RuntimeError, match="updates=True"):
+    with pytest.warns(RuntimeWarning, match="updates=True") as said:
+        session.record_updates(opt)  # never raises: nothing is read, and that is said once
         session.record_updates(opt)
+    assert len(said) == 1
     for _ in range(2):
         opt.zero_grad()
         toy_moe(torch.randn(4, 8)).sum().backward()

@@ -109,8 +109,8 @@ class BeatFile:
 
     def stop_capture(self, reason: str, step: int | None = None) -> None:
         """The session stopped capture (`Session._stop`): from now on every beat says so, with `reason`
-        and `step` (the last step committed, None when none was; a value that is not a whole number of
-        0 or more is written as None). The first stop is kept; written at once, off this thread."""
+        and `step` (the last step the writer had written, None when none was; a value that is not a whole
+        number of 0 or more is written as None). The first stop is kept; written at once, off this thread."""
         if os.getpid() != self._pid or self.capture_stopped is not None:
             return
         ok = isinstance(step, int) and not isinstance(step, bool) and step >= 0

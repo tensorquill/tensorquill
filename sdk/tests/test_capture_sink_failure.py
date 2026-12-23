@@ -742,7 +742,8 @@ def test_a_raise_releasing_the_held_step_stops_capture_and_no_step_raises(monkey
 # - the sink raised on the writer thread: the file ends at the last write that returned, and the
 #   steps still queued are passed over;
 # - the sink's close raised at `close()` (a stream's close too): every write had returned;
-# - the writer fell a full queue behind: what was queued is still written as the sink takes it;
+# - the writer fell a full queue behind: what was queued is written as the sink takes it, and what it has
+#   not taken when the process ends is lost, since `close()` waits `STOPPED_CLOSE_SECONDS` for it;
 # - the writer had not finished at `close()`: what it was handed is written only as far as it gets.
 #
 # No server binary.
@@ -758,8 +759,9 @@ PASSED_OVER = ("Training goes on and does not wait; the records written before t
                "queued for the writer are passed over, " + SHARED)
 
 
-STILL_WRITTEN = ("Training goes on and does not wait; the steps already handed to the writer are still written "
-                 "while the sink takes them, " + SHARED)
+STILL_WRITTEN = ("Training goes on and does not wait; the steps already handed to the writer are written only "
+                 "as the sink takes them, and close() waits no more than 1 s for it, so those it has not taken "
+                 "when the process ends are lost, " + SHARED)
 
 
 UNFINISHED = ("Training goes on and does not wait; the writer has not finished, so the steps already handed to "
