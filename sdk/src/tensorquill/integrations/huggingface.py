@@ -13,7 +13,7 @@ import math
 import os
 import sys
 import weakref
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sized
 from pathlib import Path
 from typing import Any
 
@@ -913,6 +913,14 @@ class _WatchedIterator:
         return getattr(self._loader_iterator, name)
 
 
+class _SizedWatchedIterator(_WatchedIterator):
+    """The same for an iterator that has a length, as a plain `DataLoader`'s has and a generator has not. `len` and
+    `isinstance(..., Sized)` ask the class, so `__getattr__` cannot answer them."""
+
+    def __len__(self) -> int:
+        return len(self._loader_iterator)
+
+
 class _TrainerBatchWatch:
     """Opt-in batch and loss-mask attribution for Hugging Face `Trainer` / TRL `SFTTrainer`.
 
@@ -1020,7 +1028,8 @@ class _TrainerBatchWatch:
                     pass
                 draws = watch._draws()  # still the same object for an override that keeps it to tell a new pass
                 if draws is None or draws._loader_iterator is not epoch_iterator:
-                    draws = _WatchedIterator(epoch_iterator, observer)
+                    watched = _SizedWatchedIterator if isinstance(epoch_iterator, Sized) else _WatchedIterator
+                    draws = watched(epoch_iterator, observer)
                     watch._draws = weakref.ref(draws)
                 result = orig_gbs(draws, num_batches, *a, **kw)
                 try:
