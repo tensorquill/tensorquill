@@ -170,6 +170,42 @@ fn cross_rank() -> Value {
     json!({"duplicate_batches": duplicates(), "ranks_compared": [0, 1], "replica": null})
 }
 
+#[tokio::test]
+async fn a_repeated_key_cannot_make_a_stored_comparison_unreadable() {
+    let (store, run) = (Arc::new(HeldStatus::default()), "comparison-depth");
+    let (ingest, storage) = one_rank(&store, run, false).await;
+    let later = |depth| {
+        let first = format!("{}0{}", "[".repeat(depth), "]".repeat(depth));
+        format!(r#"{{"x":{first},"x":0,"n":18446744073709551617}}"#)
+    };
+    let body = |later, duplicates| {
+        format!(r#"{{"replica":null,"duplicate_batches":{duplicates},"ranks_compared":[],"later":{later}}}"#)
+            .into_bytes()
+    };
+
+    // The status nests the first field inside cross_rank_unread and the other inside an incident.
+    // The generated incident has its own class, so the original class is only stored at the input depth.
+    let duplicates = |depth| format!(r#"{{"extra":{},"class":{}}}"#, later(depth), later(124));
+    ingest
+        .put_cross_rank_text(run, body(later(124), duplicates(123)))
+        .await
+        .unwrap();
+    let before = storage.read_status(run).await.unwrap().unwrap();
+    assert_eq!(before["cross_rank_unread"]["later"]["x"], 0);
+    assert_eq!(before["duplicate_batches"]["extra"]["x"], 0);
+    assert_eq!(before["duplicate_batches"]["class"]["x"], 0);
+    assert_eq!(before["incidents"][0]["class"], "invariant");
+    for (key, text) in [
+        ("later", body(later(125), "null".to_string())),
+        ("duplicate_batches", body("null".to_string(), duplicates(124))),
+    ] {
+        let refusal = ingest.put_cross_rank_text(run, text).await.unwrap_err();
+        assert_eq!(refusal.status, 400);
+        assert!(refusal.message.contains(key), "{}", refusal.message);
+        assert_eq!(storage.read_status(run).await.unwrap(), Some(before.clone()));
+    }
+}
+
 /// Gives the run's cross-rank object while a pass is held in its write of the run's status, then lets the pass go on
 /// and waits for the judge's answer.
 async fn give_during_a_pass(store: &Arc<HeldStatus>, ingest: &Arc<Ingest>, run: &'static str) {

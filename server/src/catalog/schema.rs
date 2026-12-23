@@ -1,13 +1,14 @@
-//! Schema 3 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
+//! Schema 4 of the catalog (`WAVE_AN_CONTRACT.md` section 1.3, Q34's answer), how its file is opened,
 //! and what a server does with the file it finds at start (section 1.5).
 //!
 //! Every column is derived from an object already in the store; none is the only copy of anything.
-//! Schema 3 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
+//! Schema 4 holds `catalog`, `runs`, `ranks`, `files`, `reports`, `incidents` and `kind_checks`;
 //! `files.family` is `part` or `scalars`, and `runs.world_size` is what the run's status names, null when it
 //! names none (a reader then takes the manifest's, `read::CatalogReader::run`). In schema 2 (until Dec 22,
 //! 2026) it was the first manifest's until a status named one, whatever later manifests said.
 //! `runs.active_until_ms` is the time from which a status that says `active` no longer says it of now
-//! (`read::active_until_ms`), null for any other. An early schema 3 file without it is rebuilt at startup.
+//! (`read::active_until_ms`), null for any other. Early schema 3 files lacked this column.
+//! Later schema 3 writers could omit large statuses even after the column was added.
 //! `ranks.end_state` is the rank's `ended` in the status, as JSON text; schema 2 took it from a key that no
 //! server writes, so it was null for every rank. Schema 1
 //! (until Dec 6, 2026) also held an `attempts` table and six `files` columns that nothing read; a server of
@@ -26,9 +27,9 @@ use std::time::Duration;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The catalog's schema number, held in `PRAGMA user_version` and in the file's name.
-pub const SCHEMA: u32 = 3;
+pub const SCHEMA: u32 = 4;
 
-/// The tables of schema 3.
+/// The tables of schema 4.
 pub(crate) const TABLES: &str = "
 CREATE TABLE catalog (
     key TEXT PRIMARY KEY NOT NULL,
@@ -101,7 +102,7 @@ CREATE TABLE kind_checks (
 );
 ";
 
-/// The table names of schema 3, in the order [`TABLES`] makes them.
+/// The table names in the order [`TABLES`] makes them.
 pub const TABLE_NAMES: [&str; 7] = [
     "catalog",
     "runs",
@@ -382,17 +383,6 @@ pub(crate) fn read_facts(
             Err(error) => Err(error),
         }
     };
-    // Older builds of schema 3 could skip large statuses even with a clean stop. The earliest
-    // also lacked the expiry column. Rebuild these indexes once without changing the store.
-    facts.user_version_ok = key("large_statuses")?.as_deref() == Some("1")
-        && connection.query_row(
-            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('runs') WHERE name = 'active_until_ms')",
-            [],
-            |row| row.get(0),
-        )?;
-    if !facts.user_version_ok {
-        return Ok(facts);
-    }
     facts.store_id_ok = key("store_id")?.as_deref() == Some(store_id);
     facts.clean_stop =
         key("clean_stop")?.as_deref() == Some("1") && last_start.is_some() && key("start_id")?.as_deref() == last_start;
@@ -441,7 +431,7 @@ pub(crate) fn mark_running(connection: &Connection, why: &str) -> rusqlite::Resu
     })
 }
 
-/// Every table of the file dropped and schema 3 made, in one transaction, with the catalog's keys.
+/// Every table of the file dropped and schema 4 made, in one transaction, with the catalog's keys.
 pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str) -> rusqlite::Result<()> {
     let names: Vec<(String, String)> = {
         let mut statement = connection.prepare(
@@ -460,7 +450,6 @@ pub(crate) fn make_schema(connection: &mut Connection, store_id: &str, why: &str
     for (key, value) in [
         ("store_id", store_id.to_string()),
         ("built_by", env!("CARGO_PKG_VERSION").to_string()),
-        ("large_statuses", "1".to_string()),
         ("clean_stop", "0".to_string()),
         ("last_rebuild", why.to_string()),
     ] {

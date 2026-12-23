@@ -532,6 +532,31 @@ fn depth(value: &Value) -> usize {
     }
 }
 
+/// A retained value can include earlier copies of a repeated key absent from the parsed object.
+/// Read it at its depth in the status, counting every copy without building another tree.
+pub(crate) fn check_retained_depth(
+    key: &str,
+    raw: &serde_json::value::RawValue,
+    in_incident: bool,
+) -> Result<(), Refusal> {
+    use std::io::Read;
+    // The smallest value that can overflow here has a pair of brackets for each level.
+    if raw.get().len() < 2 * DEEPEST {
+        return Ok(());
+    }
+    let parents = if in_incident { 3 } else { 2 };
+    let input = b"[[["[..parents].chain(raw.get().as_bytes()).chain(&b"]]]"[..parents]);
+    Strict
+        .deserialize(&mut serde_json::Deserializer::from_reader(input))
+        .map_err(|_| too_deep(key))
+}
+
+fn too_deep(key: &str) -> Refusal {
+    Refusal::bad(format!(
+        "`{key}` is nested more than {DEEPEST} levels deep, which the run's status cannot hold"
+    ))
+}
+
 /// The shape a cross-rank object must have (I6), in the shapes a status carries them and its readers read
 /// them (`_ranks_compared`, `detect_watchdog_incidents` and `_replica_from_status` in `evidence.py`): a JSON
 /// object with [`CROSS_RANK_KEYS`]; `duplicate_batches` an object or null, with no `kind` of its own but that
@@ -565,9 +590,7 @@ pub fn check_cross_rank(object: &Value) -> Result<(), Refusal> {
         .iter()
         .find(|(key, value)| *key != "replica" && depth(value) > DEEPEST)
     {
-        return Err(Refusal::bad(format!(
-            "`{key}` is nested more than {DEEPEST} levels deep, which the run's status cannot hold"
-        )));
+        return Err(too_deep(key));
     }
     let ranks_ok = object["ranks_compared"].as_array().is_some_and(|ranks| {
         ranks.iter().all(|rank| {

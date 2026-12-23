@@ -395,6 +395,18 @@ impl Ingest {
             .as_deref()
             .and_then(|text| OriginalFields::read(&object, text, false));
         drop(text);
+        if let Some(fields) = &original {
+            for (key, raw) in fields.0.get(UNREAD).into_iter().flatten() {
+                crate::judge::check_retained_depth(key, raw, false)?;
+            }
+            if let Some(duplicates) = fields.0.get("duplicate_batches") {
+                for (key, raw) in duplicates {
+                    if !matches!(key.as_str(), "kind" | "class") {
+                        crate::judge::check_retained_depth("duplicate_batches", raw, true)?;
+                    }
+                }
+            }
+        }
         let no_part = || Refusal::not_found(format!("no part is stored for run {run_id:?}"));
         if !crate::read::possible_run_id(run_id) {
             return Err(no_part());
