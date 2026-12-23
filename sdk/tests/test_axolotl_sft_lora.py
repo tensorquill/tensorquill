@@ -321,3 +321,50 @@ def test_contract_rejects_trace():
     with pytest.raises(AssertionError, match="missing compiled training shape"):
         check_graphs(trace)
     check_graphs(graph_trace())
+
+
+def test_axolotl_only_identical_native_skips_are_accepted(monkeypatch, tmp_path):
+    origins = [
+        ("peft.peft_model", 2390, "forward", "requires_grad_() intermediate leaked as output"),
+        ("peft.peft_model", 1034, "_enable_peft_forward_hooks", "Attempt to trace generator"),
+        ("peft.tuners.lora.model", 557, "_enable_peft_forward_hooks", "Attempt to trace generator"),
+        ("transformers.utils.generic", 1157, "wrapper", "requires_grad_() intermediate leaked as output"),
+        ("transformers.utils.output_capturing", 326, "wrapper", "Reconstruction failure"),
+    ]
+    trace = graph_trace()
+    trace["frames"] = {"total": 45, "ok": 40}
+    trace["suppressed"] = []
+    for name, line, function, reason in origins:
+        module = ModuleType(name)
+        module.__file__ = str(tmp_path / (name.replace(".", "/") + ".py"))
+        monkeypatch.setitem(sys.modules, name, module)
+        if line == 326:
+            reason += "\n  Developer debug context: DictIterator()"
+        stack = f"WON'T CONVERT {function} {module.__file__} line {line} \ndue to: \nTraceback (most recent call last):\n"
+        trace["suppressed"].append(("Unsupported", reason, stack + reason, module.__file__, line, function))
+
+    copies = [copy.deepcopy(trace) for _ in range(4)]
+    check_graphs(*copies)
+    for field, change in enumerate(["BackendCompilerFailed", "Unknown failure", "tensorquill/capture.py",
+                                    "/shadow/peft/peft_model.py", 2391, "other"]):
+        broken = copy.deepcopy(trace)
+        row = list(broken["suppressed"][0])
+        row[field] = change
+        broken["suppressed"][0] = tuple(row)
+        with pytest.raises(AssertionError):
+            check_graphs(*(copy.deepcopy(broken) for _ in range(4)))
+    for index in range(4):
+        changed = copy.deepcopy(copies)
+        row = list(changed[index]["suppressed"][0])
+        row[2] += "\nextra frame"
+        changed[index]["suppressed"][0] = tuple(row)
+        with pytest.raises(AssertionError):
+            check_graphs(*changed)
+    for count in (4, 6):
+        bad = copy.deepcopy(trace)
+        bad["suppressed"] = (bad["suppressed"] * 2)[:count]
+        bad["frames"]["total"] = 40 + count
+        with pytest.raises(AssertionError):
+            check_graphs(bad, bad, bad, bad)
+    with pytest.raises(AssertionError):
+        check_graphs(trace, trace, trace, graph_trace())
