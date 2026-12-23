@@ -132,3 +132,21 @@ def test_gradient_norms_whose_squares_pass_the_largest_float_still_split_the_tot
     assert (spike["grad_norm"], spike["grad_norm_before"], spike["grad_rise"]) == (
         pytest.approx(3.0, rel=1e-12), 1.0, pytest.approx(2.0, rel=1e-12))
 
+
+def _replicas() -> list[dict]:
+    """Three ranks' observations of one step: the first fingerprint of `w` is 1e308 on ranks 0 and 2 and half of
+    that on rank 1. The three sum past the largest float; their mean is 0.83e308."""
+    def observed(rank: int, norm: float) -> dict:
+        return {"schema_version": 1, "run_id": "huge", "rank": rank, "attempt": 1, "step": 99, "replica": {
+            "v": 1, "launch": "launch-1", "group": [0, 1, 2], "device": "cuda", "projection": "name-v1",
+            "params": {"w": {"shape": [8, 4], "dtype": "float64", "fp": [norm, -1.25, 0.75]}}}}
+    return [observed(0, HUGE), observed(1, HUGE / 2), observed(2, HUGE)]
+
+
+def test_replica_fingerprints_that_sum_past_the_largest_float_are_compared_and_the_rank_apart_named():
+    """The spread of the first fingerprint is half of 1e308, 0.6 of the ranks' mean and far over any tolerance, and
+    rank 1 is the one away from the middle value."""
+    found = evidence.compare_replicas(_replicas())
+    assert [(raised["step"], raised["parameters"]) for raised in found["replica_drift"]] == [(99, ["w"])]
+    assert [(named["by"], named["verdict"], named["outliers"]) for named in found["attribution"]] == [
+        ("fingerprints", "attributed", [1])]
