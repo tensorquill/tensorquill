@@ -139,8 +139,11 @@ impl AttemptOrder {
         now_ms: i64,
     ) -> bool {
         let mut previous = latest.filter(|a| Some(*a) != live).and_then(|a| self.position(a));
+        // Rows of an open session ahead of the batch's other sessions say nothing of where those go:
+        // a batch cut after them leaves the same rows without them.
         let anchor = rows
             .iter()
+            .skip_while(|a| Some(**a) == live)
             .find_map(|a| self.position(*a))
             .or_else(|| before.or(live).and_then(|a| self.position(a)));
         let mut changed = false;
