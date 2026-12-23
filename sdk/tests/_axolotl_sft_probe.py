@@ -11,11 +11,12 @@ and close. Numerical checks alone cannot establish CUDA compatibility.
 """
 
 import argparse
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import copy
 from importlib.metadata import version
 import hashlib
 import json
+import logging
 import os
 from pathlib import Path
 import subprocess
@@ -30,6 +31,40 @@ PLUGIN = "axolotl_sft_lora.TensorQuillPlugin"
 
 def phase(name):
     return torch.cuda.nvtx.range(name) if torch.cuda.is_available() else nullcontext()
+
+
+@contextmanager
+def compiler_log(trace):
+    """Dynamo can suppress failures before a CompilationMetrics row exists."""
+    failures = trace["suppressed"] = []
+    logs = []
+
+    class Events(logging.Handler):
+        def emit(self, record):
+            if record.exc_info:
+                error = record.exc_info[1]
+                failures.append((type(error).__name__, str(error), record.getMessage()))
+            else:
+                logs.append(record.getMessage())
+
+    handler = Events()
+    previous = {}
+    for name in ("torch._dynamo.convert_frame", "torch._dynamo.guards.__guards",
+                 "torch._dynamo.guards.__recompiles", "torch._dynamo.convert_frame.__graph_breaks"):
+        logger = logging.getLogger(name)
+        previous[logger] = (logger.disabled, logger.level, logger.propagate)
+        logger.disabled = logger.propagate = False
+        logger.setLevel(logging.INFO if name.endswith("convert_frame") else logging.DEBUG)
+        logger.addHandler(handler)
+    try:
+        yield
+    finally:
+        for logger, (disabled, level, propagate) in previous.items():
+            logger.removeHandler(handler)
+            logger.disabled, logger.propagate = disabled, propagate
+            logger.setLevel(level)
+        Path("compiler.log").write_text("\n".join(logs))
+        Path("suppressed.json").write_text(json.dumps(failures, indent=2))
 
 
 def watched_backend(trace):
@@ -166,7 +201,8 @@ def observe(cfg, trainer):
 
     def run(*a, **kw):
         try:
-            with phase("train"), warnings.catch_warnings():
+            diagnostics = compiler_log(trace) if args.torch_compile else nullcontext()
+            with phase("train"), warnings.catch_warnings(), diagnostics:
                 if opts["interrupt"]:
                     warnings.filterwarnings("error", message=".*TensorQuill.*")
                 return train(*a, **kw)
