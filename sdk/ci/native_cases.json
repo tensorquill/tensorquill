@@ -1799,6 +1799,7 @@
     "a failed relist keeps its warning and retry even when the opening details arrive later",
     "a page requested before a failed poll cannot clear its warning",
     "a missing incidents response fails the read on both pages until the server returns an empty list",
+    "stored steps missing from the summary keep both pages waiting even with a comparison mark",
     "a comparison missing a rank cannot clear the run or its listing",
     "a live neighbor cannot keep a finished run's unresolved details on every poll",
     "a new comparison mark extends the wait only until ten minutes without progress",

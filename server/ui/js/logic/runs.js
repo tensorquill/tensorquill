@@ -1,6 +1,6 @@
 import { ago, formatStep, joinWords, plural } from "./words.js";
 import { coversReport, hasCurrentReport, omittedRanks } from "./reports.js";
-import { joinRanks, runStanding } from "./verdict.js";
+import { joinRanks, runStanding, unlistedSteps } from "./verdict.js";
 import { lastKnown } from "./freshness.js";
 
 export function sortRuns(rows) {
@@ -82,7 +82,9 @@ export function reportsAsked(run, kept) {
 
 export function comparisonChanged(summary, status) {
   const covers = status?.replica?.covers;
-  return joinRanks(summary.ranks, status).some((rank) =>
+  const ranks = joinRanks(summary.ranks, status);
+  if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;
+  return ranks.some((rank) =>
     Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
 }
 

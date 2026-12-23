@@ -81,7 +81,7 @@ export function runStanding(options) {
   return { look, partial, why, judged, behind, reported, unreported, omitted, runState, stopped, mark, words };
 }
 
-function unlistedSteps(ranks, status) {
+export function unlistedSteps(ranks, status) {
   const listed = new Set((ranks || []).map((rank) => rank.rank));
   return (status?.ranks || []).filter((entry) => !listed.has(entry.rank) && !entry.attempt_without_steps && Number.isFinite(entry.last_step));
 }

@@ -1341,6 +1341,41 @@ export const tests = {
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
   }),
 
+  "stored steps missing from the summary keep both pages waiting even with a comparison mark": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      for (const mode of ["missing", "covered", "omitted", "heartbeat"]) {
+        const run = "unlisted-" + mode + "-" + view;
+        const stored = mode !== "heartbeat";
+        const omitted = mode === "omitted";
+        let current = false;
+        const asked = page.serve((path) => {
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9,
+            ranks: current || omitted ? 2 : 1, status_written_ms: 1 }] };
+          const answer = runAnswers(run, { state: "finished", ranks: [0, 1] })(path);
+          if (current) return answer;
+          if (path.endsWith("/" + run)) return { ...answer, ranks: answer.ranks.slice(0, 1), ranks_omitted: omitted ? 1 : 0 };
+          if (path.endsWith("/status")) {
+            if (!stored) answer.ranks[1].last_step = null;
+            if (!stored || mode === "missing") delete answer.replica.covers[1];
+          }
+          return answer;
+        });
+        const { shell, main, text } = await page.open({ view, run }, { polls: false });
+        equal(Boolean(main.querySelector(".stroke-clear")), !stored, run);
+        equal(shell.shown().live, stored && !omitted, run);
+        check(!asked.some((path) => path.endsWith("/1/report")), run);
+        if (!stored || omitted) continue;
+        if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
+        else check(!text(".facts").includes("up to date"), text(".facts"));
+        current = true;
+        await shell.refresh();
+        equal(shell.shown().live, false, run);
+        if (view === "runs") equal(text(".headline"), "No run needs a look. 1 run, 0 live.");
+        else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+      }
+    }
+  }),
+
   "a comparison missing a rank cannot clear the run or its listing": onOpenPage(async (page) => {
     for (const view of ["runs", "run"]) {
       const run = "comparison-partial-" + view;
