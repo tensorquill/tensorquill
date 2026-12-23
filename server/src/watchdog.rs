@@ -474,6 +474,10 @@ pub struct Progress {
     /// The world size last said by a batch of an attempt that owned the rank then, and that attempt.
     world_size: Option<i32>,
     sized_by: Option<i64>,
+    /// The owner observed sending a batch and the retry it joined. An order can name many
+    /// historical attempts without the server having watched any of them participate.
+    member: Option<i64>,
+    joined: Option<Instant>,
     /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
     /// rank taken up from none.
     status_ms: i64,
@@ -597,10 +601,18 @@ pub struct StoredRank {
     pub newest: Option<(i64, Option<i64>)>,
 }
 
+#[derive(Default)]
+struct Job {
+    retry: Option<Instant>,
+    restored_ms: i64,
+}
+
 /// Progress of every rank that has connected, shared by the stream tasks and the writer.
 pub struct Watchdog {
     config: WatchdogConfig,
     ranks: Mutex<HashMap<Key, Progress>>,
+    /// Locked after ranks, only on restore, owner changes and eviction.
+    jobs: Mutex<HashMap<String, Job>>,
     /// Orders read from the store for ranks not held yet: taken up when the rank is (a beat that
     /// was refused, or a read before the rank's first event, leaves no rank behind). Locked after
     /// `ranks`, never before.
@@ -626,6 +638,7 @@ impl Watchdog {
         Self {
             config,
             ranks: Mutex::new(HashMap::new()),
+            jobs: Mutex::new(HashMap::new()),
             pending_orders: Mutex::new(HashMap::new()),
             status_turns: Mutex::new(HashMap::new()),
             ran: Mutex::new(None),
@@ -716,6 +729,13 @@ impl Watchdog {
             return Ok(false);
         }
         let mut ranks = self.ranks_at(now);
+        locked(&self.jobs).insert(
+            run_id.to_string(),
+            Job {
+                retry: Some(now),
+                restored_ms: written_at_ms,
+            },
+        );
         for (key, progress) in restored {
             ranks.entry(key).or_insert(progress);
         }
@@ -1284,6 +1304,21 @@ impl Watchdog {
             }
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
+            if p.member != Some(attempt) {
+                let mut jobs = locked(&self.jobs);
+                let job = jobs.entry(key.0.clone()).or_default();
+                // A late batch of a rank left out of the status does not join it to this job.
+                if !p.omitted_at(job.restored_ms) {
+                    // A member of this job changed owners. A rank still on an earlier job
+                    // is catching up instead, even if the first to return already closed.
+                    if size.is_some_and(|size| size > 1 && key.1 < size) && p.member.is_some() && p.joined == job.retry
+                    {
+                        job.retry = Some(now);
+                    }
+                    p.member = Some(attempt);
+                    p.joined = job.retry;
+                }
+            }
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
                 if p.sized_by.is_some_and(|previous| previous != attempt) {
@@ -1415,6 +1450,7 @@ impl Watchdog {
         drop(members);
         if !evicted.is_empty() {
             ranks.retain(|(run, _), _| !evicted.contains_key(run));
+            locked(&self.jobs).retain(|run, _| !evicted.contains_key(run));
             locked(&self.pending_orders).retain(|(run, _), _| !evicted.contains_key(run));
             locked(&self.status_turns).retain(|run, _| !evicted.contains_key(run));
         }
@@ -1455,6 +1491,13 @@ impl Watchdog {
         }
         let window = self.config.start_limit;
         let mut held = self.ranks_at(now);
+        locked(&self.jobs).insert(
+            run_id.to_string(),
+            Job {
+                retry: Some(now),
+                restored_ms: written_at_ms,
+            },
+        );
         for entry in status["ranks"].as_array().map_or(&[][..], Vec::as_slice) {
             let Some(rank) = entry["rank"].as_i64().and_then(|rank| i32::try_from(rank).ok()) else {
                 continue;
