@@ -712,6 +712,13 @@ impl Ingest {
             return Ok(());
         }
         let unreadable = |error: crate::storage::Error| Status::unavailable(format!("cannot read the store: {error}"));
+        if self.config.watchdog_interval.is_zero()
+            && locked(&self.statused).contains(&key.0)
+            && !locked(&self.recheck).contains(&key.0)
+        {
+            self.storage.recheck_status(&key.0).await.map_err(unreadable)?;
+            locked(&self.recheck).insert(key.0.clone());
+        }
         let order = match self.storage.read_attempts(&key.0, key.1).await.map_err(unreadable)? {
             Some(order) => order,
             None => {

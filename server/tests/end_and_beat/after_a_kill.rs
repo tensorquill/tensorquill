@@ -423,6 +423,92 @@ async fn only_a_folder_end_still_matching_its_owner_and_step_survives_disabled_r
 }
 
 #[tokio::test]
+async fn an_abandoned_run_can_finish_when_restarted_with_recording_off() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "abandoned");
+    let first = start(
+        dir.path(),
+        IngestConfig {
+            abandon_after: Duration::from_nanos(1),
+            ..by_hand()
+        },
+    )
+    .await;
+    started_again(&first, run, 0, 1).await;
+    until("the run is abandoned", || {
+        first.ingest.watchdog_statuses()[run]["abandoned"] == true
+    })
+    .await;
+    assert_eq!(written(&first, dir.path(), run).await["abandoned"], true);
+    drop(first);
+
+    let off = start(dir.path(), config()).await;
+    off.ingest.restore_watchdog().await.unwrap();
+    finish_rank(&off, run, 0, RESUMED + 1).await;
+    drop(off);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(status["ranks"][0]["attempt"], RESUMED + 1);
+    assert_eq!(status["summary"], "finished");
+}
+
+#[tokio::test]
+async fn the_end_of_a_reopened_run_survives_a_server_clock_set_back() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "clock");
+    let first = start(dir.path(), by_hand()).await;
+    finish_rank_written(&first, dir.path(), run, 0).await;
+    let mut old = written(&first, dir.path(), run).await;
+    drop(first);
+    old["written_at_ms"] = json!(old["written_at_ms"].as_i64().unwrap() + 3_600_000);
+    std::fs::write(dir.path().join("runs").join(run).join("watchdog.json"), old.to_string()).unwrap();
+
+    let off = start(dir.path(), config()).await;
+    off.ingest.restore_watchdog().await.unwrap();
+    finish_rank(&off, run, 0, RESUMED).await;
+    drop(off);
+
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    let status = written(&again, dir.path(), run).await;
+    assert_eq!(status["ranks"][0]["attempt"], RESUMED);
+    assert_eq!(status["summary"], "finished");
+    drop(again);
+    let settled = start(dir.path(), by_hand()).await;
+    assert_eq!(settled.ingest.restore_watchdog().await.unwrap(), 0);
+    assert!(settled.ingest.watchdog_statuses().is_empty());
+}
+
+#[tokio::test]
+async fn a_retry_killed_with_recording_off_does_not_reuse_a_finished_status() {
+    for owner in [ATTEMPT, RESUMED] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "stale-finish");
+        let first = start(dir.path(), by_hand()).await;
+        finish_rank(&first, run, 0, owner).await;
+        let before = written(&first, dir.path(), run).await;
+        assert_eq!(before["summary"], "finished");
+        drop(first);
+
+        let off = start(dir.path(), config()).await;
+        off.ingest.restore_watchdog().await.unwrap();
+        started_again(&off, run, 0, 1).await;
+        drop(off);
+        assert_eq!(
+            serde_json::from_str::<Value>(&status_text(dir.path(), run)).unwrap(),
+            before
+        );
+
+        let again = start(dir.path(), by_hand()).await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let status = written(&again, dir.path(), run).await;
+        assert_eq!(status["ranks"][0]["attempt"], RESUMED);
+        assert_eq!(status["ranks"][0]["last_step"], 7);
+        assert_eq!(status["ranks"][0]["state"], "reconnecting");
+        assert!(status["ranks"][0]["ended"].is_null());
+    }
+}
+
+#[tokio::test]
 async fn a_closed_rank_is_not_reopened_by_an_older_watchdog_status() {
     for attempt in [ATTEMPT, RESUMED] {
         let (dir, run) = (tempfile::tempdir().unwrap(), "stale-status");

@@ -807,6 +807,8 @@ pub struct Ingest {
     /// folder's rows or look only when it is here (`recall`), so a records folder's first open reads nothing
     /// for its new runs. One run ID a run, never let go of.
     statused: Mutex<std::collections::HashSet<String>>,
+    /// Existing statuses that may predate a retry with recording off.
+    recheck: Mutex<std::collections::HashSet<String>>,
     /// Held for reading by every teller of a rank that may be of a run let go of ([`Ingest::told`]) while it
     /// brings the run back and tells the watchdog, and for writing by [`Ingest::evict_runs`] while it lets
     /// runs go and remembers them, so that no news falls between a run's letting go and its memory (round 6
@@ -853,6 +855,7 @@ impl Ingest {
             held: Mutex::new(HashMap::new()),
             let_go: Mutex::new(LetGoRuns::new(let_go_runs, let_go_bytes)),
             statused: Mutex::new(std::collections::HashSet::new()),
+            recheck: Mutex::new(std::collections::HashSet::new()),
             residue: Mutex::new(std::collections::HashSet::new()),
             telling: std::sync::RwLock::new(()),
             intake: Mutex::new(HashMap::new()),

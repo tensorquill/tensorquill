@@ -262,7 +262,7 @@ impl Progress {
             world_size: None,
             sized_by: None,
             member: None,
-            joined: None,
+            joined: 0,
             status_ms: 0,
             restarted: None,
             fresh: None,
@@ -309,8 +309,21 @@ impl Progress {
         self.status_ms == 0 && (1..=written_ms).contains(&self.owner_first_seen_ms())
     }
 
-    pub(super) fn previous_job(&self, latest: Option<Instant>) -> bool {
+    pub(super) fn previous_job(&self, latest: u64) -> bool {
         self.member.is_some() && self.joined < latest
+    }
+
+    // With recording off across a restart there is no status to take up. Remember
+    // which owner participated before a new stream withdraws its stored end.
+    pub(super) fn previous_member(&mut self) {
+        if self.member.is_none() && self.status_ms == 0 {
+            if let Some(end) = &self.order.end {
+                if let (Some(owner), Some(job)) = (end["attempt"].as_i64(), end["job"].as_u64()) {
+                    self.member = Some(owner);
+                    self.joined = job;
+                }
+            }
+        }
     }
 
     /// What the attempt that owns the rank says of its job's world size: none until a batch of it has come, and none
@@ -787,7 +800,7 @@ impl Progress {
 
     /// What a restarted server needs of this rank beyond what its entry in `ranks` says (see
     /// the module notes). Seconds are before `now`, which is the status's `written_at_ms`.
-    pub(super) fn carry(&self, rank: i32, now: Instant, latest: Option<Instant>) -> Value {
+    pub(super) fn carry(&self, rank: i32, now: Instant, latest: u64) -> Value {
         let before = |at: Instant| round3(now.saturating_duration_since(at).as_secs_f64());
         let mut carry = json!({
             "rank": rank,
@@ -881,7 +894,11 @@ impl Progress {
         let Some(mark) = self.order.end.as_ref().filter(|mark| {
             mark["attempt"] == self.attempt
                 && mark.get("last_step") == Some(&json!(last))
-                && mark["written_at_ms"].as_i64().is_some_and(|at| at >= self.status_ms)
+                && match mark["after_status_ms"].as_i64() {
+                    // This close superseded a known status, even if the server clock moved back.
+                    Some(previous) if self.status_ms > 0 => previous == self.status_ms,
+                    _ => mark["written_at_ms"].as_i64().is_some_and(|at| at >= self.status_ms),
+                }
         }) else {
             return false;
         };
@@ -893,6 +910,10 @@ impl Progress {
             },
             None => return false,
         };
+        if let Some(job) = mark["job"].as_u64() {
+            self.member = Some(self.attempt);
+            self.joined = job;
+        }
         self.last_step = last;
         if last.is_some() {
             self.attempt_since = None;
@@ -1010,7 +1031,7 @@ impl Progress {
             },
             world_size: declared.or(world_size),
             member,
-            joined: (carry["previous_job"] != true).then_some(now),
+            joined: u64::from(carry["previous_job"] != true),
             sized_by: declared.or(world_size.filter(|_| !without_steps)).map(|_| attempt),
             status_ms: written_at_ms,
             restarted: None,

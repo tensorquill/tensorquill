@@ -46,7 +46,7 @@ pub fn status_key(status: &Value) -> String {
 /// seen by then and before the newest: that status left it out (one beat of a killed, larger job after a restart of the
 /// server). Where the newest says no size, or one that does not cover its own rank, the size is the largest any rank
 /// last said and every rank is judged, as for every run until Dec 22, 2026.
-fn judged<'a>(members: &[(i32, &'a Progress)], latest: Option<Instant>) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
+fn judged<'a>(members: &[(i32, &'a Progress)], latest: u64) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
     let retry = started_again(members);
     let again = retry.map(|(p, replaced)| (p.owner(), replaced));
     // A clean end of the job that was replaced cannot finish even an in-range rank of this one.
@@ -65,14 +65,15 @@ fn judged<'a>(members: &[(i32, &'a Progress)], latest: Option<Instant>) -> (Opti
         if rank < size {
             let before = written.min(seen);
             let earlier = |rank: i32, p: &Progress| {
-                // A heartbeat-only retry has no size of its own. Count it if it could be the
-                // same job, or newer, but not when it belongs to the job just replaced.
+                // A member of a larger job can change owners by heartbeat alone before
+                // the resize. A world of one may be independent, so keep a matching claim.
                 let previous_beat = p.declared_size().is_none()
+                    && p.member.is_some()
+                    && p.open_streams == 0
                     && p.world_size.is_some_and(|own| rank < own)
                     && p.owner_first_seen_ms() <= seen
-                    && declaring.order.entries.iter().rev().nth(1).is_some_and(|previous| {
-                        p.owner().abs_diff(previous.attempt) < p.owner().abs_diff(declaring.owner())
-                    });
+                    && (p.previous_job(latest)
+                        || size == 1 && p.owner() != declaring.owner() && declaring.order.entries.len() > 1);
                 let left = left_behind(p, again);
                 previous_beat
                     || p.declared_size().flatten().is_some_and(|own| rank < own || left)
@@ -129,7 +130,7 @@ pub fn run_status(
     config: &WatchdogConfig,
     running: bool,
 ) -> Value {
-    let latest = members.iter().filter_map(|(_, p)| p.joined).max();
+    let latest = members.iter().map(|(_, p)| p.joined).max().unwrap_or_default();
     let (world_size, members) = judged(members, latest);
     let highest = members
         .iter()
