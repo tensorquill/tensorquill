@@ -190,6 +190,79 @@ async fn batches_waiting_on_a_slow_store_are_counted_in_the_budget_or_the_quota(
     }
 }
 
+const ORDER_ROW_BYTES: usize = 1 << 19;
+
+#[tokio::test]
+async fn a_mixed_batch_keeps_one_charged_body_while_placing_an_attempt() {
+    let batch = batch_with(0, [0, 1], &"y".repeat(ORDER_ROW_BYTES));
+    let mut fields = batch.schema().fields().to_vec();
+    fields.push(Arc::new(Field::new("seq", DataType::Int64, true)));
+    let mut columns = batch.columns().to_vec();
+    columns.push(Arc::new(Int64Array::from(vec![None, Some(1)])));
+    let mixed = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    check_order_charge(mixed, 0).await;
+}
+
+#[tokio::test]
+async fn a_filtered_batch_keeps_one_charged_body_while_placing_an_attempt() {
+    let batch = batch_with(0, [0, 1], &"y".repeat(ORDER_ROW_BYTES));
+    let mut fields = batch.schema().fields().to_vec();
+    fields[3] = Arc::new(Field::new("step", DataType::Int64, true));
+    let mut columns = batch.columns().to_vec();
+    columns[3] = Arc::new(Int64Array::from(vec![None, Some(1)]));
+    let filtered = RecordBatch::try_new(Arc::new(Schema::new(fields)), columns).unwrap();
+    check_order_charge(filtered, 1).await;
+}
+
+async fn check_order_charge(batch: RecordBatch, dropped: usize) {
+    let store = TestStore::new();
+    store.knobs.hold_orders.store(true, Ordering::SeqCst);
+    let config = IngestConfig {
+        flush_steps: 1,
+        ..manual()
+    };
+    let server = start_on(store.clone(), config, None).await;
+    let schema = batch.schema();
+    let mut put = open_with(&server.address, RUN, 0, None, schema.clone()).await;
+    put.send(batch, 10).await;
+    until("the attempt order to wait", || {
+        store.knobs.order_puts.load(Ordering::SeqCst) == 1
+    })
+    .await;
+    // Read-ahead has given the receive permits back by the time the keep-alive is answered.
+    send_empty_with(&put, schema, keepalive(7));
+    let mut reply = async || {
+        let answer = tokio::time::timeout(SLOW_BOUND, put.acks.next())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        serde_json::from_slice::<serde_json::Value>(&answer.app_metadata).unwrap()
+    };
+    assert_eq!(reply().await["keepalive"], 7);
+    let held = thread_memory::held();
+    let charged = server.ingest.buffered_bytes();
+    store.knobs.hold_orders.store(false, Ordering::SeqCst);
+    let answer = reply().await;
+    assert_eq!(answer["end_byte_offset"], 10);
+    assert_eq!(answer["verdicts"]["stored"], 2 - dropped);
+    assert_eq!(answer["verdicts"]["dropped"], dropped);
+    let freed = held - thread_memory::held();
+    // The reservation covers one body. Allow less than half a row for transport overhead.
+    let body = 2 * ORDER_ROW_BYTES;
+    let overhead = ORDER_ROW_BYTES / 2;
+    assert!(
+        (body..body + overhead).contains(&charged),
+        "{charged} charged for {body} bytes"
+    );
+    assert!(
+        freed < (charged + overhead) as isize,
+        "{freed} bytes freed for {charged} charged"
+    );
+    assert_eq!(put.finish().await, Vec::<i64>::new());
+    assert_eq!(server.ingest.buffered_bytes(), 0);
+}
+
 #[tokio::test]
 async fn a_pending_ledger_keeps_no_uncharged_flight_body() {
     check_ledger_charge(batch_with(0, [0], &"y".repeat(1 << 20)), false).await;

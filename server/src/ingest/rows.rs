@@ -19,7 +19,7 @@ use arrow_flight::PutResult;
 use tonic::Status;
 
 use super::{
-    drop_unstorable_rows, AckSender, BatchMetadata, Comeback, DecodedRows, Dropped, DroppedRows, Ingest, Key, Refused,
+    drop_unstorable_rows, AckSender, BatchMetadata, Comeback, DecodedRows, Ingest, Key, Refused, SelectedRows,
     ROWS_REFUSED_COLUMN_KEY, ROWS_REFUSED_KEY,
 };
 use crate::lock::locked;
@@ -210,7 +210,7 @@ const SCALAR_RECORD_VERSION: i32 = 2;
 /// rest of the batch is stored. Returns how many rows it marked. A batch without a `record_version`
 /// column has nothing to mark, and one whose `record_version` is of another
 /// type than Int32 is left as it was: nothing of it says a row is a version 2 record. A `seq` of
-/// another type than Int64 refuses the batch later (`split_scalar_rows`).
+/// another type than Int64 refuses the batch later (`decoded_rows`).
 pub(super) fn drop_scalar_records_without_seq(batch: &RecordBatch, keep: &mut [bool]) -> u64 {
     let Some(versions) = batch
         .column_by_name(RECORD_VERSION_COLUMN)
@@ -233,36 +233,29 @@ pub(super) fn drop_scalar_records_without_seq(batch: &RecordBatch, keep: &mut [b
     rows
 }
 
-/// The rows of a batch that can be stored (`drop_unstorable_rows`), and the rows dropped, with the
-/// scalar-only rows taken out of them (`split_scalar_rows`): the step rows, the rows dropped, the
-/// scalar-only rows if there are any, and the attempts of the rows kept, of both kinds, in the order
-/// they first appear in the batch (`attempts_in_row_order`).
-type ReadableRows = (RecordBatch, Dropped, Option<RecordBatch>, Vec<i64>, DroppedRows);
-
-fn readable_rows(batch: RecordBatch) -> Result<ReadableRows, Refused> {
-    let (batch, dropped, dropped_rows) = drop_unstorable_rows(batch)?;
-    let attempts = attempts_in_row_order(&batch);
-    let (batch, scalars) = split_scalar_rows(batch)?;
-    Ok((batch, dropped, scalars, attempts, dropped_rows))
+impl SelectedRows {
+    fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+        (0..self.batch.num_rows()).filter(|&row| self.keep.as_ref().is_none_or(|keep| keep.value(row)))
+    }
 }
 
 /// The attempts of a batch's rows, each once, in the order they first appear (BUG-07, wave AO): the
 /// order the sender's file holds them, which is how the local reader orders a file's attempts. A
 /// batch without an `attempt` column (a sender from before attempts) is attempt 0, as
-/// `split_by_attempt` takes it. The column is Int64 without nulls here (`drop_unstorable_rows`); a
-/// negative attempt is refused by `split_by_attempt` before anything is placed.
-fn attempts_in_row_order(batch: &RecordBatch) -> Vec<i64> {
-    if batch.num_rows() == 0 {
+/// `split_by_attempt` takes it.
+fn attempts_in_row_order(rows: &SelectedRows) -> Vec<i64> {
+    if rows.batch.num_rows() == 0 || rows.keep.as_ref().is_some_and(|keep| keep.true_count() == 0) {
         return Vec::new();
     }
-    let Some(attempts) = batch
+    let Some(attempts) = rows
+        .batch
         .column_by_name("attempt")
         .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
     else {
         return vec![0];
     };
     let mut order: Vec<i64> = Vec::new();
-    for attempt in attempts.iter().flatten() {
+    for attempt in rows.indices().map(|row| attempts.value(row)) {
         if order.last() != Some(&attempt) && !order.contains(&attempt) {
             order.push(attempt);
         }
@@ -270,49 +263,42 @@ fn attempts_in_row_order(batch: &RecordBatch) -> Vec<i64> {
     order
 }
 
-/// Takes the scalar-only rows, those whose `seq` is not null, out of a batch (section 4.5): the step
-/// rows and, when there are any, the scalar-only rows, each in the batch's own order and schema. A
-/// batch without a `seq` column (step 1's sender, a protocol 4 sender), or whose `seq` is null on
-/// every row, is all step rows and is returned as it came. A `seq` column of another type than Int64
-/// has no row that can be read as either kind: the batch is refused, naming the column, as for a key
-/// column (RS10).
-fn split_scalar_rows(batch: RecordBatch) -> Result<(RecordBatch, Option<RecordBatch>), Refused> {
-    let Some(column) = batch.column_by_name(SEQ_COLUMN) else {
-        return Ok((batch, None));
+/// Only now can the two kinds of rows replace the original Flight body in its reservation.
+pub(super) fn split_scalar_rows(rows: Option<SelectedRows>) -> Result<(AttemptRuns, AttemptRuns), Status> {
+    let Some(rows) = rows else {
+        return Ok(Default::default());
     };
-    if column.data_type() != &DataType::Int64 {
-        return Err(Refused {
-            column: Some(SEQ_COLUMN),
-            status: Status::invalid_argument(format!(
-                "column `{SEQ_COLUMN}` is {}, not {}; the batch is refused",
-                crate::proof::shortened(&column.data_type().to_string()),
-                DataType::Int64
-            )),
-        });
-    }
-    if column.null_count() == column.len() {
-        return Ok((batch, None));
-    }
-    let internal = |error: arrow::error::ArrowError| Refused {
-        column: None,
-        status: Status::internal(error.to_string()),
+    let internal = |error: arrow::error::ArrowError| Status::internal(error.to_string());
+    let batch = match rows.keep {
+        Some(keep) => filter_record_batch(&rows.batch, &keep).map_err(internal)?,
+        None => rows.batch,
     };
+    let Some(column) = batch
+        .column_by_name(SEQ_COLUMN)
+        .filter(|column| column.null_count() != column.len())
+    else {
+        return Ok((split_by_attempt(batch), AttemptRuns::default()));
+    };
+    if column.null_count() == 0 {
+        return Ok((AttemptRuns::default(), split_by_attempt(batch)));
+    }
     let scalar = arrow::compute::is_not_null(column).map_err(internal)?;
     let step = arrow::compute::not(&scalar).map_err(internal)?;
     let scalars = filter_record_batch(&batch, &scalar).map_err(internal)?;
     let steps = filter_record_batch(&batch, &step).map_err(internal)?;
-    Ok((steps, Some(scalars)))
+    Ok((split_by_attempt(steps), split_by_attempt(scalars)))
 }
 
 /// Refuses a batch whose scalar-only rows hold a negative `seq`, whole, as `refuse_negative_steps`
 /// refuses a negative step: `seq` counts from 0 (section 4.2), so such a row was never written by a
 /// session and nothing of the batch is stored, acknowledged or counted.
-fn refuse_negative_seqs(scalars: &RecordBatch) -> Result<(), Status> {
-    let seqs = scalars
-        .column_by_name(SEQ_COLUMN)
-        .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
-        .ok_or_else(|| Status::invalid_argument("column `seq` is missing or of the wrong type"))?;
-    match seqs.iter().flatten().find(|seq| *seq < 0) {
+fn refuse_negative_seqs(rows: &SelectedRows, seqs: &Int64Array) -> Result<(), Status> {
+    match rows
+        .indices()
+        .filter(|&row| seqs.is_valid(row))
+        .map(|row| seqs.value(row))
+        .find(|seq| *seq < 0)
+    {
         Some(seq) => Err(Status::invalid_argument(format!(
             "column `seq` holds a negative value ({seq}); the batch is refused"
         ))),
@@ -320,17 +306,24 @@ fn refuse_negative_seqs(scalars: &RecordBatch) -> Result<(), Status> {
     }
 }
 
-/// Refuses a batch that holds a negative `step`, whole, with `invalid_argument`, as `split_by_attempt`
+/// Refuses a batch that holds a negative `step`, whole, with `invalid_argument`, as `decoded_rows`
 /// refuses one that holds a negative `attempt` (wave AG, section 10 of `WAVE_AF_CONTRACT.md`): nothing
 /// of it is stored, acknowledged or counted, and its stream ends. Until then such rows were stored and
 /// judged, and the store then held parts that the readers refuse by name (section 1). The column is
-/// int64 without nulls here: `drop_unstorable_rows` refused or dropped anything else.
-fn refuse_negative_steps(batch: &RecordBatch) -> Result<(), Status> {
-    let steps = batch
+/// int64 and every selected row has a step.
+fn refuse_negative_steps(rows: &SelectedRows, seqs: Option<&Int64Array>) -> Result<(), Status> {
+    let steps = rows
+        .batch
         .column_by_name("step")
         .and_then(|column| column.as_any().downcast_ref::<Int64Array>())
         .ok_or_else(|| Status::invalid_argument("column `step` is missing or of the wrong type"))?;
-    match steps.values().iter().find(|step| **step < 0) {
+    // Keep the refusal order of the split batches: training steps before scalar rows.
+    match rows
+        .indices()
+        .filter(|&row| steps.value(row) < 0)
+        .min_by_key(|&row| seqs.is_some_and(|seqs| seqs.is_valid(row)))
+        .map(|row| steps.value(row))
+    {
         Some(step) => Err(Status::invalid_argument(format!(
             "column `step` holds a negative value ({step}); the batch is refused"
         ))),
@@ -371,48 +364,43 @@ impl Iterator for AttemptRuns {
     }
 }
 
-fn split_by_attempt(batch: RecordBatch) -> Result<AttemptRuns, Status> {
-    if let Some(column) = batch.column_by_name("attempt") {
-        let attempts = column
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .filter(|attempts| attempts.null_count() == 0)
-            .ok_or_else(|| Status::invalid_argument("column `attempt` is null or of the wrong type"))?;
-        if attempts.values().iter().any(|attempt| *attempt < 0) {
-            return Err(Status::invalid_argument("column `attempt` holds a negative value"));
-        }
-    }
-    Ok(AttemptRuns {
+fn split_by_attempt(batch: RecordBatch) -> AttemptRuns {
+    AttemptRuns {
         batch: Some(batch),
         start: 0,
-    })
+    }
 }
 
-/// Takes a data batch apart (`accept`). Rows that cannot be
-/// stored are dropped, and a batch none of whose rows can be read is refused naming its column
-/// (RS10). Then the scalar-only rows, those whose `seq` is not null, are taken out before the step
-/// watermark is looked at (`WAVE_AL_CONTRACT.md` section 4.5). A negative step, `seq` or attempt
-/// refuses the batch whole, with no column named.
+/// Validate both kinds of rows before placing any attempt, in the order sent.
 pub(super) fn decoded_rows(batch: RecordBatch) -> Result<DecodedRows, Refused> {
     let plain = |status: Status| Refused { column: None, status };
-    let (batch, dropped, scalars, attempts, dropped_rows) = readable_rows(batch)?;
-    refuse_negative_steps(&batch).map_err(plain)?;
-    let scalar_pieces = match scalars {
-        Some(scalars) => {
-            refuse_negative_steps(&scalars).map_err(plain)?;
-            refuse_negative_seqs(&scalars).map_err(plain)?;
-            split_by_attempt(scalars).map_err(plain)?
-        }
-        None => AttemptRuns::default(),
-    };
-    let pieces = if scalar_pieces.batch.is_some() && batch.num_rows() == 0 {
-        AttemptRuns::default()
-    } else {
-        split_by_attempt(batch).map_err(plain)?
-    };
+    let (rows, dropped, dropped_rows) = drop_unstorable_rows(batch)?;
+    let seqs = rows
+        .batch
+        .column_by_name(SEQ_COLUMN)
+        .map(|column| {
+            column.as_any().downcast_ref::<Int64Array>().ok_or_else(|| Refused {
+                column: Some(SEQ_COLUMN),
+                status: Status::invalid_argument(format!(
+                    "column `{SEQ_COLUMN}` is {}, not {}; the batch is refused",
+                    crate::proof::shortened(&column.data_type().to_string()),
+                    DataType::Int64
+                )),
+            })
+        })
+        .transpose()?;
+    refuse_negative_steps(&rows, seqs).map_err(plain)?;
+    if let Some(seqs) = seqs.filter(|seqs| seqs.null_count() != seqs.len()) {
+        refuse_negative_seqs(&rows, seqs).map_err(plain)?;
+    }
+    let attempts = attempts_in_row_order(&rows);
+    if attempts.iter().any(|attempt| *attempt < 0) {
+        return Err(plain(Status::invalid_argument(
+            "column `attempt` holds a negative value",
+        )));
+    }
     Ok(DecodedRows {
-        pieces,
-        scalar_pieces,
+        rows: Some(rows),
         dropped,
         attempts,
         dropped_rows,
@@ -422,27 +410,24 @@ pub(super) fn decoded_rows(batch: RecordBatch) -> Result<DecodedRows, Refused> {
 /// Refuses a batch that holds a row of another run or rank than the descriptor's, whole, before an attempt it names is
 /// placed in the rank's order. Until Dec 22, 2026 it was refused only as its rows were kept: the attempt of a row of
 /// another run then had its place, and could own the rank with nothing stored. Rows dropped before are not looked at.
-/// The columns are of their types and without nulls here: `drop_unstorable_rows` refused or dropped anything else.
-pub(super) fn refuse_other_ranks<'a>(
-    key: &Key,
-    pieces: impl IntoIterator<Item = &'a RecordBatch>,
-) -> Result<(), Status> {
-    for rows in pieces {
-        let run_ids = rows
-            .column_by_name("run_id")
-            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-            .ok_or_else(|| Status::invalid_argument("column `run_id` is missing or of the wrong type"))?;
-        let ranks = rows
-            .column_by_name("rank")
-            .and_then(|column| column.as_any().downcast_ref::<Int32Array>())
-            .ok_or_else(|| Status::invalid_argument("column `rank` is missing or of the wrong type"))?;
-        if run_ids.iter().any(|run_id| run_id != Some(key.0.as_str()))
-            || ranks.values().iter().any(|rank| *rank != key.1)
-        {
-            return Err(Status::invalid_argument(
-                "a row belongs to another run or rank than the descriptor",
-            ));
-        }
+pub(super) fn refuse_other_ranks(key: &Key, rows: &SelectedRows) -> Result<(), Status> {
+    let run_ids = rows
+        .batch
+        .column_by_name("run_id")
+        .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+        .ok_or_else(|| Status::invalid_argument("column `run_id` is missing or of the wrong type"))?;
+    let ranks = rows
+        .batch
+        .column_by_name("rank")
+        .and_then(|column| column.as_any().downcast_ref::<Int32Array>())
+        .ok_or_else(|| Status::invalid_argument("column `rank` is missing or of the wrong type"))?;
+    if rows
+        .indices()
+        .any(|row| run_ids.value(row) != key.0 || ranks.value(row) != key.1)
+    {
+        return Err(Status::invalid_argument(
+            "a row belongs to another run or rank than the descriptor",
+        ));
     }
     Ok(())
 }

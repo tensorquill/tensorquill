@@ -143,8 +143,7 @@ impl Ingest {
         };
         let sent_batch = batch.clone();
         let DecodedRows {
-            pieces,
-            scalar_pieces,
+            rows,
             mut dropped,
             attempts,
             dropped_rows,
@@ -170,7 +169,9 @@ impl Ingest {
                 }
             }
         };
-        refuse_other_ranks(key, pieces.batch.iter().chain(&scalar_pieces.batch))?;
+        if let Some(rows) = &rows {
+            refuse_other_ranks(key, rows)?;
+        }
         if file.is_none() || (attempts.is_empty() && !dropped_rows.is_empty()) {
             self.place(key, sender, &attempts).await?;
         }
@@ -243,6 +244,13 @@ impl Ingest {
         }
         let owner = self.watchdog.owner(key).or_else(|| self.watchdog.order(key).newest());
         let world_size = world_size.filter(|_| sender.is_none() || sender == owner);
+        let (pieces, scalar_pieces) = match super::rows::split_scalar_rows(rows) {
+            Ok(pieces) => pieces,
+            Err(status) => {
+                proving::abandon(&mut buffer);
+                return Err(status);
+            }
+        };
         let mut taken = Taken::default();
         if let Err(status) = self
             .take_pieces(
