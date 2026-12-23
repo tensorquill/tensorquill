@@ -430,16 +430,26 @@ def test_the_end_of_the_session_a_file_holds_last_is_sent_though_its_number_is_l
 
 @pytest.mark.parametrize("way", ["folder", "send_file", "send"])
 def test_an_end_marker_cannot_make_a_discarded_session_own_the_rank(tmp_path, way):
+    check_discarded_end(tmp_path, way, {"schema_version": 3}, dropped=1)
+    if way == "folder":
+        for field, value in (("schema_version", 2**31), ("step", None)):
+            check_discarded_end(tmp_path / field, way, {field: value}, dropped=0)
+
+
+def check_discarded_end(tmp_path, way, fields, dropped):
     from tensorquill.flight import send_file
 
     folder, store = tmp_path / "rec", tmp_path / "store"
-    folder.mkdir()
+    folder.mkdir(parents=True)
     path = folder / "r.rank0.jsonl"
-    path.write_text(lines("r", [0], attempt=200) + lines("r", [1], attempt=100, schema_version=3))
+    discarded = json.loads(lines("r", [1], attempt=100))
+    discarded.update(fields)
+    path.write_text(lines("r", [0], attempt=200) + json.dumps(discarded) + "\n")
     end_marker(folder, "r", path.stat().st_size, attempt=100)
     with Server(store, tmp_path / "state", records=folder if way == "folder" else None) as server:
         if way == "folder":
-            assert until(lambda: records(server)["caught_up"] == 1 and rank_of(store, "r")["dropped_rows"] == 1)
+            assert until(lambda: records(server)["caught_up"] == 1 and records(server)["lines_left_out"] == 1 - dropped
+                         and rank_of(store, "r").get("dropped_rows", 0) == dropped)
         elif way == "send_file":
             assert not send_file(path, server.endpoint, "r", timeout=30)
         else:
@@ -448,9 +458,9 @@ def test_an_end_marker_cannot_make_a_discarded_session_own_the_rank(tmp_path, wa
             assert sent.returncode == 1, sent.stdout + sent.stderr
         stop(server)
     assert stored(store, "r") == [0]
-    assert (order(store, "r"), owner(store, "r")) == ([200], (200, 0))
+    assert (order(store, "r"), owner(store, "r")) == ([200], (200, 0)), fields
     rank = rank_of(store, "r")
-    assert (rank["dropped_rows"], rank.get("superseded_rows", 0)) == (1, 0)
+    assert (rank.get("dropped_rows", 0), rank.get("superseded_rows", 0)) == (dropped, 0)
     if way == "folder":
         assert rank["state"] == "active" and not rank.get("ended")
         with Server(store, tmp_path / "state", records=folder) as server:
