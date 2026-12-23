@@ -32,6 +32,12 @@ impl Ingest {
         statuses
     }
 
+    /// A status that cannot be decoded may still name the members of a previous job.
+    pub(super) async fn prior_status(&self, run_id: &str) -> Result<Option<serde_json::Value>, crate::storage::Error> {
+        let text = self.storage.read_status_text(run_id).await?;
+        Ok(text.map(|bytes| serde_json::from_slice(&bytes)).transpose()?)
+    }
+
     /// Takes up the watching of every run a stopped server left unfinished, from the
     /// `watchdog.json` it wrote last, before this server serves any stream (see `watchdog`
     /// for what is carried and the rules). One listing of `runs/` and one small read per run,
@@ -51,7 +57,7 @@ impl Ingest {
         let marked = self.storage.statuses_to_recheck().await?;
         let documents: Vec<_> = futures::stream::iter(runs)
             .map(|run_id| async move {
-                let status = self.storage.read_status(&run_id).await;
+                let status = self.prior_status(&run_id).await;
                 (run_id, status)
             })
             .buffer_unordered(RESTORE_CONCURRENCY)
@@ -64,7 +70,8 @@ impl Ingest {
         let mut unseen = Vec::new();
         let mut last = HashMap::new();
         for (run_id, status) in documents {
-            if let Ok(Some(_)) = &status {
+            // Only a confirmed absence rules out a finished status predating a later retry.
+            if !matches!(status, Ok(None)) {
                 locked(&self.statused).insert(run_id.clone());
             }
             match status {

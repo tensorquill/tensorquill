@@ -480,6 +480,63 @@ async fn the_end_of_a_reopened_run_survives_a_server_clock_set_back() {
 }
 
 #[tokio::test]
+async fn a_retry_while_recording_is_off_survives_an_unreadable_status_at_start() {
+    use super::earlier_attempts::finished_rank;
+    for beat_first in [false, true] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "retry");
+        let first = start(dir.path(), by_hand()).await;
+        for rank in 0..2 {
+            finished_rank(&first.ingest, run, rank, 2, ATTEMPT, 0).await;
+        }
+        assert_eq!(written(&first, dir.path(), run).await["summary"], "finished");
+        drop(first);
+
+        let path = dir.path().join("runs/retry/watchdog.json");
+        let previous = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        let off = start(dir.path(), config()).await;
+        off.ingest.restore_watchdog().await.unwrap();
+        let mut metadata: Value = serde_json::from_str(&meta_of(run, 0, &(9..10), 100, RESUMED, None)).unwrap();
+        metadata["world_size"] = json!(2);
+        let mut messages = msgs_of(run, 0, batch_of(run, 0, RESUMED, 9..10), &metadata.to_string(), true);
+        let end = json!({"state":"closed","outcome":"closed"});
+        messages.extend(msgs_of(
+            run,
+            0,
+            batch(run, 0..0),
+            &meta_of(run, 0, &(0..0), 100, RESUMED, Some(&end)),
+            false,
+        ));
+        let (acks, refusal) = put(&off.address, messages.clone()).await;
+        assert!(acks.is_empty());
+        assert_eq!(refusal.unwrap().code(), tonic::Code::Unavailable);
+        std::fs::write(&path, &previous).unwrap();
+        if beat_first {
+            heartbeat(&off.address, run, 0, RESUMED).await;
+        }
+        assert!(put(&off.address, messages).await.1.is_none());
+        drop(off);
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+
+        let again = start(
+            dir.path(),
+            IngestConfig {
+                silent_floor: Duration::ZERO,
+                ..by_hand()
+            },
+        )
+        .await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let status = written(&again, dir.path(), run).await;
+        assert_eq!(status["ranks"][0]["attempt"], RESUMED);
+        assert_eq!(status["ranks"][0]["last_step"], 9);
+        assert_eq!(status["ranks"][0]["state"], "finished");
+        assert_eq!(status["missing_ranks"], json!([1]));
+        assert_eq!(status["summary"], "degraded");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_killed_with_recording_off_does_not_reuse_a_finished_status() {
     for owner in [ATTEMPT, RESUMED] {
         let (dir, run) = (tempfile::tempdir().unwrap(), "stale-finish");

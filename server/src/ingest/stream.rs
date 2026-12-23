@@ -206,14 +206,19 @@ impl Ingest {
                 if let Some(descriptor) = &message.inner.flight_descriptor {
                     let parsed = parse_descriptor(descriptor)?;
                     // Without status writes, a stream alone leaves no run to restore.
-                    if self.config.watchdog_interval.is_zero() {
+                    let _pinned = if self.config.watchdog_interval.is_zero() {
                         _reservation = self
                             .storage
                             .reserve_folder(&parsed.0)
                             .map_err(|taken| Status::invalid_argument(taken.to_string()))?;
+                        // An unreadable status at startup can still identify the job this stream replaces.
+                        let pin = self.pinned(&parsed.0);
+                        self.recall(&parsed).await?;
+                        Some(pin)
                     } else {
                         self.own_folder(&parsed.0)?;
-                    }
+                        None
+                    };
                     self.told(&parsed, Comeback::Unknown, || {
                         self.watchdog.stream_opened(&parsed, Instant::now())
                     });
