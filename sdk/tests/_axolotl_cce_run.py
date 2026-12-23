@@ -240,6 +240,10 @@ def __getattr__(name):
             if torch.cuda.is_available():
                 torch.cuda.nvtx.range_push("rank0/init")
 
+        def get_training_args(self, cfg):
+            if cfg.cut_cross_entropy and not torch.cuda.is_available():
+                return {"use_cpu": True}
+
         def add_callbacks_pre_trainer(self, cfg, model):
             # The next plugin is the example. Add only diagnostic options to
             # its public constructor call, keeping the actual callback class.
@@ -308,7 +312,9 @@ def observe(trainer, options, trace):
     if cuda:
         assert head.weight.is_cuda and head.weight.dtype == torch.bfloat16
     else:
-        assert head.weight.device.type == "cpu" and head.weight.dtype == torch.float32
+        assert head.weight.device.type == "cpu"
+        if not options["fused"]:
+            assert head.weight.dtype == torch.float32
 
     def snapshot():
         if not memory:
@@ -470,7 +476,7 @@ def launch(root, name, *, cuda, capture, fused, probe=None, memory=False, notes=
     cfg = yaml.safe_load((SDK / "examples" / "axolotl_sft_lora.yaml").read_text())
     cfg["plugins"][:0] = ["_axolotl_cce_run.WitnessPlugin", CCE]
     cfg["datasets"][0]["path"] = str(model / "train.jsonl")
-    cfg.update(base_model=str(model), cut_cross_entropy=fused, torch_compile=False, bf16=cuda, fp16=False,
+    cfg.update(base_model=str(model), cut_cross_entropy=fused, torch_compile=False, bf16=cuda or fused, fp16=False,
                sequence_len=512 if memory else 64, dataset_processes=1, dataloader_num_workers=0)
     (folder / "train.yaml").write_text(yaml.safe_dump(cfg))
     env = {k: v for k, v in os.environ.items() if not k.startswith(("ACCELERATE_", "TENSORQUILL_", "TORCH_COMPILE_"))}
