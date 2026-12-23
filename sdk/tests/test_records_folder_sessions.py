@@ -456,3 +456,49 @@ def test_lines_written_where_a_longer_torn_line_stood_are_stored(tmp_path, way):
     assert found == list(range(20)), \
         f"stored {found} of 20 steps, the rank {state}, caught_up {read['caught_up']}, behind {read['behind']}, " \
         f"bytes read {read['bytes_read']} of {read['bytes_present']}"
+
+
+def test_an_old_beat_does_not_stall_a_smaller_job_after_a_retry(tmp_path):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    paths = [folder / f"job.rank{rank}.jsonl" for rank in range(3)]
+
+    def manifest(size):
+        (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": size}))
+
+    def start():
+        return Server(store, tmp_path / "state", "--silent-seconds", "2", "--start-seconds", "3", records=folder)
+
+    def ranks():
+        return [(entry["rank"], entry["attempt"], entry["last_step"]) for entry in status(store, "job")["ranks"]]
+
+    manifest(3)
+    for rank, path in enumerate(paths):
+        path.write_text(lines("job", [0], rank=rank, attempt=FIRST + rank))
+        beat(folder, "job", attempt=FIRST + rank, rank=rank)
+    retry = FIRST + 600_000
+    with start() as server:
+        assert until(lambda: ranks() == [(0, FIRST, 0), (1, FIRST + 1, 0), (2, FIRST + 2, 0)])
+        manifest(2)
+        for rank in range(2):
+            beat(folder, "job", attempt=retry + rank, rank=rank)
+            with paths[rank].open("a") as out:
+                out.write(json.dumps({"schema_version": 2, "record": "scalars", "run_id": "job", "rank": rank,
+                                      "attempt": retry + rank, "seq": 0, "step": 10, "ts": 1., "scalars": {"eval/loss": 1.}}) + "\n")
+        assert until(lambda: records(server)["bytes_stored"] == sum(path.stat().st_size for path in paths))
+        assert until(lambda: ranks() == [(0, retry, None), (1, retry + 1, None)]), ranks()
+        stop(server)
+
+    with start() as server:
+        assert until(lambda: records(server)["caught_up"] == 3)
+        stop(server)
+        assert ranks() == [(0, retry, None), (1, retry + 1, None)]
+    with start():
+        for rank in range(2):
+            with paths[rank].open("a") as out:
+                out.write(lines("job", [39], rank=rank, attempt=retry + rank))
+            end_marker(folder, "job", paths[rank].stat().st_size, attempt=retry + rank, rank=rank)
+        assert until(lambda: all(rank_of(store, "job", i)["state"] == "finished" for i in range(2))), ranks()
+        assert ranks() == [(0, retry, 39), (1, retry + 1, 39)]
+        found = status(store, "job")
+        assert (found["summary"], found["incidents"]) == ("finished", [])

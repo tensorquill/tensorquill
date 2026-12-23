@@ -789,6 +789,9 @@ impl Progress {
                 "ended_seconds": stats.ended.map(before),
             }))).collect::<serde_json::Map<String, Value>>(),
         });
+        if self.attempt_since.is_some() && self.sized_by == Some(self.attempt) {
+            carry["declared_size"] = json!(self.world_size);
+        }
         if self.rows_not_newer > 0 {
             carry["rows_not_newer"] = json!(self.rows_not_newer);
         }
@@ -833,10 +836,50 @@ impl Progress {
                 progress.take_attempt(newest, since, config.start_limit);
             }
         }
+        if progress.restore_end(since, progress.last_step) {
+            return progress;
+        }
         let window = Duration::try_from_secs_f64(progress.window(config)).unwrap_or(Duration::MAX);
         progress.restarted = Some(since);
         progress.fresh = Some((later(since, window), RankState::Lost));
         progress
+    }
+
+    /// A close belongs only to the owner and step it recorded. A later status takes precedence.
+    pub(super) fn restore_end(&mut self, now: Instant, last: Option<i64>) -> bool {
+        let Some(mark) = self.order.end.as_ref().filter(|mark| {
+            mark["attempt"] == self.attempt
+                && mark.get("last_step") == Some(&json!(last))
+                && mark["written_at_ms"].as_i64().is_some_and(|at| at >= self.status_ms)
+        }) else {
+            return false;
+        };
+        let end = match mark.get("ended") {
+            Some(Value::Null) => None, // A completed upload with no rank-end message.
+            Some(value) => match RankEnd::from_end_message(value) {
+                Some(end) => Some(end),
+                None => return false,
+            },
+            None => return false,
+        };
+        self.last_step = last;
+        if last.is_some() {
+            self.attempt_since = None;
+        }
+        self.world_size = mark["world_size"]
+            .as_i64()
+            .filter(|size| super::world_size_used(*size))
+            .map(|size| size as i32)
+            .or(self.world_size);
+        self.sized_by = self.world_size.map(|_| self.attempt);
+        if let Some(RankEnd::CaptureStopped { reason, step }) = &end {
+            self.stop_capture(reason, *step, now);
+        }
+        self.stream = Stream::Finished;
+        self.fresh = None;
+        self.held = None;
+        self.ended = end;
+        true
     }
 
     /// A rank as a restarted server takes it up, from its entry in a status written at `written_at_ms`
@@ -859,6 +902,10 @@ impl Progress {
         let since_change = seconds(&carry["since_change_seconds"])?;
         let stepped = carry["stepped"].as_bool().unwrap_or(false);
         let without_steps = carry["attempt_without_steps"].as_bool().unwrap_or(false);
+        let declared = carry["declared_size"]
+            .as_i64()
+            .filter(|size| super::world_size_used(*size))
+            .map(|size| size as i32);
         let work_still = seconds(&carry["work_still_seconds"])?;
         let phase_seconds = seconds(&entry["phase_seconds"])?;
         let change_age = if stream == "finished" || stream == "dropped" {
@@ -922,8 +969,10 @@ impl Progress {
             } else {
                 Stream::Dropped
             },
-            world_size,
-            sized_by: world_size.filter(|_| !without_steps).and(entry["attempt"].as_i64()),
+            world_size: declared.or(world_size),
+            sized_by: declared
+                .or(world_size.filter(|_| !without_steps))
+                .and(entry["attempt"].as_i64()),
             status_ms: written_at_ms,
             restarted: None,
             fresh: None,

@@ -113,14 +113,13 @@ impl Ingest {
             }
         }
         let read: Vec<_> = futures::stream::iter(taken_up)
-            .map(|key| async move { (self.storage.read_attempts(&key.0, key.1).await, key) })
+            .map(|key| async move { (self.restore_order(&key, now).await, key) })
             .buffer_unordered(RESTORE_CONCURRENCY)
             .collect()
             .await;
         for (result, key) in read {
             match result {
-                Ok(Some(order)) => self.watchdog.load_order(&key, order, now),
-                Ok(None) => {}
+                Ok(()) => {}
                 Err(error) => crate::say_err!(
                     "tensorquill-server: the attempt order of {} rank {} is read later: {error}",
                     key.0,
@@ -146,6 +145,18 @@ impl Ingest {
                 .take_up_stored(&run_id, ranks, Duration::ZERO, Instant::now());
         }
         Ok(restored)
+    }
+
+    async fn restore_order(&self, key: &Key, now: Instant) -> Result<(), crate::storage::Error> {
+        if let Some(order) = self.storage.read_attempts(&key.0, key.1).await? {
+            let has_end = order.end.is_some();
+            self.watchdog.load_order(key, order, now);
+            if has_end {
+                let parts = self.storage.newest_part(&key.0, key.1).await?;
+                self.watchdog.restore_end(key, parts.map(|parts| parts.newest), now);
+            }
+        }
+        Ok(())
     }
 
     /// Takes up a run this server neither holds nor remembers from what is stored of its ranks, for a status to be
@@ -260,6 +271,49 @@ impl Ingest {
             .await;
     }
 
+    /// A sender's clean close outlives a restart even with the status file off. Only the
+    /// owner can end the rank, so use the end actually accepted by the watchdog.
+    pub(super) async fn end_written(&self, key: &Key) {
+        if !self.config.watchdog_interval.is_zero() {
+            self.status_written(&key.0).await;
+            return;
+        }
+        if let Err(error) = self.store_end(key).await {
+            crate::say_err!(
+                "tensorquill-server: cannot store the end of {} rank {}: {error}",
+                key.0,
+                key.1
+            );
+        }
+    }
+
+    /// Serialize the end and any withdrawal with placements of this rank. Never overwrite
+    /// a newer order or create one for an unplaced attempt.
+    pub(super) async fn store_end(&self, key: &Key) -> Result<(), crate::storage::Error> {
+        // Keep eviction from dropping this rank's order lock during the write.
+        let _buffer = self.buffer(key);
+        let lock = locked(&self.order_locks).entry(key.clone()).or_default().clone();
+        let _held = lock.lock().await;
+        let mut order = self.watchdog.order(key);
+        if !order.on_disk {
+            return Ok(());
+        }
+        let end = self.watchdog.rank_end(key);
+        if end.is_none() && order.end.is_none() {
+            return Ok(());
+        }
+        order.end = end.map(|mut end| {
+            end["written_at_ms"] = serde_json::json!(std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis());
+            end
+        });
+        self.storage.write_attempts(&key.0, key.1, &order).await?;
+        self.watchdog.set_order(key, order, Instant::now());
+        Ok(())
+    }
+
     /// Returns once the run's status on the store has everything told of the run before this call: written now, not
     /// at the next pass, so that what a caller is then told is kept outlives a server that is killed. Callers that
     /// come together share a write. Nothing to wait for with the status file off, for a run no rank of which is held
@@ -305,7 +359,7 @@ impl Ingest {
     ) -> HashMap<String, String> {
         let mut as_written = HashMap::new();
         for (run_id, status) in statuses {
-            if self.config.judge_intake && !locked(&self.intake).contains_key(&run_id) {
+            if self.config.judge_intake && !locked(&self.intake).get(&run_id).is_some_and(|run| run.reports_loaded) {
                 continue;
             }
             let turn = self.watchdog.status_turn(&run_id);

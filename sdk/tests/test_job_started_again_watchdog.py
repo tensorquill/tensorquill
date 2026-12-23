@@ -81,3 +81,16 @@ def test_a_finished_runs_file_sent_again_after_a_restart_still_shows_its_last_st
         assert send_file(str(records), server.endpoint, "file", 0, timeout=20)
         assert until(lambda: server.status("file")["written_at_ms"] > before and shown(server)[:2] == (True, "finished")), shown(server)
         assert shown(server) == (True, "finished", 19), "the store holds steps 0 to 19, and the status said so before the restart"
+
+
+def test_enabling_recording_keeps_a_completed_file_finished(tmp_path):
+    path = tmp_path / "file.rank0.jsonl"
+    path.write_text(json.dumps({"schema_version": 1, "run_id": "file", "rank": 0, "attempt": 1,
+                                "step": 3, "ts": 1.0, "loss": 1.0}) + "\n")
+    with Server(tmp_path, "--watchdog-seconds", "0") as server:
+        assert send_file(path, server.endpoint, "file", timeout=20)
+    assert not (server.store / "runs/file/watchdog.json").exists()
+    with Server(tmp_path, *QUICK) as server:
+        assert until(lambda: server.status("file")["server_running"])
+        status = server.status("file")
+        assert (status["summary"], status["ranks"][0]["last_step"], status["incidents"]) == ("finished", 3, [])

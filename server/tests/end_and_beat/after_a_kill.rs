@@ -352,3 +352,122 @@ async fn a_cross_rank_object_of_a_run_with_no_status_is_in_the_status_written_fo
         assert_eq!(status["abandoned"], json!(hours > 0), "{run}: {status}");
     }
 }
+
+#[tokio::test]
+async fn enabling_watchdog_recording_respects_ends_given_while_it_was_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path(), config()).await;
+    finish_rank(&first, "finished", 0, ATTEMPT).await;
+    let end = json!({"state": "closed", "outcome": "closed"});
+    let empty = msgs_of(
+        "empty",
+        0,
+        batch("empty", 0..0),
+        &metadata("empty", &(0..0), 0, true, Some(&end)),
+        true,
+    );
+    assert!(put(&first.address, empty).await.1.is_none());
+    assert_eq!(first.ingest.watchdog_statuses()["empty"]["summary"], "finished");
+    first.ingest.stop([]).await.unwrap();
+    drop(first);
+    for run in ["finished", "empty"] {
+        assert!(!has_status(dir.path(), run));
+    }
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    for (run, last) in [("finished", json!(4)), ("empty", Value::Null)] {
+        let status = written(&again, dir.path(), run).await;
+        assert_eq!(status["summary"], "finished", "{run}");
+        assert_eq!(status["ranks"][0]["last_step"], last);
+        assert_eq!(status["ranks"][0]["ended"]["state"], "closed");
+        assert_eq!(status["incidents"], json!([]));
+    }
+}
+
+#[tokio::test]
+async fn only_a_folder_end_still_matching_its_owner_and_step_survives_disabled_recording() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = start(dir.path(), config()).await;
+    for run in ["closed", "withdrawn", "later-owner", "later-steps"] {
+        give(&first.ingest, run, 0, 1).await;
+        first
+            .ingest
+            .folder_end(run, 0, Some(RankEnd::closed("closed", None)), Some(ATTEMPT))
+            .await
+            .unwrap();
+        assert!(!has_status(dir.path(), run));
+    }
+    first.ingest.folder_end("withdrawn", 0, None, None).await.unwrap();
+    first
+        .ingest
+        .folder_beat("later-owner", 0, &beat_of("later-owner", 0, RESUMED, 1))
+        .await
+        .unwrap();
+    let mut rows = first.ingest.folder_rows("later-steps", 0).unwrap();
+    rows.put(
+        batch_of("later-steps", 0, ATTEMPT, 5..8),
+        fmeta("later-steps", 0, &(5..8), 80).as_bytes(),
+    )
+    .await
+    .unwrap();
+    rows.close().await.unwrap();
+    drop(first);
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    let statuses = again.ingest.watchdog_statuses();
+    assert_eq!(statuses["closed"]["summary"], "finished");
+    for run in ["withdrawn", "later-owner", "later-steps"] {
+        assert_eq!(statuses[run]["ranks"][0]["state"], "reconnecting", "{run}");
+        assert!(statuses[run]["ranks"][0]["ended"].is_null());
+    }
+}
+
+#[tokio::test]
+async fn a_closed_rank_is_not_reopened_by_an_older_watchdog_status() {
+    for attempt in [ATTEMPT, RESUMED] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "stale-status");
+        let first = start(dir.path(), by_hand()).await;
+        give(&first.ingest, run, 0, 1).await;
+        assert_eq!(written(&first, dir.path(), run).await["summary"], "active");
+        drop(first);
+        let off = start(dir.path(), config()).await;
+        off.ingest.restore_watchdog().await.unwrap();
+        finish_rank(&off, run, 0, attempt).await;
+        drop(off);
+        let again = start(dir.path(), by_hand()).await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let status = written(&again, dir.path(), run).await;
+        assert_eq!(status["summary"], "finished");
+        assert_eq!(status["ranks"][0]["attempt"], attempt);
+        assert_eq!(status["ranks"][0]["last_step"], 4);
+    }
+}
+
+#[tokio::test]
+async fn reopening_the_owner_withdraws_its_recorded_end_before_the_next_status() {
+    let (dir, run) = (tempfile::tempdir().unwrap(), "reopened");
+    let first = start(dir.path(), config()).await;
+    finish_rank(&first, run, 0, ATTEMPT).await;
+    drop(first);
+    let active = start(dir.path(), by_hand()).await;
+    active.ingest.restore_watchdog().await.unwrap();
+    assert_eq!(active.ingest.watchdog_statuses()[run]["summary"], "finished");
+    let rows = msgs_of(
+        run,
+        0,
+        batch(run, 0..5),
+        &meta_of(run, 0, &(0..5), 50, ATTEMPT, None),
+        true,
+    );
+    let open = open_stream(&active.address, rows, 1).await;
+    assert_eq!(active.ingest.watchdog_statuses()[run]["summary"], "active");
+    open.fail(run).await;
+    drop(active);
+    assert!(!has_status(dir.path(), run));
+    let again = start(dir.path(), by_hand()).await;
+    again.ingest.restore_watchdog().await.unwrap();
+    assert_eq!(
+        again.ingest.watchdog_statuses()[run]["ranks"][0]["state"],
+        "reconnecting"
+    );
+}

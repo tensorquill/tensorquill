@@ -85,11 +85,16 @@ impl Ingest {
         if let (Some(_), Some(attempt)) = (&end, attempt) {
             self.place(&key, Some(attempt), &[]).await?;
         }
+        let recording_off = self.config.watchdog_interval.is_zero();
+        let before = recording_off.then(|| self.watchdog.rank_end(&key));
         let taken = self.told(&key, how, || {
             self.watchdog.folder_end(&key, end, attempt, Instant::now())
         });
         if attempt.is_some() {
             self.reconcile_streams(&key);
+        }
+        if taken && before.is_some_and(|before| before != self.watchdog.rank_end(&key)) {
+            self.end_written(&key).await;
         }
         Ok(taken)
     }
