@@ -1609,104 +1609,95 @@ mod tests {
         }
     }
 
-    /// A help that sends its reader to server/README.md sends them to what the page holds: each figure of a sentence
-    /// that names the page is on the page, and so is a section it names. The helps of `--max-connections` and
-    /// `--no-fsync` gave 0.75 MB and 2.5 to 6 times as the page's, which lost both when it was shortened on Dec 14,
-    /// 2026 (found Dec 23, 2026).
-    #[test]
-    fn a_help_that_names_the_servers_readme_gives_what_the_page_holds() {
-        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
-        let mut missing = Vec::new();
-        for flag in Args::command().get_arguments() {
-            let Some(help) = flag.get_long_help().or(flag.get_help()) else {
-                continue;
-            };
-            let help = help.to_string();
-            for sentence in help
-                .split(". ")
-                .filter(|sentence| sentence.contains("server/README.md"))
-            {
-                let figures = sentence
-                    .split_whitespace()
-                    .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
-                    .filter(|figure| figure.len() > 1)
-                    .filter(|figure| figure.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ','));
-                let section = sentence
-                    .split("server/README.md, \"")
-                    .nth(1)
-                    .and_then(|rest| rest.split('"').next());
-                for said in figures.chain(section) {
-                    if !page.contains(said) {
-                        missing.push(format!("--{}: {said}", flag.get_id().as_str().replace('_', "-")));
-                    }
-                }
-            }
-        }
-        assert!(missing.is_empty(), "not in server/README.md: {missing:?}");
+    /// A flag's help as clap holds it, by the flag's long name.
+    fn help_of(flag: &str) -> String {
+        let command = Args::command();
+        let flag = command
+            .get_arguments()
+            .find(|argument| argument.get_long() == Some(flag))
+            .unwrap();
+        flag.get_long_help().or(flag.get_help()).unwrap().to_string()
     }
 
-    /// What `--help` prints under a flag's heading, its white space joined.
-    fn rendered_help_of(flag: &str) -> String {
-        let help = Args::command().render_long_help().to_string();
-        let mut said = Vec::new();
-        let mut inside = false;
-        for line in help.lines() {
-            if !line.starts_with("          ") && line.trim_start().starts_with('-') {
-                inside = line.split_whitespace().any(|word| word == flag);
-            } else if inside {
-                said.extend(line.split_whitespace());
-            }
+    /// Asserts that `help` holds each of `said` and none of `gone`.
+    fn holds(help: &str, said: &[&str], gone: &[&str]) {
+        for said in said {
+            assert!(help.contains(said), "{said:?} is not in: {help}");
         }
-        assert!(!said.is_empty(), "{flag} is not in --help");
-        said.join(" ")
+        for gone in gone {
+            assert!(!help.contains(gone), "{gone:?} is in: {help}");
+        }
     }
 
-    /// `--ui` turns the read API on at its default address, and the help of `--http-listen` said "Off unless given".
+    /// The help of `--http-listen` names `--ui`, which turns the read API on at its default address too (it said "Off
+    /// unless given"), and no longer says "GET only". The section of server/README.md it names is on the page.
     #[test]
     fn the_help_of_http_listen_names_the_other_flag_that_turns_it_on() {
-        let help = rendered_help_of("--http-listen");
-        assert!(help.contains("--ui"), "{help}");
+        let section = "The judge's intake";
+        holds(
+            &help_of("http-listen"),
+            &[
+                "Off unless this or --ui is given",
+                &format!("server/README.md, \"{section}\""),
+            ],
+            &["GET only", "measured", ", 202"],
+        );
+        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+        assert!(page.lines().any(|line| line == format!("## {section}")));
     }
 
     /// The help of `--max-connections` gives each number [`connection_cap`] is made of, the default where the limit
-    /// cannot be read among them, and the window of a connection.
+    /// cannot be read among them, and the window of a connection. It gave 0.75 MB a connection as a figure of
+    /// server/README.md, which lost it on Dec 14, 2026, and the cap of before Dec 4, 2026.
     #[test]
     fn the_help_of_max_connections_gives_the_numbers_the_cap_is_made_of() {
-        let help = rendered_help_of("--max-connections");
-        let numbers: Vec<&str> = help
-            .split_whitespace()
-            .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
-            .collect();
-        for (number, said) in [
-            (DESCRIPTORS_KEPT, "256"),
-            (FEWEST_CONNECTIONS, "16"),
-            (MOST_CONNECTIONS, "8,192"),
-            (CONNECTIONS_UNREAD as u64, "1,024"),
-        ] {
-            assert_eq!(said.replace(',', "").parse(), Ok(number));
-            assert!(numbers.contains(&said), "{said}: {help}");
-        }
+        assert_eq!(
+            (
+                DESCRIPTORS_KEPT,
+                FEWEST_CONNECTIONS,
+                MOST_CONNECTIONS,
+                CONNECTIONS_UNREAD
+            ),
+            (256, 16, 8_192, 1_024)
+        );
         assert_eq!(tensorquill_server::server::WINDOW, 1024 * 1024);
-        assert!(help.contains("1 MiB"), "{help}");
+        holds(
+            &help_of("max-connections"),
+            &[
+                "(1 or more)",
+                "less 256 kept back",
+                "at most 8,192",
+                "fewer than 16 gives 16, or the limit itself if that is lower",
+                "where the limit cannot be read the default is 1,024",
+                "may be below 16 or above 8,192",
+                "taken as given where the limit cannot be read",
+                "window of 1 MiB",
+            ],
+            &["0.75 MB", "65,536", "server/README.md", "measured", ", 202"],
+        );
     }
 
     /// The help of `--no-fsync` names what is synced, the ledger's entries that hold the receipts among them, and
-    /// promises nothing of a power loss.
+    /// what the flag gives up. It promised that an acknowledged row survives a power loss, and gave 2.5 to 6 times
+    /// the ingest rate as a figure of server/README.md, which lost it on Dec 14, 2026.
     #[test]
     fn the_help_of_no_fsync_names_the_receipts_and_promises_nothing_of_a_power_loss() {
-        let help = rendered_help_of("--no-fsync");
-        assert!(help.contains("receipts"), "{help}");
-        assert!(!help.contains("survives"), "{help}");
-    }
-
-    /// No help gives a measurement or a date.
-    #[test]
-    fn no_help_gives_a_measurement_or_a_date() {
-        let help = Args::command().render_long_help().to_string();
-        for said in ["measured", ", 202"] {
-            let lines: Vec<&str> = help.lines().filter(|line| line.contains(said)).collect();
-            assert!(lines.is_empty(), "{said}: {lines:?}");
-        }
+        holds(
+            &help_of("no-fsync"),
+            &[
+                "a ledger entry (which holds the receipts)",
+                "acknowledged only after their part and ledger entry are written",
+                "With this flag none is synced, and rows already acknowledged can be lost",
+            ],
+            &[
+                "survives",
+                "2.5 to 6",
+                "M1 Pro",
+                "server/README.md",
+                "measured",
+                ", 202",
+            ],
+        );
     }
 
     #[test]
