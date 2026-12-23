@@ -1123,8 +1123,9 @@ class FlightSender:
         return found or _source_of(self._binding) or source_id_of(self.path)
 
     def _file_sessions(self, targets: set[int], offset: int, schema: Any, stop: int | None = None):
-        """Find readable sessions in bounded batches. Stop once all the latest known sessions
-        are present. The server verifies membership in the order and receipts for a saved prefix."""
+        """Find readable sessions in bounded batches. With several known sessions, a saved
+        prefix can have an earlier receipt after the latest sessions' rejected rows."""
+        stop_on_match = stop is None or len(targets) == 1
         limit = self.path.stat().st_size if stop is None else stop
         following: dict[int, None] = {}
         while offset < limit and not self._expired():
@@ -1139,7 +1140,7 @@ class FlightSender:
             for attempt in _readable_attempts(batch, self.rank):
                 following[attempt] = None
                 targets.discard(attempt)
-                if not targets:
+                if stop_on_match and not targets:
                     yield list(following)
                     return
                 if len(following) == 128:

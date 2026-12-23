@@ -5,6 +5,7 @@
 //! skipped and left out ([`Ingest::folder_lines`]). It may use the parent's types and methods and the watchdog's; the
 //! folder reader calls it.
 
+use std::collections::HashSet;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 use std::time::Instant;
@@ -203,6 +204,12 @@ impl FolderRows {
         }
         self.ingest.place(&self.key, None, &[]).await?;
         Ok(self.ingest.watchdog.order(&self.key).attempts())
+    }
+
+    pub(crate) async fn prefix(&mut self, source: &str, end: i64, attempts: &HashSet<i64>) -> Result<(), Status> {
+        self.ingest
+            .remember_prefix(&self.key, &mut self.source.file, source, end, |a| attempts.contains(&a))
+            .await
     }
 
     pub(crate) fn caught_up(&mut self) {

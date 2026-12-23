@@ -742,6 +742,41 @@ impl Ingest {
         Ok(())
     }
 
+    /// A rejected session cannot displace an earlier proven one. Keep a second proven
+    /// session in case the newest belongs to an open trainer when the rows arrive.
+    pub(super) async fn remember_prefix(
+        &self,
+        key: &Key,
+        file: &mut FileOrder,
+        source: &str,
+        end: i64,
+        seen: impl Fn(i64) -> bool,
+    ) -> Result<(), Status> {
+        let previous = file
+            .prefix
+            .as_ref()
+            .filter(|p| p.source.as_ref() == source && p.end == end);
+        let mut latest = [None; 2];
+        let mut slots = latest.iter_mut();
+        for entry in self.watchdog.order(key).entries.iter().rev() {
+            let attempt = entry.attempt;
+            if previous.is_some_and(|p| p.latest.contains(&Some(attempt)))
+                || (seen(attempt) && self.stored_before(key, attempt, source, end).await?)
+            {
+                *slots.next().unwrap() = Some(attempt);
+                if slots.len() == 0 {
+                    break;
+                }
+            }
+        }
+        file.prefix = Some(super::FilePrefix {
+            source: source.into(),
+            end,
+            latest,
+        });
+        Ok(())
+    }
+
     /// Whether the store holds a row of `attempt` from the part of the file `source_id` that lies before these rows (read
     /// before a restart, or before the rank's last end), by the receipts and relocated lines in the attempt's ledger.
     async fn stored_before(&self, key: &Key, attempt: i64, source: &str, began: i64) -> Result<bool, Status> {
@@ -865,14 +900,18 @@ impl Ingest {
                 // Recover the furthest place reached by this file, just as a replay from zero would.
                 if let (Some(source), Some(start)) = (file.source.as_deref(), proof.start.filter(|&n| n > 0)) {
                     let saved = saved.filter(|p| p.source.as_ref() == source && p.end == start);
-                    for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
-                        // Different versions can have the same first unit and overlapping receipts.
-                        if saved.as_ref().is_some_and(|p| !p.latest.contains(&Some(entry.attempt))) {
-                            continue;
-                        }
-                        if self.stored_before(key, entry.attempt, source, start).await? {
-                            file.latest = Some(entry.attempt);
-                            break;
+                    if let Some(saved) = saved {
+                        file.latest = saved
+                            .latest
+                            .into_iter()
+                            .flatten()
+                            .find(|&attempt| Some(attempt) != live);
+                    } else {
+                        for entry in order.entries.iter().rev().filter(|entry| Some(entry.attempt) != live) {
+                            if self.stored_before(key, entry.attempt, source, start).await? {
+                                file.latest = Some(entry.attempt);
+                                break;
+                            }
                         }
                     }
                 }
