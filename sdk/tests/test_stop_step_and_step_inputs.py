@@ -25,7 +25,7 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import capture, evidence, sink
+from tensorquill import beatfile, capture, evidence, sink
 from tensorquill.capture_updates import UpdateReader
 
 DEADLINE = 20.0
@@ -49,6 +49,15 @@ def _stored_steps(path):
             if record.get("record") != "scalars"]
 
 
+def _wait(condition, timeout=DEADLINE):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if condition():
+            return True
+        time.sleep(0.02)
+    return condition()
+
+
 class GatedFailure(sink.JsonlSink):
     """Writes `good` blocks, then holds the next write until `release` is set and raises, as a full disk does
     while training runs ahead of the writer."""
@@ -70,37 +79,46 @@ class GatedFailure(sink.JsonlSink):
         super().write(records)
 
 
-def test_a_sink_failure_with_steps_queued_names_the_last_step_stored(tmp_path):
+@pytest.mark.parametrize("every, stored", [(1, [0, 1, 2, 3]), (3, [0, 1, 2, 3, 4, 5])])
+def test_a_sink_failure_with_steps_queued_names_the_last_step_stored(tmp_path, every, stored):
+    """Four writes return and the fifth is held and then raises while training commits 20 more steps. At every=1 a
+    write is one step; at every=3 a full ring is two writes, all but its newest step and then that step."""
     model, opt = _model()
     path = tmp_path / "st1.rank0.jsonl"
+    beat = beatfile.beat_file_path(path)
     gated = GatedFailure(path, good=4)
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("always")
-        session = tensorquill.init(model, run_id="st1", every=1, sink=gated, heartbeat_seconds=None)
+        session = tensorquill.init(model, run_id="st1", every=every, sink=gated, heartbeat_seconds=0.2)
         try:
-            _steps(model, opt, 6)  # the newest step is held for its late values, so six steps give five writes
-            assert gated.entered.wait(DEADLINE), "the writer never reached the failing write"
-            _steps(model, opt, 20)  # committed and queued behind the write that is about to fail
+            deadline = time.monotonic() + DEADLINE
+            while not gated.entered.wait(0.01) and time.monotonic() < deadline:
+                _steps(model, opt)
+            assert gated.entered.is_set(), "the writer never reached the failing write"
+            _steps(model, opt, 20)  # committed, and queued behind the write that is about to fail
+            committed = session._next_step - 1
             gated.release.set()
             assert gated.failed.wait(DEADLINE)
-            deadline = time.monotonic() + DEADLINE
             while not session._stopped and time.monotonic() < deadline:
                 _steps(model, opt)
                 time.sleep(0.01)
             assert session._stopped, "capture did not stop"
+            assert _wait(lambda: json.loads(beat.read_text()).get("capture_stopped") == "sink_error")
+            assert json.loads(beat.read_text())["capture_stopped_step"] == stored[-1]
         finally:
             gated.release.set()
             session.close()
     assert [str(w.message) for w in said if "stopped capturing" in str(w.message)], said
-    assert _stored_steps(path) == [0, 1, 2, 3]
+    assert _stored_steps(path) == stored and committed >= stored[-1] + 20
+    last = stored[-1]
     notice = json.loads(sink.stop_notice_path(path).read_text())
-    assert (notice["reason"], notice["step"]) == ("sink_error", 3)
+    assert (notice["reason"], notice["step"]) == ("sink_error", last)
     read = sink.read_end_marker(path)
-    assert (read["state"], read["step"]) == ("capture_stopped", 3)
-    assert "after step 3)" in read["detail"]
+    assert (read["state"], read["step"]) == ("capture_stopped", last)
+    assert f"after step {last})" in read["detail"]
     built = evidence.build_evidence(path)
-    assert "after step 3)" in built["run_end"]["detail"]
-    assert "after committing step 3)" in built["run_state"]["reasons"][0]["detail"]
+    assert f"after step {last})" in built["run_end"]["detail"]
+    assert f"after committing step {last})" in built["run_state"]["reasons"][0]["detail"]
 
 
 class Held(sink.JsonlSink):
@@ -113,15 +131,6 @@ class Held(sink.JsonlSink):
     def write(self, records):
         self.release.wait(DEADLINE)
         super().write(records)
-
-
-def _wait(condition, timeout=DEADLINE):
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if condition():
-            return True
-        time.sleep(0.02)
-    return condition()
 
 
 def test_a_writer_behind_promises_only_what_close_waits_for_and_its_notice_names_what_was_written(tmp_path):
