@@ -338,11 +338,11 @@ def update_spike_not_checked(not_compared: Mapping[str, int] | None) -> dict[str
 
 UPDATE_PAIRS_CHECK = "update_pairs"
 _PASSED_OVER = (
-    ("no_total", "{n} lack a finite {key}, the run's gradient total"),
-    ("skipped", "{n} were skipped by the loss scaler"),
-    ("no_size", "{n} hold no finite size"),
-    ("other_attempt", "{n} follow a record of another attempt"),
-    ("no_shared", "{n} share no parameter with the record before"),
+    ("no_total", "{n} without a finite {key} (the run's gradient total)"),
+    ("skipped", "{n} skipped by the loss scaler"),
+    ("no_size", "{n} with no finite size"),
+    ("other_attempt", "{n} after a record of another attempt"),
+    ("no_shared", "{n} sharing no parameter with the record before"),
 )
 
 

@@ -42,7 +42,7 @@ def test_a_run_whose_rule_compared_no_pair_reads_unavailable_and_says_which_reco
     its second record, and it is not a verdict on the jump at step 200."""
     found = evidence.build_evidence(_run(299))
     reason = ("none of the comparisons of update_spike was made, so nothing was judged: of 300 record(s) with update"
-              " sizes, 299 lack a finite clip_grad_norm, the run's gradient total")
+              " sizes, 299 without a finite clip_grad_norm (the run's gradient total)")
     assert _entry(found) == {"check": "update_pairs", "kinds": ["update_spike"], "records": 300, "compared": 0,
                              "passed_over": {"no_total": 299}, "step": 0, "reason": reason}
     assert found["kind_checks"]["update_spike"] == {
@@ -81,20 +81,20 @@ def _rows(count: int, **by_step) -> list[dict]:
 PASSED_OVER = {
     "no parameter shared": (
         _rows(300, update_rms=lambda step: {"a" if step % 2 else "b": 1e-3}),
-        300, {"no_shared": 299}, "299 share no parameter with the record before"),
+        300, {"no_shared": 299}, "299 sharing no parameter with the record before"),
     "one record an attempt": (
         _rows(3, attempt=lambda step: step + 1),
-        3, {"other_attempt": 2}, "2 follow a record of another attempt"),
+        3, {"other_attempt": 2}, "2 after a record of another attempt"),
     "every later step skipped by the loss scaler": (
         _rows(10, step_skipped=lambda step: step > 0, grad_scale=lambda step: 1024.0),
-        10, {"skipped": 9}, "9 were skipped by the loss scaler"),
+        10, {"skipped": 9}, "9 skipped by the loss scaler"),
     "no finite size after the first": (
         _rows(5, update_rms=lambda step: {"w": "nan" if step else 1e-3}),
-        5, {"no_size": 4}, "4 hold no finite size"),
+        5, {"no_size": 4}, "4 with no finite size"),
     "a total that is not finite, then another attempt": (
         _rows(4, grad_norm=lambda step: "inf" if step in (1, 2) else 1.0, attempt=lambda step: 1 + (step == 3)),
         4, {"no_total": 2, "other_attempt": 1},
-        "2 lack a finite grad_norm, the run's gradient total; 1 follow a record of another attempt"),
+        "2 without a finite grad_norm (the run's gradient total); 1 after a record of another attempt"),
 }
 
 
