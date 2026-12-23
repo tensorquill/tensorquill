@@ -396,8 +396,8 @@ impl Ingest {
         if let Some(manifest) = metadata.run_manifest {
             self.store_manifest(&key.0, manifest).await;
         }
-        let (declared, end) = end_keys(app_metadata);
-        let matches = !replay || metadata.file_end_attempt.is_none_or(|a| Some(a) == source.file.latest);
+        let (declared, end, file_end_attempt) = end_keys(app_metadata);
+        let matches = !replay || file_end_attempt.is_none_or(|a| Some(a) == source.file.latest);
         Ok((declared, end.filter(|_| matches)))
     }
 

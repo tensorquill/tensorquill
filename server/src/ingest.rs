@@ -74,11 +74,9 @@
 //! offset 0 it is the store question, after rows it is acknowledged to the rows' end), and the end counts
 //! only once the request has ended without error and the rank's rows are stored: then the watchdog is
 //! told the stream closed with its end, or, for a stream that declared it and sent none, as a dropped
-//! stream (`watchdog::StreamClose`). A sender older than the keys is read as before. Neither key ever
-//! refuses a batch: the metadata is read and checked as the base reads it, with neither key known to that
-//! pass, and the two keys are read after in passes of their own whose failure refuses nothing
-//! ([`end_keys`]: an `end_version` that cannot be read declares the end message, a `rank_end` that cannot be
-//! read is no end).
+//! stream (`watchdog::StreamClose`). A sender older than the keys is read as before. The end keys
+//! are read separately after the batch is taken so that they cannot refuse it ([`end_keys`]).
+//! An unreadable `end_version` declares an end. An unreadable `rank_end` or `file_end_attempt` is no end.
 //!
 //! The folder route's reader (`--records`, lane FR-2) hands the server what it reads from a records
 //! folder through entries that do what a stream's do: [`FolderRows`] for a rank's rows, and
@@ -324,9 +322,6 @@ struct BatchMetadata<'a> {
     /// An upload of a records file. Its rows give file order, never a process claim.
     #[serde(default)]
     file_replay: bool,
-    /// The session a file's end marker belongs to, never a claim.
-    #[serde(default)]
-    file_end_attempt: Option<i64>,
     /// A bounded group of session IDs further on in a replay. Only an existing entry can anchor the prefix.
     #[serde(default, borrow)]
     file_before: Option<&'a serde_json::value::RawValue>,
