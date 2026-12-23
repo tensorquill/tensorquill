@@ -96,7 +96,7 @@ from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError
 from .evidence_rank import judged_rank, rank_conflict
 from . import evidence_kinds as _ev_kinds
-from .sink import is_records_path, read_records
+from .sink import is_records_path
 
 COMPARE_VIEW = "compare"
 COMPARE_VIEW_VERSION = 1
@@ -122,15 +122,13 @@ def not_read_just_now(name: str, error: BaseException) -> str:
 
 
 def _read_local(path: Path) -> tuple[list[dict[str, Any]], bool]:
-    """Every record of a `.jsonl` file, and whether a line that is not whole was left out."""
-    from .evidence_records import _load_counted, _Tail
+    """Every record of a `.jsonl` file as `read_jsonl` reads it, and whether a line that is not whole was left
+    out. A whole last line with no newline is read whether or not another line was left out: a second read up to
+    the last newline dropped it after one torn line, and a NaN on the last step then read as healthy."""
+    from .evidence_records import _load_counted
 
     records, left_out = _load_counted(path, None)
-    if not left_out:
-        return records, False
-    tail = _Tail(Path(path), None)
-    tail.poll()
-    return tail.records, True
+    return records, bool(left_out)
 
 
 def _rank_of(record: Mapping[str, Any]) -> int:
@@ -1316,43 +1314,12 @@ def where_runs_part(opened: list[Mapping[str, Any]], labels: list[str], *, read_
     }
 
 
-def _whole_lines(source: Path, rank: int) -> list[dict[str, Any]]:
-    """One rank's records of a `.jsonl` file's whole lines, training and scalar-only together in
-    the file's order: the lines the watcher reads (`evidence._Tail`, as `_read_local` reads the
-    file), so a line that is not a JSON object is left out, and so is a last line with no newline,
-    which the job may still be writing. Every record is checked as it is read, whatever its rank,
-    with its file and line (WAVE_AF_CONTRACT.md, section 1).
-
-    The file's order is the order the attempts first appear in, which `resolve_attempts` reads as
-    their order (contract 1). `_Tail` sets the scalar-only records apart as it reads, and joining
-    its two lists put every attempt that wrote a training record before every attempt that wrote
-    only scalar-only records so far: an older attempt whose first line was a scalar-only record
-    became the newest, and a partial last line could turn `no_divergence` into `diverged` (lane
-    AO-6, BUG-22)."""
-    from .identity import check, in_file
-
-    data, _ = read_records(source)
-    end = data.rfind(b"\n") + 1
-    found: list[dict[str, Any]] = []
-    for number, line in enumerate(data[:end].splitlines(), 1):
-        if not line.strip():
-            continue
-        try:
-            record = _json_loads(line)
-        except ValueError:
-            continue
-        if isinstance(record, dict):
-            check(record, in_file(source, number))
-            if record.get("rank", 0) == rank:
-                found.append(record)
-    return found
-
-
 def _step_records(path: str | Path | list[str], rank: int) -> tuple[list[dict[str, Any]], bool]:
     """One rank's step records for part 4, as `load_records(path, rank=rank, scalars=True)` reads
     them, and whether a line that is not whole was left out: a `.jsonl` file the job is still
-    writing (or one with a line torn by a killed process) is read on its whole lines in the
-    file's order (`_whole_lines`), as `_open_local` reads it, with the attempts resolved as
+    writing (or one with a line torn by a killed process) is read on the lines `read_jsonl` reads,
+    in the file's order, as `_open_local` reads it (`_read_local`: a whole last line with no
+    newline is among them), with the attempts resolved as
     `load_records` resolves them. A list is a rank's several files: every attempt of each, in
     that order, then resolved together (lane V4, CLI-13). The scalar-only records are among them,
     in their place, resolved with the training records' cutoffs: `first_divergence` reads them as
@@ -1370,15 +1337,11 @@ def _step_records(path: str | Path | list[str], rank: int) -> tuple[list[dict[st
         torn = False
         for one in path:
             found, left_out = _load_counted(one, rank, scalars=True)
-            if left_out:
-                found = _whole_lines(Path(one), rank)
-                torn = True
+            torn = torn or bool(left_out)
             per_file.append(_not_read_yet(found, seen))
         return resolve_attempts_across(per_file), torn
     every, left_out = _load_counted(path, rank, scalars=True)
-    if left_out:
-        return _in_stream_order(_whole_lines(Path(path), rank)), True
-    return _in_stream_order(every), False
+    return _in_stream_order(every), bool(left_out)
 
 
 def _in_stream_order(every: list[dict[str, Any]]) -> list[dict[str, Any]]:

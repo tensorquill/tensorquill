@@ -111,10 +111,12 @@ def test_a_partial_last_line_in_one_of_a_ranks_several_files_leaves_the_verdict(
     assert states == ["no_divergence", "no_divergence"]
 
 
-def test_the_fallback_reads_the_lines_the_watcher_reads_and_checks_each_one(tmp_path):
-    """Whole lines only, as `_Tail` reads them: a line torn in the middle and a last line with no
-    newline are left out, and part 4 reads what the run's opening read. A record that is not valid
-    after a torn line still refuses the file, naming its line."""
+def test_a_file_with_a_torn_line_is_read_as_read_jsonl_reads_it_and_each_record_is_checked(tmp_path):
+    """A line torn in the middle is left out, and a whole last line with no newline is read, as
+    `read_jsonl` reads the file; part 4 reads what the run's opening read. The watcher's `_Tail`
+    leaves that last line out, and until Dec 23, 2026 so did compare once another line was torn:
+    a NaN on the last step then read as healthy. A record that is not valid after a torn line
+    still refuses the file, naming its line."""
     rows = trained("pine", 3, range(5))
     path = tmp_path / "pine.rank0.jsonl"
     path.write_text("".join(json.dumps(r) + "\n" for r in rows[:2]) + "{torn\n"
@@ -123,8 +125,9 @@ def test_the_fallback_reads_the_lines_the_watcher_reads_and_checks_each_one(tmp_
     tail = evidence._Tail(path, 0)
     tail.poll()
     assert torn is True
-    assert got == resolve_attempts([*tail.records, *tail.scalars]) == rows[:4]
-    assert open_run(path)["last_step"] == 3
+    assert tail.records == rows[:4]
+    assert got == rows
+    assert open_run(path)["last_step"] == 4
     bad = tmp_path / "bad.rank0.jsonl"
     bad.write_text(json.dumps(rows[0]) + "\n{torn\n" + json.dumps({**rows[1], "step": -1}) + "\n" + PARTIAL)
     with pytest.raises(MalformedRecordError, match="line 3"):
