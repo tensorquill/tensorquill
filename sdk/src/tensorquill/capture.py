@@ -384,7 +384,9 @@ def _finite_or_text(value: float) -> float | str:
 
 
 _clip_sessions: list["Session"] = []
-_clip_original: Callable[..., Any] | None = None
+# At most two wrappers: the one around the first function ever watched, and the latest around another.
+_clip_wrappers: list[Callable[..., Any]] = []
+_clip_watching: Callable[..., Any] | None = None
 
 
 def _queue_rings(every: int) -> int:
@@ -554,15 +556,37 @@ def _attempt_handed_over() -> int | None:
     return getattr(_handing_over, "attempt", None)
 
 
-def _clip_grad_norm_wrapper(parameters: Any, *args: Any, **kwargs: Any) -> Any:
-    if not isinstance(parameters, torch.Tensor):
-        parameters = list(parameters)
-    total_norm = _clip_original(parameters, *args, **kwargs)  # type: ignore[misc]
-    if _clip_is_l2(args, kwargs):
-        for session in list(_clip_sessions):
-            if _clips_session(session, parameters):
-                session.record_grad_norm(total_norm)
-    return total_norm
+def _clip_wrapper(original: Callable[..., Any]) -> Callable[..., Any]:
+    """The function put in `original`'s place while a session watches clipping. It calls `original`, always the
+    same one, so a reference kept to it still clips after the last close, and a function that itself calls an
+    earlier wrapper (one a library put around it while a session was open) never comes back to this one. Only the
+    wrapper in place now (`_clip_watching`) records, so a call that passes through two of them is recorded once."""
+
+    def wrapper(parameters: Any, *args: Any, **kwargs: Any) -> Any:
+        if not isinstance(parameters, torch.Tensor):
+            parameters = list(parameters)
+        total_norm = original(parameters, *args, **kwargs)
+        if _clip_watching is wrapper and _clip_is_l2(args, kwargs):
+            for session in list(_clip_sessions):
+                if _clips_session(session, parameters):
+                    session.record_grad_norm(total_norm)
+        return total_norm
+
+    wrapper.original = original  # type: ignore[attr-defined]
+    return wrapper
+
+
+def _clip_wrapper_for(original: Callable[..., Any]) -> Callable[..., Any]:
+    """The wrapper around `original`: the one made before when it is the first function ever watched or the latest
+    other one, so sessions that find the same function in place install the same object (compiled code that
+    calls it is guarded on which object it is)."""
+    for wrapper in _clip_wrappers:
+        if wrapper.original is original:  # type: ignore[attr-defined]
+            return wrapper
+    wrapper = _clip_wrapper(original)
+    del _clip_wrappers[1:]
+    _clip_wrappers.append(wrapper)
+    return wrapper
 
 
 class _ClipCall:
@@ -648,30 +672,43 @@ def _watch_clipping(session: "Session") -> None:
     also covers Lightning's `gradient_clip_val`. Callers that bound the function before
     `init` (`from torch.nn.utils import clip_grad_norm_`) bypass it; they, and Megatron,
     whose optimizer returns the norm from `step()`, can call `record_grad_norm` instead.
+
+    The function wrapped is the one `torch.nn.utils.clip_grad_norm_` holds when the first session starts to
+    watch, read each time: one a library put there after an earlier session closed is the one called, and the
+    one the last close puts back (CS-4: the first function ever seen was kept, so the library's was passed over
+    and then replaced by torch's). `torch.nn.utils.clip_grad.clip_grad_norm_` gets the same wrapper when it holds
+    the same function, as PyTorch leaves it. When it holds another, it is left alone: a replacement that
+    calls it is then recorded once, by the wrapper around the replacement, and a call made through that
+    name alone is not recorded.
     """
-    global _clip_original
+    global _clip_watching
     import torch.nn.utils as nn_utils
     import torch.nn.utils.clip_grad as clip_module
 
     if not _clip_sessions:
-        if _clip_original is None:
-            _clip_original = nn_utils.clip_grad_norm_
-        nn_utils.clip_grad_norm_ = _clip_grad_norm_wrapper  # type: ignore[assignment]
-        clip_module.clip_grad_norm_ = _clip_grad_norm_wrapper  # type: ignore[assignment]
+        same = clip_module.clip_grad_norm_ is nn_utils.clip_grad_norm_
+        _clip_watching = _clip_wrapper_for(nn_utils.clip_grad_norm_)
+        nn_utils.clip_grad_norm_ = _clip_watching  # type: ignore[assignment]
+        if same:
+            clip_module.clip_grad_norm_ = _clip_watching  # type: ignore[assignment]
     _clip_sessions.append(session)
 
 
 def _unwatch_clipping(session: "Session") -> None:
+    """Stop recording for `session`; when it was the last one watching, put back the function the wrapper is
+    around, on each of the two names that still holds the wrapper. A function another library put there since
+    stays in place."""
     import torch.nn.utils as nn_utils
     import torch.nn.utils.clip_grad as clip_module
 
     if session in _clip_sessions:
         _clip_sessions.remove(session)
-        if not _clip_sessions and _clip_original is not None:
-            if nn_utils.clip_grad_norm_ is _clip_grad_norm_wrapper:
-                nn_utils.clip_grad_norm_ = _clip_original  # type: ignore[assignment]
-            if clip_module.clip_grad_norm_ is _clip_grad_norm_wrapper:
-                clip_module.clip_grad_norm_ = _clip_original  # type: ignore[assignment]
+        watching = _clip_watching
+        if not _clip_sessions and watching is not None:
+            if nn_utils.clip_grad_norm_ is watching:
+                nn_utils.clip_grad_norm_ = watching.original  # type: ignore[attr-defined]
+            if clip_module.clip_grad_norm_ is watching:
+                clip_module.clip_grad_norm_ = watching.original  # type: ignore[attr-defined]
 
 
 class Session:
