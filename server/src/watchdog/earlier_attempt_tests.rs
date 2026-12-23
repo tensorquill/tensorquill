@@ -785,6 +785,22 @@ fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
     dog.stream_closed(&key(0), closed(), at(t0, 6));
     steps(&dog, 0, 40, 10_000, Some(2), at(t0, 10));
     dog.stream_closed(&key(0), closed(), at(t0, 11));
+    let reconnecting = status(&dog, at(t0, 12));
+    assert_eq!(reconnecting["ranks"][1]["state"], "reconnecting");
+    let clean = |attempt| RankReport {
+        attempt,
+        last_step: Some(9),
+        ..Default::default()
+    };
+    let mut reports = BTreeMap::from([(0, clean(40)), (1, clean(110))]);
+    let state = run_state_with_intake(&reconnecting, &reports, true);
+    assert_eq!(state["state"], "unknown");
+    assert_eq!(state["reasons"][0]["ranks"], json!([1]));
+    reports.get_mut(&1).unwrap().kinds.push("update_spike".into());
+    let incident = run_state(&reconnecting, &reports);
+    assert_eq!(incident["state"], "unhealthy");
+    assert_eq!(incident["reasons"][0]["kinds"], json!(["update_spike"]));
+
     let partial = status(&dog, at(t0, 100));
     assert_eq!(partial["ranks"][1]["state"], "lost");
 
@@ -795,7 +811,10 @@ fn the_return_of_a_lost_rank_after_restart_keeps_the_first_rank_of_the_retry() {
     }
     steps(&again, 1, 20, 102_000, Some(2), at(t0, 102));
     again.stream_closed(&key(1), closed(), at(t0, 103));
-    assert_eq!(read(&status(&again, at(t0, 200))), json!(["finished", 2, [0, 1], []]));
+    let returned = status(&again, at(t0, 200));
+    assert_eq!(read(&returned), json!(["finished", 2, [0, 1], []]));
+    reports.insert(1, clean(20));
+    assert_eq!(run_state(&returned, &reports)["state"], "healthy");
 }
 
 #[test]
