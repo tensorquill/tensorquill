@@ -85,9 +85,13 @@ class ProbeState:
         self.attention_note_failed: dict[str, str] = {}
 
 
-def install_probe_hooks(blocks: list[tuple[str, nn.Module]], state: ProbeState) -> list[Any]:
+def install_probe_hooks(
+    blocks: list[tuple[str, nn.Module]], state: ProbeState, handles: list[Any] | None = None,
+) -> list[Any]:
+    """Each handle goes into `handles` as its hook goes on, so a caller that gives the list it takes hooks off
+    from holds a block's pre-hook even when the hook after it is refused."""
     state.blocks = list(blocks)
-    handles = []
+    handles = [] if handles is None else handles
     for name, module in blocks:
         def pre(_module: nn.Module, _args: Any, name: str = name) -> None:
             if state.active and state.thread == threading.get_ident():
