@@ -52,10 +52,12 @@ struct Args {
     /// streams live (endpoint=) and a folder read cannot feed one server in this version.
     #[arg(long, value_name = "DIR")]
     records: Option<PathBuf>,
-    /// Serve the read API (HTTP/1.1, JSON, GET only) on this address, beside the Flight listener: the
-    /// runs, their reports and status, a bounded series and a paged scan of a rank's stored rows. Off
-    /// unless given. Loopback only (127.0.0.0/8 or ::1) until reads have a token; a store on local disk
-    /// only. 127.0.0.1:0 takes a free port; the address taken is printed. Without --listen and without --records
+    /// Serve the read API (HTTP/1.1, JSON; its paths take GET and HEAD) on this address, beside the Flight listener:
+    /// the runs, their reports and status, a bounded series and a paged scan of a rank's stored rows. With
+    /// TENSORQUILL_JUDGE_TOKEN set, an ingest server serves the judge's intake here as well, two paths that take PUT
+    /// and no other method (server/README.md, "The judge's intake"). Off unless this or --ui is given. Loopback only (127.0.0.0/8 or
+    /// ::1) until reads have a token; a store on local disk only. 127.0.0.1:0 takes a free port; the address taken is
+    /// printed. Without --listen and without --records
     /// the server is a viewer: it binds no Flight port, takes no ingest lock and never writes to the store, and an
     /// ingest server started beside it, before or after, takes the store.
     #[arg(long, value_name = "ADDR")]
@@ -137,18 +139,22 @@ struct Args {
     /// store answers in no time: give 1 or more to a server whose health is checked.
     #[arg(long, default_value_t = 30.0, value_parser = seconds)]
     store_retry_seconds: f64,
-    /// Do not sync what is written to a store on local disk before its rows are acknowledged. By default every part,
-    /// scalars object, status and report is synced to the disk with its folder before the write returns, so a row
-    /// acknowledged survives a power loss; on an Apple M1 Pro's SSD that cost 2.5 to 6 times the ingest rate
-    /// (server/README.md). S3 and GCS are not affected.
+    /// Skip the sync of what is written to a store on local disk. By default a part, a scalars object, a ledger entry
+    /// (which holds the receipts), a status or a report is synced to the disk with its folder before its write
+    /// returns, and rows are acknowledged only after their part and ledger entry are written. With this flag none is
+    /// synced, and rows already acknowledged can be lost if the machine loses power or crashes. S3 and GCS are not
+    /// affected.
     #[arg(long)]
     no_fsync: bool,
-    /// Flight connections open at once; one more is closed as soon as it is accepted, and its sender tries again at its
-    /// backoff. A rank of the SDK holds two (its stream and its heartbeat). By default, what the process may open (its
-    /// soft limit on descriptors, raised to the hard one at start) less 256 kept back for the store, the catalog and
-    /// the read API, at least 16 and at most 8,192 (65,536 until Dec 4, 2026); the number is said at start. A
-    /// connection of one stream can hold about 0.75 MB the server has not taken yet (server/README.md). A number given
-    /// may be above 8,192, and is taken as at most what the process may open less what is kept back.
+    /// Flight connections open at once (1 or more); one more is closed as soon as it is accepted, and its sender tries
+    /// again at its backoff. A rank of the SDK holds two (its stream and its heartbeat). The default follows the
+    /// process's descriptor limit (the soft limit, raised to the hard one at start): the limit less 256 kept back for
+    /// the store, the catalog and the read API, at most 8,192. A limit that leaves fewer than 16 gives 16, or the
+    /// limit itself if that is lower; where the limit cannot be read the default is 1,024. A number given replaces
+    /// the default and may be below 16 or above 8,192: it is lowered to what the limit leaves (the limit less 256,
+    /// with the same floor) if it is more, and taken as given where the limit cannot be read. The number taken is
+    /// said at start. Each connection has an HTTP/2 window of 1 MiB that its sender may fill before the server reads
+    /// it.
     #[arg(long)]
     max_connections: Option<usize>,
     /// Bytes of Flight messages being received at once, across every stream, in MiB (1 to 4095). A message of 16 KiB
@@ -1497,6 +1503,10 @@ mod tests {
         assert_eq!(cap(Some(20_000), Some(10_240)), 9_984);
         assert_eq!(cap(Some(65_536), Some(1_048_576)), 65_536);
         assert_eq!(cap(Some(100_000), None), 100_000);
+        assert_eq!(cap(Some(4), Some(4_096)), 4);
+        assert_eq!(cap(Some(100), Some(100)), 16);
+        assert_eq!(cap(Some(100), Some(8)), 8);
+        assert_eq!(cap(Some(4), Some(8)), 4);
         let (_, said) = connection_cap(None, Some(256));
         assert!(
             said.contains("at most 16 Flight connections") && said.contains("256 descriptors, 240 of them kept back"),
@@ -1596,6 +1606,106 @@ mod tests {
             "`critical_seconds`",
         ] {
             assert!(help.contains(said), "{said}: {help}");
+        }
+    }
+
+    /// A help that sends its reader to server/README.md sends them to what the page holds: each figure of a sentence
+    /// that names the page is on the page, and so is a section it names. The helps of `--max-connections` and
+    /// `--no-fsync` gave 0.75 MB and 2.5 to 6 times as the page's, which lost both when it was shortened on Dec 14,
+    /// 2026 (found Dec 23, 2026).
+    #[test]
+    fn a_help_that_names_the_servers_readme_gives_what_the_page_holds() {
+        let page = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/README.md")).unwrap();
+        let mut missing = Vec::new();
+        for flag in Args::command().get_arguments() {
+            let Some(help) = flag.get_long_help().or(flag.get_help()) else {
+                continue;
+            };
+            let help = help.to_string();
+            for sentence in help
+                .split(". ")
+                .filter(|sentence| sentence.contains("server/README.md"))
+            {
+                let figures = sentence
+                    .split_whitespace()
+                    .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
+                    .filter(|figure| figure.len() > 1)
+                    .filter(|figure| figure.chars().all(|c| c.is_ascii_digit() || c == '.' || c == ','));
+                let section = sentence
+                    .split("server/README.md, \"")
+                    .nth(1)
+                    .and_then(|rest| rest.split('"').next());
+                for said in figures.chain(section) {
+                    if !page.contains(said) {
+                        missing.push(format!("--{}: {said}", flag.get_id().as_str().replace('_', "-")));
+                    }
+                }
+            }
+        }
+        assert!(missing.is_empty(), "not in server/README.md: {missing:?}");
+    }
+
+    /// What `--help` prints under a flag's heading, its white space joined.
+    fn rendered_help_of(flag: &str) -> String {
+        let help = Args::command().render_long_help().to_string();
+        let mut said = Vec::new();
+        let mut inside = false;
+        for line in help.lines() {
+            if !line.starts_with("          ") && line.trim_start().starts_with('-') {
+                inside = line.split_whitespace().any(|word| word == flag);
+            } else if inside {
+                said.extend(line.split_whitespace());
+            }
+        }
+        assert!(!said.is_empty(), "{flag} is not in --help");
+        said.join(" ")
+    }
+
+    /// `--ui` turns the read API on at its default address, and the help of `--http-listen` said "Off unless given".
+    #[test]
+    fn the_help_of_http_listen_names_the_other_flag_that_turns_it_on() {
+        let help = rendered_help_of("--http-listen");
+        assert!(help.contains("--ui"), "{help}");
+    }
+
+    /// The help of `--max-connections` gives each number [`connection_cap`] is made of, the default where the limit
+    /// cannot be read among them, and the window of a connection.
+    #[test]
+    fn the_help_of_max_connections_gives_the_numbers_the_cap_is_made_of() {
+        let help = rendered_help_of("--max-connections");
+        let numbers: Vec<&str> = help
+            .split_whitespace()
+            .map(|word| word.trim_matches(|c: char| !c.is_ascii_digit()))
+            .collect();
+        for (number, said) in [
+            (DESCRIPTORS_KEPT, "256"),
+            (FEWEST_CONNECTIONS, "16"),
+            (MOST_CONNECTIONS, "8,192"),
+            (CONNECTIONS_UNREAD as u64, "1,024"),
+        ] {
+            assert_eq!(said.replace(',', "").parse(), Ok(number));
+            assert!(numbers.contains(&said), "{said}: {help}");
+        }
+        assert_eq!(tensorquill_server::server::WINDOW, 1024 * 1024);
+        assert!(help.contains("1 MiB"), "{help}");
+    }
+
+    /// The help of `--no-fsync` names what is synced, the ledger's entries that hold the receipts among them, and
+    /// promises nothing of a power loss.
+    #[test]
+    fn the_help_of_no_fsync_names_the_receipts_and_promises_nothing_of_a_power_loss() {
+        let help = rendered_help_of("--no-fsync");
+        assert!(help.contains("receipts"), "{help}");
+        assert!(!help.contains("survives"), "{help}");
+    }
+
+    /// No help gives a measurement or a date.
+    #[test]
+    fn no_help_gives_a_measurement_or_a_date() {
+        let help = Args::command().render_long_help().to_string();
+        for said in ["measured", ", 202"] {
+            let lines: Vec<&str> = help.lines().filter(|line| line.contains(said)).collect();
+            assert!(lines.is_empty(), "{said}: {lines:?}");
         }
     }
 

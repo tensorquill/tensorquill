@@ -266,6 +266,74 @@ fn r7_help_says_who_ingests() {
     );
 }
 
+/// --help names every method the read API takes, read from the `Allow` header of a request the server refuses: on
+/// every path of the read API, and on the judge's intake when the judge's token is set. The help said "GET only"
+/// where `HEAD` is answered and the intake takes `PUT` (Dec 23, 2026).
+#[test]
+fn help_of_http_listen_names_the_methods_the_read_api_allows() {
+    use std::io::{Read, Write};
+    let dir = homes();
+    let store = dir.path().join("store");
+    let token = "h".repeat(40);
+    let server = server_process_with(
+        &[
+            "--store",
+            store.to_str().unwrap(),
+            "--listen",
+            "127.0.0.1:0",
+            "--http-listen",
+            "127.0.0.1:0",
+            "--catalog",
+            "off",
+        ],
+        dir.path(),
+        &[("TENSORQUILL_JUDGE_TOKEN", &token)],
+    );
+    let address = address_after(&server.wait_said("http on"), "tensorquill-server http on ");
+    // The methods a path allows, as the server says when it refuses one it does not take.
+    let allowed = |path: &str| -> Vec<String> {
+        let mut stream = std::net::TcpStream::connect(&address).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        write!(
+            stream,
+            "DELETE {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {token}\r\nContent-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut answer = String::new();
+        let _ = stream.read_to_string(&mut answer);
+        let head = answer.split("\r\n\r\n").next().unwrap().to_ascii_lowercase();
+        assert!(head.starts_with("http/1.1 405"), "{path}: {head}");
+        let allow = head.lines().find_map(|line| line.strip_prefix("allow:")).unwrap();
+        allow
+            .split(',')
+            .map(|method| method.trim().to_ascii_uppercase())
+            .collect()
+    };
+    let read = allowed("/healthz");
+    let intake = allowed("/v1/judge/runs/r/ranks/0/report");
+    assert!(
+        read.contains(&"GET".to_string()) && !intake.is_empty(),
+        "{read:?} {intake:?}"
+    );
+    assert_eq!(server.stop().0, Some(0));
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_tensorquill-server"))
+        .arg("--help")
+        .output()
+        .unwrap();
+    let help = String::from_utf8_lossy(&out.stdout).to_string();
+    let after = help.split("--http-listen <ADDR>").nth(1).unwrap();
+    let said = after.split("\n      --").next().unwrap();
+    let words: Vec<&str> = said.split(|c: char| !c.is_ascii_alphanumeric()).collect();
+    for method in read.iter().chain(&intake) {
+        assert!(
+            words.contains(&method.as_str()),
+            "{method} is allowed and not named: {said}"
+        );
+    }
+}
+
 /// A port in use is one line, exit 1, at once, on an existing store (one a server has used, its ingest.lock left)
 /// and on a new one: nothing of the store touched, no lock file made.
 #[test]
