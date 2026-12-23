@@ -12,6 +12,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import numbers
 import os
 import random
 import sys
@@ -101,6 +102,33 @@ def _keepalive_floor(value: float, named: str, stacklevel: int) -> float:
         return KEEPALIVE_FLOOR
     return value
 
+
+def _close_seconds(timeout: Any, default: float, named: str) -> float:
+    """`timeout` (of `FlightSender.close` or `send_file`, whichever `named` is) as the seconds a close waits: a real
+    number no greater than a thread can wait (`threading.TIMEOUT_MAX`), as given; one of 0 or less waits for nothing,
+    as before. Anything else (NaN, infinity, a greater number, a text, None) is said once here, at the caller's
+    line, and `default` used. Never raises.
+
+    Before Dec 23, 2026 infinity and 1e300 raised OverflowError and NaN ValueError from the thread's join, out of
+    both calls, after the sender had been told to close with a deadline that never comes: with nothing listening
+    at the address, its thread opened 37 more streams in the 8 s after `close(inf)` raised and went on until the
+    process ended (macOS, arm64, Python 3.12.3, pyarrow 26.0.1), and Python 3.12 reads a thread as not alive once
+    its join has raised, so the exit hook passed it over."""
+    try:
+        if isinstance(timeout, numbers.Real):
+            seconds = float(timeout)
+            if seconds <= threading.TIMEOUT_MAX:
+                return seconds
+    except Exception:  # noqa: BLE001  a number no float holds
+        pass
+    try:
+        shown = f"{timeout!r:.80}"
+    except Exception:  # noqa: BLE001  an integer too long to print, or a repr that raises
+        shown = f"<{type(timeout).__name__}>"
+    _say(f"tensorquill: timeout={shown} is not a number of seconds that a thread can wait "
+         f"({threading.TIMEOUT_MAX:g} at most), so {named} waits {default:g} s for the server, as by default.",
+         stacklevel=3)
+    return default
 
 
 class FlightSender:
@@ -435,7 +463,8 @@ class FlightSender:
 
     def close(self, timeout: float = CLOSE_TIMEOUT, *, end: Mapping[str, Any] | None = None) -> bool:
         """Send the complete lines that are left and wait up to `timeout` seconds for the
-        server to store them. A sender that `sends_end` then sends the rank's end, `end` when given
+        server to store them (a `timeout` no thread can wait, infinity and NaN among them, is said and
+        `CLOSE_TIMEOUT` waited: `_close_seconds`). A sender that `sends_end` then sends the rank's end, `end` when given
         (it is kept as `rank_end`), on an empty last batch before it ends the stream; a stream that
         fails during the close and is opened again sends it again after its rows, and one that cannot
         be opened again before `timeout` sends none, so the server reads that rank as a dropped stream. Returns whether the whole file was acknowledged, no line of this
@@ -458,6 +487,7 @@ class FlightSender:
             return False
         if end is not None:
             self.rank_end = end
+        timeout = _close_seconds(timeout, CLOSE_TIMEOUT, "close()")
         cleanup = min(0.05, max(0.0, timeout) * 0.05)
         self._deadline = min(self._deadline, time.monotonic() + timeout - cleanup)
         self._closing.set()
