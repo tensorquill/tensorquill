@@ -77,6 +77,10 @@ impl RankRows for Fr4Rows {
         self.0.before(source, attempt);
     }
 
+    fn count_under(&mut self, attempt: Option<i64>) {
+        self.0.count_under(attempt);
+    }
+
     async fn put(&mut self, batch: RecordBatch, metadata: Value) -> Result<(), SinkError> {
         let metadata = serde_json::to_vec(&metadata).map_err(|error| SinkError::Failed(error.to_string()))?;
         self.0.put(batch, &metadata).await.map_err(sink_error)

@@ -47,7 +47,8 @@ impl AckSender {
 /// The refusal of a batch of which no row can be stored, with no attempt known to record them under. It is marked as the
 /// rows' own (`rows_refused`), but for a folder's the first time a file meets it: its reader leaves out the lines of a
 /// marked refusal and waits at any other, and while it waits it hands on the rank's beat, whose attempt the lines are
-/// then dropped and counted under. Met again, no beat has said whose they are. The file is remembered as one
+/// then dropped and counted under, or says the attempt of the file's end marker to count them under, which places
+/// nothing (`FolderRows::count_under`). Met again, neither has said whose they are. The file is remembered as one
 /// of which 0 bytes were told (`RankBuffer::told_by_source`), which holds back no refusal.
 fn rows_of_no_attempt(buffer: &mut RankBuffer, source: Option<&str>, ack: &AckSender) -> Status {
     let status = Status::invalid_argument(
@@ -184,9 +185,11 @@ impl Ingest {
         let let_go = ack.idle_release && self.remembered_let_go(key);
         if !question {
             buffer.proofs.begin(ack.id);
+            let hint = file.as_ref().and_then(|file| file.count_under);
             let known = sender
                 .or(attempts.first().copied())
-                .or_else(|| self.watchdog.owner(key));
+                .or_else(|| self.watchdog.owner(key))
+                .or(hint.filter(|_| !dropped_rows.is_empty()));
             if known.is_none() && !dropped_rows.is_empty() {
                 proving::abandon(&mut buffer);
                 return Err(rows_of_no_attempt(&mut buffer, metadata.source_id.as_deref(), ack));

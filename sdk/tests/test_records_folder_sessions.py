@@ -481,6 +481,17 @@ def test_an_unsupported_first_record_cannot_claim_the_rank_while_ingest_waits(tm
         stop(server)
     assert stored(store, "r") == []
     assert not (store / "runs" / "r" / "rank=0" / "attempts.json").exists()
+    # The marker says whose the line is and no more: it is dropped and counted by its reason, under an attempt that has
+    # no place in the rank's order and no end, also once a server started again has looked at the folder.
+    told = {"dropped_rows": 1, "dropped_row_keys": {"unsupported_schema_version": 1}, "lines_left_out": None, "attempt": 0,
+            "state": "active", "ended": None}
+    assert {key: rank_of(store, "r").get(key) for key in told} == told
+    assert list((store / "runs" / "r" / "rank=0").glob("attempt=*/ledger/*.json"))
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        stop(server)
+    assert {key: rank_of(store, "r").get(key) for key in told} == told
+    assert not (store / "runs" / "r" / "rank=0" / "attempts.json").exists()
 
 
 @pytest.mark.parametrize("marker", [100, 50])
