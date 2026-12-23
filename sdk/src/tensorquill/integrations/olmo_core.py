@@ -12,6 +12,7 @@ import inspect
 import re
 import sys
 import threading
+from numbers import Integral
 from typing import Any, Callable, ClassVar, NamedTuple, Sequence
 
 import torch
@@ -59,6 +60,15 @@ def _saved_step(trainer: Any, path: Any) -> int | None:
     return int(found.group(1)) if found else None
 
 
+def _splits_its_batch(train_batch: Any) -> bool:
+    """Whether `train_batch` is OLMo-core's own `TransformerTrainModule.train_batch`, whose split `_rows_of` repeats."""
+    try:
+        from olmo_core.train.train_module.transformer.train_module import TransformerTrainModule
+    except ImportError:  # an OLMo-core without it: no split is known
+        return False
+    return getattr(train_batch, "__func__", None) is TransformerTrainModule.train_batch
+
+
 class TensorQuillCallback(Callback):
     """Record an OLMo-core training run with TensorQuill, through the same calls a plain PyTorch loop makes.
 
@@ -94,8 +104,20 @@ class TensorQuillCallback(Callback):
     - **Steps.** One record per optimizer update (`auto_step=False`), numbered with OLMo-core's `global_step`, which
       counts from 1, with the learning rate of every parameter group as the group holds it after OLMo-core's
       scheduler set it. A step OLMo-core skips on purpose (`steps_to_skip`), which runs no batch and no update,
-      has no record. Each record says how many microbatches its update covered (`microbatches`), worked out in
-      `pre_step` from the batch's shape and `rank_microbatch_size` as OLMo-core's `split_batch` splits it.
+      has no record. Each record says how many microbatches its update covered (`microbatches`), worked out as
+      OLMo-core's `split_batch` splits the batch, from its shape and `rank_microbatch_size` as they stand when
+      `train_batch` is called, after every callback's `pre_step`. Only the `train_batch` of OLMo-core's own
+      `TransformerTrainModule` is known to split so, and only a call that returned counts: with another `train_batch`,
+      or when it is called again in the step after it returned, the record has no count.
+    - **Batch plan.** With `batch_plan=`, the callback counts the optimizer updates attempted and saves the count with
+      the trainer's state, for `completed_updates` at a restore. OLMo-core's `global_step` is not that count: it numbers
+      a step skipped on purpose too, and the trainer's state does not say which were. After a restore past step 0 with
+      no saved count (the fit that saved it had no plan, or no callback), the count is unknown: `init` is given
+      `completed_updates="unknown"`, the plan's total cannot be verified, said once, and no count is saved from then on.
+      Each update's microbatches and rows are still judged. Give `completed_updates=` to state the count. A known count
+      is still saved after capture stops. For a plan with `rows`, each microbatch's rows are given to
+      `session.record_batch_rows`: the rows the model was trained on, after any callback reshaped the batch, not the
+      loader's examples.
     - **Gradients.** Each parameter's gradient norm is read in `pre_optim_step`, where OLMo-core's gradients are
       accumulated over the update's microbatches and not yet clipped. The total norm before clipping is the one
       OLMo-core computed for its clipping, read in `post_train_batch` from the trainer's metric
@@ -206,23 +228,39 @@ class TensorQuillCallback(Callback):
         self._stepped_at: int | None = None
         self._dry_run: Any = None
         self._dry_run_metrics: _DryRunMetrics | None = None
-        self._microbatches: tuple[int, int] | None = None
+        self._split: tuple[int, list[int] | None] | None = None
+        self._raised_at: int | None = None
+        self._undo: list[Callable[[], None]] = []
+        self._skipped: set[int] = set()
+        self._skipped_before: int | None = None
+        self._attempted: Any = None
         self._evaluated: tuple[str, ...] = ()
 
     def state_dict(self) -> dict[str, Any]:
-        """Freeze progress when trainer state is taken, even for an asynchronous save."""
+        """Freeze progress when trainer state is taken, even for an asynchronous save. With a batch plan it also holds how
+        many optimizer updates were attempted (`completed_updates`), where that is known: OLMo-core's own counter does
+        not say it. On a skipped step, which has no record, and after capture stopped, it holds that count alone. Within
+        a step it holds none: whether the optimizer will be called is not known yet."""
         try:
-            if self.session is not None and not self._off:
-                state = self.session.state_dict()
-                if state and state["next_step"] == self.trainer.global_step + 1 + self._offset:
-                    return state
+            if self.session is not None and not self.session.closed:
+                state = {} if self._off else self.session.state_dict()
+                step = self.trainer.global_step
+                counted: dict[str, Any] = {}
+                if self._skipped_before is not None and (step == self._stepped_at or step in self._skipped):
+                    counted["completed_updates"] = (
+                        step - self._skipped_before - sum(at <= step for at in self._skipped))
+                if state and state["next_step"] == step + 1 + self._offset:
+                    return {**state, **counted}
+                return counted
         except Exception:
             warn_safely("TensorQuill could not snapshot OLMo-core progress.")
         return {}
 
     def load_state_dict(self, state_dict: dict[str, Any]) -> None:
         if not self._started:
-            self._progress = state_dict if isinstance(state_dict, dict) and state_dict else None
+            state = dict(state_dict) if isinstance(state_dict, dict) else {}
+            self._attempted = state.pop("completed_updates", None)
+            self._progress = state or None
 
     def pre_train(self) -> None:
         if self._started or self._off:
@@ -264,6 +302,9 @@ class TensorQuillCallback(Callback):
                                                       trainer_next_step=completed + 1 if restored else None)
         else:
             kwargs.setdefault("start_step", completed + 1)
+        planned, stated = kwargs.get("batch_plan") is not None, kwargs.get("completed_updates")
+        if planned and stated is None:
+            kwargs["completed_updates"] = self._attempted_before(completed)
         self._progress = None
         if kwargs.get("updates") and SkipStepAdamW is not None:
             kwargs["update_readers"] = {SkipStepAdamW: SkipStepAdamWReader(), **dict(kwargs.get("update_readers") or {})}
@@ -272,22 +313,41 @@ class TensorQuillCallback(Callback):
             self._loaded = []
             return
         self._offset = self.session.next_step - (completed + 1)
+        if planned and not isinstance(kwargs["completed_updates"], str):  # `init` takes no text but "unknown"
+            self._skipped_before = completed - int(kwargs["completed_updates"])
+            self._stepped_at = completed  # the count holds here, before this fit's first step
+        elif planned and stated is None:
+            warn_safely(f"TensorQuill: OLMo-core restored step {completed} with no saved count of the optimizer updates "
+                 "attempted before it (its own counter includes steps skipped on purpose), so a batch plan's total of "
+                 "updates cannot be verified. Give completed_updates= to state the count; capture goes on.", stacklevel=4)
         if self.session.updates:
-            self.trainer.train_module.optim.register_step_post_hook(self._read_updates)
+            self._undo.append(self.trainer.train_module.optim.register_step_post_hook(self._read_updates).remove)
         for folder in self._loaded:
             self._checkpoint(folder, "load")
         self._loaded = []
         for callback in self.trainer.callbacks.values():
             if isinstance(callback, EvaluatorCallback) and "perform_eval" not in vars(callback):
-                callback.perform_eval = self._evaluating(callback.perform_eval)
+                self._put(callback, "perform_eval", self._evaluating(callback.perform_eval))
         module = self.trainer.train_module
         if "eval_batch" not in vars(module):
-            module.eval_batch = self._ticking(module.eval_batch)
+            self._put(module, "eval_batch", self._ticking(module.eval_batch))
         if self.loss_name is not None:
             self._observe_backward_inputs(module)
-        module.train_batch = self._leaving_out_the_dry_run(module.train_batch)
+        self._put(module, "train_batch", self._leaving_out_the_dry_run(module.train_batch))
 
         self._dry_run = self.session.not_a_step()
+
+    def _attempted_before(self, completed: int) -> int | str:
+        """How many optimizer updates were attempted up to OLMo-core's step `completed`, for `init`'s
+        `completed_updates`: the count saved with the checkpoint, or 0 before the first step. "unknown" when neither
+        says it, or what was saved is no count: OLMo-core numbers a step it skips on purpose and calls no optimizer in
+        it, and this trainer's `steps_to_skip` is not the schedule of the fits before it."""
+        saved = self._attempted
+        if saved is None:
+            return 0 if completed == 0 else "unknown"
+        if isinstance(saved, Integral) and not isinstance(saved, bool) and 0 <= saved < 2**63:
+            return int(saved)
+        return "unknown"
 
     def pre_epoch(self) -> None:
         """End the marker `pre_train` opened around OLMo-core's dry-run batch: the first epoch starts after it."""
@@ -296,22 +356,40 @@ class TensorQuillCallback(Callback):
             self._guarded("pre_epoch", dry_run.end)
 
     def pre_step(self, batch: Any) -> None:
-        """How many microbatches the train module will split `batch` into, worked out from shapes alone as OLMo-core
-        2.6.0's `split_batch` splits it: one when the batch's sequences fit in `rank_microbatch_size` tokens, else
-        the ceiling of sequences over sequences a microbatch. Kept with the step's number for `post_train_batch`."""
-        self._microbatches = None
-        if self.session is not None and not self._off:
-            if self._restore_forward is not None:
-                self._discard_loss()
-            self._guarded("pre_step", lambda: self._count(batch))
+        """Forget the last step's split and loss. A callback that runs after this one may still change `batch` or the
+        token budget, so the split is worked out when `train_batch` is called."""
+        self._split = None
+        if self.session is not None and not self._off and self._restore_forward is not None:
+            self._discard_loss()
 
-    def _count(self, batch: Any) -> None:
-        shape = getattr(batch.get("input_ids") if isinstance(batch, dict) else None, "shape", None)
-        tokens = getattr(self.trainer.train_module, "rank_microbatch_size", None)
-        if shape is None or len(shape) != 2 or not isinstance(tokens, int) or not 0 < shape[1] <= tokens:
-            return
-        each = tokens // shape[1]
-        self._microbatches = (self.trainer.global_step, 1 if shape[0] <= each else -(-shape[0] // each))
+    def _rows_of(self, batch: Any) -> list[int] | None:
+        """The rows of each microbatch OLMo-core 2.6.0's `split_batch` makes of `batch`, worked out from its shape and
+        the token budget as they stand now, or None when they do not say it."""
+        try:
+            rows, length = batch["input_ids"].shape
+            each = self.trainer.train_module.rank_microbatch_size // length
+            return [min(each, rows - first) for first in range(0, rows, each)] or None
+        except Exception:  # noqa: BLE001  a split not worked out is left unknown
+            return None
+
+    def _rows_at(self, step: int) -> list[int] | None:
+        """The rows of each microbatch update `step` was trained on, or None when that is not known."""
+        return self._split[1] if self._split is not None and self._split[0] == step else None
+
+    def _put(self, thing: Any, name: str, wrapper: Callable[..., Any]) -> None:
+        """Set `wrapper` as `thing.name` until the fit ends (`_close`). Then what `thing` itself held there is put back,
+        or nothing where `name` was its class's. A wrapper put over this one since is left in place."""
+        held, before = name in vars(thing), vars(thing).get(name)
+
+        def undo() -> None:
+            if vars(thing).get(name) is wrapper:
+                if held:
+                    setattr(thing, name, before)
+                else:
+                    delattr(thing, name)
+
+        setattr(thing, name, wrapper)
+        self._undo.append(undo)
 
     def _evaluating(self, perform: Callable[..., Any]) -> Callable[..., Any]:
         """An evaluator's `perform_eval`, run inside `session.phase("eval")`, which goes back to the phase it
@@ -391,26 +469,51 @@ class TensorQuillCallback(Callback):
         except Exception:
             warn_safely("TensorQuill could not observe the OLMo-core training loss.")
 
+    def _has_gradients(self) -> bool:
+        """Whether a parameter of the optimizer holds a gradient. Asked only after a call that raised in this step. One
+        zeroed in place counts as held: telling it from a real one would read the device."""
+        try:
+            return any(p.grad is not None for group in self.trainer.train_module.optim.param_groups
+                       for p in group["params"])
+        except Exception:  # noqa: BLE001  gradients that cannot be looked at may be there
+            return True
+
     def _leaving_out_the_dry_run(self, train_batch: Callable[..., Any]) -> Callable[..., Any]:
         """The train module's `train_batch`, which, called with `dry_run=True` (OLMo-core's dry-run batch), notes the
-        metrics recorded while it runs (`_noting`). What `train_batch` raises goes on to OLMo-core unchanged."""
+        metrics recorded while it runs (`_noting`). Called for a step, OLMo-core's own has its split kept once it
+        returned (`_split`); a call that raised keeps none, nor does one made on top of an earlier call's gradients.
+        What `train_batch` raises goes on to OLMo-core unchanged."""
+        stock = _splits_its_batch(train_batch)
 
         @functools.wraps(train_batch)
         def wrapped(*args: Any, **kwargs: Any) -> Any:
+            if self.session.closed:  # the fit has ended, and a wrapper put over this one still calls it
+                return train_batch(*args, **kwargs)
             dry_run = kwargs["dry_run"] if "dry_run" in kwargs else len(args) > 1 and args[1]
             done = self._noting() if dry_run and self.session is not None else None
-            observing = not dry_run and self._restore_forward is not None and self._microbatches is not None
+            step, rows = self.trainer.global_step, None
+            # After a call in this step that returned, or one that raised and left gradients, the update holds more than
+            # this call trains, so its split is not known.
+            if not dry_run and stock and not self._off and self._split is None and not (
+                    self._raised_at == step and self._has_gradients()):
+                rows = self._rows_of(args[0] if args else kwargs.get("batch"))
+            observing = rows is not None and self._restore_forward is not None
             if observing:
-                self._loss_step = self._microbatches[0]
+                self._loss_step = step
             try:
-                return train_batch(*args, **kwargs)
+                result = train_batch(*args, **kwargs)
             except BaseException:
-                if observing:
+                if not dry_run:
+                    self._split, self._raised_at = None, step
+                if self._loss_step is not None:
                     self._discard_loss()
                 raise
             finally:
                 if done is not None:
                     done()
+            if not dry_run:
+                self._split = step, rows
+            return result
 
         return wrapped
 
@@ -526,7 +629,7 @@ class TensorQuillCallback(Callback):
         step = self.trainer.global_step
         if self._grads_at != step:
             if self._restore_forward is not None and (self._loss_step != step
-                                                      or self._microbatches != (step, self._loss_count)):
+                                                      or len(self._rows_at(step) or ()) != self._loss_count):
                 self._discard_loss()
             self._grads_at = step
             if not self._off:
@@ -536,7 +639,9 @@ class TensorQuillCallback(Callback):
         if self.session is None:
             return
         step = self.trainer.global_step
-        if self._grads_at == step and self._stepped_at != step:
+        if self._grads_at != step:  # skipped on purpose: OLMo-core called no optimizer
+            self._skipped.add(step)
+        elif self._stepped_at != step:
             self._loss_step = None
             self._stepped_at = step
             self._guarded("post_train_batch", lambda: self._step(step))
@@ -545,11 +650,13 @@ class TensorQuillCallback(Callback):
         """End the update `step` on the session, with its total norm and rates while capture is on. After capture
         stopped, or when reading them raises (which stops it), the update is still ended: a stopped session goes on
         counting its step ends, which keep its probe at its peers' steps on a model sharded across ranks."""
-        rates = skipped = unread = microbatches = None
-        if self._microbatches is not None and self._microbatches[0] == step:
-            microbatches = self._microbatches[1]
+        rates = skipped = unread = None
+        rows = self._rows_at(step)
         if not self._off:
             try:
+                if rows is not None and (self.init_kwargs.get("batch_plan") or {}).get("rows") is not None:
+                    for count in rows:
+                        self.session.record_batch_rows(rows=count)
                 norm = self.trainer.get_metric(_TOTAL_NORM)
                 if norm is not None:
                     self.session.record_grad_norm(norm, whole=True)
@@ -565,8 +672,8 @@ class TensorQuillCallback(Callback):
             except Exception as error:  # noqa: BLE001  nothing here may stop the trainer
                 self._stop(error)
         with cuda_sync_debug_mode(0):
-            self.session.step(step=step + self._offset, lr=rates, skipped=skipped, microbatches=microbatches,
-                              skip_flag_not_read=unread)
+            self.session.step(step=step + self._offset, lr=rates, skipped=skipped,
+                              microbatches=None if rows is None else len(rows), skip_flag_not_read=unread)
 
     def log_metrics(self, step: int, metrics: dict[str, float]) -> None:
         """Forward the metrics OLMo-core hands over for `step` as scalar rows on that step (`session.log(values,
@@ -631,6 +738,8 @@ class TensorQuillCallback(Callback):
             if self._restore_forward is not None:
                 restore, self._restore_forward = self._restore_forward, None
                 self._guarded("restoring model_forward", restore)
+            while self._undo:
+                self._guarded("taking its wrappers off", self._undo.pop())
 
             def run() -> None:
                 with cuda_sync_debug_mode(0):

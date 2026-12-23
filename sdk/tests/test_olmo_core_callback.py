@@ -52,6 +52,8 @@ from olmo_core.utils import seed_all  # noqa: E402
 import tensorquill  # noqa: E402
 from tensorquill.integrations.olmo_core import TensorQuillCallback  # noqa: E402
 
+from _olmo_plan import Bypass, Cut, Fail, Own, Phases, Planted, Twice, WholeBatch, Witness, melt, planned  # noqa: E402
+from test_batch_plan import KIND, codes, found, states  # noqa: E402
 from test_integration_twins import assert_same_records  # noqa: E402
 
 RUN = "olmo-tiny"
@@ -1178,6 +1180,80 @@ def test_second_olmo_fit_reports_closed_capture(tmp_path, out, caplog):
     assert len([m for m in _said(caught, caplog.records) if "another fit" in m]) == 1
 
 
+@pytest.mark.parametrize("ended", ["closed", "raised"])
+@pytest.mark.parametrize("own, count", [(None, 3), ("before", None), ("after", None)],
+                         ids=["stock", "own-before", "own-after"])
+def test_a_new_callback_records_the_next_fit_of_the_same_trainer(tmp_path, ended, own, count):
+    """When its fit ends, closed or raised, a callback takes off what it put on the train module, the optimizer and the
+    evaluators. A new callback's records of the next fit then have their splits and losses, that fit's evaluations are
+    in the new session's phase, and the first file is not written again. A user's own `train_batch` and `eval_batch`,
+    there before the first callback started or put over its own, stay: what they train has no known split."""
+    from _integration_training import capture
+
+    first, second = tmp_path / "first.jsonl", tmp_path / "second.jsonl"
+    trainer, evaluator = _build(_five_rows(tmp_path, 3), save_interval=2), Phases()
+    module, users = trainer.train_module, [Own(own)] if own else []
+    failing = [Fail(3, "fails")] if ended == "raised" else []
+    seen = planned(trainer, first, {**PLAN, "updates": 3}, Cut(), evaluator, *users, *failing, updates=True)
+    hooks = len(module.optim._optimizer_step_post_hooks)
+
+    def put_on():
+        names = ("train_batch", "eval_batch", "model_forward", "perform_eval")
+        return ({name: held for thing in (module, evaluator) for name, held in vars(thing).items() if name in names},
+                len(module.optim._optimizer_step_post_hooks))
+
+    if failing:
+        with pytest.raises(Planted):
+            trainer.fit()
+        trainer._error, module.rank_microbatch_size = None, SEQ  # OLMo-core keeps both as the failed step left them
+    else:
+        trainer.fit()
+    after_first, written = put_on(), first.read_bytes()
+    done = 2 if failing else 3  # the last step saved, where the next fit starts
+    trainer.callbacks.pop("tensorquill")
+    trainer.add_callback("tensorquill", TensorQuillCallback(batch_plan={**PLAN, "updates": 5}, completed_updates=done,
+                                                            **capture(second)))
+    trainer.max_duration = Duration.steps(5)
+    trainer.fit()
+
+    records, steps = _step_records(second), list(range(done + 1, 6))
+    assert [(r["step"], r.get("microbatches")) for r in records] == [(step, count) for step in steps]
+    assert [r.get("training_loss", {}).get("contributions") for r in records] == [count] * len(steps)
+    assert seen.attempts == [1, 2, 3, 4, 5] and seen.rows[4] == seen.rows[5] == [2, 2, 1]
+    assert [evaluator.phases.get(step) for step in steps] == ["eval"] * len(steps)
+    assert after_first == put_on() == (users[0].put if users else {}, hooks)
+    assert first.read_bytes() == written
+    evidence = tensorquill.build_evidence(second)
+    updates = evidence["batch_plan"]["updates"]
+    assert (updates["before_session"], updates["attempted"]) == (done, 5) and found(evidence) == {}
+    assert [states(evidence)[category] for category in ("grouping", "units")] == [
+        "matched" if count else "unavailable"] * 2
+
+
+@pytest.mark.parametrize("loss_name", ["train/loss", None], ids=["loss", "no-loss"])
+@pytest.mark.parametrize("fault, forwards, held, count", [
+    (lambda: Fail(2, "retried"), [2, 2, 2, 2, 1], 3, 3),
+    (lambda: Fail(2, "kept"), [2, 2, 2, 2, 1], 4, None),
+    (lambda: Twice(2), [2, 2, 1, 2, 2, 1], 6, None),
+], ids=["cleared", "kept", "twice"])
+def test_olmo_plan_has_no_split_for_an_update_that_holds_two_calls(tmp_path, fault, forwards, held, count, loss_name):
+    """Two calls of `train_batch` train the batch of step 2: the first fails at its second forward, or returns. `held`
+    is how many backward passes made the gradients the update was given, as the test counts them. Cleared between the
+    calls, they are the second call's, and so is the split. Otherwise neither call's split is the update's: its record
+    has no count, rows or loss, and the plan is neither met nor broken by it. It is one attempt either way."""
+    trainer, path = _build(_five_rows(tmp_path, 3)), tmp_path / "plan.jsonl"
+    seen = planned(trainer, path, {**PLAN, "updates": 3}, Cut(), fault(), loss_name=loss_name)
+    trainer.fit()
+    assert (seen.attempts, seen.rows[2], seen.held) == ([1, 2, 3], forwards, [3, held, 3])
+    records, counts = _step_records(path), [3, count, 3]
+    assert [(r["step"], r.get("microbatches")) for r in records] == list(enumerate(counts, 1))
+    assert [r.get("training_loss", {}).get("contributions") for r in records] == (counts if loss_name else [None] * 3)
+    evidence = tensorquill.build_evidence(path)
+    judged = "matched" if count else "unavailable"
+    assert found(evidence) == {} and states(evidence) == {
+        "grouping": judged, "units": judged, "plan_inconsistent": "matched", "total_updates": "matched"}
+
+
 def test_the_backward_total_includes_z_loss_and_can_be_omitted(tmp_path, monkeypatch):
     real = torch.Tensor.backward
     observed = []
@@ -1221,3 +1297,468 @@ def test_the_backward_total_includes_z_loss_and_can_be_omitted(tmp_path, monkeyp
     custom.add_callback("tensorquill", TensorQuillCallback(run_id=RUN, sink=sink))
     custom.fit()
     assert not any("training_loss" in row for row in sink.records)
+
+
+PLAN = {"microbatches": 3, "tail": "flush", "rows": 5}
+
+
+def _five_rows(tmp_path, steps):
+    """Five rows an update, one row a microbatch until a later callback changes the batch or the token budget."""
+    configs = _configs(tmp_path, steps=steps)
+    configs["data_loader"].global_batch_size = 5 * SEQ
+    configs["train_module"].rank_microbatch_size = SEQ
+    return configs
+
+
+def _step_records(path):
+    return [r for r in map(json.loads, path.read_text().splitlines()) if r.get("seq") is None]
+
+
+def _total_is_unknown(evidence):
+    """The plan's total is not checked, with the reason named, and no number of updates is given for the time before the
+    session or in all, not even 0: OLMo-core's counter does not say in how many of its steps the optimizer was called."""
+    assert found(evidence) == {}
+    assert states(evidence)["total_updates"] == "unavailable"
+    assert codes(evidence) == {("total_updates", "batch_plan_steps_missing")}
+    counts = evidence["batch_plan"]["updates"]
+    assert (counts["before_session"], counts["attempted"]) == (None, None)
+    assert evidence["kind_checks"][KIND]["value"] == "unavailable" and evidence["run_state"]["state"] != "healthy"
+
+
+@pytest.mark.parametrize("loss_name", ["train/loss", None], ids=["loss", "no-loss"])
+@pytest.mark.parametrize("later, splits, plan, faults", [
+    (Cut, [[2, 2, 1]] * 4, {**PLAN, "updates": 4}, {}),
+    (lambda: Cut(5), [[5]] * 4, {"microbatches": 1, "rows": 5, "updates": 4}, {}),
+    (melt, [[16, 4], [4, 4, 2], [4, 4, 2], [1] * 5], {"rows": 5, "updates": 4}, {("units", 1): (5, 20)}),
+    (Cut, [[2, 2, 1]] * 4, None, {}),
+], ids=["cut", "whole", "melted", "no-plan"])
+def test_olmo_plan_uses_post_transform_splits(tmp_path, later, splits, plan, faults, loss_name):
+    """OLMo-core's sequence-length scheduler changes the batch and the token budget after TensorQuill's `pre_step`. Each
+    record has the split and the physical rows the model was then given, as the test's own forward hook counts them,
+    with the loss recorded or not. The dry run's five microbatches are in no count. `melted`: rows the scheduler made
+    are rows, so a plan of five a step is not met. Examples, sample indices and the end of a pass are never said."""
+    trainer = _build(_five_rows(tmp_path, 4))
+    path = tmp_path / "plan.jsonl"
+    seen = planned(trainer, path, plan, later(), loss_name=loss_name)
+    trainer.fit()
+    assert seen.rows == {0: [1] * 5, **dict(enumerate(splits, 1))}
+    records, counts = _step_records(path), [len(split) for split in splits]
+    assert [(r["step"], r.get("microbatches")) for r in records] == list(enumerate(counts, 1))
+    assert [r.get("training_loss", {}).get("contributions") for r in records] == (counts if loss_name else [None] * 4)
+    evidence = tensorquill.build_evidence(path)
+    assert found(evidence) == faults
+    if plan is None:
+        assert "batch_plan" not in evidence
+        assert not any("batch_plan" in r or "batch_units" in r for r in records)
+        return
+    assert states(evidence) == {
+        "grouping": "matched" if "microbatches" in plan else "not_declared", "units": "mismatch" if faults else "matched",
+        "total_updates": "matched", "plan_inconsistent": "matched"}
+    block = evidence["batch_plan"]
+    assert {unit: block["observed"][unit] for unit in ("microbatches", "rows", "examples", "indices")} == {
+        "microbatches": sum(counts), "rows": sum(map(sum, splits)), "examples": None, "indices": None}
+    assert block["tails"] == {"legitimate": 0, "unresolved": 0}
+
+
+@pytest.mark.parametrize("prefix, start_step, trained, updates, faults", [
+    ("fresh", None, 1, 1, {}),
+    ("fresh", None, 2, 1, {("total_updates", 2): (1, 2)}),
+    ("fresh", None, 1, 2, {("total_updates", 1): (2, 1)}),
+    ("saved", None, 2, 5, {}),
+    ("saved", None, 2, 6, {("total_updates", 5): (6, 5)}),
+    ("counter", None, 2, 5, {}),
+    ("fresh", 17, 2, 2, {}),
+    ("saved", 17, 2, 5, {}),
+    ("saved", 0, 2, 5, {}),
+    ("saved", 1, 2, 5, {}),
+], ids=["fresh", "one-too-many", "one-too-few", "saved", "saved-one-too-few", "counter", "offset", "saved-offset",
+        "saved-from-0", "saved-from-1"])
+def test_olmo_plan_counts_attempts_from_completed_prefix(tmp_path, prefix, start_step, trained, updates, faults):
+    """The updates done before the session and attempted in all are the optimizer calls the test counts itself: from
+    none, and after a restore of three updates with TensorQuill's saved state (`saved`). With OLMo-core's counter alone
+    (`counter`) the total is unknown. The records keep OLMo-core's numbers, or those `start_step=` moves them to, which
+    changes no count."""
+    done = 0
+    if prefix != "fresh":
+        first = _build(_configs(tmp_path, steps=3))
+        before = planned(first, tmp_path / "first.jsonl", {"updates": 3}) if prefix == "saved" else Witness(first)
+        first.fit()
+        done = len(before.attempts)
+    trainer = _build(_configs(tmp_path, steps=done + trained))
+    path = tmp_path / "plan.jsonl"
+    seen = planned(trainer, path, {"updates": updates}, **({} if start_step is None else {"start_step": start_step}))
+    trainer.fit()
+    assert seen.attempts == list(range(done + 1, done + trained + 1))
+    label = done + 1 if start_step is None else start_step
+    assert [r["step"] for r in _step_records(path)] == list(range(label, label + trained))
+    evidence = tensorquill.build_evidence(path)
+    if prefix == "counter":
+        _total_is_unknown(evidence)
+        return
+    counts = evidence["batch_plan"]["updates"]
+    assert (counts["before_session"], counts["attempted"]) == (done, done + trained)
+    assert found(evidence) == faults
+    if start_step is None and not faults:
+        assert states(evidence)["total_updates"] == "matched"
+
+
+@pytest.mark.parametrize("prefix", ["saved", "counter"])
+def test_olmo_plan_never_counts_a_step_skipped_on_purpose(tmp_path, prefix):
+    """OLMo-core numbers steps 2 and 5 but calls no optimizer in them, before and after a restore at step 3: the two steps
+    have no record, and with the count TensorQuill saved (`saved`) the plan's four updates are met. With OLMo-core's
+    counter alone (`counter`) the total is unknown, also where the trainer that resumes names step 2 itself."""
+    from olmo_core.train.common import StepSkipRange
+
+    attempts = []
+    for steps in (3, 6):
+        configs = _five_rows(tmp_path, steps)
+        configs["trainer"].steps_to_skip = [StepSkipRange(start=2, stop=3), StepSkipRange(start=5, stop=6)]
+        trainer = _build(configs)
+        path = tmp_path / f"to-step-{steps}.jsonl"
+        seen = (Witness(trainer) if steps == 3 and prefix == "counter"
+                else planned(trainer, path, {**PLAN, "updates": 4}, Cut()))
+        trainer.fit()
+        attempts.append(seen.attempts)
+    assert attempts == [[1, 3], [4, 6]]
+    assert [(r["step"], r.get("microbatches")) for r in _step_records(path)] == [(4, 3), (6, 3)]
+    evidence = tensorquill.build_evidence(path)
+    if prefix == "counter":
+        _total_is_unknown(evidence)
+        return
+    assert found(evidence) == {}
+    counts = evidence["batch_plan"]["updates"]
+    assert (counts["before_session"], counts["attempted"]) == (2, 4)
+
+
+def _skipping(tmp_path, steps, skipped):
+    """Five rows an update, the `skipped` steps skipped on purpose, and a checkpoint saved in the last step."""
+    from olmo_core.train.common import StepSkipRange
+
+    configs = _five_rows(tmp_path, steps)
+    configs["trainer"].steps_to_skip = [StepSkipRange(start=step, stop=step + 1) for step in skipped] or None
+    return _build(configs, save_interval=steps)
+
+
+@pytest.mark.parametrize("fits", [
+    [(3, [], [1, 2, 3]), (5, [], [4, 5])],
+    [(3, [2], [1, 3]), (6, [5], [4, 6])],
+    [(2, [2], [1]), (4, [], [3, 4])],
+    [(2, [2], [1]), (4, [4], [3]), (5, [], [5])],
+], ids=["no-skip", "saved-after-the-skip", "saved-at-the-skip", "resumed-twice"])
+def test_olmo_plan_counts_a_run_resumed_in_its_own_file(tmp_path, fits):
+    """One run in one records file, each fit given as its last step, the steps it skips on purpose and those it trains.
+    No trainer names a step an earlier fit skipped, so only the count in the checkpoint says it, one saved in a skipped
+    step too. After each fit, the updates before the session and in all are the optimizer calls the test counts."""
+    path, trained, done = tmp_path / "plan.jsonl", [], 0
+    plan = {**PLAN, "updates": sum(len(steps) for _, _, steps in fits)}
+    for last, skipped, steps in fits:
+        trainer = _skipping(tmp_path, last, skipped)
+        seen = planned(trainer, path, plan, Cut())
+        trainer.fit()
+        assert seen.attempts == steps and not set(skipped) & set(seen.rows)
+        trained += [(step, len(seen.rows[step])) for step in steps]
+        records = _step_records(path)
+        assert [(r["step"], r.get("microbatches")) for r in records] == trained
+        assert [r["batch_plan"]["completed"] for r in records if "batch_plan" in r][-1] == done
+        evidence = tensorquill.build_evidence(path)
+        counts = evidence["batch_plan"]["updates"]
+        assert (counts["before_session"], counts["attempted"]) == (done, done + len(steps))
+        done += len(steps)
+    assert found(evidence) == {}
+    if skipped:  # nothing recorded tells the last fit's skipped step from one whose record was lost
+        assert codes(evidence) == {("total_updates", "batch_plan_steps_missing")}
+
+
+def test_olmo_plan_takes_a_stated_count_where_the_checkpoint_has_none(tmp_path):
+    """The fit that skipped step 2 ran without TensorQuill's callback, and the trainer that resumes it does not name the
+    step. OLMo-core's trainer state counts the step like a trained one, so `completed_updates=` has to say it, and wins
+    over that counter."""
+    first = _skipping(tmp_path, 2, [2])
+    before = Witness(first)
+    first.fit()
+    trainer, path = _skipping(tmp_path, 4, []), tmp_path / "plan.jsonl"
+    seen = planned(trainer, path, {**PLAN, "updates": 3}, Cut(), completed_updates=1)
+    trainer.fit()
+    assert (before.attempts, seen.attempts) == ([1], [3, 4])
+    assert [(r["step"], r.get("microbatches")) for r in _step_records(path)] == [(3, 3), (4, 3)]
+    evidence = tensorquill.build_evidence(path)
+    counts = evidence["batch_plan"]["updates"]
+    assert (counts["before_session"], counts["attempted"]) == (1, 3)
+    assert found(evidence) == {}
+
+
+@pytest.mark.parametrize("past, now, saved, updates", [
+    ([2], [], None, 3),
+    ([2], [], None, 4),
+    ([], [2], None, 4),
+    ([], [], "2", 4),
+    ([], [], True, 4),
+    ([], [], -1, 4),
+], ids=["past-skip", "past-skip-one-more", "later-skip", "text", "bool", "negative"])
+def test_olmo_plan_leaves_the_total_unknown_when_nothing_counted_the_attempts(tmp_path, past, now, saved, updates):
+    """OLMo-core saves its counter, which a step skipped on purpose moves too, but not the schedule that skipped it. With
+    no `completed_updates=` and no count from TensorQuill in the checkpoint, or a value there that is no count (`saved`),
+    neither that counter nor the resuming trainer's own schedule (`now`) says how many updates were attempted: the plan's
+    total is neither met nor exceeded. Each update's split and rows are still judged. The checkpoint this fit saves does
+    not make the count known to the next one."""
+    first = _skipping(tmp_path, 2, past)
+    if saved is None:
+        before = Witness(first)
+    else:
+        before = planned(first, tmp_path / "to-step-2.jsonl", {"updates": 2})
+        callback = first.callbacks["tensorquill"]
+        state = callback.state_dict
+        callback.state_dict = lambda: {**state(), "completed_updates": saved}
+    first.fit()
+    assert before.attempts == ([1] if past else [1, 2])
+    for last, steps in ((4, [3, 4]), (5, [5])):
+        trainer, path = _skipping(tmp_path, last, now), tmp_path / f"to-step-{last}.jsonl"
+        seen = planned(trainer, path, {**PLAN, "updates": updates}, Cut())
+        trainer.fit()
+        assert seen.attempts == steps
+        assert [(r["step"], r.get("microbatches")) for r in _step_records(path)] == [(step, 3) for step in steps]
+        evidence = tensorquill.build_evidence(path)
+        assert [states(evidence)[category] for category in ("grouping", "units")] == ["matched", "matched"]
+        _total_is_unknown(evidence)
+
+
+def _saves(trainer):
+    """The state TensorQuill's callback gives to each checkpoint the trainer saves, as it was given."""
+    callback, saved = trainer.callbacks["tensorquill"], []
+    state_dict = callback.state_dict
+
+    def taken():
+        state = state_dict()
+        saved.append(dict(state))
+        return state
+
+    callback.state_dict = taken
+    return saved
+
+
+def _only_the_total_is_unknown(path, trained):
+    """The newest plan says that the count before it is not known, and each of the `trained` updates under a plan is still
+    counted and judged."""
+    evidence = tensorquill.build_evidence(path)
+    _total_is_unknown(evidence)
+    assert [states(evidence)[category] for category in ("grouping", "units")] == ["matched", "matched"]
+    block = evidence["batch_plan"]
+    assert (block["updates"]["recorded"], block["observed"]["microbatches"], block["observed"]["rows"]) == (
+        trained, 3 * trained, 5 * trained)
+    note = [r["batch_plan"] for r in _step_records(path) if "batch_plan" in r][-1]
+    assert note["completed"] == 0 and note.get("completed_known") is False
+
+
+@pytest.mark.parametrize("earlier, start_step, updates", [
+    ("no-callback", 0, 2),
+    ("no-callback", 1, 5),
+    ("no-plan", 0, 5),
+    ("no-plan", 1, 2),
+], ids=["no-callback-from-0", "no-callback-from-1", "no-plan-from-0", "no-plan-from-1"])
+def test_olmo_plan_takes_no_count_from_a_first_step_numbered_0_or_1(tmp_path, earlier, start_step, updates):
+    """Steps 1 to 3 are trained without TensorQuill's callback or without a plan, so their checkpoint holds no count. The
+    trainer that resumes names step 2 in `steps_to_skip`, though it was trained, and `start_step=` gives its first record
+    the number of a run that starts there. Neither is a count: a plan of the two updates recorded is not said to be met,
+    nor one of all five to be short. The records keep the numbers given, and the next checkpoint holds no count."""
+    first, path = _skipping(tmp_path, 3, []), tmp_path / "plan.jsonl"
+    before = Witness(first) if earlier == "no-callback" else planned(first, tmp_path / "first.jsonl", None)
+    first.fit()
+    trainer = _skipping(tmp_path, 5, [2])
+    seen = planned(trainer, path, {**PLAN, "updates": updates}, Cut(), start_step=start_step)
+    saved = _saves(trainer)
+    trainer.fit()
+    assert (before.attempts, seen.attempts) == ([1, 2, 3], [4, 5])
+    assert [(r["step"], r.get("microbatches")) for r in _step_records(path)] == [(start_step, 3), (start_step + 1, 3)]
+    assert saved[-1] == {"version": 1, "run_id": "twins", "next_step": start_step + 2}
+    _only_the_total_is_unknown(path, 2)
+
+
+@pytest.mark.parametrize("updates", [5, 6, 7], ids=["five", "six", "seven"])
+def test_olmo_plan_takes_no_count_from_earlier_records_without_a_plan(tmp_path, updates):
+    """One run in one records file, each fit from the checkpoint of the one before: steps 1 to 3 without a plan, then 4 and
+    5 with one, then 6. The numbers go on without a gap, but nothing says that steps 1 to 3 were every update attempted,
+    so no total is met, passed or short, in the first planned fit or in the next. The fit without a plan saves the state
+    it always did, and the planned ones save no more than that."""
+    path, plan, steps = tmp_path / "plan.jsonl", {**PLAN, "updates": updates}, []
+    for given, skipped, attempts in ((None, [], [1, 2, 3]), (plan, [2], [4, 5]), (plan, [2], [6])):
+        trainer = _skipping(tmp_path, attempts[-1], skipped)
+        seen = planned(trainer, path, given, Cut())
+        saved = _saves(trainer)
+        trainer.fit()
+        assert seen.attempts == attempts
+        steps += attempts
+        records = _step_records(path)
+        assert [(r["step"], r.get("microbatches")) for r in records] == [(step, 3) for step in steps]
+        assert saved[-1] == {"version": 1, "run_id": "twins", "next_step": steps[-1] + 1}
+        if given is None:
+            assert not any("batch_plan" in r or "batch_units" in r for r in records)
+        else:
+            _only_the_total_is_unknown(path, len(steps) - 3)
+
+
+def test_olmo_plan_counts_on_from_a_number_stated_after_a_fit_without_a_plan(tmp_path):
+    """The control of the two tests above: the same checkpoint and file, with `completed_updates=3` given. The plan of six
+    is one short after step 5. It is met after step 6, by a fit told nothing: the checkpoint of step 5 holds the count."""
+    path = tmp_path / "plan.jsonl"
+    first = _skipping(tmp_path, 3, [])
+    planned(first, path, None, Cut())
+    first.fit()
+    for last, options, before, faults in (
+            (5, {"completed_updates": 3}, 3, {("total_updates", 5): (6, 5)}), (6, {}, 5, {})):
+        trainer = _skipping(tmp_path, last, [2])
+        planned(trainer, path, {**PLAN, "updates": 6}, Cut(), **options)
+        saved = _saves(trainer)
+        trainer.fit()
+        records, evidence = _step_records(path), tensorquill.build_evidence(path)
+        assert [r["step"] for r in records] == list(range(1, last + 1))
+        counts = evidence["batch_plan"]["updates"]
+        assert (counts["before_session"], counts["attempted"]) == (before, last)
+        assert found(evidence) == faults
+        assert saved[-1] == {"version": 1, "run_id": "twins", "next_step": last + 1, "completed_updates": last}
+        note = [r["batch_plan"] for r in records if "batch_plan" in r][-1]
+        assert note["completed"] == before and note.get("completed_known") is True
+    assert set(states(evidence).values()) == {"matched"} and evidence["kind_checks"][KIND]["value"] == "checked"
+
+
+def test_olmo_plan_counts_an_update_the_optimizer_skipped(tmp_path):
+    """SkipStepAdamW is called at update 10 and leaves the weights as they were: an attempt like the others, with its
+    split and rows."""
+    trainer = _build(_configs(tmp_path, optim="skip_step_adamw", steps=12, weight_decay=0.0, rolling_interval_length=8))
+    path, spy = tmp_path / "plan.jsonl", _SkipSpy(UPDATE_SPIKE_AT)
+    seen = planned(trainer, path, {"microbatches": 2, "tail": "flush", "rows": 4, "updates": 12}, spy)
+    trainer.fit()
+    assert [step for step, skipped in spy.skipped.items() if skipped] == [UPDATE_SPIKE_AT]
+    assert seen.attempts == list(range(1, 13)) and seen.rows == dict.fromkeys(range(13), [2, 2])
+    evidence = tensorquill.build_evidence(path)
+    counts = evidence["batch_plan"]["updates"]
+    assert [counts[key] for key in ("attempted", "applied", "skipped", "unknown")] == [12, 11, 1, 0]
+    assert found(evidence) == {} and set(states(evidence).values()) == {"matched"}
+
+
+@pytest.mark.parametrize("loss_name", ["train/loss", None], ids=["loss", "no-loss"])
+@pytest.mark.parametrize("fault, at, forwards, counts", [
+    ("fails", 2, [2, 2], [3]),
+    ("retried", 2, [2, 2, 2, 2, 1], [3, 3, 3]),
+    ("given-up", 2, [2, 2], [3, None, 3]),
+    ("bypassed", 2, [2, 2, 1], [3, None, 3]),
+    ("bypassed", 1, [2, 2, 1], [None, 3, 3]),
+    ("own-split", 2, [5], [None, None, None]),
+    ("added-twice", 2, [2, 2, 1], [3, 3, 3]),
+], ids=["fails", "retried", "given-up", "bypassed", "bypassed-first", "own-split", "added-twice"])
+def test_olmo_plan_publishes_only_a_split_it_confirmed(tmp_path, fault, at, forwards, counts, loss_name):
+    """A record has a split only when OLMo-core's own `train_batch` returned from it: a call that raised gives none, and
+    one trained again gives the second call's alone. A step whose split was not seen, or that a train module splits
+    its own way, is said to be unknown: never the count of another step or of the dry run, never zero, no mismatch.
+    Its optimizer call is still an attempt."""
+    trainer = _build(_five_rows(tmp_path, 3))
+    if fault == "own-split":
+        trainer.train_module.__class__ = WholeBatch
+    later = [Bypass(at)] if fault == "bypassed" else [Fail(at, fault)] if fault in ("fails", "retried", "given-up") else []
+    path = tmp_path / "plan.jsonl"
+    seen = planned(trainer, path, {**PLAN, "updates": 3}, Cut(), *later, loss_name=loss_name)
+    if fault == "added-twice":
+        trainer.add_callback("again", trainer.callbacks["tensorquill"])
+    if fault == "fails":
+        with pytest.raises(Planted):
+            trainer.fit()
+    else:
+        trainer.fit()
+    assert seen.rows[at] == forwards
+    records = _step_records(path)
+    assert [r["step"] for r in records] == seen.attempts == list(range(1, len(counts) + 1))
+    assert [r.get("microbatches") for r in records] == counts
+    assert [r.get("training_loss", {}).get("contributions") for r in records] == (
+        counts if loss_name else [None] * len(counts))
+
+    evidence = tensorquill.build_evidence(path)
+    assert found(evidence) == {}
+    unknown = [step for step, count in enumerate(counts, 1) if count is None]
+    assert [(gap["category"], gap["step"], gap["records"]) for gap in evidence.get("not_checked", ())
+            if gap.get("category") in ("grouping", "units")] == [
+        (category, unknown[0], len(unknown)) for category in ("grouping", "units") if unknown]
+    judged = "unavailable" if unknown else "matched"
+    assert states(evidence) == {"grouping": judged, "units": judged, "plan_inconsistent": "matched",
+                                "total_updates": "unavailable" if fault == "fails" else "matched"}
+    observed = evidence["batch_plan"]["observed"]
+    assert (observed["microbatches"], observed["rows"]) == (
+        (None, None) if unknown else (3 * len(counts), 5 * len(counts)))
+
+
+def test_olmo_plan_records_match_the_plain_loop(tmp_path, olmo_twin_paths, counted=True):
+    """A plain PyTorch loop that cuts and splits its batches as OLMo-core's scheduler and train module do, and tells the
+    session so with public calls, writes the callback's records, field for field and in their order, from a fresh start
+    and after a restore. The fresh start has a plan where `counted`, so that its checkpoint holds the count."""
+    from copy import deepcopy
+
+    from _integration_training import capture
+
+    actual, plain = olmo_twin_paths
+    configs = _five_rows(tmp_path, 3)
+    trainer = _build(configs)
+    model = deepcopy(trainer.train_module.model)
+    metric = "optim/total grad norm"
+    plan = {**PLAN, "updates": 3} if counted else None
+    seen = planned(trainer, actual, plan, Cut(), metrics=[metric])
+    _fit_with_large_dry_run(trainer)
+
+    loader = configs["data_loader"].build(configs["dataset"].build())
+    loader.reshuffle(1)
+    batches = iter(loader)
+    optim = torch.optim.AdamW(model.parameters(), lr=LR)
+    trained = {}
+
+    def update(session, step):
+        length = 4 * min(step, 4)
+        trained[step] = []
+        for tokens in next(batches)["input_ids"][:, :length].split(2):
+            labels = torch.nn.functional.pad(tokens[:, 1:], (0, 1), value=-100)
+            output = model(tokens, labels=labels, loss_reduction="sum", loss_div_factor=5 * (length - 1),
+                           return_logits=False)
+            output.loss.backward()
+            session.record_training_loss(output.loss)
+            session.record_batch_rows(rows=len(tokens))
+            trained[step].append(len(tokens))
+        session.record_grads()
+        norm = torch.nn.utils.get_total_norm([p.grad for p in model.parameters()])
+        torch.nn.utils.clip_grads_with_norm_(model.parameters(), 1e-3, norm)
+        optim.step()
+        optim.zero_grad()
+        session.record_grad_norm(norm, whole=True)
+        session.step(step=step, lr=[LR], microbatches=len(trained[step]))
+        session.log({metric: norm}, step=step, whole=True)
+
+    with tensorquill.init(model, auto_step=False, mirror_scalars=False, start_step=1, completed_updates=0,
+                          batch_plan=plan, **capture(plain)) as session:
+        for step in (1, 2, 3):
+            update(session, step)
+        session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, record_folder=True)
+    assert_same_records(actual, plain)
+
+    again, plain = actual.with_name("again.jsonl"), plain.with_name("again.jsonl")
+    restored = _build(_five_rows(tmp_path, 4))
+    seen_again = planned(restored, again, {**PLAN, "updates": 4}, Cut(), metrics=[metric])
+    restored.fit()
+    state = {"version": 1, "run_id": "twins", "next_step": 4}
+    with tensorquill.init(model, auto_step=False, mirror_scalars=False, completed_updates=3 if counted else "unknown",
+                          batch_plan={**PLAN, "updates": 4}, **capture(plain),
+                          resume_state=tensorquill.RestoredProgress(state, trainer_next_step=4)) as session:
+        session.checkpoint_files(tmp_path / "save" / "step3", event="load", after_step=3, record_folder=True)
+        update(session, 4)
+        session.checkpoint_files(tmp_path / "save" / "step4", event="save", after_step=4, record_folder=True)
+    assert_same_records(again, plain)
+
+    assert trained == dict.fromkeys((1, 2, 3, 4), [2, 2, 1])
+    for path, witness, before, steps in ((actual, seen, 0, [1, 2, 3]), (again, seen_again, 3, [4])):
+        assert witness.attempts == steps and [witness.rows[step] for step in steps] == [trained[step] for step in steps]
+        if counted:
+            evidence = tensorquill.build_evidence(path)
+            assert evidence["batch_plan"]["updates"]["before_session"] == before
+            assert found(evidence) == {} and set(states(evidence).values()) == {"matched"}
+    if not counted:
+        _only_the_total_is_unknown(again, 1)
+
+
+def test_olmo_plan_records_match_the_plain_loop_that_says_the_count_is_unknown(tmp_path, olmo_twin_paths):
+    """The same loops with no plan before the restore, so that the checkpoint holds no count. What the callback finds, the
+    plain loop states with a public option: `completed_updates="unknown"`."""
+    test_olmo_plan_records_match_the_plain_loop(tmp_path, olmo_twin_paths, counted=False)
