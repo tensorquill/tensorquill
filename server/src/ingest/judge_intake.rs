@@ -554,9 +554,7 @@ impl Ingest {
         let Some(text) = self.storage.read_incidents_text(&key.0, key.1).await? else {
             return Ok(());
         };
-        let Ok(facts) = read_report(&text, &key.0, key.1) else {
-            return Ok(());
-        };
+        let facts = read_report(&text, &key.0, key.1).map_err(|refusal| refusal.message)?;
         if facts.predates_loss_verdict {
             // A pre-verdict report has only the last loss. Leave it pending for a full replay.
             return Ok(());

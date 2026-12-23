@@ -480,6 +480,182 @@ async fn the_end_of_a_reopened_run_survives_a_server_clock_set_back() {
 }
 
 #[tokio::test]
+async fn a_damaged_report_from_an_earlier_rank_is_retried_after_restart() {
+    use super::earlier_attempts::{finished_rank, judge_rank};
+    for directory in [false, true] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "smaller");
+        let first = start(dir.path(), by_hand()).await;
+        for rank in 0..3 {
+            finished_rank(&first.ingest, run, rank, 3, ATTEMPT, 0).await;
+        }
+        judge_rank(&first.ingest, run, 1, ATTEMPT, 0, true).await;
+        started_again(&first, run, 0, 1).await;
+        judge_rank(&first.ingest, run, 0, RESUMED, 7, false).await;
+        let previous = written(&first, dir.path(), run).await;
+        assert_eq!(previous["run_state"]["state"], "unhealthy");
+        assert_eq!(previous["ranks"].as_array().unwrap().len(), 1);
+        drop(first);
+
+        let path = dir.path().join("runs/smaller/rank=1/incidents.json");
+        let saved = std::fs::read(&path).unwrap();
+        if directory {
+            std::fs::rename(&path, path.with_extension("saved")).unwrap();
+            std::fs::create_dir(&path).unwrap();
+        } else {
+            std::fs::write(&path, "{").unwrap();
+        }
+        let again = start(dir.path(), by_hand()).await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let partial = written(&again, dir.path(), run).await;
+        assert_eq!(partial["run_state"]["state"], "unhealthy");
+        assert!(partial["run_state"].to_string().contains("reports_unavailable"));
+        assert!(partial["run_state"].to_string().contains("update_spike"));
+
+        // Rank 2 has never been judged. A retry must read only rank 1's report.
+        std::fs::create_dir(dir.path().join("runs/smaller/rank=2/incidents.json")).unwrap();
+        if directory {
+            std::fs::remove_dir(&path).unwrap();
+        }
+        std::fs::write(&path, &saved).unwrap();
+        let recovered = written(&again, dir.path(), run).await;
+        assert_eq!(recovered["run_state"]["state"], "unhealthy");
+        assert!(recovered["run_state"].to_string().contains("update_spike"));
+        assert!(!recovered["run_state"].to_string().contains("reports_unavailable"));
+        judge_rank(&again.ingest, run, 1, ATTEMPT, 0, false).await;
+        assert_eq!(written(&again, dir.path(), run).await["run_state"]["state"], "healthy");
+    }
+}
+
+#[tokio::test]
+async fn a_retry_while_recording_is_off_survives_an_unreadable_status_at_start() {
+    use super::earlier_attempts::finished_rank;
+    for beat_first in [false, true] {
+        let (dir, run) = (tempfile::tempdir().unwrap(), "retry");
+        let first = start(dir.path(), by_hand()).await;
+        for rank in 0..2 {
+            finished_rank(&first.ingest, run, rank, 2, ATTEMPT, 0).await;
+        }
+        assert_eq!(written(&first, dir.path(), run).await["summary"], "finished");
+        drop(first);
+
+        let path = dir.path().join("runs/retry/watchdog.json");
+        let previous = std::fs::read(&path).unwrap();
+        std::fs::write(&path, "{").unwrap();
+        let off = start(dir.path(), config()).await;
+        off.ingest.restore_watchdog().await.unwrap();
+        let mut metadata: Value = serde_json::from_str(&meta_of(run, 0, &(9..10), 100, RESUMED, None)).unwrap();
+        metadata["world_size"] = json!(2);
+        let mut messages = msgs_of(run, 0, batch_of(run, 0, RESUMED, 9..10), &metadata.to_string(), true);
+        let end = json!({"state":"closed","outcome":"closed"});
+        messages.extend(msgs_of(
+            run,
+            0,
+            batch(run, 0..0),
+            &meta_of(run, 0, &(0..0), 100, RESUMED, Some(&end)),
+            false,
+        ));
+        let (acks, refusal) = put(&off.address, messages.clone()).await;
+        assert!(acks.is_empty());
+        assert_eq!(refusal.unwrap().code(), tonic::Code::Unavailable);
+        std::fs::write(&path, &previous).unwrap();
+        if beat_first {
+            heartbeat(&off.address, run, 0, RESUMED).await;
+        }
+        assert!(put(&off.address, messages).await.1.is_none());
+        drop(off);
+        assert_eq!(std::fs::read(&path).unwrap(), previous);
+
+        let again = start(
+            dir.path(),
+            IngestConfig {
+                silent_floor: Duration::ZERO,
+                ..by_hand()
+            },
+        )
+        .await;
+        again.ingest.restore_watchdog().await.unwrap();
+        let status = written(&again, dir.path(), run).await;
+        assert_eq!(status["ranks"][0]["attempt"], RESUMED);
+        assert_eq!(status["ranks"][0]["last_step"], 9);
+        assert_eq!(status["ranks"][0]["state"], "finished");
+        assert_eq!(status["missing_ranks"], json!([1]));
+        assert_eq!(status["summary"], "degraded");
+    }
+}
+
+#[tokio::test]
+async fn a_failed_recheck_keeps_the_previous_status_until_the_store_recovers() {
+    use super::earlier_attempts::finished_rank;
+    let (dir, run) = (tempfile::tempdir().unwrap(), "reopened");
+    let first = start(dir.path(), by_hand()).await;
+    for rank in 0..2 {
+        finished_rank(&first.ingest, run, rank, 2, ATTEMPT, 0).await;
+    }
+    assert_eq!(written(&first, dir.path(), run).await["summary"], "finished");
+    drop(first);
+    let off = start(dir.path(), config()).await;
+    off.ingest.restore_watchdog().await.unwrap();
+    finished_rank(&off.ingest, run, 0, 2, RESUMED, 9).await;
+    drop(off);
+
+    let status = dir.path().join("runs/reopened/watchdog.json");
+    let previous = std::fs::read(&status).unwrap();
+    let marker = dir.path().join("watchdog-recheck/reopened");
+    assert!(marker.exists());
+    let order = dir.path().join("runs/reopened/rank=0/attempts.json");
+    for document in [&status, &order] {
+        let saved = std::fs::read(document).unwrap();
+        std::fs::write(document, "{").unwrap();
+        for settings in [by_hand(), config()] {
+            let failed = start(dir.path(), settings).await;
+            let error = failed.ingest.restore_watchdog().await.unwrap_err();
+            assert!(error.to_string().contains(run), "{error}");
+            drop(failed);
+            assert_eq!(std::fs::read(document).unwrap(), b"{");
+            assert!(marker.exists());
+        }
+        std::fs::rename(document, document.with_extension("saved")).unwrap();
+        std::fs::create_dir(document).unwrap();
+        let failed = start(dir.path(), by_hand()).await;
+        let error = failed.ingest.restore_watchdog().await.unwrap_err();
+        assert!(error.to_string().contains(run), "{error}");
+        drop(failed);
+        assert!(marker.exists());
+        std::fs::remove_dir(document).unwrap();
+        std::fs::write(document, &saved).unwrap();
+    }
+    let disabled = start(dir.path(), config()).await;
+    disabled.ingest.restore_watchdog().await.unwrap();
+    drop(disabled);
+    assert_eq!(std::fs::read(&status).unwrap(), previous);
+    assert!(marker.exists());
+
+    // Unmarked runs without a usable status can still take their first upload.
+    std::fs::create_dir_all(dir.path().join("runs/broken")).unwrap();
+    std::fs::write(dir.path().join("runs/broken/watchdog.json"), "{").unwrap();
+    let again = start(
+        dir.path(),
+        IngestConfig {
+            silent_floor: Duration::ZERO,
+            ..by_hand()
+        },
+    )
+    .await;
+    again.ingest.restore_watchdog().await.unwrap();
+    assert!(marker.exists());
+    let recovered = written(&again, dir.path(), run).await;
+    assert_eq!(recovered["ranks"][0]["attempt"], RESUMED);
+    assert_eq!(recovered["ranks"][0]["last_step"], 9);
+    assert_eq!(recovered["missing_ranks"], json!([1]));
+    assert_eq!(recovered["summary"], "degraded");
+    assert!(!marker.exists());
+    for other in ["broken", "new"] {
+        finished_rank(&again.ingest, other, 0, 1, ATTEMPT, 1).await;
+        assert_eq!(written(&again, dir.path(), other).await["summary"], "finished");
+    }
+}
+
+#[tokio::test]
 async fn a_retry_killed_with_recording_off_does_not_reuse_a_finished_status() {
     for owner in [ATTEMPT, RESUMED] {
         let (dir, run) = (tempfile::tempdir().unwrap(), "stale-finish");

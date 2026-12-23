@@ -150,8 +150,7 @@ impl Ingest {
             return Ok(());
         }
         let status = self
-            .storage
-            .read_status(&key.0)
+            .prior_status(&key.0)
             .await
             .map_err(|error| Status::unavailable(format!("cannot read the store: {error}")))?;
         let remembered = status.as_ref().and_then(Remembered::of);

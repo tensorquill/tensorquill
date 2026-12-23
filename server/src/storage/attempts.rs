@@ -325,22 +325,18 @@ impl Storage {
     /// read as one is logged and taken as none: the rank is then read in numeric order, as a store
     /// written before the file existed, rather than refused for good.
     pub async fn read_attempts(&self, run_id: &str, rank: i32) -> Result<Option<AttemptOrder>, Error> {
-        match self.store.get(&self.attempts_path(run_id, rank)).await {
-            Ok(response) => {
-                let bytes = response.bytes().await?;
-                let order = serde_json::from_slice(&bytes)
-                    .ok()
-                    .and_then(|document| AttemptOrder::from_json(&document));
-                if order.is_none() {
-                    crate::say_err!(
-                        "tensorquill-server: {ATTEMPTS_FILE} of {run_id} rank {rank} cannot be read; its attempts are taken in numeric order"
-                    );
-                }
-                Ok(order)
-            }
-            Err(object_store::Error::NotFound { .. }) => Ok(None),
-            Err(error) => Err(error.into()),
+        let Some(bytes) = self.read_document_text(self.attempts_path(run_id, rank)).await? else {
+            return Ok(None);
+        };
+        let order = serde_json::from_slice(&bytes)
+            .ok()
+            .and_then(|document| AttemptOrder::from_json(&document));
+        if order.is_none() {
+            crate::say_err!(
+                "tensorquill-server: {ATTEMPTS_FILE} of {run_id} rank {rank} cannot be read; its attempts are taken in numeric order"
+            );
         }
+        Ok(order)
     }
 
     /// Replaces the rank's `attempts.json` with `order`.
