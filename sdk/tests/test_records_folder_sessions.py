@@ -328,6 +328,57 @@ def test_the_end_of_the_session_a_file_holds_last_is_sent_though_its_number_is_l
 # --- A session that ends within one look ---------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("way", ["folder", "send_file", "send"])
+def test_an_end_marker_cannot_make_a_discarded_session_own_the_rank(tmp_path, way):
+    from tensorquill.flight import send_file
+
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", [0], attempt=200) + lines("r", [1], attempt=100, schema_version=3))
+    end_marker(folder, "r", path.stat().st_size, attempt=100)
+    with Server(store, tmp_path / "state", records=folder if way == "folder" else None) as server:
+        if way == "folder":
+            assert until(lambda: records(server)["caught_up"] == 1 and rank_of(store, "r")["dropped_rows"] == 1)
+        elif way == "send_file":
+            assert not send_file(path, server.endpoint, "r", timeout=30)
+        else:
+            sent = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(path), "--endpoint", server.endpoint],
+                                  capture_output=True, text=True, timeout=60)
+            assert sent.returncode == 1, sent.stdout + sent.stderr
+        stop(server)
+    assert stored(store, "r") == [0]
+    assert (order(store, "r"), owner(store, "r")) == ([200], (200, 0))
+    rank = rank_of(store, "r")
+    assert (rank["dropped_rows"], rank.get("superseded_rows", 0)) == (1, 0)
+    if way == "folder":
+        assert rank["state"] == "active" and not rank.get("ended")
+        with Server(store, tmp_path / "state", records=folder) as server:
+            assert until(lambda: records(server)["caught_up"] == 1)
+            stop(server)
+        assert order(store, "r") == [200]
+        assert rank_of(store, "r")["state"] == "active"
+
+
+@pytest.mark.parametrize("marker", [100, 50])
+def test_a_resumed_folder_accepts_an_end_after_a_discard_or_for_a_session_without_rows(tmp_path, marker):
+    folder, store = tmp_path / "rec", tmp_path / "store"
+    folder.mkdir()
+    path = folder / "r.rank0.jsonl"
+    path.write_text(lines("r", [0], attempt=200) + lines("r", [1], attempt=100, schema_version=3)
+                    + lines("r", [2], attempt=100))
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["bytes_stored"] == path.stat().st_size)
+        stop(server)
+    assert order(store, "r") == [200, 100]
+    end_marker(folder, "r", path.stat().st_size, attempt=marker)
+    with Server(store, tmp_path / "state", records=folder) as server:
+        assert until(lambda: records(server)["caught_up"] == 1)
+        stop(server)
+    assert owner(store, "r") == (marker, 2 if marker == 100 else None)
+    assert rank_of(store, "r")["state"] == "finished"
+
+
 def test_the_end_of_a_session_that_wrote_no_record_is_taken_though_its_marker_has_the_earlier_ones_size(tmp_path):
     folder, store = tmp_path / "rec", tmp_path / "store"
     folder.mkdir()
