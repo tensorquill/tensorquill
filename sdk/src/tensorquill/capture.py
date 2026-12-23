@@ -5387,8 +5387,9 @@ class Session:
         returns at once, the steps already handed to the writer are written as the sink takes them (`close()`
         waits `STOPPED_CLOSE_SECONDS` for it, so a sink slower than that loses the rest when the process ends),
         and `close()` leaves a stop notice beside the records file instead of the end marker, so the file reads
-        as `capture_stopped`, never as closed. On a session that is closed or whose capture has already stopped it does nothing and says
-        nothing. Never raises; under `python -W error` the warning is logged on the `tensorquill` logger instead.
+        as `capture_stopped`, never as closed. On a session that is closed or whose capture has already stopped it
+        does nothing and says nothing. Never raises; under `python -W error` the warning is logged on the
+        `tensorquill` logger instead.
 
         A loop that ends its steps by hand (`auto_step=False`) goes on calling `step()` or `record_step()` after a
         stop, once per step as before: they record nothing, and the stopped session counts its steps. On a model
