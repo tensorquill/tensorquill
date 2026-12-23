@@ -240,17 +240,16 @@ class Source:
         return self._keep(("document", path), _stamp(path), read)
 
     def capture(self, path: Path) -> tuple[list[dict[str, Any]], int]:
-        """Every record of a `.jsonl` capture, all ranks and attempts, and the lines left out. The
-        scalar-only records are among them, in their place (WAVE_AL_CONTRACT.md section 4.6):
+        """Every record of a `.jsonl` capture, all ranks and attempts, and the lines left out, as
+        `read_jsonl` reads the file and the single-file command judges it: a whole last line with no
+        newline is read whether or not another line was left out (a second read up to the last
+        newline dropped it after one torn line, and a NaN on the last step then read as healthy).
+        The scalar-only records are among them, in their place (WAVE_AL_CONTRACT.md section 4.6):
         whoever reads these sets them apart (`build_evidence` does), and only a series reads them."""
 
         def read() -> tuple[list[dict[str, Any]], int]:
             try:
-                records, left_out = _load_counted(path, None, scalars=True)
-                if not left_out:
-                    return records, 0
-                records, skipped = _complete_lines(path)
-                return load_records(records, all_attempts=True, scalars=True), skipped
+                return _load_counted(path, None, scalars=True)
             except MalformedRecordError as error:
                 raise ToolError(str(error)) from None
             except OSError as error:
