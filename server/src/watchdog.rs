@@ -478,6 +478,9 @@ pub struct Progress {
     /// historical attempts without the server having watched any of them participate.
     member: Option<i64>,
     joined: u64,
+    /// The owner replaced a member of the current job with a batch that said no size: whether
+    /// that started a retry is known only when a later batch of the same owner says one.
+    unsized_change: bool,
     /// When the status this server took the rank up from was written (its `written_at_ms`, this host's clock), 0 for a
     /// rank taken up from none.
     status_ms: i64,
@@ -1374,6 +1377,7 @@ impl Watchdog {
             let size = world_size.filter(|size| world_size_used(i64::from(*size)));
             let covers = |size: Option<i32>| size.is_some_and(|size| key.1 < size);
             let replacing = p.member.is_some_and(|member| member != attempt);
+            let shared = size.is_some_and(|size| size > 1 && key.1 < size);
             // A store query or a skipped prefix can arrive before any attempt owns this rank.
             if p.member != Some(attempt) && p.order.newest().is_some() {
                 let mut jobs = locked(&self.jobs);
@@ -1383,17 +1387,27 @@ impl Watchdog {
                     job.retry = job.retry.max(p.joined);
                     // A member of this job changed owners. A rank still on an earlier job
                     // is catching up instead, even if the first to return already closed.
-                    if size.is_some_and(|size| size > 1 && key.1 < size)
-                        && replacing
-                        && p.joined == job.retry
-                        && job.changed_at != Some(now)
-                    {
+                    let changed = replacing && p.joined == job.retry;
+                    if shared && changed && job.changed_at != Some(now) {
                         job.retry = job.retry.saturating_add(1);
                         job.changed_at = Some(now);
                     }
+                    p.unsized_change = changed && size.is_none();
                     p.member = Some(attempt);
                     p.joined = job.retry;
                 }
+            } else if p.unsized_change && shared && p.member == Some(attempt) {
+                // The size came after the owner's first batch: the change it made counts now,
+                // unless another rank of the same retry has counted it since.
+                p.unsized_change = false;
+                let mut jobs = locked(&self.jobs);
+                let job = jobs.entry(key.0.clone()).or_default();
+                job.retry = job.retry.max(p.joined);
+                if p.joined == job.retry && job.changed_at != Some(now) {
+                    job.retry = job.retry.saturating_add(1);
+                    job.changed_at = Some(now);
+                }
+                p.joined = job.retry;
             }
             let taken_back = p.sized_by == Some(attempt) && covers(p.world_size) && !covers(size);
             if size.is_some() && !taken_back && (new_last.is_some() || p.sized_by != Some(attempt)) {
