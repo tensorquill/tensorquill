@@ -16,7 +16,6 @@ import copy
 from importlib.metadata import version
 import hashlib
 import json
-import logging
 import os
 from pathlib import Path
 import subprocess
@@ -36,35 +35,33 @@ def phase(name):
 @contextmanager
 def compiler_log(trace):
     """Dynamo can suppress failures before a CompilationMetrics row exists."""
+    from importlib import import_module
+    from unittest.mock import patch
+
+    frame = import_module("torch._dynamo.convert_frame")
+    guards = import_module("torch._dynamo.guards")
+    format_error = frame.format_error_msg
     failures = trace["suppressed"] = []
     logs = []
 
-    class Events(logging.Handler):
-        def emit(self, record):
-            if record.exc_info:
-                error = record.exc_info[1]
-                failures.append((type(error).__name__, str(error), record.getMessage()))
-            else:
-                logs.append(record.getMessage())
+    def report(error, code, *args, **kwargs):
+        message = format_error(error, code, *args, **kwargs)
+        failures.append((type(error).__name__, str(error), message, code.co_filename,
+                         code.co_firstlineno, code.co_name))
+        return message
 
-    handler = Events()
-    previous = {}
-    for name in ("torch._dynamo.convert_frame", "torch._dynamo.guards.__guards",
-                 "torch._dynamo.guards.__recompiles", "torch._dynamo.convert_frame.__graph_breaks"):
-        logger = logging.getLogger(name)
-        previous[logger] = (logger.disabled, logger.level, logger.propagate)
-        logger.disabled = logger.propagate = False
-        logger.setLevel(logging.INFO if name.endswith("convert_frame") else logging.DEBUG)
-        logger.addHandler(handler)
-    try:
-        yield
-    finally:
-        for logger, (disabled, level, propagate) in previous.items():
-            logger.removeHandler(handler)
-            logger.disabled, logger.propagate = disabled, propagate
-            logger.setLevel(level)
-        Path("compiler.log").write_text("\n".join(logs))
-        Path("suppressed.json").write_text(json.dumps(failures, indent=2))
+    debug = guards.guards_log.debug
+
+    def record(message, *args, **kwargs):
+        logs.append(message % args)
+        return debug(message, *args, **kwargs)
+
+    with patch.object(frame, "format_error_msg", report), patch.object(guards.guards_log, "debug", record):
+        try:
+            yield
+        finally:
+            Path("compiler.log").write_text("\n".join(logs))
+            Path("suppressed.json").write_text(json.dumps(failures, indent=2))
 
 
 def watched_backend(trace):
@@ -393,7 +390,7 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
         value = a if a.isfinite() else 0
         value = value + (b if b.isfinite() else value)
         assert entry["loss"] == value.item()
-        assert entry["tokens/total"] == 64*(start+i+1)
+        assert entry["tokens/total"] == (128 if padded else 64)*(start+i+1)
         assert entry["tokens/trainable"] == 56*(start+i+1)
 
     if mode in ("off", "disabled"):
@@ -411,6 +408,9 @@ def validate(root, name, mode, trace, *, resume=None, faults=None, interrupt=Fal
     assert rows and {r["attempt"] for r in rows} == {marker["attempt"]}
     train = steps(rows)
     assert [r["step"] for r in train] == list(range(start, stop))
+    if resume:
+        assert train[0]["checkpoint"]["load"]["folder"] == str(resume)
+    assert not any({"save", "more_saves"} & r.get("checkpoint", {}).keys() for r in rows)
     check_counts(train)
     assert [(r["step"], r["scalars"]["trainer/loss"]) for r in rows if "trainer/loss" in r.get("scalars", {})] == [
         (i, h["loss"]) for i,h in enumerate(logged, start)]
@@ -434,7 +434,7 @@ def same(a, b):
 
 
 def history(trace):
-    return [{k: v for k, v in h.items() if not k.startswith("memory/") and "per_sec" not in k}
+    return [{k: v for k, v in h.items() if "per_sec" not in k}
             for h in trace["history"] if "loss" in h]
 
 
@@ -492,6 +492,8 @@ def suite(root, *, cuda=False, compile_only=False):
         check_returns(trace)
         compare(first, trace)
     padded, _ = arm("padded", "off", graph=True, padded=True)
+    assert all(any(index == i and [1, 64] in operands for index, _, operands in padded["returned"])
+               for i in range(10)), "padded control did not execute compiled training"
     try:
         check_returns(padded)
     except AssertionError as error:

@@ -79,6 +79,8 @@ def check_counts(rows):
         assert group["examples"] is None
         data = row["data"]
         assert data["batches_counted"] == data["train_batches"] == 2
+        assert data["batch_hash"] == tq.batch_hash([2*row["step"]], [2*row["step"]+1])
+        assert data["label_convention"] == "causal_lm_shifted"
         assert (data["input_tokens"], data["pad_tokens"], data["loss_tokens"]) == (64, 0, 56)
         assert [(b["input_tokens"], b["loss_tokens"]) for b in data["microbatches"]] == [(24, 20), (40, 36)]
 
@@ -130,8 +132,9 @@ def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=Fal
     from tensorquill.readers.huggingface import HuggingFaceCheckpointReader, HuggingFaceDatasetReader
     from tensorquill.readers.peft import PeftCheckpointReader
 
-    torch.manual_seed(7)
-    model = torch.nn.Linear(1, 1)
+    with torch.random.fork_rng(devices=[]):
+        torch.random.default_generator.manual_seed(7)
+        model = torch.nn.Linear(1, 1)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
     terms = []
     selection = dict(checkpoint_readers=[HuggingFaceCheckpointReader, PeftCheckpointReader],
@@ -184,6 +187,9 @@ def test_axolotl_batch_plan(monkeypatch):
     assert plan["updates"]["attempted"] == 5 and plan["updates"]["unknown"] == 5
     dropped, _ = loop(opts, notes=False)
     assert all("microbatches" not in r and tq.training_loss(r)["contributions"] == 2 for r in steps(dropped))
+    old = dict(rows[0])
+    del old["training_loss"]
+    assert tq.training_loss(old) == dict(state="not_checked", reason="no identified training loss")
 
 
 def checkpoint(folder, start):
@@ -206,6 +212,31 @@ def test_axolotl_public_loop_parity(monkeypatch, tmp_path):
             assert train[0]["checkpoint"] == default
         else:
             default = train[0]["checkpoint"]
+
+
+def test_axolotl_checkpoint_reader_refusal(tmp_path):
+    from tensorquill.readers.huggingface import HuggingFaceCheckpointReader
+
+    class Refuse:
+        name = "restricted"
+
+        @staticmethod
+        def file_component(filename):
+            return "unreadable counter" if filename == "trainer_state.json" else None
+
+    checkpoint(tmp_path, 1)
+    sink = tq.MemorySink()
+    with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink, quiet=True,
+                 checkpoint_readers=[Refuse, HuggingFaceCheckpointReader]) as session:
+        with pytest.warns(RuntimeWarning, match="checkpoint reader restricted"):
+            session.checkpoint_files(tmp_path, event="load")
+        session.step()
+    note = sink.records[0]["checkpoint"]["load"]
+    reason = "checkpoint reader restricted (file_component): unreadable counter"
+    assert note["layout"] == {} and note["contents"] == dict(state="unavailable", why=reason)
+    assert note["components"] == {"optimizer": {"files": ["optimizer.pt"]}}
+    assert any(n["check"] == "resume_state" and n["reason"] == reason
+               for n in tq.build_evidence(sink.records)["not_checked"])
 
 
 @pytest.mark.parametrize("start", [4, 2, 1])
@@ -280,6 +311,10 @@ def test_axolotl_dynamic_compile_two_lengths():
 
 
 def test_contract_rejects_trace():
+    trace = graph_trace()
+    trace["returned"].pop()
+    with pytest.raises(AssertionError, match="missing compiled training shape"):
+        check_returns(trace)
     trace = graph_trace()
     for _, _, shapes in trace["returned"]:
         shapes[0][1] = 64
