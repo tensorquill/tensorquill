@@ -2197,13 +2197,17 @@ class Session:
             else:
                 self._prev_weight.copy_(current)
 
+    _updates_off_said = False
+
     def record_updates(self, optimizer: Any) -> None:
         """Read the size of the update `optimizer` has just applied to each of this model's
         parameters, for this step's record (`update_rms`). Needs `init(..., updates=True)`.
 
         Called automatically after every `optimizer.step()` with `auto_step`. Call it yourself
         after the step with `auto_step=False`. An optimizer that is not Adam or AdamW is not
-        read, and the record says why once (`update_not_read`). It never raises. With `auto_step=False`
+        read, and the record says why once (`update_not_read`). It never raises: on a session made without
+        `updates=True` it records nothing and says so once, in a warning that `python -W error` turns into a
+        line on the `tensorquill` logger. With `auto_step=False`
         a step ended without this call says once that it should be made (`auto_step=False`); one whose calls
         were given only optimizers holding none of this model's parameters says that (`no optimizer`).
 
@@ -2218,7 +2222,12 @@ class Session:
         if self._closed_call("record_updates()"):
             return
         if not self.updates:
-            raise RuntimeError("pass updates=True to tensorquill.init to record update sizes")
+            if not self._updates_off_said:
+                self._updates_off_said = True
+                _warn("TensorQuill is not recording update sizes: record_updates() was called on a session made "
+                      "without updates=True (pass updates=True to tensorquill.init). Said once per session.",
+                      stacklevel=3)
+            return
         if self._updates_tracker.read_step(optimizer, self._update, self._next_step, manual=True):
             self._update_recorded = True
         held = self._updates_handed == "held" or self._update_recorded or self._updates_tracker.holds_any(optimizer)

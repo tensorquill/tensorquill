@@ -9,6 +9,8 @@
 - A complex tensor given to `log` or `record_step` is refused with `TypeError`, as a Python complex is, with or
   without `-W error`, and `log_after_step` leaves it out as it does any invalid report: its imaginary part is
   never dropped behind a PyTorch warning.
+- `record_updates` never raises, as it says: on a session made without `updates=True` it records nothing and
+  says so once.
 """
 
 from __future__ import annotations
@@ -251,4 +253,28 @@ def test_a_complex_tensor_is_refused_by_log_as_a_python_complex_is_and_capture_g
     assert [r.getMessage() for r in caplog.records] == ([left_out] if strict else [])
     lines = [json.loads(line) for line in path.read_text().splitlines()]
     assert [(r["step"], r.get("scalars")) for r in lines] == [(0, {"loss": 0.25, "kept": 2.0, "late": 3.0})]
+    assert sink.read_end_marker(path)["state"] == "closed"
+
+
+@pytest.mark.parametrize("strict", [True, False], ids=["W-error", "default-warnings"])
+def test_record_updates_on_a_session_without_updates_says_so_once_and_never_raises(tmp_path, caplog, strict):
+    model, opt = _model()
+    path = tmp_path / "st6.rank0.jsonl"
+    with warnings.catch_warnings(record=True) as said:
+        warnings.simplefilter("error" if strict else "always")
+        session = tensorquill.init(model, run_id="st6", every=2, auto_step=False, sink=sink.JsonlSink(path),
+                                   heartbeat_seconds=None, stack_seconds=None, quiet=True)
+        assert session.updates is False
+        for _ in range(3):
+            _steps(model, opt)
+            assert session.record_updates(opt) is None
+            session.step()
+        assert not session._stopped and session.writer_error is None
+        session.close()
+    told = [r.getMessage() for r in caplog.records] if strict else [str(w.message) for w in said]
+    assert len(told) == 1 and "record_updates()" in told[0] and "updates=True" in told[0], told
+    assert [str(w.message) for w in said] == ([] if strict else told)
+    records = _records(path)
+    assert [r["step"] for r in records] == [0, 1, 2]
+    assert all("update_rms" not in r and "update_not_read" not in r for r in records)
     assert sink.read_end_marker(path)["state"] == "closed"
