@@ -1,0 +1,279 @@
+"""CPU contracts for the optional Axolotl CLI exercise in _axolotl_sft_probe.py."""
+
+import copy
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from tempfile import TemporaryDirectory
+from threading import Event
+from types import ModuleType
+
+import pytest
+import torch
+
+import tensorquill as tq
+from tensorquill.evidence import RankJudge, resolve_attempts
+
+SDK = Path(__file__).resolve().parents[1]
+EXAMPLE = SDK / "examples" / "axolotl_sft_lora.py"
+PLAN = dict(microbatches=2, rows=2, updates=5, tail="flush", scope="rank")
+FAULTS = {2: "nan", 5: "inf", 6: "-inf"}
+
+
+def plugin(monkeypatch):
+    """Read the actual constructor arguments without installing either framework."""
+    base = ModuleType("axolotl.integrations.base")
+    base.BasePlugin = object
+    hf = ModuleType("tensorquill.integrations.huggingface")
+    hf.TensorQuillCallback = dict
+    monkeypatch.setitem(sys.modules, base.__name__, base)
+    monkeypatch.setitem(sys.modules, hf.__name__, hf)
+    monkeypatch.setenv("TQ_RECIPE_RUN_ID", "axolotl-check")
+    instance = runpy.run_path(str(EXAMPLE))["TensorQuillPlugin"]()
+    callback, = instance.add_callbacks_pre_trainer(None, None)
+    return callback
+
+
+def test_axolotl_plugin_is_opt_in(monkeypatch):
+    assert plugin(monkeypatch) == dict(run_id="axolotl-check", batch_stats=True, shift_labels=True,
+                                       batch_plan=PLAN, metrics=True, record_folder=True)
+    yaml = EXAMPLE.with_suffix(".yaml").read_text()
+    assert yaml.count("axolotl_sft_lora.TensorQuillPlugin") == 1
+    assert "pad_to_sequence_len: false" in yaml and "torch_compile: true" in yaml
+
+
+def test_axolotl_import_without_optional_packages():
+    subprocess.run([sys.executable, "-I", "-S", "-c", """
+import sys
+sys.path.insert(0, sys.argv[1])
+import tensorquill
+import tensorquill.readers.huggingface
+import tensorquill.readers.peft
+assert not {"torch", "axolotl", "transformers", "accelerate", "peft", "trl"} & sys.modules.keys()
+""", str(SDK / "src")], check=True)
+
+
+def steps(rows):
+    return [r for r in rows if r.get("seq") is None]
+
+
+def replay(rows):
+    """Always give the judge all attempts, including superseded suffixes."""
+    whole = tq.build_evidence(rows)
+    for i in range(1, len(rows) + 1):
+        judge = RankJudge()
+        prefix = rows[:i]
+        assert judge.feed_all(lambda: (prefix[k:k + 2] for k in range(0, i, 2))) == "ok"
+        assert judge.evidence() == tq.build_evidence(prefix)
+    return whole
+
+
+def check_counts(rows):
+    assert rows[0]["batch_plan"]["plan"] == PLAN
+    for row in rows:
+        group, = row["batch_units"]["groups"]
+        assert row["microbatches"] == group["n"] == group["rows"] == 2
+        assert group["examples"] is None
+        data = row["data"]
+        assert data["batches_counted"] == data["train_batches"] == 2
+        assert (data["input_tokens"], data["pad_tokens"], data["loss_tokens"]) == (64, 0, 56)
+        assert [(b["input_tokens"], b["loss_tokens"]) for b in data["microbatches"]] == [(24, 20), (40, 36)]
+
+
+def check_loss(rows, terms, faults):
+    """Compare independent backward terms with durable records and receiver verdicts."""
+    train = steps(rows)
+    assert [r["step"] for r in train] == list(range(5))
+    assert len(terms) == 10
+    assert {i: str(t.item()) for i, t in enumerate(terms) if not t.isfinite()} == faults
+    for i, row in enumerate(train):
+        value = terms[2*i] + terms[2*i+1]
+        expected = value.item() if value.isfinite() else str(value.item())
+        assert tq.training_loss(row) == dict(name="train/loss", contributions=2, value=expected)
+        assert row["scalars"]["train/loss"] == expected
+    evidence = replay(rows)
+    plain = tq.build_evidence(train)
+    for key in ("training_loss", "kind_checks", "incidents"):
+        assert evidence[key] == plain[key]
+    assert evidence["kind_checks"]["non_finite"]["records"] == 5
+    hits = [i for i in evidence["incidents"] if i["kind"] == "non_finite"]
+    if faults:
+        first, = hits
+        assert first["step"] == min(faults) // 2
+        assert first["training_loss"] == tq.training_loss(train[first["step"]])
+        assert first["gradients"] == first["layers"] == []
+    else:
+        assert not hits
+    assert terms[-2].isfinite() and terms[-1].isfinite()
+
+
+def check_restart(rows, start):
+    train = steps(rows)
+    assert [r["step"] for r in train] == [*range(5), *range(start, 5)]
+    assert len({r["run_id"] for r in rows}) == 1
+    a, b = train[0]["attempt"], train[5]["attempt"]
+    assert a != b and [r["attempt"] for r in train] == [a]*5 + [b]*(5-start)
+    assert [r for r in rows if "load" in r.get("checkpoint", {})] == [train[5]]
+    assert not any({"save", "more_saves"} & r.get("checkpoint", {}).keys() for r in rows)
+    assert [r for r in rows if "resume_position" in r] == [train[5]]
+    assert tq.resume_position(train[5]) == dict(source="trainer", trainer_next_step=start, next_step=start)
+    evidence = replay(rows)
+    assert steps(resolve_attempts(rows)) == train[:start] + train[5:]
+    assert evidence["training_loss"]["known"] == 5
+    assert not any(hit["kind"] == "non_finite" for hit in evidence["incidents"])
+
+
+def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=False):
+    from tensorquill.readers.huggingface import HuggingFaceCheckpointReader, HuggingFaceDatasetReader
+    from tensorquill.readers.peft import PeftCheckpointReader
+
+    torch.manual_seed(7)
+    model = torch.nn.Linear(1, 1)
+    optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
+    terms = []
+    selection = dict(checkpoint_readers=[HuggingFaceCheckpointReader, PeftCheckpointReader],
+                     dataset_readers=[HuggingFaceDatasetReader]) if explicit else {}
+    if start:
+        selection["resume_state"] = tq.RestoredProgress(trainer_next_step=start)
+    with TemporaryDirectory() as directory:
+        path = Path(directory) / "loop.jsonl"
+        with tq.init(model, sink=tq.JsonlSink(path), quiet=True, run_id=options["run_id"],
+                     batch_plan=options["batch_plan"] if notes else None, **selection) as session:
+            if start:
+                session.checkpoint_files(folder, event="load", record_folder=options["record_folder"])
+            fetched = [torch.arange(n)[None] for n in (24, 40)*6]
+            for i in range(2*start, 10):
+                ids = fetched[i]
+                labels = ids.clone()
+                labels[:, :4] = -100
+                if notes:
+                    session.data([i], batch=dict(input_ids=ids, labels=labels, attention_mask=torch.ones_like(ids)),
+                                 shift_labels=options["shift_labels"], batch_units={"rows": 1})
+                term = model(ids.float().T).mean().square() / 2 + float((faults or {}).get(i, 0))
+                term.backward()
+                terms.append(term.detach())
+                session.record_training_loss(term, log=True)
+                if i % 2:
+                    assert model.weight.grad.isfinite().all()
+                    optimizer.step()
+                    optimizer.zero_grad()
+            session.log({"eval/loss": float("nan")}, step=0)
+        return [json.loads(line) for line in path.read_text().splitlines()], terms
+
+
+@pytest.mark.parametrize("faults", [{}, {2: "nan"}, {5: "inf"}, {6: "-inf"}, FAULTS])
+def test_axolotl_filtered_loss(monkeypatch, faults):
+    rows, terms = loop(plugin(monkeypatch), faults=faults)
+    assert rows[-1]["seq"] == 0 and tq.training_loss(rows[-1])["reason"] == "scalar-only record"
+    check_loss(rows, terms, faults)
+    broken = copy.deepcopy(rows)
+    broken[1]["training_loss"]["contributions"] = 1
+    with pytest.raises(AssertionError):
+        check_loss(broken, terms, faults)
+
+
+def test_axolotl_batch_plan(monkeypatch):
+    opts = plugin(monkeypatch)
+    rows, _ = loop(opts)
+    check_counts(steps(rows))
+    plan = tq.build_evidence(rows)["batch_plan"]
+    assert plan["observed"]["rows"] == plan["observed"]["microbatches"] == 10
+    assert plan["updates"]["attempted"] == 5 and plan["updates"]["unknown"] == 5
+    dropped, _ = loop(opts, notes=False)
+    assert all("microbatches" not in r and tq.training_loss(r)["contributions"] == 2 for r in steps(dropped))
+
+
+def checkpoint(folder, start):
+    (folder / "trainer_state.json").write_text(json.dumps({"global_step": start}))
+    (folder / "optimizer.pt").touch()
+
+
+def test_axolotl_public_loop_parity(monkeypatch, tmp_path):
+    opts = plugin(monkeypatch)
+    checkpoint(tmp_path, 1)
+    for explicit in (False, True):
+        rows, terms = loop(opts, start=1, folder=tmp_path, faults=FAULTS, explicit=explicit)
+        train = steps(rows)
+        check_counts(train)
+        assert tq.resume_position(train[0])["source"] == "trainer"
+        assert [r["step"] for r in train if "checkpoint" in r] == [1]
+        assert train[0]["checkpoint"]["load"]["layout"]["steps_completed"] == 1
+        assert [tq.training_loss(r)["value"] for r in train] == ["nan", "inf", "-inf", (terms[-1]+terms[-2]).item()]
+        if explicit:
+            assert train[0]["checkpoint"] == default
+        else:
+            default = train[0]["checkpoint"]
+
+
+@pytest.mark.parametrize("start", [4, 2, 1])
+def test_axolotl_resume_and_rollback(monkeypatch, tmp_path, start):
+    opts = plugin(monkeypatch)
+    rows, _ = loop(opts, faults=FAULTS if start == 1 else None)
+    checkpoint(tmp_path, start)
+    suffix, _ = loop(opts, start=start, folder=tmp_path)
+    check_restart(rows + suffix, start)
+
+
+def test_axolotl_capture_lifecycle(monkeypatch):
+    opts = plugin(monkeypatch)
+    entered, release = Event(), Event()
+
+    class Paused(tq.MemorySink):
+        def write(self, records):
+            entered.set()
+            assert release.wait(10)
+            super().write(records)
+
+    model = torch.nn.Linear(1, 1)
+    sink = Paused()
+    session = tq.init(model, quiet=True, sink=sink, run_id=opts["run_id"], auto_step=False)
+    hooks = tuple(model._forward_hooks)
+    model(torch.ones(1, 1)).sum().backward()
+    session.step()
+    with ThreadPoolExecutor(2) as pool:
+        flush = pool.submit(session.flush)
+        try:
+            assert entered.wait(5)
+            close = pool.submit(session.close)
+            other, _ = loop(opts)
+            check_counts(steps(other))
+        finally:
+            release.set()
+        flush.result(timeout=10)
+        close.result(timeout=10)
+    assert hooks and hooks == tuple(model._forward_hooks)
+    assert [r["step"] for r in sink.records] == [0]
+
+
+def check_graphs(trace):
+    assert trace["dynamic"] is None
+    assert trace["frames"]["total"] == trace["frames"]["ok"] > 0
+    assert trace["compiled"] and all(i in (0, 1) for i in trace["compiled"]), "new specialization"
+    for i, n in enumerate((24, 40)*5):
+        assert any(call == i and graph in range(len(trace["compiled"])) and [1, n] in shapes
+                   for call, graph, shapes in trace["returned"]), "missing compiled training shape"
+
+
+def graph_trace():
+    return dict(dynamic=None, frames={"total": 2, "ok": 2}, compiled=[0, 1],
+                returned=[(i, i % 2, [[1, n]]) for i, n in enumerate((24, 40)*5)])
+
+
+def test_axolotl_dynamic_compile_two_lengths():
+    trace = graph_trace()
+    check_graphs(trace)
+    trace["compiled"].append(2)
+    with pytest.raises(AssertionError, match="new specialization"):
+        check_graphs(trace)
+
+
+def test_contract_rejects_trace():
+    trace = graph_trace()
+    for _, _, shapes in trace["returned"]:
+        shapes[0][1] = 64
+    with pytest.raises(AssertionError, match="missing compiled training shape"):
+        check_graphs(trace)
+    check_graphs(graph_trace())
