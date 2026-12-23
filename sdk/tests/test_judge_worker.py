@@ -404,10 +404,13 @@ def test_a_stop_once_the_reports_are_current_never_loses_the_cross_rank_object(t
 def test_a_finished_run_judged_after_it_settled_is_read_once_and_not_again(tmp_path):
     """The covers rule on a run the server holds as finished (its ranks' end markers read): stored and settled with
     no judge running, then served three times. The first start judges it and hands over the object, which lands in
-    the settled run's status with its covers; the next two starts read no part."""
+    the settled run's status with its covers; the next two starts read no part. What a judge of another revision left
+    of the same parts is then made again at the next start: the reports and the object, then the object alone, as a
+    stop between them leaves it. The start after reads no part."""
     import secrets
 
     from _judge_harness import BINARY, serve_env
+    from test_judge_cross_and_bad_parts import Server, _wait
 
     records = tmp_path / "records"
     records.mkdir()
@@ -441,6 +444,40 @@ def test_a_finished_run_judged_after_it_settled_is_read_once_and_not_again(tmp_p
             assert (len(reads) > 0) == (start == 0), (start, reads)
         finally:
             assert served.stop() == 0, served.said()
+    reports = [store / "runs" / "two" / f"rank={rank}" / "incidents.json" for rank in (0, 1)]
+    right = [json.loads(path.read_text(encoding="utf-8")) for path in reports]
+    assert all(report["incidents"] for report in right)
+    replica = json.loads(status_file.read_text(encoding="utf-8"))["replica"]
+    # The other judge's documents: no mark, nothing found. It hands them to the server, which alone writes the store.
+    older = {f"ranks/{rank}/report": {**{k: v for k, v in report.items() if k != "judge_revision"}, "incidents": []}
+             for rank, report in enumerate(right)}
+    older["cross-rank"] = {"duplicate_batches": None, "ranks_compared": [0, 1], "replica": {
+        **replica, "replica_drift": [],
+        "made_with": {k: v for k, v in replica["made_with"].items() if k != "judge_revision"}}}
+    for stale in (list(older), ["cross-rank"], []):
+        if stale:
+            server = Server(tmp_path)
+            server.start()
+            try:
+                for name in stale:
+                    path, body = f"/v1/judge/runs/two/{name}", json.dumps(older[name]).encode()
+                    _wait(lambda: server.judge().put(path, body)[0] == 204, f"{name} taken")
+            finally:
+                server.stop()
+        assert judged(store, "two", {0: 99, 1: 99}), "a report without the mark still reads as current"
+        served = Served(tmp_path, records, store)
+        try:
+            served.wait_for(lambda: [json.loads(path.read_text(encoding="utf-8")) for path in reports] == right
+                            and _cross_differences(served, "two", files) == [], "another judge's documents made again",
+                            timeout=30, said=lambda: _cross_differences(served, "two", files)[:4])
+            time.sleep(1)  # three looks
+            assert [served.get(f"/v1/runs/two/ranks/{rank}/report") for rank in (0, 1)] == [(200, r) for r in right]
+            reads = served.part_reads()
+            assert (len(reads) > 0) == bool(stale), (stale, reads)
+        finally:
+            assert served.stop() == 0, served.said()
+    assert [report["judge_revision"] for report in right] == [1, 1]
+    assert json.loads(status_file.read_text(encoding="utf-8"))["replica"]["made_with"]["judge_revision"] == 1
 
 
 def _tolerance_differences(served: Served, files: list[Path], tolerance: float) -> list[str]:
