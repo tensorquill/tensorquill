@@ -693,6 +693,29 @@ export const tests = {
     check(line.includes("read again every 5 s while this tab shows"), "before: " + line);
   }),
 
+  "a missing incidents response fails the read on both pages until the server returns an empty list": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      const run = "missing-incidents-" + view;
+      const answer = runAnswers(run, { state: "finished" });
+      let missing = true;
+      const asked = page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1 }] };
+        return missing && path.endsWith("/incidents") ? NONE : answer(path);
+      });
+      const { shell, main, text } = await atFixedClock(NOW, () => page.open({ view, run }));
+      equal(main.querySelectorAll(".stroke-clear").length, 0, view);
+      if (view === "runs") {
+        equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+        check(text(".failed-read").includes("/incidents answered 404"), text(".failed-read"));
+      } else equal(shell.shown().failures, 1);
+      missing = false;
+      await atFixedClock(NOW + 5000, () => page.until(() => main.querySelector(".stroke-clear"), () => main.textContent));
+      equal(asked.filter((path) => path.endsWith("/incidents")).length, 2);
+      equal(shell.shown().failures, 0);
+      equal(shell.shown().live, false);
+    }
+  }),
+
   "a run whose reads failed is read again on the runs page, though every run is over": onOpenPage(async (page) => {
     let busy = true;
     page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "unread", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
@@ -1318,6 +1341,46 @@ export const tests = {
     await page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.", () => "the report can be read again; the open page still says " + JSON.stringify(text(".headline")));
   }),
 
+  "stored steps missing from the summary keep both pages waiting even with a comparison mark": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      for (const mode of ["missing", "covered", "omitted", "heartbeat", "active"]) {
+        const run = "unlisted-" + mode + "-" + view;
+        const state = mode === "active" ? "active" : "finished";
+        const stored = mode !== "heartbeat";
+        const omitted = mode === "omitted";
+        let current = false;
+        const asked = page.serve((path) => {
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state, last_step: 9,
+            ranks: current || omitted ? 2 : 1, status_written_ms: current && state === "active" ? 2 : 1 }] };
+          const answer = runAnswers(run, { state, ranks: [0, 1] })(path);
+          if (current) return answer;
+          if (path.endsWith("/" + run)) return { ...answer, ranks: answer.ranks.slice(0, 1), ranks_omitted: omitted ? 1 : 0 };
+          if (path.endsWith("/status")) {
+            if (!stored) answer.ranks[1].last_step = null;
+            if (!stored || mode === "missing") delete answer.replica.covers[1];
+          }
+          return answer;
+        });
+        const { shell, main, text } = await page.open({ view, run }, { polls: false });
+        equal(Boolean(main.querySelector(".stroke-clear")), !stored, run);
+        equal(shell.shown().live, stored && !omitted, run);
+        check(!asked.some((path) => path.endsWith("/1/report")), run);
+        if (!stored || omitted) continue;
+        if (view === "runs") equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.");
+        else check(!text(".facts").includes("up to date"), text(".facts"));
+        equal(main.querySelectorAll(".live-dot").length, 0, run);
+        check(main.querySelector(".open"), "uncertain steps drawn as judged on " + run);
+        if (view === "run") check(!text(".ribbon-caption").includes("Every stored step judged"), text(".ribbon-caption"));
+        current = true;
+        await shell.refresh();
+        equal(shell.shown().live, state === "active", run);
+        equal(Boolean(main.querySelector(".live-dot")), state === "active", run);
+        if (view === "runs") equal(text(".headline"), "No run needs a look. 1 run, " + (state === "active" ? 1 : 0) + " live.");
+        else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
+      }
+    }
+  }),
+
   "a comparison missing a rank cannot clear the run or its listing": onOpenPage(async (page) => {
     for (const view of ["runs", "run"]) {
       const run = "comparison-partial-" + view;
@@ -1341,6 +1404,62 @@ export const tests = {
         equal(asked.filter((path) => path.endsWith("/report")).length, 1);
       } else equal(text(".verdict"), "Nothing fired in 2 kinds checked over steps 0 to 9.");
       equal(shell.shown().live, false);
+    }
+  }),
+
+  "matching run totals cannot hide a rank whose stored step or attempt changed between reads": onOpenPage(async (page) => {
+    for (const view of ["runs", "run"]) {
+      for (const change of ["status", "summary", "attempt"]) {
+        const run = "changed-rank-" + change + "-" + view;
+        let current = false;
+        page.serve((path) => {
+          if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: 9, ranks: 2, status_written_ms: 1 }] };
+          const answer = runAnswers(run, { state: "finished", ranks: [0, 1] })(path);
+          if (current) return answer;
+          // Rank 0 still sets the run's last step. Both reports match the comparison.
+          if (path.endsWith("/status")) {
+            answer.ranks[1].last_step = change === "status" ? 8 : 7;
+            answer.replica.covers[1] = [1, 7];
+          } else if (path.endsWith("/" + run)) {
+            answer.ranks[1].last_step = change === "summary" ? 8 : 7;
+            if (change === "attempt") answer.ranks[1].attempt = 2;
+            answer.ranks[1].report = { attempt: 1, last_step: 7 };
+          } else if (path.endsWith("/1/report")) answer.last_step = 7;
+          return answer;
+        });
+        const { shell, main, text } = await page.open({ view, run }, { polls: false });
+        equal(main.querySelectorAll(".stroke-clear").length, 0, run);
+        equal(shell.shown().live, true, run);
+        if (view === "run") {
+          check(!text(".facts").includes("up to date"), text(".facts"));
+          if (change === "summary") check(text(".verdict").includes("steps 8 to 9 not judged yet"), text(".verdict"));
+        }
+        current = true;
+        await shell.refresh();
+        equal(shell.shown().live, false, run);
+        check(main.querySelector(".stroke-clear"), text(".headline") + text(".verdict"));
+      }
+    }
+  }),
+
+  "the runs list waits for matching last steps whether the listing or the summary is newer": onOpenPage(async (page) => {
+    for (const listing of [8, 9]) {
+      const run = "different-steps-" + listing;
+      let current = false;
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: current ? 9 : listing,
+          ranks: 1, status_written_ms: 1 }] };
+        const last = current ? 9 : listing === 8 && path.endsWith("/" + run) ? 9 : 8;
+        return runAnswers(run, { state: "finished", last, judged: current ? 9 : 8 })(path);
+      });
+      const { shell, main, text } = await page.open({ view: "runs" }, { polls: false });
+      equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.", run);
+      equal(main.querySelectorAll(".stroke-clear").length, 0, run);
+      equal(shell.shown().live, true, run);
+      current = true;
+      await shell.refresh();
+      equal(text(".headline"), "No run needs a look. 1 run, 0 live.", run);
+      equal(shell.shown().live, false, run);
     }
   }),
 

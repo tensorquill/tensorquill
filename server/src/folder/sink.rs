@@ -64,6 +64,9 @@ pub trait RankRows: Send + 'static {
         std::future::ready(Ok(Vec::new()))
     }
 
+    /// The reader reached the end of the file. Further sessions are separate from this upload.
+    fn caught_up(&mut self) {}
+
     /// The next such session in this file, beyond the batch about to be sent.
     fn before(&mut self, _source: &str, _attempt: i64) {}
 

@@ -23,7 +23,7 @@ export {
   ribbonLayout,
 } from "./logic/ribbon.js";
 export {
-  incidentsNote, joinRanks, JUDGE_WAIT_MS, judgedFact, judgeOwes, judgeProgress, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, storedFact, verdictLines,
+  incidentsNote, joinRanks, JUDGE_WAIT_MS, judgedFact, judgeOwes, judgeProgress, NOT_YET_TAKEN, runStanding, serverLines, serverStateSentence, stepsChanged, storedFact, verdictLines,
   verdictSentence, waitsForJudge,
 } from "./logic/verdict.js";
 export { checkedParts, checkedShapes, clearStanding, groupNotChecked, partialReason } from "./logic/checked.js";

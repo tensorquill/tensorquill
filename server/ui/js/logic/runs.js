@@ -65,8 +65,8 @@ export function rowView(options) {
     if (!failed) words = known.lead(words);
     else if (look) words = lastKnown({ lastGood: kept.at }, now).lead(words);
   }
-  return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null ? standing.judged : first - 1, first, last, incidents,
-    live: known.live(Boolean(options.live)) };
+  return { category, look, mark, words, counts, note, standing, judged: standing && standing.judged !== null && !kept.stepsChanged ? standing.judged : first - 1, first, last, incidents,
+    live: known.live(Boolean(options.live), failed || kept?.pending) };
 }
 
 // The ranks whose reports the runs list reads of a run that would read clear, for `kept.parts`: only a report tells that the judge
@@ -80,9 +80,9 @@ export function reportsAsked(run, kept) {
   return (all ? ranks.slice(0, 1) : ranks).map(({ rank }) => rank);
 }
 
-export function comparisonChanged(summary, status) {
+export function comparisonChanged(summary, status, ranks = joinRanks(summary.ranks, status)) {
   const covers = status?.replica?.covers;
-  return joinRanks(summary.ranks, status).some((rank) =>
+  return ranks.some((rank) =>
     Number.isFinite(rank.last_step) && hasCurrentReport(rank) && !coversReport(covers?.[rank.rank], rank.report));
 }
 
