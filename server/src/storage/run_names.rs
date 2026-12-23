@@ -64,8 +64,10 @@ impl Storage {
     pub(super) async fn load_run_names(&self) -> Result<(), Error> {
         let load = || async {
             let capitals = self.root.clone().join(STORE_FILE.to_ascii_uppercase());
-            if self.store.head(&capitals).await.is_err() {
-                return Ok(None);
+            match self.store.head(&capitals).await {
+                Ok(_) => {}
+                Err(object_store::Error::NotFound { .. }) => return Ok(None),
+                Err(error) => return Err(error.into()),
             }
             let runs = self.list_runs().await?;
             let names = runs.into_iter().map(|run| (run.to_ascii_lowercase(), run)).collect();
