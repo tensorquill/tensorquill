@@ -3,6 +3,7 @@
 import copy
 from importlib import import_module
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -171,7 +172,8 @@ def loop(options, *, start=0, folder=None, faults=None, notes=True, explicit=Fal
 @pytest.mark.parametrize("faults", [{}, {2: "nan"}, {5: "inf"}, {6: "-inf"}, FAULTS])
 def test_axolotl_filtered_loss(monkeypatch, faults):
     rows, terms = loop(plugin(monkeypatch), faults=faults)
-    assert rows[-1]["seq"] == 0 and tq.training_loss(rows[-1])["reason"] == "scalar-only record"
+    assert [r["step"] for r in rows if "seq" in r] == [0, 999]
+    assert tq.training_loss(rows[-1])["reason"] == "scalar-only record"
     check_loss(rows, terms, faults)
     broken = copy.deepcopy(rows)
     broken[1]["training_loss"]["contributions"] = 1
@@ -186,6 +188,9 @@ def test_axolotl_batch_plan(monkeypatch):
     plan = tq.build_evidence(rows)["batch_plan"]
     assert plan["observed"]["rows"] == plan["observed"]["microbatches"] == 10
     assert plan["updates"]["attempted"] == 5 and plan["updates"]["unknown"] == 5
+    dropped, terms = loop(opts, omit=2)
+    check_dropped(dropped)
+    check_loss(dropped, terms, {})
     dropped, _ = loop(opts, notes=False)
     assert all("microbatches" not in r and tq.training_loss(r)["contributions"] == 2 for r in steps(dropped))
     old = dict(rows[0])
@@ -243,10 +248,17 @@ def test_axolotl_checkpoint_reader_refusal(tmp_path):
 @pytest.mark.parametrize("start", [4, 2, 1])
 def test_axolotl_resume_and_rollback(monkeypatch, tmp_path, start):
     opts = plugin(monkeypatch)
-    rows, _ = loop(opts, faults=FAULTS if start == 1 else None)
+    rows, old_terms = loop(opts, faults=FAULTS if start == 1 else None)
     checkpoint(tmp_path, start)
-    suffix, _ = loop(opts, start=start, folder=tmp_path)
+    suffix, terms = loop(opts, start=start, folder=tmp_path)
     check_restart(rows + suffix, start)
+    check_terms(steps(suffix), terms)
+    for fixture, reference in ((steps(suffix), terms), (steps(rows)[:2], old_terms[:4])):
+        for key, value in [("contributions", 1), ("value", -5.)]:
+            broken = copy.deepcopy(fixture)
+            broken[0]["training_loss"][key] = value
+            with pytest.raises(AssertionError):
+                check_terms(broken, reference)
 
 
 def test_axolotl_capture_lifecycle(monkeypatch):
@@ -336,6 +348,14 @@ def graph_trace():
 def test_axolotl_dynamic_compile_two_lengths():
     trace = graph_trace()
     check_graphs(trace)
+    trace["returned"][0] = (0, 1, trace["returned"][0][2])
+    with pytest.raises(AssertionError, match="before compilation"):
+        check_graphs(trace)
+    trace = graph_trace()
+    trace["regions"][0] = ("attention_mask",)
+    with pytest.raises(AssertionError, match="missing compiled training shape"):
+        check_graphs(trace)
+    trace = graph_trace()
     trace["frames"]["ok"] -= 1
     with pytest.raises(AssertionError, match="not all frames converted"):
         check_graphs(trace)
@@ -403,3 +423,43 @@ def test_axolotl_only_identical_native_skips_are_accepted(monkeypatch, tmp_path)
             check_graphs(bad, bad, bad, bad)
     with pytest.raises(AssertionError):
         check_graphs(trace, trace, trace, graph_trace())
+
+
+def test_axolotl_probe_imports_the_active_sdk(tmp_path):
+    (tmp_path / "tensorquill.py").write_text("raise RuntimeError('shadowed SDK')")
+    script = """
+import runpy, sys
+from pathlib import Path
+probe = sys.argv[1]
+sys.argv = [probe, "--help"]
+try:
+    runpy.run_path(probe, run_name="__main__")
+except SystemExit as e:
+    assert e.code == 0
+import tensorquill
+assert Path(tensorquill.__file__).resolve() == Path(probe).parents[1] / "src/tensorquill/__init__.py"
+"""
+    for path in ("", str(tmp_path)):
+        subprocess.run([sys.executable, "-c", script, str(Path(__file__).with_name("_axolotl_sft_probe.py"))],
+                       cwd=tmp_path, env=dict(os.environ, PYTHONPATH=path), check=True)
+
+
+def test_axolotl_live_activation_and_owner_evidence():
+    a = torch.tensor([1., -4.])
+    b = torch.tensor([1., 0.])
+    summary = dict(mean=.5, std=2**-.5, abs_max=4., zero_frac=.5)
+    check_activation(summary, a, b)
+    with pytest.raises(AssertionError):
+        check_activation(summary, a+1, b)
+    for field in ("owner_preserved", "fresh_reuse"):
+        with pytest.raises(AssertionError):
+            check_owner({field: True})
+
+
+def test_axolotl_cuda_requires_observed_ranges():
+    phases = {"initialization", "close", "checkpoint-2", "checkpoint-4", "checkpoint-5",
+              *(f"update-{i}" for i in range(5))}
+    check_ranges(phases, 0, 5)
+    for phase in phases:
+        with pytest.raises(AssertionError):
+            check_ranges(phases - {phase}, 0, 5)
