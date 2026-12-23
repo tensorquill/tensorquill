@@ -690,6 +690,20 @@ fn sessions(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = i64> + '_ {
     session_rows(batch, rank).filter_map(|(attempt, readable)| readable.then_some(attempt))
 }
 
+/// Conversion checked the run but left this line out of the batch. A valid rank and
+/// attempt still distinguish its end marker from one for a session with no records.
+fn left_out_attempt(line: &[u8], rank: i32) -> Option<i64> {
+    use crate::convert::json::{decode, parse, Value::Int};
+    let (text, surrogates) = decode(line)?;
+    let record = parse(&text, surrogates)?;
+    let number = |key| match record.get(key) {
+        None => Some(0),
+        Some(Int(value)) if *value >= 0 => Some(*value),
+        _ => None,
+    };
+    number("attempt").filter(|_| number("rank") == Some(i64::from(rank)))
+}
+
 fn session_rows(batch: &RecordBatch, rank: i32) -> impl Iterator<Item = (i64, bool)> + '_ {
     let ints = |name| {
         batch
@@ -1298,6 +1312,8 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.config.batch_lines,
             self.config.max_line_bytes,
         );
+        // A resumed prefix can hold a readable row after a discarded one for the same attempt.
+        let mut discarded = None;
         while offset < end {
             let (handle, next, data) = self
                 .blocking(move || -> std::io::Result<_> {
@@ -1338,15 +1354,33 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             }
             offset = next;
             if !data.is_empty() {
-                let (chunk, _) = self.convert(data, usize::MAX).await?;
-                let found =
-                    session_rows(&chunk.converted.batch, self.key.rank).find(|&(id, readable)| matches(id, readable));
-                if found.is_some() {
-                    return Ok(found);
+                let (chunk, data) = self.convert(data, usize::MAX).await?;
+                for (id, readable) in session_rows(&chunk.converted.batch, self.key.rank) {
+                    if matches(id, readable) {
+                        if readable {
+                            return Ok(Some((id, true)));
+                        }
+                        discarded = Some((id, false));
+                    }
+                }
+                let omitted = chunk.converted.left_out;
+                if discarded.is_none() && !omitted.is_empty() {
+                    let rank = self.key.rank;
+                    let attempts = blocking(self.stop.clone(), self.shared.conversion.clone(), move || {
+                        let (lines, _) = crate::convert::read_lines(&data, usize::MAX, data.len());
+                        omitted
+                            .iter()
+                            .filter_map(|row| left_out_attempt(lines[row.line], rank))
+                            .collect::<Vec<_>>()
+                    })
+                    .await?;
+                    if let Some(id) = attempts.into_iter().find(|&id| matches(id, false)) {
+                        discarded = Some((id, false));
+                    }
                 }
             }
         }
-        Ok(None)
+        Ok(discarded)
     }
 
     /// Puts one batch, a panic in the sink caught; on an error the rows are given up.
