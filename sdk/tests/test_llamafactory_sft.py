@@ -388,6 +388,7 @@ def test_llamafactory_capture_lifecycle(monkeypatch):
         flush = pool.submit(session.flush)
         try:
             assert writing.wait(5)
+            assert not flush.done(), "writer entered after flush returned"
             close = pool.submit(session.close)
         finally:
             release.set()
@@ -415,3 +416,87 @@ def test_lora_training_and_restore():
     for bad in (base, dict(trained, weight=torch.zeros(2)), dict(trained, lora_B=torch.tensor([float("nan")]))):
         with pytest.raises(AssertionError):
             check_parameters([base, bad], grads, {"lora_B"})
+
+
+@pytest.mark.parametrize("cuda,machine,suffix", [
+    (True, "x86_64", "+cu126"), (False, "x86_64", "+cpu"), (False, "aarch64", ""),
+])
+def test_llamafactory_wheel_tuple(monkeypatch, cuda, machine, suffix):
+    import _llamafactory_sft_run as driver
+
+    actual = dict(torch="2.6.0+cu126" if cuda else "2.6.0+cpu",
+                  torchvision="0.21.0" + suffix, torchaudio="2.6.0" + suffix)
+    monkeypatch.setattr(driver, "version", actual.__getitem__)
+    driver.check_wheels(cuda, machine)
+    for package in actual:
+        for mixed in ("", "+cpu", "+cu126"):
+            wrong = actual[package].split("+")[0] + mixed
+            if wrong != actual[package]:
+                with monkeypatch.context() as patch:
+                    patch.setitem(actual, package, wrong)
+                    with pytest.raises(AssertionError):
+                        driver.check_wheels(cuda, machine)
+
+
+def test_optout_cannot_identify_an_adapter():
+    from _llamafactory_sft_run import check_readers
+
+    note = dict(layout={}, components={}, contents=dict(state="unavailable", why="layout"),
+                tensors=dict(state="unavailable", why="not_identified"))
+    compared = dict(state="compared", model=8, trainable=8, checkpoint=8, matched=8)
+    row = dict(step=2, rank=0, data={}, checkpoint=dict(load=note),
+               resume_position=dict(source="trainer", next_step=2, trainer_next_step=2))
+    evidence = dict(not_checked=[dict(check="resume_state", step=2, rank=0)], run_state=dict(state="degraded"))
+    check_readers([row], evidence, True)
+    for key, value in (("tensors", compared), ("contents", {}), ("components", {"model": {}})):
+        with pytest.raises(AssertionError):
+            check_readers([dict(row, checkpoint=dict(load={**note, key: value}))], evidence, True)
+    with pytest.raises(AssertionError):
+        check_readers([row], dict(evidence, not_checked=[]), True)
+    with pytest.raises(AssertionError):
+        check_readers([row], dict(evidence, run_state={"state": "healthy"}), True)
+    known = dict(layout=dict(steps_completed=2), counters=dict(global_step=2), tensors=compared)
+    check_readers([dict(row, checkpoint=dict(load=known))], {}, False)
+    with pytest.raises(AssertionError):
+        check_readers([dict(row, checkpoint=dict(load=dict(known, tensors=dict(compared, matched=7))))], {}, False)
+
+
+@pytest.mark.parametrize("fault", [
+    "DELETE FROM CUPTI_ACTIVITY_KIND_RUNTIME WHERE start > 10",
+    "DELETE FROM CUPTI_ACTIVITY_KIND_KERNEL WHERE correlationId=3",
+    "UPDATE CUPTI_ACTIVITY_KIND_KERNEL SET globalPid=33554432 WHERE correlationId=3",
+    "UPDATE CUPTI_ACTIVITY_KIND_RUNTIME SET globalTid=16777219 WHERE correlationId=3",
+    "UPDATE NVTX_EVENTS SET globalTid=16777219 WHERE text='update-1'",
+    "DELETE FROM NVTX_EVENTS WHERE text='fetch-1'",
+    "DELETE FROM NVTX_EVENTS WHERE text='training'",
+    "DELETE FROM OSRT_API",
+    "DELETE FROM CUDA_CALLCHAINS",
+], ids=["setup", "missing", "process", "thread", "phase-thread", "fetch", "gap", "osrt", "stack"])
+def test_llamafactory_gpu_attribution(tmp_path, fault):
+    import sqlite3
+    from _llamafactory_sft_run import check_gpu
+
+    (tmp_path / "cuda.nsys-rep").write_bytes(b"synthetic")
+    with sqlite3.connect(tmp_path / "cuda.sqlite") as db:
+        db.executescript("""
+            CREATE TABLE StringIds(id, value);
+            CREATE TABLE NVTX_EVENTS(text, textId, start, end, globalTid);
+            CREATE TABLE CUPTI_ACTIVITY_KIND_RUNTIME(start, end, globalTid, correlationId, callchainId);
+            CREATE TABLE CUPTI_ACTIVITY_KIND_KERNEL(start, end, globalPid, correlationId);
+            CREATE TABLE CUDA_CALLCHAINS(id, symbol);
+            CREATE TABLE OSRT_API(start, end, globalTid);
+            INSERT INTO CUDA_CALLCHAINS VALUES(1, 42);
+            INSERT INTO OSRT_API VALUES(22, 23, 16777218);
+        """)
+        db.executemany("INSERT INTO NVTX_EVENTS VALUES(?, NULL, ?, ?, 16777218)", [
+            ("initialization", 0, 10), ("training", 11, 90), ("fetch-0", 12, 17), ("update-0", 18, 41),
+            ("fetch-1", 50, 54), ("update-1", 55, 70), ("checkpoint-2", 71, 87), ("close", 91, 99)])
+        for i, start in enumerate([1, 20, 60], 1):
+            db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_RUNTIME VALUES(?,?,16777218,?,1)", (start, start+1, i))
+            db.execute("INSERT INTO CUPTI_ACTIVITY_KIND_KERNEL VALUES(?,?,16777216,?)", (start+1, start+2, i))
+        db.commit()
+        check_gpu(tmp_path, 0, 2, 2)
+        db.execute(fault)
+        db.commit()
+        with pytest.raises(AssertionError):
+            check_gpu(tmp_path, 0, 2, 2)

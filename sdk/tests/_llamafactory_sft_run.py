@@ -499,10 +499,7 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
     if resume:
         assert train[0]["checkpoint"]["load"]["folder"] == str(resume)
         checks.check_resume(rows, start, "trainer" if fallback else "tensorquill")
-        if mode == "optout":
-            note = train[0]["checkpoint"]["load"]
-            assert note["layout"] == {} and "counters" not in note
-            assert all("dataset" not in r["data"] for r in train)
+        check_readers(train, checks.tq.build_evidence(rows), mode == "optout")
     elif not interrupt:
         checks.check_loss(rows, terms, faults or {})
     logged = [h["loss"] for h in trace["history"] if "loss" in h][start:]
@@ -524,6 +521,13 @@ def launch(root, name, mode, *, cuda=False, faults=None, resume=None, records=No
     (folder / "resolved-history.json").write_text(json.dumps(resolved))
     (folder / "evidence.json").write_text(json.dumps(checks.tq.build_evidence(rows)))
     return trace, rows
+
+
+def check_readers(train, evidence, optout):
+    if optout:
+        note = train[0]["checkpoint"]["load"]
+        assert note["layout"] == {} and "counters" not in note
+        assert all("dataset" not in r["data"] for r in train)
 
 
 def metrics(rows, key):
@@ -660,6 +664,12 @@ def suite(root, cuda):
     print("SFT numerical, capture, packing and restart checks passed", flush=True)
 
 
+def check_wheels(cuda, machine):
+    pins = {"torch": "2.6.0+cu126" if cuda else "2.6.0+cpu", "torchvision": "0.21.0", "torchaudio": "2.6.0"}
+    for key, expected in pins.items():
+        assert version(key) == expected, (key, version(key), expected)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -670,8 +680,9 @@ def main():
     root = args.output.resolve()
     root.mkdir()
     assert sys.version_info[:3] == (3, 11, 11)
-    pins = {"torch": "2.6.0+cu126" if args.cuda else "2.6.0+cpu", "torchvision": "0.21.0",
-            "torchaudio": "2.6.0", "torchdata": "0.11.0", "llamafactory": "0.9.5", "transformers": "5.6.0",
+    import platform
+    check_wheels(args.cuda, platform.machine())
+    pins = {"torchdata": "0.11.0", "llamafactory": "0.9.5", "transformers": "5.6.0",
             "trl": "0.24.0", "accelerate": "1.11.0", "peft": "0.18.1", "datasets": "4.0.0",
             "fsspec": "2025.3.0", "tokenizers": "0.22.2", "huggingface-hub": "1.5.0",
             "pyarrow": "20.0.0", "numpy": "2.2.6", "pytest": "8.4.2"}
@@ -684,10 +695,9 @@ def main():
     for key, expected in pins.items():
         assert version(key) == expected, (key, version(key), expected)
     from llamafactory.train.tuner import run_exp
-    import platform
     (root / "environment.json").write_text(json.dumps(dict(
         python=sys.version, platform=platform.platform(), device=torch.cuda.get_device_name() if args.cuda else "cpu",
-        modules={k: sys.modules[k].__file__ for k in (*pins, "tensorquill") if k in sys.modules}
+        modules={k: sys.modules[k].__file__ for k in ("torch", "torchaudio", "torchvision", *pins, "tensorquill") if k in sys.modules}
     ), indent=2))
     assert callable(run_exp) and Path(checks.tq.__file__).resolve() == SDK / "src/tensorquill/__init__.py"
     subprocess.run([sys.executable, "-m", "pip", "check"], check=True)
