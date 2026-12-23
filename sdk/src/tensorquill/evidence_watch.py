@@ -422,7 +422,7 @@ def watch(
                     tail.records if judge is None else [], memo if judge is None else None, identity_checked=True,
                     judge=judge,
                     **{"run_manifest": source, "records_file": source, **build_options, **here,
-                       **({"watchdog": status_file} if status_file else {})},
+                       **({"watchdog": status if status is not None else {}} if status_file else {})},
                     unread_from=_ev_checks._unread_entry(refused) if refused is not None else None, end=ended,
                 )
                 if look is not None:

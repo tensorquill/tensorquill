@@ -1,4 +1,5 @@
-"""What a reader is told of a declared batch plan: the summary's sentences, the MCP server's answers and the trigger.
+"""What a reader is told of a declared batch plan: the summary's sentences, the MCP server's answers, the trigger, the
+comparison of runs and their listing.
 
 Records are written by hand, so each category's state is known: a plan of four updates of two microbatches."""
 from __future__ import annotations
@@ -10,8 +11,11 @@ import pytest
 import tensorquill as tq
 from tensorquill import _batch_plan as plans
 from tensorquill import mcp_server
-from tensorquill.evidence import incident_summary
+from tensorquill.compare import summary_text
+from tensorquill.evidence import incident_summary, write_evidence
 from tensorquill.evidence_summary import _describe
+from tensorquill.runs_listing import list_runs
+from tensorquill.sink import write_end_marker
 from tensorquill.trigger import Trigger
 
 KIND = "batch_plan_mismatch"
@@ -79,3 +83,59 @@ def test_two_categories_at_one_step_each_fire_once(tmp_path, restart):
     trigger.close(wait=5)
     assert [d["category"] for d in trigger.deliveries] == ["grouping", "units"]
     assert len({d["id"] for d in trigger.deliveries}) == 2
+
+
+def rank_file(folder, run, rank, rows, plan, *, world=2, launch="one", **more):
+    """One rank's records file of one microbatch an update, closed, with its evidence file; `launch` None has none."""
+    held = [{**record, "run_id": run, "rank": rank} for record in records(*((1, n) for n in rows), plan=plans.checked_plan(plan))]
+    held[0]["batch_plan"]["world_size"] = world
+    if launch is not None:
+        held[0]["batch_units"]["launch"] = launch
+    path = folder / f"{run}.rank{rank}.jsonl"
+    path.write_text("".join(json.dumps({**record, "step_skipped": False, **more}) + "\n" for record in held))
+    write_end_marker(path, run_id=run, rank=rank, attempt=1, last_step=len(rows) - 1)
+    write_evidence(tq.build_evidence(path), path.with_suffix(".evidence.json"))
+    return path
+
+
+def test_a_comparison_names_the_category_of_each_run(tmp_path):
+    for run, groups in (("a", ((2, 8), (1, 8), (2, 8))), ("b", ((2, 8), (2, 6), (2, 8))), ("both", ((2, 8), (1, 6), (2, 8)))):
+        (tmp_path / f"{run}.jsonl").write_text("".join(json.dumps({**r, "run_id": run}) + "\n" for r in records(*groups)))
+    result = tq.compare_runs("a", "b", source=tmp_path)
+    assert sorted((e["in"], e["where"][e["in"][0]]) for e in result["incidents"]["entries"] if e["kind"] == KIND) == [
+        (["A"], {"category": "grouping"}), (["B"], {"category": "units"})]
+    text = summary_text(result)
+    assert "category grouping" in text and "category units" in text
+    twice = [e["where"]["A"] for e in tq.compare_runs("both", "b", source=tmp_path)["incidents"]["entries"] if "A" in e["in"]]
+    assert sorted(w["category"] for w in twice) == ["grouping", "units"]
+
+
+OWN, JOB = {"microbatches": 1, "rows": 8}, {"microbatches": 1, "rows": 16, "scope": "job"}
+LISTED = {
+    "a wrong sum of the job": ([dict(rows=[8, 8], plan=JOB), dict(rows=[8, 12], plan=JOB)], "unhealthy"),
+    "a right sum of the job": ([dict(rows=[8, 8], plan=JOB), dict(rows=[8, 8], plan=JOB)], "healthy"),
+    "ranks with different plans": ([dict(rows=[8, 8], plan=OWN), dict(rows=[9, 9], plan={**OWN, "rows": 9})], "unhealthy"),
+    "ranks of two launches": ([dict(rows=[8, 8], plan=OWN), dict(rows=[8, 8], plan=OWN, launch="two")], "degraded"),
+    "ranks of no known launch": ([dict(rows=[8, 8], plan=OWN, launch=None)] * 2, "degraded"),
+}
+
+
+@pytest.mark.parametrize("name", LISTED)
+def test_the_listing_never_reads_healthy_what_it_did_not_compare_across_ranks(tmp_path, name):
+    files, compared = LISTED[name]
+    for rank, given in enumerate(files):
+        rank_file(tmp_path, "r", rank, **given)
+        rank_file(tmp_path, "other", rank, [8, 8], OWN)
+    states = {run["run_id"]: run["run_state"] for run in tq.compare_runs("r", "other", source=tmp_path)["runs"]}
+    assert states == {"r": compared, "other": "healthy"}
+    rows = {row["run_id"]: row for row in list_runs(tmp_path)}
+    assert rows["r"]["run_state"] == "unknown"
+    assert "batch plan" in rows["r"]["evidence"]["detail"] and "not compared" in rows["r"]["evidence"]["detail"]
+    # One plan, one launch and every rank there: each rank's own verdict is the run's.
+    assert rows["other"]["run_state"] == "healthy" and "detail" not in rows["other"]["evidence"]
+
+
+def test_the_listing_of_one_rank_s_file_says_its_job_s_plan_was_not_compared(tmp_path):
+    rank_file(tmp_path, "r", 0, [8, 8], JOB)
+    [row] = list_runs(tmp_path)
+    assert row["run_state"] == "unknown" and "not compared" in row["evidence"]["detail"]

@@ -379,3 +379,46 @@ fn an_error_body_carries_no_cause() {
     assert!(!error.body().contains("/a/local/path"));
     assert!(error.to_string().contains("/a/local/path"));
 }
+
+/// The store path lists and counts a rank's incidents as the catalog does: the first of each kind and category, by
+/// rank, step (none last), kind and category; and the run's first incident by the same rule, the category last.
+#[tokio::test]
+async fn the_store_path_keeps_an_incident_of_each_kind_and_category() {
+    let store: Arc<dyn ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let hit = |step: &str, category: &str, n: u8| {
+        format!(r#"{{"kind":"batch_plan_mismatch","class":"invariant","step":{step},"category":"{category}","n":{n}}}"#)
+    };
+    let report = format!(
+        r#"{{"incidents":[{},{},{},{},{{"kind":"grad_spike","class":"observation","step":1}},{{"kind":"grad_spike","step":0}}]}}"#,
+        hit("null", "total_updates", 1),
+        hit("1", "units", 2),
+        hit("1", "grouping", 3),
+        hit("0", "units", 4),
+    );
+    store
+        .put(&Path::from("runs/r/rank=0/incidents.json"), report.into_bytes().into())
+        .await
+        .unwrap();
+    let reader = StoreReader::new(store, Path::from(""));
+    let listed = reader.rank_incidents("r").await.unwrap().unwrap();
+    let named: Vec<(Option<i64>, String)> = listed
+        .iter()
+        .map(|incident| {
+            let entry: serde_json::Value = serde_json::from_str(&incident.entry_json).unwrap();
+            (
+                incident.step,
+                entry["category"].as_str().unwrap_or(&incident.kind).to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        (Some(1), "grouping"),
+        (Some(1), "units"),
+        (Some(1), "grad_spike"),
+        (None, "total_updates"),
+    ];
+    assert_eq!(named, expected.map(|(step, name)| (step, name.to_string())));
+    let summary = reader.run_detail("r").await.unwrap().unwrap().summary;
+    assert_eq!(summary.incidents_by_class.values().sum::<u64>(), 4);
+    assert!(summary.first_incident.unwrap().entry_json.contains("grouping"));
+}

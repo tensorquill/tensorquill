@@ -1163,8 +1163,8 @@ def all_ranks_checked_line(evidence: Mapping[str, Any]) -> str | None:
     """The all-ranks summary's count line, or the line that says why there is no count; None
     for evidence that says neither (an older version wrote it).
 
-    `6 of 43 kinds checked on the 3 judged ranks of 4 (rank 3 not judged, so not counted), 1 of
-    them without enough history yet (grad_spike 5 of 13 records on rank 2), 37 not configured,
+    `6 of 44 kinds checked on the 3 judged ranks of 4 (rank 3 not judged, so not counted), 1 of
+    them without enough history yet (grad_spike 5 of 13 records on rank 2), 38 not configured,
     1 of them checked on some ranks only (stalled_weights on rank 0)`. A kind is counted as checked only when every judged rank
     checked it; ranks are named wherever the judged ranks differ, and the ranks that are not
     judged are named as not counted. A kind checked on some ranks only says so when those
@@ -1604,6 +1604,7 @@ def _records_read(source: Path) -> dict[str, Any] | None:
     (`opened`) and their records and ends (`rows_read`). None when `source` is not a folder of records files."""
     from . import compare as _compare
     from .runs_find import RunLookupError
+    from .sink import read_end_marker
 
     found = _records_run(source)
     if found is None:
@@ -1623,6 +1624,7 @@ def _records_read(source: Path) -> dict[str, Any] | None:
     rows_read: dict[str, Any] = {}
     while files:
         first = files[min(files)]
+        ended = read_end_marker(first)
         try:
             records, unfinished = _compare._read_local(first)
         except OSError as error:
@@ -1630,7 +1632,7 @@ def _records_read(source: Path) -> dict[str, Any] | None:
             files.pop(min(files))
             continue
         try:
-            opened = _compare._open_local_all_ranks(run, files, first, records, unfinished, rows_read=rows_read,
+            opened = _compare._open_local_all_ranks(run, files, first, records, unfinished, rows_read=rows_read, ended=ended,
                                                     unknown_ranks={n: why for n, (_, why) in held_out.items()})
         except RunLookupError:
             opened = None

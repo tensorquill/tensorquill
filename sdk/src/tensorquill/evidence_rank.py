@@ -1064,13 +1064,16 @@ def _build_evidence(
     read: it is listed, and every kind it names reads `unavailable` with its reason. `end` is how the run ended, for
     records that are not read from their file here. Without it a records file's own marker says it, read before the
     records: a run that closes in between then reads as still open, never as closed with records missing. A status
-    says it where there is no file (`_ev_batch.ended_entry`), and records alone say nothing."""
+    says it where there is no file (`_ev_batch.ended_entry`), and is read before the records for the same reason, with
+    its age taken then; a caller that hands records in reads their end before them. Records alone say nothing."""
     _ev_thresholds.check_thresholds(overload_threshold=overload_threshold, drift_tolerance=drift_tolerance,
                      starve_window=starve_window, starve_ratio=starve_ratio,
                      update_window=update_window, below_precision=below_precision, none_given=True)
     held_ranks: list[int] | None = None
     ended = _records_file(source, records_file)
     run_end = (dict(end) if end is not None else read_end_marker(ended)) if ended is not None else None
+    status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
+    status_age = _ev_status._status_age(status)
     if judge is not None:
         every_attempt = []
         left_out = 0
@@ -1107,7 +1110,6 @@ def _build_evidence(
         else:
             judge = RankJudge(**options)
             judge._take(every_attempt)
-    status = _ev_status.read_watchdog(watchdog if watchdog is not None else _ev_status._watchdog_beside(source))
     if run_end is None and end is None and ranks:
         end = _ev_batch.ended_entry(status, min(ranks))
     ruled = judge._ruled(run_end if run_end is not None else end)
@@ -1218,7 +1220,7 @@ def _build_evidence(
     )
     evidence["kind_checks"] = _ev_checks.checked_where_reported(
         {kind: {**rank_checks, **others}[kind] for kind in _ev_kinds.INCIDENT_CLASSES}, incidents)
-    evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, _ev_status._status_age(status), steps_judged=parts["steps_judged"],
+    evidence["run_state"] = _ev_status._per_rank_run_state(evidence, status, status_age, steps_judged=parts["steps_judged"],
                                                 attempt=parts["attempt"])
     return with_writers(evidence, writers_block(ended) if ended else None)
 

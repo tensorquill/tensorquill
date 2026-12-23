@@ -410,7 +410,7 @@ def test_a_run_with_no_plan_has_no_trace_of_one():
     ({"state": "active", "attempt": 7, "last_step": 1}, None),
     ({"ended": {**CLEAN, "outcome": "raised"}, "attempt": 7, "last_step": 1}, "incomplete"),
     ({"capture_stopped": {"reason": "sink_error"}, "attempt": 7, "last_step": 1}, "incomplete"),
-    ({"ended": CLEAN, "attempt": 6, "last_step": 1}, "incomplete"),
+    ({"ended": CLEAN, "attempt": 6, "last_step": 1}, None), ({"ended": CLEAN, "attempt": 8, "last_step": 1}, "incomplete"),
     ({"ended": {"state": "without_notice"}, "attempt": 7, "last_step": 1}, "incomplete"),
 ])
 def test_the_status_says_a_rank_ended_only_by_its_end(entry, found):
@@ -545,6 +545,7 @@ def test_an_evidence_file_from_before_the_end_does_not_list_as_healthy(tmp_path,
     paths = []
     for rank in range(ranks):
         records = rows({"updates": 3}, [note()], [note()], rank=rank, world=ranks)
+        records[0]["batch_units"]["launch"] = "one"
         paths.append((write(tmp_path / f"r.rank{rank}.jsonl", records), records))
         evidence_beside(paths[-1][0])
     assert listed(tmp_path)["run_state"] == "healthy"
@@ -556,3 +557,130 @@ def test_an_evidence_file_from_before_the_end_does_not_list_as_healthy(tmp_path,
         evidence_beside(path)
     row = listed(tmp_path)
     assert row["run_state"] == "unhealthy" and "before the run ended" not in str(row["evidence"].get("detail"))
+
+
+# --- cases the reviews of Dec 23, 2026 found ----------------------------------------------------------
+
+
+def again(made, *steps):
+    """`made` with the rows of `steps` written again after them, as a loop that went back does."""
+    return [*made, *({**row, "ts": row["ts"] + 100} for row in made if row["step"] in steps)]
+
+
+def test_steps_done_again_inside_an_attempt_count_once():
+    twice = again(rows({"updates": 5}, *[[note()]] * 5), 2, 3, 4)
+    found = tq.build_evidence(twice)["batch_plan"]
+    assert found["updates"]["attempted"] == found["updates"]["recorded"] == 5
+    assert found["categories"]["total_updates"]["state"] == "matched"
+    tailed = rows({"microbatches": 2, "tail": "flush"}, [note(n=2)], [note(n=1, end=True)], [note(B, n=2)])
+    replayed = tq.build_evidence(again(tailed, 1, 2))
+    assert replayed["batch_plan"]["categories"]["grouping"]["state"] == "matched"
+    assert replayed["batch_plan"]["observed"]["microbatches"] == 5
+
+
+def test_a_run_that_counts_from_one_goes_on_from_its_next_number():
+    first = rows({"updates": 8}, *[[note()]] * 4, start=1, completed=0)
+    second = rows({"updates": 8}, *[[note()]] * 4, attempt=8, completed=5, start=5)
+    found = tq.build_evidence([*first, *second])["batch_plan"]
+    assert found["updates"]["attempted"] == 8 and found["updates"]["before_session"] == 4
+    assert found["categories"]["total_updates"]["state"] == "matched"
+    done = tq.build_evidence([*rows({"updates": 4}, *[[note()]] * 4, start=1, completed=0),
+                              *rows({"updates": 4}, [note()], attempt=8, completed=5, start=5)])
+    assert hits({"incidents": done["incidents"]}) == [("total_updates", 5, 4, 5)], "the plan was not passed before it"
+
+
+def test_a_lost_update_does_not_hide_one_too_many():
+    made = rows({"updates": 3}, *[[note()]] * 6)
+    del made[1]
+    assert hits(judged(made)) == [("total_updates", 4, 3, 4)]
+
+
+def test_a_session_that_goes_back_below_its_start_counts_from_there():
+    first = rows({"updates": 8}, *[[note()]] * 5)
+    second = rows({"updates": 8}, *[[note()]] * 5, attempt=8, completed=3, start=3)
+    for row in second:
+        if "batch_plan" in row:
+            row["batch_plan"]["completed"] = 5
+    found = tq.build_evidence([*first, *second])
+    assert found["batch_plan"]["updates"]["attempted"] == 8
+    assert found["batch_plan"]["categories"]["total_updates"]["state"] == "matched"
+
+
+def test_a_pass_that_nothing_names_is_never_the_same_pass():
+    unnamed = lambda **more: note(None, **more)
+    legit = judged(rows({"microbatches": 2, "tail": "flush", "rows": 8}, [unnamed(n=2, rows=8)], [unnamed(rows=4, end=True)],
+                        [unnamed(n=2, rows=8)]))
+    assert not legit["incidents"] and legit["block"]["tails"] == {"legitimate": 1, "unresolved": 0}
+    dropped = judged(rows({"microbatches": 2, "tail": "drop", "rows": 8}, [unnamed(n=2, rows=8)], [unnamed(n=3, rows=12)]))
+    assert not dropped["incidents"] and gaps(dropped) == {("grouping", eb.PASS_UNKNOWN), ("units", eb.PASS_UNKNOWN)}
+
+
+@pytest.mark.parametrize("tail", ["flush", "drop", "carry"])
+def test_two_loaders_drawn_together_are_no_leftovers(tail):
+    one = lambda key, **more: note(key, n=1, rows=4, **more)
+    pair = [one(A), one(B)]
+    found = judged(rows({"microbatches": 2, "tail": tail, "rows": 8}, pair, pair, [one(A, end=True), one(B, end=True)]))
+    assert not found["incidents"], found["incidents"]
+    if tail == "carry":
+        assert not found["not_checked"]
+    turns = [*pair, *pair]
+    whole = judged(rows({"microbatches": 4, "tail": tail, "rows": 16}, turns, turns))
+    assert not whole["incidents"] and not whole["not_checked"]
+
+
+def test_the_first_faulty_step_is_named_whichever_is_settled_first():
+    found = judged(rows({"microbatches": 2, "tail": "flush"}, [note(n=1)], ([], {"microbatches": 0}), [note(n=2)]))
+    assert hits(found) == [("grouping", 0, 2, 1)] and found["incidents"][0]["affected_updates"] == 2
+
+
+def test_a_whole_pass_too_large_under_drop_is_certain():
+    found = judged(rows({"microbatches": 2, "tail": "drop"}, [note(n=2)], [note(n=1), note(B, n=3)]))
+    assert hits(found) == [("grouping", 1, 2, 3)]
+
+
+def test_an_earlier_pass_s_end_does_not_explain_a_short_batch_of_the_next():
+    plan = {"microbatches": 2, "tail": "carry", "rows": 8}
+    short = [note(A, n=1, rows=4, end=True), note(B, n=1, rows=2)]
+    assert hits(judged(rows(plan, short, [note(B, n=2, rows=8)]))) == [("units", 0, 8, 6)]
+    partial = [note(A, n=1, rows=2, end=True), note(B, n=1, rows=4)]
+    assert not judged(rows(plan, partial, [note(B, n=2, rows=8)]))["incidents"]
+
+
+def test_an_end_told_after_a_lost_step_proves_nothing():
+    made = rows({"microbatches": 2, "tail": "flush"}, [note(n=2)], [note(n=1)], [note(n=2)], [note(B, n=2)])
+    made[3]["batch_units"]["ended"] = [A]
+    assert hits(judged(made)) == [("grouping", 1, 2, 1)]
+    del made[2]
+    found = judged(made)
+    assert not found["incidents"] and gaps(found) == {("grouping", eb.PASS_UNKNOWN)}
+
+
+def test_a_short_group_left_open_by_an_attempt_that_resumed_is_unresolved():
+    first = rows({"microbatches": 2, "tail": "flush"}, [note()], [note(n=1)])
+    found = judged([*first, *rows({"microbatches": 2, "tail": "flush"}, [note(B)], attempt=8, completed=2)])
+    assert states(found)["grouping"] == "unavailable" and gaps(found) == {("grouping", eb.PASS_UNKNOWN)}
+
+
+def test_microbatches_known_only_by_their_count_have_unknown_rows():
+    found = judged(rows({"microbatches": 2, "tail": "flush", "rows": 8}, [note()], ([], {"microbatches": 2})))
+    assert not found["incidents"] and gaps(found) == {("units", eb.UNITS_UNKNOWN)}
+
+
+def test_a_session_started_at_the_planned_total_contradicts_nothing():
+    found = judged(rows({"updates": 3}, [note()], completed=3))
+    assert states(found) == {"plan_inconsistent": "matched", "total_updates": "mismatch"}
+
+
+def test_two_whole_groups_without_an_update_are_certain_under_drop_where_no_pass_is_named():
+    found = judged(rows({"microbatches": 2, "tail": "drop"}, [note(None, n=4)]))
+    assert hits(found) == [("grouping", 0, 2, 4)] and not found["not_checked"]
+
+
+def test_an_earlier_pass_s_end_explains_fewer_rows_where_only_rows_are_planned():
+    found = judged(rows({"rows": 8, "tail": "carry"}, [note(A, n=1, rows=2, end=True), note(B, n=1, rows=4)], [note(B)]))
+    assert not found["incidents"] and found["block"]["tails"]["legitimate"] == 1
+
+
+def test_a_category_with_a_fault_and_a_gap_reads_as_the_fault():
+    found = judged(rows({"microbatches": 2, "tail": "flush"}, [note(n=3)], [note(None, n=1)]))
+    assert states(found)["grouping"] == "mismatch" and gaps(found) == {("grouping", eb.PASS_UNKNOWN)}

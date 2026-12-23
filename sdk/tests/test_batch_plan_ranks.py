@@ -5,6 +5,7 @@ import os
 import random
 import subprocess
 import sys
+import tracemalloc
 
 import pytest
 
@@ -12,7 +13,7 @@ import tensorquill as tq
 from tensorquill import _batch_plan as bp
 from tensorquill import evidence_batch as eb
 from tensorquill import evidence_batch_ranks as ebr
-from tensorquill import evidence_rank, judge
+from tensorquill import evidence_rank, evidence_records, judge
 from tensorquill.evidence_all_ranks import combine_rank_evidence
 
 KIND = eb.KIND
@@ -287,6 +288,244 @@ def test_a_stored_result_that_does_not_fit_is_not_taken():
     for stale in ({"made_with": {}}, {"covers": {"0": [10, 0]}}, {"remake_pending": True}, {"waiting": {"1": "part"}}):
         old = combine_rank_evidence(reports, status={"replica": {**replica, **stale}})
         assert "batch_plan" not in old and old["kind_checks"][KIND]["pending"] == ["units"], stale
+
+
+# --- ranks that went on ----------------------------------------------------------------------------
+
+
+def test_a_rank_that_went_on_to_a_later_attempt_leaves_its_unfinished_launch():
+    rows = [*rank_rows(0, *[[note(8)]] * 5), *rank_rows(1, *[[note(8)]] * 2),
+            *rank_rows(1, [note(8)], launch="two", attempt=21, start=5)]
+    [gap] = everywhere(rows)["not_checked"]
+    assert (gap["check"], gap["ranks"], gap["step"], gap["records"]) == (eb.RANKS_MISSING, [1], 2, 3)
+
+
+def test_a_rank_seen_only_in_a_later_launch_never_gives_the_earlier_one():
+    rows = [*rank_rows(0, *[[note(8)]] * 3), *(row for rank in (0, 1) for row in rank_rows(
+        rank, *[[note(8)]] * 2, launch="two", attempt=20 + rank, start=3))]
+    assert gaps(everywhere(rows)) == [("units", eb.RANKS_MISSING, [1]), ("plan_inconsistent", eb.RANKS_MISSING, [1])]
+
+
+def test_an_attempt_left_before_its_launch_was_known_is_not_waited_for():
+    rows = [row for rank in (0, 1) for row in [*rank_rows(rank, *[[note(8)]] * 2, launch=None),
+                                               *rank_rows(rank, *[[note(8)]] * 2, launch="two", attempt=20 + rank, start=2)]]
+    found = everywhere(rows)
+    assert gaps(found) == [("units", eb.RANKS_MISSING, [0, 1]), ("plan_inconsistent", eb.RANKS_MISSING, [0, 1])]
+    assert [entry["updates_compared"] for entry in found["launches"]] == [2]
+
+
+def test_two_attempts_under_one_launch_are_two_entries():
+    rows = [row for rank in (0, 1) for row in [*rank_rows(rank, *[[note(8)]] * 2),
+                                               *rank_rows(rank, *[[note(8)]] * 3, attempt=20 + rank, start=2)]]
+    found = everywhere(rows)
+    assert [(entry["launch"], entry["updates_compared"], entry["steps"]) for entry in found["launches"]] == [
+        ("one", 2, [0, 1]), ("one", 3, [2, 4])]
+
+
+def test_job_plans_that_differ_are_not_judged_by_the_first_rank_s():
+    found = everywhere([*rank_rows(0, [note(8)]), *rank_rows(1, [note(8)], plan={**JOB, "rows": 20})])
+    assert states(found) == {"units": "unavailable", "plan_inconsistent": "mismatch"}
+    assert ("units", eb.RANKS_MISSING, [0, 1]) in gaps(found) and hit(found)["keys"] == ["rows"]
+
+
+def test_an_update_whose_counts_disagree_is_not_summed():
+    rows = [*rank_rows(0, [note(8)]), *rank_rows(1, [note(8)])]
+    rows[1].update(microbatches=2, microbatches_noted=1)
+    found = everywhere(rows)
+    assert gaps(found) == [("units", eb.UNITS_UNKNOWN, None)] and found["launches"][0]["sums"]["rows"] is None
+
+
+# --- a lost record and a repeated one ----------------------------------------------------------------
+
+
+@pytest.mark.parametrize("lost", [(0,), (0, 1)], ids=["one rank", "both ranks"])
+def test_an_end_said_after_a_lost_step_proves_nothing_of_the_update_before_it(lost):
+    """Rank 0's update 1 is short and its pass went on in update 2, so the pass that ended by update 3 did not end there."""
+    full = [note(8)]
+    rows = [*rank_rows(0, full, [note(2)], full, ([note(8, B)], [A])), *rank_rows(1, full, full, full, ([note(8, B)], [A]))]
+    assert hit(everywhere(rows, (0, 1)))["step"] == 1
+    found = everywhere([row for row in rows if not (row["step"] == 2 and row["rank"] in lost)], (0, 1))
+    assert states(found)["units"] == "unavailable"
+    assert ("units", eb.PASS_UNKNOWN, None) in gaps(found)
+
+
+def test_a_repeated_step_counts_as_its_last_row_says_for_every_reader():
+    rows = [*rank_rows(0, *[[note(8)]] * 3), *rank_rows(1, *[[note(8)]] * 3)]
+    bare = {key: value for key, value in rows[4].items() if not key.startswith("batch_")}
+    rows.insert(5, bare)
+    result = judged(rows, (0, 1), whole=True)
+    assert result["categories"] == view(rows, (0, 1))["batch_plan"]["categories"]
+    assert gaps(result) == [("units", eb.RANKS_MISSING, [1])] and result["not_checked"][0]["step"] == 1
+
+
+# --- what a look costs and what is kept --------------------------------------------------------------
+
+
+class Sample:
+    """The hash of a rank's samples, counting how often two are compared."""
+
+    compared = 0
+
+    def __init__(self, value):
+        self.value = value
+
+    def __eq__(self, other):
+        Sample.compared += 1
+        return self.value == other.value
+
+    def __hash__(self):
+        return self.value
+
+
+def test_ranks_that_share_samples_are_found_in_one_pass_and_once_an_update(monkeypatch):
+    cell = {rank: ebr.Packet(0, 1, 8, None, "went_on", Sample(rank // 2 if rank < 4 else rank)) for rank in range(300)}
+    Sample.compared = 0
+    assert ebr._shared(cell) == [0, 1, 2, 3] and Sample.compared <= 2 * len(cell)
+    calls, original = [], ebr._shared
+    monkeypatch.setattr(ebr, "_shared", lambda cell: (calls.append(1), original(cell))[1])
+    judged([*rank_rows(0, *[[note(8)]] * 5), *rank_rows(1, *[[note(8)]] * 5)], (0, 1), whole=True)
+    assert len(calls) == 5
+
+
+class Fed:
+    """The ranks' updates fed as the judge feeds them (a rank that rolls back is judged again from its first record) to
+    one comparison kept from look to look, beside one made anew at each look."""
+
+    def __init__(self, count=2):
+        self.rows = {rank: [] for rank in range(count)}
+        self.ranks = {rank: ebr.RankBatches() for rank in self.rows}
+        self.generation = dict.fromkeys(self.rows, 0)
+        self.kept = ebr.BatchRanks()
+
+    def give(self, rows):
+        for row in rows:
+            rank, held = row["rank"], self.rows[row["rank"]]
+            held.append(row)
+            if len(held) > 1 and row["step"] <= max(one["step"] for one in held[:-1]):
+                self.ranks[rank] = ebr.of_records(held, evidence_records.resolve_attempts(held))[rank]
+                self.generation[rank] += 1
+            else:
+                self.ranks[rank].arrive(row)
+                self.ranks[rank].feed([row])
+
+    def look(self, ended=()):
+        sources = {rank: (self.generation[rank], held) for rank, held in self.ranks.items()}
+        result = self.kept.update(sources, ended)
+        assert result == ebr.BatchRanks().update(sources, ended)
+        return result
+
+    def waiting(self):
+        return sum(len(launch.cells) for launch in self.kept.launches.values())
+
+
+@pytest.mark.parametrize("scope", ["job", "rank"])
+@pytest.mark.parametrize("how", ["ended", "went on"])
+def test_an_update_no_rank_can_complete_any_more_is_not_looked_at_again(scope, how):
+    plan = {**JOB, "scope": scope}
+    fed = Fed()
+    fed.give([*rank_rows(0, *[[note(8)]] * 60, plan=plan), *rank_rows(1, *[[note(8)]] * 5, plan=plan)])
+    fed.look()
+    assert fed.waiting() >= 50
+    if how == "went on":
+        fed.give(rank_rows(1, *[[note(8)]] * 60, plan=plan)[55:])
+    ended = (1,) if how == "ended" else ()
+    found = fed.look(ended)
+    assert fed.waiting() <= 5
+    if scope == "job":
+        [gap] = found["not_checked"]
+        assert (gap["check"], gap["ranks"], gap["records"]) == (eb.RANKS_MISSING, [1], 55 if how == "ended" else 50)
+    assert fed.look(ended) == found
+
+
+def test_a_settled_gap_is_taken_back_when_the_rank_gives_the_update_after_all():
+    """A status can say a rank ended before the judge has listed its last part."""
+    fed, late = Fed(), rank_rows(1, *[[note(8)]] * 20)
+    fed.give([*rank_rows(0, *[[note(8)]] * 20), *late[:5]])
+    assert fed.look((1,))["not_checked"][0]["records"] == 15
+    assert states(fed.look())["units"] == "pending"
+    assert fed.look((1,))["not_checked"][0]["records"] == 15
+    for row in late[5:]:
+        fed.give([row])
+        fed.look((1,))
+    found = fed.look((0, 1))
+    assert states(found)["units"] == "matched" and found["launches"][0]["updates_compared"] == 20
+
+
+def test_an_update_is_settled_once_when_another_rank_s_newest_stands_open():
+    fed, plan = Fed(3), {**JOB, "rows": 24}
+    rows = {rank: rank_rows(rank, *[[note(8)]] * 10, plan=plan, world=3) for rank in range(3)}
+    fed.give([*rows[0], *rows[1][:3], *rows[2][:8]])
+    assert fed.look((1,))["not_checked"][0]["records"] == 7
+    fed.give(rows[2][8:])
+    assert fed.look((1,))["not_checked"][0]["records"] == 7
+
+
+@pytest.mark.parametrize("last", [A, None], ids=["open", "no pass"])
+@pytest.mark.parametrize("start", [3, 5, 12])
+def test_a_rank_that_comes_back_in_a_later_attempt_makes_the_rolled_back_updates_history(start, last):
+    """Rank 1 ends at step 4 while rank 0 goes on to step 19; both then resume from `start`, rank 1 first."""
+    second = {rank: rank_rows(rank, *[[note(8)]] * 4, launch="two", attempt=20 + rank, start=start) for rank in (0, 1)}
+    fed = Fed()
+    fed.give([*rank_rows(0, *[[note(8)]] * 20), *rank_rows(1, *[[note(8)]] * 4, [note(8, last)])])
+    assert fed.look((1,))["not_checked"][0]["records"] == 15
+    fed.give(second[1])
+    assert sum(gap["records"] for gap in fed.look()["not_checked"]) == max(start - 5, 0)
+    assert fed.waiting() <= 5
+    fed.give(second[0])
+    found = fed.look((0, 1))
+    assert [entry["updates_compared"] for entry in found["launches"]] == [min(start, 5), 4]
+
+
+@pytest.mark.parametrize("seed", range(40))
+def test_a_kept_comparison_is_the_one_made_anew_at_every_look(seed):
+    """Two or three ranks with holes, short tails, ends said and taken back, and later attempts, in a random order of
+    looks."""
+    pick, count = random.Random(seed), 2 + seed % 2
+    fed, gone = Fed(count), set()
+    step, launch, fresh = dict.fromkeys(fed.rows, 0), dict.fromkeys(fed.rows, 0), dict.fromkeys(fed.rows, True)
+    for _ in range(60):
+        rank = pick.randrange(count)
+        for _ in range(pick.randrange(1, 6)):
+            if pick.random() < .1:
+                step[rank] += 1
+            if pick.random() < .04:
+                launch[rank], fresh[rank], step[rank] = launch[rank] + 1, True, max(0, step[rank] - pick.randrange(6))
+            row = rank_rows(rank, [note(pick.choice((8, 8, 8, 5)), pick.choice((A, A, B)), end=pick.random() < .1)],
+                            plan={**JOB, "rows": 8 * count}, world=count, start=step[rank], launch=f"n{launch[rank]}",
+                            attempt=100 * launch[rank] + rank)[0]
+            if not fresh[rank]:
+                del row["batch_plan"]
+            fresh[rank], step[rank] = False, step[rank] + 1
+            fed.give([row])
+        if pick.random() < .3:
+            gone ^= {pick.randrange(count)}
+        fed.look(gone)
+
+
+def test_what_is_kept_of_an_update_is_small_and_nothing_with_one_rank():
+    alone = ebr.RankBatches()
+    rows = rank_rows(0, *[[note(8)]] * 50, plan={"microbatches": 1, "rows": 8}, world=1)
+    for row in rows:
+        alone.arrive(row)
+    alone.feed(rows)
+    assert not alone.rows and not alone.held
+    held, plan = ebr.RankBatches(), bp.checked_plan(JOB)
+    first = rank_rows(0, [note(8)])[0]
+    tracemalloc.start()
+    try:
+        before = tracemalloc.get_traced_memory()[0]
+        for step in range(5000):
+            row = {**first, "step": step, "data": {"batch_hash": f"{step:016x}"},
+                   "batch_units": {"plan": bp.digest(plan), "groups": [note(8)]}}
+            if step:
+                del row["batch_plan"]
+            held.arrive(row)
+            held.feed([row])
+        del row
+        kept = tracemalloc.get_traced_memory()[0] - before
+    finally:
+        tracemalloc.stop()
+    assert kept / 5000 < 40, kept / 5000
 
 
 # --- two processes ---------------------------------------------------------------------------------

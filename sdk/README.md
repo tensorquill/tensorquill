@@ -366,7 +366,7 @@ Every key is optional but one combination: `tail` is required when `microbatches
 | `updates` | **Attempted** optimizer updates of the whole run, a resume's earlier ones included. A skipped update (a loss scaler's, for example) is an attempted one |
 | `scope` | `rank` (default): `rows` and `examples` are each rank's. `job`: they are the sum over all ranks |
 
-The kind has four categories, each judged by itself: `grouping` (microbatches), `units` (rows and examples), `total_updates` and `plan_inconsistent` (the progress restored is already past the plan). One step can have an incident of each.
+The kind has four categories, each judged by itself: `grouping` (microbatches), `units` (rows and examples), `total_updates` and `plan_inconsistent` (the progress restored is already past the plan, or the ranks of one launch declared different plans). One step can have an incident of each.
 
 **What a microbatch holds.** Rows are read from the shape of a two-dimensional `input_ids`. Without one, the number of sample indices stands for the rows only with PyTorch's default collation over a map-style dataset, where one index is one row. With packing, filtering, or a collator of your own, say it: `s.data(batch=batch, batch_units={"rows": 4, "examples": 11})`. A packed or padding-free batch of shape `(1, N)` is one physical row, so declare `rows` in packed rows, or say the rows and examples yourself. Examples are never inferred. Indices are kept as a count of their own, and include the ones a `DistributedSampler` repeats to even out the ranks. Tokens (input, padding and supervised) are added up beside them and compared with nothing.
 
@@ -375,9 +375,13 @@ The kind has four categories, each judged by itself: `grouping` (microbatches), 
 **What a plan does not cover.**
 
 - `drop` accepts a leftover group on the same proof. Whether the loop cleared its gradients is not observed: the Hugging Face Trainer over a stream with no length neither steps on the leftover nor clears it, so declare `flush` there and the next update reads as a mismatch.
+- Microbatches trained after the last `step()` are in no record. A loop that never steps on its last leftover shows it only through `updates`, or once another pass begins.
+- Updates are counted by step number, and a step done again after a rollback counts once. `start_step` is the number of updates already done. A loop that counts from 1 is recognised when the run's own first attempt is there; with a new run id, give `start_step` the updates done, not the next number.
+- A step number that was passed over leaves the total open. The updates that were recorded are still compared.
+- A watched loader notes a batch when it is drawn, so it must be the outermost one, which the loop itself draws from. With a prefetcher around it that draws on a thread of its own, the update's microbatches read as unknown. One that draws ahead on the loop's own thread cannot be seen, and its updates can read as mismatches.
 - One plan holds one `microbatches` value, so a schedule that changes it during the run reads as a mismatch.
 - A streaming loader with several workers can give short batches before its pass ends, one from each worker. An update with such a batch did hold fewer rows than planned, and is reported.
-- With `scope: "job"` every rank must train on its own samples. Ranks that read the same ones (tensor or sequence parallel groups) are recognised by their batch hash, and the job's units are then reported as not compared. Use `rank` there. Without a watched loader there is no hash to tell them by.
+- With `scope: "job"` the ranks are joined by the launch that the process group gives them; ranks started without one read as not compared. The launch is read in the background and never waited for, so a job that closes within moments of its first update may read the same. Every rank must train on its own samples. Ranks that read the same ones (tensor or sequence parallel groups) are recognised by their batch hash, and the job's units are then reported as not compared. Use `rank` there. Without sample indices (a stream that gives none, or a loop with neither a watched loader nor indices handed to `s.data`) there is no hash to tell them by, and the sum counts every rank's rows as given.
 
 **States.** Under `batch_plan.categories` each category is one of:
 

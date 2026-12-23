@@ -1533,6 +1533,7 @@ class Judge:
         self.remake: set[str] = set()
         self.looks = 0
         self.batch_waits: dict[str, set[int]] = {}
+        self.end_waits: set[str] = set()
         self._said: dict[Any, str] = {}
         self._stop: threading.Event | None = None
 
@@ -1580,8 +1581,7 @@ class Judge:
             if self.looks == 0 and run not in self.dirty and not self._object_covers_reports(run, run_folder):
                 self.dirty.add(run)
             ended = False
-            if run in self.runs or run in self.batch_waits or any(
-                    state.waits_end for (named, _), state in self.ranks.items() if named == run):
+            if run in self.runs or run in self.batch_waits or run in self.end_waits:
                 try:
                     ended = self._ends(run, run_folder)
                 except _Stopped:
@@ -1608,9 +1608,9 @@ class Judge:
         run is never let go with its planned total unreported."""
         status = _ev_status.read_watchdog(run_folder / "watchdog.json") if self.statuses else None
         reported = True
-        for (named, rank), state in list(self.ranks.items()):
-            if named != run or not state.waits_end:
-                continue
+        waiting = [(rank, state) for (named, rank), state in self.ranks.items()
+                   if named == run and state.waits_end] if run in self.end_waits else []
+        for rank, state in waiting:
             try:
                 reported = self._reported_at_end(run, rank, run_folder / f"rank={rank}", state, status) and reported
             except _Stopped:
@@ -1620,6 +1620,8 @@ class Judge:
                 reported = False
                 self._say(("rank", run, rank), f"run {run} rank {rank}: {type(error).__name__}: {error}; judged"
                           " again from its first part at the next look")
+        if not any(state.waits_end for _, state in waiting):
+            self.end_waits.discard(run)
         over = self._ended(run_folder, status)
         if run in self.batch_waits and self.batch_waits[run] != over:
             self.dirty.add(run)
@@ -1662,6 +1664,7 @@ class Judge:
         with them."""
         del self.runs[run]
         self.batch_waits.pop(run, None)
+        self.end_waits.discard(run)
         released: set[int] = set()
         for (named, rank), state in self.ranks.items():
             if named != run:
@@ -1699,6 +1702,8 @@ class Judge:
             ):
                 state.skipped, state.skipped_at = set(names), tuple(look["stored"])
                 state.waits_end = _waits_for_end(look["report"])
+                if state.waits_end:
+                    self.end_waits.add(run)
                 return False
         for name in [name for name in state.bad if name not in names]:
             del state.bad[name]
@@ -1868,6 +1873,8 @@ class Judge:
                       f" {error}); tried again at the next look")
             return
         self._said.pop(("evidence", run, rank), None)
+        if state.waits_end:
+            self.end_waits.add(run)
         if made is None:
             state.pending = False
             return
@@ -2153,6 +2160,7 @@ class _Whole:
     def __init__(self, rank: int) -> None:
         self.rank = rank
         self.slim: list[dict[str, Any]] = []
+        self.planned = False
         self.firsts: dict[Any, dict[str, Any]] = {}
         self.cross = RankCross(rank)
 
@@ -2171,8 +2179,10 @@ class _Whole:
             for packet in _ev_loss.distributed([record]):
                 self.slim.append({"run_id": packet["run_id"], "rank": rank, "attempt": key[1], "step": step,
                                   "loss_weighting": packet})
-            if _ev_batch_ranks.carries(record):
-                self.slim.append({"run_id": record.get("run_id"), "rank": rank, **_ev_batch_ranks.slim(record), "attempt": key[1]})
+            self.planned = self.planned or _ev_batch_ranks.carries(record)
+            if self.planned:
+                self.slim.append({"run_id": record.get("run_id"), "rank": rank, "attempt": key[1], "step": step,
+                                  "batch_plan": _ev_batch_ranks.slim(record)})
             batch = _hashed(record)
             if batch is not None:
                 self.slim.append(batch)
@@ -2191,7 +2201,7 @@ class _Whole:
     def finish(self) -> RankCross:
         resolved = _ev_records.resolve_attempts(self.slim)
         self.cross.weighting = [r["loss_weighting"] for r in resolved if "loss_weighting" in r]
-        self.cross.batches.feed(_ev_batch_ranks.counted(r for r in resolved if _ev_batch_ranks.carries(r)))
+        self.cross.batches.feed(_ev_batch_ranks.counted(r["batch_plan"] for r in resolved if "batch_plan" in r))
         self.cross.hashed.extend(_hashed_steps(resolved).get(self.rank, []))
         self.cross.note_unread(resolved, "data_json")
         self.slim, self.firsts = [], {}

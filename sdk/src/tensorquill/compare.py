@@ -216,9 +216,10 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has a manifest and no records yet: nothing to compare")
     key = rank if rank is not None and rank in files else min(files)
     path = files[key]
+    ended = read_end_marker(path)
     records, unfinished = _read_local(path)
     if rank is None and len(files) > 1:
-        return _open_local_all_ranks(run, files, path, records, unfinished)
+        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended)
     extra = [Path(more) for more in ((run.get("more_files") or {}).get(key) or ())]
     own, torn = list(records), unfinished
     seen = {_record_key(record) for record in records} if extra else set()
@@ -236,13 +237,12 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
     ranks = sorted(set(files) | set(held))
     if rank is None and (len(ranks) > 1 or _world_over_cap(run.get("manifest"))
                          or any(n not in ranks for n in range(_world_size(run.get("manifest"))))):
-        return _open_local_all_ranks(run, files, path, records, unfinished)
+        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended)
     picked = rank if rank in held else held[0] if held and (rank is None or len(ranks) == 1) else None
     if picked is None:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank} here: it has rank{'s' if len(ranks) != 1 else ''} "
                                    f"{', '.join(map(str, ranks))}")
     records = [r for r in own if _rank_of(r) == picked]
-    ended = read_end_marker(path)
     evidence = _build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     every = [str(path), *map(str, extra)] if extra else None
@@ -269,7 +269,7 @@ def _all_ranks_run(combined: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], first: Path,
-                          records: list[dict[str, Any]], unfinished: bool, *,
+                          records: list[dict[str, Any]], unfinished: bool, *, ended: Mapping[str, Any] | None = None,
                           unknown_ranks: Mapping[int, str] | None = None,
                           rows_read: dict[str, Any] | None = None) -> dict[str, Any]:
     """Every rank of a run kept as local files: each rank judged here by `build_evidence`, as
@@ -278,7 +278,8 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     run manifest's `world_size`: a rank named by a file or counted by the world size that no
     file holds a record of is unknown, with why. A file other than `first` that cannot be read
     now leaves its rank unknown as not read, and `unknown_ranks` are ranks the caller kept out,
-    with why. `rows_read`, when given, is handed each judged rank's records (`rank_records`) and end marker
+    with why. `ended` is `first`'s end marker, read before its records as every other file's is here: a run that closes
+    in between is still open. `rows_read`, when given, is handed each judged rank's records (`rank_records`) and end marker
     (`run_ends`), and the ranks whose file could not be read, with why (`unread_ranks`)."""
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES
@@ -295,8 +296,10 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     seen: dict[int, set[str]] = {}
     per_file: dict[int, dict[str, list[dict[str, Any]]]] = {}
     unread: dict[str, OSError] = {}
+    ends: dict[str, Mapping[str, Any]] = {}
     for path in [first, *(files[n] for n in sorted(files) if files[n] != first),
                  *(Path(p) for p in more_of if Path(p) not in files.values())]:
+        ends[str(path)] = ended if path == first and ended is not None else read_end_marker(path)
         try:
             found, torn = (records, unfinished) if path == first else _read_local(path)
         except OSError as error:
@@ -348,7 +351,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
             by_rank[number], orders_said[number] = _across_files(list(files_of.values()), [Path(p).name for p in files_of])
     per_rank = {}
     for number, own in sorted(by_rank.items()):
-        end = read_end_marker(Path(paths[number]))
+        end = ends[paths[number]]
         per_rank[number] = {**_build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end),
                             "last_step": _last_step(own), "run_end": end}
     combined = combine_rank_evidence(per_rank, unknown_ranks=unknown,
@@ -393,7 +396,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
     from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
     from .evidence_status import _report_evidence, read_server_report, read_status_once, read_watchdog
     from .evidence_thresholds import applied_thresholds
-    from .evidence_rank import build_evidence
+    from .evidence_batch import STILL_OPEN, ended_entry
+    from .evidence_rank import _build_evidence
     from .evidence_records import load_records
 
     folder = Path(run["path"])
@@ -423,6 +427,7 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
             f"`python -m tensorquill compare` does")
     else:
         applied = applied_thresholds(look["report"]) if isinstance(look.get("report"), Mapping) else {}
+        end = ended_entry(read_status_once(folder / "watchdog.json"), picked) or STILL_OPEN
         try:
             records = load_records(folder, rank=picked, all_attempts=True)
         except MalformedRecordError:
@@ -434,8 +439,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
             return _unread_store_rank(run, folder, folders, picked,
                                       f"{look['state']}: {look['reason']}; its parts hold no record")
         looked = read_status_once(folder / "watchdog.json")
-        evidence = build_evidence(records, watchdog=looked if looked is not None else folder / "watchdog.json",
-                                  run_manifest=run.get("manifest") or {}, **applied)
+        evidence = _build_evidence(records, None, watchdog=looked if looked is not None else folder / "watchdog.json",
+                                   run_manifest=run.get("manifest") or {}, end=end, **applied)
         last = _last_step(records)
         judged = ("the Python detectors, here, on the stored parts, with "
                   + ("the thresholds the server's last report applied" if applied else "the default thresholds")
@@ -1144,7 +1149,7 @@ _WHERE_LISTS = ("overloaded", "dead", "parameters", "modules", "layers", "gradie
 def incident_where(incident: Mapping[str, Any]) -> dict[str, Any]:
     """What an incident names: the MoE layer and router with its experts, and the parameters,
     modules, layers, gradients or experts. For the run's own kinds: the collective and its
-    process group, how a stall stopped (`assessment`), the ranks, the ranks missing (never
+    process group, how a stall stopped (`assessment`), the `category` of a batch plan, the ranks, the ranks missing (never
     connected, or not in the stuck collective) and the invariants violated. For an activation
     mismatch the group of ranks compared and the blocks whose outputs differ; for a routing
     entropy collapse of more than one router, every router besides the first; for a replica drift
@@ -1162,6 +1167,8 @@ def incident_where(incident: Mapping[str, Any]) -> dict[str, Any]:
                 where[key] = value
     if kind in _STALL_KINDS and incident.get("assessment") is not None:
         where["assessment"] = incident["assessment"]
+    if kind == "batch_plan_mismatch" and incident.get("category") is not None:
+        where["category"] = incident["category"]
     group_shown = kind == "replica_activation_mismatch" or (kind == "replica_drift" and incident.get("source") is not None)
     if group_shown and isinstance(incident.get("group"), list):
         where["group"] = list(incident["group"])
@@ -1589,7 +1596,7 @@ def _where_text(where: Mapping[str, Any]) -> str:
     if "layer" in where or "router" in where:
         parts.append(" ".join(str(x) for x in (f"layer {where['layer']}" if "layer" in where else None,
                                                f"router {where['router']}" if "router" in where else None) if x))
-    for key in ("collective", "group", "assessment"):
+    for key in ("collective", "group", "assessment", "category"):
         if where.get(key) is not None:
             value = where[key]
             parts.append(f"{key} {', '.join(map(str, value)) if isinstance(value, list) else value}")

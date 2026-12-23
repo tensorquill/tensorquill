@@ -1559,8 +1559,13 @@ class _StepAccount:
         if s._resume_position is not None and not s._steps_committed:
             self.pending_amp["resume_position"] = s._resume_position
         if s._batch_plan is not None:
+            elsewhere = s._batch_plan.drawn_elsewhere()
             self.pending_amp = {**self.pending_amp, **s._batch_plan.step(
-                s._data_step.groups if s._data_step is not None else None, current, not s._steps_committed)}
+                s._data_step.groups if s._data_step is not None and not elsewhere else None, current,
+                not s._steps_committed)}
+            if elsewhere and microbatches is None:
+                self.pending_amp.pop(_MICROBATCHES, None)
+                self.pending_amp[_MICROBATCHES_NOTED] = counted
         if s._training_loss is not None:
             name, value, count, log = s._training_loss
             self.pending_amp.update(loss_name=name, loss_value=value, loss_contributions=count, loss_log=log)
@@ -1637,6 +1642,8 @@ class _StepAccount:
         lost = s._take_back_locked(self._reset_on_take_back)
         if s._data_step is not None:
             s._data_step = DataStep()
+        if s._batch_plan is not None:
+            s._batch_plan.take_back(s._next_step)
         s._pending_data_wait, s._paused_seconds, s._last_step_clock = 0.0, 0.0, None
         failed = []
         try:

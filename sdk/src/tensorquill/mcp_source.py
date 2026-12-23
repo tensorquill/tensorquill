@@ -267,14 +267,18 @@ class Source:
         return self._kept[("capture", path)][0]
 
     def capture_evidence(self, path: Path, rank: int) -> dict[str, Any]:
+        end = self._capture_end(path)
         records, _ = self.capture(path)
-        return self._capture_evidence(path, rank, records)
+        return self._capture_evidence(path, rank, records, end)
 
-    def _capture_evidence(self, path: Path, rank: int, records: list[dict[str, Any]]) -> dict[str, Any]:
-        """One rank's evidence from `records`, the capture's records as last read: an answer that
-        also says something of the records themselves reads them once and builds from those."""
+    def _capture_end(self, path: Path) -> dict[str, Any] | None:
+        """The capture's end marker, read before its records: a run that closes in between is still open."""
+        return read_end_marker(path) if is_records_path(path) else None
 
-        end = read_end_marker(path) if is_records_path(path) else None
+    def _capture_evidence(self, path: Path, rank: int, records: list[dict[str, Any]],
+                          end: dict[str, Any] | None) -> dict[str, Any]:
+        """One rank's evidence from `records`, the capture's records as last read, and `end`, read before them: an
+        answer that also says something of the records themselves reads them once and builds from those."""
 
         def build() -> dict[str, Any]:
             try:
@@ -400,10 +404,11 @@ class Source:
         kind, where, own_rank = self.locate()
         source: dict[str, Any] = {"path": str(self.path), "kind": kind}
         if kind == "capture":
+            end = self._capture_end(where)
             records, skipped = self.capture(where)
             ranks = sorted({_rank_of(r) for r in records})
             picked = _pick_rank(rank, None, ranks, f"the capture {where}")
-            evidence = self._capture_evidence(where, picked, records)
+            evidence = self._capture_evidence(where, picked, records, end)
             source["rank"] = picked
             written = [r for r in records if _rank_of(r) == picked and _step_of(r) is not None and not is_scalar_record(r)]
             current = resolve_attempts(written)

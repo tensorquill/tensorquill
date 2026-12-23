@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import numbers
 import operator
+import threading
 from collections.abc import Mapping
 from typing import Any
 
@@ -29,8 +31,9 @@ MAX_COUNT = 2**63 - 1
 
 
 def whole(value: Any) -> int | None:
-    """`value` as an int when it is a whole number that is not a bool and fits 63 bits, else None."""
-    if isinstance(value, bool):
+    """`value` as an int when it is a whole number that is not a bool and fits 63 bits, else None. A tensor is none, of
+    one element too, and is not read: that would wait for its device."""
+    if isinstance(value, bool) or not isinstance(value, numbers.Integral):
         return None
     try:
         number = operator.index(value)
@@ -91,13 +94,14 @@ def rows_of(batch: Any) -> int | None:
 
 def one_row_an_index(loader: Any) -> bool:
     """Whether each sample index a loader draws is known to become one row of its batch: PyTorch's `default_collate`
-    over a map-style dataset that is fetched one index at a time. A dataset with a `__getitems__` of its own may give
+    over a map-style dataset that is fetched one index at a time, by its own `DataLoader` and no subclass, which may
+    draw several index batches for each batch it gives. A dataset with a `__getitems__` of its own may give
     another number of samples, so it is not known there; `Subset` hands its indices on, so the dataset it wraps is
     asked. Any other collate may filter, pack or cut up its samples."""
     try:
         from torch.utils.data import DataLoader, IterableDataset, Subset, default_collate
 
-        if not isinstance(loader, DataLoader) or loader.collate_fn is not default_collate or loader.batch_sampler is None:
+        if type(loader) is not DataLoader or loader.collate_fn is not default_collate or loader.batch_sampler is None:
             return False
         dataset = loader.dataset
         while type(dataset) is Subset:
@@ -150,6 +154,8 @@ def noted(units: Any, *, indices: Any, batch: Any, epoch: Any) -> tuple[BatchNot
     else:
         number = whole(epoch)
         note = BatchNote(None if number is None else f"epoch:{number}")
+        if epoch is not None and number is None:
+            wrong = f"epoch must be a whole number, not {type(epoch).__name__}"
         if units is not None and not isinstance(units, Mapping):
             wrong = f"batch_units must be a mapping, not {type(units).__name__}"
         elif units is not None:
@@ -186,8 +192,9 @@ def _sum(held: int | None, more: int | None) -> int | None:
 
 
 def add_note(groups: list[dict[str, Any]], note: BatchNote) -> None:
-    """Count one training microbatch into a step's groups, a new group where its pass is another one."""
-    if groups and groups[-1]["pass"] == note.pass_key:
+    """Count one training microbatch into a step's groups, a new group where its pass is another one, or has no name
+    and the one before it ended."""
+    if groups and groups[-1]["pass"] == note.pass_key and not (note.pass_key is None and "end" in groups[-1]):
         group = groups[-1]
         group["n"] += 1
         for unit in (*UNITS, "indices"):
@@ -210,6 +217,8 @@ class SessionPlan:
         self.passes = 0
         self.last_pass: str | None = None
         self.ended: list[str] = []
+        self.said: tuple[int | None, list[str]] = (None, [])
+        self.drawn_on: list[int] = []
         self.at: int | None = None
         self.launch_written = False
         self.warned = False
@@ -217,6 +226,18 @@ class SessionPlan:
     def new_pass(self) -> str:
         self.passes += 1
         return f"loader:{self.passes}"
+
+    def drawn(self) -> None:
+        """A training microbatch was noted on this thread."""
+        if self.drawn_on[-1:] != [threading.get_ident()]:
+            self.drawn_on.append(threading.get_ident())
+
+    def drawn_elsewhere(self) -> bool:
+        """Whether another thread than this one, which ends the step, drew microbatches since the step before, or drew
+        the newest: they were noted when drawn, so which update they trained is not known."""
+        elsewhere = any(thread != threading.get_ident() for thread in self.drawn_on)
+        self.drawn_on = self.drawn_on[-1:]
+        return elsewhere
 
     def pass_ended(self, key: str, groups: list[dict[str, Any]] | None) -> None:
         """A pass's loader said it is exhausted: on the step in progress when its last microbatch is there, else named
@@ -231,6 +252,7 @@ class SessionPlan:
     def step(self, groups: list[dict[str, Any]] | None, current: int, first: bool) -> dict[str, Any]:
         """The record keys of the step being committed."""
         units: dict[str, Any] = {"plan": self.digest, "groups": groups or []}
+        self.said = (current, self.ended)
         if self.ended:
             units["ended"], self.ended = self.ended, []
         keys: dict[str, Any] = {"batch_units": units}
@@ -239,3 +261,9 @@ class SessionPlan:
             keys["batch_plan"] = {"v": 1, "digest": self.digest, "plan": self.plan, "world_size": self.world_size,
                                   "completed": self.completed}
         return keys
+
+    def take_back(self, step: int) -> None:
+        """The record of `step` is not written: the next one names the ended passes it named."""
+        if self.said[0] == step:
+            self.ended = [*self.said[1], *self.ended]
+            self.said = (None, [])

@@ -5,9 +5,11 @@ import time
 
 import pytest
 import torch
+import torch._dynamo.testing
 from torch.utils.data import DataLoader, Dataset, DistributedSampler, IterableDataset, Subset
 
 import tensorquill as tq
+from tensorquill.evidence_rank import RankJudge
 
 KIND = "batch_plan_mismatch"
 
@@ -351,3 +353,47 @@ def test_a_plan_with_fewer_rows_than_microbatches_is_kept(tmp_path):
     loop.update()
     evidence = loop.close()
     assert states(evidence)["units"] == states(evidence)["grouping"] == "matched"
+
+
+def test_a_file_cut_inside_a_record_waits_and_is_never_a_shortfall(tmp_path):
+    loop = Loop(tmp_path / "cut.jsonl", {"microbatches": 1, "updates": 4})
+    loop.epoch(loop.session.watch_loader(DataLoader(Items(4))), 1, "flush")
+    loop.close()
+    whole = loop.path.read_bytes()
+    assert tq.build_evidence(loop.path)["batch_plan"]["categories"]["total_updates"]["state"] == "matched"
+    loop.path.write_bytes(whole[:whole.rstrip().rfind(b"\n") + 40])
+    cut = tq.build_evidence(loop.path)
+    assert cut["batch_plan"]["categories"]["total_updates"]["state"] != "matched"
+    assert not [i for i in cut["incidents"] if i["kind"] == KIND], "the end names a step the file no longer holds"
+
+
+def test_records_given_in_parts_say_what_the_whole_says(tmp_path):
+    loop = Loop(tmp_path / "parts.jsonl", {"microbatches": 2, "tail": "flush", "rows": 2, "updates": 5})
+    for _ in range(2):
+        loop.epoch(loop.session.watch_loader(DataLoader(Items(5))), 2, "flush")
+    loop.close()
+    records = tq.load_records(loop.path)
+    whole = tq.build_evidence(records)
+    for size in (1, 2, 4):
+        judge = RankJudge()
+        for at in range(0, len(records), size):
+            judge.feed(records[at:at + size])
+        assert judge.evidence() == whole, size
+
+
+def test_a_plan_adds_no_recompile_and_no_graph_break(tmp_path):
+    model = torch.nn.Sequential(torch.nn.Linear(2, 4), torch.nn.Linear(4, 1))
+    session = tq.init(model, sink=tq.JsonlSink(tmp_path / "compiled.jsonl"), run_id="compiled", every=2, quiet=True, system=False,
+                      batch_plan={"microbatches": 2, "tail": "flush", "rows": 8}, auto_step=False)
+    counts = torch._dynamo.testing.CompileCounter()
+    model.compile(backend=counts, fullgraph=True)
+    with torch._dynamo.config.patch(error_on_recompile=True):
+        for _ in range(2):
+            for number, batch in enumerate(session.watch_loader(DataLoader(Items(16), batch_size=4))):
+                model(batch).sum().backward()
+                if number % 2:
+                    session.step()
+    session.close()
+    assert counts.frame_count == 1
+    check = tq.build_evidence(tmp_path / "compiled.jsonl")
+    assert states(check)["grouping"] == states(check)["units"] == "matched"

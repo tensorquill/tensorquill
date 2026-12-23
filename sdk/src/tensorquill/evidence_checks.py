@@ -608,7 +608,7 @@ def checked_counts(evidence: Mapping[str, Any]) -> dict[str, Any] | None:
     Of the checked kinds, `not_enough_history` counts those whose rule is still warming up,
     named under `not_enough_history_kinds`, and `history_not_stated` those whose entry does
     not say (a file from before `enough_history`). None for evidence without the key.
-    `kinds` is every kind this version knows (35)."""
+    `kinds` is every kind this version knows."""
     checks = evidence.get("kind_checks")
     if not isinstance(checks, Mapping):
         return None
@@ -662,8 +662,8 @@ def _reported_kinds(evidence: Mapping[str, Any]) -> set[Any]:
 
 
 def checked_line(evidence: Mapping[str, Any]) -> str | None:
-    """`3 of 43 kinds checked, 1 of them without enough history yet (grad_spike 3 of 13
-    records), 40 not configured`, and `, N unavailable (...)` when any is, for the summary; None for
+    """`3 of 44 kinds checked, 1 of them without enough history yet (grad_spike 3 of 13
+    records), 41 not configured`, and `, N unavailable (...)` when any is, for the summary; None for
     evidence that does not say what was checked. The part about history is there only when a
     checked kind is still warming up, or when the file does not say. A warming-up kind that
     is among the incidents is marked "but reported by a faster rule", so the line is not read

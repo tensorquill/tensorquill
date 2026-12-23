@@ -15,6 +15,7 @@ nor `evidence` at its top: `evidence` imports `runs` at its top.
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Iterable, Mapping
@@ -175,6 +176,9 @@ def _local_row_of(run: Mapping[str, Any], known: Mapping[str, Any] | None) -> di
         state = max((state, "unknown"), key=RUN_STATES.index)
         said.append(f"{Path(look['path']).name} was written before the run ended, so its batch plan is not judged to the "
                     f"end. Write it again with python -m tensorquill {records}")
+    if _ranks_not_compared({rank: evidence}):
+        state = max((state, "unknown"), key=RUN_STATES.index)
+        said.append(_PLAN_NOT_COMPARED)
     row["evidence"] = {
         "state": look["state"], "rank": rank, "path": look["path"],
         **({"detail": "; ".join(said)} if said else {}),
@@ -248,6 +252,29 @@ def _written_before_the_end(evidence: Mapping[str, Any], end: Mapping[str, Any])
     return end.get("state") in ("closed", "capture_stopped") and isinstance(categories, Mapping) and any(
         isinstance(found, Mapping) and found.get("state") == "pending" and found.get("waits_for") in (
             INCOMPLETE, PASS_UNKNOWN) for found in categories.values())
+
+
+def _ranks_not_compared(per_rank: Mapping[int, Mapping[str, Any]]) -> bool:
+    """Whether the ranks' evidence leaves open what only a comparison of their batch plans can tell (`BatchRanks`), which
+    a listing does not make: it reads no records. Nothing is open where every rank's plan is its own, the ranks of one
+    launch all declare the same, and none is missing. One rank's file alone is open only for a plan of the whole job."""
+    from .evidence_batch import RANKS_MISSING
+
+    blocks = [block for own in per_rank.values() if isinstance(block := own.get("batch_plan"), Mapping)
+              and block.get("plan") is not None and block.get("world_size") != 1]
+    if any(isinstance(found, Mapping) and found.get("waits_for") == RANKS_MISSING for block in blocks
+           if isinstance(block.get("categories"), Mapping) for found in block["categories"].values()):
+        return True
+    if not blocks or len(per_rank) == 1:
+        return False
+    declared = {json.dumps([block.get(key) for key in ("plan", "plans", "world_size", "launch")], sort_keys=True, default=str)
+                for block in blocks}
+    return (len(declared) > 1 or len(blocks) != len(per_rank) or blocks[0].get("launch") is None
+            or blocks[0].get("world_size") != len(per_rank))
+
+
+_PLAN_NOT_COMPARED = ("the ranks' batch plans were not compared with one another, so the run is not listed as healthy "
+                      "(python -m tensorquill compare compares them)")
 
 
 def _several_run_ids_row(several: list[Mapping[str, Any]], row: dict[str, Any]) -> dict[str, Any]:
@@ -536,6 +563,9 @@ def _local_all_ranks_row(files: Mapping[int, Path], row: dict[str, Any], known: 
         notes.append(f"the evidence file{'s' if len(before_end) != 1 else ''} of {ranks(before_end)} "
                      f"{'were' if len(before_end) != 1 else 'was'} written before the run ended, so the batch plan is not "
                      "judged to the end there and the run is not listed as healthy")
+    if _ranks_not_compared(per_rank):
+        stated.append("unknown")
+        notes.append(_PLAN_NOT_COMPARED)
     shared_evidence = [evidence for _, evidence, _ in shared if evidence is not None]
     if not per_rank and not shared_evidence:
         if split and not no_evidence:

@@ -247,6 +247,22 @@ def test_a_restarted_judge_reports_a_rank_it_would_leave_alone(held, when):
     assert held.total()["state"] == "mismatch"
 
 
+def test_a_resumed_rank_is_not_judged_with_the_end_of_its_last_attempt(held):
+    plan = {**SHORT, "updates": 8}
+    first = rank_rows(0, *[[note()]] * 4, plan=plan, world=1)
+    held.part(first)
+    held.says(first)
+    held.judge.look()
+    held.says(first, ended=True)
+    held.judge.look()
+    assert held.total()["state"] == "mismatch"
+    second = rank_rows(0, *[[note()]] * 2, plan=plan, world=1, attempt=99, start=4)
+    held.part(second)
+    held.says(second)
+    held.judge.look()
+    assert report(held.folder)["last_step"] == 5 and held.total()["state"] == "pending"
+
+
 def test_a_stopped_capture_is_never_a_clean_end(held):
     held.part(ROWS)
     held.says(ROWS, state="capture_stopped", capture_stopped={"reason": "queue_full", "last_step": 3})
@@ -268,3 +284,21 @@ def test_a_run_without_a_plan_is_read_and_reported_as_before(held):
     assert held.reads == []
     held.judge.look()
     assert len(held.reads) == 1
+
+
+def test_a_look_goes_through_no_rank_of_the_runs_without_a_plan(tmp_path):
+    class Ranks(dict):
+        walked = 0
+
+        def items(self):
+            Ranks.walked += 1
+            return super().items()
+
+    judge = jd.Judge(tmp_path, "127.0.0.1:1", "unused", log=lambda line: None)
+    judge.looks, judge.ranks = 1, Ranks()
+    for run in range(4):
+        (tmp_path / f"runs/bare-{run}/rank=0").mkdir(parents=True)
+        state = judge.ranks[(f"bare-{run}", 0)] = jd._Rank()
+        state.skipped = set()
+    judge.look()
+    assert Ranks.walked == 0

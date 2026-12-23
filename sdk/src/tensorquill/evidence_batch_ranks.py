@@ -18,8 +18,12 @@ parallel group) are not added up: `data.batch_hash` tells them, and a job's `uni
 from __future__ import annotations
 
 import copy
+import functools
+import hashlib
 import math
-from collections.abc import Iterable, Mapping
+from array import array
+from collections import Counter
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from typing import Any, NamedTuple
 
 from . import evidence_batch as _ev_batch
@@ -36,15 +40,15 @@ RANKS_REASON = "an update lacks a rank of the job, or the ranks' launch, world s
 
 class Packet(NamedTuple):
     """One update of one rank. `proof` is what is known of its pass there: `end` (it was exhausted), `went_on`,
-    `unknown`, `open` (a later record may say), or `none` (the update holds no training microbatch). `data` is the hash
-    of the samples the rank read for it."""
+    `unknown`, `open` (a later record may say), or `none` (the update holds no training microbatch). `data` stands for the
+    hash of the samples the rank read for it."""
 
     step: int
     microbatches: int | None
     rows: int | None
     examples: int | None
     proof: str
-    data: str | None = None
+    data: int | None = None
 
 
 def _read(record: Mapping[str, Any]) -> str | None:
@@ -55,8 +59,33 @@ def _read(record: Mapping[str, Any]) -> str | None:
 
 def _shared(cell: Mapping[int, Packet]) -> list[int]:
     """The ranks that read the same samples for an update, as those of one tensor or sequence parallel group do."""
-    read = [packet.data for packet in cell.values() if packet.data is not None]
-    return sorted(rank for rank, packet in cell.items() if packet.data is not None and read.count(packet.data) > 1)
+    read = Counter(packet.data for packet in cell.values() if packet.data is not None)
+    if len(read) == read.total():
+        return []
+    return sorted(rank for rank, packet in cell.items() if packet.data is not None and read[packet.data] > 1)
+
+
+class _Packed:
+    """One attempt's settled packets in the order they came, about 20 bytes each. They are kept for the whole run: when a
+    rank is judged again, the other ranks' updates are compared with its new ones."""
+
+    def __init__(self) -> None:
+        self.kinds: dict[tuple[Any, ...], int] = {}
+        self.steps, self.kind, self.data = array("q"), array("I"), array("Q")
+
+    def __len__(self) -> int:
+        return len(self.steps)
+
+    def append(self, packet: Packet) -> None:
+        self.steps.append(packet.step)
+        self.kind.append(self.kinds.setdefault((*packet[1:5], packet.data is not None), len(self.kinds)))
+        self.data.append(packet.data or 0)
+
+    def since(self, start: int) -> Iterator[Packet]:
+        kinds = list(self.kinds) if start < len(self) else []
+        for at in range(start, len(self)):
+            *facts, read = kinds[self.kind[at]]
+            yield Packet(self.steps[at], *facts, self.data[at] if read else None)
 
 
 def slim(record: Mapping[str, Any]) -> dict[str, Any]:
@@ -82,7 +111,7 @@ class RankBatches:
 
     def __init__(self) -> None:
         self.attempts: dict[Any, dict[str, Any]] = {}
-        self.rows: dict[Any, list[Packet]] = {}
+        self.rows: dict[Any, _Packed] = {}
         self.held: list[tuple[Packet, str | None, bool]] = []
         self.at: Any = None
         self.plan: dict[str, Any] | None = None
@@ -112,7 +141,9 @@ class RankBatches:
             units = _ev_batch.read_units(record)
             if units is None or self.plan is None or units["plan"] != self.plan["digest"]:
                 continue
-            self._settle(units)
+            if self.plan["world_size"] == 1:
+                continue
+            self._settle(units, step)
             self._take(record, step, units["groups"])
 
     def _take(self, record: Mapping[str, Any], step: int, groups: list[dict[str, Any]]) -> None:
@@ -123,16 +154,19 @@ class RankBatches:
         else:
             values = (sum(group["n"] for group in own), *(_ev_batch.unit_total(own, unit) for unit in UNITS))
         key = own[-1]["pass"] if own else None
+        read = _read(record)
         packet = Packet(step, *values, "none" if not own and noted == (stated or 0) else "unknown" if key is None else "open",
-                        _read(record))
+                        None if read is None else int.from_bytes(
+                            hashlib.blake2b(read.encode("utf-8", "surrogatepass"), digest_size=8).digest(), "big"))
         if packet.proof == "open":
             self.held.append((packet, key, any(group["end"] for group in own)))
         else:
-            self.rows.setdefault(self.at, []).append(packet)
+            self.rows.setdefault(self.at, _Packed()).append(packet)
 
-    def _settle(self, units: Mapping[str, Any] | None) -> None:
-        """What the next record says of the updates still open: their pass went on, ended, or nothing certain. None:
-        there is no next record in the attempt."""
+    def _settle(self, units: Mapping[str, Any] | None, step: int | None = None) -> None:
+        """What the next record, of `step`, says of the updates still open: their pass went on, ended, or nothing certain.
+        That it ended counts only from the very next step: in a step between them that was lost it may have gone on.
+        None: there is no next record in the attempt."""
         if not self.held or (units is not None and not units["groups"] and not units["ended"]):
             return
         passes = [group["pass"] for group in units["groups"]] if units is not None else []
@@ -140,14 +174,14 @@ class RankBatches:
         for packet, key, end in self.held:
             if key in passes:
                 proof = "went_on"
-            elif end or (units is not None and key in units["ended"]):
+            elif end or (units is not None and key in units["ended"] and step == packet.step + 1):
                 proof = "end"
-            elif passes or units is None:
+            elif passes or units is None or key in units["ended"]:
                 proof = "unknown"
             else:
                 kept.append((packet, key, end))
                 continue
-            self.rows.setdefault(self.at, []).append(packet._replace(proof=proof))
+            self.rows.setdefault(self.at, _Packed()).append(packet._replace(proof=proof))
         self.held = kept
 
     def open(self) -> list[Packet]:
@@ -211,8 +245,8 @@ class _Tally(NamedTuple):
     last: int | None = None
     sums: tuple[int | None, ...] = (0,) * len(SUMS)
 
-    def add(self, step: int, cell: Mapping[int, Packet]) -> "_Tally":
-        sums, shared = [], _shared(cell)
+    def add(self, step: int, cell: Mapping[int, Packet], shared: list[int]) -> "_Tally":
+        sums = []
         for held, unit in zip(self.sums, SUMS):
             values = [None if shared and unit in UNITS else getattr(packet, unit) for packet in cell.values()]
             sums.append(None if held is None or None in values else held + sum(values))
@@ -221,7 +255,9 @@ class _Tally(NamedTuple):
 
 
 class _Launch:
-    """The updates of one launch: those waiting for a rank, and what the whole ones came to."""
+    """The updates of one launch: those waiting for a rank, and what the settled ones came to. An update is settled once
+    every rank gave it, or once no rank that lacks it can give it any more: `lost` is the newest step settled so for
+    want of each rank."""
 
     def __init__(self) -> None:
         self.plans: dict[int, dict[str, Any]] = {}
@@ -230,6 +266,7 @@ class _Launch:
         self.touched: set[int] = set()
         self.found = _Found()
         self.replaced: float = math.inf
+        self.lost: dict[int, int] = {}
         self.tally = _Tally()
 
     def world(self) -> int | None:
@@ -250,10 +287,11 @@ class _Launch:
         agree = all(plan.get(key) == plans[0].get(key) for plan in plans for key in (*SUMS, "tail"))
         return {unit: plans[0][unit] for unit in UNITS if unit in plans[0]} if self.scope() == "job" and agree else None
 
-    def judge(self, found: _Found, launch: str, step: int, cell: Mapping[int, Packet], ended: set[int]) -> bool:
+    def judge(self, found: _Found, launch: str, step: int, cell: Mapping[int, Packet], shared: list[int],
+              ended: set[int]) -> bool:
         """One update that every rank gave, under a job's plan. False while it waits for more to be known of a pass."""
         planned = self.planned() or {}
-        if planned and (shared := _shared(cell)):
+        if planned and shared:
             found.gap("units", _ev_batch.UNITS_UNKNOWN, step, ranks=shared, units=planned)
             return True
         unknown = [unit for unit in planned if any(getattr(packet, unit) is None for packet in cell.values())]
@@ -286,7 +324,8 @@ class _Launch:
 
 class BatchRanks:
     """A run's comparison, given every rank's `RankBatches` at each look (`update`). What a look costs is what is new
-    and what still waits for a rank. A rank judged again from its first part (a new generation) starts it over."""
+    and what still waits for a rank. It starts over from what the ranks keep when a rank is judged again from its first
+    part (a new generation), and when an update settled for want of a rank may be given or is rolled back after all."""
 
     def __init__(self) -> None:
         self.launches: dict[tuple[str, int], _Launch] = {}
@@ -300,6 +339,15 @@ class BatchRanks:
             self.launches, self.given = {}, {}
         ranks = {rank: held for rank, (_, held) in sorted(sources.items()) if held is not None and held.attempts}
         keyed = {rank: held.keyed() for rank, held in ranks.items()}
+        if self._absorb(sources, ranks, keyed) or any(self._unsettled(key, launch, ranks, keyed, ended)
+                                                      for key, launch in self.launches.items() if launch.lost):
+            self.launches, self.given = {}, {}
+            self._absorb(sources, ranks, keyed)
+        return self._result(ranks, keyed, ended)
+
+    def _absorb(self, sources, ranks, keyed) -> bool:
+        """Take what is new of every rank. True when it holds an update that was settled for want of that rank."""
+        again = False
         for rank, held in ranks.items():
             offsets = self.given.setdefault(rank, (sources[rank][0], {}))[1]
             for attempt, key in keyed[rank].items():
@@ -309,26 +357,40 @@ class BatchRanks:
                 launch = self.launches.setdefault(key, _Launch())
                 launch.plans[rank], launch.firsts[rank] = facts["plan"], facts["first"]
                 launch.replaced = min(launch.replaced, held.replaced_from(attempt))
-                rows = held.rows.get(attempt, [])
-                for packet in rows[offsets.get(attempt, 0):]:
+                rows = held.rows.get(attempt)
+                if rows is None:
+                    continue
+                for packet in rows.since(offsets.get(attempt, 0)):
                     launch.cells.setdefault(packet.step, {})[rank] = packet
                     launch.touched.add(packet.step)
+                    again = again or packet.step <= launch.lost.get(rank, -1)
                 offsets[attempt] = len(rows)
-        return self._result(ranks, keyed, ended)
+        return again
 
-    def _gone(self, ranks, keyed, ended, rank, key, step) -> bool:
-        """Whether the rank can no longer give the step under this launch."""
-        if rank in ended or (ranks and all(other in ended for other in ranks)):
-            return True
-        for attempt, own in keyed.get(rank, {}).items():
-            if own == key:
-                return attempt != ranks[rank].newest_attempt() or ranks[rank].attempts[attempt]["newest"] > step
-        mine = {own for own in keyed.get(rank, {}).values()}
-        for others in keyed.values():
-            order = list(others.values())
-            if key in order and mine & set(order[order.index(key) + 1:]):
-                return True
-        return False
+    def _unsettled(self, key, launch, ranks, keyed, ended) -> bool:
+        gone_below = self._gone_below(ranks, keyed, ended, key)
+        return launch.replaced <= max(launch.lost.values()) or any(step >= gone_below(rank) for rank, step in launch.lost.items())
+
+    @staticmethod
+    def _gone_below(ranks, keyed, ended, key) -> Callable[[int], float]:
+        """For one launch: the step below which a rank can no longer give an update it has not given."""
+        @functools.cache
+        def later() -> set[tuple[str, int]]:
+            orders = [list(own.values()) for own in keyed.values()]
+            return {after for order in orders if key in order for after in order[order.index(key) + 1:]}
+
+        over = all(rank in ended for rank in ranks)
+
+        @functools.cache
+        def below(rank: int) -> float:
+            if over or rank in ended:
+                return math.inf
+            for attempt, own in keyed.get(rank, {}).items():
+                if own == key:
+                    return ranks[rank].attempts[attempt]["newest"] if attempt == ranks[rank].newest_attempt() else math.inf
+            return math.inf if later().intersection(keyed.get(rank, {}).values()) else -math.inf
+
+        return below
 
     def _result(self, ranks, keyed, ended) -> dict[str, Any] | None:
         found = _Found()
@@ -385,6 +447,7 @@ class BatchRanks:
         world, scope, planned = launch.world(), launch.scope(), launch.planned()
         judged = scope != "rank" and any(unit in plan["plan"] for plan in launch.plans.values() for unit in UNITS)
         tally = _Tally()
+        gone_below = self._gone_below(ranks, keyed, ended, key)
         digests: dict[str, list[int]] = {}
         for rank in sorted(launch.plans):
             digests.setdefault(launch.plans[rank]["digest"], []).append(rank)
@@ -400,20 +463,20 @@ class BatchRanks:
             for category in CATEGORIES if judged else CATEGORIES[1:]:
                 self._missing(found, category, step, False, max(len(launch.cells), 1), launch.plans)
         elif len(launch.plans) < world:
-            late = not any(self._gone(ranks, keyed, ended, rank, key, step) for rank in absent)
+            late = not any(step < gone_below(rank) for rank in absent)
             for category in CATEGORIES if judged else CATEGORIES[1:]:
                 self._missing(found, category, step, late, max(len(launch.cells), 1), absent)
         elif planned is None:
             if judged:
                 self._missing(found, "units", step, False, max(len(launch.cells), 1), launch.plans)
         else:
-            tally = self._updates(found, key, launch, world, judged, ranks, keyed, ended)
+            tally = self._updates(found, key, launch, world, judged, ranks, keyed, ended, gone_below)
         return {"launch": name, "world_size": world, "ranks": sorted(launch.plans), "scope": scope,
                 "updates_compared": tally.compared, "steps": [tally.first, tally.last] if tally.compared else None,
                 "sums": dict(zip(SUMS, tally.sums)) if tally.compared else None,
                 "planned_per_update": planned or None}
 
-    def _updates(self, found, key, launch, world, judged, ranks, keyed, ended) -> _Tally:
+    def _updates(self, found, key, launch, world, judged, ranks, keyed, ended, gone_below) -> _Tally:
         """Judge a launch every rank of which gave its plan: what is settled once, into the launch, and what still waits
         for a rank or for a pass at every look. The sums, with the newest updates of ranks that stand open."""
         name = key[0]
@@ -421,16 +484,12 @@ class BatchRanks:
             cell = launch.cells.get(step)
             if cell is None or len(cell) < world:
                 continue
+            shared = _shared(cell)
             if judged:
-                launch.judge(launch.found, name, step, cell, ended)
-            launch.tally = launch.tally.add(step, cell)
+                launch.judge(launch.found, name, step, cell, shared, ended)
+            launch.tally = launch.tally.add(step, cell, shared)
             del launch.cells[step]
         launch.touched = set()
-        for category, hit in launch.found.hits.items():
-            found.hit(category, name, {k: v for k, v in hit.items() if k not in ("kind", "category", "launch", "affected_updates")},
-                      hit["affected_updates"])
-        for (category, code), gap in launch.found.gaps.items():
-            found.gap(category, code, gap["step"], gap["records"], ranks=gap.get("ranks", ()), units=gap.get("units", ()))
         tally = launch.tally
         waiting = {step: dict(cell) for step, cell in launch.cells.items()}
         for rank, held in ranks.items():
@@ -439,19 +498,30 @@ class BatchRanks:
                     waiting.setdefault(packet.step, {})[rank] = packet
         for step in sorted(waiting):
             if step >= launch.replaced:
-                break
+                launch.cells.pop(step, None)
+                continue
             cell = waiting[step]
             if len(cell) == world:
-                if judged and not launch.judge(found, name, step, cell, ended):
+                shared = _shared(cell)
+                if judged and not launch.judge(found, name, step, cell, shared, ended):
                     found.pending.setdefault("units", _ev_batch.PASS_UNKNOWN)
                 else:
-                    tally = tally.add(step, cell)
-                continue
-            if not judged:
+                    tally = tally.add(step, cell, shared)
                 continue
             lacks = [rank for rank in range(world) if rank not in cell]
-            gone = [rank for rank in lacks if self._gone(ranks, keyed, ended, rank, key, step)]
-            self._missing(found, "units", step, not gone, 1, gone)
+            gone = [rank for rank in lacks if step < gone_below(rank)]
+            into = found
+            if len(gone) == len(lacks) and len(launch.cells.get(step, ())) == len(cell):
+                into = launch.found
+                launch.lost.update((rank, max(step, launch.lost.get(rank, step))) for rank in gone)
+                del launch.cells[step]
+            if judged:
+                self._missing(into, "units", step, not gone, 1, gone)
+        for category, hit in launch.found.hits.items():
+            found.hit(category, name, {k: v for k, v in hit.items() if k not in ("kind", "category", "launch", "affected_updates")},
+                      hit["affected_updates"])
+        for (category, code), gap in launch.found.gaps.items():
+            found.gap(category, code, gap["step"], gap["records"], ranks=gap.get("ranks", ()), units=gap.get("units", ()))
         return tally
 
 

@@ -231,6 +231,7 @@ from .evidence_summary import (
     expert_load_table, first_incident, incident_line, incident_summary, optimizer_words, rank_not_checked, run_end_line,
     stopped_stacks_line, compute_at_risk_line, run_compute_at_risk_line,
 )
+from . import evidence_batch as _ev_batch
 from . import evidence_common as _ev_common
 from . import evidence_liveness as _ev_liveness
 from . import evidence_rank as _ev_rank
@@ -553,6 +554,8 @@ def _main() -> None:
         return
 
     whole_file = not args.input.is_dir()
+    beside = _ev_status._watchdog_beside(args.input)
+    ended = read_end_marker(args.input) if whole_file else _ev_status.read_status_once(beside)
     every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
@@ -576,7 +579,6 @@ def _main() -> None:
         _ev_records.check_one_run([*own, *(r for r in scalar_only if judged is None or r.get("rank", 0) == judged)])
     except ValueError as error:
         parser.error(str(error))
-    beside = _ev_status._watchdog_beside(args.input)
     looked = _ev_status.read_status_once(beside)
     if not whole_file and rank is not None and (here := _store_ranks(args.input, looked)) and rank not in here:
         parser.error(f"{args.input} has rank{'s' if len(here) > 1 else ''} {_ev_common._rank_ranges(here, 8)}, not rank "
@@ -584,10 +586,11 @@ def _main() -> None:
     if not whole_file and rank and not every and not _store_ranks(args.input, looked):
         parser.error(f"{args.input} names no rank and nothing of rank {rank} was read from it: nothing is written for a "
                      "rank it is not known to have")
-    evidence = _ev_rank.build_evidence(
-        records, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
+    evidence = _ev_rank._build_evidence(
+        records, None, rank=rank, **args.thresholds, watchdog=looked if looked is not None else beside,
         flight_recorder=args.flight_recorder, flight_recorder_prefix=args.flight_recorder_prefix,
         traincheck=args.traincheck, run_manifest=args.input, records_file=args.input,
+        end=ended if whole_file else _ev_batch.ended_entry(ended, judged or 0) or _ev_batch.STILL_OPEN,
     )
     if left_out:
         evidence["lines_left_out"] = left_out

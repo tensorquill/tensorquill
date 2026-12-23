@@ -133,6 +133,7 @@
     "tensorquill-server read::tests::the_buckets_kept_while_reading_are_downsamples_own",
     "tensorquill-server read::tests::the_cutoffs_are_resolves_and_an_attempt_of_scalar_rows_only_cuts_nothing",
     "tensorquill-server read::tests::the_listing_orders_the_lowest_and_highest_times_without_arithmetic",
+    "tensorquill-server read::tests::the_store_path_keeps_an_incident_of_each_kind_and_category",
     "tensorquill-server server::tests::a_short_token_is_refused_beyond_loopback_only",
     "tensorquill-server server::tests::a_token_beyond_loopback_without_tls_is_said_and_not_refused",
     "tensorquill-server server::tests::non_loopback_bind_needs_a_token_or_an_explicit_flag",
@@ -1391,6 +1392,7 @@
     "read::tests::the_buckets_kept_while_reading_are_downsamples_own",
     "read::tests::the_cutoffs_are_resolves_and_an_attempt_of_scalar_rows_only_cuts_nothing",
     "read::tests::the_listing_orders_the_lowest_and_highest_times_without_arithmetic",
+    "read::tests::the_store_path_keeps_an_incident_of_each_kind_and_category",
     "server::tests::a_short_token_is_refused_beyond_loopback_only",
     "server::tests::a_token_beyond_loopback_without_tls_is_said_and_not_refused",
     "server::tests::non_loopback_bind_needs_a_token_or_an_explicit_flag",
@@ -1835,7 +1837,7 @@
     "the first look at ranks agrees with the run's active expiry even when the clocks disagree",
     "a batch plan says each category's numbers and calls no attempted update applied",
     "a batch plan that waits is never clear, and a fired one still names what was not compared",
-    "every category of one rank is listed, and the server keeping one of them disputes nothing",
+    "every category of one rank is listed, and an older server that lists one of them disputes nothing",
     "the comparison across ranks settles the units of a job's plan, or says why not"
   ]
 }

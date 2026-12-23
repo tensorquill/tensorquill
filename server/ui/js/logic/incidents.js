@@ -252,8 +252,8 @@ function rankOf(incident) {
 const CLASS_RANK = { invariant: 0, anomaly: 1, observation: 2, unknown: 3 };
 
 // The incidents read and each report may have been served at different times.
-// The server keeps the first incident of each kind on each rank, so the other categories of a batch plan are taken from the
-// rank's own report, and the two reads do not disagree for it.
+// A server of an earlier version lists only the first incident of each kind on each rank, so the other categories of a batch
+// plan are taken from the rank's own report too, and the two reads do not disagree for it.
 export function incidentEvidence(listed, summary, status, reports) {
   const rows = Array.isArray(listed?.incidents) ? listed.incidents.slice() : [];
   const key = (rank, { kind, category }) => rank + ":" + kind + (kind === PLAN_KIND && category ? ":" + category : "");

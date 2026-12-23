@@ -1,6 +1,6 @@
 //! Stored documents read as streams: a run's `watchdog.json` and `run.json` and a rank's `incidents.json` read on the
 //! blocking pool through [`StreamRead`], never whole in memory, and kept to the top-level keys a summary reads
-//! ([`Digest`], [`Skip`], [`FirstOfEachKind`]); the methods of `StoreReader` that read them so.
+//! ([`Digest`], [`Skip`], [`FirstOfEachCategory`]); the methods of `StoreReader` that read them so.
 //!
 //! It uses serde's streaming deserializer, `Json` of its sibling `json`, the parent's `StoreReader` and `ReadError`,
 //! and `object_store`'s gets.
@@ -15,6 +15,7 @@ use object_store::ObjectStoreExt;
 use serde::de::{Deserialize, DeserializeSeed, Deserializer, MapAccess, SeqAccess, Visitor};
 
 use super::json::Json;
+use super::runs::category_of;
 use super::{blocking, under_a_file, ReadError, StoreReader, PARTS_AT_ONCE};
 
 /// The buffer a document is read through.
@@ -24,7 +25,7 @@ pub(super) const DOCUMENT_BUFFER: usize = 64 * 1024;
 pub const DIGESTS_AT_ONCE: usize = PARTS_AT_ONCE;
 
 /// What the digests of one read hold at once: each its stream's buffer, and what it keeps (a status's
-/// ranks, a report's first incident of each kind), taken as 256 KiB each.
+/// ranks, a report's first incident of each kind and category), taken as 256 KiB each.
 pub const DIGESTS_AT_ONCE_BYTES: usize = DIGESTS_AT_ONCE * (DOCUMENT_BUFFER + 256 * 1024);
 
 /// The keys of `watchdog.json` a summary reads (`run_summary`, `rank_summary`, `status_ranks`, `active_until_ms`).
@@ -41,7 +42,7 @@ const STATUS_KEYS: &[&str] = &[
 const MANIFEST_KEYS: &[&str] = &["project", "name"];
 
 /// The keys of `incidents.json` a summary reads (`report_summary`, `incident_rows`, `run_summary`);
-/// of `incidents` only the first entry of each kind is kept, which is all `incident_rows` takes.
+/// of `incidents` only the first entry of each kind and category is kept, which is all `incident_rows` takes.
 const REPORT_KEYS: &[&str] = &["attempt", "last_step", "steps", "rebuilds", "kind_checks", "incidents"];
 
 /// Runs `work` on the blocking pool and writes the JSON it gives as text there: a body is never written
@@ -111,7 +112,7 @@ impl<'de> Visitor<'de> for Digest {
                 continue;
             }
             let value = if key == "incidents" {
-                map.next_value_seed(FirstOfEachKind)?
+                map.next_value_seed(FirstOfEachCategory)?
             } else {
                 map.next_value::<Json>()?
             };
@@ -202,11 +203,11 @@ impl<'de> Visitor<'de> for Skip {
     }
 }
 
-/// A report's `incidents` kept to the first entry of each kind (an entry whose `kind` is a string), in
+/// A report's `incidents` kept to the first entry of each kind and category (an entry whose `kind` is a string), in
 /// order; anything that is not an array is kept as it is.
-struct FirstOfEachKind;
+struct FirstOfEachCategory;
 
-impl<'de> DeserializeSeed<'de> for FirstOfEachKind {
+impl<'de> DeserializeSeed<'de> for FirstOfEachCategory {
     type Value = Json;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Json, D::Error> {
@@ -214,7 +215,7 @@ impl<'de> DeserializeSeed<'de> for FirstOfEachKind {
     }
 }
 
-impl<'de> Visitor<'de> for FirstOfEachKind {
+impl<'de> Visitor<'de> for FirstOfEachCategory {
     type Value = Json;
 
     fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -226,7 +227,7 @@ impl<'de> Visitor<'de> for FirstOfEachKind {
         let mut kept = Vec::new();
         while let Some(entry) = seq.next_element::<Json>()? {
             if let Some(kind) = entry.get("kind").and_then(Json::as_str) {
-                if seen.insert(kind.to_string()) {
+                if seen.insert((kind.to_string(), category_of(&entry).to_string())) {
                     kept.push(entry);
                 }
             }
@@ -373,7 +374,7 @@ impl StoreReader {
         self.digest(&self.run_dir(run_id).join("run.json"), MANIFEST_KEYS).await
     }
 
-    /// A rank's `incidents.json`, to the keys a summary reads and the first incident of each kind.
+    /// A rank's `incidents.json`, to the keys a summary reads and the first incident of each kind and category.
     pub async fn rank_report(&self, run_id: &str, rank: i32) -> Result<Option<Json>, ReadError> {
         self.digest(&self.rank_dir(run_id, rank).join("incidents.json"), REPORT_KEYS)
             .await

@@ -3373,6 +3373,7 @@ class Session:
             note, wrong = BatchNote(), f"batch_units could not be read ({type(error).__name__})"
         add_note(self._data_step.groups, note)
         plan.last_pass = note.pass_key
+        plan.drawn()
         if wrong is not None and not plan.warned:
             plan.warned = True
             _warn(f"TensorQuill: {wrong}. That unit of the microbatch is recorded as unknown; this is said once.",
@@ -6398,8 +6399,8 @@ class Session:
                 record["lr"] = lrs[i]
             if amps is not None and amps[i] and _MICROBATCHES in amps[i]:
                 record["microbatches"] = amps[i][_MICROBATCHES]
-                if _MICROBATCHES_NOTED in amps[i]:
-                    record["microbatches_noted"] = amps[i][_MICROBATCHES_NOTED]
+            if amps is not None and amps[i] and _MICROBATCHES_NOTED in amps[i]:
+                record["microbatches_noted"] = amps[i][_MICROBATCHES_NOTED]
             if amps is not None and amps[i]:
                 amp = amps[i]
                 if "loss_contributions" in amp:

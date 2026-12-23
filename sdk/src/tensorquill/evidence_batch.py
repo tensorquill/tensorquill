@@ -99,8 +99,14 @@ def read_units(record: Mapping[str, Any]) -> dict[str, Any] | None:
 
 
 def trained(plan: Mapping[str, Any], groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The groups whose gradients an update holds: every one, or the newest pass's alone under `drop`."""
-    return groups[-1:] if plan.get("tail") == "drop" else groups
+    """The groups whose gradients an update holds: every one, or the newest pass's alone under `drop`. Passes that take
+    turns (two loaders drawn together) are none of them left over."""
+    return groups[-1:] if plan.get("tail") == "drop" and not _turns(groups) else groups
+
+
+def _turns(groups: list[dict[str, Any]]) -> bool:
+    keys = [group["pass"] for group in groups if group["pass"] is not None]
+    return len(set(keys)) < len(keys)
 
 
 def unit_total(groups: Iterable[Mapping[str, Any]], unit: str) -> int | None:
@@ -130,8 +136,10 @@ def outcome(record: Mapping[str, Any]) -> str:
 def verified_end(end: Mapping[str, Any] | None, attempt: Any, last_step: int | None) -> str | None:
     """`clean` when `end` (a records file's end marker, or a status entry's `ended` with its `attempt` and `last_step`)
     says this very attempt was closed without an exception after this very step; `incomplete` when the run ended in any
-    other way; None while it is not known to have ended."""
+    other way; None while it is not known to have ended, also where only an earlier attempt is."""
     if not isinstance(end, Mapping) or end.get("state") not in ("closed", "capture_stopped", "without_notice"):
+        return None
+    if type(end.get("attempt")) is int and type(attempt) is int and end["attempt"] < attempt:
         return None
     if (end.get("state") == "closed" and end.get("outcome") == "closed" and end.get("attempt") == attempt
             and type(end.get("last_step")) is int and end["last_step"] == last_step):
@@ -159,6 +167,10 @@ def ended_entry(status: Mapping[str, Any] | None, rank: int) -> dict[str, Any] |
     return None
 
 
+STILL_OPEN = {"state": "not_closed"}
+"""What a reader passes on for a rank its status did not say had ended, so that no later look at it is taken."""
+
+
 class BatchPlan:
     """The rule's state, fed the records that count in step order."""
 
@@ -181,11 +193,16 @@ class BatchPlan:
         self.rank = 0
         self.hole: dict[str, Any] | None = None
         self.waits_for_ranks = False
+        self.based = 0
+        self.newest: Mapping[str, Any] | None = None
         self._start(None)
 
     def _start(self, attempt: Any) -> None:
         self.attempt = attempt
         self.held: dict[str, Any] | None = None
+        self.done = 0
+        self.sure = True
+        self.passes: set[str] = set()
         self.steps = 0
         self.first: int | None = None
         self.noted = False
@@ -194,8 +211,13 @@ class BatchPlan:
         self.lost: tuple[str, int, int] | None = None
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "BatchPlan":
+        """Records in step order. A step done again inside an attempt counts once, as the last record written for it
+        says, so the newest record waits for the next one."""
         for record in records:
-            self._record(record)
+            newest = self.newest
+            if newest is not None and (newest["step"], newest.get("attempt", 0)) != (record["step"], record.get("attempt", 0)):
+                self._record(newest)
+            self.newest = record
         return self
 
     def _gap(self, category: str, code: str, step: int, *, units: Iterable[str] = ()) -> None:
@@ -217,10 +239,11 @@ class BatchPlan:
         self.lost = (first[0], first[1], first[2] + 1)
 
     def _hit(self, category: str, step: int, reason: str, planned: Any, observed: Any, **more: Any) -> None:
-        if category not in self.hits:
+        held = self.hits.get(category)
+        if held is None or (held["attempt"] == self.attempt and step < held["step"]):
             self.hits[category] = {"kind": KIND, "category": category, "step": step, "rank": self.rank,
                                    "attempt": self.attempt, "reason": reason, "planned": planned, "observed": observed,
-                                   **more, "affected_updates": 0}
+                                   **more, "affected_updates": held["affected_updates"] if held is not None else 0}
         self.hits[category]["affected_updates"] += 1
 
     def _record(self, record: Mapping[str, Any]) -> None:
@@ -256,6 +279,7 @@ class BatchPlan:
         self.launch = units["launch"] or self.launch
         self._tokens(record)
         self._judge(record, step, units)
+        self.passes = {group["pass"] for group in units["groups"]} or self.passes
 
     def _take_plan(self, record: Mapping[str, Any], step: int) -> None:
         self.seen = True
@@ -265,6 +289,8 @@ class BatchPlan:
             return
         if self.held is not None and self.held["digest"] == found["digest"]:
             return
+        if self.held is None:
+            self.done = found["completed"]
         self.held = found
         plan = found["plan"]
         self.declared.add("plan_inconsistent")
@@ -273,19 +299,31 @@ class BatchPlan:
         if not self.plans or self.plans[-1]["digest"] != found["digest"]:
             self.plans.append({"attempt": self.attempt, "step": step, "digest": found["digest"], "plan": dict(plan)})
         self.compared["plan_inconsistent"] += 1
-        if "updates" in plan and found["completed"] > plan["updates"]:
+        done = found["completed"] - self.based if self.first is None else self.done
+        if "updates" in plan and done > plan["updates"]:
             self._hit("plan_inconsistent", step, "more updates were already completed before the session than the plan "
-                      "has in all", plan["updates"], found["completed"], unit="updates")
+                      "has in all", plan["updates"], done, unit="updates")
 
     def _count_step(self, step: int, before: int | None, unread: bool) -> None:
-        """One more attempted update. A number passed over is a hole, inside the attempt or since the one before it.
-        The first record's own number is the session's starting count, or one more in a loop that counts from 1."""
+        """One more attempted update. A number passed over is a hole, inside the attempt or since the one before it: it
+        can only add to the count. The first record's own number is the session's starting count, or one more in a loop
+        that counts from 1, which the run's first attempt shows. Records that go on from the attempt before without a gap
+        say it themselves, also where the session went back below its start. A number below the start that nothing
+        explains leaves the count unknown."""
         missing = None
         if self.first is None:
             self.first = step
-            if self.held is not None and step - self.held["completed"] not in (0, 1):
-                missing = (self.held["completed"], step)
-            elif before is not None and step > before + 1:
+            completed = self.held["completed"] if self.held is not None else None
+            if completed == 0 and step == 1 and before is None:
+                self.based = 1
+            elif before is not None and step == before + 1:
+                self.done = step - self.based
+            elif completed is not None and step in (completed, completed + 1):
+                self.done = step - self.based if self.based else completed
+            elif completed is not None:
+                missing = (completed, step)
+                self.sure = step > completed
+            if missing is None and before is not None and step > before + 1:
                 missing = (before + 1, step)
         elif before is not None and step > before + 1:
             missing = (before + 1, step)
@@ -293,12 +331,12 @@ class BatchPlan:
             self.hole = {"expected": missing[0], "step": missing[1]}
         self.steps += 1
         updates = self.held["plan"].get("updates") if self.held is not None else None
-        if updates is not None and self.hole is None and self.attempted() > updates:
+        if updates is not None and self.sure and self.attempted() > updates:
             self._hit("total_updates", step, "more updates were attempted than the plan has", updates, self.attempted(),
                       unit="updates")
 
     def attempted(self) -> int:
-        return (self.held["completed"] if self.held is not None else 0) + self.steps
+        return self.done + self.steps
 
     def _tokens(self, record: Mapping[str, Any]) -> None:
         data = record.get("data")
@@ -314,7 +352,7 @@ class BatchPlan:
 
     def _judge(self, record: Mapping[str, Any], step: int, units: dict[str, Any]) -> None:
         plan, groups = self.held["plan"], units["groups"]
-        self._settle(units)
+        self._settle(units, step)
         self.waits_for_ranks |= self.job_wide() and any(unit in plan for unit in _plan.UNITS)
         stated = _count(record.get("microbatches"))
         known = bool(groups) or stated is not None or self.noted
@@ -344,7 +382,7 @@ class BatchPlan:
             if found is not None:
                 short["units"] = found
         if short:
-            self._short(short, trained(plan, groups), step)
+            self._short(short, self._own(plan, groups), step)
 
     def _declared_now(self) -> set[str]:
         plan = self.held["plan"] if self.held is not None else {}
@@ -358,15 +396,18 @@ class BatchPlan:
     def _grouping(self, plan, groups, stated, step):
         """Judge an update's microbatches; what a short one is, when only its pass can say whether it may be."""
         planned, tail = plan["microbatches"], plan.get("tail", "flush")
-        own = trained(plan, groups)
+        own = self._own(plan, groups)
         count = sum(g["n"] for g in own) if groups else stated or 0
         self.compared["grouping"] += 1
         facts = {"unit": "microbatches", "tail": tail}
-        if tail == "drop" and groups:
+        together = self._together(groups)
+        if tail == "drop" and groups and not together:
             left = groups[:-1]
-            if own[0]["pass"] is None and planned < count < 2 * planned:
+            if self._may_hold_leftovers(plan, own):
                 self.compared["grouping"] -= 1
                 return self._gap("grouping", PASS_UNKNOWN, step)
+            if count > planned:
+                return self._hit("grouping", step, "the update holds more microbatches than planned", planned, count, **facts)
             if any(g["n"] >= planned for g in left):
                 return self._hit("grouping", step, "a whole group of microbatches passed without an update", planned,
                                  max(g["n"] for g in left), **facts)
@@ -377,7 +418,7 @@ class BatchPlan:
             return self._hit("grouping", step, "the update holds more microbatches than planned", planned, count, **facts)
         if count == 0:
             return self._hit("grouping", step, "the update holds no training microbatch", planned, 0, **facts)
-        if tail == "flush" and planned > 1 and len(groups) > 1:
+        if tail == "flush" and planned > 1 and len(groups) > 1 and not together:
             if all(g["end"] for g in groups[:-1]):
                 return self._hit("grouping", step, "a short last group was carried into the next pass, not stepped on",
                                  planned, count, **facts)
@@ -389,8 +430,25 @@ class BatchPlan:
             return self._hit("grouping", step, "the update holds fewer microbatches than planned", planned, count, **facts)
         return ("the update holds fewer microbatches than planned, and its pass went on", planned, count, facts)
 
+    def _together(self, groups: list[dict[str, Any]]) -> bool:
+        """Whether an update's passes ran side by side: one of them comes back in it, or a later one was running before."""
+        return _turns(groups) or any(group["pass"] is not None and group["pass"] in self.passes for group in groups[1:])
+
+    def _own(self, plan, groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return groups if self._together(groups) else trained(plan, groups)
+
+    @staticmethod
+    def _may_hold_leftovers(plan, own) -> bool:
+        """Under `drop`, whether a pass that nothing names may be two: what the first left over, and a whole group."""
+        planned = plan.get("microbatches", 1)
+        return plan.get("tail") == "drop" and own[0]["pass"] is None and planned < own[0]["n"] < 2 * planned
+
     def _units(self, plan, groups, stated, step):
-        own = trained(plan, groups)
+        own = self._own(plan, groups)
+        leftover = plan.get("tail") == "drop" and bool(groups) and not self._together(groups)
+        if leftover and self._may_hold_leftovers(plan, own):
+            return self._gap("units", PASS_UNKNOWN, step)
+        leftover = leftover and any(not g["end"] for g in groups[:-1])
         unknown = [unit for unit in _plan.UNITS if unit in plan
                    and (unit_total(own, unit) is None or (not groups and stated))]
         if unknown:
@@ -403,6 +461,9 @@ class BatchPlan:
             if count > plan[unit] or not own:
                 return self._hit("units", step, f"the update holds {'more' if own else 'no'} {unit}"
                                  f"{' than planned' if own else ''}", plan[unit], count, unit=unit)
+            if leftover:
+                self.compared["units"] -= 1
+                return self._gap("units", PASS_UNKNOWN, step)
             if count < plan[unit] and short is None:
                 short = (f"the update holds fewer {unit} than planned, and its pass went on", plan[unit], count,
                          {"unit": unit})
@@ -410,8 +471,9 @@ class BatchPlan:
 
     def _short(self, short, groups, step) -> None:
         """An update smaller than planned: whether its pass ended there decides."""
-        entry = {"step": step, "pass": groups[-1]["pass"] if groups else None, "short": short}
-        if any(g["end"] for g in groups):
+        entry = {"step": step, "pass": groups[-1]["pass"] if groups else None, "short": short,
+                 "upto": step}
+        if any(g["end"] for g in groups) and not self._last_is_short(short, groups):
             self.tails["legitimate"] += 1
             self.proven = entry if groups[-1]["end"] else None
         elif entry["pass"] is None:
@@ -419,29 +481,42 @@ class BatchPlan:
         else:
             self.open = entry
 
+    def _last_is_short(self, short, groups) -> bool:
+        """Whether an update that spans passes is short of units in its newest pass too, which did not end there: the
+        end of the earlier pass does not explain that."""
+        plan, last = self.held["plan"], groups[-1]
+        if last["end"] or len(groups) < 2 or "units" not in short or "microbatches" not in plan:
+            return False
+        unit = short["units"][3]["unit"]
+        return last[unit] * plan["microbatches"] < last["n"] * plan[unit]
+
     def _unresolved(self, entry: dict[str, Any]) -> None:
         self.tails["unresolved"] += 1
         for category in entry["short"]:
             self.compared[category] -= 1
             self._gap(category, PASS_UNKNOWN, entry["step"])
 
-    def _settle(self, units: dict[str, Any]) -> None:
-        """What this record says of the short update before it: its pass went on, ended, or nothing certain."""
-        passes = [g["pass"] for g in units["groups"]]
-        if self.proven is not None and passes:
+    def _settle(self, units: dict[str, Any], step: int) -> None:
+        """What this record says of the short update before it: its pass went on, ended, or nothing certain. That the pass
+        ended is said by the very next record alone: in a step that was lost it may have gone on."""
+        passes = [g["pass"] for g in units["groups"] if g["pass"] is not None]
+        going = bool(units["groups"])
+        if self.proven is not None and going:
             if self.proven["pass"] in passes:
                 self.tails["legitimate"] -= 1
                 self._went_on(self.proven)
             self.proven = None
         if self.open is None:
             return
+        unbroken = self.open["upto"] == step - 1
         if self.open["pass"] in passes:
             self._went_on(self.open)
-        elif self.open["pass"] in units["ended"]:
+        elif self.open["pass"] in units["ended"] and unbroken:
             self.tails["legitimate"] += 1
-        elif passes:
+        elif going or units["ended"]:
             self._unresolved(self.open)
         else:
+            self.open["upto"] = step if unbroken else None
             return
         self.open = None
 
@@ -456,6 +531,14 @@ class BatchPlan:
 
     def result(self, end: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
         """The rule's incidents, gaps, evidence block and the state of each category, or None with no plan at all."""
+        if self.newest is not None:
+            newest, self.newest = self.newest, None
+            try:
+                whole = copy.deepcopy(self)
+            finally:
+                self.newest = newest
+            whole._record(newest)
+            return whole.result(end)
         if not self.seen:
             return None
         ended = verified_end(end, self.attempt, self.last_step)
@@ -519,7 +602,7 @@ class BatchPlan:
             **({"plans": copy.deepcopy(self.plans)} if len(self.plans) > 1 else {}),
             "categories": states,
             "updates": {"planned": planned, "attempted": attempted if self.held is not None else None,
-                        "before_session": self.held["completed"] if self.held is not None else None,
+                        "before_session": self.done if self.held is not None else None,
                         "recorded": self.records, **self.outcomes},
             "observed": {**self.observed, "tokens": {**self.tokens, "updates_counted": self.token_steps["counted"],
                                                      "updates_not_counted": self.token_steps["not_counted"]}},

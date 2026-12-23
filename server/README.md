@@ -379,7 +379,7 @@ intake:
 | `/v1/runs` | the runs (`project`, `state`, `limit` from 1 to 1,000, `page_token`) |
 | `/v1/runs/{run_id}` | one run |
 | `/v1/runs/{run_id}/ranks` | its ranks (`limit` from 1 to 10,000, `page_token`) |
-| `/v1/runs/{run_id}/incidents` | the first incident of each kind on each rank |
+| `/v1/runs/{run_id}/incidents` | the first incident of each kind and category on each rank |
 | `/v1/runs/{run_id}/status` | the run's `watchdog.json` |
 | `/v1/runs/{run_id}/ranks/{rank}/report` | the rank's `incidents.json`, which holds every incident |
 | `/v1/runs/{run_id}/ranks/{rank}/series` | one series (`kind`, `name`, `from_step`, `to_step`, `points` from 5 to 10,000, `attempts`) |
@@ -529,7 +529,7 @@ logged) besides the read API's host and origin rules. Without the token a `PUT` 
 ## The catalog
 
 The read API answers what it can from the catalog, a small SQLite index of the store on this
-machine's own disk: `catalog-<store_id>-v4.sqlite3` in the state folder,
+machine's own disk: `catalog-<store_id>-v5.sqlite3` in the state folder,
 `$XDG_STATE_HOME/tensorquill/` or `~/.local/state/tensorquill/`. If that folder is on a network
 filesystem, the file goes in `$TMPDIR/tensorquill-<uid>/` instead; if neither is on a local disk,
 the server runs without the catalog and says so in one line at start. `--catalog PATH` names the
@@ -538,7 +538,7 @@ same bodies.
 
 The catalog is only an index: deleting it loses nothing, also while the server runs (what it can no
 longer read there it answers from the store), and the server rebuilds it from the store at the next
-start. By default the server builds a new v4 file and leaves v3 files for older servers.
+start. By default the server builds a new v5 file and leaves the files of older versions for older servers.
 If you specify an older catalog with `--catalog PATH`, the server rebuilds it in place.
 
 A stored `watchdog.json` larger than 128 MiB leaves the catalog stale during a build or resync.

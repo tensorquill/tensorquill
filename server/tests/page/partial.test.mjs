@@ -196,7 +196,7 @@ export const tests = {
     check(L.incidentSentence({ kind, category: "plan_inconsistent", step: 0, ranks: [0, 1], reason: "the ranks declare different plans" })
       .includes("contradicted at step 0 across the job (the ranks declare different plans)"), "ranks that disagree");
   },
-  "every category of one rank is listed, and the server keeping one of them disputes nothing"() {
+  "every category of one rank is listed, and an older server that lists one of them disputes nothing"() {
     const kind = "batch_plan_mismatch";
     const early = { kind, rank: 0, step: 1, category: "grouping", planned: 2, observed: 1, unit: "microbatches" };
     const over = { ...early, step: 3, category: "total_updates", planned: 3, observed: 4, unit: "updates" };
