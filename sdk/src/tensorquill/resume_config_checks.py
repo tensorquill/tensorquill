@@ -15,8 +15,11 @@ scheduled learning rate, the scheduler's position or the data position, which th
 
 Not checked (`not_checked`, check `resume_config`, which makes the kind `unavailable`): a load whose saved snapshot
 could not be read (no sidecar, unreadable, too large, corrupt, another version, no path given, an error), a recorded
-snapshot that is not of the fields' types, and an attempt that resumed (started after the run's first step) with no
-load carrying a snapshot in a run whose saves recorded one. The evidence's `resume_config` block counts the saves
+snapshot that is not of the fields' types, a load whose saved and current snapshots hold no field in common
+(`no_shared_field`: nothing was compared, so it is never `matched` or `weights_only`; its row keeps the fields each side
+alone holds, and the reason counts the keys given at the load that are no fields, `lr` for `learning_rate`, say), and
+an attempt that resumed (started after the run's first step) with no load carrying a snapshot in a run whose saves
+recorded one. The evidence's `resume_config` block counts the saves
 and loads with a snapshot and lists the last `LOADS_LISTED` judged loads with their state (`matched`, `differs`,
 `allowed`, `weights_only`, `unavailable`), so a run that saved and never resumed (`saves` only) reads apart from
 one with no snapshot at all (no block). Each load is judged on its own row, so any prefix of the records gives what
@@ -48,6 +51,7 @@ WHY: dict[str, str] = {
     "version": "the checkpoint's configuration sidecar is of another version",
     "no_path": "the load gave resume_config= without the checkpoint's path=, so no sidecar was read",
     "error": "reading the checkpoint's configuration failed",
+    "no_shared_field": "the saved and the current configuration hold no field in common",
 }
 _TRAINING_STATE = ("optimizer", "scheduler")
 
@@ -124,6 +128,12 @@ class ResumeConfig:
         overridden = entry.get("overridden")
         if isinstance(overridden, list) and overridden:
             item["overridden"] = copy.deepcopy(overridden[:16])
+        if not result["fields_compared"]:
+            dropped = entry.get("dropped")
+            extra = (f"; keys given at the load that are no fields: {dropped}"
+                     if type(dropped) is int and dropped > 0 else "")
+            return self._unavailable(item, f"{WHY['no_shared_field']} (saved fields: {len(saved)}, current fields:"
+                                           f" {len(current)}{extra})", "no_shared_field")
         self.compared += 1
         if weights_only:
             item["state"] = "weights_only"
