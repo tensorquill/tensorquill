@@ -288,6 +288,48 @@ def test_two_samplers_of_one_class_keep_their_own_queues_and_skips_and_one_close
     assert type(second) is BatchSampler
 
 
+class _OnceBatch(BatchSampler):
+    """Gives each batch's indices as an iterator, which can be read once."""
+
+    def __iter__(self):
+        for indices in super().__iter__():
+            yield iter(indices)
+
+
+@pytest.mark.parametrize("tapped", [False, True], ids=["watch_loader", "tap_sampler"])
+@pytest.mark.parametrize(("sampler", "known", "units"), [
+    (BatchSampler, 2, "matched"),
+    (_OnceBatch, None, "unavailable"),
+], ids=["lists", "iterators"])
+def test_indices_the_loader_has_used_up_are_unknown_and_never_counted_as_zero(sampler, known, units, tapped):
+    """PyTorch's map-style fetcher reads a batch's indices to make the batch, so an iterator of them is empty once the
+    loop has the batch. How many it held is then unknown, and so are the rows of a batch of text, which has no shape.
+    Nothing reads the iterator before the loader does or puts another in its place: the batches are the same."""
+    sink = tensorquill.MemorySink()
+    session = tensorquill.init(torch.nn.Linear(2, 1), sink=sink, auto_step=False, batch_plan={"rows": 2},
+                               heartbeat_seconds=None, stack_seconds=None)
+    loader, batches = DataLoader(list("abcd"), batch_sampler=sampler(range(4), 2, False)), []
+    if tapped:
+        tap, passed = tensorquill.tap_sampler(loader.batch_sampler), session.loader_pass(loader)
+        for index, batch in enumerate(loader):
+            passed.data(tap.pop_indices(), inputs=batch, batch_index=index)
+            batches.append(batch)
+            session.step()
+        passed.exhausted()
+        tap.close()
+    else:
+        for batch in session.watch_loader(loader):
+            batches.append(batch)
+            session.step()
+    session.close()
+    assert batches == [["a", "b"], ["c", "d"]]
+    group = {"pass": "loader:1", "n": 1, "rows": known, "examples": None, "indices": known}
+    assert [record["batch_units"]["groups"] for record in sink.records] == [[group], [{**group, "end": True}]]
+    hashes = [tensorquill.batch_hash([0, 1]), tensorquill.batch_hash([2, 3])] if known else [None, None]
+    assert [record["data"].get("batch_hash") for record in sink.records] == hashes
+    assert tensorquill.build_evidence(sink.records)["batch_plan"]["categories"]["units"]["state"] == units
+
+
 class _Indexed(torch.utils.data.Dataset):
     def __len__(self):
         return 8

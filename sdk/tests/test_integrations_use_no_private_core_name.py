@@ -592,6 +592,22 @@ def test_an_annotated_assignment_and_a_literal_getattr_are_followed_like_a_plain
     assert plan_uses(sources) == {path: {name: [line]}}
 
 
+@pytest.mark.parametrize(
+    ("text", "values", "names"),
+    [
+        ("from ..relay import check, finish", "data.loader_plan, data.end_loader_pass",
+         ["loader_plan", "end_loader_pass"]),
+        ("from ..relay import check, finish", "data.dataset_info, data.tap_sampler", []),
+        ("from ..relay import finish", "data.loader_plan, data.tap_sampler", []),
+    ],
+    ids=["two internals", "two public names", "the public name beside an internal"],
+)
+def test_names_the_core_assigns_as_a_pair_each_stand_for_their_own_value(text, values, names):
+    path = "integrations/accelerator.py"
+    sources, line = _appended(path, text, {"relay.py": f"from . import data\ncheck, finish = {values}\n"})
+    assert plan_uses(sources).get(path, {}) == {name: [line] for name in names}
+
+
 _STARS = {
     "relay.py": "from ._batch_plan import *\ncount = rows_of\ndef own(): ...\n",
     "mixed.py": "from ._batch_plan import *\nfrom .tracker import *\n",
