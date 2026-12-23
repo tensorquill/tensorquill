@@ -593,7 +593,9 @@ When compute nodes have no outbound network, a machine is air-gapped, or a job w
 TENSORQUILL_TOKEN=... python -m tensorquill send tensorquill-out --endpoint grpcs://host:port
 ```
 
-It takes records files or folders of them, and `--run-id` narrows a folder to some runs. Each file goes on from the offset saved beside it by an earlier send to the same store, so the command can be run again and sends only what is still owed. Exit code 0 means every file was confirmed whole by the server or rests on its saved offset. The run's manifest (`run.json`) is not sent.
+It takes records files or folders of them, and `--run-id` narrows a folder to some runs. Each file resumes from its saved offset when the store ID and the file's byte checks still match. This works with older offsets that lack the list of sessions. Exit code 0 means every file was confirmed whole by the server or rests on its saved offset. The run's manifest (`run.json`) is not sent.
+
+Use a matching SDK and server when uploading history alongside a live trainer. Together they keep the file's sessions in order across batches and prevent an archived end from closing the live session. Both still use protocol 8. Older builds can lack the optional replay metadata or ignore it.
 
 ### A quiet stream and proxies
 
