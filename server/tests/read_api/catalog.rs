@@ -240,17 +240,24 @@ async fn a_catalog_fed_by_events_answers_and_reopens_rebuilds_and_meets_a_new_st
         catalog.stop().await;
     }
 
-    // A clean schema 3 built before large statuses were indexed could be missing the entire summary.
-    let db = rusqlite::Connection::open(&setup.file).unwrap();
-    db.execute_batch(
-        "DELETE FROM catalog WHERE key = 'large_statuses'; UPDATE runs SET state = NULL, last_step = NULL",
-    )
-    .unwrap();
-    drop(db);
-    let (catalog, _fed) = setup.start().await;
-    built(&catalog).await;
-    assert_eq!(answers(&catalog), fed_answers);
-    catalog.stop().await;
+    // A clean schema 3 could be missing the entire summary. An older writer could also leave a
+    // newer writer's marker in place while updating the same file.
+    for marker in [
+        "DELETE FROM catalog WHERE key = 'large_statuses'",
+        "INSERT OR REPLACE INTO catalog (key, value) VALUES ('large_statuses', '1')",
+    ] {
+        let db = rusqlite::Connection::open(&setup.file).unwrap();
+        db.pragma_update(None, "user_version", 3).unwrap();
+        db.execute(marker, []).unwrap();
+        db.execute("UPDATE runs SET state = NULL, last_step = NULL", [])
+            .unwrap();
+        drop(db);
+        let (catalog, _fed) = setup.start().await;
+        assert_eq!(catalog.action(), StartAction::Build(BuildWhy::Version));
+        built(&catalog).await;
+        assert_eq!(answers(&catalog), fed_answers);
+        catalog.stop().await;
+    }
     let (catalog, _fed) = setup.start().await;
     assert_eq!(catalog.action(), StartAction::Open);
     catalog.stop().await;
