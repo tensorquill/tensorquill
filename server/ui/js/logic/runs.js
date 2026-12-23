@@ -80,7 +80,8 @@ export function reportsAsked(run, kept) {
   return (all ? ranks.slice(0, 1) : ranks).map(({ rank }) => rank);
 }
 
-export function comparisonChanged(summary, status) {
+export function comparisonChanged(summary, status, listing) {
+  if (listing && listing.last_step !== summary.last_step) return true;
   const covers = status?.replica?.covers;
   const ranks = joinRanks(summary.ranks, status);
   if (unlistedSteps(ranks, status).length > (summary.ranks_omitted || 0)) return true;

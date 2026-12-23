@@ -158,7 +158,7 @@ async function readRun(run) {
   };
   const reports = [];
   const summaries = new Map((summary.ranks || []).map(({ rank, report }) => [rank, report]));
-  let pending = comparisonChanged(summary, status);
+  let pending = comparisonChanged(summary, status, run);
   for (const rank of reportsAsked(run, kept)) {
     const report = await read(apiPath("runs", id, "ranks", rank, "report"));
     if (!reportMatches(report, summaries.get(rank), rank)) {

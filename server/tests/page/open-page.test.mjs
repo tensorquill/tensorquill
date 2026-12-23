@@ -1402,6 +1402,27 @@ export const tests = {
     }
   }),
 
+  "the runs list waits for matching last steps whether the listing or the summary is newer": onOpenPage(async (page) => {
+    for (const listing of [8, 9]) {
+      const run = "different-steps-" + listing;
+      let current = false;
+      page.serve((path) => {
+        if (path.startsWith("./v1/runs?")) return { runs: [{ run_id: run, state: "finished", last_step: current ? 9 : listing,
+          ranks: 1, status_written_ms: 1 }] };
+        const last = current ? 9 : listing === 8 && path.endsWith("/" + run) ? 9 : 8;
+        return runAnswers(run, { state: "finished", last, judged: current ? 9 : 8 })(path);
+      });
+      const { shell, main, text } = await page.open({ view: "runs" }, { polls: false });
+      equal(text(".headline"), "No run is known to need a look, but of 1 run 1 is not judged whole.", run);
+      equal(main.querySelectorAll(".stroke-clear").length, 0, run);
+      equal(shell.shown().live, true, run);
+      current = true;
+      await shell.refresh();
+      equal(text(".headline"), "No run needs a look. 1 run, 0 live.", run);
+      equal(shell.shown().live, false, run);
+    }
+  }),
+
   "a comparison of other steps or attempts cannot stand in for unread reports": onOpenPage(async (page) => {
     for (const [at, mark] of [[1, 8], [0, 9], [1, 10]].entries()) {
       const run = "comparison-moved-" + at;
