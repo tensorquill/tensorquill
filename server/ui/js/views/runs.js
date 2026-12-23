@@ -7,7 +7,7 @@ import {
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
 import { POLL_MS } from "../shell.js";
-import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged } from "./common.js";
+import { breakable, drawAge, failed, freshness, liveDot, loading, markLastKnown, markShape, readsOn, redrawAgesIn, unchanged, waitingForJudge } from "./common.js";
 
 const PAGE = 100;
 // The most runs that one answer lists.
@@ -113,7 +113,8 @@ function readDetails(runs, again, current) {
     .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
-      return !kept || kept.failed || kept.pending || kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
+      return !kept || kept.failed || (kept.pending && (!again || waitingForJudge(run.run_id))) ||
+        kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
     })
     .map((run) => async () => {
       if (!current()) return;

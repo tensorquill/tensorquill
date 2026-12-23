@@ -591,6 +591,29 @@ export const tests = {
     }
   }),
 
+  "a live neighbor cannot keep a finished run's unresolved details on every poll": onOpenPage(async (page) => {
+    const run = "comparison-overdue";
+    let through = 8;
+    const listed = (run_id, state) => ({ run_id, state, last_step: 9, ranks: 1, status_written_ms: 1 });
+    const asked = page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return { runs: [listed(run, "finished"), listed("still-live", "active")] };
+      if (path.startsWith("./v1/runs/still-live")) return runAnswers("still-live")(path);
+      return runAnswers(run, { state: "finished", status: { replica: { covers: { 0: [1, through] } } } })(path);
+    });
+    const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+    const { shell, text } = await at(0, () => page.open({ view: "runs" }, { polls: false }));
+    await at(595, () => shell.refresh());
+    await at(600, () => shell.refresh());
+    asked.length = 0;
+    for (let seconds = 605; seconds <= 650; seconds += 5) await at(seconds, () => shell.refresh());
+    equal(shell.shown().live, true);
+    equal(text(".headline"), "No run is known to need a look, but of 2 runs 1 is not judged whole.");
+    equal(asked.filter((path) => path.startsWith("./v1/runs/" + run)).length, 0, "detail reads after the wait");
+    through = 9;
+    await at(665, () => shell.refresh());
+    equal(text(".headline"), "No run needs a look. 2 runs, 1 live.");
+  }),
+
   "an open page gives a finished run up when nothing more of the judge has come for ten minutes": onOpenPage(async (page) => {
     const seen = [{ rank: 0, kind: "grad_spike", class: "observation", step: 4 }];
     for (const view of ["run", "runs", "incident"]) {
