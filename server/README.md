@@ -87,9 +87,9 @@ first step and `previous_job` for a rank retained from the previous job. A heart
 new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined
 the job by sending a batch for that rank. It is `null` if none has joined yet.
 
-Older files remain readable, though they can lack the information needed to reconstruct a change
-of job. If the server first sees the files after a retry on one rank, it may still watch the
-other ranks. Independent processes that each declare a world of one can leave the same files.
+The server starts a new job when it observes a separate retry. Older records lack a shared job ID,
+so several sessions in one uninterrupted archive cannot show which other ranks joined each session.
+The server treats that archive as one upload and may still watch those other ranks.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the
