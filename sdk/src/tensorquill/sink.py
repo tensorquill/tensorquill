@@ -867,7 +867,7 @@ def clear_end_marker(records_file: str | Path) -> None:
 def write_end_marker(
     records_file: str | Path, *, run_id: Any, rank: Any, attempt: Any, exception: BaseException | None = None,
     last_step: int | None = None, outcome: str = "closed", batch_pass_end: int | None = None,
-    batch_plan: bool = False, _stacklevel: int = 3,
+    batch_plan: bool = False, pinned_flush_fallback: bool = False, _stacklevel: int = 3,
 ) -> bool:
     """Write the marker by a temporary file and a rename, after the file is closed. `last_step` is the newest step
     the session wrote, left out when it wrote none. `outcome` is "unknown" for a close that nobody called, at the
@@ -894,6 +894,7 @@ def write_end_marker(
             **({"last_step": last_step} if last_step is not None else {}),
             **({"batch_plan": True} if batch_plan else {}),
             **({"batch_pass_end": batch_pass_end} if batch_pass_end is not None else {}),
+            **({"pinned_flush_fallback": True} if pinned_flush_fallback is True else {}),
         }
         scratch = process_scratch_path(path)
         scratch.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
@@ -974,6 +975,7 @@ def stop_notice_path(records_file: str | Path) -> Path:
 
 def write_stop_notice(
     records_file: str | Path, *, run_id: Any, rank: Any, attempt: Any, reason: Any, step: Any,
+    pinned_flush_fallback: bool = False,
 ) -> bool:
     """Leave the stop notice beside `records_file`: `{"marker", "version", "run_id", "rank",
     "attempt", "reason", "step", "records_bytes"}`, with `reason` the stop's short word and `step`
@@ -997,6 +999,7 @@ def write_stop_notice(
             "reason": str(reason)[:STOP_REASON_CHARS] if reason else "unknown",
             "step": int(step) if whole else None,
             "records_bytes": records.stat().st_size,
+            **({"pinned_flush_fallback": True} if pinned_flush_fallback is True else {}),
         }
         _write_beside(path, document, turn=(records, attempt))
         return True
@@ -1055,6 +1058,8 @@ def _read_stop_notice(records: Path) -> dict[str, Any] | None:
     reason = reason[:STOP_REASON_CHARS] if isinstance(reason, str) and reason else "unknown"
     step = document.get("step")
     found: dict[str, Any] = {"state": "capture_stopped", "reason": reason}
+    if document.get("pinned_flush_fallback") is True:
+        found["pinned_flush_fallback"] = True
     if "step" in document and (step is None or (isinstance(step, int) and not isinstance(step, bool) and step >= 0)):
         found["step"] = step
         at = f"after step {step}" if step is not None else "before any step was committed"
@@ -1129,6 +1134,8 @@ def read_end_marker(records_file: str | Path) -> dict[str, Any]:
                 "detail": f"{records.name} was closed at {size:,} bytes and is {now:,} now: written after the close,"
                           " so the run is not known to have finished"}
     found: dict[str, Any] = {"state": "closed", "outcome": document.get("outcome", "closed")}
+    if document.get("pinned_flush_fallback") is True:
+        found["pinned_flush_fallback"] = True
     for key in ("exception", "closed_at", "attempt", "last_step", "batch_pass_end", "batch_plan"):
         if document.get(key) is not None:
             found[key] = document[key]

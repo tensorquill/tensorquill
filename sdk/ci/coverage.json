@@ -16164,7 +16164,15 @@
       "tests/test_manifest_redaction_and_budget.py::test_final_shedding_preserves_counts_and_the_old_config_flag",
       "tests/test_manifest_redaction_and_budget.py::test_flat_configs_have_bounded_work_and_safe_omission_counts",
       "tests/test_manifest_redaction_and_budget.py::test_large_subtrees_leave_room_for_scalars_and_each_other",
-      "tests/test_manifest_redaction_and_budget.py::test_only_clean_complete_values_are_fingerprinted"
+      "tests/test_manifest_redaction_and_budget.py::test_only_clean_complete_values_are_fingerprinted",
+      "tests/test_manifest_setup.py::test_explicit_reader_choices_disable_or_replace_each_family",
+      "tests/test_manifest_setup.py::test_pinned_fallback_preserves_the_training_exception",
+      "tests/test_manifest_setup.py::test_reader_selection_is_frozen_before_the_first_batch",
+      "tests/test_manifest_setup.py::test_repeated_and_oversized_attempts_keep_the_first_and_latest",
+      "tests/test_manifest_setup.py::test_restart_preserves_local_drift_and_the_earliest_creation_time",
+      "tests/test_manifest_setup.py::test_setup_bounds_observations_before_attachment",
+      "tests/test_manifest_setup.py::test_startup_records_resolved_options_without_initializing_cuda",
+      "tests/test_manifest_startup.py::test_local_startup_records_bounded_settings_without_initializing_cuda"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17693,7 +17701,9 @@
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
         "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
-        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged",
+        "tests/test_manifest_setup.py::test_local_restart_reaches_the_store_with_the_same_setup",
+        "tests/test_manifest_setup.py::test_pinned_fallback_reaches_the_store_on_close_and_replay"
       ]
     },
     {
@@ -19835,7 +19845,9 @@
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
         "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
-        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged",
+        "tests/test_manifest_setup.py::test_local_restart_reaches_the_store_with_the_same_setup",
+        "tests/test_manifest_setup.py::test_pinned_fallback_reaches_the_store_on_close_and_replay"
       ]
     },
     {
@@ -21403,7 +21415,9 @@
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
         "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
-        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged",
+        "tests/test_manifest_setup.py::test_local_restart_reaches_the_store_with_the_same_setup",
+        "tests/test_manifest_setup.py::test_pinned_fallback_reaches_the_store_on_close_and_replay"
       ]
     },
     {

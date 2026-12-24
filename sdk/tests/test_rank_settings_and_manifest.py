@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import warnings
@@ -230,6 +231,18 @@ def test_a_resume_keeps_both_starts_settings_when_they_differ(here, monkeypatch)
     assert block["settings"][SETTING] == {"value": ":16:8"} and block["starts"] == 1
     (earlier,) = block["earlier_starts"]
     assert earlier["settings"][SETTING] == {"value": ":4096:8"} and earlier["starts"] == 1
+
+    # An older start can predate byte-based limits. Recheck it on the next local resume.
+    path = out / "again.rank1.settings.json"
+    old = _read(path)
+    old["numerical_settings"]["earlier_starts"][0]["settings"][SETTING] = {"value": "🙂" * 240}
+    path.write_text(json.dumps(old))
+    _run("again")
+    block = _read(path)["numerical_settings"]
+    assert block["settings"][SETTING] == {"value": ":16:8"} and block["starts"] == 2
+    assert block["earlier_starts"][0]["settings"][SETTING] == {
+        "value": "🙂" * 47, "cut_from_length": 240}
+    assert not (out / "again.run.json").exists()
 
 
 def test_a_resume_with_the_same_settings_counts_the_start(here, monkeypatch):

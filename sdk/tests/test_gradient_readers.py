@@ -171,13 +171,15 @@ def test_gradient_reader_names_travel_on_the_run_manifest(tmp_path, monkeypatch)
         session.step()
     path = tmp_path / "tensorquill-out" / "read.run.json"
     first = json.loads(path.read_text())
-    assert session.manifest["readers"] == first["readers"] == {"gradient": ["megatron"]}
+    assert session.manifest["readers"] == first["readers"]
+    assert first["readers"]["gradient"] == ["megatron"]
+    assert first["capture"]["reader_matches"] == {"gradient": ["megatron"]}
     assert "readers" not in json.loads((path.parent / "read.rank0.jsonl").read_text())
     with tq.init(model, run_id="read", gradient_readers=[Moved], quiet=True) as again:
-        assert again.manifest["readers"] == {"gradient": ["moved"]}
+        assert again.manifest["readers"] == dict(first["readers"], gradient=["moved"])
         assert again.manifest["created_at"] == first["created_at"]
     with tq.init(model, sink=tq.MemorySink(), gradient_readers=[]) as off:
-        assert "readers" not in off.manifest
+        assert off.manifest["readers"] == dict(first["readers"], gradient=[])
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")
     with tq.init(model, run_id="read", sink=tq.MemorySink()) as worker:
@@ -191,11 +193,12 @@ def test_gradient_discovery_tracks_live_marks():
     model.weight.requires_grad_(False)
     sink = tq.MemorySink()
     with tq.init(model, sink=sink, auto_step=False) as session:
-        assert "readers" not in session.manifest
+        assert session.manifest["capture"]["reader_matches"] == {}
         model.weight.requires_grad_(True)
         model.weight.main_grad = torch.tensor([[3., 4.]])
         session.step()
     assert sink.records[0]["grad_norms"] == {"weight": 5.}
+    assert session.manifest["capture"]["reader_matches"] == {}
     model.ddp_config = SimpleNamespace(use_distributed_optimizer=False)
     model.weight.main_param_sharded = True
     sink = tq.MemorySink()
@@ -216,7 +219,7 @@ def test_the_server_keeps_gradient_reader_names(tmp_path, monkeypatch, toy_moe):
     try:
         streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "readers", gradient_readers=[Moved])
         stored = json.loads((store / "runs" / "readers" / "run.json").read_text())
-        assert stored["readers"] == {"gradient": ["moved"]}
+        assert stored["readers"]["gradient"] == ["moved"]
     finally:
         assert server.terminate() == 0
 
@@ -495,7 +498,7 @@ def test_discovery_reads_live_gradient_properties_independently():
     sink = tq.MemorySink()
     with tq.init(model, sink=sink, auto_step=False) as session:
         session.step()
-        assert session.manifest["readers"]["gradient"] == ["megatron"]
+        assert session.manifest["capture"]["reader_matches"]["gradient"] == ["megatron"]
     assert sink.records[0]["grad_norms"] == {"bias": 1.}
 
 

@@ -23,6 +23,7 @@ import hashlib
 import ipaddress
 import json
 
+from .identity import MAX_EXPECTED_RANKS
 from .jsontext import DEPTH_LIMIT, loads as _json_loads
 from .readers import _CREDENTIAL_TOKEN
 import math
@@ -1248,11 +1249,18 @@ def _bounded_start(block: dict[str, Any]) -> dict[str, Any]:
 
 
 _ATTEMPT_BYTES = 6_144
-_ATTEMPT_FIELDS = ("attempt", "created_at", "sdk_version", "torch_version", "python_version", "world_size")
+_VERSION_FIELDS = ("sdk_version", "torch_version", "python_version")
+_ATTEMPT_FIELDS = ("attempt", "created_at", *_VERSION_FIELDS, "world_size", "pinned_flush")
+
+
+def _valid_world_size(value: Any) -> bool:
+    return type(value) is int and 0 < value <= MAX_EXPECTED_RANKS
 
 
 def _bounded_attempt(entry: dict[str, Any]) -> dict[str, Any]:
     result = dict(entry)
+    if not _valid_world_size(result.get("world_size")):
+        result.pop("world_size", None)
     for field in _ATTEMPT_FIELDS:
         if isinstance(result.get(field), str):
             result[field] = _setup_prefix(result[field], 192)
@@ -1312,9 +1320,43 @@ def _count_unsampled(ledger: dict[str, Any]) -> None:
         ledger["additional_paths_omitted"] = min(2**64 - 1, max(0, missing))
 
 
+def _bounded_reader_names(families: dict[str, Any]) -> tuple[dict[str, list[str]], int]:
+    readers: dict[str, list[str]] = {}
+    omitted = 0
+    for family, names in families.items():
+        if not isinstance(names, list):
+            continue
+        kept = [name for name in names[:16] if isinstance(name, str) and _block_bytes(name) <= 64]
+        if kept or not names:
+            readers[family] = kept
+        omitted += len(names) - len(kept)
+    return readers, omitted
+
+
 def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
     """Check setup again after attaching readers and after combining earlier starts."""
     omitted = 0
+    ledger = document.get("omissions_and_redactions", {"counts": {}})
+    if isinstance(document.get("capture"), dict):
+        capture = dict(document["capture"])
+        for key, value in list(capture.items()):
+            if (isinstance(value, int) and int.bit_length(value) > 64
+                    or not isinstance(value, (bool, int, str, list, dict, type(None)))):
+                del capture[key]
+                omitted += 1
+        layers = capture.get("layers")
+        if isinstance(layers, list):
+            capture["layers"] = [_label(name, ledger["counts"], 128) for name in layers[:64]
+                                 if isinstance(name, str)]
+            omitted += len(layers) - len(capture["layers"])
+        capture = document["capture"] = _setup_value(capture, ledger["counts"])
+        if isinstance(capture.get("reader_matches"), dict):
+            capture["reader_matches"], dropped = _bounded_reader_names(capture["reader_matches"])
+            omitted += dropped
+        if isinstance(capture.get("layers"), list):
+            while capture["layers"] and _block_bytes(capture) > 768:
+                capture["layers"].pop()
+                omitted += 1
     for key in ("sdk_version", "torch_version", "python_version", "created_at", "run_id_source"):
         if isinstance(document.get(key), str) and _block_bytes(document[key]) > 192:
             document[key] = _setup_prefix(document[key], 192)
@@ -1327,21 +1369,17 @@ def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
             document[key] = block
             omitted += 1
     if isinstance(document.get("readers"), dict):
-        ledger = document.get("omissions_and_redactions", {"counts": {}})
         names_by_family = _setup_value(document["readers"], ledger["counts"])
-        if ledger["counts"]:
-            _count_unsampled(ledger)
-            document["omissions_and_redactions"] = ledger
-        readers: dict[str, list[str]] = {}
-        for family, names in names_by_family.items():
-            if not isinstance(names, list):
-                continue
-            kept = [name for name in names[:16] if isinstance(name, str) and _block_bytes(name) <= 64]
-            while kept and _block_bytes({**readers, family: kept}) > 768:
-                kept.pop()
-            if kept or (not names and _block_bytes({**readers, family: []}) <= 768):
-                readers[family] = kept
-            omitted += len(names) - len(kept)
+        readers, dropped = _bounded_reader_names(names_by_family)
+        omitted += dropped
+        # A long list in one family must not displace a later family or an explicit opt-out.
+        while _block_bytes(readers) > 768:
+            family = max(readers, key=lambda k: (len(readers[k]), _block_bytes(readers[k])))
+            if len(readers[family]) > 1:
+                readers[family].pop()
+            else:
+                del readers[family]
+            omitted += 1
         document["readers"] = readers
     if isinstance(document.get(HARDWARE_KEY), dict):
         hardware = _bounded_entries(document[HARDWARE_KEY])
@@ -1368,15 +1406,25 @@ def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
         "schema_version", "project", "name", "run_id", "run_id_source", "group", "tags", "tags_omitted",
         "created_at", "world_size", "sdk_version", "torch_version", "python_version", "pinned_flush",
         "role", "capture", "readers") if k in document}
+    # Labels can fill the core even when every individual field fits. Keep the resolved
+    # setup and drop tail tags, including the omission counter itself in the byte check.
+    tags = core.get("tags")
+    if (("capture" in core or "readers" in core) and isinstance(tags, list)
+            and _block_bytes(core) > 4500 and _block_bytes(tags) <= 1024):
+        while tags and _block_bytes(core) > 4500:
+            tags.pop()
+            core["tags_omitted"] = document["tags_omitted"] = document.get("tags_omitted", 0) + 1
+            ledger["counts"]["tags_omitted"] = document["tags_omitted"]
     for key in ("capture", "readers"):
         if key in core and _block_bytes(core) > 4500:
             del document[key], core[key]
             omitted += 1
     if omitted:
-        ledger = document.setdefault("omissions_and_redactions", {"counts": {}})
         counts = ledger["counts"]
         counts["setup_fields_omitted"] = counts.get("setup_fields_omitted", 0) + omitted
+    if ledger["counts"]:
         _count_unsampled(ledger)
+        document["omissions_and_redactions"] = ledger
     return document
 
 
@@ -1424,6 +1472,7 @@ def build_manifest(
         "tags": list(tags or ()),
         "created_at": created_at,
         "world_size": world_size,
+        "python_version": ".".join(map(str, sys.version_info[:3])),
         "sdk_version": _setup_value(sdk_version, counts),
         "torch_version": _setup_value(torch_version, counts),
         "run_id_source": _setup_value(run_id_source, counts),
@@ -1764,6 +1813,48 @@ def read_manifest(path: str | Path) -> dict[str, Any] | None:
     return _safe_manifest(found) if isinstance(found, dict) else None
 
 
+def _creation_time(value: Any) -> datetime | None:
+    if isinstance(value, str):
+        try:
+            when = datetime.fromisoformat(value)
+            if when.tzinfo is not None:
+                return when
+        except ValueError:
+            pass
+    return None
+
+
+def _attempt_facts(document: dict[str, Any]) -> dict[str, Any]:
+    """Only carry facts of the expected type from an older, possibly malformed file."""
+    facts = {key: document[key] for key in _VERSION_FIELDS if isinstance(document.get(key), str)}
+    if _valid_world_size(document.get("world_size")):
+        facts["world_size"] = document["world_size"]
+    if type(switch := document.get("pinned_flush")) is bool:
+        facts["pinned_flush"] = switch
+    if isinstance(document.get("hardware"), dict):
+        facts["hardware"] = document["hardware"]
+    return facts
+
+
+def _restart(earlier: dict[str, Any], document: dict[str, Any]) -> dict[str, Any]:
+    """Keep the earliest creation time and consecutive changes of host or transfer settings."""
+    previous = _creation_time(earlier.get("created_at"))
+    current = _creation_time(document.get("created_at"))
+    if previous and (not current or previous <= current):
+        document["created_at"] = earlier["created_at"]
+    before = _attempt_facts(earlier)
+    history = earlier.get("earlier_attempts")
+    kept = [item for item in history if isinstance(item, dict)] if isinstance(history, list) else []
+    if before and before != _attempt_facts(document):
+        kept.append(before)
+    if kept:
+        document["earlier_attempts"] = kept
+        omitted = earlier.get("earlier_attempts_left_out")
+        if type(omitted) is int and omitted > 0:
+            document["earlier_attempts_left_out"] = omitted
+    return merge_numerical_settings(earlier, document)
+
+
 def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
     """Write the manifest by a temporary file and a rename. A run that starts again under the
     same run ID keeps the first start's `created_at`. Never raises: a manifest that cannot be
@@ -1778,10 +1869,8 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         if document is None:
             _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=4)
             return False
-        if earlier and _text(earlier.get("created_at")) and earlier.get("run_id") == document.get("run_id"):
-            document["created_at"] = earlier["created_at"]
         if earlier and earlier.get("run_id") == document.get("run_id"):
-            document = merge_numerical_settings(_bound_setup(earlier), document)
+            document = _restart(_bound_setup(earlier), document)
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = process_scratch_path(path)
         document, _ = _fit_manifest(document)
@@ -1931,7 +2020,7 @@ def write_rank_settings(records_file: str | Path | None, run_id: Any, rank: Any,
         }
         earlier = read_manifest(path)
         if earlier and earlier.get("run_id") == document["run_id"] and earlier.get("rank") == rank:
-            document = merge_numerical_settings(earlier, document)
+            document = merge_numerical_settings(_bound_setup(earlier), document)
         scratch = process_scratch_path(path)
         scratch.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
         keep_private(scratch)

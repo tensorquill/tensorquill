@@ -224,7 +224,9 @@ def test_the_run_is_bit_for_bit_the_same_with_and_without_the_callback(tmp_path,
     assert len(_records(out)) == STEPS
 
 
-def test_the_callback_is_added_to_the_built_trainer_and_leaves_its_config_as_it_was(tmp_path, out):
+def test_the_callback_is_added_to_the_built_trainer_and_leaves_its_config_as_it_was(tmp_path, out, capsys):
+    from test_manifest_startup import measure_clean_config
+
     plain, added = _configs(tmp_path / "plain"), _configs(tmp_path / "added")
     _build(plain).fit()
     trainer = _build(added)
@@ -234,6 +236,8 @@ def test_the_callback_is_added_to_the_built_trainer_and_leaves_its_config_as_it_
     without_paths = [{k: v for k, v in c["trainer"].as_config_dict().items() if k not in ("save_folder",)}
                      for c in (plain, added)]
     assert without_paths[0] == without_paths[1]
+    cleaned = measure_clean_config(capsys, "olmo-core", added["trainer"].as_config_dict())
+    assert cleaned["device"] == "cpu" and cleaned["metrics_collect_interval"] == 1
     assert len(_records(out)) == STEPS
 
 

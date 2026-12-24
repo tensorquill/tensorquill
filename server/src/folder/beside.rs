@@ -13,7 +13,7 @@
 //! - Both are read as Python's `json` reads them (`convert::json`), so `NaN`, a number past every float or half of a
 //!   surrogate pair in a file another tool wrote is no reason not to see its end.
 //! - Either end is the object the stream's end batch carries as `rank_end` (section 9: "the folder and the
-//!   stream say the same thing").
+//!   stream say the same thing"). Either can record `pinned_flush_fallback: true`.
 //! - **The beat file** (`<stem>.beat.json`): a beat is a change of its `(attempt, beat)` seen at a look, timed
 //!   by this process's own clock; the first look with a beat file counts as one
 //!   (`beat_the_first_look_counts_as_a_beat`). No time in the file and not its modification time is read
@@ -121,9 +121,9 @@ fn kind_of(found: &std::fs::Metadata) -> String {
     }
 }
 
-/// The nulls, whole numbers and texts of a JSON object from a small file beside the records file (no other value is of
-/// a marker's or a notice's keys; half of a surrogate pair in a text is replaced), read as the SDK reads it: UTF-8, then
-/// `json.loads`. None when it is missing, too large, not a regular file, or not an object.
+/// The nulls, booleans, whole numbers and texts of a JSON object beside the records file, read as the SDK
+/// reads it (UTF-8, then `json.loads`, replacing half of a surrogate pair in a text). None when it is
+/// missing, too large, not a regular file, or not an object.
 fn read_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
     let Small::Bytes(bytes) = read_small(path) else {
         return None;
@@ -136,6 +136,7 @@ fn read_object(path: &Path) -> Option<serde_json::Map<String, Value>> {
     let kept = entries.iter().filter_map(|(key, value)| {
         let value = match value {
             python::Value::Null => Value::Null,
+            python::Value::Bool(value) => Value::Bool(*value),
             python::Value::Int(whole) => json!(whole),
             python::Value::Str(text) => json!(words(text)),
             _ => return None,
@@ -173,6 +174,15 @@ pub struct FolderEnd {
 /// The end the folder says for the records file `name` in `folder`, whose size is `size` now; none when it
 /// says none (see the module).
 pub fn read_end(folder: &Path, name: &RecordsName, size: u64) -> Option<FolderEnd> {
+    let found = |mut end: Value, source: &serde_json::Map<String, Value>| {
+        if source.get("pinned_flush_fallback") == Some(&Value::Bool(true)) {
+            end["pinned_flush_fallback"] = Value::Bool(true);
+        }
+        FolderEnd {
+            end,
+            attempt: whole(source, "attempt"),
+        }
+    };
     if let Some(notice) = read_object(&folder.join(beside(name, STOP_SUFFIX))) {
         if notice.get("marker").and_then(Value::as_str) == Some(STOP_MARKER) && records_bytes(&notice) == Some(size) {
             let mut end = json!({
@@ -183,10 +193,7 @@ pub fn read_end(folder: &Path, name: &RecordsName, size: u64) -> Option<FolderEn
             if let Some(step) = step.filter(|step| step.is_null() || step.as_i64().is_some_and(|step| step >= 0)) {
                 end["step"] = step.clone();
             }
-            return Some(FolderEnd {
-                end,
-                attempt: whole(&notice, "attempt"),
-            });
+            return Some(found(end, &notice));
         }
     }
     let marker = read_object(&folder.join(beside(name, END_SUFFIX)))?;
@@ -204,10 +211,7 @@ pub fn read_end(folder: &Path, name: &RecordsName, size: u64) -> Option<FolderEn
     if let Some(exception) = word(marker.get("exception")) {
         end["exception"] = Value::String(exception);
     }
-    Some(FolderEnd {
-        end,
-        attempt: whole(&marker, "attempt"),
-    })
+    Some(found(end, &marker))
 }
 
 /// One reading of a beat file, of ours (its `marker` and a whole `beat`).

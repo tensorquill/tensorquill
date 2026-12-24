@@ -131,10 +131,15 @@ pub enum RankEnd {
         exception: Option<String>,
         last_step: Option<i64>,
         batch_pass_end: Option<i64>,
+        pinned_flush_fallback: Option<bool>,
     },
     /// Capture had stopped, then `close()`: the stop's reason, and the step of the last completed sink write
     /// known ([`StoppedAt`]).
-    CaptureStopped { reason: String, step: StoppedAt },
+    CaptureStopped {
+        reason: String,
+        step: StoppedAt,
+        pinned_flush_fallback: Option<bool>,
+    },
     /// A stream that declared the end message and closed cleanly without one. Never read from a sender.
     WithoutNotice,
 }
@@ -146,6 +151,7 @@ impl RankEnd {
             outcome: outcome.chars().take(CAPTURE_REASON_CHARS).collect(),
             last_step: None,
             batch_pass_end: None,
+            pinned_flush_fallback: None,
             exception: exception.map(|name| name.chars().take(EXCEPTION_CHARS).collect()),
         }
     }
@@ -156,12 +162,14 @@ impl RankEnd {
         RankEnd::CaptureStopped {
             reason: reason.chars().take(CAPTURE_REASON_CHARS).collect(),
             step: Some(step.filter(|step| *step >= 0)),
+            pinned_flush_fallback: None,
         }
     }
 
     /// The end a sender sent as `rank_end`: `{"state": "closed", "outcome", "exception"?, "last_step"?, "batch_pass_end"?}` or
-    /// `{"state": "capture_stopped", "reason", "step"}`. None for anything else (not an object, no state,
-    /// a state not known here), which is then no end. Every word is bounded and no other key is kept: the
+    /// `{"state": "capture_stopped", "reason", "step"}`. Either can report `pinned_flush_fallback: true`.
+    /// None for anything else (not an object, no state, a state not known here), which is then no end.
+    /// Every word is bounded and no other key is kept: the
     /// reason as a heartbeat's (40 characters, `unknown` for one that is not a word), the outcome to 40
     /// characters (`unknown` for one that is not a word), the exception's name to 100 and only with a
     /// word, and the step as a heartbeat's `capture_stopped_step` ([`StoppedAt`]: a whole number of at
@@ -175,8 +183,13 @@ impl RankEnd {
             Some(Value::String(word)) if !word.is_empty() => word.chars().take(CAPTURE_REASON_CHARS).collect(),
             _ => "unknown".to_string(),
         };
+        let pinned_flush_fallback = value
+            .get("pinned_flush_fallback")
+            .and_then(Value::as_bool)
+            .filter(|b| *b);
         match value.get("state")?.as_str()? {
             "closed" => Some(RankEnd::Closed {
+                pinned_flush_fallback,
                 outcome: word(value.get("outcome")),
                 last_step: value.get("last_step").and_then(Value::as_i64).filter(|s| *s >= 0),
                 batch_pass_end: value.get("batch_pass_end").and_then(Value::as_i64).filter(|s| *s >= 0),
@@ -187,6 +200,7 @@ impl RankEnd {
                     .map(|name| name.chars().take(EXCEPTION_CHARS).collect()),
             }),
             "capture_stopped" => Some(RankEnd::CaptureStopped {
+                pinned_flush_fallback,
                 reason: word(value.get("reason")),
                 step: value.get("step").map(|step| step.as_i64().filter(|step| *step >= 0)),
             }),
@@ -203,6 +217,7 @@ impl RankEnd {
                 exception,
                 last_step,
                 batch_pass_end,
+                pinned_flush_fallback,
             } => {
                 let mut end = json!({"state": "closed", "outcome": outcome});
                 if let Some(step) = last_step {
@@ -214,12 +229,22 @@ impl RankEnd {
                 if let Some(exception) = exception {
                     end["exception"] = json!(exception);
                 }
+                if let Some(true) = pinned_flush_fallback {
+                    end["pinned_flush_fallback"] = Value::Bool(true);
+                }
                 end
             }
-            RankEnd::CaptureStopped { reason, step } => {
+            RankEnd::CaptureStopped {
+                reason,
+                step,
+                pinned_flush_fallback,
+            } => {
                 let mut end = json!({"state": "capture_stopped", "reason": reason});
                 if let Some(step) = step {
                     end["step"] = json!(step);
+                }
+                if let Some(true) = pinned_flush_fallback {
+                    end["pinned_flush_fallback"] = Value::Bool(true);
                 }
                 end
             }
@@ -950,7 +975,7 @@ impl Progress {
             .map(|size| size as i32)
             .or(self.world_size);
         self.sized_by = self.world_size.map(|_| self.attempt);
-        if let Some(RankEnd::CaptureStopped { reason, step }) = &end {
+        if let Some(RankEnd::CaptureStopped { reason, step, .. }) = &end {
             self.stop_capture(reason, *step, now);
         }
         self.stream = Stream::Finished;

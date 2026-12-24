@@ -217,13 +217,15 @@ def _rank_end(end: dict[str, Any]) -> dict[str, Any] | None:
             told["last_step"] = end["last_step"]
         if type(end.get("batch_pass_end")) is int and end["batch_pass_end"] == end.get("last_step"):
             told["batch_pass_end"] = end["batch_pass_end"]
-        return told
-    if end.get("state") == "capture_stopped":
+    elif end.get("state") == "capture_stopped":
         told = {"state": "capture_stopped", "reason": end.get("reason") or "unknown"}
         if "step" in end:
             told["step"] = end["step"]
-        return told
-    return None
+    else:
+        return None
+    if end.get("pinned_flush_fallback") is True:
+        told["pinned_flush_fallback"] = True
+    return told
 
 
 def _manifest_of(file: _File) -> dict[str, Any] | None:

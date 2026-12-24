@@ -28,7 +28,9 @@ def test_attention_selection_and_manifest(tmp_path, monkeypatch):
         sink = tq.MemorySink()
         with tq.init(m, sink=sink, auto_step=False, probe=lambda m: seen.append(m.config._attn_implementation),
                      probe_every=1, attention_readers=readers) as session:
-            assert session.manifest.get("readers", {}).get("attention", []) == names
+            assert session.manifest["readers"]["attention"] == names
+            if readers is None:
+                assert session.manifest["capture"]["reader_matches"]["attention"] == names
             session.step()
         assert seen == ["sdpa" if switch else "flash_attention_2"]
         assert m.config._attn_implementation == "flash_attention_2"
@@ -38,7 +40,8 @@ def test_attention_selection_and_manifest(tmp_path, monkeypatch):
     for reader in (hf, olmo):
         with tq.init(Toy(), run_id="probes", probe=PROBE, attention_readers=[reader], quiet=True) as session:
             document = json.loads((tmp_path / "tensorquill-out" / "probes.run.json").read_text())
-            assert session.manifest["readers"] == document["readers"] == {"attention": [reader.name]}
+            assert session.manifest["readers"] == document["readers"]
+            assert document["readers"]["attention"] == [reader.name]
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")
     with tq.init(Toy(), run_id="probes", probe=PROBE, attention_readers=[hf], sink=tq.MemorySink()) as secondary:
@@ -397,10 +400,10 @@ def test_shipped_attention_switch_compatibility():
     model = Toy()
     sink = tq.MemorySink()
     with tq.init(model, probe=PROBE, probe_every=1, auto_step=False, sink=sink) as session:
-        assert "readers" not in session.manifest
+        assert session.manifest["capture"]["reader_matches"] == {}
         model.config = SimpleNamespace(_attn_implementation="flash_attention_3")
         session.step()
-        assert "readers" not in session.manifest
+        assert session.manifest["capture"]["reader_matches"] == {}
     assert sink.records[0]["probe"]["attention_note"] == "FlashAttention switched to SDPA for the probe"
 
 

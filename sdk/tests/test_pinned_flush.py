@@ -361,7 +361,7 @@ def test_on_a_device_without_cuda_it_says_so_once_and_writes_what_the_blocking_p
 
 
 @pytest.mark.parametrize("where", ["buffer", "copy", "copy_later", "wait"])
-def test_a_failure_falls_back_to_the_blocking_transfer_and_says_so_once(use_fake, where):
+def test_a_failure_falls_back_to_the_blocking_transfer_and_says_so_once(use_fake, where, tmp_path):
     expected, expected_said, _ = _train(pinned=False, steps=14)
     calls = {"n": 0}
 
@@ -384,6 +384,13 @@ def test_a_failure_falls_back_to_the_blocking_transfer_and_says_so_once(use_fake
     assert not session.pinned_flush
     if where == "copy_later":
         assert copies.copies == 2  # none after the failure
+    # Even a late failure on the writer has to reach this attempt's end marker.
+    calls["n"] = 0
+    use_fake(FakeCopies("late", fail_wait=on_second) if where == "wait" else FakeCopies("late", fail_copy=on_second))
+    path = tmp_path / "late.rank0.jsonl"
+    _, _, saved = _train(pinned=True, steps=14, sink=tensorquill.JsonlSink(path), run_id="late")
+    assert saved.manifest["pinned_flush"] is True and saved.pinned_flush is False
+    assert json.loads((tmp_path / "late.rank0.end.json").read_text())["pinned_flush_fallback"] is True
 
 
 def test_close_waits_for_the_last_copies_and_leaves_the_end_marker(use_fake, tmp_path):
@@ -395,6 +402,7 @@ def test_close_waits_for_the_last_copies_and_leaves_the_end_marker(use_fake, tmp
     assert [r["step"] for r in lines if "record" not in r] == list(range(10))  # step records
     assert [r["step"] for r in lines if "record" in r] == [1, 4, 7]  # and the scalar-only ones
     assert (tmp_path / "run.end.json").exists()
+    assert "pinned_flush_fallback" not in json.loads((tmp_path / "run.end.json").read_text())
 
 
 def test_a_stop_writes_what_was_queued_before_it(use_fake):

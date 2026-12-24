@@ -67,6 +67,13 @@ def test_init_writes_the_manifest_beside_the_records_with_every_field(toy_moe, t
     assert written.pop("pinned_flush") is False
     assert written.pop("role") == "trainer"
     assert written.pop("hardware")["read_at"] == "init"
+    assert written.pop("python_version") == ".".join(map(str, sys.version_info[:3]))
+    capture = written.pop("capture")
+    assert (capture["mode"], capture["every"], capture["grads"], capture["weights"]) == ("full", 2, 1, 50)
+    assert written.pop("readers") == {
+        "gradient": ["megatron"], "router": [], "attention": [], "update": [], "dataset": ["huggingface"],
+        "checkpoint": ["huggingface", "accelerate", "lightning", "peft", "torchdata"],
+    }
     assert written == {
         "schema_version": 1, "project": "granite", "name": "baseline", "run_id": "run-1", "group": "sweep-a",
         "tags": ["moe", "bf16"], "world_size": 1, "sdk_version": tensorquill.__version__,
@@ -649,7 +656,8 @@ def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
     path = records / "plans.rank0.jsonl"
     live = tmp_path / "live"
     choices = [Archive, HuggingFaceDatasetReader]
-    expected = {"checkpoint": ["torchdata"], "dataset": ["archive", "huggingface"]}
+    expected = {"gradient": ["megatron"], "router": [], "attention": [], "update": [],
+                "checkpoint": ["torchdata"], "dataset": ["archive", "huggingface"]}
     server = real_server(live)
     try:
         with tensorquill.init(model, run_id="plans", auto_step=False, quiet=True, config={"n": 3},
@@ -693,7 +701,10 @@ def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
         assert dataset_info(Samples(), session=session)["revision"] == "hf"
         session.step()
     restarted = json.loads(sidecar.read_text())
-    assert "readers" not in restarted and restarted["created_at"] == doc["created_at"]
+    assert restarted["created_at"] == doc["created_at"]
+    assert restarted["readers"] == dict(expected, dataset=["huggingface"], checkpoint=[
+        "huggingface", "accelerate", "lightning", "peft", "torchdata"])
+    assert restarted["capture"]["reader_overrides"] == []
     second = tensorquill.MemorySink()
     second.other_writer = path
     with tensorquill.init(model, sink=second, dataset_readers=choices) as secondary:

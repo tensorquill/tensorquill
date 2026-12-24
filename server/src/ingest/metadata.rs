@@ -47,9 +47,22 @@ pub(super) fn end_keys(app_metadata: &[u8]) -> (bool, Option<RankEnd>, Option<i6
         #[serde(default)]
         file_end_attempt: Option<i64>,
     }
-    let end = |object: Option<EndObject>| match object {
-        Some(EndObject(Some(fields))) => RankEnd::from_end_message(&serde_json::Value::Object(fields)),
-        _ => None,
+    // Read the optional observation separately, only on an end. Even a value Lenient cannot read
+    // (such as a number beyond the float range) must still leave the old end intact.
+    #[derive(Deserialize)]
+    struct Observation {
+        rank_end: Fallback,
+    }
+    #[derive(Deserialize)]
+    struct Fallback {
+        pinned_flush_fallback: bool,
+    }
+    let end = |object: Option<EndObject>| {
+        let mut fields = object?.0?;
+        if serde_json::from_slice::<Observation>(app_metadata).is_ok_and(|o| o.rank_end.pinned_flush_fallback) {
+            fields.insert("pinned_flush_fallback".into(), true.into());
+        }
+        RankEnd::from_end_message(&serde_json::Value::Object(fields))
     };
     if let Ok(both) = serde_json::from_slice::<Both>(app_metadata) {
         let declared = both.end_version.is_some() || both.file_end_attempt.is_some();

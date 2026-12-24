@@ -162,7 +162,7 @@ async fn an_end_is_cleared_when_a_stream_of_the_rank_opens_again() {
     let dir = tempfile::tempdir().unwrap();
     let server = start(dir.path(), config()).await;
     let run = "fr4-reopened";
-    let stopped = json!({"state": "capture_stopped", "reason": "sink_error", "step": 2});
+    let stopped = json!({"state": "capture_stopped", "reason": "sink_error", "step": 2, "pinned_flush_fallback": true});
     let mut all = messages(run, batch(run, 0..3), &metadata(run, &(0..3), 30, true, None), true);
     all.extend(messages(
         run,
@@ -240,7 +240,7 @@ async fn a_file_end_for_an_unreadable_or_different_attempt_keeps_the_rows_withou
         if run != "file-end-undeclared" {
             keys["end_version"] = json!(1);
         }
-        keys["rank_end"] = json!({"state": "closed", "outcome": "closed"});
+        keys["rank_end"] = json!({"state": "closed", "outcome": "closed", "pinned_flush_fallback": true});
         keys["file_end_attempt"] = attempt;
         let (acks, ended) = put(
             &server.address,
@@ -259,6 +259,11 @@ async fn a_file_end_for_an_unreadable_or_different_attempt_keeps_the_rows_withou
         };
         assert_eq!(got["state"], state, "{run}: {got}");
         assert_eq!(got["ended"]["state"], end, "{run}: {got}");
+        assert_eq!(
+            got["ended"].get("pinned_flush_fallback"),
+            finished.then_some(&Value::Bool(true)),
+            "{run}: {got}"
+        );
     }
 }
 
@@ -343,7 +348,8 @@ async fn an_end_is_written_in_the_status_file_and_kept_over_a_restart() {
     )
     .await;
     let run = "fr4-restart";
-    let closed = json!({"state": "closed", "outcome": "raised", "exception": "RuntimeError", "last_step": 2, "batch_pass_end": 2});
+    let closed = json!({"state": "closed", "outcome": "raised", "exception": "RuntimeError",
+                        "last_step": 2, "batch_pass_end": 2, "pinned_flush_fallback": true});
     let mut all = messages(run, batch(run, 0..3), &metadata(run, &(0..3), 30, true, None), true);
     all.extend(messages(
         run,
@@ -479,6 +485,29 @@ async fn no_value_of_the_end_keys_refuses_a_batch_the_base_took() {
         let got = closed_entry(&server, run).await;
         assert_eq!(got["state"], "reconnecting", "{run}: {got}");
         assert_eq!(got["ended"]["state"], "without_notice", "{run}: {got}");
+    }
+    // An unrecognized fallback value used to be skipped. It must still leave a readable end intact.
+    for (name, value) in values.iter().chain(&[
+        ("false", b"false".to_vec()),
+        ("null", b"null".to_vec()),
+        ("number", b"1".to_vec()),
+        ("string", br#""true""#.to_vec()),
+        ("array", b"[true]".to_vec()),
+    ]) {
+        let run = format!("fallback-{name}");
+        let base = metadata(&run, &(0..1), 10, true, None);
+        let text = [
+            &base.as_bytes()[..base.len() - 1],
+            br#", "rank_end": {"state":"closed","outcome":"closed","pinned_flush_fallback":"#,
+            value,
+            b"}}",
+        ]
+        .concat();
+        let (acks, ended) = put(&server.address, messages_raw(&run, batch(&run, 0..1), &text, true)).await;
+        assert!(ended.is_none(), "{run}: refused {ended:?}");
+        assert_eq!(acks, [10], "{run}");
+        let got = closed_entry(&server, &run).await;
+        assert_eq!(got["ended"], json!({"state": "closed", "outcome": "closed"}), "{run}");
     }
     // rank_end: each value where an end keeps it (a word, a key, a step), and the key twice.
     let mut ends: Vec<(String, Vec<u8>)> = Vec::new();

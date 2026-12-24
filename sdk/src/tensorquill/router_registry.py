@@ -107,6 +107,7 @@ class Resolution:
     routers: dict[str, tuple[int, int, str]] = field(default_factory=dict)
     refused: dict[str, str] = field(default_factory=dict)
     missing: set[str] = field(default_factory=set)
+    _families: tuple[str, ...] = field(default=(), init=False, repr=False, compare=False)
 
 
 def _name(value: Any) -> bool:
@@ -253,6 +254,7 @@ def resolve(model: Any, *, router_readers: Sequence[Entry] | None = None) -> Res
     cls = qualified(_original_class(type(inner)))
     found = Resolution(model_class=cls)
     entries = ENTRIES if router_readers is None else _snapshot(router_readers)
+    found._families = tuple(e.family for e in entries)
     entry = REGISTRY.get(cls) if entries is ENTRIES else next((e for e in entries if cls in e.heads), None)
     if entry is None:
         found.refused[cls] = (

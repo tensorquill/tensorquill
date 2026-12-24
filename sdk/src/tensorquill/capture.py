@@ -6128,13 +6128,15 @@ class Session:
             if self._notice_turn(by_writer=False):
                 run_id, rank, attempt = self.run.run_id, self.run.rank, self.attempt
                 reason, step = self._stop_reason, self._stop_step
+                fallback = self._pinned_off_said
                 _bounded(lambda: write_stop_notice(records_file, run_id=run_id, rank=rank, attempt=attempt,
-                                                   reason=reason, step=step),
+                                                   reason=reason, step=step, pinned_flush_fallback=fallback),
                          min(STOPPED_CLOSE_SECONDS, max(deadline - time.monotonic(), 0.0)))
             return
         try:
             write_end_marker(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
                              exception=_exception, last_step=self._written_step, outcome=self._closed_as(),
+                             pinned_flush_fallback=self._pinned_off_said,
                              batch_plan=self._batch_plan is not None,
                              batch_pass_end=self._batch_plan.ended_step() if self._batch_plan else None,
                              _stacklevel=4 if blocks is None else 3)
@@ -6147,9 +6149,10 @@ class Session:
         else `{"state": "closed", "outcome": "raised", "exception": <type name>}` when an exception closed
         the session, else `{"state": "closed", "outcome": "closed"}`. A close at the interpreter's exit that
         nobody called has the outcome "unknown": `sys.exit(1)` and the script's end look the same there."""
+        end: dict[str, Any] = {"pinned_flush_fallback": True} if self._pinned_off_said else {}
         if self._stopped:
-            return {"state": "capture_stopped", "reason": self._stop_reason or "unknown", "step": self._stop_step}
-        end: dict[str, Any] = {"state": "closed", "outcome": self._closed_as()}
+            return {**end, "state": "capture_stopped", "reason": self._stop_reason or "unknown", "step": self._stop_step}
+        end.update(state="closed", outcome=self._closed_as())
         if self._batch_plan is not None and self._written_step is not None:
             end["last_step"] = self._written_step
         if exception is not None:
@@ -6278,7 +6281,7 @@ class Session:
         records_file = records_file_of(self._sink)
         if records_file is not None:
             write_stop_notice(records_file, run_id=self.run.run_id, rank=self.run.rank, attempt=self.attempt,
-                              reason=self._stop_reason, step=self._stop_step)
+                              reason=self._stop_reason, step=self._stop_step, pinned_flush_fallback=self._pinned_off_said)
 
     def _entropy_entries(self, entropy: torch.Tensor | None, n: int, steps: Sequence[int],
                          refused: Mapping[str, str] | None, counted: Mapping[str, list[bool]],
@@ -7575,25 +7578,43 @@ def init(
                 pinned_flush=_use_pinned_flush(pinned_flush, device), role=role,
                 hardware=_manifest.hardware_block(device, counts=redactions),
             )
-            gradients = [r.name for r in plan.gradient_readers if r.selected]
-            if gradients:
-                run_manifest["readers"] = {"gradient": gradients}
-            if plan.auto is not None and plan.auto.entry is not None:
-                run_manifest.setdefault("readers", {})["router"] = [plan.auto.entry.family]
-            attention = [r.name for r in plan.attention_readers if r.selected]
-            if plan.dataset_readers.selected:
-                run_manifest.setdefault("readers", {})["dataset"] = plan.dataset_readers.selected
-            if plan.checkpoint_readers.selected:
-                run_manifest.setdefault("readers", {})["checkpoint"] = plan.checkpoint_readers.selected
-            if attention:
-                run_manifest.setdefault("readers", {})["attention"] = attention
-            if "readers" in run_manifest:
-                run_manifest = _manifest._bound_setup(run_manifest)
-            if records_file is not None and run.run_id:
+            run_manifest["capture"] = {
+                "mode": mode, "every": int(every),
+                "layers": layers if isinstance(layers, str) else [name for name, _ in plan.selected],
+                "grads": plan.grad_every, "weights": plan.weight_every, "updates": updates,
+                "system": system, "data_wait": data_wait, "auto_step": auto_step,
+                "probe": plan.probe_fn is not None, "probe_every": probe_every,
+                "replica": replica_group is not None, "replica_every": replica_every,
+                "token_entropy": token_entropy, "frozen_check": _frozen_enabled(frozen_check),
+                "pinned_flush_requested": "default" if pinned_flush is _OMITTED else pinned_flush,
+                "pinned_flush_resolved": run_manifest["pinned_flush"],
+            }
+            # The rank agreement is the last operation in Session construction, after setup is sent.
+            if plan.probe_ranks and plan.probe_fn is not None:
+                run_manifest["capture"].update(probe=None, probe_requested=True, probe_status="awaiting_rank_agreement")
+            run_manifest["readers"] = plan.reader_names()
+            run_manifest["capture"]["reader_overrides"] = [
+                family for family, choices in (
+                    ("gradient", gradient_readers), ("router", router_readers), ("dataset", dataset_readers),
+                    ("checkpoint", checkpoint_readers), ("attention", attention_readers), ("update", update_readers),
+                ) if choices is not None
+            ]
+            matches = {}
+            if gradient_readers is None:
+                matches["gradient"] = [r.name for r in plan.gradient_readers if r.selected and not r.failure]
+            if plan.auto and plan.auto.entry:
+                matches["router"] = [plan.auto.entry.family]
+            if checkpoint_readers is None:
+                matches["checkpoint"] = plan.checkpoint_readers.selected
+            if attention_readers is None:
+                matches["attention"] = [r.name for r in plan.attention_readers if r.selected]
+            run_manifest["capture"]["reader_matches"] = {k: v for k, v in matches.items() if v}
+            run_manifest, _ = _manifest._fit_manifest(run_manifest)
+            if run_manifest and records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))
-                _manifest.write_manifest(manifest_file, run_manifest)
-                run_manifest = _manifest.read_manifest(manifest_file) or run_manifest
+                if _manifest.write_manifest(manifest_file, run_manifest):
+                    run_manifest = _manifest.read_manifest(manifest_file) or run_manifest
         from .flight import attach
 
         given = sink

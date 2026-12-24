@@ -52,11 +52,11 @@ def test_checkpoint_selection_and_run_manifest(tmp_path, monkeypatch):
         session.checkpoint(state)
         session.step()
     out = tmp_path / "tensorquill-out"
-    assert json.loads((out / "choice.run.json").read_text())["readers"] == {"checkpoint": ["position", "lightning"]}
+    assert json.loads((out / "choice.run.json").read_text())["readers"]["checkpoint"] == ["position", "lightning"]
     note = json.loads((out / "choice.rank0.jsonl").read_text())["checkpoint"]["save"]
     assert note["components"]["data"]["keys"] == ["loops", "nested.my_loops", "cursor"]
     with tq.init(model, run_id="choice", checkpoint_readers=[], quiet=True, start_step=1) as session:
-        assert "readers" not in session.manifest
+        assert session.manifest["readers"]["checkpoint"] == []
     monkeypatch.setenv("RANK", "1")
     monkeypatch.setenv("WORLD_SIZE", "2")
     with tq.init(model, run_id="choice", checkpoint_readers=[Position], sink=tq.MemorySink()) as worker:
@@ -381,7 +381,7 @@ def test_checkpoint_saved_names_and_config_identity(tmp_path):
     assert tq.load_manifest(state, model)["tensors"]["adapter"] == "run"
     assert "adapter" not in tq.load_manifest(state, model, checkpoint_readers=[])["tensors"]
     with tq.init(model, sink=tq.MemorySink()) as session:
-        assert session.manifest["readers"]["checkpoint"] == [PeftCheckpointReader.name]
+        assert session.manifest["capture"]["reader_matches"]["checkpoint"] == [PeftCheckpointReader.name]
     header = json.dumps({"lora_A.weight": {"dtype": "F32", "shape": [2, 2], "data_offsets": [0, 16]}}).encode()
     (tmp_path / "adapter_model.safetensors").write_bytes(len(header).to_bytes(8, "little") + header + bytes(16))
     (tmp_path / "adapter_config.json").write_text('{"r":3,"base_model_name_or_path":"private/path"}')
@@ -625,7 +625,8 @@ def test_loader_state_choices_are_session_local():
     with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=tq.MemorySink()) as session:
         session.checkpoint({"cursor": {"_num_yielded": 1}})
         session.step()
-        assert "readers" not in session.manifest
+        assert "torchdata" in session.manifest["readers"]["checkpoint"]
+        assert session.manifest["capture"]["reader_matches"] == {}
     old = {"components": {"model": {}, "optimizer": {}, "rng": {"files": ["random_states_0.pkl"]}}}
     assert not _findings(tq.build_evidence(_resuming(old)), 10)
     assert _findings(tq.build_evidence(_resuming(dict(old, layout={}))), 10) == [("data", "missing")]
@@ -687,7 +688,7 @@ def test_peft_marker_miss_and_replacement_keep_ordinary_comparison():
     with warnings.catch_warnings(record=True) as seen:
         warnings.simplefilter("always")
         with tq.init(model, sink=tq.MemorySink()) as session:
-            assert "checkpoint" not in session.manifest.get("readers", {})
+            assert "checkpoint" not in session.manifest["capture"]["reader_matches"]
         unmatched = tq.load_manifest(state, model)["tensors"]
         ordinary = tq.load_manifest({"model": model.state_dict()}, model)["tensors"]
     assert not seen

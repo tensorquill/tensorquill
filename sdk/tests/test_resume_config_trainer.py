@@ -114,14 +114,22 @@ def test_a_requested_rate_the_checkpoint_overrides_is_listed_not_a_difference(ou
     assert load["overridden"] == [{"field": "learning_rate", "requested": 0.5, "effective": 0.1}]
 
 
-def test_the_older_checkpoint_is_compared_with_its_own_configuration(out):
+def test_the_older_checkpoint_is_compared_with_its_own_configuration(out, capsys):
+    import yaml
+    from test_manifest_startup import measure_clean_config
+
     _train(out / "second", max_steps=10, gradient_accumulation_steps=4)
     second = out / "second"
     older = json.loads((second / "checkpoint-5" / "tensorquill-config.rank0.json").read_text())
     assert older["fields"]["grad_accum"] == 4
-    config = trainer_config(transformers.TrainingArguments(output_dir=str(second), gradient_accumulation_steps=4,
-                                                           per_device_train_batch_size=4, use_cpu=True,
-                                                           report_to="none"), None)
+    args = transformers.TrainingArguments(output_dir=str(second), gradient_accumulation_steps=4,
+                                          per_device_train_batch_size=4, use_cpu=True, report_to="none")
+    config = trainer_config(args, None)
+    cleaned = measure_clean_config(capsys, "transformers", args.to_dict())
+    assert cleaned["gradient_accumulation_steps"] == 4
+    recipe = Path(__file__).parents[1] / "examples" / "axolotl_sft_lora.yaml"
+    cleaned = measure_clean_config(capsys, "axolotl", yaml.safe_load(recipe.read_text()))
+    assert cleaned["learning_rate"] == 0.001 and cleaned["seed"] == 7
     assert config["fields"]["grad_accum"] == 4 and "grad_accum" not in config.get("defaults", [])
     _train(out, resume=str(out / "checkpoint-5"), max_steps=12, gradient_accumulation_steps=4)
     incident = _incident(_evidence(out))

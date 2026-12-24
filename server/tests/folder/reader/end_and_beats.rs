@@ -45,6 +45,27 @@ fn each_end_state_case_is_read_as_the_case_has_it() {
         let name = records_name("fr-end.rank0.jsonl").unwrap();
         let end = read_end(dir.path(), &name, size(&path)).map(|found| found.end);
         assert_eq!(end.as_ref(), case["expect"].get("ended"), "{}", case["name"]);
+        // Only an observed fallback on the matching end or stop notice is handed on.
+        if let Some(expected) = case["expect"].get("ended") {
+            let suffix = if expected["state"] == "capture_stopped" {
+                STOP_SUFFIX
+            } else {
+                END_SUFFIX
+            };
+            let marker = path.with_file_name(beside(&name, suffix));
+            let mut document: Value = serde_json::from_slice(&std::fs::read(&marker).unwrap()).unwrap();
+            for value in [json!(true), json!(false), json!(1), json!("true"), json!(null)] {
+                document["pinned_flush_fallback"] = value.clone();
+                write_beside(&marker, &document.to_string());
+                let found = read_end(dir.path(), &name, size(&path)).unwrap();
+                let mut want = expected.clone();
+                if value == Value::Bool(true) {
+                    want["pinned_flush_fallback"] = json!(true);
+                }
+                assert_eq!(found.attempt, Some(1));
+                assert_eq!(found.end, want, "{}", case["name"]);
+            }
+        }
         let kind = fs_kind(folder["fs"].as_str().unwrap_or("local"));
         let not_checked = folder_not_checked(kind).is_some() || read_beat(dir.path(), &name) == BeatRead::None;
         if case["expect"]["liveness"] == "not_checked" {

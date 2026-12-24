@@ -9,6 +9,7 @@ Dec 18, 2026: 72 passed in 214 s).
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -122,6 +123,9 @@ def test_probe_options_that_differ_between_ranks_turn_the_probe_off_on_every_ran
     assert zero["entered"] == one["entered"] == 0, where(run)
     note = zero["records"][0]["probe"]["not_run"]
     assert "differ" in note and words in note, note
+    setup = json.loads((tmp_path / "run" / "setup.json").read_text())["capture"]
+    assert setup["probe"] is None and setup["probe_requested"] is True
+    assert setup["probe_status"] == "awaiting_rank_agreement"
     assert [step for step, _ in probes(zero["records"])] == [0]
     assert zero["log"].count("the probe is off") == 1, zero["log"]
 

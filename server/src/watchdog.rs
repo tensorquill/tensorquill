@@ -938,7 +938,7 @@ impl Watchdog {
             let before = p.state(now, config);
             let was_open = p.stream == Stream::Open;
             if let StreamClose::Clean(Some(end)) = &close {
-                if let RankEnd::CaptureStopped { reason, step } = end {
+                if let RankEnd::CaptureStopped { reason, step, .. } = end {
                     p.stop_capture(reason, *step, now);
                 }
                 p.ended = Some(end.clone());
@@ -1291,7 +1291,7 @@ impl Watchdog {
         }
         self.with(key, now, |p| match end {
             Some(end) => {
-                if let RankEnd::CaptureStopped { reason, step } = &end {
+                if let RankEnd::CaptureStopped { reason, step, .. } = &end {
                     p.stop_capture(reason, *step, now);
                 }
                 if p.stream != Stream::Finished {

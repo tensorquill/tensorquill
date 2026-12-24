@@ -342,6 +342,8 @@ def main() -> int:
     session = None
     if not (rank == 1 and args.rank1_no_init):
         session = open_session(raises=args.rank1_init_raises)
+    if session is not None and session.manifest:
+        (args.out / "setup.json").write_text(json.dumps(session.manifest))
     say("session started")
     gens = [torch.Generator().manual_seed(100 + r) for r in (range(2) if args.flavor == "global" else [rank])]
     for step in range(args.steps):

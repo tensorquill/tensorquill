@@ -27,6 +27,8 @@ import numbers
 import os
 import sys
 from dataclasses import KW_ONLY, dataclass
+from inspect import getattr_static
+from types import FunctionType, GetSetDescriptorType, MethodType
 from typing import Any, Callable, Mapping, Sequence
 
 import torch
@@ -270,6 +272,45 @@ class _Plan:
     gradient_readers: tuple[Any, ...] = ()
     dataset_readers: Any = None
     checkpoint_readers: Any = None
+
+    def reader_names(self) -> dict[str, list[str]]:
+        """The available readers, including those that can first match after init."""
+        return {
+            "gradient": [r.name for r in self.gradient_readers],
+            "router": list(self.auto._families) if self.auto else [],
+            "dataset": [name for name, _ in self.dataset_readers.choices],
+            "checkpoint": [name for name, _ in self.checkpoint_readers.choices],
+            "attention": [r.name for r in self.attention_readers],
+            "update": ([_update_name(r) for r in self.update_table.instances.values()]
+                       + [_update_name(r) for _, r in self.update_table.types]),
+        }
+
+
+def _update_name(reader: Any) -> str:
+    """Update readers can also be plain functions. Never call a reader or a name property here."""
+    if type(reader) is MethodType:
+        reader = reader.__func__  # A method can wrap any callable, including a partial.
+    cls = reader if issubclass(type(reader), type) else type(reader)
+    if type(cls) is type:
+        name = getattr_static(reader, "name", None)
+    else:
+        # getattr_static can hash the class. Read only the built-in namespaces,
+        # with an instance label taking precedence over inherited defaults.
+        name = _OMITTED
+        for base in type.__dict__["__mro__"].__get__(cls):
+            fields = type.__dict__["__dict__"].__get__(base)
+            if name is _OMITTED:
+                name = fields.get("name", _OMITTED)
+            storage = fields.get("__dict__")
+            if (reader is not cls and type(storage) is GetSetDescriptorType
+                    and storage.__objclass__ is base and storage.__name__ == "__dict__"):
+                name = dict.get(storage.__get__(reader), "name", name)
+    if type(name) is str and name.strip() and name.isprintable():
+        return name
+    if type(reader) is FunctionType:
+        return reader.__name__
+    # Read Python's class name directly, bypassing any descriptor on the metaclass.
+    return type.__dict__["__name__"].__get__(cls)
 
 
 def _auto_routers(found: Any) -> dict[str, Router]:

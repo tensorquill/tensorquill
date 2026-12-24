@@ -789,7 +789,7 @@ def setup_with_history(fill, path, monkeypatch):
                 "settings": {f"setting{j}": {"value": fill * 256, "warning": fill * 200}
                              for j in range(5)}}
 
-    previous = {"run_id": "bounded", "created_at": "start-0",
+    previous = {"run_id": "bounded", "created_at": "2020-01-01T00:00:00Z",
                 "numerical_settings": {**start(11), "earlier_starts": [start(i) for i in range(11)]}}
     path.write_bytes(compact(previous))
     built.update(
@@ -843,7 +843,7 @@ def saturate(doc):
 
 def check_limits(doc):
     settings = doc["numerical_settings"]
-    assert doc["created_at"] == "start-0"
+    assert doc["created_at"] == "2020-01-01T00:00:00Z"
     starts = settings["earlier_starts"]
     assert [starts[0]["read_at_utc"], starts[-1]["read_at_utc"]] == ["start-0", "start-11"]
     assert len(starts) <= 8 and settings["earlier_starts_left_out"] == 12 - len(starts)

@@ -170,7 +170,8 @@ def test_registering_a_model_without_config_counts_its_choices():
     x = _inputs()
     assert entropy["mean"] == pytest.approx(-(x.softmax(-1) * x.log_softmax(-1)).sum(-1).mean().item())
     assert entropy["tokens"] == 2 and entropy["max_abs_logit"] == 5
-    assert manifest["readers"] == {"gradient": ["megatron"], "router": ["local"]}
+    assert manifest["readers"]["gradient"] == ["megatron"]
+    assert manifest["capture"]["reader_matches"] == {"router": ["local"]}
     assert "readers" not in row
 
 
@@ -223,7 +224,7 @@ def test_unavailable_router_sources_are_refused_by_name(fault):
             "duplicate": "distinct", "repeated": "several layers"}.get(fault, "") in reason
     assert any(f["names"] == [subject] and "(local)" in f["why"] for f in findings)
     assert "moe" not in first and "moe" not in second and "moe_refused" not in second
-    assert manifest["readers"]["router"] == ["local"]
+    assert manifest["capture"]["reader_matches"]["router"] == ["local"]
 
 
 @pytest.mark.parametrize("fault", ["ids", "absent", "range", "shape", "logits", "width", "tokens", "unspecified"])
@@ -299,9 +300,9 @@ def _callback_cases(callback, start):
         with cb.session as session:
             if readers:
                 model(_inputs())
-                assert session.manifest["readers"]["router"] == ["local"]
+                assert session.manifest["capture"]["reader_matches"]["router"] == ["local"]
             else:
-                assert session.grad_every == 1 and "readers" not in session.manifest
+                assert session.grad_every == 1 and session.manifest["readers"]["router"] == []
             session.step()
         if readers:
             assert sink.records[0]["moe"] == {"gate": [2, 1, 1]}
@@ -354,7 +355,7 @@ def test_router_selections_do_not_leak_between_sessions():
             ready.wait(timeout=10)
             model(_inputs())
             session.step()
-        return session.manifest["readers"]["router"], sink.records[0]["moe"]["gate"]
+        return session.manifest["capture"]["reader_matches"]["router"], sink.records[0]["moe"]["gate"]
 
     with ThreadPoolExecutor(2) as pool:
         assert list(pool.map(run, [0, 2])) == [(["reader0"], [4, 0, 0]), (["reader2"], [2, 1, 1])]
@@ -368,7 +369,7 @@ def test_router_selections_do_not_leak_between_sessions():
     assert not registry.is_registered(model, router_readers=[])
     sink = tq.MemorySink()
     with tq.init(model, sink=sink, routers="auto", router_readers=[], auto_step=False) as session:
-        assert session.grad_every == 0 and "readers" not in session.manifest
+        assert session.grad_every == 0 and session.manifest["readers"]["router"] == []
         session.step()
     assert registry.qualified(type(model)) in sink.records[0]["moe_refused"]
 
@@ -421,7 +422,7 @@ def test_bad_options_are_checked_only_for_auto(tmp_path, monkeypatch):
     assert any(f["status"] == "not_checked" and "Sparse" in f["why"] for f in findings)
     for routers in (None, {"gate": tq.Router(3, 2, indices=lambda result: result[2])}):
         with tq.init(model, sink=tq.MemorySink(), routers=routers, router_readers=duplicate) as session:
-            assert "readers" not in session.manifest
+            assert session.manifest["readers"]["router"] == []
 
 
 def test_a_raising_router_attribute_spares_its_neighbour():
@@ -585,18 +586,19 @@ def test_shipped_router_selection_at_capture(module, head, family):
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         [refused], manifest = _capture(cls(), None)
-        assert manifest["readers"]["router"] == [family]
+        assert manifest["capture"]["reader_matches"]["router"] == [family]
+        assert family in manifest["readers"]["router"]
         reason = refused["moe_refused"][key]
         assert f"({family})" in reason and "configuration is offline" in reason
         assert "moe" not in refused
 
         replacement = registry.register(_entry(heads={key: ""}), entries=[])
         [counted], manifest = _capture(cls(), replacement)
-        assert manifest["readers"]["router"] == ["local"]
+        assert manifest["capture"]["reader_matches"]["router"] == ["local"]
         assert counted["moe"] == {"gate": [2, 1, 1]} and "moe_refused" not in counted
 
         if family != "Mixtral":  # Its empty selection is exercised with the real layout above.
             [disabled], manifest = _capture(cls(), [])
-            assert "router" not in manifest.get("readers", {})
+            assert manifest["readers"]["router"] == []
             assert "not in TensorQuill's router registry" in disabled["moe_refused"][key]
             assert "moe" not in disabled

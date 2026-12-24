@@ -2582,7 +2582,15 @@
     "tests/test_manifest_redaction_and_budget.py::test_final_shedding_preserves_counts_and_the_old_config_flag",
     "tests/test_manifest_redaction_and_budget.py::test_flat_configs_have_bounded_work_and_safe_omission_counts",
     "tests/test_manifest_redaction_and_budget.py::test_large_subtrees_leave_room_for_scalars_and_each_other",
-    "tests/test_manifest_redaction_and_budget.py::test_only_clean_complete_values_are_fingerprinted"
+    "tests/test_manifest_redaction_and_budget.py::test_only_clean_complete_values_are_fingerprinted",
+    "tests/test_manifest_setup.py::test_explicit_reader_choices_disable_or_replace_each_family",
+    "tests/test_manifest_setup.py::test_pinned_fallback_preserves_the_training_exception",
+    "tests/test_manifest_setup.py::test_reader_selection_is_frozen_before_the_first_batch",
+    "tests/test_manifest_setup.py::test_repeated_and_oversized_attempts_keep_the_first_and_latest",
+    "tests/test_manifest_setup.py::test_restart_preserves_local_drift_and_the_earliest_creation_time",
+    "tests/test_manifest_setup.py::test_setup_bounds_observations_before_attachment",
+    "tests/test_manifest_setup.py::test_startup_records_resolved_options_without_initializing_cuda",
+    "tests/test_manifest_startup.py::test_local_startup_records_bounded_settings_without_initializing_cuda"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -3141,7 +3149,9 @@
     "tests/test_batch_plan_judge.py::test_two_ranks_of_a_job_are_compared_and_a_peer_that_ends_short_is_missing",
     "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
     "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
-    "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
+    "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged",
+    "tests/test_manifest_setup.py::test_local_restart_reaches_the_store_with_the_same_setup",
+    "tests/test_manifest_setup.py::test_pinned_fallback_reaches_the_store_on_close_and_replay"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

@@ -153,7 +153,10 @@ class StreamingSink:
             set_end = getattr(self.sender, "rank_end", None)
             if not (isinstance(set_end, Mapping) and set_end.get("state") == "capture_stopped"):
                 try:
-                    self.sender.rank_end = {"state": "capture_stopped", "reason": "sink_error", "step": self.last_step}
+                    stopped = {"state": "capture_stopped", "reason": "sink_error", "step": self.last_step}
+                    if isinstance(set_end, Mapping) and set_end.get("pinned_flush_fallback") is True:
+                        stopped["pinned_flush_fallback"] = True
+                    self.sender.rank_end = stopped
                 except Exception:  # noqa: BLE001  a sender of another kind: the stream ends as it did
                     pass
         if self.heartbeat is not None:

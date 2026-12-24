@@ -583,7 +583,8 @@ def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
                 next(iter(session.watch_loader(loader, batch_refs=True)))
                 session.step()
                 if choices is None:
-                    assert "readers" not in session.manifest
+                    assert session.manifest["readers"]["dataset"] == ["huggingface"]
+                    assert "dataset" not in session.manifest["capture"]["reader_overrides"]
             assert plain.records[0]["data"].get("dataset") == want
             assert sum("dataset reader broken" in str(w.message) for w in seen) == (2 if choices == [Broken] else 0)
 

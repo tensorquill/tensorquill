@@ -57,13 +57,26 @@ def assert_same_training(actual, plain):
     return rows
 
 
-def assert_saved_metadata(path):
+def assert_saved_metadata(path, *, auto_step=False, updates=False, data_wait=False, pinned_flush="default"):
     # Inspect the file directly so a reader cannot hide a leak shared by both loops.
     raw = path.with_name("twins.run.json").read_text()
     assert "private-" not in raw
     manifest = json.loads(raw)
     expected = {
         "run_id": "twins", "project": "language-models", "name": "https://example.org/run",
+        "python_version": ".".join(map(str, sys.version_info[:3])),
+        "pinned_flush": False,
+        "readers": {
+            "gradient": ["megatron"], "router": [], "attention": [], "update": [],
+            "dataset": ["huggingface"], "checkpoint": ["huggingface", "accelerate", "lightning", "peft", "torchdata"],
+        },
+        "capture": {
+            "mode": "full", "every": 2, "layers": "blocks", "grads": 1, "weights": 50,
+            "updates": updates, "system": False, "data_wait": data_wait, "auto_step": auto_step,
+            "probe": False, "probe_every": 1000, "replica": False, "replica_every": 50,
+            "token_entropy": False, "frozen_check": False, "reader_matches": {}, "reader_overrides": [],
+            "pinned_flush_requested": pinned_flush, "pinned_flush_resolved": False,
+        },
         "group": "https://example.org/study", "tags": ["baseline", "https://example.org/tag"],
         "config": {
             "source": {"url": "https://example.org/data", "apiKey": {"_tq_redacted": "redacted_credential"},
@@ -91,8 +104,9 @@ def compare_training(tmp_path, integration, *, extra=False):
     subprocess.run([sys.executable, worker, integration, actual, plain, *args], cwd=tmp_path, env=env,
                    check=True, timeout=120)
     if not extra:
-        assert_saved_metadata(actual)
-        assert_saved_metadata(plain)
+        # The accelerator watcher turns on batch timing after init.
+        assert_saved_metadata(actual, auto_step=True, data_wait=integration != "accelerate")
+        assert_saved_metadata(plain, auto_step=True, data_wait=True)
     if extra and integration != "lightning":
         resumed, = assert_same_records(actual.with_name("again.jsonl"), plain.with_name("again.jsonl"))
         assert resumed["step"] == (1 if integration == "accelerate" else 3)
@@ -299,8 +313,9 @@ def test_torchtitan_records_match_the_plain_loop(tmp_path, freq):
     subprocess.run([sys.executable, worker, tmp_path, str(freq)], cwd=tmp_path, env=env,
                    check=True, timeout=120)
     actual, plain = tmp_path / "integration" / "actual.jsonl", tmp_path / "plain.jsonl"
-    assert_saved_metadata(actual)
-    assert_saved_metadata(plain)
+    # The trainer explicitly requests blocking transfers on CPU.
+    assert_saved_metadata(actual, updates=True, pinned_flush=False)
+    assert_saved_metadata(plain, updates=True)
     rows = assert_same_records(actual, plain)
     if freq == 1:  # the metrics interval plays no part in a weight check
         from _extra_weight_checks import check_refused_weight, titan_run
