@@ -238,6 +238,13 @@ export const tests = {
       "no store ID, no label");
   },
 
+  "main.js tells the shell each time the tab is shown or hidden, and decides no read itself"() {
+    const code = MAIN.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
+    check(code.includes('document.addEventListener("visibilitychange", () => shell.seen());'), "main.js does not hand the change of visibility to the shell");
+    const own = code.match(/shell\.(refresh|pause)\(|\.(live|idle|failures|drawFailures)\b/);
+    check(!own, "main.js decides a read itself: " + (own && own[0]));
+  },
+
   "main.js writes no words of its own: the button's and the store's come from logic.js"() {
     const code = MAIN.replace(/\/\*[\s\S]*?\*\//g, "").replace(/^\s*\/\/.*$/gm, "");
     // What the page shows: every textContent, aria-label and title main.js sets is a key of what a logic.js function

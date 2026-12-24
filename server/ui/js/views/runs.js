@@ -1,7 +1,7 @@
 import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
-  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
+  checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
   reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
@@ -67,10 +67,11 @@ export async function render(target, route, ctx, again, pressed = false) {
   }
   if (!ctx.current() || pages !== requested || overtaken()) return;
   pages = { ...listing, more: requested.more, moreFailed: requested.moreFailed };
-  await fill(target, ctx, again && !pressed, pages.runs, !again);
+  // A listing made while no run was read on is the slow one: it reads a run's details only where its row changed.
+  await fill(target, ctx, again && !pressed, pages.runs, !again, again && !pressed && requested.readsOn === false);
 }
 
-async function fill(target, ctx, again, listed, opening = false) {
+async function fill(target, ctx, again, listed, opening = false, slow = false) {
   const filling = pages;
   const overtaken = failureSince();
   const current = () => ctx.current() && filling === pages && !overtaken();
@@ -83,7 +84,7 @@ async function fill(target, ctx, again, listed, opening = false) {
     // must retry from this listing, even if it was pressed during that first fill.
     if (opening) ctx.read(false);
   }
-  await readDetails(runs, again, current);
+  await readDetails(runs, again, current, slow);
   if (!current()) return;
   lookAt(listed);
   pages.readsOn = goesOn(runs, again);
@@ -92,7 +93,7 @@ async function fill(target, ctx, again, listed, opening = false) {
   const failures = runs.filter((run) => details.get(run.run_id) && details.get(run.run_id).failed).map((run) => run.run_id + ":" + details.get(run.run_id).failed.at);
   if (!unchanged(target, "runs", [shown, failures, pages.readsOn]) || !again) draw(target, ctx, runs, null);
   else redrawAgesIn(target, new Map(rows.map((row) => [row.run.run_id, row.moved])));
-  ctx.read(pages.readsOn);
+  ctx.read(pages.readsOn, LISTING_MS);
 }
 
 // Whether the statuses of the runs just listed have stopped coming. Of a status only its period is taken from what is kept of a run.
@@ -117,13 +118,13 @@ function waited(run) {
   return !failed || Date.now() - failed.at >= retryDelay(failed.tries, POLL_MS);
 }
 
-function readDetails(runs, again, current) {
+function readDetails(runs, again, current, slow) {
   const tasks = runs
     .filter((run) => !again || waited(run))
     .filter((run) => {
       const kept = details.get(run.run_id);
       return !kept || kept.failed || (kept.pending && (!again || waitingForJudge(run.run_id))) ||
-        kept.written !== run.status_written_ms || kept.last !== run.last_step || Date.now() - (kept.at || 0) > 60000;
+        kept.written !== run.status_written_ms || kept.last !== run.last_step || (!slow && Date.now() - (kept.at || 0) > 60000);
     })
     .map((run) => async () => {
       if (!current()) return;
@@ -235,7 +236,7 @@ export function draw(target, ctx, runs, stale, reads, token) {
   lastDrawn = { ctx, runs };
   const known = lastKnown(stale, Date.now());
   const rows = sortRuns(runs.map((run) => rowOf(run, stale, reads || details)));
-  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, pages.readsOn)];
+  const view = [freshness(null, rows.some((row) => row.live), runsReadNote(runsCounts(rows)), stale, pages.readsOn, pages.readsOn === false)];
   const rounding = target.querySelector("details.rounding") || roundingPanel();
   if (!rows.length) {
     view.push(

@@ -10,7 +10,7 @@ export function makeShell(options) {
   const clock = options.clock || ((ms) => new Date(ms).toLocaleTimeString());
   let shown = null;
   const report = reporter();
-  const due = (token) => token.live || token.failures || token.drawFailures;
+  const due = (token) => token.live || token.failures || token.drawFailures || token.idle;
 
   function setCrumbs(items) {
     crumbs.replaceChildren(...items.map((item, at) => {
@@ -25,16 +25,18 @@ export function makeShell(options) {
     const ctx = {
       crumbs: setCrumbs,
       current: () => shown === token && token.alive,
-      read: (live) => {
+      // `idle` is how long a view that is not live waits before it is read again; a view that gives none is then not read again.
+      read: (live, idle) => {
         if (!ctx.current()) return;
         token.answered = true;
         token.live = live;
+        token.idle = idle;
         token.drawn = true;
         token.failures = 0;
         token.drawFailures = 0;
         token.lastGood = Date.now();
         trouble(token, null);
-        schedule(token, POLL_MS);
+        schedule(token, live ? POLL_MS : idle || POLL_MS);
       },
       failedRead: (error) => {
         if (!ctx.current()) return;
@@ -171,6 +173,12 @@ export function makeShell(options) {
     shown: () => shown,
     refresh: () => shown && refresh(shown),
     pause: () => shown && clearTimeout(shown.timer),
+    // The tab was shown or hidden: a view that is read again is read at once when the tab shows, and none is read while it is hidden.
+    seen: () => {
+      if (!shown) return;
+      if (visible() && due(shown)) return refresh(shown);
+      clearTimeout(shown.timer);
+    },
     tick: () => {
       if (!shown) return;
       if ((shown.failures || shown.drawFailures) && typeof shown.lastGood === "number") retimeLastKnownIn(shown.target, shown.lastGood, Date.now());

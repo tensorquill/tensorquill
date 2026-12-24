@@ -35,6 +35,24 @@ function pagedByStatus(rows, path) {
   return { runs: after.slice(0, limit).map((run) => ({ ...run })), next_page_token: after.length > limit ? String(after[limit - 1].status_written_ms) : null };
 }
 
+// A row of GET /v1/runs.
+function slowRow(run_id, state, written) {
+  return { run_id, state, last_step: 9, ranks: 1, status_written_ms: written, incidents: {} };
+}
+
+// The runs that the open runs page lists, by name.
+function listedRuns(main) {
+  return Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent).sort().join();
+}
+
+// What was asked of the server since the last look: how often the listing, and of which runs anything else.
+function readsOf(asked) {
+  const paths = asked.splice(0);
+  const listings = paths.filter((path) => path.startsWith("./v1/runs?"));
+  const runs = paths.filter((path) => !path.startsWith("./v1/runs?")).map((path) => path.split("/")[3].split("?")[0]);
+  return listings.length + " listing, details of " + [...new Set(runs)].sort().join();
+}
+
 export const tests = {
   async "a test of the open page leaves the process its own fetch and timers, also when it throws"() {
     const real = [globalThis.fetch, globalThis.setTimeout];
@@ -189,6 +207,9 @@ export const tests = {
         const { shell, text } = await page.open({ view, run });
         check(asked.length > 0 && !shell.shown().live, state + ", " + view + " view is read again");
         check(!text(".freshness").includes("read again"), state + ", " + view + " view: " + text(".freshness"));
+        // The runs view lists the runs again every 30 s, and reads nothing of a run whose row is as it was; the run's own view reads nothing by itself.
+        equal(shell.shown().idle, view === "runs" ? 30000 : undefined, state + ", " + view + " view, the wait before the next read");
+        equal(text(".freshness").includes("listed again every 30 s while this tab shows"), view === "runs", state + ", " + view + " view: " + text(".freshness"));
       }
     }
   }),
@@ -206,6 +227,8 @@ export const tests = {
       abandoned = true;
       await page.until(() => !shell.shown().live, () => view + " view still reads the run");
       check(!text(".freshness").includes("read again"), view + " view no longer reads the run and says: " + text(".freshness"));
+      equal(shell.shown().idle, view === "runs" ? 30000 : undefined, view + " view, the wait before the next read");
+      equal(text(".freshness").includes("listed again every 30 s while this tab shows"), view === "runs", view + " view: " + text(".freshness"));
     }
   }),
 
@@ -723,6 +746,7 @@ export const tests = {
       const wanted = (goesOn, what) => {
         equal(Boolean(opened.shell.shown().live), goesOn, view + " view, " + what);
         equal(opened.text(".freshness").includes("read again"), goesOn, view + " view, " + what + ", says that it is read again");
+        equal(opened.text(".freshness").includes("listed again every 30 s while this tab shows"), view === "runs" && !goesOn, view + " view, " + what + ": " + opened.text(".freshness"));
       };
       await at(0, async () => { opened = await page.open(route, { polls: false }); });
       wanted(true, "opened");
@@ -750,6 +774,129 @@ export const tests = {
     check(line.includes("read again every 5 s while this tab shows"), "before: " + line);
   }),
 
+  "a run that starts after every listed run has finished appears on the open runs page without a reload": onOpenPage(async (page) => {
+    let runs = [slowRow("slow-done", "finished", 1)];
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs }
+      : runAnswers(path.split("/")[3], { state: runs.find((run) => run.run_id === path.split("/")[3]).state })(path));
+    const timers = page.hold();
+    const { main, shell, text } = await page.open({ view: "runs" });
+    const said = () => [listedRuns(main), timers.waits(), shell.shown().live, text(".freshness"), readsOf(asked)].join(" | ");
+    equal(said(), "slow-done | 30000 | false | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of slow-done", "opened");
+    runs = [slowRow("slow-late", "active", 2), ...runs];
+    equal(said(), "slow-done | 30000 | false | Read 0 s ago, listed again every 30 s while this tab shows | 0 listing, details of ", "a run started, no timer fired");
+    await timers.fire();
+    equal(said(), "slow-done,slow-late | 5000 | true | Read 0 s ago, read again every 5 s while this tab shows | 1 listing, details of slow-late", "at the slow read");
+    runs = [slowRow("slow-late", "finished", 3), runs[1]];
+    await timers.fire();
+    equal(said(), "slow-done,slow-late | 30000 | false | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of slow-late", "the run finished");
+  }),
+
+  "a run that a relist longer than one answer never showed appears on the runs page at the next slow read": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 1001 }, (_, n) => slowRow("relist-" + n, "finished", 2000 - n));
+    let pressed = false;
+    const asked = page.serve((path) => {
+      if (!path.startsWith("./v1/runs?")) return runAnswers(path.split("/")[3], { state: path.split("/")[3] === "relist-late" ? "active" : "finished" })(path);
+      const answer = pagedByStatus(() => runs, path);
+      // The run starts between the two answers of the relist: it is newer than the first and so in neither.
+      if (pressed && path.endsWith("limit=1000")) {
+        pressed = false;
+        runs.unshift(slowRow("relist-late", "active", 5000));
+      }
+      return answer;
+    });
+    const timers = page.hold();
+    const { main, shell, text } = await page.open({ view: "runs" });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    const said = () => [main.querySelectorAll(".run-cell").length + " rows", listedRuns(main).includes("relist-late") ? "the new run listed" : "the new run not listed",
+      text(".headline"), timers.waits(), shell.shown().live, readsOf(asked).replace(/(relist-\d+,?)+/, "others")].join(" | ");
+    for (let n = 0; n < 9; n++) await press();
+    asked.length = 0;
+    equal(said(), "1000 rows | the new run not listed | None of the 1,000 runs listed needs a look, 0 live; the store holds more runs. | 30000 | false | 0 listing, details of ", "nine presses");
+    pressed = true;
+    await press();
+    equal(said(), "1001 rows | the new run not listed | No run needs a look. 1,001 runs, 0 live. | 30000 | false | 3 listing, details of others", "the tenth press");
+    await timers.fire();
+    equal(said(), "1002 rows | the new run listed | No run needs a look. 1,002 runs, 1 live. | 5000 | true | 2 listing, details of relist-late", "at the slow read");
+  }),
+
+  "a hidden tab reads nothing of the runs page, and the runs are listed once when it shows again": onOpenPage(async (page) => {
+    let runs = [slowRow("hidden-quiet", "finished", 1)];
+    let shows = true;
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs }
+      : runAnswers(path.split("/")[3], { state: runs.find((run) => run.run_id === path.split("/")[3]).state })(path));
+    const timers = page.hold();
+    const { main, shell } = await page.open({ view: "runs" }, { shows: () => shows });
+    const said = () => [listedRuns(main), timers.waits(), readsOf(asked)].join(" | ");
+    equal(said(), "hidden-quiet | 30000 | 1 listing, details of hidden-quiet", "opened");
+    shows = false;
+    await shell.seen();
+    runs = [slowRow("hidden-new", "finished", 2), ...runs];
+    await timers.fire();
+    equal(said(), "hidden-quiet |  | 0 listing, details of ", "hidden");
+    shows = true;
+    const read = shell.seen();
+    equal(asked.join(), "./v1/runs?limit=100", "asked for at once when the tab shows");
+    await read;
+    equal(said(), "hidden-new,hidden-quiet | 30000 | 1 listing, details of hidden-new", "shown again");
+    // A read that is answered while the tab is hidden sets no timer: the page opened anew reads once and no more.
+    shows = false;
+    await shell.seen();
+    await shell.show({ view: "runs" });
+    equal(said(), "hidden-new,hidden-quiet |  | 1 listing, details of ", "opened anew while hidden");
+  }),
+
+  "on the slow timer the runs page reads the listing alone, and a run's details when its row changed": onOpenPage(async (page) => {
+    let runs = [slowRow("still-a", "finished", 1), slowRow("still-b", "finished", 1)];
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs } : runAnswers(path.split("/")[3], { state: "finished" })(path));
+    const at = (seconds, body) => atFixedClock(NOW + seconds * 1000, body);
+    const { shell, text } = await at(0, () => page.open({ view: "runs" }, { polls: false }));
+    const said = () => [shell.shown().live, shell.shown().idle, text(".freshness"), readsOf(asked)].join(" | ");
+    equal(said(), "false | 30000 | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of still-a,still-b", "opened");
+    for (const seconds of [30, 60, 90, 120]) {
+      await at(seconds, () => shell.refresh());
+      equal(said(), "false | 30000 | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of ", "the slow read after " + seconds + " s");
+    }
+    runs = [slowRow("still-b", "finished", 2), runs[0]];
+    await at(150, () => shell.refresh());
+    equal(said(), "false | 30000 | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of still-b", "a row changed");
+  }),
+
+  "an empty store and a live run keep the 5 s reads of the runs page": onOpenPage(async (page) => {
+    let runs = [];
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs } : runAnswers("kept-fast", { state: runs[0].state })(path));
+    const timers = page.hold();
+    const { shell, text } = await page.open({ view: "runs" });
+    const said = () => [text(".headline"), timers.waits(), shell.shown().live, text(".freshness")].join(" | ");
+    equal(said(), "No runs in this store yet. | 5000 | true | Read 0 s ago, read again every 5 s while this tab shows", "an empty store");
+    runs = [slowRow("kept-fast", "active", 1)];
+    await timers.fire();
+    equal(said(), "No run needs a look. 1 run, 1 live. | 5000 | true | Read 0 s ago, read again every 5 s while this tab shows", "a live run");
+    await timers.fire();
+    equal(said(), "No run needs a look. 1 run, 1 live. | 5000 | true | Read 0 s ago, read again every 5 s while this tab shows", "a live run, read again");
+    runs = [slowRow("kept-fast", "finished", 2)];
+    await timers.fire();
+    equal(said(), "No run needs a look. 1 run, 0 live. | 30000 | false | Read 0 s ago, listed again every 30 s while this tab shows", "the run finished");
+  }),
+
+  "a slow listing that fails shows its trouble and is tried again as any failed read": onOpenPage(async (page) => {
+    let busy = false;
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? (busy ? BUSY : { runs: [slowRow("slow-busy", "finished", 1)] })
+      : runAnswers("slow-busy", { state: "finished" })(path));
+    const timers = page.hold();
+    const { shell, text } = await page.open({ view: "runs" });
+    const trouble = () => shell.shown().trouble.hidden ? "" : shell.shown().trouble.textContent.split(". What is shown")[0];
+    const said = () => [timers.waits(), trouble(), text(".freshness").split(";")[0], readsOf(asked)].join(" | ");
+    equal(said(), "30000 |  | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of slow-busy", "opened");
+    busy = true;
+    await timers.fire();
+    equal(said(), "5000 | The server did not answer (./v1/runs?limit=100 answered 503); trying again in 5 s | The server is not answering | 1 listing, details of ", "the slow listing refused");
+    await timers.fire();
+    equal(said(), "10000 | The server did not answer (./v1/runs?limit=100 answered 503); trying again in 10 s | The server is not answering | 1 listing, details of ", "refused again");
+    busy = false;
+    await timers.fire();
+    equal(said(), "30000 |  | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of ", "answered");
+  }),
+
   "a missing incidents response fails the read on both pages until the server returns an empty list": onOpenPage(async (page) => {
     for (const view of ["runs", "run"]) {
       const run = "missing-incidents-" + view;
@@ -770,6 +917,7 @@ export const tests = {
       equal(asked.filter((path) => path.endsWith("/incidents")).length, 2);
       equal(shell.shown().failures, 0);
       equal(shell.shown().live, false);
+      equal(shell.shown().idle, view === "runs" ? 30000 : undefined, view + " view, the wait before the next read");
     }
   }),
 
@@ -784,6 +932,7 @@ export const tests = {
     await atFixedClock(Date.now() + 5000, () => page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.",
       () => "the server answers again; the open page still says " + JSON.stringify(text(".headline"))));
     check(!shell.shown().live, "a run that is over and read is read again");
+    equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
   "a run whose reads go on failing is read again after 5 s, then after 10, 20 and 30 s, and at once when the runs page is opened anew": onOpenPage(async (page) => {
@@ -1053,6 +1202,7 @@ export const tests = {
     equal(text(".headline"), "1 of 102 runs needs a look.");
     equal(main.querySelectorAll(".run-cell").length, 102);
     equal(shell.shown().live, false);
+    equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
   "when a run moves during a relist longer than one answer the page stays qualified until a fresh read": onOpenPage(async (page) => {
@@ -1082,6 +1232,7 @@ export const tests = {
     equal(main.querySelectorAll(".run-cell").length, 1002);
     equal(reads.filter((path) => path.startsWith("./v1/runs?")).length, 2);
     equal(shell.shown().live, false);
+    equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
   "a relist that replaces a run without changing the count stays partial until a fresh read": onOpenPage(async (page) => {
@@ -1118,6 +1269,7 @@ export const tests = {
     equal(new Set(Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent)).size, 1002);
     equal(reads.filter((path) => path.startsWith("./v1/runs?")).length, 2);
     equal(shell.shown().live, false);
+    equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
   "a failed relist keeps its warning and retry even when the opening details arrive later": onOpenPage(async (page) => {
@@ -1431,7 +1583,7 @@ export const tests = {
     equal(said() + ", " + text(".headline") + text(".read-trouble"), "150 rows, failed reads: 0, [], No run needs a look. 150 runs, 150 live.", "once a listing asked for after the refusal is answered");
   }),
 
-  "a press on \"Show 100 more\" that is answered with no run lists the runs again, also where none is live and no poll follows": onOpenPage(async (page) => {
+  "a press on \"Show 100 more\" that is answered with no run lists the runs again, also where none is live and only the slow listing follows": onOpenPage(async (page) => {
     const runs = Array.from({ length: 130 }, (_, n) => ({ run_id: "over-" + n, state: "finished", last_step: 9, ranks: 1, status_written_ms: 1000 - n, incidents: n < 100 ? {} : { invariant: 1 } }));
     // The status of each run that is not shown was written again after the listing, so the token names no run any more.
     page.serve((path) => {
@@ -1441,7 +1593,8 @@ export const tests = {
       return runAnswers(run, { state: "finished", ...(Number(run.slice(5)) < 100 ? {} : { incidents: [NAN], runState: "unhealthy" }) })(path);
     });
     const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
-    equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".more") + ", polled: " + shell.shown().live, "100 rows, Show 100 more, polled: false", "opened");
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".more") + ", polled: " + shell.shown().live + ", listed again after " + shell.shown().idle + " ms",
+      "100 rows, Show 100 more, polled: false, listed again after 30000 ms", "opened");
     await main.querySelector(".more").listeners.click[0]();
     equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + text(".more"), "130 rows, 30 of 130 runs need a look.", "after the press");
   }),

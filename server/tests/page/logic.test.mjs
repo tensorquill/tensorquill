@@ -986,6 +986,17 @@ export const tests = {
     equal([owes([2, 4], stopped, [1000]), owes([2, 9], stopped, [1000])], [true, false]);
   },
 
+  "the freshness line names the interval at which the runs are listed again"() {
+    equal(L.LISTING_MS, 30000);
+    equal(L.freshnessWords({ listed: true, readMs: 0, now: 3000 }), { dot: false, text: "Read 3 s ago, listed again every 30 s while this tab shows" });
+    equal(L.freshnessWords({ listed: true, readMs: 0, now: 3000, note: "1 run not read yet" }).text, "Read 3 s ago, listed again every 30 s while this tab shows; 1 run not read yet");
+    // A view that is read every 5 s says so, and one whose reads fail names no interval.
+    equal(L.freshnessWords({ listed: true, again: true, readMs: 0, now: 3000 }).text, "Read 3 s ago, read again every 5 s while this tab shows");
+    equal(L.freshnessWords({ listed: true, live: true, readMs: 0, now: 3000 }).text, "Read 3 s ago, read again every 5 s while this tab shows");
+    equal(L.freshnessWords({ listed: true, now: 3000, failing: true, lastGood: null }).text, "The server is not answering; no read has succeeded yet");
+    equal(L.freshnessWords({ readMs: 0, now: 3000 }).text, "Read 3 s ago");
+  },
+
   "the read line never says live while reads fail"() {
     const now = 1_000_000;
     let words = L.freshnessWords({ state: "active", live: true, readMs: now - 3000, now });

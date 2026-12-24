@@ -2,8 +2,8 @@ import { h, shape } from "../dom.js";
 import { ago, freshnessWords, isLastKnownText, JUDGE_WAIT_MS, judgeProgress, readsAgain, retimeLastKnown, waitsForJudge } from "../logic.js";
 import { oldByClock } from "../run-data.js";
 
-export function freshness(state, live, note, stale, again) {
-  const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), note: note || "" }),
+export function freshness(state, live, note, stale, again, listed) {
+  const line = h("p", { class: "freshness", "data-freshness": JSON.stringify({ state: state || null, live: Boolean(live), again: Boolean(again), listed: Boolean(listed), note: note || "" }),
     "data-read-ms": String(Date.now()) });
   drawFreshness(line, stale ? Object.assign({ failing: true }, stale) : null);
   return line;
@@ -19,7 +19,7 @@ export function drawFreshness(line, trouble) {
   const failing = Boolean(trouble && trouble.failing);
   const drawFailed = Boolean(trouble && trouble.drawFailed);
   const lastGood = trouble && typeof trouble.lastGood === "number" ? trouble.lastGood : null;
-  const words = freshnessWords({ state: given.state, live: given.live, again: given.again, note: given.note, readMs: Number(line.getAttribute("data-read-ms")),
+  const words = freshnessWords({ state: given.state, live: given.live, again: given.again, listed: given.listed, note: given.note, readMs: Number(line.getAttribute("data-read-ms")),
     now: Date.now(), failing, drawFailed, lastGood, lastGoodClock: lastGood ? new Date(lastGood).toLocaleTimeString() : "" });
   line.replaceChildren(...(words.dot ? [h("span", { class: "live-dot", "aria-hidden": "true" })] : []), h("span", null, words.text));
 }

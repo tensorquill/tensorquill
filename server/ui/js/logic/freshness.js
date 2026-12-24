@@ -1,6 +1,9 @@
 import { ago, capital } from "./words.js";
 import { isLive, stateWords } from "./ranks.js";
 
+// How long the runs list waits before it lists the runs again while none of them is read on.
+export const LISTING_MS = 30000;
+
 export function retryDelay(failures, poll) {
   return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));
 }
@@ -110,7 +113,7 @@ export function retimeLastKnown(text, lastGood, now) {
 }
 
 export function freshnessWords(options) {
-  const { state, live, again, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
+  const { state, live, again, listed, readMs, now, failing, drawFailed, lastGood, lastGoodClock, note } = options;
   const lead = state ? capital(stateWords(state)) + ", " : "";
   if (failing) {
     const when = typeof lastGood === "number" ? "the last good read was at " + (lastGoodClock || "") + " (" + ago(lastGood, now) + ")" : "no read has succeeded yet";
@@ -118,6 +121,7 @@ export function freshnessWords(options) {
     const lead = drawFailed ? "The latest reads could not be drawn; " : "The server is not answering; ";
     return { dot: false, text: lead + when + known + (note ? "; " + note : "") };
   }
-  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + (live || again ? ", read again every 5 s while this tab shows" : "") + (note ? "; " + note : "");
+  const next = live || again ? ", read again every 5 s while this tab shows" : listed ? ", listed again every " + LISTING_MS / 1000 + " s while this tab shows" : "";
+  const text = (lead ? lead + "read " : "Read ") + ago(readMs, now) + next + (note ? "; " + note : "");
   return { dot: Boolean(live), text };
 }

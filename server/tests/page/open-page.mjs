@@ -18,10 +18,12 @@ export const NONE = { status: 404, body: { error: { code: "not_found", message: 
 // `page.serve(answer)`: `answer(path)` gives the body of a GET, or { status, body } for a refusal; every path asked is
 // added to the list returned. `page.open(route, { polls: false })` opens a route, here with no timer of its own.
 // `page.until(test, what)` waits for `test()`, and fails with `what()` when it has not come true in 10 s of real time,
-// 2,000 s of the page's.
+// 2,000 s of the page's. `page.open(route, { shows })` opens a route in a tab that shows while `shows()` says so.
+// `page.hold()` holds every timer of 1 s or more that the page sets from then on: `waits()` gives what each pending one
+// waits, and `fire()` runs the pending ones and waits for what they started.
 export function onOpenPage(body) {
   return async () => {
-    const real = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout };
+    const real = { fetch: globalThis.fetch, setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
     const opened = [];
     const page = {
       serve(answer) {
@@ -38,10 +40,31 @@ export function onOpenPage(body) {
       async open(route, options) {
         const main = element("main");
         const polls = !options || options.polls !== false;
-        const shell = makeShell({ main, crumbs: element("ol"), forRoute: views.forRoute, visible: () => polls });
+        const shell = makeShell({ main, crumbs: element("ol"), forRoute: views.forRoute, visible: (options && options.shows) || (() => polls) });
         opened.push(shell);
         await shell.show(route);
         return { main, shell, text: (selector) => Array.from(main.querySelectorAll(selector), (node) => node.textContent).join(" | ") };
+      },
+      hold() {
+        const pending = new Map();
+        const fast = { setTimeout: globalThis.setTimeout, clearTimeout: globalThis.clearTimeout };
+        globalThis.setTimeout = (call, ms, ...rest) => {
+          if (!(ms >= 1000)) return fast.setTimeout(call, ms, ...rest);
+          const id = { ms };
+          pending.set(id, () => call(...rest));
+          return id;
+        };
+        globalThis.clearTimeout = (id) => {
+          if (!pending.delete(id)) fast.clearTimeout(id);
+        };
+        return {
+          waits: () => Array.from(pending.keys(), (id) => id.ms).join(),
+          async fire() {
+            const due = [...pending.values()];
+            pending.clear();
+            await Promise.all(due.map((call) => call()));
+          },
+        };
       },
       async until(test, what) {
         for (let at = 0; at < 2000; at += 1) {

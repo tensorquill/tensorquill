@@ -66,12 +66,7 @@ window.addEventListener("hashchange", () => {
   window.scrollTo(0, 0);
   show();
 });
-document.addEventListener("visibilitychange", () => {
-  const token = shell.shown();
-  if (!token) return;
-  if (document.visibilityState === "visible" && (token.live || token.failures || token.drawFailures)) shell.refresh();
-  else shell.pause();
-});
+document.addEventListener("visibilitychange", () => shell.seen());
 
 setInterval(() => shell.tick(), 1000);
 
