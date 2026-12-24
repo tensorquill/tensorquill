@@ -531,7 +531,7 @@ logged) besides the read API's host and origin rules. Without the token a `PUT` 
 ## The catalog
 
 The read API answers what it can from the catalog, a small SQLite index of the store on this
-machine's own disk: `catalog-<store_id>-v5.sqlite3` in the state folder,
+machine's own disk: `catalog-<store_id>-v6.sqlite3` in the state folder,
 `$XDG_STATE_HOME/tensorquill/` or `~/.local/state/tensorquill/`. If that folder is on a network
 filesystem, the file goes in `$TMPDIR/tensorquill-<uid>/` instead; if neither is on a local disk,
 the server runs without the catalog and says so in one line at start. `--catalog PATH` names the
@@ -540,7 +540,9 @@ same bodies.
 
 The catalog is only an index: deleting it loses nothing, also while the server runs (what it can no
 longer read there it answers from the store), and the server rebuilds it from the store at the next
-start. By default the server builds a new v5 file and leaves the files of older versions for older servers.
+start. Version 6 preserves large integers in run manifests, including 128-bit seeds. On the first
+start after an upgrade, the server builds a new v6 catalog from the store by default and keeps
+the older files for older servers.
 If you specify an older catalog with `--catalog PATH`, the server rebuilds it in place.
 
 A stored `watchdog.json` larger than 128 MiB leaves the catalog stale during a build or resync.

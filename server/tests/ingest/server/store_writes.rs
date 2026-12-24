@@ -975,3 +975,527 @@ async fn a_manifests_integers_past_64_bits_are_stored_digit_for_digit() {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), manifest);
     }
 }
+
+#[tokio::test]
+async fn a_restart_keeps_the_first_setup_and_exact_numbers() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("runs/run-a/run.json");
+    let first = r#"{"run_id":"run-a","created_at":"2026-01-01T10:00:00+04:00","world_size":2,
+        "hardware":{"accelerator":"first"},"python_version":"3.11","torch_version":"2.6","sdk_version":"0.1",
+        "pinned_flush":true,"numerical_settings":{"starts":1,"settings":{"precision":{"value":"high"}}}}"#;
+    let second = r#"{"run_id":"run-a","created_at":"2026-01-01T07:00:00Z","world_size":4,
+        "hardware":{"accelerator":"second"},"numerical_settings":{"starts":1,"settings":{"precision":{"value":"medium"}}},
+        "config":{"seed":22063635845461458547828473732655931990},"future":{"seed":22063635845461458547828473732655931991}}"#;
+    let mut written = None;
+    for (i, manifest) in [first, second, second].into_iter().enumerate() {
+        let server = start(dir.path(), manual(), None).await;
+        let start = i as i64 * 5;
+        let rows = proved(&batch(0, start..start + 5), start, start + 5);
+        let metadata = v3_metadata(RUN, 0, start, start + 5, 5).to_string();
+        let metadata = format!("{},\"run_manifest\":{manifest}}}", metadata.strip_suffix('}').unwrap());
+        let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+        put.send_meta(rows, &metadata).await;
+        put.finish().await;
+        if i == 0 {
+            continue;
+        }
+        let stored = std::fs::read_to_string(&path).unwrap();
+        let doc: serde_json::Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(doc["created_at"], "2026-01-01T10:00:00+04:00");
+        assert_eq!(doc["hardware"]["accelerator"], "second");
+        assert_eq!(
+            doc["earlier_attempts"],
+            serde_json::json!([{
+                "hardware":{"accelerator":"first"}, "python_version":"3.11", "torch_version":"2.6",
+                "sdk_version":"0.1", "world_size":2, "pinned_flush":true
+            }])
+        );
+        assert_eq!(
+            doc["numerical_settings"]["earlier_starts"],
+            serde_json::json!([{"starts":1,"settings":{"precision":{"value":"high"}}}])
+        );
+        assert!(stored.contains(r#""config":{"seed":22063635845461458547828473732655931990}"#));
+        assert!(stored.contains(r#""future":{"seed":22063635845461458547828473732655931991}"#));
+        let modified = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(*written.get_or_insert(modified), modified);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn overlapping_starts_preserve_each_change_once() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+    for third_queued in [false, true] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config.clone(), None).await;
+        let setup = |id, value, day| {
+            json!({
+                "run_id":RUN, "name":id, "hardware":{"device_count":id},
+                "created_at":format!("2026-01-{day:02}T00:00:00Z"),
+                "numerical_settings":{"starts":1, "read_at_utc":format!("2026-01-{day:02}T00:00:00Z"),
+                    "settings":{"mode":{"value":value,"warning":id}}}
+            })
+        };
+        let message = |attempt, setup| {
+            json!({"run_id":RUN, "rank":0, "end_byte_offset":1,
+        "sender_attempt":attempt, "run_manifest":setup})
+            .to_string()
+        };
+        // An earlier attempt that sent no manifest is not a missing start to count on replay.
+        let mut missing = open_attempts(&server).await;
+        missing
+            .send_with_metadata(attempt_batch(&[(51, 0)]), message(51, &serde_json::Value::Null))
+            .await;
+        missing.finish().await;
+        let a = setup(1, 1, 3);
+        let b = setup(2, 2, 2);
+        let mut c = setup(3, 3, 4);
+        c["earlier_attempts"] = json!([{"hardware":{"device_count":1}}]);
+        c["numerical_settings"]["earlier_starts"] = json!([a["numerical_settings"]]);
+        store.knobs.hold_manifests.store(true, SeqCst);
+        let mut first = open_attempts(&server).await;
+        first
+            .send_with_metadata(attempt_batch(&[(40, 0)]), message(40, &a))
+            .await;
+        until("first manifest pending", || {
+            store
+                .knobs
+                .writes
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s == "begin runs/run-a/run.json")
+        })
+        .await;
+        let mut second = open_attempts(&server).await;
+        second
+            .send_with_metadata(attempt_batch(&[(10, 0)]), message(10, &b))
+            .await;
+        assert_eq!(second.ack().await, Ok(1));
+        let third = async || {
+            let mut put = open_attempts(&server).await;
+            put.send_with_metadata(attempt_batch(&[(12, 0)]), message(12, &c)).await;
+            assert_eq!(put.ack().await, Ok(1));
+            put
+        };
+        let pending = if third_queued { Some(third().await) } else { None };
+        store.knobs.hold_manifests.store(false, SeqCst);
+        first.finish().await;
+        second.finish().await;
+        let path = "runs/run-a/run.json";
+        if let Some(put) = pending {
+            put.finish().await;
+        } else {
+            let read = json_in(&store, path).await;
+            assert_eq!(read["earlier_attempts"], json!([{"hardware":{"device_count":1}}]));
+            assert_eq!(read["name"], 2);
+            third().await.finish().await;
+        }
+        let expected = json_in(&store, path).await;
+        assert_eq!(
+            expected["earlier_attempts"],
+            json!([{"hardware":{"device_count":1}}, {"hardware":{"device_count":2}}])
+        );
+        assert_eq!(
+            expected["numerical_settings"]["earlier_starts"],
+            json!([a["numerical_settings"], b["numerical_settings"]])
+        );
+        assert_eq!(expected["name"], 3);
+        assert_eq!(expected["created_at"], "2026-01-02T00:00:00Z");
+        drop(server);
+        let server = start_on(store.clone(), config, None).await;
+        for (id, setup) in [(12, &c), (40, &a), (10, &b)] {
+            let mut put = open_attempts(&server).await;
+            put.send_with_metadata(attempt_batch(&[(id, 0)]), message(id, setup))
+                .await;
+            put.finish().await;
+            assert_eq!(json_in(&store, path).await, expected);
+        }
+        let d = setup(4, 3, 5);
+        let mut put = open_attempts(&server).await;
+        put.send_with_metadata(attempt_batch(&[(7, 0)]), message(7, &d)).await;
+        put.finish().await;
+        let latest = json_in(&store, path).await;
+        assert_eq!(latest["numerical_settings"]["starts"], 2);
+        assert_eq!(latest["numerical_settings"]["read_at_utc"], "2026-01-04T00:00:00Z");
+        assert_eq!(
+            latest["numerical_settings"]["earlier_starts"],
+            expected["numerical_settings"]["earlier_starts"]
+        );
+        // A third equal start from another directory still counts, exactly once across a cold retry.
+        let e = setup(4, 3, 6);
+        let again = async |server: &TestServer| {
+            let mut put = open_attempts(server).await;
+            put.send_with_metadata(attempt_batch(&[(3, 0)]), message(3, &e)).await;
+            put.finish().await;
+            assert_eq!(json_in(&store, path).await["numerical_settings"]["starts"], 3);
+        };
+        again(&server).await;
+        drop(server);
+        let restarted = start_on(store.clone(), manual(), None).await;
+        again(&restarted).await;
+        drop(restarted);
+        let server = start_on(store.clone(), manual(), None).await;
+        // A later attempt may be sent by an older SDK. Its missing settings are not the previous ones.
+        let legacy = json!({"name":"legacy"});
+        let mut put = open_attempts(&server).await;
+        put.send_with_metadata(attempt_batch(&[(5, 0)]), message(5, &legacy))
+            .await;
+        put.finish().await;
+        let old_client = json_in(&store, path).await;
+        assert_eq!(old_client["name"], "legacy");
+        assert_eq!(old_client["created_at"], expected["created_at"]);
+        assert_eq!(old_client["earlier_attempts"][3]["hardware"]["device_count"], 4);
+        assert_eq!(old_client["numerical_settings"]["earlier_starts"][2]["starts"], 3);
+        assert!(old_client["numerical_settings"].get("settings").is_none());
+    }
+}
+
+#[tokio::test]
+async fn an_uncertain_manifest_write_counts_each_live_sender_once() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // All three attempts have the same settings and clock. Only the sender identifies a new start.
+    let setup = json!({"run_id":RUN, "numerical_settings":{"starts":1, "read_at_utc":"2026-01-01T00:00:00Z",
+        "settings":{"mode":{"value":1}}}});
+    for (landed, next, starts, writes) in [(true, 43, 3, 3), (true, 17, 2, 2), (false, 17, 2, 3)] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config, None).await;
+        let send = async |sender| {
+            let mut put = open_attempts(&server).await;
+            let meta =
+                json!({"run_id":RUN, "rank":0, "end_byte_offset":1, "sender_attempt":sender, "run_manifest":setup});
+            put.send_with_metadata(attempt_batch(&[(sender, 0)]), meta.to_string())
+                .await;
+            assert_eq!(put.ack().await, Ok(1));
+            put
+        };
+        send(91).await.finish().await;
+        // Arm the failure only after the second attempt's row has been acknowledged.
+        store.knobs.hold_manifests.store(true, SeqCst);
+        let second = send(17).await;
+        store.knobs.commit_failed_puts.store(landed, SeqCst);
+        store.knobs.fail_puts.store(1, SeqCst);
+        store.knobs.hold_manifests.store(false, SeqCst);
+        second.finish().await;
+        assert_eq!(store.knobs.fail_puts.load(SeqCst), 0);
+        let mut expected = setup.clone();
+        expected["numerical_settings"]["starts"] = json!(if landed { 2 } else { 1 });
+        assert_eq!(json_in(&store, "runs/run-a/run.json").await, expected);
+
+        expected["numerical_settings"]["starts"] = json!(starts);
+        for _ in 0..2 {
+            send(next).await.finish().await;
+            assert_eq!(json_in(&store, "runs/run-a/run.json").await, expected);
+            let log = store.knobs.writes.lock().unwrap();
+            assert_eq!(log.iter().filter(|e| *e == "begin runs/run-a/run.json").count(), writes);
+            assert_eq!(server.ingest.buffered_bytes(), 0);
+        }
+        assert_eq!(steps_in(&store).await, vec![0; starts]);
+    }
+}
+
+#[tokio::test]
+async fn file_replay_and_live_confirmation_preserve_the_last_live_manifest_sender() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // Each file is replayed without a sender claim. It cannot erase an earlier live
+    // publisher or count as one. An explicit confirmation identifies the next restart.
+    let file_first = &[(17, true, 1), (17, false, 1), (43, false, 2), (43, false, 2)][..];
+    let live_first = &[
+        (91, false, 1),
+        (17, false, 2),
+        (17, true, 2),
+        (43, false, 3),
+        (43, false, 3),
+    ][..];
+    let setup = json!({"run_id":RUN,"numerical_settings":{
+        "starts":1,"read_at_utc":"2026-01-01T00:00:00Z","settings":{"mode":{"value":1}}}});
+    for (sends, lost_reply) in [(file_first, false), (live_first, false), (live_first, true)] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config, None).await;
+        for &(attempt, file, count) in sends {
+            let mut meta = json!({"run_id":RUN, "rank":0, "end_byte_offset":1, "run_manifest":setup});
+            if file {
+                meta["file_replay"] = json!(true);
+            } else {
+                meta["sender_attempt"] = json!(attempt);
+            }
+            let mut put = open_attempts(&server).await;
+            let lose = lost_reply && attempt == 17 && !file;
+            store.knobs.hold_manifests.store(lose, SeqCst);
+            put.send_with_metadata(attempt_batch(&[(attempt, 0)]), meta.to_string())
+                .await;
+            assert_eq!(put.ack().await, Ok(1));
+            if lose {
+                store.knobs.commit_failed_puts.store(true, SeqCst);
+                store.knobs.fail_puts.store(1, SeqCst);
+                store.knobs.hold_manifests.store(false, SeqCst);
+            }
+            put.finish().await;
+            assert_eq!(store.knobs.fail_puts.load(SeqCst), 0);
+            let mut expected = setup.clone();
+            expected["numerical_settings"]["starts"] = json!(count);
+            assert_eq!(
+                json_in(&store, "runs/run-a/run.json").await,
+                expected,
+                "attempt {attempt}, replay {file}, lost reply {lost_reply}"
+            );
+            let log = store.knobs.writes.lock().unwrap();
+            assert_eq!(log.iter().filter(|e| *e == "begin runs/run-a/run.json").count(), count);
+        }
+        assert_eq!(steps_in(&store).await, vec![0; sends.last().unwrap().2]);
+    }
+}
+
+#[tokio::test]
+async fn cancelling_a_folder_waiter_keeps_the_manifest_write_in_order() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let store = TestStore::new();
+    let config = IngestConfig {
+        flush_steps: 1,
+        ..manual()
+    };
+    let ingest = Ingest::new(Storage::new(store.clone(), "".into()), config);
+    let send = |attempt, name| {
+        let mut rows = ingest.folder_rows(RUN, 0).unwrap();
+        let mut meta = v3_metadata(RUN, 0, 0, 1, 1);
+        meta["sender_attempt"] = json!(attempt);
+        meta["run_manifest"] = json!({"run_id":RUN,"name":name,"numerical_settings":{
+            "starts":1,"settings":{"mode":{"value":1}}}});
+        tokio::spawn(async move {
+            let batch = proved(&attempt_batch(&[(attempt, 0)]), 0, 1);
+            rows.put(batch, meta.to_string().as_bytes()).await.unwrap();
+            assert_eq!(rows.close().await.unwrap(), Some(1));
+        })
+    };
+    store.knobs.hold_manifests.store(true, SeqCst);
+    let first = send(17, "first");
+    let writes = || {
+        store
+            .knobs
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| *e == "begin runs/run-a/run.json")
+            .count()
+    };
+    until("first manifest PUT", || writes() == 1).await;
+    let charge = ingest.buffered_bytes();
+    assert!(charge > 0);
+    first.abort();
+    assert!(first.await.unwrap_err().is_cancelled());
+    assert_eq!(store.knobs.abandoned_puts.load(SeqCst), 0);
+    assert_eq!(ingest.buffered_bytes(), charge);
+
+    let second = send(43, "second");
+    until("second ledger written", || {
+        store
+            .knobs
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.starts_with("end ") && event.contains("/attempt=43/ledger/"))
+    })
+    .await;
+    assert_eq!(writes(), 1);
+    store.knobs.hold_manifests.store(false, SeqCst);
+    tokio::time::timeout(Duration::from_secs(10), second)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved = json_in(&store, "runs/run-a/run.json").await;
+    assert_eq!(saved["name"], "second");
+    assert_eq!(saved["numerical_settings"]["starts"], 2);
+    assert_eq!(writes(), 2);
+    assert_eq!(ingest.buffered_bytes(), 0);
+}
+
+#[tokio::test]
+async fn manifest_history_stays_bounded() {
+    use serde_json::json;
+    // Compact length must include all the digits, even where the Value parser sees a shorter float.
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), manual(), None).await;
+    let wide = vec!["22063635845461458547828473732655931990"; 1700].join(",");
+    let too_big = format!(r#"{{"run_id":"run-a","future":[{wide}]}}"#);
+    assert!(too_big.len() > 65_536);
+    let rows = proved(&batch(0, 0..5), 0, 5);
+    let meta = v3_metadata(RUN, 0, 0, 5, 5).to_string();
+    let metadata = format!("{},\"run_manifest\":{too_big}}}", meta.strip_suffix('}').unwrap());
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata).await;
+    put.finish().await;
+    assert!(stored_manifest(dir.path()).is_none());
+    assert_eq!(stored_steps(dir.path())[&0], vec![0, 1, 2, 3, 4]);
+
+    // On the wire these exponents are shorter than their compact spelling. Counting
+    // rounded seed values instead of the integer digits would admit this document.
+    let numbers = "1e-05,".repeat(6000) + &vec!["22063635845461458547828473732655931990"; 500].join(",");
+    let mixed = format!(r#"{{"run_id":"run-a","future":[{numbers}]}}"#);
+    assert!(mixed.len() < 60_000);
+    let rows = proved(&batch(0, 5..10), 5, 10);
+    let meta = v3_metadata(RUN, 0, 5, 10, 5).to_string();
+    let metadata = format!("{},\"run_manifest\":{mixed}}}", meta.strip_suffix('}').unwrap());
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata).await;
+    put.finish().await;
+    assert!(stored_manifest(dir.path()).is_none());
+    assert_eq!(stored_steps(dir.path())[&0], (0..10).collect::<Vec<_>>());
+
+    for include_config in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let server = start(dir.path(), manual(), None).await;
+        let settings = |value| json!({"settings":{"mode":{"value":value,"warning":"🙂".repeat(740)}}});
+        let mut first = json!({
+            "run_id":RUN, "created_at":"invalid", "hardware":{"accelerator":"one"},
+            "numerical_settings":settings(2)
+        });
+        first["numerical_settings"]["earlier_starts"] = json!([settings(0), settings(1)]);
+        first["numerical_settings"]["earlier_starts_left_out"] = json!(4);
+        let mut second = json!({
+            "run_id":RUN, "created_at":"2026-02-01T00:00:00Z","hardware":{"accelerator":"two"},
+            "numerical_settings":settings(3), "future":"x".repeat(if include_config { 36_000 } else { 56_000 })
+        });
+        if include_config {
+            second["config"] = json!({"pad":"z".repeat(20_000)});
+        }
+        assert!(second.to_string().len() <= 60_000);
+        for (index, doc) in [first, second.clone()].into_iter().enumerate() {
+            let mut put = open(&server, 0).await;
+            let step = index as i64;
+            put.send_with_metadata(batch(0, [step]), manifest_metadata(step + 1, &doc))
+                .await;
+            assert_eq!(put.finish().await, vec![step + 1]);
+        }
+        let stored = stored_manifest(dir.path()).unwrap();
+        assert!(stored.to_string().len() <= 65_536);
+        assert_eq!(stored["created_at"], second["created_at"]);
+        assert_eq!(stored["future"], second["future"]);
+        assert_eq!(stored["hardware"], second["hardware"]);
+        let latest = &stored["numerical_settings"];
+        assert_eq!(latest["settings"], settings(3)["settings"]);
+        let history = latest["earlier_starts"].as_array().unwrap();
+        assert_eq!(history.first(), Some(&settings(0)));
+        assert_eq!(history.last(), Some(&settings(2)));
+        if include_config {
+            assert_eq!(stored["config_left_out"], true);
+            assert_eq!(stored["config"], json!({}));
+            assert_eq!(latest["earlier_starts_left_out"], 4);
+        } else {
+            assert_eq!(latest["earlier_starts_left_out"], 5);
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_unreadable_manifest_or_failed_write_does_not_stop_steps() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+    use tensorquill_server::catalog::{channel, Catalog, CatalogConfig, CatalogSetting, CatalogStart, CatalogState};
+    use tensorquill_server::read::{CatalogIndex, Index, StoreReader};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = TestStore::new();
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (events, inbox) = channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage.clone(), "0123abcd", None)
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    until("catalog ready", || catalog.status().state == CatalogState::Ready).await;
+    let reader = catalog.reader();
+    let detail = || reader.run(RUN).unwrap()?.manifest_json;
+    let server = serve_ingest(Ingest::new(storage.with_events(events), manual()), None).await;
+    let a = json!({"run_id":RUN, "sdk_version":"first"});
+    let b = json!({"run_id":RUN, "sdk_version":"second"});
+    let path = object_store::path::Path::from("runs/run-a/run.json");
+    let send = async |step, doc: &serde_json::Value| {
+        let mut put = open(&server, 0).await;
+        put.send_with_metadata(batch(0, [step]), manifest_metadata(step + 1, doc))
+            .await;
+        assert_eq!(put.finish().await.last(), Some(&(step + 1)));
+    };
+    send(0, &a).await;
+    until("first setup indexed", || detail() == Some(a.to_string())).await;
+    // A missing document and an unreadable one must never be treated alike.
+    for (i, invalid) in [r#"{"run_id":"other"}"#, "{", "[]"].iter().enumerate() {
+        store.inner.put(&path, invalid.as_bytes().into()).await.unwrap();
+        send(i as i64 + 1, &b).await;
+        let raw = store.inner.get(&path).await.unwrap().bytes().await.unwrap();
+        assert_eq!(raw.as_ref(), invalid.as_bytes());
+    }
+    store.inner.put(&path, a.to_string().into()).await.unwrap();
+    store.knobs.fail_gets.store(true, SeqCst);
+    send(4, &b).await;
+    store.knobs.fail_gets.store(false, SeqCst);
+    assert_eq!(json_in(&store, path.as_ref()).await, a);
+    let merged = json!({"run_id":RUN, "sdk_version":"second", "earlier_attempts":[{"sdk_version":"first"}]});
+    let index = CatalogIndex::new(reader.clone());
+    let direct = StoreReader::new(store.clone(), "".into());
+    for landed in [false, true] {
+        store.knobs.commit_failed_puts.store(landed, SeqCst);
+        store.knobs.fail_puts.store(1, SeqCst);
+        send(4, &b).await;
+        assert_eq!(store.knobs.fail_puts.load(SeqCst), 0);
+        let expected = if landed { &merged } else { &a };
+        assert_eq!(&json_in(&store, path.as_ref()).await, expected);
+        if !landed {
+            assert_eq!(detail(), Some(a.to_string()));
+        }
+        // The read API falls back to the store until the catalog has caught up.
+        let body = match index.run(RUN).await.unwrap() {
+            Some(body) => body,
+            None => direct.run_json(RUN).await.unwrap().unwrap(),
+        };
+        assert_eq!(
+            &serde_json::from_str::<serde_json::Value>(&body).unwrap()["manifest"],
+            expected
+        );
+    }
+    let writes = || {
+        store
+            .knobs
+            .writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|s| s.ends_with("run.json"))
+            .count()
+    };
+    let count = writes();
+    send(5, &b).await;
+    until("lost reply recovered in the catalog", || {
+        detail() == Some(merged.to_string())
+    })
+    .await;
+    assert_eq!(json_in(&store, path.as_ref()).await, merged);
+    assert_eq!(writes(), count, "retry should not rewrite the merged bytes");
+    assert_eq!(steps_in(&store).await, (0..=5).collect::<Vec<_>>());
+    catalog.stop().await;
+}

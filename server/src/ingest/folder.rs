@@ -201,6 +201,10 @@ pub struct FolderRows {
 }
 
 impl FolderRows {
+    pub(crate) fn latest_attempt(&self) -> Option<i64> {
+        self.source.file.latest
+    }
+
     pub(crate) async fn known_attempts(&self) -> Result<Vec<i64>, Status> {
         if self.source.file.latest.is_some() {
             return Ok(Vec::new());

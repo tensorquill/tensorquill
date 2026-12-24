@@ -97,8 +97,20 @@ impl Storage {
         }
     }
 
+    pub(crate) async fn read_manifest_text(&self, run_id: &str, limit: usize) -> Result<Option<Bytes>, Error> {
+        self.read_bounded_document(self.manifest_path(run_id), limit as u64)
+            .await
+    }
+
+    pub(crate) fn pending_manifest<'a>(
+        &'a self,
+        run_id: &'a str,
+    ) -> Option<crate::catalog::events::PendingManifest<'a>> {
+        self.events.as_ref().map(|events| events.pending_manifest(run_id))
+    }
+
     /// Replaces `runs/<run_id>/run.json`, the run's manifest: its project, name and setup. `text` is stored as it is,
-    /// as rank 0's sender gave it (one JSON object, checked by the caller), so that a value this server's parser would
+    /// after the caller sanitizes and merges it (one JSON object), so that a value this server's parser would
     /// change, an integer past 64 bits, is read back as it was sent.
     pub async fn write_manifest_text(&self, run_id: &str, text: Bytes) -> Result<(), Error> {
         let mut reservation = self.reserve_folder(run_id)?;
@@ -108,17 +120,24 @@ impl Storage {
             name.keep = true;
         }
         if let Err(error) = self.store.put(&path, PutPayload::from(text.clone())).await {
+            if let Some(events) = &self.events {
+                events.mark_stale(run_id);
+            }
             if let Some(name) = &mut reservation {
                 name.keep = !matches!(self.store.head(&path).await, Err(object_store::Error::NotFound { .. }))
                     || !self.run_folder_absent(run_id).await;
             }
             return Err(error.into());
         }
+        self.offer_manifest(run_id, text);
+        Ok(())
+    }
+
+    pub(crate) fn offer_manifest(&self, run_id: &str, text: Bytes) {
         self.offer(|| CatalogEvent::Manifest {
             run_id: run_id.to_string(),
             document: text,
         });
-        Ok(())
     }
 
     /// [`Storage::write_manifest_text`] of `document`, written as pretty JSON; for tests and tools.
@@ -139,7 +158,12 @@ impl Storage {
     }
 
     pub(super) async fn read_document_text(&self, path: Path) -> Result<Option<Bytes>, Error> {
+        self.read_bounded_document(path, u64::MAX).await
+    }
+
+    async fn read_bounded_document(&self, path: Path, limit: u64) -> Result<Option<Bytes>, Error> {
         match self.store.get(&path).await {
+            Ok(response) if response.meta.size > limit => Err(format!("{path} is too large").into()),
             Ok(response) => Ok(Some(response.bytes().await?)),
             // LocalFileSystem reports an existing directory as a synthetic NotFound.
             // Confirm it by listing its parent, without an extra read on an ordinary ENOENT.

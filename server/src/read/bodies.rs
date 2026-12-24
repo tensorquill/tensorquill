@@ -107,7 +107,10 @@ pub fn detail_json(detail: &RunDetail) -> Json {
     );
     run.push("world_size", detail.world_size);
     let clean = detail.manifest_json.as_deref().and_then(manifest::sanitize);
-    run.push("manifest", document(clean.as_deref()));
+    run.push(
+        "manifest",
+        clean.and_then(|text| Json::parse_manifest(text.as_bytes()).ok()),
+    );
     run.push("ranks", Json::Arr(detail.ranks.iter().map(rank_json).collect()));
     if let Some(omitted) = detail.ranks_omitted {
         run.push("ranks_omitted", Json::UInt(omitted));

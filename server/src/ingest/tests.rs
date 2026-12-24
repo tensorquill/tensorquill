@@ -278,3 +278,83 @@ fn the_source_told_longest_ago_is_forgotten_first() {
     assert_eq!(told[SOURCES_KEPT - 2], ("0".to_string(), 10));
     assert_eq!(told[SOURCES_KEPT - 1], ("another".to_string(), 1));
 }
+
+#[tokio::test]
+async fn manifest_publication_follows_acceptance_even_if_a_sender_is_paused_after_ack() {
+    use super::test_support::{proved, schema, v3_metadata};
+    use serde_json::json;
+    let store = Arc::new(object_store::memory::InMemory::new());
+    let storage = crate::storage::Storage::new(store, "".into());
+    let ingest = Ingest::new(
+        storage.clone(),
+        IngestConfig {
+            flush_steps: 1,
+            ..Default::default()
+        },
+    );
+    let key: Key = ("race".into(), 0);
+    let (responses, mut replies) = tokio::sync::mpsc::unbounded_channel();
+    let send = async |id: u64, after_accept| {
+        let ack = AckSender {
+            id,
+            responses: responses.clone(),
+            keepalive: Arc::default(),
+            tally: Arc::new(StreamTally {
+                accepted: (-1).into(),
+                ..Default::default()
+            }),
+            idle_release: false,
+        };
+        let mut source = StreamSource {
+            after_accept,
+            ..Default::default()
+        };
+        let row = json!({"schema_version":2,"run_id":"race","rank":0,"attempt":id,"step":0,"ts":1.0,"grad_norm":1.0});
+        let mut rows = arrow::json::ReaderBuilder::new(schema())
+            .build(std::io::Cursor::new(format!("{row}\n")))
+            .unwrap();
+        let batch = proved(&rows.next().unwrap().unwrap(), 0, 10);
+        let mut meta = v3_metadata("race", 0, 0, 10, 1);
+        meta["sender_attempt"] = json!(id);
+        meta["run_manifest"] = json!({"run_id":"race","hardware":{"device_count":id}});
+        ingest
+            .take_batch(&key, Some(id), &mut source, batch, meta.to_string().as_bytes(), &ack)
+            .await
+            .unwrap();
+    };
+    send(7, None).await;
+    replies.recv().await.unwrap().unwrap();
+    let (resume, paused) = tokio::sync::oneshot::channel();
+    let second = send(2, Some(paused));
+    let third = send(5, None);
+    tokio::pin!(second, third);
+    // Suspend the second stream where another runtime worker could take the third batch.
+    tokio::time::timeout(Duration::from_secs(10), async {
+        tokio::select! {
+            _ = &mut second => panic!("the second stream was not paused"),
+            reply = replies.recv() => {reply.unwrap().unwrap();}
+        }
+        let finished = tokio::select! {
+            _ = &mut third => true,
+            reply = replies.recv() => {reply.unwrap().unwrap(); false}
+        };
+        resume.send(()).unwrap();
+        second.await;
+        if !finished {
+            third.await;
+        }
+    })
+    .await
+    .expect("row acknowledgements must not wait for setup publication");
+    let raw = storage
+        .read_manifest_text("race", MANIFEST_MAX_BYTES)
+        .await
+        .unwrap()
+        .unwrap();
+    let saved: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+    assert_eq!(saved["hardware"]["device_count"], 5);
+    assert_eq!(
+        saved["earlier_attempts"],
+        json!([{"hardware":{"device_count":7}},{"hardware":{"device_count":2}}])
+    );
+}

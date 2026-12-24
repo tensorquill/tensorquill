@@ -112,6 +112,12 @@ pub(crate) struct Shared {
     pub state: AtomicU8,
     /// Messages not applied since their run was last resynced.
     pub stale: AtomicU64,
+    /// Accepted setup still queued or being written by a stream that shutdown does not join.
+    pub pending_manifests: AtomicU64,
+    /// A cancelled put can finish on the store's blocking pool even after a resync.
+    pub cancelled_manifest: AtomicBool,
+    #[cfg(test)]
+    pub after_drain: Mutex<Option<(tokio::sync::oneshot::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
     /// The order of what the catalog applies: each event takes the next number when it is offered, and a
     /// build or resync takes one before each read, so a row is replaced only by a message whose number
     /// is higher. Monotonic within one process, whatever the wall clock does.
@@ -182,6 +188,28 @@ pub struct CatalogEvents {
     shared: Arc<Shared>,
 }
 
+/// The catalog cannot claim a clean stop while an accepted setup might still reach storage.
+pub(crate) struct PendingManifest<'a> {
+    events: &'a CatalogEvents,
+    run_id: Option<&'a str>,
+}
+
+impl PendingManifest<'_> {
+    pub(crate) fn finish(mut self) {
+        self.run_id = None;
+    }
+}
+
+impl Drop for PendingManifest<'_> {
+    fn drop(&mut self) {
+        if let Some(run_id) = self.run_id {
+            self.events.shared.cancelled_manifest.store(true, Ordering::Release);
+            self.events.mark_stale(run_id);
+        }
+        self.events.shared.pending_manifests.fetch_sub(1, Ordering::Release);
+    }
+}
+
 /// The receiving side, handed to [`super::Catalog::start`]. Dropped unstarted, it turns offers off.
 pub struct CatalogInbox {
     pub(crate) sender: mpsc::Sender<Message>,
@@ -227,6 +255,14 @@ pub(crate) fn now_ms() -> i64 {
 }
 
 impl CatalogEvents {
+    pub(crate) fn pending_manifest<'a>(&'a self, run_id: &'a str) -> PendingManifest<'a> {
+        self.shared.pending_manifests.fetch_add(1, Ordering::AcqRel);
+        PendingManifest {
+            events: self,
+            run_id: Some(run_id),
+        }
+    }
+
     /// Offers `event`, stamped with the time it is offered. Never waits: a full or closed channel
     /// counts the event and lists its run for a resync. With the catalog off, does nothing.
     pub fn offer(&self, event: CatalogEvent) {
@@ -247,6 +283,13 @@ impl CatalogEvents {
             if let Some(run_id) = event.run_id() {
                 self.shared.dropped(run_id);
             }
+        }
+    }
+
+    /// An uncertain put needs a read from the store, never an event claiming the put succeeded.
+    pub(crate) fn mark_stale(&self, run_id: &str) {
+        if !self.shared.disabled.load(Ordering::Acquire) {
+            self.shared.dropped(run_id);
         }
     }
 

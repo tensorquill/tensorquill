@@ -31,3 +31,8 @@ heavy-timing = { max-threads = 1 }
 [[profile.default.overrides]]
 filter = 'test(/(^|::)ranks_of_a_run_let_go_of_that_come_back_at_once_bring_every_rank_back$/) | test(/(^|::)letting_go_of_many_runs_in_one_pass_is_linear$/)'
 test-group = 'heavy-timing'
+
+# Show the measured merge time without turning runner speed into a pass condition.
+[[profile.ci.overrides]]
+filter = 'binary_id(=tensorquill-server) & test(=manifest::restart::tests::a_restart_keeps_a_bounded_history)'
+success-output = "immediate"

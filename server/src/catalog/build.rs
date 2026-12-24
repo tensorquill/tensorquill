@@ -33,8 +33,7 @@ const DOCUMENT_CAP: u64 = crate::judge::BODY_CAP as u64 + 1024;
 /// parser could keep an oversized string or ranks array. Leave those runs to direct reads.
 const STATUS_STREAM_CAP: u64 = 2 * crate::judge::BODY_CAP as u64;
 
-/// A JSON document as stored, kept once in its own member order (`read::Json`) so the catalog neither
-/// double-parses nor holds two DOM trees in memory.
+/// A JSON document as stored, kept once in its own member order (`read::Json`).
 #[derive(Clone, Debug)]
 pub(crate) struct Doc {
     pub json: Json,
@@ -45,6 +44,13 @@ impl Doc {
     pub(crate) fn parse(bytes: &[u8]) -> Option<Doc> {
         let json = Json::parse(bytes)?;
         Some(Doc { json })
+    }
+
+    pub(crate) fn manifest(bytes: &[u8]) -> Option<Doc> {
+        if bytes.len() > 4 * crate::ingest::MANIFEST_MAX_BYTES {
+            return Self::parse(bytes);
+        }
+        Json::parse_manifest(bytes).ok().map(|json| Doc { json })
     }
 
     /// The compact text of the document in its own order.
@@ -66,7 +72,9 @@ async fn read_doc(storage: &Storage, relative: &[&str]) -> Result<Option<(Doc, u
     match store.get(&path).await {
         Ok(response) => {
             let size = response.meta.size;
-            let doc = if size <= DOCUMENT_CAP {
+            let doc = if size <= DOCUMENT_CAP && path.filename() == Some(crate::storage::MANIFEST_FILE) {
+                Doc::manifest(&response.bytes().await?)
+            } else if size <= DOCUMENT_CAP {
                 Doc::parse(&response.bytes().await?)
             } else if path.filename() == Some("watchdog.json") {
                 if size > STATUS_STREAM_CAP {
@@ -112,6 +120,8 @@ pub(crate) struct RankSnapshot {
 #[derive(Debug)]
 pub(crate) struct RunSnapshot {
     pub run_id: String,
+    /// A full build saw this name in the store. A targeted resync only knew which name to check.
+    pub listed: bool,
     pub status_seq: u64,
     pub read_seq: u64,
     pub read_ms: i64,
@@ -222,7 +232,7 @@ pub(crate) async fn sweep(storage: Storage, sender: mpsc::Sender<Message>, share
         } else {
             entry.doc
         };
-        match read_run(&storage, &shared, &run, status, status_seq, drops_through).await {
+        match read_run(&storage, &shared, &run, full, status, status_seq, drops_through).await {
             Ok(snapshot) => {
                 if sender.send(Message::Run(Box::new(snapshot))).await.is_err() {
                     return;
@@ -251,6 +261,7 @@ async fn read_run(
     storage: &Storage,
     shared: &Shared,
     run_id: &str,
+    listed: bool,
     status: Option<Doc>,
     status_seq: u64,
     drops_through: u64,
@@ -275,6 +286,7 @@ async fn read_run(
     }
     Ok(RunSnapshot {
         run_id: run_id.to_string(),
+        listed,
         status_seq,
         read_seq,
         read_ms,

@@ -350,6 +350,8 @@ struct BatchMetadata<'a> {
 struct StreamSource {
     named: bool,
     file: FileOrder,
+    #[cfg(test)]
+    after_accept: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 /// The latest accepted session in the part of this file already read.
@@ -387,6 +389,19 @@ struct OpenStream {
 /// The largest manifest stored, as JSON text. A sender's `config` is a flat dictionary of
 /// hyperparameters; anything larger is not a manifest.
 pub const MANIFEST_MAX_BYTES: usize = 64 * 1024;
+
+#[derive(Clone, Copy)]
+struct ManifestReceipt {
+    sender: Option<i64>,
+    local: Option<crate::manifest::restart::LocalGroup>,
+    digest: [u8; 32],
+}
+
+#[derive(Default)]
+struct ManifestCache {
+    confirmed: Option<ManifestReceipt>,
+    pending: Option<ManifestReceipt>,
+}
 
 type Key = (String, i32);
 
@@ -781,8 +796,8 @@ pub struct Ingest {
     /// judged: a report that stops before it is behind the store (as `read_server_report` in
     /// `evidence.py` reads it), and judges the rank only for `report_grace`.
     stored: Mutex<HashMap<Key, Stored>>,
-    /// The manifest last written per run, as JSON text, so the same one is written once.
-    manifests: Mutex<HashMap<String, bytes::Bytes>>,
+    /// One read/merge/write at a time per run, with at most one unresolved write.
+    manifests: Mutex<HashMap<String, Arc<tokio::sync::Mutex<ManifestCache>>>>,
     /// Streams that ended in an error, and the lines written about them (RUST-18).
     stream_errors: std::sync::atomic::AtomicU64,
     error_log: Mutex<ErrorLog>,

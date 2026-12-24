@@ -119,7 +119,7 @@ use arrow::array::{Array, BooleanArray, Int32Array, Int64Array};
 use arrow::record_batch::RecordBatch;
 use aws_lc_rs::digest::{Context, SHA256};
 use futures::FutureExt;
-use serde_json::{json, Value};
+use serde_json::{json, value::RawValue, Value};
 use tokio::sync::{watch, OwnedSemaphorePermit, Semaphore};
 
 use super::beside::{look, FolderEnd, Look, Small};
@@ -286,6 +286,8 @@ pub struct Follower<S: FolderSink, O: Offsets> {
     prefix_pending: bool,
     /// The run's manifest as it was last read: its file then (none when it was not there), and the world size it names.
     manifest: Option<(Option<FileSig>, Option<i64>)>,
+    /// End of the records already present when replay began with previously stored attempts.
+    manifest_after: Option<u64>,
     epoch: u64,
     read_to: u64,
     fingerprint: Fingerprint,
@@ -609,7 +611,7 @@ fn run_manifest(path: &std::path::Path) -> Option<Json> {
         return None;
     };
     // Keep file order until redaction assigns distinct names to keys that sanitize to the same text.
-    let whole = Json::parse(&bytes)?;
+    let whole = Json::parse_manifest(&bytes).ok()?;
     whole.as_object()?;
     Some(whole)
 }
@@ -628,23 +630,22 @@ fn world_size_of(manifest: &Json, run_id: &str) -> Option<i64> {
 
 /// The run manifest as the sender sends it on rank 0's streams (`manifest.manifest_to_send`): whole when small
 /// enough, else without its `config`, else none.
-fn manifest_to_send(whole: Json) -> Option<Value> {
+fn manifest_to_send(whole: Json) -> Option<Box<RawValue>> {
     let text = whole.text();
     drop(whole);
     let clean = crate::manifest::sanitize(&text)?;
     if clean.len() <= MANIFEST_SEND_BYTES {
-        return serde_json::from_str(&clean).ok();
+        return RawValue::from_string(clean.into_owned()).ok();
     }
     // Keep the counts from the full document without building a tree of the oversized config.
-    let mut without: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
-        serde_json::from_str(&clean).ok()?;
+    let mut without: std::collections::BTreeMap<String, &RawValue> = serde_json::from_str(&clean).ok()?;
     without.insert("config".into(), serde_json::from_str("{}").ok()?);
     without.insert("config_left_out".into(), serde_json::from_str("true").ok()?);
     let smaller = serde_json::to_string(&without).ok()?;
     if smaller.len() > MANIFEST_SEND_BYTES {
         return None;
     }
-    serde_json::from_str(&smaller).ok()
+    RawValue::from_string(smaller).ok()
 }
 
 fn read_manifest(path: &std::path::Path) -> Small {
@@ -652,6 +653,26 @@ fn read_manifest(path: &std::path::Path) -> Small {
         Ok(bytes) => Small::Bytes(bytes),
         Err(error) => Small::Unreadable(error.to_string()),
     }
+}
+
+/// Catch a panic on both ordinary batches and the final manifest-only question.
+async fn put_batch(
+    rows: &mut impl RankRows,
+    batch: RecordBatch,
+    metadata: Value,
+    manifest: Option<Box<RawValue>>,
+) -> Result<(), SinkError> {
+    std::panic::AssertUnwindSafe(async { rows.put_with_manifest(batch, metadata, manifest).await })
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|panic| {
+            let what = panic
+                .downcast_ref::<&str>()
+                .map(|text| text.to_string())
+                .or_else(|| panic.downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            Err(SinkError::Failed(format!("the put panicked: {what}")))
+        })
 }
 
 /// One line of a records file as the record proof places it (lane S2, `proof.rs`): a plain file's line is its byte
@@ -895,6 +916,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             rows_fresh: false,
             prefix_pending: false,
             manifest: None,
+            manifest_after: None,
             epoch: 0,
             read_to: 0,
             fingerprint: Fingerprint::default(),
@@ -1146,6 +1168,7 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
             self.rows = Some(self.sink.rows(&self.key).await?);
             self.rows_fresh = true;
             self.prefix_pending = true;
+            self.manifest_after = None;
         }
         Ok(())
     }
@@ -1232,11 +1255,24 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// What the run's manifest gives a batch, as a sender's batches have it: the job's world size on every rank's, by
     /// which the watchdog names the ranks that left no file in the folder, and the manifest itself on the first batch
-    /// of rank 0's rows. One `stat` a batch, and the file read again when that shows it changed: a session started after
-    /// one that was killed (no end, so the rows stay open) writes its manifest anew before its first record, and the new
-    /// one goes with that record's batch.
-    async fn add_manifest(&mut self, metadata: &mut Value) {
-        let first = std::mem::take(&mut self.rows_fresh);
+    /// of rank 0's rows after any replayed prefix. One `stat` a batch, and the file read again on a change or when
+    /// the prefix ends. A session that follows a killed one writes its manifest anew before its first record.
+    async fn add_manifest(&mut self, metadata: &mut Value, can_send: bool) -> Option<Box<RawValue>> {
+        let end = metadata["end_byte_offset"].as_u64().unwrap_or_default();
+        // Complete skipped lines can finish a replay. At a gzip end the reader also
+        // skips a known incomplete member. Leave that case to the matching end below.
+        let skipped_tail = !can_send
+            && end > self.no_newline_until
+            && self.manifest_after.is_some_and(|until| end >= until)
+            && !self.rows_fresh
+            && self.rows.as_ref().and_then(RankRows::latest_attempt).is_some();
+        // A zero-offset question at a matching end finishes a replay with a torn last line.
+        let reached = self
+            .manifest_after
+            .take_if(|until| skipped_tail || (can_send && (end == 0 || end >= *until)))
+            .is_some();
+        let first = (can_send && std::mem::take(&mut self.rows_fresh)) || reached;
+        let send_here = self.key.rank == 0 && self.manifest_after.is_none();
         let key = self.key.clone();
         let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", key.run_id));
         let (stamp, seen) = (self.config.stamp, self.manifest.as_ref().map(|(sig, _)| *sig));
@@ -1246,20 +1282,27 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
                 (first || seen != Some(sig)).then(|| {
                     let manifest = run_manifest(&path);
                     let world_size = manifest.as_ref().and_then(|doc| world_size_of(doc, &key.run_id));
-                    let send = manifest.filter(|_| key.rank == 0).and_then(manifest_to_send);
+                    let send = manifest
+                        .filter(|_| send_here && (can_send || (skipped_tail && seen == Some(sig))))
+                        .and_then(manifest_to_send);
                     (sig, world_size, send)
                 })
             })
             .await;
-        if let Ok(Some((sig, world_size, manifest))) = found {
+        let send = if let Ok(Some((sig, world_size, manifest))) = found {
             self.manifest = Some((sig, world_size));
-            if let Some(manifest) = manifest {
-                metadata["run_manifest"] = manifest;
+            // Skipped lines still carry world size. Keep a changed sidecar due for the next readable rows.
+            if !can_send && self.key.rank == 0 && seen != Some(sig) {
+                self.rows_fresh = true;
             }
-        }
+            manifest
+        } else {
+            None
+        };
         if let Some((_, Some(world_size))) = self.manifest {
             metadata["world_size"] = json!(world_size);
         }
+        send
     }
 
     /// Inspect either side of the first batch in bounded chunks without moving the offset.
@@ -1278,7 +1321,13 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         if known.is_empty() {
             return Ok(());
         }
+        // One sidecar describes the latest start. During a replay, earlier batches can name
+        // both a stale attempt and the previous owner before the newest rows reach ingest.
         let mut here = sessions(batch, self.key.rank).peekable();
+        let may_replay = self.rows_fresh && self.key.rank == 0 && end < sig.len;
+        if may_replay {
+            self.manifest_after = Some(sig.len);
+        }
         if known.len() == 1 && here.peek() == known.first() {
             return Ok(());
         }
@@ -1310,6 +1359,9 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         {
             let source = metadata["source_id"].as_str().expect("checked above");
             self.rows.as_mut().expect("opened").before(source, anchor);
+        } else if may_replay {
+            // No recorded session here or later. This is a fresh file, even though the store has earlier attempts.
+            self.manifest_after = None;
         }
         Ok(())
     }
@@ -1418,24 +1470,12 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
         }
         let with_rows = batch.num_rows() > 0;
         let attempts = with_rows.then(|| sessions(&batch, self.key.rank).collect::<Vec<_>>());
-        self.add_manifest(&mut metadata).await;
+        let readable = attempts.as_ref().is_some_and(|ids| !ids.is_empty());
+        let manifest = self.add_manifest(&mut metadata, readable).await;
         let discarded = self.discarded_end.filter(|(sig, _)| self.sig == Some(*sig));
         let rows = self.rows.as_mut().expect("opened above");
         rows.count_under(discarded.map(|(_, attempt)| attempt));
-        let put = std::panic::AssertUnwindSafe(rows.put(batch, metadata))
-            .catch_unwind()
-            .await;
-        let result = match put {
-            Ok(result) => result,
-            Err(panic) => {
-                let what = panic
-                    .downcast_ref::<&str>()
-                    .map(|text| text.to_string())
-                    .or_else(|| panic.downcast_ref::<String>().cloned())
-                    .unwrap_or_default();
-                Err(SinkError::Failed(format!("the put panicked: {what}")))
-            }
-        };
+        let result = put_batch(rows, batch, metadata, manifest).await;
         match &result {
             Err(SinkError::Refused(_)) => self.rows = None,
             Err(error) => self.rows_failed(&error.to_string()),
@@ -2454,6 +2494,23 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
 
     /// The folder says the rank ended: the end handed on, then the rows closed, which stores what they hold.
     async fn end(&mut self, end: FolderEnd, size: u64) -> Result<Step, String> {
+        // A torn final line or member needs both a matching end and accepted rows.
+        // A sidecar first seen while skipping the cut member still awaits readable rows.
+        if self.manifest_after.is_some()
+            && !self.rows_fresh
+            && end.attempt.is_some()
+            && self.rows.as_ref().and_then(RankRows::latest_attempt) == end.attempt
+        {
+            let seen = self.manifest;
+            let mut question = self.metadata(0, 0, &[], None, json!([]));
+            let manifest = self.add_manifest(&mut question, true).await;
+            if let (Some(rows), Some(manifest)) = (self.rows.as_mut(), manifest.filter(|_| seen == self.manifest)) {
+                let empty = RecordBatch::new_empty(crate::convert::schema());
+                if let Err(error) = put_batch(rows, empty, question, Some(manifest)).await {
+                    self.say("manifest", format!("the run manifest could not be handed on ({error})"));
+                }
+            }
+        }
         self.say_end(Some(&end)).await;
         if let Some(rows) = self.rows.take() {
             match rows.close().await {

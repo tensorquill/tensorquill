@@ -13,7 +13,7 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow::record_batch::RecordBatch;
-use serde_json::Value;
+use serde_json::{value::RawValue, Value};
 
 use super::sink::{FolderSink, RankKey, RankRows, SinkError};
 use crate::ingest::{read_beat_file, FolderRows, Ingest};
@@ -61,6 +61,10 @@ impl Fr4Sink {
 pub struct Fr4Rows(FolderRows);
 
 impl RankRows for Fr4Rows {
+    fn latest_attempt(&self) -> Option<i64> {
+        self.0.latest_attempt()
+    }
+
     async fn known_attempts(&mut self) -> Result<Vec<i64>, SinkError> {
         self.0.known_attempts().await.map_err(sink_error)
     }
@@ -82,7 +86,26 @@ impl RankRows for Fr4Rows {
     }
 
     async fn put(&mut self, batch: RecordBatch, metadata: Value) -> Result<(), SinkError> {
-        let metadata = serde_json::to_vec(&metadata).map_err(|error| SinkError::Failed(error.to_string()))?;
+        self.put_with_manifest(batch, metadata, None).await
+    }
+
+    async fn put_with_manifest(
+        &mut self,
+        batch: RecordBatch,
+        metadata: Value,
+        manifest: Option<Box<RawValue>>,
+    ) -> Result<(), SinkError> {
+        #[derive(serde::Serialize)]
+        struct WithManifest {
+            #[serde(flatten)]
+            metadata: Value,
+            run_manifest: Box<RawValue>,
+        }
+        let metadata = match manifest {
+            Some(run_manifest) => serde_json::to_vec(&WithManifest { metadata, run_manifest }),
+            None => serde_json::to_vec(&metadata),
+        }
+        .map_err(|error| SinkError::Failed(error.to_string()))?;
         self.0.put(batch, &metadata).await.map_err(sink_error)
     }
 

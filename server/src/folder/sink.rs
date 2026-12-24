@@ -6,7 +6,7 @@
 //! [`crate::folder::to_ingest_fr4::Fr4Sink`] is the implementation over them, and tests use stand-ins.
 //!
 //! What the reader calls, and when:
-//! - [`FolderSink::rows`] opens a rank's rows; [`RankRows::put`] each batch; [`RankRows::acknowledged`] at
+//! - [`FolderSink::rows`] opens a rank's rows; [`RankRows::put_with_manifest`] each batch; [`RankRows::acknowledged`] at
 //!   every pass: a file's offset moves only to a position acknowledged (F4); after an error, new rows, read
 //!   again from the offset last stored; [`RankRows::close`] once the folder says the rank ended.
 //! - [`FolderSink::beat`] when the beat file changed, with its bytes, once the rank's file has been read to its end or,
@@ -60,6 +60,11 @@ impl std::fmt::Display for SinkError {
 
 /// One rank's rows on their way to the store, taken as one `DoPut` stream of the rank takes them.
 pub trait RankRows: Send + 'static {
+    /// Latest attempt established by the file's accepted rows, if known.
+    fn latest_attempt(&self) -> Option<i64> {
+        None
+    }
+
     /// Sessions already in the store that could place an unseen prefix of this file.
     fn known_attempts(&mut self) -> impl Future<Output = Result<Vec<i64>, SinkError>> + Send {
         std::future::ready(Ok(Vec::new()))
@@ -93,6 +98,20 @@ pub trait RankRows: Send + 'static {
         batch: RecordBatch,
         metadata: serde_json::Value,
     ) -> impl Future<Output = Result<(), SinkError>> + Send;
+
+    /// The same batch with its sanitized manifest kept separate so ingest can preserve wide integers.
+    /// Sinks that only implement `put` continue to receive the manifest in the metadata.
+    fn put_with_manifest(
+        &mut self,
+        batch: RecordBatch,
+        mut metadata: serde_json::Value,
+        manifest: Option<Box<serde_json::value::RawValue>>,
+    ) -> impl Future<Output = Result<(), SinkError>> + Send {
+        if let Some(value) = manifest.and_then(|raw| serde_json::from_str(raw.get()).ok()) {
+            metadata["run_manifest"] = value;
+        }
+        self.put(batch, metadata)
+    }
 
     /// The highest position acknowledged so far (every row before it stored), none before the first; an error
     /// when the rows have failed. Does not wait.

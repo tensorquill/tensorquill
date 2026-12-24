@@ -411,10 +411,9 @@ impl Catalog {
         CatalogStatus::of(&self.shared)
     }
 
-    /// Applies what is queued, writes `clean_stop = 1` and joins the thread. Called after the server's
-    /// last put (after `Ingest::stop`), so the clean stop is not ahead of the store. While a build or
-    /// resync is still reading, or a message is counted stale, the clean stop is not written, and the
-    /// next start resyncs.
+    /// After `Ingest::stop` stops admission, drain the queue and join the writer thread.
+    /// A build or resync still reading, a stale message, a pending setup publication or a
+    /// cancelled publication prevents a clean stop. In those cases the next start resyncs.
     pub async fn stop(mut self) {
         self.end(Message::Stop).await;
     }

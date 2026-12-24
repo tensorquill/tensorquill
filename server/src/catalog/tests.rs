@@ -974,3 +974,68 @@ async fn the_state_folder_made_for_the_catalog_is_private() {
         assert_eq!(mode, 0o700, "{}", made.display());
     }
 }
+
+/// A producer can acquire a channel permit before the receiver closes and enqueue after it drains.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_manifest_sent_on_a_reserved_permit_after_the_stop_drain_is_recovered() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(InMemory::new());
+    let tick = std::time::Duration::from_secs(60);
+    let (catalog, plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let pending = fed.pending_manifest("r").unwrap();
+    let text = r#"{"name":"late"}"#;
+    plain.write_manifest_text("r", text.into()).await.unwrap();
+    let permit = catalog.sender.clone().try_reserve_owned().unwrap();
+    let event = Message::Event {
+        event: CatalogEvent::Manifest {
+            run_id: "r".into(),
+            document: text.into(),
+        },
+        seq: catalog.shared.next_seq(),
+        at_ms: 1,
+    };
+    let (drained, signal) = tokio::sync::oneshot::channel();
+    let (resume, paused) = std::sync::mpsc::channel();
+    *catalog.shared.after_drain.lock().unwrap() = Some((drained, paused));
+    let stopping = tokio::spawn(catalog.stop());
+    signal.await.unwrap();
+    permit.send(event);
+    pending.finish();
+    resume.send(()).unwrap();
+    stopping.await.unwrap();
+
+    let (next, _, _) = start(dir.path(), store, tick).await;
+    tokio::task::block_in_place(|| wait("ready", &|| ready(&next)));
+    let seen = next.reader().run("r").unwrap().and_then(|r| r.manifest_json);
+    assert_eq!(seen.as_deref(), Some(text));
+    next.stop().await;
+}
+
+/// Dropping the awaiting task does not cancel a staged rename on the store's blocking pool.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_manifest_can_land_after_the_last_resync() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(InMemory::new());
+    let tick = std::time::Duration::from_secs(60);
+    let (catalog, plain, fed) = start(dir.path(), store.clone(), tick).await;
+    tokio::task::block_in_place(|| wait("built", &|| ready(&catalog)));
+    let first = r#"{"name":"first"}"#;
+    let late = r#"{"name":"late"}"#;
+    fed.write_manifest_text("r", first.into()).await.unwrap();
+    drop(fed.pending_manifest("r").unwrap());
+    assert_eq!(catalog.status().stale, 1);
+    fed.write_status("r", &json!({"written_at_ms":1})).await.unwrap();
+    tokio::task::block_in_place(|| wait("last resync", &|| catalog.status().stale == 0));
+    let seen = catalog.reader().run("r").unwrap().unwrap();
+    assert_eq!(seen.manifest_json.as_deref(), Some(first));
+    // The background write finishes with no remaining sender to offer the event.
+    plain.write_manifest_text("r", late.into()).await.unwrap();
+    catalog.stop().await;
+
+    let (next, _, _) = start(dir.path(), store, tick).await;
+    tokio::task::block_in_place(|| wait("ready", &|| ready(&next)));
+    let seen = next.reader().run("r").unwrap().unwrap();
+    assert_eq!(seen.manifest_json.as_deref(), Some(late));
+    next.stop().await;
+}

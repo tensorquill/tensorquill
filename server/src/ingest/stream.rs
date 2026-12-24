@@ -20,10 +20,11 @@ use tonic::{Status, Streaming};
 use super::injected;
 use super::{
     after_a_fault, batch_metadata, check_unique_fields, end_keys, keepalive_of, parse_descriptor, proving, put_result,
-    AckSender, Comeback, Decoder, InHand, Ingest, Key, OpenStream, Reservation, StreamSource, StreamTally,
-    MANIFEST_MAX_BYTES,
+    AckSender, Comeback, Decoder, InHand, Ingest, Key, ManifestCache, ManifestReceipt, OpenStream, Reservation,
+    StreamSource, StreamTally, MANIFEST_MAX_BYTES,
 };
 use crate::lock::locked;
+use crate::proof::sha256;
 use crate::watchdog::{RankEnd, StreamClose};
 
 /// Gives back what the quota still holds for the batch in hand ([`InHand`]) when its take ends, however it ends.
@@ -367,14 +368,13 @@ impl Ingest {
                     .await?;
             }
         }
-        self.accept(
-            key,
-            batch,
-            &metadata,
-            ack,
-            (replay && !question).then_some(&mut source.file),
-        )
-        .await?;
+        let publication = self
+            .accept(key, batch, &metadata, ack, replay.then_some(&mut source.file))
+            .await?;
+        #[cfg(test)]
+        if let Some(resume) = source.after_accept.take() {
+            let _ = resume.await;
+        }
         if replay && question && metadata.file_before.is_some() {
             source.file.before = source
                 .file
@@ -410,8 +410,8 @@ impl Ingest {
             self.own_folder(&key.0)?;
             ack.tally.accepted.store(metadata.end_byte_offset, Ordering::SeqCst);
         }
-        if let Some(manifest) = metadata.run_manifest {
-            self.store_manifest(&key.0, manifest).await;
+        if let Some(publication) = publication {
+            publication.await;
         }
         let (declared, end, file_end_attempt) = end_keys(app_metadata);
         let matches = !replay || file_end_attempt.is_none_or(|a| Some(a) == source.file.latest);
@@ -443,70 +443,166 @@ impl Ingest {
         ack.keepalive.offer(put_result(&reply));
     }
 
-    /// Writes `runs/<run_id>/run.json`, the manifest's text after redaction, when it is new for this run or differs
-    /// from the one last written (a run started again under its run ID). The folder comes from the
-    /// stream's descriptor, never from the manifest. One that is not an object, names another
-    /// run or is too large is left out with a line on stderr, and so is a failed write, which
-    /// the next stream's first batch tries again.
-    async fn store_manifest(&self, run_id: &str, raw: &serde_json::value::RawValue) {
+    /// Join the FIFO while acceptance still holds the rank lock. Only the first poll runs here,
+    /// without yielding to the task budget. All waiting, validation and store I/O run after release.
+    pub(super) async fn queue_manifest<'a>(
+        &'a self,
+        key: &'a Key,
+        sender: Option<i64>,
+        known_attempt: bool,
+        raw: Option<&'a serde_json::value::RawValue>,
+        rank: &std::sync::Arc<tokio::sync::Mutex<super::RankBuffer>>,
+    ) -> Option<futures::future::BoxFuture<'a, ()>> {
+        let raw = raw?;
+        let slot = locked(&self.manifests).entry(key.0.clone()).or_default().clone();
+        let mut turn = Box::pin(tokio::task::unconstrained(slot.lock_owned()));
+        let first = futures::poll!(&mut turn);
+        let rank = rank.clone();
+        let pending = self.storage.pending_manifest(&key.0);
+        Some(Box::pin(async move {
+            let cached = match first {
+                std::task::Poll::Ready(held) => held,
+                std::task::Poll::Pending => turn.await,
+            };
+            if let Err(error) = self.store_manifest(key, sender, known_attempt, raw, cached, rank).await {
+                if error.is_panic() {
+                    std::panic::resume_unwind(error.into_panic());
+                }
+                // As for a dropped waiter, leave the catalog marked for recovery.
+                return;
+            }
+            if let Some(pending) = pending {
+                pending.finish();
+            }
+        }))
+    }
+
+    /// Merge rank zero's sanitized setup with any history in the stream's run folder. Keep unchanged
+    /// bytes in place. A rejected or failed update is logged and leaves the rows unaffected.
+    async fn store_manifest(
+        &self,
+        key: &Key,
+        sender: Option<i64>,
+        known_attempt: bool,
+        raw: &serde_json::value::RawValue,
+        mut cached: tokio::sync::OwnedMutexGuard<ManifestCache>,
+        rank: std::sync::Arc<tokio::sync::Mutex<super::RankBuffer>>,
+    ) -> Result<(), tokio::task::JoinError> {
+        let run_id = &key.0;
         let raw_text = raw.get();
         if raw_text.len() > MANIFEST_MAX_BYTES * 4 {
             crate::say_err!("tensorquill-server: the run manifest of {run_id} is too large; not stored");
-            return;
+            return Ok(());
         }
         // The parsed manifest lives for these checks alone, never across the write.
         {
             let Ok(manifest) = serde_json::from_str::<serde_json::Value>(raw_text) else {
                 crate::say_err!("tensorquill-server: the run manifest of {run_id} is not valid JSON; not stored");
-                return;
+                return Ok(());
             };
             let Some(object) = manifest.as_object() else {
                 crate::say_err!("tensorquill-server: the run manifest of {run_id} is not a JSON object; not stored");
-                return;
+                return Ok(());
             };
             if object
                 .get("run_id")
                 .is_some_and(|named| !named.is_null() && named.as_str() != Some(run_id))
             {
                 crate::say_err!("tensorquill-server: the run manifest sent for {run_id} names another run; not stored");
-                return;
+                return Ok(());
             }
             let compact = manifest.to_string().len();
-            if compact > MANIFEST_MAX_BYTES {
+            if compact > MANIFEST_MAX_BYTES || !crate::manifest::restart::fits(raw_text) {
                 crate::say_err!("tensorquill-server: the run manifest of {run_id} is too large; not stored");
-                return;
+                return Ok(());
             }
         }
+        let changed = |last: ManifestReceipt| last.sender.zip(sender).is_some_and(|(old, new)| old != new);
+        if let Some(last) = cached
+            .confirmed
+            .filter(|last| cached.pending.is_none() && !changed(*last) && last.digest == sha256(raw_text.as_bytes()))
+        {
+            // A live sender can confirm the same bytes first supplied by a file.
+            cached.confirmed = Some(ManifestReceipt {
+                sender: sender.or(last.sender),
+                ..last
+            });
+            return Ok(());
+        }
+        let last = match self.storage.read_manifest_text(run_id, MANIFEST_MAX_BYTES * 4).await {
+            Ok(last) => last.map(|text| (sha256(&text), text)),
+            Err(error) => {
+                crate::say_err!("tensorquill-server: cannot read the run manifest of {run_id}: {error}");
+                return Ok(());
+            }
+        };
+        // A failed or cancelled PUT may have landed. Only the bytes actually read can tell
+        // which sender's setup survived, even when both senders had identical clocks and settings.
+        let matches = |receipt: &ManifestReceipt| last.as_ref().is_some_and(|(digest, _)| *digest == receipt.digest);
+        cached.confirmed = cached.confirmed.filter(matches);
+        cached.pending = cached.pending.filter(matches);
         let Some(clean) = crate::manifest::sanitize(raw_text) else {
             crate::say_err!("tensorquill-server: cannot sanitize the run manifest of {run_id}; not stored");
-            return;
+            return Ok(());
         };
         // A short path can grow into a longer marker. Unknown fields can still contain whitespace.
         if matches!(clean, std::borrow::Cow::Owned(_))
             && (clean.len() > MANIFEST_MAX_BYTES * 4
+                || !crate::manifest::restart::fits(&clean)
                 || !serde_json::from_str::<serde_json::Value>(&clean)
                     .is_ok_and(|value| value.to_string().len() <= MANIFEST_MAX_BYTES))
         {
             crate::say_err!(
                 "tensorquill-server: the run manifest of {run_id} is too large after redaction; not stored"
             );
-            return;
+            return Ok(());
         }
-        if locked(&self.manifests)
-            .get(run_id)
-            .is_some_and(|last| last == clean.as_bytes())
-        {
-            return;
-        }
-        // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
-        let _copy = Reservation::take(&self.used, clean.len());
-        let text = Bytes::from(clean.into_owned());
-        match self.storage.write_manifest_text(run_id, text.clone()).await {
-            Ok(()) => {
-                locked(&self.manifests).insert(run_id.to_string(), text);
+        let local = crate::manifest::restart::LocalGroup::read(&clean);
+        let receipt = |digest| ManifestReceipt { sender, local, digest };
+        let clean = if let Some((digest, prior)) = last {
+            let published = cached.pending.or(cached.confirmed);
+            let fresh = published.is_some_and(changed);
+            let previous = published.and_then(|last| last.local);
+            let Some(next) =
+                crate::manifest::restart::merge(run_id, &prior, &clean, known_attempt.then_some(fresh), previous)
+            else {
+                crate::say_err!("tensorquill-server: cannot merge the run manifest of {run_id}; not stored");
+                return Ok(());
+            };
+            if prior == next.as_bytes() {
+                // A cancelled put or lost reply may have reached the store but missed the catalog.
+                if cached.confirmed.is_none() {
+                    self.storage.offer_manifest(run_id, prior);
+                }
+                // A file replay cannot revoke the live sender and reading proved by these bytes.
+                cached.confirmed = Some(match published {
+                    Some(last) if sender.is_none() && last.sender.is_some() => last,
+                    _ => receipt(digest),
+                });
+                cached.pending = None;
+                return Ok(());
             }
-            Err(error) => crate::say_err!("tensorquill-server: cannot write the run manifest of {run_id}: {error}"),
-        }
+            cached.confirmed = published;
+            std::borrow::Cow::Owned(next)
+        } else {
+            clean
+        };
+        // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
+        let copy = Reservation::take(&self.used, clean.len());
+        let text = Bytes::from(clean.into_owned());
+        cached.pending = Some(receipt(sha256(&text)));
+        // The local store can finish a blocking rename even after its waiter is cancelled.
+        // Keep the FIFO turn, rank pin and charge with the write until it settles.
+        let storage = self.storage.clone();
+        let run_id = run_id.clone();
+        tokio::spawn(async move {
+            let (_rank, _copy) = (rank, copy);
+            match storage.write_manifest_text(&run_id, text).await {
+                Ok(()) => cached.confirmed = cached.pending.take(),
+                Err(error) => crate::say_err!("tensorquill-server: cannot write the run manifest of {run_id}: {error}"),
+            }
+        })
+        .await
     }
 
     /// Records how a stream ended (`close`): cleanly, with or without its end, or not (an error or a

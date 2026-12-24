@@ -281,6 +281,39 @@ async fn a_catalog_fed_by_events_answers_and_reopens_rebuilds_and_meets_a_new_st
     catalog.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_clean_schema_5_catalog_is_rebuilt_with_exact_manifest_integers() {
+    let setup = setup().await;
+    let (catalog, fed) = setup.start().await;
+    built(&catalog).await;
+    let exact = r#"{"run_id":"r","config":{"seed":170141183460469231731687303715884105759}}"#;
+    fed.write_manifest_text("r", exact.into()).await.unwrap();
+    let reader = catalog.reader();
+    until("the manifest reaches the catalog", || {
+        reader.run("r").unwrap().is_some()
+    })
+    .await;
+    assert_eq!(reader.run("r").unwrap().unwrap().manifest_json.as_deref(), Some(exact));
+    catalog.stop().await;
+
+    // A schema 5 file can be clean even though its cached copy rounded the seed.
+    let db = rusqlite::Connection::open(&setup.file).unwrap();
+    db.pragma_update(None, "user_version", 5).unwrap();
+    db.execute(
+        "UPDATE runs SET manifest_json = ?1 WHERE run_id = 'r'",
+        [r#"{"run_id":"r","config":{"seed":1.7014118346046923e+38}}"#],
+    )
+    .unwrap();
+    drop(db);
+
+    let (catalog, _fed) = setup.start().await;
+    built(&catalog).await;
+    let restored = catalog.reader().run("r").unwrap().unwrap();
+    assert_eq!(restored.manifest_json.as_deref(), Some(exact));
+    assert_eq!(catalog.action(), StartAction::Build(BuildWhy::Version));
+    catalog.stop().await;
+}
+
 /// The catalog cannot claim to be level if a status was too large even for a streaming build.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_status_beyond_the_builds_limit_leaves_reads_to_the_store() {

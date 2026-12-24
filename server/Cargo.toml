@@ -30,6 +30,7 @@ include = [
 arrow = { version = "60.2.0", default-features = false }
 arrow-flight = "60.2.0"
 bytes = "1"
+chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 clap = { version = "4", features = ["derive", "env"] }
 futures = "0.3"
 # A request body's frames, for reading Flight messages under the receive budget (`server/limits.rs`). Already in the

@@ -940,6 +940,12 @@ async fn run(mut args: Args, listen_given: bool, ingest_flags: Vec<String>) -> R
             None
         }
     };
+    // A cancelled manifest write can still rename its file during runtime shutdown.
+    // Keep this process's ingest lock until exit, including after run() returns.
+    if let Some(lock) = &held_lock {
+        static STORE_LOCK: std::sync::OnceLock<Arc<store_lock::StoreLock>> = std::sync::OnceLock::new();
+        STORE_LOCK.get_or_init(|| lock.clone());
+    }
     let flusher = ingest.spawn_flusher();
     let watchdog = ingest.spawn_watchdog();
     let (folder_stop, mut folder_task) = match &records {

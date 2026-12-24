@@ -144,6 +144,7 @@ enum Event {
 /// the ones it holds are taken; and when each put came.
 #[derive(Default)]
 struct Modes {
+    replay_attempt: Option<i64>,
     flap: Mutex<Option<(std::time::Instant, Duration, std::time::Instant)>>,
     refuse_new: AtomicBool,
     high: Mutex<BTreeMap<i32, i64>>,
@@ -197,6 +198,14 @@ fn steps_of(batch: &RecordBatch) -> Vec<i64> {
 }
 
 impl RankRows for StandInRows {
+    fn latest_attempt(&self) -> Option<i64> {
+        self.acknowledged.and(self.modes.replay_attempt)
+    }
+
+    async fn known_attempts(&mut self) -> Result<Vec<i64>, SinkError> {
+        Ok(self.modes.replay_attempt.into_iter().collect())
+    }
+
     async fn put(&mut self, batch: RecordBatch, metadata: Value) -> Result<(), SinkError> {
         if self.panic_once.swap(false, Ordering::SeqCst) {
             panic!("a put that panics, from a lane FR-2 test");

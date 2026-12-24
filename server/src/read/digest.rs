@@ -1,5 +1,5 @@
 //! Stored documents read as streams: a run's `watchdog.json` and `run.json` and a rank's `incidents.json` read on the
-//! blocking pool through [`StreamRead`], never whole in memory, and kept to the top-level keys a summary reads
+//! blocking pool through [`StreamRead`], kept to the top-level keys a summary reads
 //! ([`Digest`], [`Skip`], [`FirstOfEachCategory`]); the methods of `StoreReader` that read them so.
 //!
 //! It uses serde's streaming deserializer, `Json` of its sibling `json`, the parent's `StoreReader` and `ReadError`,
@@ -339,13 +339,6 @@ impl StoreReader {
         )
     }
 
-    /// A document read whole into a tree (a run's `run.json`, which a run's detail gives as it is).
-    async fn document(&self, location: &Path) -> Result<Option<Json>, ReadError> {
-        self.read_document(location, |reader| serde_json::from_reader(reader))
-            .await
-            .map(|read| self.absent_if_unreadable(read))
-    }
-
     /// A summary's document: one that is not JSON is taken as absent, and the log names it.
     fn absent_if_unreadable(&self, read: Option<Result<Json, ReadError>>) -> Option<Json> {
         match read? {
@@ -366,7 +359,23 @@ impl StoreReader {
 
     /// A run's `run.json`, whole (a run's detail gives it).
     pub async fn manifest(&self, run_id: &str) -> Result<Option<Json>, ReadError> {
-        self.document(&self.run_dir(run_id).join("run.json")).await
+        use std::io::Read;
+
+        self.read_document(&self.run_dir(run_id).join("run.json"), |reader| {
+            // Keep raw tokens up to ingest's limit including whitespace. Stream larger legacy files as before.
+            let limit = 4 * crate::ingest::MANIFEST_MAX_BYTES;
+            let mut bytes = Vec::new();
+            (&mut *reader)
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)
+                .map_err(serde_json::Error::io)?;
+            if bytes.len() > limit {
+                return serde_json::from_reader(bytes.as_slice().chain(reader));
+            }
+            Json::parse_manifest(&bytes)
+        })
+        .await
+        .map(|read| self.absent_if_unreadable(read))
     }
 
     /// A run's `run.json`, to the keys a listing reads.

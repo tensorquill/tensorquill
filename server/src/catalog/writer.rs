@@ -393,21 +393,22 @@ impl Writer {
         }
     }
 
-    /// The stop (`Catalog::stop`): the channel is closed, so an offer from here on is refused and
-    /// counted; every message already in it, and the rest of the handful, is applied or handled in
-    /// order (a sweep's `Done` ends the sweep, a `Failed` counts its runs); no sweep is started; then
-    /// `clean_stop = 1` is written only when the file is level with everything it was offered: no sweep
-    /// still reading and nothing counted stale; this start's ID is written before it, so that the next
-    /// start can tell whether another came between. Otherwise the next start resyncs.
-    ///
-    /// The rule the caller keeps: stop after the server's last put. A put after the stop is counted
-    /// stale and never applied, and if it comes after the clean stop is written, the next start opens
-    /// a file that lacks it.
+    /// Ingest has stopped admitting batches. Drain queued messages in order without starting a sweep.
+    /// Only a level catalog records this start's ID and a clean stop. Otherwise the next start resyncs.
     fn stop(&mut self, mut rest: VecDeque<Message>, receiver: &mut mpsc::Receiver<Message>) {
         self.stopping = true;
+        // Snapshot before draining. A detached stream with a reserved channel permit can finish
+        // its send after the last try_recv, even though the receiver is then closed.
+        let manifests_settled = self.shared.pending_manifests.load(Ordering::Acquire) == 0
+            && !self.shared.cancelled_manifest.load(Ordering::Acquire);
         receiver.close();
         while let Ok(message) = receiver.try_recv() {
             rest.push_back(message);
+        }
+        #[cfg(test)]
+        if let Some((drained, resume)) = locked(&self.shared.after_drain).take() {
+            drained.send(()).unwrap();
+            resume.recv_timeout(std::time::Duration::from_secs(20)).unwrap();
         }
         let mut data: Vec<Message> = Vec::new();
         for message in rest {
@@ -426,7 +427,7 @@ impl Writer {
             }
         }
         self.apply(&mut data);
-        let level = !self.sweeping && self.shared.stale.load(Ordering::Acquire) == 0;
+        let level = manifests_settled && !self.sweeping && self.shared.stale.load(Ordering::Acquire) == 0;
         if level {
             let _ = schema::set_key(&self.connection, "start_id", &self.start_id)
                 .and_then(|()| schema::set_key(&self.connection, "clean_stop", "1"));
@@ -574,7 +575,7 @@ fn apply_event(
         }
         CatalogEvent::Attempts { .. } => {}
         CatalogEvent::Manifest { run_id, document } => {
-            if let Some(manifest) = Doc::parse(document) {
+            if let Some(manifest) = Doc::manifest(document) {
                 put_manifest(transaction, memo, run_id, &manifest, stamp)?;
             }
         }
@@ -596,6 +597,10 @@ fn apply_event(
 /// A run as read from the store. An object whose name gives no range is passed over: no server wrote it, and the store
 /// path does not count it.
 fn apply_snapshot(transaction: &Transaction<'_>, memo: &mut Memo, snapshot: &RunSnapshot) -> rusqlite::Result<()> {
+    // A failed first manifest put can request a resync for a run the store never received.
+    if !snapshot.listed && snapshot.manifest.is_none() && snapshot.status.is_none() && snapshot.ranks.is_empty() {
+        return Ok(());
+    }
     let stamp = Stamp {
         seq: snapshot.read_seq,
         ms: snapshot.read_ms,

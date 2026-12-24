@@ -8,6 +8,17 @@ use std::fmt;
 
 use serde::de::{Deserialize, Deserializer, MapAccess, SeqAccess, Visitor};
 use serde::ser::{Serialize, Serializer};
+use serde_json::value::RawValue;
+
+/// Only constructed from a validated integer token in a run manifest.
+#[derive(Clone, Debug)]
+pub struct WideInteger(Box<RawValue>);
+
+impl PartialEq for WideInteger {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.get() == other.0.get()
+    }
+}
 
 /// A JSON value whose objects keep their members' order, written by serde_json (its `Serialize`).
 #[derive(Clone, Debug, PartialEq)]
@@ -16,6 +27,7 @@ pub enum Json {
     Bool(bool),
     Int(i64),
     UInt(u64),
+    WideInt(WideInteger),
     Float(f64),
     /// A 32-bit float, written in its own shortest form (`0.1`, not `0.10000000149011612`).
     Float32(f32),
@@ -89,6 +101,7 @@ impl Json {
         match self {
             Json::Int(value) => Some(*value as f64),
             Json::UInt(value) => Some(*value as f64),
+            Json::WideInt(value) => value.0.get().parse().ok(),
             Json::Float(value) => Some(*value),
             Json::Float32(value) => Some(f64::from(*value)),
             _ => None,
@@ -122,6 +135,48 @@ impl Json {
     pub fn parse(bytes: &[u8]) -> Option<Json> {
         serde_json::from_slice(bytes).ok()
     }
+
+    /// Keep the usual validation, key order and float formatting. Only a number read as
+    /// a large double could be an integer outside the i64/u64 ranges, such as a seed.
+    pub(crate) fn parse_manifest(bytes: &[u8]) -> serde_json::Result<Json> {
+        let mut value: Json = serde_json::from_slice(bytes)?;
+        if value.has_large_float() {
+            value.restore_integers(serde_json::from_slice(bytes)?)?;
+        }
+        Ok(value)
+    }
+
+    fn has_large_float(&self) -> bool {
+        match self {
+            Json::Float(value) => value.abs() >= i64::MAX as f64,
+            Json::Arr(items) => items.iter().any(Self::has_large_float),
+            Json::Obj(fields) => fields.iter().any(|(_, value)| value.has_large_float()),
+            _ => false,
+        }
+    }
+
+    fn restore_integers(&mut self, raw: &RawValue) -> serde_json::Result<()> {
+        match self {
+            Json::Float(value) if *value != 0.0 && !raw.get().contains(['.', 'e', 'E']) => {
+                *self = Json::WideInt(WideInteger(raw.to_owned()));
+            }
+            Json::Obj(fields) => {
+                // Both parses keep the last value for duplicate keys. The tree keeps their first position.
+                let tokens: HashMap<String, &RawValue> = serde_json::from_str(raw.get())?;
+                for (key, value) in fields {
+                    value.restore_integers(tokens[key])?;
+                }
+            }
+            Json::Arr(items) => {
+                let tokens: Vec<&RawValue> = serde_json::from_str(raw.get())?;
+                for (item, token) in items.iter_mut().zip(tokens) {
+                    item.restore_integers(token)?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
 }
 
 impl Serialize for Json {
@@ -131,6 +186,7 @@ impl Serialize for Json {
             Json::Bool(value) => serializer.serialize_bool(*value),
             Json::Int(value) => serializer.serialize_i64(*value),
             Json::UInt(value) => serializer.serialize_u64(*value),
+            Json::WideInt(value) => value.0.serialize(serializer),
             Json::Float(value) => serialize_f64(serializer, *value),
             Json::Float32(value) => serialize_f32(serializer, *value),
             Json::Str(text) => serializer.serialize_str(text),

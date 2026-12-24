@@ -137,6 +137,45 @@ const PATHS: [&str; 8] = [
 ];
 
 #[tokio::test(flavor = "multi_thread")]
+async fn run_detail_preserves_wide_manifest_integers() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    std::fs::create_dir_all(root.join("runs/r")).unwrap();
+    std::fs::write(root.join("store.json"), br#"{"store_id":"0123abcd"}"#).unwrap();
+    // Compare the wire text. Reading either side through serde_json::Value would round both seeds.
+    let manifest = r#"{"run_id":"r","config":{"seed":0,"password":"hidden","seed":170141183460469231731687303715884105759},
+        "future_context":{"values":[170141183460469231731687303715884105760,-170141183460469231731687303715884105759],"rate":1E+2}}"#;
+    std::fs::write(root.join("runs/r/run.json"), manifest).unwrap();
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&root))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let plain = listen(Api::new(config(), store.clone(), "".into())).await;
+    let indexed =
+        listen(Api::new(config(), store, "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader())))).await;
+    let direct = text_of(plain, "/v1/runs/r").await;
+    let cached = text_of(indexed, "/v1/runs/r").await;
+    catalog.stop().await;
+    assert_eq!(direct, cached);
+    let expected = concat!(
+        r#""config":{"seed":170141183460469231731687303715884105759,"password":{"_tq_redacted":"redacted_credential"}},"#,
+        r#""future_context":{"values":[170141183460469231731687303715884105760,-170141183460469231731687303715884105759],"rate":100.0}"#
+    );
+    assert!(direct.contains(expected), "{direct}");
+    assert!(!direct.contains("hidden"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_legacy_manifest_is_scrubbed_on_both_http_read_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().join("store");

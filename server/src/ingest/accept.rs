@@ -102,14 +102,14 @@ impl Ingest {
         Ok((copy.unwrap_or_else(|| batch.clone()), charge))
     }
 
-    pub(super) async fn accept(
-        &self,
-        key: &Key,
+    pub(super) async fn accept<'a>(
+        &'a self,
+        key: &'a Key,
         batch: RecordBatch,
-        metadata: &BatchMetadata<'_>,
+        metadata: &BatchMetadata<'a>,
         ack: &AckSender,
-        file: Option<&mut FileOrder>,
-    ) -> Result<(), Status> {
+        mut file: Option<&mut FileOrder>,
+    ) -> Result<Option<futures::future::BoxFuture<'a, ()>>, Status> {
         let (end_byte_offset, claimed_start) = (metadata.end_byte_offset, metadata.start_byte_offset);
         let (world_size, sender) = (metadata.world_size, metadata.sender_attempt);
         self.store_id()
@@ -173,11 +173,11 @@ impl Ingest {
         if let Some(rows) = &rows {
             refuse_other_ranks(key, rows)?;
         }
-        if file.is_none() || (attempts.is_empty() && !dropped_rows.is_empty()) {
+        if question || file.is_none() || (attempts.is_empty() && !dropped_rows.is_empty()) {
             self.place(key, sender, &attempts).await?;
         }
-        let buffer = self.buffer(key);
-        let mut buffer = self.hold(&buffer).await;
+        let rank = self.buffer(key);
+        let mut buffer = self.hold(&rank).await;
         if self.closed.load(Ordering::SeqCst) {
             return Err(Status::unavailable("the server is shutting down"));
         }
@@ -233,7 +233,7 @@ impl Ingest {
             }
         }
         drop(sent_batch);
-        if let Some(file) = file {
+        if let Some(file) = file.as_deref_mut().filter(|_| !question) {
             // A gzip member with a conflicting line count refuses the entire batch above.
             let mut next = file.clone();
             let sent = Some((&mut next, &checked, rows.as_ref(), &mut *buffer));
@@ -311,6 +311,17 @@ impl Ingest {
                 locked(&self.residue).insert(key.0.clone());
             }
         }
+        let queue = || {
+            // Conflicting copies alone do not establish which attempt a replay's setup belongs to.
+            let proven = question || file.as_ref().is_none_or(|file| file.latest.is_some());
+            let from = sender.or_else(|| file.as_ref().and_then(|file| file.latest));
+            let raw = metadata
+                .run_manifest
+                .filter(|_| key.1 == 0 && proven && from.zip(owner).is_none_or(|(attempt, owner)| attempt == owner));
+            // A sidecar can change before the last rows of the previous attempt are read.
+            // Its rows establish ownership, but only a declared sender proves a new start.
+            self.queue_manifest(key, sender, from.is_some(), raw, &rank)
+        };
         if question {
             let mut reply = self.acknowledgement(0);
             if metadata.file_replay {
@@ -328,7 +339,7 @@ impl Ingest {
             }
             proving::Proofs::default().acknowledged(ack.id, &mut reply);
             ack.acknowledge(0, put_result(&reply));
-            return Ok(());
+            return Ok(queue().await);
         }
         let last = buffer.owed.iter().rposition(|owed| owed.ack.same_channel(ack));
         let another = last.is_some_and(|at| buffer.owed[at].is_of_another_file(metadata.source_id.as_deref()));
@@ -359,7 +370,7 @@ impl Ingest {
         {
             self.flush(key, &mut buffer).await?;
         }
-        Ok(())
+        Ok(queue().await)
     }
 
     /// The acknowledgement of `offset`: `{"end_byte_offset": N, "store_id": "..."}` (L3). The ID is known:

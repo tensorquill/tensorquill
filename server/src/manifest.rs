@@ -1,6 +1,8 @@
 //! The same privacy rules as the SDK for labels, setup and config from older senders, folders and stores.
 //! Only the caller knows whether its data is private. These checks catch recognizable mistakes.
 
+pub(crate) mod restart;
+
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
