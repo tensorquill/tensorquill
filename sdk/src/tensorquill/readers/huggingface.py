@@ -320,6 +320,16 @@ class HuggingFaceCheckpointReader:
         return None
 
 
+def _host_label(value, module, kinds, attribute):
+    """Read only the scalar field on the library's already loaded version and split classes."""
+    import sys
+
+    loaded = sys.modules.get(module)
+    if loaded is not None and any(type(value) is getattr(loaded, kind, None) for kind in kinds):
+        value = _dataset_attr(value, attribute)
+    return _dataset_text(value)
+
+
 class HuggingFaceDatasetReader:
     """Read Datasets provenance, keeping explicit dataset revisions ahead of fingerprints."""
 
@@ -334,7 +344,9 @@ class HuggingFaceDatasetReader:
             if revision is None:
                 if "name" not in fields and "config" not in fields:
                     info = _dataset_attr(dataset, "info")
-                revision = _dataset_text(_dataset_attr(info, "version")) or _revision(dataset, "version")
+                version = _dataset_attr(info, "version")
+                revision = (_host_label(version, "datasets.utils.version", ("Version",), "version_str")
+                            or _revision(dataset, "version"))
             if revision:
                 out["revision"] = revision
         if "name" in fields:
@@ -348,7 +360,7 @@ class HuggingFaceDatasetReader:
             if config:
                 out["config"] = config
         if "split" in fields:
-            split = _dataset_text(_dataset_attr(dataset, "split"))
+            split = _host_label(_dataset_attr(dataset, "split"), "datasets.splits", ("NamedSplit", "NamedSplitAll"), "_name")
             if split:
                 out["split"] = split
         return out or None

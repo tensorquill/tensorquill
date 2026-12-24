@@ -316,7 +316,7 @@ def test_llamafactory_public_loop_parity(tmp_path, monkeypatch):
     assert calls[0].options["shift_labels"] and calls[0].options["batch_stats"]
     (tmp_path / "trainer_state.json").write_text('{"global_step": 2}')
     ds = SimpleNamespace(_fingerprint="book")
-    assert dataset_info(ds, dataset_readers=[HuggingFaceDatasetReader]) == {"revision": "book"}
+    assert dataset_info(ds, dataset_readers=[HuggingFaceDatasetReader]) == {"revision": "book", "origin": "observed"}
     assert dataset_info(ds, dataset_readers=[]) is None
     for i, readers in enumerate((None, [HuggingFaceCheckpointReader, PeftCheckpointReader], [])):
         rows, terms = loop(tmp_path / f"{i}.jsonl", start=2, readers=readers)

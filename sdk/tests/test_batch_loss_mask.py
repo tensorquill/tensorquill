@@ -344,7 +344,7 @@ def test_dataset_info_unwraps_subset_and_preserves_explicit_override():
     base = _ListDataset([], fingerprint="hf-fp-999")
     sub = Subset(base, [])
     info = dataset_info(sub)
-    assert info == {"revision": "hf-fp-999", "name": "demo-sft", "config": "default", "split": "train"}
+    assert info == {"revision": "hf-fp-999", "name": "demo-sft", "config": "default", "split": "train", "origin": "observed"}
     over = dataset_info(sub, revision="explicit-rev", name="custom-ds")
     assert over["revision"] == "explicit-rev" and over["name"] == "custom-ds"
 
@@ -1394,12 +1394,12 @@ def test_unknown_bad_batch_provenance_stays_unknown(bad_name):
     hit = next(i for i in tensorquill.build_evidence(records)["incidents"] if i["kind"] == "loss_mask_empty")
     assert "dataset_revision" not in hit
     assert "dataset_revisions" not in hit
-    assert hit.get("dataset") == ({"name": bad_name} if bad_name else None)
+    assert hit.get("dataset") == ({"name": bad_name, "origin": "declared"} if bad_name else None)
     assert hit["microbatches"][0]["ref"]["indices"] == [10]
     assert "dataset_revision" not in data
     assert data["dataset_revisions"] == ["rev-B"]
     assert "dataset" not in data
-    assert {"name": "dataset-B", "revision": "rev-B"} in data["datasets"]
+    assert {"name": "dataset-B", "revision": "rev-B", "origin": "declared"} in data["datasets"]
 
 
 @pytest.mark.parametrize("empty_on_rank1", [{1, 4, 5, 7, 8}, {2}])

@@ -292,7 +292,7 @@ def test_every_save_and_the_resumes_load_are_on_the_record_and_raise_no_incident
     folder is opened, nothing is claimed of its contents, no incident is raised, and the resume is listed as not
     checked, with why."""
     _watch_opens(monkeypatch)
-    first = _fit(tmp_path, save_interval=5, save_async=save_async, every=every)
+    first = _fit(tmp_path, save_interval=5, save_async=save_async, every=every, record_folder=True)
     if save_async:
         first.add_callback("late", _LateSaves(first))
     first.fit()
@@ -304,7 +304,7 @@ def test_every_save_and_the_resumes_load_are_on_the_record_and_raise_no_incident
         assert save == {"components": {}, "contents": {"state": "unavailable", "why": "layout"},
                         "folder": str(tmp_path / "save" / f"step{step}"), "after_step": step}
     assert [(at, save["after_step"]) for at, save in saves] == placed
-    second = _fit(tmp_path, steps=30, save_interval=1000)
+    second = _fit(tmp_path, steps=30, save_interval=1000, record_folder=True)
     second.fit()
     rows = _rows(out)
     [(at, load)] = [(r["step"], r["checkpoint"]["load"]) for r in rows if "load" in r.get("checkpoint", {})]
@@ -323,7 +323,7 @@ def test_an_asynchronous_save_that_completes_after_the_last_update_is_on_the_las
     save OLMo-core completed is on the record and nothing is said."""
     import warnings
 
-    trainer = _fit(tmp_path, save_interval=11, save_async=True, every=4)
+    trainer = _fit(tmp_path, save_interval=11, save_async=True, every=4, record_folder=True)
     trainer.add_callback("late", _LateSaves(trainer))
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
@@ -362,7 +362,7 @@ def test_a_remote_or_missing_folder_is_recorded_as_text_and_nothing_raises_or_re
             if self.trainer.global_step == 5:
                 ours.post_checkpoint_loaded("gs://bucket/run/step2")
 
-    trainer = _fit(tmp_path, ("elsewhere", Elsewhere()))
+    trainer = _fit(tmp_path, ("elsewhere", Elsewhere()), record_folder=True)
     trainer.fit()
     assert trainer.global_step == STEPS
     marks = {r["step"]: r["checkpoint"] for r in _rows(out) if "checkpoint" in r}
@@ -383,16 +383,30 @@ def test_a_remote_folders_credentials_query_and_fragment_never_reach_a_record(tm
             ours = self.trainer.callbacks["tensorquill"]
             if self.trainer.global_step == 3:
                 ours.post_checkpoint_saved("s3://AKIAKEY:s3cr3t@bucket/run/step3")
+            if self.trainer.global_step == 4:
+                ours.post_checkpoint_saved("s3://bucket/run/step4?sig=51gn3d/step99")
             if self.trainer.global_step == 5:
                 ours.post_checkpoint_loaded("gs://bucket/run/step2?X-Goog-Signature=51gn3d#part")
+            if self.trainer.global_step in (6, 7, 8):
+                suffix = {6: "?sig=51gn3d/step99", 7: "", 8: ";part=last#step99/step20"}
+                ours.post_checkpoint_loaded("s3://bucket/step2;attempt=main/step40" + suffix[self.trainer.global_step])
 
-    trainer = _fit(tmp_path, ("elsewhere", Elsewhere()))
+    trainer = _fit(tmp_path, ("elsewhere", Elsewhere()), record_folder=True)
     trainer.fit()
     marks = {r["step"]: r["checkpoint"] for r in _rows(out) if "checkpoint" in r}
     assert {k: marks[3]["save"][k] for k in ("folder", "folder_removed")} == {
         "folder": "s3://bucket/run/step3", "folder_removed": ["userinfo"]}
     assert {k: marks[6]["load"][k] for k in ("folder", "folder_removed")} == {
         "folder": "gs://bucket/run/step2", "folder_removed": ["query", "fragment"]}
+    assert marks[6]["load"]["saved_after_step"] == 2
+    assert marks[4]["save"]["after_step"] == 4 and marks[4]["save"]["folder"] == "s3://bucket/run/step4"
+    assert [marks[n]["load"]["saved_after_step"] for n in (7, 8, 9)] == [40, 40, 40]
+    private = tensorquill.MemorySink()
+    _fit(tmp_path / "private", ("elsewhere", Elsewhere()), steps=10, sink=private).fit()
+    events = {r["step"]: r["checkpoint"] for r in private.records if "checkpoint" in r}
+    for step, event in ((3, "save"), (4, "save"), (6, "load"), (7, "load"), (8, "load"), (9, "load")):
+        assert events[step][event] == {k: v for k, v in marks[step][event].items()
+                                       if k not in ("folder", "folder_removed")}
     text = (out / f"{RUN}.rank0.jsonl").read_text()
     assert all(secret not in text for secret in ("AKIAKEY", "s3cr3t", "51gn3d", "X-Goog", "#part"))
 
@@ -409,7 +423,7 @@ def test_a_folder_loaded_again_is_recorded_again_once_each_time(tmp_path, out, a
                 for callback in list(self.trainer.callbacks.values()):
                     callback.post_checkpoint_loaded(str(tmp_path / "save" / "step4"))
 
-    trainer = _fit(tmp_path, ("loads", LoadsAgain()))
+    trainer = _fit(tmp_path, ("loads", LoadsAgain()), record_folder=True)
     if added == "under-two-names":
         trainer.add_callback("again", trainer.callbacks["tensorquill"])
     trainer.fit()
@@ -451,7 +465,7 @@ def test_a_save_whose_step_cannot_be_read_from_its_folder_is_recorded_and_nothin
                 finally:
                     checkpointer.__class__ = kind
 
-    trainer = _fit(tmp_path, ("latest", Latest()))
+    trainer = _fit(tmp_path, ("latest", Latest()), record_folder=True)
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         trainer.fit()

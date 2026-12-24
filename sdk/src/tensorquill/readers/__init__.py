@@ -90,24 +90,12 @@ def _dataset_attr(obj, key):
 
 
 def _dataset_text(value):
-    """Format host metadata, including library version and split objects."""
-    import sys
-    from collections.abc import Iterable
-
-    torch = sys.modules.get("torch")
-    if value is None or (torch is not None and isinstance(value, torch.Tensor)):
-        return None
-    if callable(value) or (not isinstance(value, (str, bytes)) and isinstance(value, Iterable)):
-        return None
-    scalars = (str, int, float, bool, bytes, type(None))
-    if type(value) not in scalars:
-        # Version and split objects have flat host fields. Formatting a record with
-        # nested values could invoke a tensor's repr, even for a CPU-only loader.
-        fields = getattr(value, "__dict__", None)
-        if (type(fields) is not dict or len(fields) > 128
-                or any(type(k) is not str or type(v) not in scalars for k, v in fields.items())):
-            return None
-    return str(value).strip()[:128] or None
+    """Accept host scalars only. Never invoke a sample or container's formatter."""
+    if issubclass(type(value), str):
+        return str.strip(value) or None
+    if type(value) is int or type(value) is float or type(value) is bool:
+        return str(value)
+    return None
 
 
 def _revision(dataset, *attributes):

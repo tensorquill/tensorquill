@@ -16153,7 +16153,10 @@
       "tests/test_manifest_redaction_and_budget.py::test_private_paths_are_hashless_and_public_ids_and_relative_names_survive",
       "tests/test_manifest_redaction_and_budget.py::test_sensitive_keys_cannot_leak_or_overwrite_benign_fields",
       "tests/test_manifest_redaction_and_budget.py::test_signed_urls_lose_credentials_parameters_and_fragments_even_inside_text",
-      "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names"
+      "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names",
+      "tests/test_checkpoint_manifest_and_is_follower.py::test_only_explicit_consent_records_clean_checkpoint_folders",
+      "tests/test_dataset_readers.py::test_dataset_declarations_and_references_keep_their_sources",
+      "tests/test_dataset_readers.py::test_dataset_metadata_is_private_before_truncation"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17680,7 +17683,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
-        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
       ]
     },
     {
@@ -19820,7 +19824,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
-        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
       ]
     },
     {
@@ -21386,7 +21391,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
-        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
       ]
     },
     {

@@ -1230,7 +1230,7 @@ def test_trainer_restores_its_selected_progress(tmp_path):
         args = transformers.TrainingArguments(output_dir=str(tmp_path), max_steps=limit, save_steps=2,
                                                per_device_train_batch_size=2, gradient_accumulation_steps=2,
                                                report_to="none", use_cpu=True, disable_tqdm=True)
-        callback = TensorQuillCallback(sink=sink, record_folder=True, **options)
+        callback = TensorQuillCallback(sink=sink, **options)
         trainer = transformers.Trainer(model=Model(), args=args, train_dataset=_data(), callbacks=[callback])
         try:
             trainer.train(resume_from_checkpoint=resume)
@@ -1240,8 +1240,9 @@ def test_trainer_restores_its_selected_progress(tmp_path):
 
     first = train(4, run_id="trainer-run", start_step=10)
     assert [r["step"] for r in first] == [10, 11, 12, 13]
+    assert "folder" not in first[-1]["checkpoint"]["save"]
     selected = tmp_path / "checkpoint-2"
-    again = train(4, str(selected))
+    again = train(4, str(selected), record_folder=True)
     assert [r["step"] for r in again] == [12, 13]
     assert all(r["run_id"] == "trainer-run" and r["attempt"] != first[0]["attempt"] for r in again)
     assert again[0]["resume_position"]["trainer_next_step"] == 2
@@ -1249,6 +1250,7 @@ def test_trainer_restores_its_selected_progress(tmp_path):
     (tmp_path / "checkpoint-4" / "tensorquill-progress.json").unlink()
     legacy = train(6, True, run_id="legacy")
     assert [r["step"] for r in legacy] == [4, 5]
+    assert "folder" not in legacy[0]["checkpoint"]["load"]
     assert legacy[0]["resume_position"]["source"] == "trainer"
 
 

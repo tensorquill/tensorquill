@@ -1090,16 +1090,24 @@ def olmo_twin_paths(tmp_path):
 
 
 def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
+    _olmo_pair(tmp_path, olmo_twin_paths, "opt-in")
+
+
+def test_olmo_core_keeps_checkpoint_folders_private_like_the_plain_loop(tmp_path, olmo_twin_paths):
+    _olmo_pair(tmp_path, olmo_twin_paths, "default")
+
+
+def _olmo_pair(tmp_path, olmo_twin_paths, mode):
     """Run the pair without precision or compiler state from earlier tests."""
     worker = Path(__file__).resolve()
     env = {key: value for key, value in os.environ.items() if not key.startswith("TENSORQUILL_")}
     env.update(PYTHONPATH=str(worker.parents[1] / "src"), PYTHONOPTIMIZE="0",
                CUDA_VISIBLE_DEVICES="", TORCHINDUCTOR_CACHE_DIR=str(tmp_path / "inductor"),
                TRITON_CACHE_DIR=str(tmp_path / "triton"), CUDA_CACHE_PATH=str(tmp_path / "cuda"))
-    subprocess.run([sys.executable, worker, *olmo_twin_paths], cwd=tmp_path, env=env, check=True, timeout=120)
+    subprocess.run([sys.executable, worker, *olmo_twin_paths, mode], cwd=tmp_path, env=env, check=True, timeout=120)
 
 
-def _run_olmo_twin(tmp_path, actual, plain):
+def _run_olmo_twin(tmp_path, actual, plain, mode):
     """Integration parity on CPU (Dec 2026). The plain loop starts directly at the first update, so the
     trainer's large dry run must leave no trace. Compare the reduced scalar rows and final save too."""
     from copy import deepcopy
@@ -1108,6 +1116,7 @@ def _run_olmo_twin(tmp_path, actual, plain):
     from _extra_weight_checks import check_refused_weight
     from _integration_training import capture, run_metadata
 
+    folders = {"record_folder": True} if mode == "opt-in" else {}
     configs = _configs(tmp_path, steps=3)
     trainer = _build(configs)
     trainer.callbacks["checkpointer"].pre_train_checkpoint = False
@@ -1115,7 +1124,7 @@ def _run_olmo_twin(tmp_path, actual, plain):
     model = deepcopy(trainer.train_module.model)
     metric = "optim/total grad norm"
     options = capture(actual, metadata=run_metadata())
-    trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **options))
+    trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **folders, **options))
     _fit_with_large_dry_run(trainer)
 
     loader = configs["data_loader"].build(configs["dataset"].build())
@@ -1143,7 +1152,7 @@ def _run_olmo_twin(tmp_path, actual, plain):
     with tensorquill.init(model, auto_step=False, mirror_scalars=False, **options) as session:
         for step, batch in enumerate(islice(batches, 3), 1):
             update(session, step, batch)
-        session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, record_folder=True)
+        session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, **folders)
 
     assert_saved_metadata(actual)
     assert_saved_metadata(plain)
@@ -1163,16 +1172,23 @@ def _run_olmo_twin(tmp_path, actual, plain):
     actual, plain = actual.with_name("again.jsonl"), plain.with_name("again.jsonl")
     restored = _build(_configs(tmp_path, steps=4))
     restored.callbacks["checkpointer"].save_async = False
-    restored.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **capture(actual)))
+    restored.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **folders, **capture(actual)))
     restored.fit()
     state = {"version": 1, "run_id": "twins", "next_step": 4}
     with tensorquill.init(model, auto_step=False, mirror_scalars=False, **capture(plain),
                           resume_state=tensorquill.RestoredProgress(state, trainer_next_step=4)) as session:
-        session.checkpoint_files(tmp_path / "save" / "step3", event="load", after_step=3, record_folder=True)
+        session.checkpoint_files(tmp_path / "save" / "step3", event="load", after_step=3, **folders)
         update(session, 4, next(batches))
-        session.checkpoint_files(tmp_path / "save" / "step4", event="save", after_step=4, record_folder=True)
+        session.checkpoint_files(tmp_path / "save" / "step4", event="save", after_step=4, **folders)
     again = assert_same_records(actual, plain)
     assert again[0]["step"] == 4 and again[0]["resume_position"]["source"] == "tensorquill"
+
+    for event, step in ((steps[-1]["checkpoint"]["save"], 3), (again[0]["checkpoint"]["load"], 3),
+                        (again[0]["checkpoint"]["save"], 4)):
+        if folders:
+            assert event["folder"] == str(tmp_path / "save" / f"step{step}")
+        else:
+            assert "folder" not in event and "folder_removed" not in event
 
     override = _build(_configs(tmp_path, steps=5))
     sink = tensorquill.MemorySink()
@@ -1746,7 +1762,7 @@ def test_olmo_plan_records_match_the_plain_loop(tmp_path, olmo_twin_paths, count
     model = deepcopy(trainer.train_module.model)
     metric = "optim/total grad norm"
     plan = {**PLAN, "updates": 3} if counted else None
-    seen = planned(trainer, actual, plan, Cut(), metrics=[metric])
+    seen = planned(trainer, actual, plan, Cut(), metrics=[metric], record_folder=True)
     _fit_with_large_dry_run(trainer)
 
     loader = configs["data_loader"].build(configs["dataset"].build())
@@ -1784,7 +1800,7 @@ def test_olmo_plan_records_match_the_plain_loop(tmp_path, olmo_twin_paths, count
 
     again, plain = actual.with_name("again.jsonl"), plain.with_name("again.jsonl")
     restored = _build(_five_rows(tmp_path, 4))
-    seen_again = planned(restored, again, {**PLAN, "updates": 4}, Cut(), metrics=[metric])
+    seen_again = planned(restored, again, {**PLAN, "updates": 4}, Cut(), metrics=[metric], record_folder=True)
     restored.fit()
     state = {"version": 1, "run_id": "twins", "next_step": 4}
     with tensorquill.init(model, auto_step=False, mirror_scalars=False, completed_updates=3 if counted else "unknown",
@@ -1813,4 +1829,4 @@ def test_olmo_plan_records_match_the_plain_loop_that_says_the_count_is_unknown(t
 
 
 if __name__ == "__main__":
-    _run_olmo_twin(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]))
+    _run_olmo_twin(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3])

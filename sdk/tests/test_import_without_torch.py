@@ -464,7 +464,7 @@ assert sys.modules["torch"] is None
     decoy = SimpleNamespace(info=SimpleNamespace(builder_name="a", config_name="b"), dataset_name="c",
                             _fingerprint="d", split="e")
     assert dataset_info(decoy, dataset_readers=[]) is None
-    assert dataset_info(decoy) == {"name": "a", "config": "b", "revision": "d", "split": "e"}
+    assert dataset_info(decoy) == {"name": "a", "config": "b", "revision": "d", "split": "e", "origin": "observed"}
 
 
 def test_torchtitan_imports_are_local_to_the_factory(tmp_path):

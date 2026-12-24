@@ -48,6 +48,8 @@ from .data import (
     DataStep,
     LoaderPass,
     WatchedLoader,
+    _clean_dataset_reference,
+    _dataset_mapping,
     _identity,
     batch_reference,
     batch_token_stats,
@@ -3383,14 +3385,16 @@ class Session:
                   stacklevel=3 if caller is not None and caller.f_code is LoaderPass.data.__code__ else 2)
         try:
             if isinstance(batch_ref, Mapping):  # asked first: a mapping's own truth may raise
-                ref = dict(batch_ref)
+                candidate = dict(batch_ref)
+                _clean_dataset_reference(candidate, self._dataset_readers)
+                ref = candidate
             elif batch_ref:
                 ref = batch_reference(indices, batch_index=batch_index, shard=shard, offset=offset)
         except Exception as error:  # noqa: BLE001 - the hash and the counts stand without it
             if _from_signal_handler(error):
                 raise
             _warn("TensorQuill could not read this batch's reference.")
-        ds = dataset if isinstance(dataset, Mapping) else (
+        ds = _dataset_mapping(dataset, self._dataset_readers) if isinstance(dataset, Mapping) else (
             dataset_info(None, revision=dataset_revision, name=dataset_name, session=self)
             if (dataset_revision is not None or dataset_name is not None)
             else None
@@ -3591,9 +3595,8 @@ class Session:
         `remote`), not there (`missing`), not listed (`unreadable`), or unrecognized (`layout`).
         Component checks then read `not_checked`. A listed folder can still supply independent
         tensor evidence. With `record_folder=True` the folder is on the record
-        as the text given too (`folder`: a path can hold a user's or a bucket's name, so it is written only when asked
-        for), except a URL's userinfo, query and fragment, which can hold a key, a password or a signed token: they
-        are taken out, and `folder_removed` names them.
+        under `folder`. The location can reveal a user or bucket name. TensorQuill removes URL
+        userinfo, parameters, query and fragment and lists the removed parts under `folder_removed`.
 
         `after_step=` names the step a save followed, for a save that completed in the background while later steps
         ran (OLMo-core's asynchronous checkpoint): it goes on that step's record while the step is in memory, else on
@@ -3635,7 +3638,7 @@ class Session:
         if resume_config is not None:
             self._resume_config(manifest, event, resume_config, folder, resume_allowed, saved_at)
         self._record_manifest(manifest, event, saved_at, explicit=after_step is not None, waiting=waiting,
-                              folder=text if record_folder else None, located=True)
+                              folder=text if record_folder is True else None, located=True)
 
     def checkpoint_manifest(self, manifest: dict[str, Any], *, event: str = "save",
                             folder: str | Path | None = None) -> None:
@@ -3645,6 +3648,8 @@ class Session:
         framework restores before capture starts, say).
 
         An explicit `folder=` adds its redacted location without reading the directory.
+        A folder on the note keeps same-step saves distinct without disclosing the location.
+        The note's `folder` and `folder_removed` entries are never copied to the record.
         The session copies the dict's top level and writes nothing to the dict given, so a key added to it or
         replaced in it afterwards reaches no record, and one note can be recorded twice. The values inside are not
         copied: leave them as they are once the note is recorded, since a change inside one made before the record
@@ -3664,7 +3669,10 @@ class Session:
                             f"checkpoint_manifest returns, not {type(manifest).__name__}")
         waiting = self._load_waiting
         after_step = self._checkpoint_step()
-        self._record_manifest(dict(manifest), event, after_step, waiting=waiting, folder=folder)
+        note = dict(manifest)
+        located = note.pop("folder", None) is not None or folder is not None
+        note.pop("folder_removed", None)
+        self._record_manifest(note, event, after_step, waiting=waiting, folder=folder, located=located)
 
     def _checkpoint_step(self) -> int | None:
         """Read once before building a manifest. A worker can still be reading it when another step ends."""

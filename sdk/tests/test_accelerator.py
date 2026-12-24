@@ -578,6 +578,11 @@ def test_unconfirmed_accelerate_save_and_broken_load_cleanup(tmp_path, monkeypat
 
 @pytest.mark.parametrize("automatic", [False, True])
 def test_accelerate_resolved_checkpoint_events(tmp_path, automatic):
+    for options in ({}, {"record_folder": True}):
+        _resolved_events(tmp_path / ("opt-in" if options else "private"), automatic, options)
+
+
+def _resolved_events(tmp_path, automatic, options):
     from accelerate.utils import ProjectConfiguration
 
     accel = Accelerator(cpu=True, project_config=ProjectConfiguration(
@@ -586,7 +591,7 @@ def test_accelerate_resolved_checkpoint_events(tmp_path, automatic):
     model, opt = accel.prepare(model, torch.optim.SGD(model.parameters(), lr=.01))
     sink = tensorquill.MemorySink()
     with tensorquill.init(model, sink=sink) as session:
-        watch_accelerator(session, accelerator=accel, record_folder=True)
+        watch_accelerator(session, accelerator=accel, **options)
         _loop(accel, model, opt, torch.randn(1, 2, 4))
         folder = accel.save_state(str(tmp_path / "custom"))
         accel.load_state(None if automatic else folder)
@@ -599,7 +604,11 @@ def test_accelerate_resolved_checkpoint_events(tmp_path, automatic):
                 accel.save_state(str(tmp_path / "broken"))
         finally:
             handle.remove()
-    assert [r["checkpoint"][event]["folder"] for r, event in zip(sink.records, ("save", "load"))] == [str(folder)] * 2
+    events = [r["checkpoint"][event] for r, event in zip(sink.records, ("save", "load"))]
+    if options:
+        assert [event["folder"] for event in events] == [str(folder)] * 2
+    else:
+        assert all("folder" not in event for event in events)
     assert len(sink.records) == 2 and "save" not in sink.records[-1]["checkpoint"]
 
 
@@ -862,6 +871,12 @@ def test_accelerate_restores_selected_progress(tmp_path):
             _loop(acc, model, opt, torch.ones(2, 1, 4))
         row, = sink.records
         assert row["step"] == expected and row["checkpoint"]["load"]["folder"] == str(folder)
+    private = load_accelerator_state(acc, old)
+    sink = tensorquill.MemorySink()
+    with tensorquill.init(model, resume_state=private, sink=sink) as session:
+        _loop(acc, model, opt, torch.ones(2, 1, 4))
+    row, = sink.records
+    assert row["step"] == 1 and "folder" not in row["checkpoint"]["load"]
     (Path(old) / "optimizer.bin").touch()
     stale = load_accelerator_state(acc, old)
     with pytest.warns(RuntimeWarning, match="resume position"):

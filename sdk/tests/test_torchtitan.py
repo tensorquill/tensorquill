@@ -145,6 +145,18 @@ def test_full_restore_starts_a_new_attempt(tmp_path, monkeypatch):
     import _titan_cpu
 
     initial = _titan_cpu.attempt(monkeypatch, tmp_path, -1)
+    from tensorquill.integrations.torchtitan import build_trainer
+
+    sink = tq.MemorySink()
+    trainer = build_trainer(_titan_cpu.checkpoints(_titan_cpu.config(monkeypatch, tmp_path), load=2), sink=sink)
+    try:
+        assert trainer.engine.load_checkpoint()
+        trainer.train_step(trainer.microbatch_generator(trainer.dataloader))
+    finally:
+        trainer.close()
+    row, = [r for r in sink.records if "seq" not in r]
+    assert row["step"] == 3 and row["checkpoint"]["load"]["saved_after_step"] == 2
+    assert "folder" not in row["checkpoint"]["load"]
     assert [r["step"] for r in initial["steps"]] == [1, 2, 3]
     assert initial["steps"][1]["checkpoint"]["save"]["after_step"] == 2
     subprocess.run([sys.executable, _titan_cpu.__file__, tmp_path], cwd=tmp_path, check=True, timeout=90)

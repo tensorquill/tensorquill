@@ -2571,7 +2571,10 @@
     "tests/test_manifest_redaction_and_budget.py::test_private_paths_are_hashless_and_public_ids_and_relative_names_survive",
     "tests/test_manifest_redaction_and_budget.py::test_sensitive_keys_cannot_leak_or_overwrite_benign_fields",
     "tests/test_manifest_redaction_and_budget.py::test_signed_urls_lose_credentials_parameters_and_fragments_even_inside_text",
-    "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names"
+    "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names",
+    "tests/test_checkpoint_manifest_and_is_follower.py::test_only_explicit_consent_records_clean_checkpoint_folders",
+    "tests/test_dataset_readers.py::test_dataset_declarations_and_references_keep_their_sources",
+    "tests/test_dataset_readers.py::test_dataset_metadata_is_private_before_truncation"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -3096,7 +3099,8 @@
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[no-plan-loss]",
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[no-plan-no-loss]",
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[whole-loss]",
-    "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[whole-no-loss]"
+    "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[whole-no-loss]",
+    "tests/test_olmo_core_callback.py::test_olmo_core_keeps_checkpoint_folders_private_like_the_plain_loop"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",
@@ -3127,7 +3131,8 @@
     "tests/test_batch_plan_judge.py::test_a_judge_restarted_before_the_end_does_not_leave_the_rank_pending",
     "tests/test_batch_plan_judge.py::test_a_rank_that_ends_after_its_last_part_was_judged_is_reported_again",
     "tests/test_batch_plan_judge.py::test_two_ranks_of_a_job_are_compared_and_a_peer_that_ends_short_is_missing",
-    "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
+    "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
+    "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

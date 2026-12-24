@@ -55,7 +55,14 @@ def _saved_step(trainer: Any, path: Any) -> int | None:
         Checkpointer.CHECKPOINT_DIR if Checkpointer is not None else None)
     if not isinstance(pattern, str) or "{step}" not in pattern:
         return None
-    name = str(path).rstrip("/").rsplit("/", 1)[-1]
+    location = str(path)
+    uri = re.match(r"(?:[a-zA-Z][a-zA-Z0-9+.-]*:)?//", location)
+    if uri:
+        # A signature may contain slashes or its own step-like suffix. Avoid caching signed URLs.
+        location = re.split(r"[?#]", location, maxsplit=1)[0].partition("//")[2].partition("/")[2]
+    name = location.rstrip("/").rsplit("/", 1)[-1]
+    if uri:
+        name = name.partition(";")[0]
     found = re.fullmatch(re.escape(pattern).replace(re.escape("{step}"), r"(\d+)"), name)
     return int(found.group(1)) if found else None
 
@@ -184,9 +191,10 @@ class TensorQuillCallback(Callback):
       interrupted after it, also when it raises; the train module's `eval_batch` ticks the session once a batch (`session.tick()`). An
       evaluation run by another callback is not marked.
     - **Checkpoints.** Each save and load OLMo-core reports (`post_checkpoint_saved`, `post_checkpoint_loaded`) is
-      recorded with `session.checkpoint_files(folder, event=..., after_step=n, record_folder=True)`, a save on the
+      recorded with `session.checkpoint_files(folder, event=..., after_step=n)`, a save on the
       step in its folder's name, also one completed on another thread; a load made before capture started is
-      recorded when it starts. TensorQuill reads nothing in an OLMo-core folder and claims no component of it.
+      recorded when it starts. Pass `record_folder=True` to include the folder.
+      TensorQuill reads nothing in an OLMo-core folder and claims no component of it.
       Tested Dec 17, 2026 on the CPU of an arm64 Mac with Python 3.12 and PyTorch 2.11.0, saves synchronous and
       asynchronous.
     """
@@ -194,20 +202,21 @@ class TensorQuillCallback(Callback):
     priority: ClassVar[int] = 100
 
     def __init__(self, *, metrics: bool | Sequence[str] = True, loss_name: str | None = "train/loss",
-                 **init_kwargs: Any) -> None:
+                 record_folder: bool = False, **init_kwargs: Any) -> None:
         if not isinstance(metrics, bool):
             metrics = [metrics] if isinstance(metrics, str) else list(metrics)
             if not all(isinstance(entry, str) and entry for entry in metrics):
                 raise TypeError("metrics= takes True, False or a list of metric names and prefixes (each ending with /)")
         unknown = sorted(set(init_kwargs) - _INIT_OPTIONS)
         if unknown:
-            raise TypeError(f"TensorQuillCallback takes metrics= and tensorquill.init's options; {', '.join(unknown)} "
+            raise TypeError(f"TensorQuillCallback takes metrics=, record_folder= and tensorquill.init's options; {', '.join(unknown)} "
                             "is none of them")
         for name, (value, why) in _SET_BY_THE_CALLBACK.items():
             if name in init_kwargs and init_kwargs[name] is not False:
                 raise ValueError(f"TensorQuillCallback sets {name}={value} itself ({why}); "
                                  f"{name}={init_kwargs[name]!r} is refused")
         self.metrics = metrics
+        self.record_folder = record_folder is True
         self.loss_name = loss_name
         self._loss_count = 0
         self._loss_step: int | None = None
@@ -610,7 +619,7 @@ class TensorQuillCallback(Callback):
             step = _saved_step(self.trainer, path)
             if step is not None and event == "save":
                 step = max(0, step + self._offset)
-            self.session.checkpoint_files(path, event=event, after_step=step, record_folder=True)
+            self.session.checkpoint_files(path, event=event, after_step=step, record_folder=self.record_folder)
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core, on any thread
             if not self._said_checkpoint:
                 self._said_checkpoint = True

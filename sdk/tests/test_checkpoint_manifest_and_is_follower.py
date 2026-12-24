@@ -608,3 +608,87 @@ def test_known_destinations_need_no_disclosed_folder_to_keep_both_saves(tmp_path
     saves = list(record_saves(sink.records[0]))
     assert len(saves) == 2 and "model" in saves[0]["components"]
     assert all("folder" not in note for note in saves)
+
+    for before_first in (False, True):
+        for disclosed in (None, 1, 2):
+            sink = MemorySink()
+            with tensorquill.init(nn.Linear(1, 1), sink=sink, auto_step=False) as session:
+                if not before_first:
+                    session.step()
+                for n in (1, 2):
+                    note = {"components": {}, "counters": {"step": n}}
+                    if n == disclosed:
+                        session.checkpoint_manifest(note, folder="/public/shown")
+                    else:
+                        session.checkpoint_manifest({**note, "folder": f"/home/hidden{n}"})
+                if before_first:
+                    session.step()
+            prepared = list(record_saves(sink.records[0]))
+            assert [save["counters"] for save in prepared] == [{"step": 1}, {"step": 2}]
+            for n, save in enumerate(prepared, 1):
+                assert save["after_step"] == (None if before_first else 0)
+                if n == disclosed:
+                    assert save["folder"] == "/public/shown"
+                else:
+                    assert "folder" not in save
+
+
+def test_only_explicit_consent_records_clean_checkpoint_folders(tmp_path):
+    sink = MemorySink()
+    folder = "s3://user:hidden@bucket/run;hidden?signature=hidden#hidden"
+    note = {"components": {}, "folder": folder, "folder_removed": ["hidden"]}
+    with tensorquill.init(nn.Linear(1, 1), sink=sink, auto_step=False) as session:
+        session.checkpoint_files(tmp_path, event="load", record_folder="false")
+        session.step()
+        session.checkpoint_files(tmp_path, record_folder=True)
+        session.checkpoint_manifest(note, event="load")
+        session.step()
+        session.checkpoint_files(folder, record_folder=True)
+        session.checkpoint_manifest(note, event="load", folder=folder)
+        session.step()
+        session.checkpoint_files("s3://bucket/ghp_hidden", record_folder=True)
+    first, second, third = (row["checkpoint"] for row in sink.records)
+    assert "folder" not in first["load"]
+    assert first["save"]["folder"] == str(tmp_path)
+    assert second["load"] == {"components": {}}
+    assert note["folder"] == folder and note["folder_removed"] == ["hidden"]
+    for event in (second["save"], third["load"]):
+        assert event["folder"] == "s3://bucket/run"
+        assert event["folder_removed"] == ["userinfo", "params", "query", "fragment"]
+    assert third["save"]["folder"] == "<redacted:credential>"
+    assert "hidden" not in str(sink.records)
+
+    for location, safe in (("s3:/bucket/train?X-Amz-Signature=hidden", "<redacted:unparseable_uri>"),
+                           ("https:/alice:hidden@bucket/train?sig=hidden", "<redacted:unparseable_uri>"),
+                           ("file:///tmp/step-9?sig=hidden", "file:///tmp/step-9"),
+                           ("//alice:p@bucket/run?X-Amz-Signature=hidden#part", "//bucket/run"),
+                           ("'//alice:p@bucket/run'", "'//bucket/run'"),
+                           ("\ufeff//alice:p@bucket/run", "\ufeff//bucket/run"),
+                           ("//server/share/my run", "//server/share/my run"),
+                           (r"\\server\share\step-9", r"\\server\share\step-9")):
+        sink = MemorySink()
+        with tensorquill.init(nn.Linear(1, 1), sink=sink, auto_step=False) as session:
+            session.checkpoint_manifest(note, event="load", folder=location)
+            session.step()
+        load = sink.records[0]["checkpoint"]["load"]
+        assert load["folder"] == safe
+        if location.startswith(("'", "\ufeff")):
+            assert load["folder_removed"] == ["userinfo_or_path"]
+        assert "hidden" not in str(sink.records)
+
+    class Broken:
+        name = "archive"
+
+        @staticmethod
+        def file_component(filename):
+            raise RuntimeError("s3://" + "hidden" * 40 + "@bucket/copy?sig=hidden")
+
+    sink = MemorySink()
+    (tmp_path / "weights.blob").touch()
+    with pytest.warns(RuntimeWarning, match="archive.*RuntimeError") as notices:
+        with tensorquill.init(nn.Linear(1, 1), sink=sink, auto_step=False, checkpoint_readers=[Broken]) as session:
+            session.checkpoint_files(tmp_path, event="load")
+            session.step()
+    assert "hidden" not in str(notices[0].message)
+    assert "hidden" not in str(sink.records)
+    assert sink.records[0]["checkpoint"]["load"]["contents"]["state"] == "unavailable"

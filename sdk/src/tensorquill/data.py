@@ -61,7 +61,6 @@ import re
 import stat
 import sys
 import threading
-import urllib.parse
 import warnings
 from array import array
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -71,10 +70,10 @@ import torch
 
 from ._batch_plan import BatchNote, index_count, one_row_an_index, pass_length, rows_of, stacked, stream_batches, whole
 from .jsontext import loads as _json_loads
-from .manifest import at_the_caller
-from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reader_error, _reason_text, _valid_layout
+from .manifest import _BAD_URI, _CREDENTIAL, _has_credential, at_the_caller, sanitize_text, sanitize_url
+from .readers import _checkpoint_defaults, _is_checkpoint_counter, _reason_text, _valid_layout
 from .readers import _dataset_attr, _dataset_defaults, _dataset_name, _dataset_text, _reads_plain_fields, _revision
-from .tracker import warn_safely
+from .tracker import brief_error, warn_safely
 
 COMPONENTS = ("model", "optimizer", "scheduler", "scaler", "rng", "data")
 _DATA_WORDS = ("dataloader", "data_loader", "sampler", "data_state", "data_position", "dataset")
@@ -210,8 +209,8 @@ class _DatasetReaders:
     def refuse(self, name, reason):
         token = object()
         if self._warned.setdefault(name, token) is token:
-            subject = "dataset access" if name is None else f"dataset reader {name[:100]}"
-            warn_safely(f"TensorQuill could not read dataset metadata ({subject}): {_reason_text(reason)}")
+            subject = "dataset access" if name is None else f"dataset reader {sanitize_text(name)[:100]}"
+            warn_safely(f"TensorQuill could not read dataset metadata ({subject}): {_reason_text(sanitize_text(reason))}")
 
     def read(self, dataset, known):
         for name, reader in self.choices:
@@ -226,14 +225,14 @@ class _DatasetReaders:
                     self.refuse(name, answer)
                     return False
                 if type(answer) is not dict or not answer or not all(
-                    type(key) is str and key in fields and type(value) is str and value.strip()
+                    type(key) is str and key in fields and issubclass(type(value), str) and str.strip(value)
                     for key, value in answer.items()
                 ):
                     self.refuse(name, "expected requested fields with nonblank text")
                     return False
                 known.update({key: _dataset_text(value) for key, value in answer.items()})
             except Exception as error:
-                self.refuse(name, _reader_error(error))
+                self.refuse(name, brief_error(error))
                 return False
         if self.use_plain_fallback:
             if "revision" not in known:
@@ -247,10 +246,86 @@ class _DatasetReaders:
         return True
 
 
+def _dataset_label(text: str, budget: int = 126) -> str:
+    """Sanitize before clipping. Budget excludes the two enclosing JSON quotes."""
+    safe = sanitize_text(text)[:budget]
+    if safe.isascii() and safe.isprintable() and '"' not in safe and '\\' not in safe:
+        return safe.rstrip()
+    size = 0
+    for index, char in enumerate(safe):
+        size += len(json.dumps(char, ensure_ascii=False).encode()) - 2
+        if size > budget:
+            return safe[:index].rstrip()
+    return safe.rstrip()
+
+
+def _dataset_record(fields, declared):
+    """The origin describes the revision (or first available field), with exceptions per field."""
+    if not fields:
+        return None
+    sources = {key: "declared" if key in declared else "observed" for key in _DATASET_FIELDS if key in fields}
+    origin = next(iter(sources.values()))
+    result = {"origin": origin}
+    for key, source in sources.items():
+        if source != origin:
+            result[key + "_origin"] = source
+    result.update({key: _dataset_label(fields[key]) for key in sources})
+    size = len(json.dumps(result, separators=(",", ":"), ensure_ascii=False).encode())
+    if size > 512:
+        # Preserve revision identity. Share remaining space among the other labels, shortest first.
+        costs = sorted((len(json.dumps(result[key], ensure_ascii=False).encode()) - 2, key)
+                       for key in sources if key != "revision")
+        left = 512 - size + sum(cost for cost, _ in costs)
+        for index, (cost, key) in enumerate(costs):
+            budget = left // (len(costs) - index)
+            if cost > budget:
+                result[key] = _dataset_label(fields[key], budget)
+            left -= min(cost, budget)
+    return result
+
+
+def _dataset_mapping(dataset, plan):
+    """Both caller declarations and dataset_info results enter through Session.data."""
+    try:
+        origin = dataset.get("origin")
+        fields, declared = {}, []
+        for key in _DATASET_FIELDS:
+            text = _dataset_text(dataset.get(key))
+            if text:
+                fields[key] = text
+                source = dataset.get(key + "_origin", origin)
+                if type(source) is not str or source != "observed":
+                    declared.append(key)
+        return _dataset_record(fields, declared)
+    except Exception as error:
+        from .capture_stats import _from_signal_handler
+
+        if _from_signal_handler(error):
+            raise
+        plan.refuse(None, brief_error(error))
+        return None
+
+
+def _clean_dataset_reference(ref, plan):
+    if "dataset" in ref:
+        entry = ref.pop("dataset")
+        record = _dataset_mapping(entry, plan) if isinstance(entry, Mapping) else None
+        if record:
+            ref["dataset"] = record
+    for field in _DATASET_FIELDS:
+        key = f"dataset_{field}"
+        if key in ref:
+            text = _dataset_text(ref.pop(key))
+            if text:
+                ref[key] = _dataset_label(text)
+
+
 def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, dataset_readers: Any = None,
                  session: Any = None) -> dict[str, str] | None:
     """Return compact dataset provenance. Explicit revision and name win over discovered values.
 
+    Origin is declared for explicit fields and observed for discovered ones. It describes the
+    revision or first known field. A different source on another field is given as <field>_origin.
     Pass a session to share its reader selection, or supply an ordered list of reader classes.
     None selects the shipped reader. Empty keeps only plain fields on the dataset and its wrappers.
     """
@@ -263,16 +338,19 @@ def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, datase
     for key, value in (("revision", revision), ("name", name)):
         try:
             text = _dataset_text(value)
+            if key == "revision" and value is not None and text is None and not issubclass(type(value), str):
+                raise ValueError("invalid version, expected scalar metadata")
         except Exception as error:
-            reason = _reader_error(error)
+            reason = brief_error(error)
             if plan is not None:
                 plan.refuse(None, reason)
             else:
-                warn_safely(f"TensorQuill dataset access failed: {_reason_text(reason)}")
+                warn_safely(f"TensorQuill dataset access failed: {_reason_text(sanitize_text(reason))}")
             dataset = None
             continue
         if text:
             known[key] = text
+    declared = tuple(known)
     seen: set[int] = set()
     for depth in range(8):
         if plan is None or dataset is None or id(dataset) in seen:
@@ -284,9 +362,9 @@ def dataset_info(dataset: Any, *, revision: Any = None, name: Any = None, datase
             child = _dataset_attr(dataset, "dataset")
             dataset = _dataset_attr(dataset, "data_source") if child is None else child
         except Exception as error:
-            plan.refuse(None, _reader_error(error))
+            plan.refuse(None, brief_error(error))
             break
-    return {key: known[key] for key in _DATASET_FIELDS if key in known} or None
+    return _dataset_record(known, declared)
 
 
 def batch_reference(
@@ -1481,7 +1559,7 @@ class WatchedLoader:
             except Exception as error:
                 dataset = None
                 if session._dataset_readers is not None:
-                    session._dataset_readers.refuse(None, _reader_error(error))
+                    session._dataset_readers.refuse(None, brief_error(error))
             self._dataset = dataset_info(dataset, revision=dataset_revision, name=dataset_name, session=session)
         self._sampler, self._shuffle, self._data_rank = _sampler_info(loader)
         self._target: Any = None
@@ -1758,8 +1836,10 @@ class _CheckpointReaders:
         self._warned: dict[str, object] = {}
 
     def refuse(self, name, operation, reason):
-        detail = _reason_text(reason)
-        label = name[:100] if operation == "data_state" else name
+        detail = _reason_text(sanitize_text(reason))
+        label = sanitize_text(name)
+        if operation == "data_state":
+            label = label[:100]
         message = f"checkpoint reader {label} ({operation}): {detail}"
         token = object()
         if self._warned.setdefault(name, token) is token:
@@ -1772,7 +1852,7 @@ class _CheckpointReaders:
         try:
             return getattr(reader, operation)(subject)
         except Exception as error:
-            self.refuse(name, operation, _reader_error(error))
+            self.refuse(name, operation, brief_error(error))
 
     def identifies_data(self, operation, subject):
         for name, reader in self.choices:
@@ -1812,7 +1892,7 @@ class _CheckpointReaders:
                     continue
                 answer = reader.layout(copy.deepcopy(manifest), read_json=read_json)
             except Exception as error:
-                self.refuse(name, "layout", _reader_error(error))
+                self.refuse(name, "layout", brief_error(error))
             if answer is None:
                 continue
             if not _valid_layout(answer):
@@ -2014,43 +2094,59 @@ def list_folder(text: str) -> tuple[list[str] | None, str | None]:
 
 
 def folder_text(text: str) -> tuple[str, list[str] | None]:
-    """A checkpoint folder's text as a record holds it, and the names of the parts taken out of it: a URL without its
-    userinfo (a key, a user or a password before `@`), its query and its fragment (a signed token), each named
-    (`userinfo`, `query`, `fragment`) when there; a URL without them, and any other text, as given, with None. A
-    URL that cannot be split keeps its scheme alone (`unsplit`).
+    """Return an opted-in location and the names of any parts removed.
 
-    A secret may hold any character, `@`, `:`, `/`, `?`, `#` and percent-encoding included, and a URL ends its
-    authority at the first `/`, `?` or `#`. So where the text's last `@` is past the authority as the URL reads and
-    before its first `?` or `#`, the text cannot be told from a path that holds an `@`: everything from the scheme to
-    that `@` is taken out and named `userinfo_or_path`, and the rest is read as a URL of its own. Where that `@` is
-    past a `?` or a `#`, neither what comes before it (a secret's first part) nor what follows (a query's signature)
-    is safe, and the scheme alone is kept (`unsplit`).
-
-    Any text that holds `://` once its tabs and line breaks are left out is read as a URL, from its first character
-    that is no space or control character (a URL parser leaves out both): what comes before the first `://` is its
-    scheme. A scheme no URL parser takes (one in quotes, or after a byte-order mark) leaves the URL no authority, so
-    an `@` past the `://` takes out all before it, as `userinfo_or_path`. A text taken apart is written from that
-    first character, without its tabs and line breaks; one with nothing taken out is written as given."""
+    Preserve local paths. Strip URL credentials, parameters, query and fragment. An @ in
+    the path can be a password containing a slash, so remove everything through that @.
+    For an @ in the query or fragment, only the scheme can be kept safely.
+    """
+    text = re.sub("[\ud800-\udfff]", "-", str.__str__(text))
     url = text.translate(_TAB_AND_LINE_BREAKS).lstrip(_CONTROL_OR_SPACE)
+    network = url.lstrip("\ufeff'\"")
+    if network.startswith("//") and any(part in network for part in "@;?#"):
+        # Apply the same prefix and credential rules as an explicit URL. Keep plain shares intact.
+        prefix = url[:len(url) - len(network)]
+        kept, removed = folder_text(prefix + "https:" + network)
+        return kept.replace("https:", "", 1), removed
     if "://" not in url:
+        if sanitize_text(url) == _BAD_URI or url.lower().startswith("file:"):
+            return _BAD_URI, ["unsplit"]
+        if _has_credential(text):
+            return _CREDENTIAL, ["credential"]
         return text, None
+
+    # Keep the old removal statements, including ambiguous userinfo with a slash.
+    # Only send the surviving host and path through the shared URL policy.
     scheme, rest = url.split("://", 1)
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return scheme + "://", ["unsplit"]
+    bare = scheme.lstrip("\ufeff'\"")
+    prefix = scheme[:len(scheme) - len(bare)]
+    if not _URL.fullmatch(bare + "://") or _has_credential(bare):
+        return _BAD_URI, ["unsplit"]
+    removed = []
     at = rest.rfind("@")
-    if at >= len(parts.netloc):
+    if at >= 0:
         if "?" in rest[:at] or "#" in rest[:at]:
             return scheme + "://", ["unsplit"]
-        kept, removed = folder_text(f"{scheme}://{rest[at + 1:]}")
-        return kept, ["userinfo_or_path", *(removed or ())]
-    before = url.split("#", 1)[0]
-    removed = [name for name, there in (("userinfo", at >= 0), ("query", "?" in before), ("fragment", "#" in url))
-               if there]
-    if not removed:
-        return text, None
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc.rpartition("@")[2], parts.path, "", "")), removed
+        removed.append("userinfo_or_path" if prefix or "/" in rest[:at] else "userinfo")
+        rest = rest[at + 1:]
+    before, fragment, _ = rest.partition("#")
+    path, query, _ = before.partition("?")
+    if ";" in path:
+        removed.append("params")
+    if query:
+        removed.append("query")
+    if fragment:
+        removed.append("fragment")
+    if bare.lower() == "file" and path.startswith("/") and "://" not in path:
+        local = path.partition(";")[0]
+        if _has_credential(local):
+            return _CREDENTIAL, ["credential", *removed]
+        return scheme + "://" + local, removed or None
+    safe = sanitize_url(bare + "://" + rest)
+    if safe.startswith("<redacted:"):
+        removed.append("credential" if safe == _CREDENTIAL else "unsplit")
+        return safe, removed
+    return prefix + safe, removed or None
 
 
 def files_manifest(names: Iterable[str], *, plan: _CheckpointReaders | None = None,
@@ -2396,7 +2492,7 @@ def _saved_comparison(plan, model, names, found, compare, folder=None, read_json
                 continue
             mapping = reader.saved_names(model, tuple(names))
         except Exception as error:
-            plan.refuse(name, "saved_names", _reader_error(error))
+            plan.refuse(name, "saved_names", brief_error(error))
         if mapping is None:
             continue
         if type(mapping) is str:

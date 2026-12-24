@@ -546,11 +546,13 @@ def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
     rows = [{"input_ids": [1, 2, 3], "labels": [1, 2, 3]}] * 4
     info = datasets.DatasetInfo(dataset_name="alpha", builder_name="beta", config_name="c", version="2.1.0")
     data = datasets.Dataset.from_list(rows, info=info, split="train")
-    expected = {"name": "alpha", "config": "c", "split": "train", "revision": data._fingerprint}
+    expected = {"name": "alpha", "config": "c", "split": "train", "revision": data._fingerprint, "origin": "observed"}
     from types import SimpleNamespace
 
     host = SimpleNamespace(info=datasets.DatasetInfo(version=datasets.Version("2.1.0")), split=datasets.Split.TRAIN)
-    assert dataset_info(host) == {"revision": "2.1.0", "split": "train"}
+    assert dataset_info(host) == {"revision": "2.1.0", "split": "train", "origin": "observed"}
+    host.split = datasets.Split.ALL
+    assert dataset_info(host) == {"revision": "2.1.0", "split": "all", "origin": "observed"}
     assert dataset_info(torch.utils.data.Subset(data, [0])) == expected
     stream = data.to_iterable_dataset().with_format("torch")
     assert dataset_info(stream) is None
@@ -564,7 +566,7 @@ def test_dataset_readers_follow_trainer_and_plain_loader(tmp_path):
         def read(dataset, *, fields):
             raise ValueError("no catalog")
 
-    for dataset, choices, want in ((data, [Archive], {"revision": "local"}), (data, [], None),
+    for dataset, choices, want in ((data, [Archive], {"revision": "local", "origin": "observed"}), (data, [], None),
                                    (data, None, expected), (stream, [Broken], None)):
         sink = tq.MemorySink()
         cb = TensorQuillCallback(sink=sink, batch_refs=True, dataset_readers=choices)

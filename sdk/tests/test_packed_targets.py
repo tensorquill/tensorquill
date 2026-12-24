@@ -576,6 +576,11 @@ def test_batch_capture_preserves_job_signal_exceptions():
                 with pytest.raises(TimeoutError, match="training deadline"):
                     session.data([0], batch=Interrupt(note()["batch"]), packed=Interrupt(RESET),
                                  input_tokens=None if key == "labels" else 5)
+            key = "revision"
+            for metadata in ({"dataset": Interrupt(revision="r")},
+                             {"batch_ref": {"dataset": Interrupt(revision="r")}}):
+                with pytest.raises(TimeoutError, match="training deadline"):
+                    session.data([0], **metadata)
         finally:
             signal.signal(signal.SIGUSR1, previous)
         session.data([1], **note())
