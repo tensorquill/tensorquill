@@ -13,7 +13,9 @@ this version does not know) passes through the caller's `sanitize`, then `one_li
 
 This module holds the catalog (`_FORMS`, `_HYPOTHESES`), the fallback for a kind this version does not know
 (`_unknown_kind`) and the reader (`_read_guidance`). `evidence_guidance_common` holds what every form is built with,
-and each family of kinds has its own module: `evidence_guidance_numerical` holds the six numerical forms.
+and each family of kinds has its own module: `evidence_guidance_numerical` holds the six numerical forms,
+`evidence_guidance_model` the nine of activations, attention and weights, `evidence_guidance_routing` the three of
+routers.
 
 A family enters the catalog by being named in `_FAMILIES`: its module gives, for every kind it explains, a form in
 `_FORMS` and at least one hypothesis in `_HYPOTHESES` under the same `(kind, category)` key, and it imports
@@ -33,7 +35,9 @@ from __future__ import annotations
 from typing import Any, Callable, Mapping, Sequence
 
 from . import evidence_guidance_common as _guide
+from . import evidence_guidance_model as _guide_model
 from . import evidence_guidance_numerical as _guide_numerical
+from . import evidence_guidance_routing as _guide_routing
 from . import evidence_kinds as _ev_kinds
 
 
@@ -57,7 +61,7 @@ _UNKNOWN_OWN = ("kind", "class", "sentence", "step", "rank", "attempt", "batch",
 
 _CLASSES = frozenset(_ev_kinds.INCIDENT_CLASSES.values())
 
-_FAMILIES = (_guide_numerical,)
+_FAMILIES = (_guide_model, _guide_numerical, _guide_routing)
 
 
 def _catalog() -> tuple[dict[Any, Any], dict[Any, Any]]:

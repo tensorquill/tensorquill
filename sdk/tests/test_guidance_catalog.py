@@ -24,6 +24,7 @@ from tensorquill.evidence_all_ranks import combine_rank_evidence
 from tensorquill.evidence_summary import incident_line
 
 import _guidance_cases as cases
+import _guidance_model_cases as model_cases
 from test_evidence_all_ranks_attempt_without_steps import NAN, _per_rank, _status
 from _guidance_cases import contract_problems, marked, wording_problems
 
@@ -52,8 +53,23 @@ def measured(guidance):
     return {entry["name"]: entry for entry in guidance["supporting_measurements"]}
 
 
+CASE_MODULES = (cases, model_cases)
+
+
+def gathered(table):
+    """One table of every family's case module; a name that two of them hold is refused."""
+    found = {}
+    for module in CASE_MODULES:
+        assert not found.keys() & getattr(module, table).keys(), (module.__name__, table)
+        found.update(getattr(module, table))
+    return found
+
+
+COMPLETE, INCOMPLETE, VARIANTS = gathered("COMPLETE"), gathered("INCOMPLETE"), gathered("VARIANTS")
+
+
 def every_case():
-    for group, made in (("complete", cases.COMPLETE), ("incomplete", cases.INCOMPLETE), ("variant", cases.VARIANTS)):
+    for group, made in (("complete", COMPLETE), ("incomplete", INCOMPLETE), ("variant", VARIANTS)):
         for name, make in made.items():
             yield group, name, make
 
@@ -65,8 +81,8 @@ def field(incident, path):
 
 
 def test_every_form_gives_the_nine_elements_from_fields_the_detectors_emitted():
-    assert set(guide._FORMS) == set(guide._HYPOTHESES) == {(kind, None) for kind in cases.COMPLETE}
-    assert set(cases.INCOMPLETE) == set(cases.COMPLETE)
+    assert set(guide._FORMS) == set(guide._HYPOTHESES) == {(kind, None) for kind in COMPLETE}
+    assert set(INCOMPLETE) == set(COMPLETE)
     assert all(kind in evidence_kinds.INCIDENT_CLASSES for kind, _ in guide._FORMS)
     seen = {"complete": set(), "incomplete": set(), "unknown": 0}
     for group, name, make in every_case():
@@ -98,7 +114,7 @@ def test_every_form_gives_the_nine_elements_from_fields_the_detectors_emitted():
                 else:
                     assert gaps and state in ("unavailable", "not_applicable"), name
                 seen[group].add(name)
-    assert seen == {"complete": set(cases.COMPLETE), "incomplete": set(cases.INCOMPLETE), "unknown": 1}
+    assert seen == {"complete": set(COMPLETE), "incomplete": set(INCOMPLETE), "unknown": 1}
 
 
 def test_a_filtered_loss_after_a_rollback_is_shown_with_its_own_attempt_and_no_example_is_blamed():
@@ -400,7 +416,8 @@ def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_expla
     assert bare["class"] == "unknown" and bare["location"]["scope"] == "unknown"
     assert bare["observed"]["summary"] == "Incident of unrecognized kind 'later_kind' recorded at step 4."
     assert contract_problems(bare) == []
-    assert guide._incident_guidance({"kind": "dead_activations", "step": 4}, {}, sanitize=str) is None
+    without = [kind for kind in evidence_kinds.INCIDENT_CLASSES if (kind, None) not in guide._FORMS]
+    assert without and guide._incident_guidance({"kind": without[0], "step": 4}, {}, sanitize=str) is None
 
 
 def test_the_wording_gate_refuses_a_cause_a_confidence_and_an_example_called_bad():
@@ -583,7 +600,8 @@ def gaps(guidance):
 
 
 def one_rank_cases():
-    return [(group, kind, make) for group, kind, make in every_case() if group != "variant"]
+    """The complete and the incomplete case of every kind whose case is one rank's evidence."""
+    return [(group, kind, make) for group, kind, make in every_case() if group != "variant" and "incidents" in make()]
 
 
 def test_a_rank_s_not_checked_entries_reach_its_guidance_in_both_all_ranks_views():
@@ -598,7 +616,7 @@ def test_a_rank_s_not_checked_entries_reach_its_guidance_in_both_all_ranks_views
                        [note.replace("Not checked (", "Not checked on rank(s) 0 (") for note in notes])
         for view, document in all_ranks_views(evidence).items():
             assert gaps(of_kind(document, kind)) == on_its_rank, (group, kind, view)
-    assert listed == 2
+    assert listed == 13
     assert gaps(one(cases.INCOMPLETE["non_finite"](), "non_finite")[0]) == (
         [{"check": "training_loss", "reason": "no identified training loss", "records": 5, "first_step": 5, "parameters": [],
           "ranks": []}],
@@ -699,10 +717,15 @@ def test_an_all_ranks_document_shows_a_rank_its_own_blocks_and_calls_the_run_s_r
         for view, document in all_ranks_views(evidence).items():
             found = of_kind(document, kind)
             for name, entry in measured(alone).items():
-                if name.startswith("evidence."):
+                if name.startswith("evidence.samples"):
+                    # An all-ranks document carries no rank's router samples, and nothing stands in for them.
+                    held = {key: (value["status"], value["value"]) for key, value in measured(found).items()
+                            if key.startswith("evidence.samples")}
+                    assert held == {"evidence.samples": ("missing", None)}, (group, kind, view)
+                elif name.startswith("evidence."):
                     assert measured(found)[name] == entry, (group, kind, view, name)
                     shown += entry["status"] == "present"
-    assert shown == 2 * 6
+    assert shown == 2 * 18
 
     evidence = cases.COMPLETE["loss_weighting_mismatch"]()
     own = {key: evidence["loss_weighting"][key] for key in ("compared", "missing")}
@@ -798,7 +821,8 @@ def test_a_parameter_spike_that_lists_ten_parameters_gives_their_number_as_a_low
 def test_the_catalog_refuses_a_form_without_its_hypotheses_and_a_kind_that_two_families_hold(monkeypatch):
     from types import SimpleNamespace
 
-    numerical, key, other = guide._FAMILIES[0], ("grad_spike", None), ("activation_spike", None)
+    families, key, other = guide._FAMILIES, ("grad_spike", None), ("a_kind_no_family_holds", None)
+    numerical, = [family for family in families if key in family._FORMS]
     form, statements = numerical._FORMS[key], numerical._HYPOTHESES[key]
     refused = {"its hypotheses": [({other: form}, {}), ({other: form}, {other: ()}), ({other: form}, {key: statements}),
                                   ({}, {other: statements})],
@@ -806,14 +830,14 @@ def test_the_catalog_refuses_a_form_without_its_hypotheses_and_a_kind_that_two_f
     for why, tables in refused.items():
         for forms, hypotheses in tables:
             added = SimpleNamespace(__name__="added", _FORMS=forms, _HYPOTHESES=hypotheses)
-            monkeypatch.setattr(guide, "_FAMILIES", (numerical, added))
+            monkeypatch.setattr(guide, "_FAMILIES", (*families, added))
             with pytest.raises(ValueError, match="added: .*" + why):
                 guide._catalog()
     added = SimpleNamespace(__name__="added", _FORMS={other: form}, _HYPOTHESES={other: statements})
-    monkeypatch.setattr(guide, "_FAMILIES", (numerical, added))
+    monkeypatch.setattr(guide, "_FAMILIES", (*families, added))
     forms, hypotheses = guide._catalog()
     assert set(forms) == set(hypotheses) == {*guide._FORMS, other} and forms[other] is form
-    monkeypatch.setattr(guide, "_FAMILIES", (numerical,))
+    monkeypatch.setattr(guide, "_FAMILIES", families)
     assert guide._catalog() == (guide._FORMS, guide._HYPOTHESES)
 
 
@@ -821,7 +845,8 @@ def test_guidance_is_private_and_imports_without_torch():
     modules = sorted((SDK / "src/tensorquill").glob("evidence_guidance*.py"))
     names = [path.stem for path in modules]
     families = [name for name in names if name not in ("evidence_guidance", "evidence_guidance_common")]
-    assert names[:2] == ["evidence_guidance", "evidence_guidance_common"] and families == ["evidence_guidance_numerical"]
+    assert names[:2] == ["evidence_guidance", "evidence_guidance_common"] and families == [
+        "evidence_guidance_model", "evidence_guidance_numerical", "evidence_guidance_routing"]
     assert [family.__name__.rpartition(".")[2] for family in guide._FAMILIES] == families
     imported = {path.stem: set(re.findall(r"^from \. import (evidence_guidance\w*)", path.read_text(), re.M))
                 for path in modules}

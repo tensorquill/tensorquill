@@ -54,7 +54,11 @@ def _at(source: Any, path: str) -> tuple[bool, Any]:
 
 class _Look:
     """One incident with what its evidence document says beside it. `text` is the one place where a string from the
-    run becomes guidance text."""
+    run becomes guidance text.
+
+    `across` is the ranks of an incident judged across ranks and None for one rank's incident: the incident's own
+    `ranks`, or, for a kind judged across ranks whose incident lists none, the ranks its form sets here before it
+    reads a block. The blocks, the `not_checked` entries and the location all follow it."""
 
     def __init__(self, incident: Mapping[str, Any], evidence: Mapping[str, Any], sanitize: Callable[[str], str], *,
                  rank: int | None, ranks: Sequence[int], freshness: str, numbers_differ: bool = False,
@@ -64,7 +68,7 @@ class _Look:
         self.repeats = repeats
         self.kind = incident.get("kind")
         self.all_ranks = isinstance(evidence.get("incident_groups"), list)
-        self.across = isinstance(incident.get("ranks"), list)
+        self.across = _wholes(incident["ranks"]) if isinstance(incident.get("ranks"), list) else None
         self.step = _whole(incident.get("step"))
 
     def text(self, value: Any) -> str:
@@ -119,7 +123,7 @@ class _Look:
         """A block of this incident's own scope: the document's in one rank's evidence and for an incident across
         ranks, and for one rank's incident in an all-ranks document that rank's entry of `<name>_by_rank`, never the
         run's block."""
-        if self.across or not self.all_ranks:
+        if self.across is not None or not self.all_ranks:
             own = self.evidence.get(name)
             return own if isinstance(own, Mapping) else None
         listed = self.evidence.get(f"{name}_by_rank")
@@ -180,7 +184,7 @@ def _rank_not_checked(look: _Look) -> list[tuple[Mapping[str, Any], list[int]]]:
         for row in listed if isinstance(listed, list) else ():
             items = row.get("not_checked") if isinstance(row, Mapping) else None
             rank = _whole(row.get("rank")) if isinstance(row, Mapping) else None
-            if not isinstance(items, list) or rank is None or not (look.across or rank == look.rank):
+            if not isinstance(items, list) or rank is None or not (look.across is not None or rank == look.rank):
                 continue
             for item in items:
                 if isinstance(item, Mapping):
@@ -197,7 +201,8 @@ def _bearing(look: _Look, checks: Sequence[str]) -> list[tuple[Mapping[str, Any]
     found = []
     listed = look.evidence.get("not_checked")
     own: list[tuple[Any, list[int]]] = [(entry, []) for entry in listed] if isinstance(listed, list) else []
-    for entry, ranks in [*own, *_rank_not_checked(look)] if look.across else [*_rank_not_checked(look), *own]:
+    for entry, ranks in ([*own, *_rank_not_checked(look)] if look.across is not None
+                         else [*_rank_not_checked(look), *own]):
         if not isinstance(entry, Mapping):
             continue
         kinds = entry.get("kinds")
@@ -261,10 +266,13 @@ def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], cover
                      + (look.say(" ({why})", why=why) if why else "")
                      + "; steps that were not checked are not covered by this incident.")
     for (entry, ranks), reason in zip(entries, coverage["not_checked_reasons"]):
+        counted = (", no count of records given" if reason["records"] is None else
+                   look.say(", {records} record(s)", records=reason["records"]) + (" on each" if len(ranks) > 1 else ""))
+        since = (", no first step given" if reason["first_step"] is None else
+                 ("," if reason["records"] is None else "") + look.say(" from step {first}", first=reason["first_step"]))
         notes.append((look.say("Not checked on rank(s) {ranks} (", ranks=ranks) if ranks else "Not checked (")
-                     + look.say("{check}), {records} record(s)", check=entry.get("check"), records=reason["records"])
-                     + (" on each" if len(ranks) > 1 else "")
-                     + look.say(" from step {first}: {reason}", first=reason["first_step"], reason=entry.get("reason")))
+                     + look.say("{check})", check=entry.get("check")) + counted + since
+                     + look.say(": {reason}", reason=entry.get("reason")))
     if len(look.ranks) > 1:
         notes.append(look.say("Ranks {ranks} show this incident; the values and the batch shown are rank {rank}'s",
                               ranks=look.ranks, rank=rank)
@@ -310,15 +318,22 @@ def _repeated_by_rank(evidence: Mapping[str, Any]) -> dict[int | None, list[Mapp
 
 
 
-def _update_window(look: _Look) -> int:
-    """The baseline length the incident's rank was judged with: its own set where an all-ranks document lists the
-    ranks' thresholds apart, else the document's, else the default."""
+def _threshold(look: _Look, name: str) -> Any:
+    """The threshold `name`, one of `evidence_thresholds.THRESHOLD_NAMES`, that the incident's rank was judged with:
+    from its own set where an all-ranks document lists the ranks' thresholds apart, else from the document's; the
+    default where the set read does not hold it."""
     apart = look.evidence.get("thresholds_by_rank")
     for entry in apart if isinstance(apart, list) else ():
         own = entry.get("thresholds") if isinstance(entry, Mapping) else None
         if isinstance(own, Mapping) and look.rank in _wholes(entry.get("ranks")):
-            return _whole(own.get("update_window")) or _ev_common.UPDATE_WINDOW
-    return _whole(_ev_thresholds._judged_thresholds(look.evidence).get("update_window")) or _ev_common.UPDATE_WINDOW
+            return {**_ev_thresholds.THRESHOLD_DEFAULTS, **own}.get(name)
+    return _ev_thresholds._judged_thresholds(look.evidence).get(name)
+
+
+
+def _update_window(look: _Look) -> int:
+    """The baseline length the incident's rank was judged with."""
+    return _whole(_threshold(look, "update_window")) or _ev_common.UPDATE_WINDOW
 
 
 
@@ -352,9 +367,8 @@ _NO_ATTEMPT = ("The incident names no attempt, so this guidance does not scope i
 
 
 def _location(look: _Look, microbatch: Mapping[str, Any], entities: Mapping[str, Any]) -> dict[str, Any]:
-    across = look.incident.get("ranks")
-    if isinstance(across, list):
-        ranks, scope, rank = _wholes(across), "cross_rank", None
+    if look.across is not None:
+        ranks, scope, rank = look.across, "cross_rank", None
     else:
         ranks, rank = look.ranks, look.rank
         scope = "rank" if rank is not None else "unknown"
