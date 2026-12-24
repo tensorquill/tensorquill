@@ -245,4 +245,3 @@ VARIANTS = {
     "moe_imbalance since the start": lambda: build_evidence(start_imbalance_records()),
     "dead_activations slow rise": lambda: build_evidence(dead_ramp_records()),
 }
-
