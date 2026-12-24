@@ -537,6 +537,7 @@ def test_loader_state_refusals_keep_other_components():
         with warnings.catch_warnings(record=True) as seen:
             warnings.simplefilter("always")
             with tq.init(torch.nn.Linear(1, 1), sink=sink, auto_step=False, checkpoint_readers=choices) as session:
+                assert session.manifest["readers"]["checkpoint"] == ["miss", "position", "later"]
                 for _ in range(2):
                     session.checkpoint(state, event="load")
                     session.step()
@@ -553,17 +554,32 @@ def test_loader_state_refusals_keep_other_components():
             assert not _findings(evidence, 10)
             assert any(why in item["reason"] for item in evidence["not_checked"])
 
-    Answer.name = "catalog" + "z" * 5000
+    boundary = "catalog-" + "é" * 27  # 64 UTF-8 bytes including the JSON quotes.
     reply = "bad key"
-    sink = tq.MemorySink()
-    with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink, checkpoint_readers=[Answer]) as session:
-        assert session.manifest["readers"]["checkpoint"] == [Answer.name]
-        with pytest.warns(RuntimeWarning, match="catalog.*bad key") as notices:
-            session.checkpoint(state)
-            session.step()
-    assert len(str(notices[0].message)) < 400
-    why = sink.records[0]["checkpoint"]["save"]["contents"]["why"]
-    assert len(why) < 350 and "data_state" in why and why.endswith("bad key")
+    for name in (boundary, boundary + "z", "catalog" + "z" * 5000):
+        Answer.name = name
+        sink = tq.MemorySink()
+        with tq.init(torch.nn.Linear(1, 1), auto_step=False, sink=sink, checkpoint_readers=[Answer]) as session:
+            setup = session.manifest
+            assert setup["capture"]["reader_overrides"] == ["checkpoint"]
+            assert "checkpoint" not in setup["capture"]["reader_matches"]
+            counts = setup.get("omissions_and_redactions", {}).get("counts", {})
+            if name == boundary:
+                assert setup["readers"]["checkpoint"] == [name]
+                assert counts.get("setup_fields_omitted", 0) == 0
+            else:
+                assert "checkpoint" not in setup["readers"]
+                assert counts["setup_fields_omitted"] == 1
+            with pytest.warns(RuntimeWarning, match="catalog.*bad key") as notices:
+                session.checkpoint(state)
+                session.step()
+        assert len(notices) == 1 and len(str(notices[0].message)) < 400
+        note = sink.records[0]["checkpoint"]["save"]
+        assert note["layout"] == {} and note["contents"]["state"] == "unavailable"
+        assert list(note["components"]) == ["rng"] and note["counters"] == {"epoch": 4}
+        why = note["contents"]["why"]
+        assert why.startswith("checkpoint reader catalog")
+        assert len(why) < 350 and "data_state" in why and why.endswith("bad key")
 
 
 def _read_state(choices):
