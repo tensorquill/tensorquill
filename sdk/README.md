@@ -556,6 +556,25 @@ python -m tensorquill tensorquill-out --rank all                 # every rank of
 
 The command prints the incidents and writes `<input>.evidence.json`. From Python, `tensorquill.build_evidence`, `load_records`, `incident_summary`, `list_runs` and `compare_runs` do the same work. A local file is judged in the reading process; a server's store is judged by the judge that `python -m tensorquill serve` runs, and its readers take the incidents from the server's reports. Both go through one detector engine, so they give the same evidence on the same records.
 
+**Comparing setup.** The compare command writes `compare.json`. The Python call returns the same comparison without writing a file.
+
+```python
+import tensorquill as tq
+
+setup = tq.compare_runs("baseline", "after-the-fix", source="tensorquill-out")["setup"]
+for label, facts in setup["provenance"].items():
+    print(label, facts["versions"]["python_version"], facts["datasets"])
+print(setup["differs"], setup["not_comparable"])
+```
+
+Each run has a versioned setup summary. A fact gives its source, scope and observation time. Its state is `observed`, `declared`, `unavailable` or `redacted`. A missing manifest leaves gaps even on a machine that has Python, PyTorch and a Git checkout. To include a revision or seed, pass it in `config` when starting the run. Keep private information out of configuration and labels. The filters can miss secrets.
+
+- The comparison uses the latest recorded setup. Earlier hardware and version snapshots show changes without assigning them invented attempt IDs. A local sidecar records numerical settings at startup. Complete replica observations show settings at specific steps. The summary keeps both sources when available and marks a sampled history with `history_incomplete`. A failed read leaves a gap for that setting. A store can lack those settings even with every step present.
+- Dataset observations retain their rank, attempt and first and last recorded steps. Comparisons align attempts by first appearance within each rank. Seeing a revision at step 12,480 says nothing about what was in use before it.
+- A checkpoint's `saved_after_step` can precede the step that logged it. A load at the end of training can also record its own `after_step`. Comparison opens no checkpoint folders. Batch plans and loss weighting come from recorded declarations.
+- Missing facts and hidden paths have no comparable value. For an oversized configuration value with a complete fingerprint, the comparison uses its type, length and SHA-256 digest. The omissions list also covers incomplete fingerprints and bounded histories. Use the original records for omitted events.
+- A store comparison uses current server judgments and normally opens the step records for setup history and divergence. A stopped rank can supply its judged prefix. Its later coverage stays unknown. `read_parts=False` leaves stored parts closed. MCP uses this setting and may omit the detailed setup to fit a reply. The comparison still gives reasons for unavailable rank settings.
+
 **Run state.** Every evidence file carries `run_state`; the worst reason wins, and each reason is listed with a stable `code`:
 
 - `healthy`: every expected source is current and no incident is listed.

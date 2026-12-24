@@ -975,6 +975,19 @@ def test_compare_runs_takes_ids_and_names_and_says_what_was_checked_before_the_i
     short = client.call("compare_runs", runs=["old-run", "run-2"])
     assert short["incidents"]["entries"][0]["absent_from"] == {"A": "not_enough_history"}
     assert short["setup"]["no_manifest"] == ["A"]
+    assert short["setup"]["not_comparable"]["python_version"]["A"] == "manifest_missing"
+
+    # Detailed provenance for several runs must not displace their coverage or incidents.
+    for run in ("run-1", "run-2", "run-3"):
+        path = kept / f"{run}.run.json"
+        manifest = json.loads(path.read_text())
+        manifest.setdefault("config", {}).update({f"field{i}": "x" * 450 for i in range(40)})
+        path.write_text(json.dumps(manifest))
+    wide = client.call("compare_runs", runs=["run-1", "run-2", "run-3", "old-run"])
+    assert wide["setup"]["not_comparable"]["python_version"]["D"] == "manifest_missing"
+    assert wide["incidents"]["entries"][0]["kind"] == "grad_spike"
+    assert wide["incidents"]["entries"][0]["absent_from"]["D"] == "not_enough_history"
+    assert "provenance" not in wide["setup"] and any("setup.provenance:" in text for text in wide["truncated"])
 
     # A name that fits two runs is refused with their IDs; a project narrows it.
     refused = client.error("compare_runs", runs=["baseline", "run-2"])
@@ -1089,6 +1102,22 @@ def test_a_run_folder_lists_and_compares_the_runs_of_its_store(start, store):
         on_rank_1 = client.call("compare_runs", runs=["clean", RUN], rank=1)
         assert "non_finite" in [e["kind"] for e in on_rank_1["incidents"]["entries"]]
         assert on_rank_1["incidents"]["other_ranks_not_compared"] == {"B": [0]}
+    # The detailed setup and summary can exceed the reply budget together.
+    # Its absence must not turn missing streamed rank evidence into agreement.
+    for folder, value in ((other, "a"), (store, "b")):
+        path = folder / "run.json"
+        doc = json.loads(path.read_text()) if path.exists() else {"run_id": RUN}
+        doc["config"] = {f"key{i}": value * 100 for i in range(175)}
+        path.write_text(json.dumps(doc))
+    large = client.call("compare_runs", runs=["clean", RUN])
+    assert any("setup.provenance:" in line for line in large["truncated"])
+    assert large["setup"]["not_comparable"]["numerical_settings.rank_divergence"]["B"] == (
+        "streamed_rank_settings_unavailable")
+    assert large["runs"][1]["read_from"]["judged_ranks"] == [0, 1]
+    assert large["incidents"]["entries"][-1]["kind"] == "non_finite"
+    assert large["incidents"]["entries"][-1]["ranks"] == {"B": [1]}
+    assert client.largest <= mcp_server.MAX_ANSWER_BYTES
+
     # A report that is behind its store is not current. The tool opens no part and runs no
     # detector on a run folder, so it says so and compares nothing.
     (other / "rank=0" / "attempt=1" / "part-60-99.parquet").write_bytes(b"")
@@ -1121,6 +1150,9 @@ def test_a_listing_of_many_runs_and_a_comparison_of_fat_runs_stay_within_the_siz
     assert (entry["kind"], entry["in"], len(entry["where"]["B"]["layers"]), entry["where"]["B"]["layers_count"]) == (
         "non_finite", ["B"], 8, 400)
     assert len(result["setup"]["config_keys_same"]) == 300 and "truncated" not in result
+    for details in result["setup"]["provenance"].values():
+        assert details["config"]["reason_code"] == "field_truncated_size_limit"
+        assert details["config"]["omitted"] == 300 and "value" not in details["config"]
     # Every key differing is more than a reply holds: it is cut, with a note of where.
     labelled(folder, "fat-c", dense(60, run="fat-c"), evidence=False, project="fat", name="fat-c",
              config={f"key{i}": "w" * 100 for i in range(300)})

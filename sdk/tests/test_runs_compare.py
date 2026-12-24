@@ -868,6 +868,10 @@ def test_two_runs_in_a_real_servers_store_are_listed_and_compared_by_name(tmp_pa
     from_local = tensorquill.compare_runs("cheap", "debug", source=tmp_path / "local")
     assert all("no part was read" in run["read_from"]["judged_by"] for run in from_store["runs"])
     assert from_store["setup"]["differs"] == from_local["setup"]["differs"] == [
+        {"field": "capture.grads", "values": {"A": 0, "B": 1}},
+        {"field": "capture.layers", "values": {"A": [], "B": "blocks"}},
+        {"field": "capture.mode", "values": {"A": "routers", "B": "full"}},
+        {"field": "capture.weights", "values": {"A": 0, "B": 50}},
         {"field": "config.capture", "values": {"A": "routers", "B": "full"}}]
     # The judge's report in the store and the detectors here agree on what each run checked of the server's kinds.
     server_kinds = set(ev.SERVER_KINDS)

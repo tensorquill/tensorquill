@@ -113,7 +113,15 @@ def test_compare_of_runs_with_the_same_switch_says_nothing_of_it(here):
     _run("two")
     setup = tensorquill.compare_runs("one", "two", source=here / "tensorquill-out")["setup"]
     assert not [d for d in setup["differs"] if d["field"] == "pinned_flush"]
-    assert setup["same"] == ["project", "group", "world_size", "sdk_version", "torch_version"]
+    assert setup["same"] == [
+        "project", "group", "world_size", "sdk_version", "torch_version", "python_version", "role",
+        "hardware.device_type", "hardware.cpu_count", "hardware.platform", "hardware.machine",
+        "capture.auto_step", "capture.data_wait", "capture.every", "capture.frozen_check", "capture.grads",
+        "capture.layers", "capture.mode", "capture.pinned_flush_requested", "capture.pinned_flush_resolved",
+        "capture.probe", "capture.probe_every", "capture.reader_matches", "capture.reader_overrides", "readers",
+        "capture.replica", "capture.replica_every", "capture.system", "capture.token_entropy", "capture.updates",
+        "capture.weights",
+    ]
     assert "pinned_flush_not_recorded" not in setup
 
 

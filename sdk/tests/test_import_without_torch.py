@@ -30,7 +30,7 @@ TORCH_NAMES = {"RestoredProgress", "Router", "Session", "init", "batch_hash", "c
 FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "capture_routers", "capture_stats",
                   "capture_step", "capture_transfer", "data", "datawait", "distributed", "environment", "probe",
                   "router_registry", "system"]
-READERS = ("evidence", "judge", "mcp_server", "runs", "compare")
+READERS = ("evidence", "evidence_provenance", "evidence_provenance_replica", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
             "pynvml", "mcp", "pytest", "olmo_core", "torchtitan", "axolotl", "llamafactory", "torchao",
             "transformer_engine", "deepspeed", "liger_kernel", "cut_cross_entropy", "triton", "trl")
@@ -76,6 +76,11 @@ import json
 import tensorquill
 from tensorquill import evidence
 evidence_doc = tensorquill.build_evidence({str(records)!r})
+from pathlib import Path
+second = Path({str(records)!r}).with_name("other.rank0.jsonl")
+second.write_text(Path({str(records)!r}).read_text().replace("light", "other"))
+result = tensorquill.compare_runs(Path({str(records)!r}), second)
+assert result["setup"]["provenance"]["A"]["versions"]["python_version"]["reason_code"] == "manifest_missing"
 sys.argv = ["tensorquill", {str(records)!r}]
 evidence.main()
 print(json.dumps({{"run_id": evidence_doc.get("run_id"), "kinds": sorted({{i.get("kind") for i in evidence_doc.get("incidents", [])}}),

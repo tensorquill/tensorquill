@@ -12,15 +12,17 @@ exact run ID wins; a name that fits several runs is refused with their IDs.
 
 The result has four parts, in this order, and the printed summary keeps the order:
 
-1. `setup`: what differs between the run manifests: project, group, world size, the SDK and
-   PyTorch versions, each `config` key that differs, and each of the run's numerical settings
+1. `setup`: project, group, role, world size, hardware, versions, readers, capture options,
+   observed datasets, declared `config` keys, and each of the run's numerical settings
    that differs (`numerical_settings.<what was read>`, as `init` found them on rank 0, from the manifest; a run
    whose manifest is older than them is `numerical_settings_not_recorded`, never compared). A run
    started again is compared by its latest start, and `numerical_settings_starts_differ` names a
    run whose own starts differ in them. `init`'s `pinned_flush` switch differs as `pinned_flush`
    between runs that recorded it; a run whose manifest is older is `pinned_flush_not_recorded`.
    Within a run read from local files, `numerical_settings_ranks` sets each rank above 0's
-   settings (its `<run_id>.rank<N>.settings.json`) against rank 0's.
+   settings (its `<run_id>.rank<N>.settings.json`) against rank 0's. `provenance` holds each run's
+   recorded facts, including the step histories when available. `not_comparable` tells why
+   a comparison cannot use a field, such as a private path or an incomplete digest.
 2. `checked`: the runs' `kind_checks` side by side. A kind checked in one run and not
    configured, unavailable or not yet with enough history in another is listed here, before
    any incident, so "no incident" in one run is never set against "not looked for" in another.
@@ -36,9 +38,10 @@ several ranks is compared as a whole, by the all-ranks view's rules: its inciden
 judged rank's, grouped across ranks (an entry's `ranks` names the ranks that show it), and a
 kind is `checked` for the run only when every judged rank checked it with enough history. A
 run in a server's store is read through the all-ranks view (`all_ranks_evidence`: each rank's
-`incidents.json` and the status; no part is opened); a rank whose report is not current is
-unknown there, and the command line judges it from its parts, as for one rank, when they can
-be read. When they cannot (no `pyarrow`, a torn part), the rank stays unknown with why
+`incidents.json` and the status). Current reports supply judgments directly. By default, setup
+history and divergence read the recorded steps separately. A rank whose report is stale is
+unknown in the all-ranks view. The command line judges its parts when they can be read.
+When they cannot (no `pyarrow`, a torn part), the rank stays unknown with why
 (`read_from.unknown_why`), for one rank read alone too: the comparison is still made, and
 never counts that rank as clean. Local files are judged here by the Python detectors with the default thresholds,
 each rank on its own, and put together by the same rules (`combine_rank_evidence`). A local
@@ -82,7 +85,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import time
 from pathlib import Path
 from typing import Any, Mapping
@@ -96,6 +98,7 @@ from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError
 from .evidence_rank import judged_rank, rank_conflict
 from . import evidence_kinds as _ev_kinds
+from . import evidence_provenance as _ev_provenance
 from .sink import is_records_path
 
 COMPARE_VIEW = "compare"
@@ -197,7 +200,7 @@ def _world_over_cap(manifest: Mapping[str, Any] | None) -> int:
     return world if isinstance(world, int) and not isinstance(world, bool) and world > MAX_EXPECTED_RANKS else 0
 
 
-def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
+def _open_local(run: Mapping[str, Any], rank: int | None, *, rows_read=None) -> dict[str, Any]:
     from . import evidence_rank as _ev_rank
     from .evidence_status import capture_stopped_in
     from .sink import read_end_marker
@@ -219,7 +222,7 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
     ended = read_end_marker(path)
     records, unfinished = _read_local(path)
     if rank is None and len(files) > 1:
-        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended)
+        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended, rows_read=rows_read)
     extra = [Path(more) for more in ((run.get("more_files") or {}).get(key) or ())]
     own, torn = list(records), unfinished
     seen = {_record_key(record) for record in records} if extra else set()
@@ -237,7 +240,7 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
     ranks = sorted(set(files) | set(held))
     if rank is None and (len(ranks) > 1 or _world_over_cap(run.get("manifest"))
                          or any(n not in ranks for n in range(_world_size(run.get("manifest"))))):
-        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended)
+        return _open_local_all_ranks(run, files, path, records, unfinished, ended=ended, rows_read=rows_read)
     picked = rank if rank in held else held[0] if held and (rank is None or len(ranks) == 1) else None
     if picked is None:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank} here: it has rank{'s' if len(ranks) != 1 else ''} "
@@ -245,6 +248,8 @@ def _open_local(run: Mapping[str, Any], rank: int | None) -> dict[str, Any]:
     records = [r for r in own if _rank_of(r) == picked]
     evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
+    if rows_read is not None:
+        rows_read.update(rank_records={picked: records}, run_ends={picked: ended})
     every = [str(path), *map(str, extra)] if extra else None
     return {
         "evidence": evidence, "last_step": _last_step(records),
@@ -392,7 +397,7 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     }
 
 
-def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> dict[str, Any]:
+def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool, rows_read=None) -> dict[str, Any]:
     from .evidence_all_ranks import _discover_rank_folders, _ranks_without_folder
     from .evidence_status import _report_evidence, read_server_report, read_status_once, read_watchdog
     from .evidence_thresholds import applied_thresholds
@@ -407,7 +412,7 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
             f"run {run['run_id']} at {folder} has no rank=<n> folder yet: nothing to compare")
     expected = _ranks_without_folder(folders, read_watchdog(folder / "watchdog.json")) if rank is None else {}
     if rank is None and len(folders) + len(expected) > 1:
-        return _open_store_all_ranks(run, folder, folders, read_parts)
+        return _open_store_all_ranks(run, folder, folders, read_parts, rows_read)
     picked = rank if rank in folders else min(folders) if rank is None or len(folders) == 1 else None
     if picked is None:
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank}: its store holds ranks "
@@ -445,6 +450,8 @@ def _open_store(run: Mapping[str, Any], rank: int | None, read_parts: bool) -> d
         judged = ("the Python detectors, here, on the stored parts, with "
                   + ("the thresholds the server's last report applied" if applied else "the default thresholds")
                   + f": the server's report is {look['state']} ({look['reason']})")
+        if rows_read is not None:
+            rows_read["rank_records"] = {picked: records}
     stop = _store_rank_stop(folder, picked)
     return {
         "evidence": evidence, "last_step": last if _is_step(last) else None,
@@ -517,7 +524,7 @@ def _unread_store_rank(run: Mapping[str, Any], folder: Path, folders: Mapping[in
 
 
 def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping[int, Path],
-                          read_parts: bool) -> dict[str, Any]:
+                          read_parts: bool, rows_read=None) -> dict[str, Any]:
     """Every rank of a run in a server's store: the all-ranks view (`all_ranks_evidence`),
     which reads each rank's report and the status and opens no part. A rank whose report is
     not current is in no value there. With `read_parts`, such a rank's parts are read and
@@ -572,6 +579,9 @@ def _open_store_all_ranks(run: Mapping[str, Any], folder: Path, folders: Mapping
                                                  run_manifest=run.get("manifest") or {}, **applied),
                                 "last_step": _last_step(records)}
             judged_here.append(number)
+            if rows_read is not None and len(stale) == 1:
+                # Reuse a single rejudged rank. Never hold every rank for the setup pass.
+                rows_read["rank_records"] = {number: records}
         combined = combine_rank_evidence(per_rank, status=status, status_expected=True, unknown_ranks=unknown,
                                          memory=memory, stored_orders=orders)
     else:
@@ -663,8 +673,8 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
 
     `wanted` is a run ID or name at `source`, or (with `paths`) a path. The lookup at `source`
     comes first, so an ID never changes meaning because a file of that name appears.
-    `read_parts=False` refuses a run in a store whose report is not current, where the parts
-    would otherwise be opened and judged here.
+    `read_parts=False` leaves the store's step records closed for setup and judgment.
+    The comparison then needs current reports. Recorded omissions stay explicit.
     """
     source = Path(source) if source is not None else Path(_runs_find.DEFAULT_SOURCE)
     run: dict[str, Any] | None = None
@@ -691,7 +701,28 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
             raise _runs_find.RunLookupError(
                 f"{path} holds {len(found)} runs; name one by its ID or name with source={str(path)!r}")
         run = found[0]
-    opened = _open_local(run, rank) if run["source"] == "local" else _open_store(run, rank, read_parts)
+    rows = {}
+    opened = (_open_local(run, rank, rows_read=rows) if run["source"] == "local"
+              else _open_store(run, rank, read_parts, rows))
+    facts = {**run, **opened}
+    read_from = opened["read_from"]
+    if run["source"] == "local":
+        records = (row for rank in sorted(rows["rank_records"]) for row in rows["rank_records"][rank])
+    else:
+        records = _store_setup_records(opened, rows) if read_parts else ()
+    unread = rows.setdefault("unread_ranks", {})
+    # The stop leaves the rank unknown from then on. Its judged prefix remains readable.
+    for number in set(read_from.get("unknown_ranks", ())) - _setup_ranks(read_from):
+        unread[number] = "read_error"
+    sidecars = _compare_rank_settings([facts], [run["run_id"]]).get(run["run_id"])
+    if sidecars:
+        opened["sidecars"] = sidecars
+    opened["provenance"] = _ev_provenance.provenance_summary(
+        run.get("manifest"), records, source_kind=run["source"], rank_ends=rows.setdefault("run_ends", {}),
+        ranks=read_from["ranks"] if rank is None else [read_from["rank"]], rank_settings=sidecars, unread=unread,
+        parts_closed=run["source"] == "store" and not read_parts,
+        starts_differ=_starts_differ(_ev_provenance.numerical_settings(run.get("manifest"))), evidence=opened["evidence"])
+
     read = opened["read_from"].get("rank") if rank is not None else None
     dropped = _store_dropped(Path(run["path"]), read) if run["source"] != "local" else None
     refused = _store_refused(Path(run["path"]), read) if run["source"] != "local" else None
@@ -701,6 +732,41 @@ def open_run(wanted: str | Path, source: str | Path | None = None, project: str 
             **({"dropped_rows": dropped} if dropped is not None else {}),
             **({"refused_batches": refused} if refused is not None else {}),
             **({"rows_not_newer": not_newer} if not_newer is not None else {})}
+
+
+def _setup_ranks(read):
+    if "judged_ranks" not in read:
+        return {read["rank"]}
+    return set(read["judged_ranks"]) | {int(n) for n in read.get("judged_to_stop", {})}
+
+
+def _store_setup_records(opened, rows):
+    """Reports supply judgments. Scan the training histories one checked part at a time, in store order."""
+    from . import evidence_batch as _ev_batch
+    from . import evidence_records as _ev_records
+    from . import evidence_status as _ev_status
+
+    read = opened["read_from"]
+    folder = Path(read["path"])
+    status = _ev_status.read_status_once(folder / "watchdog.json")
+    for number in sorted(_setup_ranks(read)):
+        rows["run_ends"][number] = _ev_batch.ended_entry(status, number)
+        if number in rows.get("rank_records", {}):
+            yield from rows["rank_records"][number]
+            continue
+        seen = False
+        try:
+            for part in _ev_records._parquet_parts(folder, number):
+                records = _ev_records.load_records(part, rank=number, all_attempts=True)
+                if records:
+                    seen = True
+                    yield from records
+        except MalformedRecordError:
+            raise
+        except (OSError, ValueError, ImportError):
+            rows["unread_ranks"][number] = "read_error"
+        if not seen:
+            rows["unread_ranks"][number] = "read_error"
 
 
 def _held_among_several(source: Path, wanted: Any, error: Exception) -> Exception:
@@ -837,7 +903,7 @@ def _compare_numerical_settings(known: list[tuple[str, Mapping[str, Any]]],
     that could not read it (and its reason). Returns the names that are the same in every run that
     recorded them, and the runs whose manifest is older than the settings: those are said, never
     compared, so a setting not recorded is never taken for its default."""
-    blocks = [(label, _manifest.numerical_settings(m)) for label, m in known]
+    blocks = [(label, _ev_provenance.numerical_settings(m)) for label, m in known]
     not_recorded = [label for label, block in blocks if not block["recorded"]]
     recorded = []
     for label, block in blocks:
@@ -855,10 +921,15 @@ def _compare_numerical_settings(known: list[tuple[str, Mapping[str, Any]]],
             entry = settings.get(name)
             entries.append(entry if isinstance(entry, Mapping) else
                            {"not_read": whole or "the run manifest does not list this setting"})
-        if not _differ([{key: entry[key] for key in _SETTING_COMPARED if key in entry} for entry in entries]):
-            same.append(name)
+        labelled = [(label, entry) for (label, _, _), entry in zip(recorded, entries)
+                    if not _ev_provenance.limitation(entry.get("value"))]
+        entries = [entry for _, entry in labelled]
+        if len(entries) < 2 or all("value" not in entry for entry in entries):
             continue
-        labelled = list(zip((label for label, _, _ in recorded), entries))
+        if not _differ([{key: entry[key] for key in _SETTING_COMPARED if key in entry} for entry in entries]):
+            if all("value" in e and "cut_from_length" not in e for e in entries):
+                same.append(name)
+            continue
         unread = {label: str(entry.get("not_read")) for label, entry in labelled if "value" not in entry}
         cut = {label: entry["cut_from_length"] for label, entry in labelled if "cut_from_length" in entry}
         differs.append({
@@ -891,42 +962,71 @@ def _compare_rank_settings(opened: list[Mapping[str, Any]], labels: list[str]) -
     manifest's), by the latest start of each: the ranks compared, the ones that differ with the
     settings that do, and the ranks whose file is not there (a run recorded before the file
     existed, or a write that failed). Only runs with a rank above 0 read and rank 0's settings
-    recorded; a run in a server's store is not here, since the store never has the file. Rank N
+    recorded. A run in a server's store is not here, since the store never has the file. Rank N
     of one run is not set against rank N of another: the runs are compared by rank 0's."""
     found: dict[str, Any] = {}
     for label, run in zip(labels, opened):
         if (run.get("read_from") or {}).get("kind") != "local records":
             continue
-        others = {n: p for n, p in _rank_files(run).items() if n > 0}
-        zero = _manifest.numerical_settings(run.get("manifest"))
-        if not others or not zero["recorded"]:
+        zero = _ev_provenance.numerical_settings(run.get("manifest"))
+        files = _rank_files(run)
+        if not files or not zero["recorded"]:
             continue
-        compared: list[int] = []
-        differ: list[dict[str, Any]] = []
-        missing: list[int] = []
-        own = os.path.basename(str(run["run_id"])) == str(run["run_id"])
-        for number, path in sorted(others.items()):
-            document = (_manifest.read_rank_settings(_manifest.rank_settings_path(path, str(run["run_id"]), number))
-                        if own else None)
+        others = {n for n in files if n > 0}
+        discovered = {}
+        if run["read_from"].get("all_ranks"):
+            # A settings file can precede the first complete training row.
+            files.update(run.get("files") or {})
+            others.update(n for n in files if n > 0)
+            if not run.get("files_given"):
+                others.update(n for n in run["read_from"]["ranks"] if n > 0)
+                if others - files.keys():
+                    discovered = _manifest.rank_settings(next(iter(files.values())).parent, run["run_id"])
+        if not others:
+            continue
+        compared, differ, missing, gaps = [], [], [], {}
+        for number in sorted(others):
+            document = discovered.get(number)
+            if number in files:
+                try:
+                    path = _manifest.rank_settings_path(files[number], run["run_id"], number)
+                except ValueError:  # invalid run IDs cannot name files
+                    document = None
+                else:
+                    document = _manifest.read_rank_settings(path)
             if document is None or document.get("run_id") != run["run_id"] or document.get("rank") != number:
                 missing.append(number)
                 continue
-            compared.append(number)
-            block = _manifest.numerical_settings(document)
-            settings = [s if isinstance(s, Mapping) else {} for s in (zero.get("settings"), block.get("settings"))]
-            names = list(dict.fromkeys(str(n) for one in settings for n in one))
-
-            def entry(one: Mapping[str, Any], name: str, whole: Any) -> Any:
-                got = one.get(name)
-                return ({k: got[k] for k in _SETTING_COMPARED if k in got} if isinstance(got, Mapping)
-                        else {"not_read": whole or "not listed"})
-
-            wholes = (zero.get("not_read"), block.get("not_read"))
-            names = [n for n in names if _differ([entry(one, n, w) for one, w in zip(settings, wholes)])]
-            if names:
-                differ.append({"rank": number, "settings": names})
+            block = _ev_provenance.numerical_settings(document)
+            valid, changed, failures = False, [], {}
+            entries = [start["settings"] if isinstance(start.get("settings"), dict) else {} for start in (zero, block)]
+            for name in dict.fromkeys(key for entry in entries for key in entry):
+                values = []
+                for rank, entry, start in zip((0, number), entries, (zero, block)):
+                    reading = entry.get(name, start if "not_read" in start else None)
+                    fact = _ev_provenance._reading("local.rank_settings." + name, reading,
+                                                   start.get("omitted_reason", "not_recorded_older_sdk"),
+                                                   scope="rank", rank=rank)
+                    if "reason_code" in fact:
+                        failures[name] = fact
+                        break
+                    values.append(fact["value"])
+                else:
+                    valid = True
+                    if _differ(values):
+                        changed.append(name)
+            if not valid and not failures:
+                failures["settings"] = _ev_provenance._reading("local.rank_settings", block,
+                                                             block.get("omitted_reason", "read_error"),
+                                                             scope="rank", rank=number)
+            if failures:
+                gaps[str(number)] = failures
+            if valid:
+                compared.append(number)
+            if changed:
+                differ.append({"rank": number, "settings": changed})
         found[label] = {"compared_with_rank_0": compared, **({"differ": differ} if differ else {}),
-                        **({"not_recorded": missing} if missing else {})}
+                        **({"not_recorded": missing} if missing else {}), **({"not_comparable": gaps} if gaps else {})}
     return found
 
 
@@ -934,29 +1034,92 @@ def compare_setup(opened: list[Mapping[str, Any]], labels: list[str]) -> dict[st
     known = [(label, run["manifest"]) for label, run in zip(labels, opened) if isinstance(run.get("manifest"), Mapping)]
     differs: list[dict[str, Any]] = []
     same: list[str] = []
-    if len(known) > 1:
-        for field in SETUP_FIELDS:
-            values = [m.get(field) for _, m in known]
-            if _differ(values):
-                differs.append({"field": field, "values": {label: value for (label, _), value in zip(known, values)}})
-            else:
+    provenance = {
+        label: run.get("provenance") or _ev_provenance.provenance_summary(run.get("manifest"), source_kind="evidence")
+        for label, run in zip(labels, opened)
+    }
+    unavailable = {}
+    for label, facts in provenance.items():
+        for source in ("rank_divergence", "local_rank_settings", "replica_settings"):
+            gap = facts["numerical_settings"].get(source, {}).get("reason_code")
+            if gap:
+                unavailable.setdefault("numerical_settings." + source, {})[label] = gap
+
+    def compare(field, facts, *, changed=None):
+        gaps = {label: fact["reason_code"] for label, fact in facts.items() if "reason_code" in fact}
+        if gaps:
+            unavailable.setdefault(field, {}).update(gaps)
+        partial = {label: fact["partial"] for label, fact in facts.items() if "partial" in fact}
+        if partial:
+            unavailable.setdefault(field, {}).update(partial)
+        values = {label: fact["value"] for label, fact in facts.items() if label not in gaps}
+        if len(values) > 1:
+            if changed is None:
+                changed = _differ(list(values.values()))
+            if changed:
+                differs.append({"field": field, "values": values})
+            elif not partial:
                 same.append(field)
+
+    for field in (*SETUP_FIELDS, "python_version", "role"):
+        group = "identity" if field in ("project", "group", "role") else "hardware" if field == "world_size" else "versions"
+        compare(field, {label: one[group][field] for label, one in provenance.items()})
+    for key in _ev_provenance._HARDWARE:
+        compare(f"hardware.{key}", {label: one["hardware"][key] for label, one in provenance.items()})
+    for key in sorted({key for one in provenance.values() for key in one["capture"]}):
+        if key == "loss_weighting":  # independent windows, not a run-wide setting
+            continue
+        name = "readers" if key == "readers" else "capture." + key
+        facts = {label: one["capture"].get(key, {"reason_code": "not_recorded_older_sdk"})
+                 for label, one in provenance.items()}
+        if key == "batch_plan":
+            facts = {label: _ev_provenance.batch_plan_comparison(fact) for label, fact in facts.items()}
+        if key == "readers" and any(f.get("families_missing") for f in facts.values()):
+            # Compare each family among runs that recorded it. A partial third
+            # selection cannot invalidate two other runs' explicit choices.
+            changed_families = set()
+            for family in _ev_provenance._FAMILIES:
+                choices = [f["value"][family] for f in facts.values()
+                           if "reason_code" not in f and family in f["value"]]
+                if len(choices) > 1 and _differ(choices):
+                    changed_families.add(family)
+            for label, fact in facts.items():
+                if "reason_code" in fact:
+                    continue
+                values = {k: v for k, v in fact["value"].items() if k in changed_families}
+                facts[label] = {"value": values}
+                if fact.get("families_missing"):
+                    facts[label]["reason_code" if changed_families and not values else "partial"] = "not_recorded_older_sdk"
+        compare(name, facts)
+    datasets, changed = _ev_provenance.dataset_comparison({label: one["datasets"] for label, one in provenance.items()})
+    compare("dataset", datasets, changed=changed)
+    for label, one in provenance.items():
+        for name in ("git", "config"):
+            if "reason_code" in one[name]:
+                unavailable.setdefault(name, {})[label] = one[name]["reason_code"]
     config_unknown = [label for label, m in known if m.get("config_left_out")]
-    with_config = [(label, m) for label, m in known if label not in config_unknown]
+    configs = {label: _ev_provenance.comparable_config(provenance[label]["config"], manifest)
+               for label, manifest in known if "value" in provenance[label]["config"]}
     same_config: list[str] = []
-    if len(with_config) > 1:
-        configs = [m.get("config") if isinstance(m.get("config"), Mapping) else {} for _, m in with_config]
-        keys = sorted({str(key) for config in configs for key in config})
-        for key in keys:
-            values = [config.get(key) for config in configs]
-            missing = [label for (label, _), config in zip(with_config, configs) if key not in config]
-            if missing or _differ(values):
-                differs.append({
-                    "field": f"config.{key}",
-                    "values": {label: value for (label, _), value in zip(with_config, values)},
-                    **({"not_set_in": missing} if missing else {}),
-                })
-        same_config = [key for key in keys if not any(d["field"] == f"config.{key}" for d in differs)]
+    for key in sorted({key for config in configs.values() for key in config}):
+        field = f"config.{key}"
+        values = {label: config.get(key) for label, config in configs.items()}
+        missing = [label for label, config in configs.items() if key not in config]
+        gaps = {label: why for label, value in values.items() if (why := _ev_provenance.limitation(value))}
+        for label in missing:
+            omitted = provenance[label]["manifest_ledger"].get("counts", {}).get("keys_omitted")
+            gaps[label] = "field_truncated_size_limit" if omitted else "not_declared"
+        if gaps:
+            unavailable[field] = gaps
+        values = {label: value for label, value in values.items()
+                  if label not in gaps or gaps[label] == "not_declared"}
+        missing = [label for label in missing if label in values]
+        if len(values) < 2 or len(values) == len(missing):
+            continue
+        if missing or _differ(list(values.values())):
+            differs.append({"field": field, "values": values, **({"not_set_in": missing} if missing else {})})
+        else:
+            same_config.append(key)
     switches = [(label, _manifest.pinned_flush_of(m)) for label, m in known]
     with_switch = [(label, value) for label, value in switches if value is not None]
     switch_unknown = [label for label, value in switches if value is None] if with_switch else []
@@ -964,16 +1127,20 @@ def compare_setup(opened: list[Mapping[str, Any]], labels: list[str]) -> dict[st
         differs.append({"field": _manifest.PINNED_FLUSH_KEY, "values": dict(with_switch)})
     settings_same, settings_unknown = _compare_numerical_settings(known, differs)
     starts_differ = {}
-    for label, m in known:
-        block = _manifest.numerical_settings(m)
-        found = _starts_differ(block) if block["recorded"] else None
-        if found is not None:
-            starts_differ[label] = found
-    by_rank = _compare_rank_settings(opened, labels)
+    for label, one in provenance.items():
+        settings = one["numerical_settings"]
+        if "value" in settings.get("starts_differ", {}):
+            starts_differ[label] = settings["starts_differ"]["value"]
+        for name, item in settings["settings"].items():
+            if "reason_code" in item:
+                unavailable.setdefault("numerical_settings." + name, {})[label] = item["reason_code"]
+    by_rank = {label: {k: v for k, v in run["sidecars"].items() if k != "not_comparable"}
+               for label, run in zip(labels, opened) if "sidecars" in run}
     return {
         "differs": differs,
         "same": same,
         "config_keys_same": same_config,
+        "provenance": provenance, "not_comparable": unavailable,
         **({"config_not_known": config_unknown} if config_unknown else {}),
         **({"pinned_flush_not_recorded": switch_unknown} if switch_unknown else {}),
         "numerical_settings_same": settings_same,
@@ -1512,6 +1679,8 @@ def compare_runs(*runs: str | Path, source: str | Path | None = None, project: s
     """Compare two or more runs and return the result (see the module's text). Nothing is written.
 
     Each of `runs` is a run ID or a name at `source` (default `tensorquill-out`), or a path.
+    Setup histories come from each rank's training records. With `read_parts=False` histories
+    in a server store stay unavailable, including when the server judgment is current.
     `project` narrows a name to one project. `rank` is the one rank read of every run
     (default: every rank of each run; a run of one rank is read on the rank it has). `paths=False` takes IDs and names only. `read_parts=False`
     refuses a run in a server's store whose report is not current; otherwise its parts are read
@@ -1666,11 +1835,38 @@ def summary_text(result: Mapping[str, Any]) -> str:
         unread, cut = item.get("not_read_in") or {}, item.get("cut_from_length") or {}
         lines.append(f"   {item['field']}: " + ", ".join(
             f"{label} not read ({unread[label]})" if label in unread else
+            f"{label} not declared" if label in item.get("not_set_in", ()) else
+            f"{label} null" if item["field"].startswith("config.") and value is None else
             f"{label} {_value(value)}" + (f" (the first characters of {cut[label]:,})" if label in cut else "")
             for label, value in item["values"].items()))
+    for field, gaps in setup["not_comparable"].items():
+        if field.startswith("config.") or field in ("python_version", "role", "readers", "git", "dataset"):
+            lines.append(f"   {field} not comparable in " + ", ".join(f"{k} ({v})" for k, v in gaps.items()))
+    for label, facts in setup["provenance"].items():
+        datasets = facts["datasets"]
+        for event in datasets.get("value", ()):
+            where = f"{label} rank {event['rank']} attempt {event['attempt']}"
+            step = event["first_observed_step"]
+            revision = event["revision"]
+            if "value" in revision:
+                lines.append(f"   {where} first recorded revision {revision['value']!r} at step {step}"
+                             f" (steps before {step} unknown for this revision)")
+            else:
+                lines.append(f"   {where} dataset at step {step} ({revision['reason_code']})")
+        if datasets.get("revision_changed"):
+            lines.append(f"   {label} dataset revision changed")
+        settings = facts["numerical_settings"]
+        if settings.get("rank_divergence", {}).get("reason_code") == "streamed_rank_settings_unavailable":
+            lines.append(f"   {label} streamed_rank_settings_unavailable (the store has incomplete rank settings)")
+    for key in setup["config_keys_same"]:
+        value = next((one["config"]["value"][key] for label, one in setup["provenance"].items()
+                      if key in one["config"].get("value", {})
+                      and label not in setup["not_comparable"].get("config." + key, {})), None)
+        if isinstance(value, dict) and value.get("_tq_truncated") is True:
+            lines.append(f"   config.{key} same by type, length and sha256 ({value['sha256']})")
     if setup.get("config_not_known"):
-        lines.append(f"   the config of {', '.join(setup['config_not_known'])} was too large to send to its server and is "
-                     "not in the store: left out of the differences (the run's local manifest has it)")
+        lines.append(f"   the config of {', '.join(setup['config_not_known'])} was left out at the manifest size "
+                     "limit and cannot be compared")
     if setup["no_manifest"]:
         lines.append(f"   no run manifest for {', '.join(setup['no_manifest'])}: "
                      "its setup is not known and is left out of the differences")
@@ -1695,6 +1891,13 @@ def summary_text(result: Mapping[str, Any]) -> str:
         for item in found.get("differ") or ():
             lines.append(f"   {label}'s rank {item['rank']} differs from its rank 0 in its numerical settings: "
                          f"{', '.join(item['settings'])}")
+        settings = setup["provenance"][label]["numerical_settings"]
+        fact = settings.get("local_rank_settings") or settings.get("rank_divergence", {})
+        local = fact["value"] if isinstance(fact.get("value"), Mapping) else fact
+        for rank, failures in local.get("not_comparable", {}).items():
+            for name, item in failures.items():
+                lines.append(f"   {label}'s rank {rank} vs rank 0, {name} not compared: "
+                             f"{item.get('detail', item['reason_code'])} (rank {item['rank']})")
         if found.get("not_recorded"):
             missing = found["not_recorded"]
             lines.append(f"   numerical settings of {label}'s rank{'s' if len(missing) != 1 else ''} "

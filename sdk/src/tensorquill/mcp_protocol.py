@@ -96,6 +96,22 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict
         return payload
     payload = copy.deepcopy(payload)
     cut: dict[str, tuple[int, int, str]] = {}
+    # A comparison already carries the differences and gaps. Keep them ahead of
+    # duplicate setup details. Cutting a fact in half can lose its state or its source.
+    setup = payload.get("setup")
+    if payload.get("view") == "compare" and isinstance(setup, dict) and isinstance(setup.get("provenance"), dict):
+        # A legacy config can already be incomplete in the bounded projection.
+        # Keep every shared key and the explicit omission count before dropping other detail.
+        shared = set(setup.get("config_keys_same", ()))
+        for run in setup["provenance"].values():
+            config = run.get("config") if isinstance(run, dict) else None
+            if (isinstance(config, dict) and config.get("omitted") and config.get("reason_code") == "field_truncated_size_limit"
+                    and isinstance(config.get("value"), dict) and config["value"].keys() <= shared):
+                config["omitted"] += len(config.pop("value"))
+                config["state"] = "unavailable"
+        if fits(payload):
+            return payload
+        cut["setup.provenance"] = (0, len(setup.pop("provenance")), "runs")
     entries = [("incident", payload.get("incident"))]
     rank = payload.get("rank")
     previous = rank.get("last_report") if isinstance(rank, dict) else None

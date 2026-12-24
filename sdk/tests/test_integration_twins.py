@@ -36,12 +36,17 @@ def exact(rows):
 
 
 def assert_same_records(actual, plain):
+    from tensorquill.evidence_provenance import provenance_summary
+
     rows = comparable_records(actual)
     expected = comparable_records(plain)
     assert len(rows) == len(expected)
     for index, (record, reference) in enumerate(zip(rows, expected)):
         # Comparing dicts directly would accept true in place of 1, even inside a batch reference.
         assert json.dumps(record, sort_keys=True) == json.dumps(reference, sort_keys=True), f"record {index}"
+    found = provenance_summary(None, rows)
+    reference = provenance_summary(None, expected)
+    assert json.dumps(found, sort_keys=True) == json.dumps(reference, sort_keys=True)
     return rows
 
 
@@ -88,6 +93,15 @@ def assert_saved_metadata(path, *, auto_step=False, updates=False, data_wait=Fal
     assert json.dumps({key: manifest[key] for key in expected}, sort_keys=True) == json.dumps(expected, sort_keys=True)
     counts = {"redacted_signed_url": 4, "redacted_credential": 1, "redacted_private_path": 1,
               "field_truncated_size_limit": 1}
+    from tensorquill.evidence_provenance import provenance_summary
+
+    setup = provenance_summary(manifest)
+    assert setup["versions"]["python_version"]["value"] == expected["python_version"]
+    assert json.dumps(setup["config"]["value"], sort_keys=True) == json.dumps(expected["config"], sort_keys=True)
+    capture = setup["capture"]
+    assert capture["readers"]["value"] == expected["readers"]
+    assert json.dumps({k: capture[k]["value"] for k in expected["capture"]}, sort_keys=True) == json.dumps(
+        expected["capture"], sort_keys=True)
     assert len(raw.encode()) <= 60_000
     assert json.dumps(manifest["omissions_and_redactions"]["counts"], sort_keys=True) == json.dumps(counts, sort_keys=True)
 
