@@ -2560,7 +2560,9 @@
     "tests/test_zero_observation_parity.py::test_updates_of_a_master_partition_are_refused_and_never_measured[1]",
     "tests/test_zero_observation_parity.py::test_updates_of_a_master_partition_are_refused_and_never_measured[2]",
     "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[1]",
-    "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[2]"
+    "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[2]",
+    "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[evaluation only]",
+    "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[no notes]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -2749,7 +2751,9 @@
     "tests/test_lightning.py::test_lightning_rows_of_a_batch_that_cannot_be_read_are_unknown[user dict]",
     "tests/test_lightning.py::test_lightning_rows_stay_unknown_where_the_step_draws_its_batches",
     "tests/test_lightning.py::test_rows_lost_after_a_cancelled_accumulation_are_unknown",
-    "tests/test_lightning.py::test_rows_that_cannot_be_recorded_change_neither_the_fit_nor_its_counts"
+    "tests/test_lightning.py::test_rows_that_cannot_be_recorded_change_neither_the_fit_nor_its_counts",
+    "tests/test_huggingface.py::test_a_failed_batch_note_does_not_shorten_a_trainer_update[standard]",
+    "tests/test_huggingface.py::test_a_failed_batch_note_does_not_shorten_a_trainer_update[wrapped]"
   ],
   "frameworks": [
     "tests/test_trl_sft_lora.py::test_published_trl_recipe",
