@@ -17,6 +17,13 @@ const details = new Map();
 let pages = { runs: [], token: null, more: 0 };
 let failedListings = 0;
 
+// A read that began before the newest failed listing is the older one whenever it is answered: it is not drawn,
+// so that the trouble shown and its retry stay.
+function failureSince() {
+  const before = failedListings;
+  return () => before !== failedListings;
+}
+
 function runsPath(limit, token) {
   return apiPath("runs") + "?limit=" + Math.min(MOST, limit) + (token ? "&page_token=" + encodeURIComponent(token) : "");
 }
@@ -46,6 +53,7 @@ export async function render(target, route, ctx, again, pressed = false) {
     pages = { runs: [], token: null, more: 0 };
   }
   const requested = pages;
+  const overtaken = failureSince();
   let listing;
   try {
     listing = await listRuns(requested);
@@ -57,14 +65,15 @@ export async function render(target, route, ctx, again, pressed = false) {
     ctx.failedRead(error);
     return;
   }
-  if (!ctx.current() || pages !== requested) return;
-  pages = { ...listing, more: requested.more };
+  if (!ctx.current() || pages !== requested || overtaken()) return;
+  pages = { ...listing, more: requested.more, moreFailed: requested.moreFailed };
   await fill(target, ctx, again && !pressed, pages.runs, !again);
 }
 
 async function fill(target, ctx, again, listed, opening = false) {
   const filling = pages;
-  const current = () => ctx.current() && filling === pages;
+  const overtaken = failureSince();
+  const current = () => ctx.current() && filling === pages && !overtaken();
   const runs = pages.runs;
   if (!again) {
     lookAt(listed);
@@ -252,16 +261,18 @@ export function draw(target, ctx, runs, stale, reads, token) {
     h("tbody", null, rows.map((row) => rowElement(row, known))));
   view.push(table);
   if (moreToken && !known.stale) {
-    const more = h("button", { type: "button", class: "more" }, "Show " + PAGE + " more");
+    // What a refused press said stays on the button, whichever read draws the list, until it is pressed again.
+    const more = h("button", { type: "button", class: "more" }, pages.moreFailed || "Show " + PAGE + " more");
     on(more, "click", async () => {
       more.disabled = true;
       more.textContent = "Reading more runs ...";
       const asked = pages.more + PAGE;
-      const before = failedListings;
+      const overtaken = failureSince();
       pages.asked = asked;
+      delete pages.moreFailed;
       try {
         const next = await read(runsPath(PAGE, pages.token));
-        if (!ctx.current() || before !== failedListings) return;
+        if (!ctx.current() || overtaken()) return;
         // A press on the button drawn before this one can have added them.
         const shown = new Set(pages.runs.map((run) => run.run_id));
         const added = (Array.isArray(next.runs) ? next.runs : []).filter((run) => !shown.has(run.run_id));
@@ -272,14 +283,16 @@ export function draw(target, ctx, runs, stale, reads, token) {
           pages = { ...pages, more: moreAsked, runs: pages.runs.concat(added) };
           await render(target, null, ctx, true, true);
         } else {
-          pages = { runs: pages.runs.concat(added), token: next.next_page_token, more: moreAsked };
+          pages = { runs: pages.runs.concat(added), token: next.next_page_token, more: moreAsked, moreFailed: pages.moreFailed };
           await fill(target, ctx, false, added);
         }
       } catch (error) {
-        if (!ctx.current() || before !== failedListings) return;
+        if (!ctx.current() || overtaken()) return;
         delete pages.asked;
         more.textContent = moreFailedText("runs", error);
         more.disabled = false;
+        // Kept only where it was seen: the button of an earlier drawing is no longer shown.
+        if (target.contains(more)) pages.moreFailed = more.textContent;
       }
     });
     view.push(more);

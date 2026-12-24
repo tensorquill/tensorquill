@@ -25,6 +25,16 @@ function listingOf(rows, path) {
   return { runs: rows().slice(from, to).map((run) => ({ ...run })), next_page_token: to < rows().length ? String(to) : null };
 }
 
+// GET /v1/runs as the server pages it: `rows()` newest status first, and after a token the runs whose status is older
+// than that of the last run the page before gave. The status times are distinct.
+function pagedByStatus(rows, path) {
+  const query = new URLSearchParams(path.split("?")[1]);
+  const before = Number(query.get("page_token"));
+  const limit = Number(query.get("limit"));
+  const after = rows().filter((run) => !before || run.status_written_ms < before);
+  return { runs: after.slice(0, limit).map((run) => ({ ...run })), next_page_token: after.length > limit ? String(after[limit - 1].status_written_ms) : null };
+}
+
 export const tests = {
   async "a test of the open page leaves the process its own fetch and timers, also when it throws"() {
     const real = [globalThis.fetch, globalThis.setTimeout];
@@ -1173,6 +1183,252 @@ export const tests = {
     await shell.refresh();
     equal(shell.shown().failures, 0);
     equal(main.querySelectorAll(".run-cell").length, 200);
+  }),
+
+  "\"Show 100 more\" lists a hidden run that failed and moved ahead of the cursor, and at no point calls the other 129 of 130 clear": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 130 }, (_, n) => ({ run_id: "ahead-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let opened = null;
+    const drawn = [];
+    page.serve((path) => {
+      if (opened) drawn.push(opened.text(".headline"));
+      if (path.startsWith("./v1/runs?")) return pagedByStatus(() => runs, path);
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", ...(runs.find((row) => row.run_id === run).incidents.invariant ? { incidents: [NAN], runState: "unhealthy" } : {}) })(path);
+    });
+    opened = await page.open({ view: "runs" }, { polls: false });
+    const { main, shell, text } = opened;
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + " [" + text(".more") + "], polled: " + shell.shown().live;
+    equal(said(), "100 rows, None of the 100 runs listed needs a look, 0 live; the store holds more runs. [Show 100 more], polled: false", "opened");
+    // The oldest run fails and its status is written again: the token's page holds the other 29 and names no further page.
+    runs.unshift({ ...runs.pop(), status_written_ms: 1001, incidents: { invariant: 1 } });
+    drawn.length = 0;
+    await main.querySelector(".more").listeners.click[0]();
+    equal(said(), "130 rows, 1 of 130 runs needs a look. [], polled: false", "after the press");
+    const clear = drawn.filter((headline) => headline.startsWith("No run needs a look"));
+    check(!clear.length, "a clear list was drawn on the way: " + clear.join(" | "));
+    equal(new Set(Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent)).size, 130, "runs listed once");
+  }),
+
+  "a last page that brings runs, followed by a listing the server refuses, keeps the more-runs warning and reads again": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 130 }, (_, n) => ({ run_id: "brings-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return busy && !path.includes("page_token=") ? BUSY : pagedByStatus(() => runs, path);
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", ...(runs.find((row) => row.run_id === run).incidents.invariant ? { incidents: [NAN], runState: "unhealthy" } : {}) })(path);
+    });
+    const { main, shell, text } = await page.open({ view: "runs" });
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + text(".headline"), "100 rows, None of the 100 runs listed needs a look, 0 live; the store holds more runs.", "opened");
+    runs.unshift({ ...runs.pop(), status_written_ms: 1001, incidents: { invariant: 1 } });
+    busy = true;
+    await main.querySelector(".more").listeners.click[0]();
+    equal(main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]", "100 rows, []", "while the listing is refused");
+    check(/^Last known, read \d+ s ago: None of the 100 runs listed needs a look, 0 live; the store holds more runs\.$/.test(text(".headline")), text(".headline"));
+    check(text(".read-trouble").includes("./v1/runs?limit=200 answered 503"), text(".read-trouble"));
+    equal(shell.shown().failures, 1);
+    busy = false;
+    await page.until(() => text(".headline") === "1 of 130 runs needs a look.", () => "no retry: " + text(".headline"));
+    equal(main.querySelectorAll(".run-cell").length + " rows, " + shell.shown().failures + " failures" + text(".read-trouble") + text(".more"), "130 rows, 0 failures");
+  }),
+
+  "a run that failed and moved ahead of the cursor between two pages is listed once the last page is read, and the store is said to hold more until then": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 230 }, (_, n) => ({ run_id: "between-pages-" + n, state: "finished", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    page.serve((path) => {
+      if (path.startsWith("./v1/runs?")) return pagedByStatus(() => runs, path);
+      const run = path.split("/")[3];
+      return runAnswers(run, { state: "finished", ...(runs.find((row) => row.run_id === run).incidents.invariant ? { incidents: [NAN], runState: "unhealthy" } : {}) })(path);
+    });
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + " [" + text(".more") + "]";
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    // Run 150 is on neither the first page nor, once its status is written again, the second.
+    runs.unshift({ ...runs.splice(150, 1)[0], status_written_ms: 1001, incidents: { invariant: 1 } });
+    await press();
+    equal(said(), "200 rows, None of the 200 runs listed needs a look, 0 live; the store holds more runs. [Show 100 more]", "after the first press");
+    await press();
+    equal(said(), "230 rows, 1 of 230 runs needs a look. []", "after the second press");
+    equal(shell.shown().live, false);
+  }),
+
+  "the details of runs that \"Show 100 more\" added, when they arrive after a listing was refused, leave its trouble line and its count of failures": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 250 }, (_, n) => ({ run_id: "details-late-" + n, state: "active", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => path.startsWith("./v1/runs?") ? busy ? BUSY : listingOf(() => runs, path) : runAnswers(path.split("/")[3])(path));
+    const answer = globalThis.fetch;
+    let held = null;
+    globalThis.fetch = async (path, options) => {
+      if (held && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
+      return answer(path, options);
+    };
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, failed reads: " + shell.shown().failures + ", [" + text(".more") + "]";
+    equal(said() + ", " + text(".headline"), "100 rows, failed reads: 0, [Show 100 more], None of the 100 runs listed needs a look, 100 live; the store holds more runs.", "opened");
+    held = [];
+    const pressed = main.querySelector(".more").listeners.click[0]();
+    await page.until(() => held.length && main.querySelectorAll(".run-cell").length === 200, () => "the added runs are not drawn while their details are read");
+    check(text(".headline").endsWith("; the store holds more runs.") && !text(".read-trouble") && !shell.shown().failures, "after the press: " + text(".headline"));
+    busy = true;
+    await shell.refresh();
+    const refused = () => /^Last known, read \d+ s ago: .*; the store holds more runs\.$/.test(text(".headline")) && text(".read-trouble").includes("./v1/runs?limit=200 answered 503");
+    equal(said(), "200 rows, failed reads: 1, []", "once the listing is refused");
+    check(refused(), "once the listing is refused: " + text(".headline") + " / " + text(".read-trouble"));
+    // The details that the press asked for arrive, the listing still refused.
+    for (const release of held.splice(0)) release();
+    held = null;
+    await pressed;
+    equal(said(), "200 rows, failed reads: 1, []", "once the earlier details are read");
+    check(refused(), "the earlier details erased the refusal: " + text(".headline") + " / " + text(".read-trouble"));
+    busy = false;
+    await shell.refresh();
+    equal(said() + ", " + text(".headline") + text(".read-trouble"), "200 rows, failed reads: 0, [Show 100 more], None of the 200 runs listed needs a look, 200 live; the store holds more runs.", "once a listing is answered");
+  }),
+
+  "a press on \"Show 100 more\" that the server refuses keeps its sentence on the button when the details of an earlier press arrive and when the list is drawn anew, until it is pressed again": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 350 }, (_, n) => ({ run_id: "press-late-" + n, state: "active", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    let nothing = false;
+    page.serve((path) => !path.startsWith("./v1/runs?") ? runAnswers(path.split("/")[3])(path) : !path.includes("page_token=") ? listingOf(() => runs, path)
+      : busy ? BUSY : nothing ? { runs: [], next_page_token: "200" } : listingOf(() => runs, path));
+    const answer = globalThis.fetch;
+    let held = null;
+    globalThis.fetch = async (path, options) => {
+      if (held && !path.startsWith("./v1/runs?")) await new Promise((resolve) => held.push(resolve));
+      return answer(path, options);
+    };
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]" + (main.querySelector(".more").disabled ? " disabled" : "");
+    const refused = "Reading more runs failed (./v1/runs?limit=100&page_token=200 answered 503). Try again";
+    equal(said(), "100 rows, [Show 100 more]", "opened");
+    held = [];
+    const first = press();
+    await page.until(() => held.length && main.querySelectorAll(".run-cell").length === 200, () => "the added runs are not drawn while their details are read");
+    busy = true;
+    await press();
+    equal(said(), "200 rows, [" + refused + "]", "once the second press is refused");
+    for (const release of held.splice(0)) release();
+    held = null;
+    await first;
+    equal(said() + ", " + text(".headline"), "200 rows, [" + refused + "], None of the 200 runs listed needs a look, 200 live; the store holds more runs.", "once the details of the first press are read");
+    runs[0].last_step = 10;
+    await shell.refresh();
+    equal(said(), "200 rows, [" + refused + "]", "once the list is drawn anew");
+    // The press made again is answered with no run, so the list is asked for again from its start: 300 runs and a token.
+    busy = false;
+    nothing = true;
+    await press();
+    equal(said(), "300 rows, [Show 100 more]", "once it is pressed again and answered");
+  }),
+
+  "a press on \"Show 100 more\" that is answered after a later press, made on the list drawn anew, was refused adds its runs and leaves what the button says of the refusal": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 350 }, (_, n) => ({ run_id: "press-older-" + n, state: "active", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => !path.startsWith("./v1/runs?") ? runAnswers(path.split("/")[3])(path)
+      : busy && path.includes("page_token=") ? BUSY : listingOf(() => runs, path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]" + (main.querySelector(".more").disabled ? " disabled" : "");
+    const refused = "Reading more runs failed (./v1/runs?limit=100&page_token=100 answered 503). Try again";
+    const answer = globalThis.fetch;
+    let hold = true;
+    let release = null;
+    globalThis.fetch = async (path, options) => {
+      if (hold && path.includes("page_token=")) {
+        hold = false;
+        await new Promise((resolve) => { release = resolve; });
+      }
+      return answer(path, options);
+    };
+    const older = press();
+    await page.until(() => release, () => "the page of the older press is not asked for");
+    equal(said(), "100 rows, [Reading more runs ...] disabled", "while the older press is read");
+    runs[0].last_step = 10;
+    await shell.refresh();
+    equal(said(), "100 rows, [Show 100 more]", "once the list is drawn anew");
+    busy = true;
+    await press();
+    equal(said(), "100 rows, [" + refused + "]", "once the newer press is refused");
+    busy = false;
+    release();
+    await older;
+    equal(said(), "200 rows, [" + refused + "]", "once the older press is answered");
+    await press();
+    equal(said(), "300 rows, [Show 100 more]", "once it is pressed again and answered");
+  }),
+
+  "a press on \"Show 100 more\" that is refused after a later press, made on the list drawn anew, was answered writes nothing on the button drawn since": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 350 }, (_, n) => ({ run_id: "press-newer-" + n, state: "active", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => !path.startsWith("./v1/runs?") ? runAnswers(path.split("/")[3])(path)
+      : busy && path.includes("page_token=") ? BUSY : listingOf(() => runs, path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const press = () => main.querySelector(".more").listeners.click[0]();
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, [" + text(".more") + "]";
+    const answer = globalThis.fetch;
+    let hold = true;
+    let release = null;
+    globalThis.fetch = async (path, options) => {
+      if (hold && path.includes("page_token=")) {
+        hold = false;
+        await new Promise((resolve) => { release = resolve; });
+      }
+      return answer(path, options);
+    };
+    const older = press();
+    await page.until(() => release, () => "the page of the older press is not asked for");
+    runs[0].last_step = 10;
+    await shell.refresh();
+    await press();
+    equal(said(), "200 rows, [Show 100 more]", "once the newer press is answered");
+    busy = true;
+    release();
+    await older;
+    equal(said(), "200 rows, [Show 100 more]", "once the older press is refused");
+    busy = false;
+    runs[1].last_step = 10;
+    await shell.refresh();
+    equal(said(), "200 rows, [Show 100 more]", "once the list is drawn anew");
+  }),
+
+  "a list asked for again by a press on the last page, when it is answered after a later listing was refused, leaves that listing's trouble line and its count of failures": onOpenPage(async (page) => {
+    const runs = Array.from({ length: 150 }, (_, n) => ({ run_id: "relist-late-" + n, state: "active", last_step: 9,
+      ranks: 1, status_written_ms: 1000 - n, incidents: {} }));
+    let busy = false;
+    page.serve((path) => path.startsWith("./v1/runs?") ? busy ? BUSY : listingOf(() => runs, path) : runAnswers(path.split("/")[3])(path));
+    const { main, shell, text } = await page.open({ view: "runs" }, { polls: false });
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, failed reads: " + shell.shown().failures + ", [" + text(".more") + "]";
+    equal(said() + ", " + text(".headline"), "100 rows, failed reads: 0, [Show 100 more], None of the 100 runs listed needs a look, 100 live; the store holds more runs.", "opened");
+    const answer = globalThis.fetch;
+    let hold = true;
+    let release = null;
+    globalThis.fetch = async (path, options) => {
+      if (hold && path.startsWith("./v1/runs?") && !path.includes("page_token=")) {
+        hold = false;
+        await new Promise((resolve) => { release = resolve; });
+      }
+      return answer(path, options);
+    };
+    const pressed = main.querySelector(".more").listeners.click[0]();
+    await page.until(() => release, () => "the list is not asked for again after its last page");
+    busy = true;
+    await shell.refresh();
+    const refused = () => /^Last known, read \d+ s ago: .*; the store holds more runs\.$/.test(text(".headline")) && text(".read-trouble").includes("./v1/runs?limit=200 answered 503");
+    equal(said(), "100 rows, failed reads: 1, []", "once the later listing is refused");
+    check(refused(), "once the later listing is refused: " + text(".headline") + " / " + text(".read-trouble"));
+    busy = false;
+    release();
+    await pressed;
+    equal(said(), "100 rows, failed reads: 1, []", "once the earlier listing is answered");
+    check(refused(), "the earlier listing erased the refusal: " + text(".headline") + " / " + text(".read-trouble"));
+    await shell.refresh();
+    equal(said() + ", " + text(".headline") + text(".read-trouble"), "150 rows, failed reads: 0, [], No run needs a look. 150 runs, 150 live.", "once a listing asked for after the refusal is answered");
   }),
 
   "a press on \"Show 100 more\" that is answered with no run lists the runs again, also where none is live and no poll follows": onOpenPage(async (page) => {
