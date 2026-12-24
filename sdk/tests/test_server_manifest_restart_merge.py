@@ -473,3 +473,34 @@ def test_a_token_younger_than_the_history_beside_it_counts_no_start_twice(tmp_pa
         assert _deliver(server, store, tmp_path / "rows-warm", run_id, 132, later, replay=True) == stored
     finally:
         assert server.terminate() == 0
+
+
+@pytest.mark.parametrize("repeat", ["none", "same-bytes", "another-fact", "after-restart",
+                                    "another-fact-after-restart"])
+def test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start(tmp_path, repeat):
+    """One folder's manifest, already counted, arrives again from a sender the server has not seen. It adds
+    no start, and it is no news of who is sending: the next manifest without the start identity is merged as
+    if the repeat had not come. Before, the repeat's sender and reading replaced what the server remembered
+    of the last publication, and the other folder's second start was counted as two."""
+    store, run_id = tmp_path / "store", f"repeat-{repeat}"
+    server = _server(store)
+    try:
+        first = _folder_manifest(tmp_path / "one", run_id, [("Y", 1)], keys=1, identified=True)
+        _deliver(server, store, tmp_path / "rows-0", run_id, 100, first)
+        second = _folder_manifest(tmp_path / "two", run_id, [("X", 2)], keys=1)
+        stored = _deliver(server, store, tmp_path / "rows-1", run_id, 200, second)
+        assert _groups(json.loads(stored[2])) == ([("Y", 1, 1), ("X", 2, 1)], 0)
+        if "after-restart" in repeat:
+            assert server.terminate() == 0
+            server = _server(store)
+        if "another-fact" in repeat:
+            again = _deliver(server, store, tmp_path / "rows-2", run_id, 300, {**first, "name": "renamed"})
+            assert _groups(json.loads(again[2])) == ([("Y", 1, 1), ("X", 2, 1)], 0)
+            assert json.loads(again[2])["name"] == "renamed"
+        elif repeat != "none":
+            assert _deliver(server, store, tmp_path / "rows-2", run_id, 300, first) == stored
+        third = _folder_manifest(tmp_path / "two", run_id, [("X", 3)], keys=1)
+        after = _deliver(server, store, tmp_path / "rows-3", run_id, 400, third)
+        assert _groups(json.loads(after[2])) == ([("Y", 1, 1), ("X", 2, 2)], 0)
+    finally:
+        assert server.terminate() == 0

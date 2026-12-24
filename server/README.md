@@ -57,8 +57,9 @@ are that record and no `origin_starts` is written. Only the server writes `origi
 arrives in a manifest is dropped, and no size limit removes it. The count of starts is exact when
 every folder of the run has had its own token since its first recorded start and the run has at
 most 16 folders. A manifest without the two keys, a copy of a folder that shares its token and a
-seventeenth folder are merged by settings and reading times, and the store can then show fewer
-starts than happened.
+seventeenth folder are merged by settings and reading times, and the count can then differ from
+what happened: fewer starts where one was not delivered, and it can be more, as when a manifest
+without the keys arrives late from a sender the store has not seen.
 
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their

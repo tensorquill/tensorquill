@@ -186,6 +186,32 @@ fn accounted(block: &Fields) -> u64 {
         .saturating_add(earlier.omitted)
 }
 
+/// The start identity of a manifest's numerical settings, with the hash and the text of the block,
+/// when the block shows a start and its number covers its history.
+fn identified(document: &Fields) -> Option<((String, u64), String, String)> {
+    let raw = document.get("numerical_settings")?;
+    let block: Fields = serde_json::from_str(raw.get()).ok()?;
+    let known = identity(&block).filter(|(_, number)| !start(&block).is_empty() && *number >= accounted(&block))?;
+    Some((known, history(raw.get())?, raw.get().to_owned()))
+}
+
+/// Whether `incoming` is the manifest of a start that the stored manifest has already counted for
+/// its folder: an older start, or the same start with the same history. Such a repeat adds no
+/// start and says nothing new about who is sending.
+pub(crate) fn repeats(previous: &[u8], incoming: &str) -> bool {
+    let counted_before = || {
+        let prior = super::sanitize(std::str::from_utf8(previous).ok()?)?;
+        let old: Fields = serde_json::from_str(&prior).ok()?;
+        let new: Fields = serde_json::from_str(incoming).ok()?;
+        let ((origin, number), hash, _) = identified(&new)?;
+        let folders = counted(&old).0;
+        let folder = folders.iter().find(|folder| folder.origin == origin)?;
+        let same = number == folder.start && folder.history == hash && old.contains_key("numerical_settings");
+        Some(number < folder.start || same)
+    };
+    counted_before().unwrap_or(false)
+}
+
 /// A short hash of a numerical settings block as JSON facts, whatever its spelling.
 fn history(block: &str) -> Option<String> {
     let mut value = Json::parse_manifest(block.as_bytes()).ok()?;
@@ -1007,11 +1033,7 @@ pub(crate) fn merge(
     // Only the server writes the table of counted starts. One that arrives is not read.
     let arrived = new.remove("origin_starts").is_some();
     let (mut folders, mut tabled) = counted(&old);
-    let sent = new.get("numerical_settings").and_then(|raw| {
-        let block: Fields = serde_json::from_str(raw.get()).ok()?;
-        let known = identity(&block).filter(|(_, number)| !start(&block).is_empty() && *number >= accounted(&block))?;
-        Some((known, history(raw.get())?, raw.get().to_owned()))
-    });
+    let sent = identified(&new);
     // An identified folder's document says how many starts it has recorded. What the store has
     // counted of that folder decides what is new, whoever delivers it and whenever. A document
     // whose number does not cover its own history is merged by its settings, and what the store
@@ -2758,6 +2780,41 @@ mod tests {
         let merged = merge("run-a", held.as_bytes(), &third, Some(true), None).unwrap();
         assert_eq!(table(&merged), table(&held));
         assert_eq!(table(&merged).as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn the_manifest_of_a_start_the_store_has_counted_is_a_repeat() {
+        let mut one = Folder::new(1, 8);
+        let first = one.start("Y", 1);
+        let second = one.start("Y", 2);
+        let third = one.start("Z", 3);
+        // The store holds the folder's second start, alone and then beside another folder's.
+        let mut own = Some(first.clone());
+        deliver(&mut own, &second);
+        let own = own.unwrap();
+        let other = unidentified(&Folder::new(2, 8).start("X", 4));
+        let shared = merge("run-a", own.as_bytes(), &other, Some(true), None).unwrap();
+        assert_eq!(shown(&shared), (vec![group("Y", 1, 2), group("X", 4, 1)], 0));
+        for store in [own, shared] {
+            let held = store.as_bytes();
+            assert!(super::repeats(held, &first), "an older start");
+            assert!(super::repeats(held, &second), "the start counted last");
+            assert!(!super::repeats(held, &third), "a newer start");
+            // The same number with another history is not the start the store counted.
+            let mut other = Folder::new(1, 8);
+            other.start("Q", 1);
+            assert!(!super::repeats(held, &other.start("Q", 2)));
+            // Nor is a manifest without the identity, one of a folder never counted, or one whose
+            // number does not cover its history.
+            assert!(!super::repeats(held, &unidentified(&second)));
+            assert!(!super::repeats(held, &Folder::new(3, 8).start("Y", 1)));
+            let mut short = Folder::new(1, 8);
+            short.start("Y", 1);
+            short.start("Y", 2);
+            short.number = 0;
+            assert!(!super::repeats(held, &short.start("Y", 3)));
+            assert!(!super::repeats(held, "not a manifest") && !super::repeats(b"not a manifest", &second));
+        }
     }
 
     #[test]

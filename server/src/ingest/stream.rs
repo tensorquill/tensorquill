@@ -566,8 +566,13 @@ impl Ingest {
         };
         let mut joined = true;
         let mut proven = None;
+        let mut unremembered = false;
         let clean = if let Some((digest, prior)) = last {
             let published = cached.pending.or(cached.confirmed);
+            // The manifest of a start the store has counted is no news of who is sending. It leaves
+            // what the server remembers of the last publication as it was. When it brings another
+            // fact, which changes the stored bytes, nothing of its sender or reading is remembered.
+            let repeat = crate::manifest::restart::repeats(&prior, &clean);
             let fresh = published.is_some_and(changed);
             let previous = published.and_then(|last| last.local);
             let Some(next) =
@@ -580,6 +585,9 @@ impl Ingest {
                 // A cancelled put or lost reply may have reached the store but missed the catalog.
                 if cached.confirmed.is_none() {
                     self.storage.offer_manifest(run_id, prior);
+                }
+                if repeat {
+                    return Ok(());
                 }
                 // A file replay cannot revoke the live sender and reading proved by these bytes.
                 cached.confirmed = Some(match published {
@@ -596,6 +604,7 @@ impl Ingest {
             proven = published.filter(|last| {
                 sender.is_none() && last.sender.is_some() && crate::manifest::restart::same_starts(&prior, &next)
             });
+            unremembered = repeat && proven.is_none();
             std::borrow::Cow::Owned(next)
         } else {
             // Only the server writes the table of counted starts.
@@ -608,7 +617,11 @@ impl Ingest {
         let copy = Reservation::take(&self.used, clean.len());
         let text = Bytes::from(clean.into_owned());
         let digest = sha256(&text);
-        cached.pending = Some(proven.map_or(receipt(digest, joined), |last| ManifestReceipt { digest, ..last }));
+        cached.pending = match proven {
+            Some(last) => Some(ManifestReceipt { digest, ..last }),
+            None if unremembered => None,
+            None => Some(receipt(digest, joined)),
+        };
         // The local store can finish a blocking rename even after its waiter is cancelled.
         // Keep the FIFO turn, rank pin and charge with the write until it settles.
         let storage = self.storage.clone();

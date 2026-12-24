@@ -17822,7 +17822,12 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
-        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact-after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[none]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[same-bytes]"
       ]
     },
     {
@@ -19980,7 +19985,12 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
-        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact-after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[none]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[same-bytes]"
       ]
     },
     {
@@ -21564,7 +21574,12 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
-        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact-after-restart]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[another-fact]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[none]",
+        "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start[same-bytes]"
       ]
     },
     {
