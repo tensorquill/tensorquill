@@ -31,7 +31,7 @@ def test_every_supported_execution_is_required(monkeypatch):
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
         "cpu-3.11-2.6": 15474, "cpu-3.14-2.15": 15657, "extras": 16373,
-        "server": 16565, "frameworks": 80, "olmo-core": 251, "trackers": 21, "torchtitan": 72}
+        "server": 16568, "frameworks": 80, "olmo-core": 251, "trackers": 21, "torchtitan": 72}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})
@@ -65,7 +65,7 @@ def test_only_reviewed_exceptions_and_collections_are_accepted(monkeypatch):
     assert case in check({case: rows}, collectors)
     rows[1]["outcome"] = "passed"
     assert case in check({case: rows}, collectors)
-    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18 + 263 + 3 + 28 + 6 + 3 + 44 + 348 + 123 + 69 + 30 + 12 + 12 + 3 + 21 + 3 + 9 + 3 + 3 + 3 + 6 + 3 + 3 + 9 + 12
+    assert sum(len(exceptions) for _, exceptions in coverage.inventory().values()) == 3713 + 74 + 18 + 263 + 3 + 28 + 6 + 3 + 44 + 348 + 123 + 69 + 30 + 12 + 12 + 3 + 21 + 3 + 9 + 3 + 3 + 3 + 6 + 3 + 3 + 9 + 12 + 9
 
 
 def test_the_gate_needs_every_coverage_job():

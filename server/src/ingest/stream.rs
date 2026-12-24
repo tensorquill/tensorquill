@@ -558,7 +558,13 @@ impl Ingest {
             return Ok(());
         }
         let local = crate::manifest::restart::LocalGroup::read(&clean);
-        let receipt = |digest| ManifestReceipt { sender, local, digest };
+        // A publication that made the store's current group or added to it has its start there.
+        let receipt = |digest, joined: bool| ManifestReceipt {
+            sender,
+            local: local.map(|group| if joined { group.joined() } else { group }),
+            digest,
+        };
+        let mut joined = true;
         let mut proven = None;
         let clean = if let Some((digest, prior)) = last {
             let published = cached.pending.or(cached.confirmed);
@@ -578,11 +584,12 @@ impl Ingest {
                 // A file replay cannot revoke the live sender and reading proved by these bytes.
                 cached.confirmed = Some(match published {
                     Some(last) if sender.is_none() && last.sender.is_some() => last,
-                    _ => receipt(digest),
+                    _ => receipt(digest, false),
                 });
                 cached.pending = None;
                 return Ok(());
             }
+            joined = !crate::manifest::restart::same_current(&prior, &next);
             cached.confirmed = published;
             // A file that changes other facts alone shows no start. The live sender and reading
             // that the stored starts prove stay with the new bytes.
@@ -601,7 +608,7 @@ impl Ingest {
         let copy = Reservation::take(&self.used, clean.len());
         let text = Bytes::from(clean.into_owned());
         let digest = sha256(&text);
-        cached.pending = Some(proven.map_or(receipt(digest), |last| ManifestReceipt { digest, ..last }));
+        cached.pending = Some(proven.map_or(receipt(digest, joined), |last| ManifestReceipt { digest, ..last }));
         // The local store can finish a blocking rename even after its waiter is cancelled.
         // Keep the FIFO turn, rank pin and charge with the write until it settles.
         let storage = self.storage.clone();

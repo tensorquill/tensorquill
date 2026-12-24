@@ -25,6 +25,9 @@ fn creation(fields: &Fields) -> Option<DateTime<FixedOffset>> {
 #[derive(Clone, Copy)]
 pub(crate) struct LocalGroup {
     first: DateTime<FixedOffset>,
+    /// Whether that publication put its start into the store's current group: it made the group
+    /// or added to it. One that left the stored group as it was has not shown that.
+    joined: bool,
 }
 
 impl LocalGroup {
@@ -33,7 +36,13 @@ impl LocalGroup {
         let block: Fields = serde_json::from_str(fields.get("numerical_settings")?.get()).ok()?;
         Some(Self {
             first: read_at(&block)?,
+            joined: false,
         })
+    }
+
+    /// The reading of a publication whose merge made the store's current group or added to it.
+    pub(crate) fn joined(self) -> Self {
+        Self { joined: true, ..self }
     }
 }
 
@@ -631,13 +640,14 @@ impl History {
                         Position::Held(a) if matches[a] => {
                             let old = &self.entries[a];
                             // A cached reading that an earlier group with these settings shows
-                            // is that group's, and says nothing about the current one.
+                            // is that group's, and says nothing about the current one, unless
+                            // its publication put its start into the current one.
                             let known = |g: &LocalGroup| {
                                 self.entries[..a]
                                     .iter()
                                     .any(|e| same_settings(e, old) && read_at(e) == Some(g.first))
                             };
-                            let previous = local.filter(|g| Some(i) == current && !known(g));
+                            let previous = local.filter(|g| Some(i) == current && (g.joined || !known(g)));
                             let needed = merged_count(old, group, 0, previous, false);
                             let extra = needed.saturating_sub(start_count(old));
                             (count.saturating_sub(extra), usize::from(!distinct_readings(old, group)))
@@ -691,8 +701,14 @@ impl History {
         // kept from the store since the last of them is not known to precede it.
         let mut between = false;
         // Omissions of the sender passed over before the current observation.
-        // One the store already counts can be the same one.
+        // One the store already counts can be the same one. A document does not
+        // say whether its omissions precede or follow its first earlier observation.
+        // Where the store shows its current observation alone, behind a count, and
+        // the sender shows that observation first, the sender's count may precede it
+        // as well.
         let mut spare = 0;
+        let lone = self.current && self.entries.len() == 1;
+        let mut first = None;
         while j < m {
             match steps[i][j] {
                 Step::Keep => {
@@ -710,7 +726,7 @@ impl History {
                         ));
                         inserted = true;
                         between = false;
-                    } else if current.is_some_and(|at| i <= at) {
+                    } else if current.is_some_and(|at| i <= at || (lone && first == Some(at))) {
                         spare += 1;
                     }
                     j += 1;
@@ -740,6 +756,9 @@ impl History {
                         }
                     }
                     between &= sent[j] == Position::Gap && held[i] == Position::Gap;
+                    if sent[j] == Position::Held(0) {
+                        first = Some(through);
+                    }
                     i = through + 1;
                     j += 1;
                 }
@@ -789,6 +808,8 @@ impl History {
     /// group with the first reading of the folder's group it belongs to. Starts in groups the
     /// folder left out add to the count of groups left out: all of the folder's when every one
     /// of its hidden starts is new, else one. The group that follows them stays a group of its own.
+    /// A document does not say whether the groups it left out came before or after its first
+    /// earlier group, so of that group only the starts that are new in either order are taken.
     fn append(&mut self, recent: History, before: Fields, latest: &mut Fields, fresh: u64, number: u64) {
         let shown = recent.entries.iter().map(start_count);
         let hidden = number.checked_sub(shown.fold(start_count(latest), u64::saturating_add));
@@ -889,6 +910,20 @@ pub(crate) fn same_starts(previous: &[u8], next: &str) -> bool {
     }
 }
 
+/// Whether two documents show the same current group of numerical settings: its settings, its
+/// first reading and its starts.
+pub(crate) fn same_current(previous: &[u8], next: &str) -> bool {
+    let current = |text: &str| block(&serde_json::from_str(text).ok()?);
+    let previous = std::str::from_utf8(previous).ok().and_then(current);
+    match (previous, current(next)) {
+        (Some(old), Some(new)) => {
+            same_settings(&old, &new) && read_at(&old) == read_at(&new) && start_count(&old) == start_count(&new)
+        }
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 // The Value size check alone may count a shorter floating-point spelling in place
 // of a large integer. Whitespace between tokens does not consume the compact budget.
 pub(crate) fn fits(text: &str) -> bool {
@@ -925,6 +960,11 @@ enum Delivery {
     Repeat,
     /// The newest starts are new: how many, and the folder's number.
     Newer(u64, u64),
+    /// A later document of the one folder whose own document the store holds, counted as `Newer`.
+    /// When it says that it left groups out, it is that folder's own account of the same starts
+    /// and the new ones, and replaces the stored history. One that left nothing out gives the
+    /// same history counted as `Newer`, and a block the folder replaced as too large shows none.
+    Own(u64, u64),
 }
 
 pub(crate) fn merge(
@@ -961,6 +1001,7 @@ pub(crate) fn merge(
     let mut delivery = Delivery::Unidentified;
     if let Some(((origin, number), hash, _)) = &sent {
         let room = folders.len() < ORIGINS_MAX;
+        let own = !tabled && folders.len() == 1;
         match folders.iter_mut().find(|folder| folder.origin == *origin) {
             // The document of an older start: nothing in it is news.
             Some(folder) if *number < folder.start => return Some(previous.to_owned()),
@@ -970,7 +1011,10 @@ pub(crate) fn merge(
                 }
             }
             Some(folder) => {
-                delivery = Delivery::Newer(*number - folder.start, *number);
+                delivery = match own {
+                    true => Delivery::Own(*number - folder.start, *number),
+                    false => Delivery::Newer(*number - folder.start, *number),
+                };
                 (folder.start, folder.history) = (*number, hash.clone());
             }
             None if room => {
@@ -1063,11 +1107,15 @@ pub(crate) fn merge(
                 before = starts.entries.pop()?;
             }
 
-            if let Delivery::Newer(fresh, number) = delivery {
-                starts.append(recent, before, latest, fresh, number);
-            } else {
-                let fresh = changed_sender == Some(true) || (moved && !current.is_empty());
-                starts.reconcile(recent, before, latest, local, fresh);
+            match delivery {
+                Delivery::Own(..) if recent.omitted > 0 => starts = recent,
+                Delivery::Own(fresh, number) | Delivery::Newer(fresh, number) => {
+                    starts.append(recent, before, latest, fresh, number)
+                }
+                _ => {
+                    let fresh = changed_sender == Some(true) || (moved && !current.is_empty());
+                    starts.reconcile(recent, before, latest, local, fresh);
+                }
             }
             if gap
                 || earlier
@@ -2737,6 +2785,196 @@ mod tests {
             }
         }
         assert!(exact > 150, "{exact}");
+    }
+
+    #[test]
+    fn a_count_before_the_only_start_the_store_shows_is_the_count_after_it_at_the_sender() {
+        let folder = |groups: &[(&'static str, u8, u64)], omitted| {
+            let folder = Folder {
+                origin: None,
+                number: 0,
+                groups: groups.to_vec(),
+                omitted,
+                keep: 8,
+            };
+            folder.document("probe")
+        };
+        // A folder that cannot keep its first group beside its second shows the second alone
+        // behind a count. A start later the second is its only earlier group, beside that count.
+        let mut store = folder(&[("Y", 2, 1)], 1);
+        for document in [
+            folder(&[("Y", 2, 1), ("Z", 3, 1)], 1),
+            folder(&[("Y", 2, 1), ("Z", 3, 1), ("W", 4, 1)], 1),
+            folder(&[("Y", 2, 1), ("Z", 3, 1), ("W", 4, 2)], 1),
+        ] {
+            let cached = super::LocalGroup::read(&store);
+            for (changed, local) in [
+                (Some(true), cached),
+                (Some(true), None),
+                (Some(false), cached),
+                (Some(false), None),
+                (None, None),
+            ] {
+                // The store is the folder's own history, and the same document again changes nothing.
+                let merged = merge("run-a", store.as_bytes(), &document, changed, local).unwrap();
+                assert_eq!(merged, document, "{changed:?}");
+                let own = super::LocalGroup::read(&document);
+                for (changed, local) in [(Some(false), own), (Some(false), None), (None, None)] {
+                    let again = merge("run-a", merged.as_bytes(), &document, changed, local).unwrap();
+                    assert_eq!(again, merged, "again {changed:?}");
+                }
+            }
+            store = document;
+        }
+        // The sender's list may be longer: a start in between was never delivered.
+        let held = folder(&[("Y", 2, 1)], 1);
+        let longer = folder(&[("Y", 2, 1), ("Z", 3, 1), ("V", 4, 1), ("W", 5, 2)], 1);
+        for (changed, local) in [(Some(true), None), (Some(false), None), (None, None)] {
+            assert_eq!(
+                merge("run-a", held.as_bytes(), &longer, changed, local).unwrap(),
+                longer
+            );
+        }
+        // A sender that left out more than the store counts adds the difference.
+        let held = folder(&[("Y", 2, 1)], 1);
+        let more = folder(&[("Y", 2, 1), ("Z", 3, 1)], 3);
+        let merged = merge("run-a", held.as_bytes(), &more, Some(true), None).unwrap();
+        assert_eq!(shown(&merged), (vec![group("Y", 2, 1), group("Z", 3, 1)], 3));
+        // A store that shows a list of its own keeps its count where the list says, and the
+        // sender's count after the shared start is another one.
+        let held = folder(&[("P", 1, 1), ("Y", 2, 1)], 1);
+        let next = folder(&[("Y", 2, 1), ("Z", 3, 1)], 1);
+        let merged = merge("run-a", held.as_bytes(), &next, Some(true), None).unwrap();
+        assert_eq!(
+            shown(&merged),
+            (vec![group("P", 1, 1), group("Y", 2, 1), group("Z", 3, 1)], 2)
+        );
+    }
+
+    #[test]
+    fn a_reading_whose_publication_joined_the_current_group_proves_its_start_there() {
+        let folder = |groups: &[(&'static str, u8, u64)]| {
+            let folder = Folder {
+                origin: None,
+                number: 0,
+                groups: groups.to_vec(),
+                omitted: 0,
+                keep: 8,
+            };
+            folder.document("probe")
+        };
+        // One folder opened the current group and another folder's start joined it. The first
+        // folder's next document shows two starts of its own there: three in all.
+        let before = folder(&[("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 1)]);
+        let held = folder(&[("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2)]);
+        let last = super::LocalGroup::read(&folder(&[("Y", 1, 1), ("X", 2, 3)])).unwrap();
+        let incoming = folder(&[("Y", 3, 1), ("X", 5, 2), ("Z", 8, 1)]);
+        let (y, x) = (group("Y", 1, 1), group("X", 2, 2));
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), Some(last.joined())).unwrap();
+        assert_eq!(
+            shown(&merged),
+            (
+                vec![
+                    y.clone(),
+                    x.clone(),
+                    group("Y", 3, 1),
+                    group("X", 5, 3),
+                    group("Z", 8, 1)
+                ],
+                0
+            )
+        );
+        for (changed, local) in [
+            (Some(false), super::LocalGroup::read(&incoming)),
+            (Some(false), None),
+            (None, None),
+        ] {
+            assert_eq!(
+                merge("run-a", merged.as_bytes(), &incoming, changed, local).unwrap(),
+                merged
+            );
+        }
+        // The same reading from a publication that left the current group as it was says nothing of it.
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), Some(last)).unwrap();
+        assert_eq!(
+            shown(&merged),
+            (vec![y, x, group("Y", 3, 1), group("X", 5, 2), group("Z", 8, 1)], 0)
+        );
+        // A publication joined the current group when that group is not what it was.
+        assert!(super::same_current(held.as_bytes(), &held));
+        assert!(!super::same_current(before.as_bytes(), &held));
+        assert!(!super::same_current(held.as_bytes(), &incoming));
+        assert!(!super::same_current(b"{}", &held) && super::same_current(b"{}", "{}"));
+    }
+
+    #[test]
+    fn a_later_document_of_the_one_folder_the_store_holds_replaces_its_history() {
+        let folder = |number, groups: &[(&'static str, u8, u64)], omitted| {
+            let folder = Folder {
+                origin: Some(format!("{:032x}", 1)),
+                number,
+                groups: groups.to_vec(),
+                omitted,
+                keep: 8,
+            };
+            folder.document("probe")
+        };
+        // The folder could not keep A beside Y. It shows Y alone behind a count, then as its only
+        // earlier group beside that count.
+        let first = folder(1, &[("A", 1, 1)], 0);
+        let second = folder(2, &[("Y", 2, 1)], 1);
+        let third = folder(3, &[("Y", 2, 1), ("Z", 3, 1)], 1);
+        // With every start delivered, and with the second one never delivered, the store is the
+        // folder's own document: the start in its earlier group is shown, not counted as left out.
+        let fifth = folder(5, &[("Y", 2, 1), ("Z", 3, 1), ("W", 4, 2)], 1);
+        for path in [
+            vec![&first, &second, &third],
+            vec![&first, &third],
+            vec![&first, &fifth],
+        ] {
+            let mut store = None;
+            for document in path {
+                assert_eq!(deliver(&mut store, document), *document);
+            }
+        }
+        // A block the folder replaced as too large shows no group and no count. It does not replace
+        // what the store shows of that folder.
+        let mut replaced: Value = serde_json::from_str(&third).unwrap();
+        replaced["numerical_settings"] = json!({"read_at":"init", "origin":format!("{:032x}", 1), "origin_start":3,
+            "not_read":"settings exceeded the manifest size limit"});
+        let merged = merge("run-a", first.as_bytes(), &replaced.to_string(), Some(true), None).unwrap();
+        let merged: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            merged["numerical_settings"]["earlier_starts"][0]["settings"]["mode"]["value"],
+            json!("A"),
+            "{merged}"
+        );
+        // Beside another folder's start the store's history is not that folder's own. The document
+        // does not say whether the group it left out came before its earlier group or after it,
+        // so of that group only the starts new in either order are shown, and one group is counted.
+        let mut store = Some(Folder::new(2, 8).start("Q", 0));
+        deliver(&mut store, &first);
+        assert_eq!(
+            shown(&deliver(&mut store, &third)),
+            (vec![group("Q", 0, 1), group("A", 1, 1), group("Z", 3, 1)], 1)
+        );
+        // So it is when another folder's start, or a delivery without an identity, came in between:
+        // the stored block is the store's from then on, and the later document does not replace it.
+        let other = Folder::new(2, 8).start("Q", 2);
+        for identified in [true, false] {
+            let mut store = None;
+            let own = deliver(&mut store, &first);
+            let between = match identified {
+                true => deliver(&mut store, &other),
+                false => merge("run-a", own.as_bytes(), &unidentified(&other), Some(true), None).unwrap(),
+            };
+            store = Some(between);
+            assert_eq!(
+                shown(&deliver(&mut store, &third)),
+                (vec![group("A", 1, 1), group("Q", 2, 1), group("Z", 3, 1)], 1),
+                "{identified}"
+            );
+        }
     }
 
     #[test]

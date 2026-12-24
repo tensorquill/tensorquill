@@ -384,3 +384,66 @@ def test_identified_folders_that_left_groups_out_are_counted_once(tmp_path):
         assert _deliver(server, store, tmp_path / "rows-10", "bare", 577, other, replay=True) == joined
     finally:
         assert server.terminate() == 0
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tmp_path, identified):
+    """One folder whose first two groups do not fit together under the byte budget shows the second alone
+    behind a count, then as its only earlier group beside that count. That is one group left out, on
+    whichever side of the group shown, so the store is the folder's own history after every start, with
+    the start identity and without it, across a server restart, and a repeat changes no byte."""
+    store, run_id, folder = tmp_path / "store", "one-folder", tmp_path / "folder"
+    # Each start: its settings, how many of them, and whether the server restarts first.
+    history = (("1", 21, False), ("2", 19, False), (9, 1, False), ("4", 1, False), ("4", 1, True))
+    attempts = (910, 132, 577, 244, 803)
+    shown = []
+    server = _server(store)
+    try:
+        for index, (value, keys, cold) in enumerate(history):
+            document = _folder_manifest(folder, run_id, [(value, index + 1)], keys, identified)
+            if cold:
+                assert server.terminate() == 0
+                server = _server(store)
+            stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempts[index], document)
+            shown.append(_groups(document))
+            assert _groups(json.loads(stored[2])) == shown[-1]
+        assert shown[1:] == [([("2", 2, 1)], 1), ([("2", 2, 1), ("9", 3, 1)], 1),
+                             ([("2", 2, 1), ("9", 3, 1), ("4", 4, 1)], 1),
+                             ([("2", 2, 1), ("9", 3, 1), ("4", 4, 2)], 1)]
+        assert _deliver(server, store, tmp_path / "rows-warm", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
+
+
+def test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own(tmp_path):
+    """Two folders take turns on one running server and leave nothing out. The last sender's start joined
+    the store's current group, so the two starts of that group in the next sender's document are beside
+    it, and every start that happened is shown."""
+    store, run_id = tmp_path / "store", "joined"
+    # Each start: its folder, its settings, and whether it is sent.
+    history = (("b", "Y", True), ("b", "X", True), ("a", "Y", False), ("b", "X", True), ("a", "X", True),
+               ("b", "X", True), ("a", "X", False), ("a", "Z", True))
+    attempts = (910, 132, 577, 244, 803, 361, 695, 428)
+    shown = []
+    server = _server(store)
+    try:
+        for index, (folder, value, live) in enumerate(history):
+            document = _folder_manifest(tmp_path / folder, run_id, [(value, index + 1)], keys=1)
+            if live:
+                stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempts[index], document)
+                shown.append(_groups(json.loads(stored[2])))
+        assert shown[-2] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2)], 0)
+        assert shown[-1] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 3), ("Z", 8, 1)], 0)
+        assert _deliver(server, store, tmp_path / "rows-warm", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
