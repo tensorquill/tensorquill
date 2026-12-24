@@ -82,7 +82,12 @@ def _reading(source, entry, missing, **context):
     return fact
 
 
-def limitation(value):
+def _config_key_aliases(value):
+    # Sanitization numbers collisions in insertion order.
+    return {key for key in value if re.fullmatch(r"<redacted:key>#[0-9]+", key)}
+
+
+def limitation(value, ledger=None):
     """Only a complete fingerprint stands for a truncated value. Never compare privacy placeholders."""
     if isinstance(value, str):
         return _CUT if value.startswith("<cut:") or value == "<truncated>" else _manifest._REDACTIONS.get(value)
@@ -97,9 +102,15 @@ def limitation(value):
             return _CUT
         if reason := next((why for key in value if (why := _unsafe_name(key))), None):
             return reason
-        value = list(value.values())
-    if isinstance(value, list):
-        return next((why for item in value if (why := limitation(item))), None)
+    if isinstance(value, (dict, list)):
+        children = value.values() if isinstance(value, dict) else value
+        if reason := next((why for item in children if (why := limitation(item, ledger))), None):
+            return reason
+        if isinstance(value, dict) and _config_key_aliases(value):
+            # The same alias can follow stripping user info or a signed query.
+            counts = (ledger or {}).get("counts", {})
+            reasons = [k for k in ("redacted_credential", "redacted_signed_url") if counts.get(k)]
+            return reasons[0] if len(reasons) == 1 and any("://" in k for k in value) else _OLDER
     return None
 
 
@@ -131,10 +142,11 @@ def _omissions(summary, ledger):
             else:
                 visit({name: event})
     for key, value in summary["config"].get("value", {}).items():
-        why = limitation(value)
+        why = limitation(value, ledger)
         if why or _object(value).get("_tq_truncated") is True:
+            state = "unavailable" if why == _OLDER else "redacted" if why and why.startswith("redacted_") else "declared"
             items.append({"source": f"manifest.config.{key}", "scope": "attempt", "reason_code": why or _CUT,
-                          "state": "redacted" if why and why.startswith("redacted_") else "declared"})
+                          "state": state})
     for reason, count in ledger.get("counts", {}).items():
         items.append({"source": "manifest", "scope": "attempt", "count": count,
                       "reason_code": reason if reason.startswith("redacted_") else _CUT, "category": reason})

@@ -108,6 +108,26 @@ def test_setup_distinguishes_observed_declared_redacted_and_truncated_values(tmp
     reasons = {item["reason_code"] for item in left["omissions_and_redactions"]}
     assert {"redacted_credential", "redacted_private_path", "redacted_signed_url", "field_truncated_size_limit"} <= reasons
 
+    # A hidden child cannot decide a comparison or hide a difference we can see beside it.
+    cut = "<cut: a dict nested past the 32 levels kept>"
+    partial = {"_tq_truncated": True, "type": "list", "len": 1000}
+    local_run(tmp_path, "nested", config={"shape": {"child": cut}, "layers": [{"width": False, "data": cut}],
+                                         "hidden": ["/home/PRIVATE"], "unknown": partial, "same_cut": [cut]})
+    local_run(tmp_path, "scalar", config={"shape": 2, "layers": [{"width": 0, "data": partial}],
+                                         "hidden": [2], "unknown": 2, "same_cut": [cut]})
+    local_run(tmp_path, "opaque", config={"shape": cut, "layers": [{"width": cut, "data": 2}],
+                                         "hidden": [cut], "unknown": cut, "same_cut": [partial]})
+    result = tq.compare_runs("nested", "scalar", "opaque", source=tmp_path)
+    setup = result["setup"]
+    assert {d["field"]: list(d["values"]) for d in setup["differs"]} == {
+        "config.layers": ["A", "B"], "config.shape": ["A", "B"]}
+    assert setup["config_keys_same"] == []
+    assert setup["not_comparable"]["config.shape"] == {
+        "A": "field_truncated_size_limit", "C": "field_truncated_size_limit"}
+    assert setup["not_comparable"]["config.hidden"]["A"] == "redacted_private_path"
+    assert "config.shape not fully comparable in A" in result["summary"]
+    assert "PRIVATE" not in json.dumps(result)
+
     # A third run's hidden fields cannot erase a comparison of two public readings.
     for index, path in enumerate(("org/a", "org/b", "/home/PRIVATE")):
         local_run(tmp_path, f"wide{index}", config={"vocab": "v" * 30000, "seed": 0, "lr": index, "model": path},
@@ -122,6 +142,56 @@ def test_setup_distinguishes_observed_declared_redacted_and_truncated_values(tmp
     assert "PRIVATE" not in json.dumps(setup)
 
     from tensorquill import compare, manifest
+
+    # Only stable keys can identify a child. Two signed URLs may collapse to the same public name.
+    url = "https://store/object"
+    a, b = url + "?sig=a", url + "?sig=b"
+    for i, run in enumerate(("first", "second")):
+        signed = {a: 1, b: 2} if not i else {b: 2, a: 1}
+        config = manifest.clean_config({
+            "widths": {"path": "/home/PRIVATE", "sizes": [64, 128][:i + 1]},
+            "items": ["/home/PRIVATE"] + [1] * i,
+            "model": {"path": "/home/PRIVATE", "settings": {"width": 32, **({"alpha": 1} if i else {})}},
+            "renamed": {"path": "/home/PRIVATE", ("depth" if i else "width"): 32},
+            "text": {"path": "/home/PRIVATE", "name": "x" if i else "x" * 600},
+            "collision": {"path": "/home/PRIVATE", **signed},
+            "aliases": {url: 0, **signed},
+            "sibling": {"size": 42 + i, **signed},
+        })
+        local_run(tmp_path, run, config=config)
+    setup = tq.compare_runs("first", "second", source=tmp_path)["setup"]
+    assert {d["field"] for d in setup["differs"]} == {
+        "config.widths", "config.items", "config.model", "config.renamed", "config.text", "config.sibling"}
+    assert setup["config_keys_same"] == []
+    for key in config:
+        assert set(setup["not_comparable"]["config." + key]) == {"A", "B"}
+    assert setup["not_comparable"]["config.aliases"] == {"A": "not_recorded_older_sdk", "B": "not_recorded_older_sdk"}
+    assert "?sig=" not in json.dumps(setup) and "PRIVATE" not in json.dumps(setup)
+
+    # The dictionary still records how many entries it holds when a secret value is hidden.
+    local_run(tmp_path, "large", config=manifest.clean_config({"net": {str(i): "x" * 450 for i in range(50)}}))
+    local_run(tmp_path, "small", config={"net": {"width": 32, "password": "PRIVATE"}})
+    setup = tq.compare_runs("large", "small", source=tmp_path)["setup"]
+    assert [d["field"] for d in setup["differs"]] == ["config.net"]
+    assert setup["not_comparable"]["config.net"] == {"B": "redacted_credential"}
+    assert "PRIVATE" not in json.dumps(setup)
+
+    # The public endpoints survive, but the collision marker alone cannot say why a URL was shortened.
+    user, other = "https://alice@store/object", "https://bob@store/object"
+    for keys, reason in (((a, b), "redacted_signed_url"), ((user, other), "redacted_credential"),
+                         ((a, user), "not_recorded_older_sdk")):
+        for run in ("train", "eval"):
+            net = {keys[0]: 1, keys[1]: 2, "https://store/" + run: 4}
+            doc = manifest.build_manifest(run_id=run, project="default", run_id_source="explicit", name=run,
+                                          config={"net": net})
+            local_run(tmp_path, run, config=doc["config"], omissions_and_redactions=doc["omissions_and_redactions"])
+        setup = tq.compare_runs("train", "eval", source=tmp_path)["setup"]
+        assert [d["field"] for d in setup["differs"]] == ["config.net"]
+        assert setup["not_comparable"]["config.net"] == {"A": reason, "B": reason}
+        for facts in setup["provenance"].values():
+            assert [item["reason_code"] for item in facts["omissions_and_redactions"]
+                    if item["source"] == "manifest.config.net"] == [reason]
+        assert not any(text in json.dumps(setup) for text in ("?sig=", "alice@", "bob@"))
 
     # Rebudgeting a previously sanitized subtree cannot issue a new fingerprint of a hidden value.
     for run in ("one", "two"):

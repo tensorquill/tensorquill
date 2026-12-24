@@ -1030,6 +1030,51 @@ def _compare_rank_settings(opened: list[Mapping[str, Any]], labels: list[str]) -
     return found
 
 
+def _partial_config_changes(values: dict[str, Any]) -> set[str]:
+    """Find runs that disagree at a recorded position. A gap says nothing about that position's value."""
+    kinds, leaves, children = {}, {}, {}
+    lengths, names = {}, {}
+    for label, value in values.items():
+        if isinstance(value, list):
+            lengths[label] = len(value)
+            items = enumerate(value)
+        elif isinstance(value, dict) and "_tq_redacted" not in value and "_tq_truncated" not in value:
+            aliases = _ev_provenance._config_key_aliases(value)
+            if not aliases:
+                lengths[label] = len(value)
+            names[label] = frozenset(k for k in value if k not in aliases and not _ev_provenance._unsafe_name(k))
+            # A collision preserves the public endpoints but obscures which value belongs to each.
+            items = ((k, value[k]) for k in names[label] if not aliases or "://" not in k)
+        else:
+            if _ev_provenance.limitation(value):
+                continue
+            # A complete fingerprint and a literal can disagree on type or length without another hash.
+            if isinstance(value, dict):
+                kinds[label], lengths[label] = value["type"], value["len"]
+            else:
+                kinds[label] = type(value).__name__
+                if isinstance(value, str):
+                    lengths[label] = len(value)
+            leaves.setdefault(type(value), {})[label] = value
+            continue
+        kinds[label] = type(value).__name__
+        for key, item in items:
+            children.setdefault(key, {})[label] = item
+    if len(set(kinds.values())) > 1:
+        return set(kinds)
+    changed = set()
+    for facts in (lengths, names):
+        if len(set(facts.values())) > 1:
+            changed.update(facts)
+    for group in leaves.values():
+        if _differ(list(group.values())):
+            changed.update(group)
+    for group in children.values():
+        if len(group) > 1:
+            changed.update(_partial_config_changes(group))
+    return changed
+
+
 def compare_setup(opened: list[Mapping[str, Any]], labels: list[str]) -> dict[str, Any]:
     known = [(label, run["manifest"]) for label, run in zip(labels, opened) if isinstance(run.get("manifest"), Mapping)]
     differs: list[dict[str, Any]] = []
@@ -1105,18 +1150,22 @@ def compare_setup(opened: list[Mapping[str, Any]], labels: list[str]) -> dict[st
         field = f"config.{key}"
         values = {label: config.get(key) for label, config in configs.items()}
         missing = [label for label, config in configs.items() if key not in config]
-        gaps = {label: why for label, value in values.items() if (why := _ev_provenance.limitation(value))}
+        gaps = {label: why for label, value in values.items()
+                if (why := _ev_provenance.limitation(value, provenance[label]["manifest_ledger"]))}
+        conflicts = set()
+        if gaps:
+            conflicts = _partial_config_changes({label: config[key] for label, config in configs.items() if key in config})
         for label in missing:
             omitted = provenance[label]["manifest_ledger"].get("counts", {}).get("keys_omitted")
             gaps[label] = "field_truncated_size_limit" if omitted else "not_declared"
         if gaps:
             unavailable[field] = gaps
         values = {label: value for label, value in values.items()
-                  if label not in gaps or gaps[label] == "not_declared"}
+                  if label in conflicts or label not in gaps or gaps[label] == "not_declared"}
         missing = [label for label in missing if label in values]
         if len(values) < 2 or len(values) == len(missing):
             continue
-        if missing or _differ(list(values.values())):
+        if conflicts or missing or _differ(list(values.values())):
             differs.append({"field": field, "values": values, **({"not_set_in": missing} if missing else {})})
         else:
             same_config.append(key)
@@ -1831,7 +1880,12 @@ def summary_text(result: Mapping[str, Any]) -> str:
 
     setup = result["setup"]
     lines.append(f"1. Setup: {len(setup['differs'])} difference{'s' if len(setup['differs']) != 1 else ''}")
+    partial_config = set()
     for item in setup["differs"]:
+        field = item["field"]
+        if field.startswith("config.") and any(label in item["values"] and why != "not_declared"
+                                               for label, why in setup["not_comparable"].get(field, {}).items()):
+            partial_config.add(field)
         unread, cut = item.get("not_read_in") or {}, item.get("cut_from_length") or {}
         lines.append(f"   {item['field']}: " + ", ".join(
             f"{label} not read ({unread[label]})" if label in unread else
@@ -1841,7 +1895,8 @@ def summary_text(result: Mapping[str, Any]) -> str:
             for label, value in item["values"].items()))
     for field, gaps in setup["not_comparable"].items():
         if field.startswith("config.") or field in ("python_version", "role", "readers", "git", "dataset"):
-            lines.append(f"   {field} not comparable in " + ", ".join(f"{k} ({v})" for k, v in gaps.items()))
+            limit = "not fully comparable" if field in partial_config else "not comparable"
+            lines.append(f"   {field} {limit} in " + ", ".join(f"{k} ({v})" for k, v in gaps.items()))
     for label, facts in setup["provenance"].items():
         datasets = facts["datasets"]
         for event in datasets.get("value", ()):
