@@ -34,8 +34,10 @@ import sys
 import threading
 import unicodedata
 import warnings
-from collections.abc import Mapping
+from collections import OrderedDict, UserDict, defaultdict
+from collections.abc import Iterator, Mapping
 from datetime import datetime, timezone
+from itertools import islice
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -575,10 +577,155 @@ def _value_type(value: Any) -> str:
 
 
 CONFIG_DEPTH = 32
+MAX_NODES = 2_048
+MAX_COLLECTION_ITEMS = 256
+MAX_KEY_JSON_BYTES = 128
+MAX_STR_JSON_BYTES = 512
+_CONFIG_BYTES = 20_480
+_LEDGER_REASONS = (*_REDACTIONS.values(), "redacted_signed_url", "field_truncated_size_limit",
+                   "keys_omitted", "tags_omitted", "setup_fields_omitted")
+_LEDGER_PATH = re.compile(r"config(?:\.[0-9]{1,10}){1,32}")
+
+
+def _nodes(value: Any) -> int:
+    if type(value) is dict:
+        value = value.values()
+    elif type(value) is not list:
+        return 1
+    return 1 + sum(_nodes(item) for item in value)
+
+
+class _TooLarge(Exception):
+    """The rest of this subtree is outside the traversal allowance."""
+
+
+def _collection(value: Any) -> bool:
+    return _is_mapping(value) or issubclass(type(value), (list, tuple))
+
+
+def _config_chunks(value: Any) -> Iterator[bytes]:
+    encoder = json.JSONEncoder(ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    for chunk in encoder.iterencode(value):
+        yield chunk.encode("utf-8")
+
+
+def _fingerprint(value: Any) -> str:
+    digest = hashlib.sha256()
+    for chunk in _config_chunks(value):
+        digest.update(chunk)
+    return digest.hexdigest()[:16]
+
+
+def _truncated(value: Any, *, complete: bool = False) -> dict[str, Any]:
+    if issubclass(type(value), int):
+        return {"_tq_truncated": True, "type": "int"}
+    kind = "str" if issubclass(type(value), str) else "dict" if _is_mapping(value) else "list"
+    marker: dict[str, Any] = {"_tq_truncated": True, "type": kind, "len": len(value)}
+    if complete:
+        marker["sha256"] = _fingerprint(value)
+    return marker
+
+
+class _ConfigBudget:
+    """Only for new configurations. Older manifests must remain readable at their original depth."""
+
+    def __init__(self, counts: dict[str, int], paths: list[str]) -> None:
+        self.counts = counts
+        self.paths = paths
+        self.positions: dict[str, int] = {}
+        self.complete: set[str] = set()
+        self.remaining = MAX_NODES - 1
+        self.share = 0
+
+    def note_truncation(self) -> None:
+        reason = "field_truncated_size_limit"
+        self.counts[reason] = self.counts.get(reason, 0) + 1
+
+    def truncate(self, value: Any, *, complete: bool = False) -> dict[str, Any]:
+        self.note_truncation()
+        return _truncated(value, complete=complete)
+
+    def omit(self, count: int = 1) -> None:
+        if count:
+            self.counts["keys_omitted"] = self.counts.get("keys_omitted", 0) + count
+
+    def sample(self, position: int | None) -> None:
+        # Use positions in the supplied mapping. A key itself may contain sensitive text.
+        if position is not None and len(self.paths) < 32:
+            self.paths.append(f"config.{position}")
+
+    def entries(self, config: Mapping[Any, Any]) -> list[tuple[Any, Any]]:
+        size = len(config)
+        table = config.data if type(config) is UserDict else config
+        wide = size > self.remaining and type(table) in (dict, OrderedDict, defaultdict)
+        entries = list(islice(config.items(), self.remaining - 2 if wide else self.remaining))
+        self.positions = {key: i for i, (key, _) in enumerate(entries) if type(key) is str}
+        # The two reserved dictionary lookups have no known ordinal. Use dict.get
+        # directly so a missing option never invokes a default factory.
+        if wide:
+            missing = object()
+            for key in ("lr", "seed"):
+                if key not in self.positions:
+                    value = dict.get(table, key, missing)
+                    if value is not missing:
+                        entries.append((key, value))
+        self.omit(max(0, size - len(entries)))
+        scalars = []
+        subtrees = []
+        for key, item in entries:
+            (subtrees if _collection(item) else scalars).append((key, item))
+        def priority(pair: tuple[Any, Any]) -> int:
+            if type(pair[0]) is str and pair[0] in ("lr", "seed"):
+                return 0
+            return 1 if type(pair[1]) in (int, float, bool) else 2
+
+        scalars.sort(key=priority)
+        self.share = 0 if wide else (self.remaining - len(entries)) // max(1, len(subtrees))
+        return scalars + subtrees
+
+    def fit(self, config: dict[str, Any]) -> dict[str, Any]:
+        kept = {}
+        size = 2  # braces
+        nodes = 1
+        for key, item in config.items():
+            overhead = _block_bytes(key) + 1 + bool(kept)
+            try:
+                cost = overhead + _block_bytes(item)
+                count = _nodes(item)
+            except ValueError:
+                # Keep the Python integer but charge the marker's bytes and nodes.
+                marker = _truncated(item)
+                cost = overhead + _block_bytes(marker)
+                count = _nodes(marker)
+            if ((size + cost > _CONFIG_BYTES or nodes + count > MAX_NODES)
+                    and key in self.complete and len(kept) < MAX_COLLECTION_ITEMS):
+                item = self.truncate(item, complete=True)
+                self.sample(self.positions.get(key))
+                cost = overhead + _block_bytes(item)
+                count = _nodes(item)
+            if len(kept) >= MAX_COLLECTION_ITEMS or size + cost > _CONFIG_BYTES or nodes + count > MAX_NODES:
+                self.omit()
+                self.sample(self.positions.get(key))
+                continue
+            size += cost
+            nodes += count
+            kept[key] = item
+        return kept
+
+    def children(self, value: Any) -> Any:
+        if len(value) > min(MAX_COLLECTION_ITEMS, self.remaining):
+            raise _TooLarge
+        items = value.items() if _is_mapping(value) else value
+        for index, item in enumerate(items):
+            if index >= MAX_COLLECTION_ITEMS or self.remaining <= 0:
+                raise _TooLarge
+            self.remaining -= 1
+            yield item
 
 
 def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut: list[str] | None = None,
-           counts: dict[str, int] | None = None, limit: int = CONFIG_DEPTH) -> Any:
+           counts: dict[str, int] | None = None, limit: int = CONFIG_DEPTH,
+           budget: _ConfigBudget | None = None) -> Any:
     """A config value with private keys and values masked. Keep scalar types (a
     number that is not finite as its text), lists and dictionaries of those, anything else
     as its text. `depth` is the level `value` sits at (the config's own dictionary is 1): a dictionary or list at a
@@ -590,8 +737,28 @@ def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut:
         # sanitized file unreadable. A text marker needs no additional level.
         if depth > DEPTH_LIMIT:
             return _metadata_text(value, counts)
-        return _config_text(value, counts)
+        text = _config_text(value, counts)
+        if budget and isinstance(text, str) and (
+                len(text) > MAX_STR_JSON_BYTES or _block_bytes(text) > MAX_STR_JSON_BYTES):
+            return budget.truncate(text, complete=text == str.__str__(value))
+        return text
     if value is None or issubclass(type(value), int):
+        if value is not None and int.bit_length(value) > 1023:
+            # serde_json rejects numbers outside its floating-point range before
+            # preserving the raw text. Ordinary wide seeds remain exact.
+            if budget and depth > 2:
+                return budget.truncate(value)
+            try:
+                _block_bytes(value)
+            except ValueError:
+                if budget:
+                    return value  # The direct Python build keeps this top-level scalar.
+                if counts is not None:
+                    reason = "field_truncated_size_limit"
+                    counts[reason] = counts.get(reason, 0) + 1
+                return _truncated(value)
+            if budget:
+                return budget.truncate(value)
         return value
     if issubclass(type(value), float):
         return value if math.isfinite(value) else float.__repr__(value)
@@ -600,6 +767,8 @@ def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut:
         if id(value) in above:
             if cut is not None:
                 cut.append("itself")
+            if budget:
+                budget.note_truncation()
             return f"<cut: holds a {_value_type(value)} it is inside>"
         if depth > limit:
             # A scalar at the last level can become a one-field marker on the first pass.
@@ -609,14 +778,26 @@ def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut:
                     return {"_tq_redacted": reason}
             if cut is not None:
                 cut.append("deep")
+            if budget:
+                budget.note_truncation()
             return f"<cut: a {_value_type(value)} nested past the {limit} levels kept>"
         inside = above | {id(value)}
         if mapping:
             result = {}
             renamed = []
-            for key, item in value.items():
+            items = value.items() if budget is None else (
+                budget.entries(value) if depth == 1 else budget.children(value))
+            for key, item in items:
+                before = sum(budget.counts.values()) if budget and depth == 1 else 0
                 raw = _metadata_string(key)
-                safe = _metadata_text(raw, counts)
+                oversized = budget and (len(raw) > MAX_KEY_JSON_BYTES or _block_bytes(raw) > MAX_KEY_JSON_BYTES)
+                safe = raw if oversized else _metadata_text(raw, counts)
+                if oversized or (budget and safe != raw and _block_bytes(safe) > MAX_KEY_JSON_BYTES):
+                    if depth > 1:
+                        raise _TooLarge
+                    budget.omit()
+                    budget.sample(budget.positions.get(raw))
+                    continue
                 if safe != raw and safe in _REDACTIONS:
                     kept = safe if depth >= DEPTH_LIMIT else {"_tq_redacted": _REDACTIONS[safe]}
                 elif _secret_key(safe) and item is not None:
@@ -624,7 +805,23 @@ def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut:
                     if counts is not None and not (type(item) is type(kept) and item == kept):
                         counts["redacted_credential"] = counts.get("redacted_credential", 0) + 1
                 else:
-                    kept = _plain(item, depth + 1, inside, cut, counts, limit)
+                    if budget is not None and depth == 1:
+                        budget.remaining = budget.share
+                    try:
+                        kept = _plain(item, depth + 1, inside, cut, counts, limit, budget)
+                    except _TooLarge:
+                        if depth != 1:
+                            raise
+                        kept = budget.truncate(item)
+                if budget and depth == 1:
+                    changed = sum(budget.counts.values()) > before
+                    if _collection(item) and sum(map(len, _config_chunks(kept))) > _CONFIG_BYTES:
+                        kept = budget.truncate(kept, complete=not changed)
+                        changed = True
+                    if changed:
+                        budget.sample(budget.positions.get(raw))
+                    elif _collection(item):
+                        budget.complete.add(safe)
                 if safe == raw:
                     result[safe] = kept
                 else:
@@ -638,9 +835,13 @@ def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut:
                     candidate = f"{base}#{suffixes[base]}"
                 result[candidate] = kept
             return result
-        return [_plain(v, depth + 1, inside, cut, counts, limit) for v in value]
+        values = value if budget is None else budget.children(value)
+        return [_plain(v, depth + 1, inside, cut, counts, limit, budget) for v in values]
     try:
-        return _config_text(_metadata_string(value), counts)
+        text = _config_text(_metadata_string(value), counts)
+        if budget and isinstance(text, str) and _block_bytes(text) > MAX_STR_JSON_BYTES:
+            return budget.truncate(text)
+        return text
     except Exception:  # noqa: BLE001  a config value's own __str__
         return f"<{_value_type(value)}>"
 
@@ -659,15 +860,19 @@ def check_metadata(tags: Any, config: Any) -> None:
         raise ValueError(f"tags must be a list of strings, not {type(tags).__name__}")
 
 
-def clean_config(config: Any, *, counts: dict[str, int] | None = None) -> dict[str, Any]:
+def clean_config(config: Any, *, counts: dict[str, int] | None = None,
+                 paths: list[str] | None = None) -> dict[str, Any]:
     """`config` as the manifest keeps it (`_plain`): nested at most `CONFIG_DEPTH` levels, with one warning, never an
     error, when something was cut."""
     if config is None:
         return {}
     check_metadata(None, config)
     cut: list[str] = []
+    if counts is None:
+        counts = {}
     try:
-        cleaned = _plain(config, 1, frozenset(), cut, counts)
+        budget = _ConfigBudget(counts, paths if paths is not None else [])
+        cleaned = budget.fit(_plain(config, 1, frozenset(), cut, counts, budget=budget))
     except Exception:  # noqa: BLE001  a mapping may fail while being inspected
         _say("TensorQuill could not read the run config and left it out.", stacklevel=3)
         return {}
@@ -679,19 +884,72 @@ def clean_config(config: Any, *, counts: dict[str, int] | None = None) -> dict[s
     return cleaned
 
 
+def _cut_json(text: str, limit: int) -> str:
+    """Largest prefix fitting a UTF-8 JSON string, including escapes and both quotes."""
+    text = text[:limit - 2]
+    if _block_bytes(text) <= limit:
+        return text
+    low, high = 0, len(text)
+    while high - low > 1:
+        middle = (low + high) // 2
+        if _block_bytes(text[:middle]) <= limit:
+            low = middle
+        else:
+            high = middle
+    return text[:low]
+
+
+def _setup_prefix(safe: str, limit: int) -> str:
+    """A clipped label must pass the same privacy check when read back."""
+    kept = _cut_json(safe, limit)
+    if kept != safe:
+        # A partial URL or path can look private even though the full label was safe.
+        while kept and sanitize_text(kept) != kept:
+            kept = kept[:-1]
+    return kept
+
+
+def _label(text: str, counts: dict[str, int] | None, limit: int) -> str:
+    safe = _metadata_text(text, counts)
+    kept = _setup_prefix(safe, limit)
+    if kept != safe and counts is not None:
+        counts["field_truncated_size_limit"] = counts.get("field_truncated_size_limit", 0) + 1
+    return kept
+
+
 def clean_tags(tags: Any, *, counts: dict[str, int] | None = None) -> list[str]:
     if tags is None:
         return []
     if issubclass(type(tags), str):
-        return [_metadata_text(tags, counts)]
+        return [_label(tags, counts, 64)]
     check_metadata(tags, None)
     try:
-        def label(tag: Any) -> str:
-            if _is_mapping(tag) or issubclass(type(tag), (list, tuple)):
-                tag = _plain(tag, counts=counts)
-            return _metadata_text(_metadata_string(tag), counts)
-
-        return [label(tag) for tag in tags]
+        result: list[str] = []
+        size = 2
+        for tag in tags:
+            if len(result) == 32:
+                break
+            if _collection(tag):
+                budget = _ConfigBudget(counts if counts is not None else {}, [])
+                try:
+                    tag = _plain(tag, depth=2, counts=counts, budget=budget)
+                except _TooLarge:
+                    tag = "<truncated>"
+            text = _label(_metadata_string(tag), counts, 64)
+            size += _block_bytes(text) + bool(result)
+            if size > 1024:
+                break
+            result.append(text)
+        else:
+            return result
+        if counts is not None:
+            # For a one-shot iterable only the first skipped tag is known.
+            try:
+                omitted = 1 if isinstance(tags, Iterator) else max(1, len(tags) - len(result))
+            except Exception:  # noqa: BLE001  length can be unavailable even for an iterable
+                omitted = 1
+            counts["tags_omitted"] = counts.get("tags_omitted", 0) + omitted
+        return result
     except Exception:  # noqa: BLE001  a tag or the iterator may fail
         _say("TensorQuill could not read the run tags and left them out.", stacklevel=3)
         return []
@@ -706,8 +964,8 @@ def _versions() -> tuple[str | None, str | None]:
 NUMERICAL_SETTINGS_KEY = "numerical_settings"
 PINNED_FLUSH_KEY = "pinned_flush"
 NOT_RECORDED = "the run manifest was written before TensorQuill recorded the run's numerical settings"
-SETTING_TEXT_MAX = 256
-_ERROR_TEXT_MAX = 200
+SETTING_TEXT_MAX = 190  # ASCII characters between the two JSON quotes.
+_ERROR_TEXT_MAX = 192
 _TORCH_SETTINGS: tuple[tuple[str, tuple[str, ...], bool], ...] = (
     ("torch.are_deterministic_algorithms_enabled()", ("are_deterministic_algorithms_enabled",), True),
     ("torch.is_deterministic_algorithms_warn_only_enabled()", ("is_deterministic_algorithms_warn_only_enabled",), True),
@@ -722,10 +980,10 @@ _ENV_SETTINGS = ("CUBLAS_WORKSPACE_CONFIG", "CUDA_DEVICE_MAX_CONNECTIONS")
 
 
 def _cut(text: str, limit: int) -> str:
-    return text if len(text) <= limit else text[:limit]
+    return _cut_json(text, limit)
 
 
-def _setting_value(value: Any) -> dict[str, Any]:
+def _setting_value(value: Any, *, bound: bool = True) -> dict[str, Any]:
     """A setting's value as the manifest keeps it: plain JSON as it is, anything else as its
     text, and a text longer than `SETTING_TEXT_MAX` cut, with its length."""
     if value is None or isinstance(value, (bool, int)):
@@ -737,8 +995,12 @@ def _setting_value(value: Any) -> dict[str, Any]:
             value = str(value)
         except Exception:  # noqa: BLE001  a value's own __str__
             value = f"<{type(value).__name__}>"
-    if len(value) > SETTING_TEXT_MAX:
-        return {"value": value[:SETTING_TEXT_MAX], "cut_from_length": len(value)}
+    if not bound:
+        # Setup is scrubbed as a block before retaining any prefix or length.
+        return {"value": value}
+    short = _cut_json(value, SETTING_TEXT_MAX + 2)
+    if short != value:
+        return {"value": short, "cut_from_length": len(value)}
     return {"value": value}
 
 
@@ -756,15 +1018,16 @@ def _read_one(read: Any, keep_warning: bool = True) -> dict[str, Any]:
             return _setting_value(read())
         with warnings.catch_warnings(record=True) as caught:
             warnings.simplefilter("always")
-            entry = _setting_value(read())
+            entry = _setting_value(read(), bound=False)
         if caught:
             first = caught[0]
-            entry["warning"] = _cut(f"{first.category.__name__}: {first.message}", _ERROR_TEXT_MAX)
+            entry["warning"] = f"{first.category.__name__}: {first.message}"
         return entry
     except _Missing as missing:
-        return {"not_read": str(missing)}
+        message = str(missing)
     except Exception as error:  # noqa: BLE001  a read that raises is recorded, never raised
-        return {"not_read": _cut(f"reading it raised {type(error).__name__}: {error}", _ERROR_TEXT_MAX)}
+        message = f"reading it raised {type(error).__name__}: {error}"
+    return {"not_read": message if keep_warning else _cut(message, _ERROR_TEXT_MAX)}
 
 
 def _tf32_from_fp32_precision(torch: Any, path: tuple[str, ...]) -> bool | None:
@@ -851,13 +1114,13 @@ def observation_settings(device_name: Any = None) -> dict[str, Any]:
         return {"not_read": {"not_read": _cut(f"reading them raised {type(error).__name__}: {error}", _ERROR_TEXT_MAX)}}
 
 
-def numerical_settings_block() -> dict[str, Any]:
+def numerical_settings_block(*, counts: dict[str, int] | None = None) -> dict[str, Any]:
     """The manifest's `numerical_settings`: each setting as this process has it now. Never raises."""
     try:
-        return _read_numerical_settings()
+        return _bounded_start(_setup_value(_read_numerical_settings(), counts))
     except Exception as error:  # noqa: BLE001  nothing here may stop a run
-        return {"read_at": "init", "not_read": _cut(f"reading them raised {type(error).__name__}: {error}",
-                                                     _ERROR_TEXT_MAX)}
+        reason = _metadata_text(f"reading them raised {type(error).__name__}: {error}", counts)
+        return {"read_at": "init", "not_read": _setup_prefix(reason, _ERROR_TEXT_MAX)}
 
 
 def numerical_settings(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
@@ -870,7 +1133,7 @@ def numerical_settings(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
     block = manifest.get(NUMERICAL_SETTINGS_KEY)
     if not isinstance(block, Mapping):
         return {"recorded": False, "why": NOT_RECORDED}
-    return {"recorded": True, **block}
+    return {"recorded": True, **_setup_value(dict(block), None)}
 
 
 EARLIER_STARTS_MAX = 8
@@ -886,8 +1149,8 @@ def _comparable(block: Mapping[str, Any]) -> Any:
              for name, entry in settings.items() if isinstance(entry, Mapping)}, block.get("not_read"))
 
 
-def _block_bytes(block: Mapping[str, Any]) -> int:
-    return len(json.dumps(block, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8"))
+def _block_bytes(block: Any) -> int:
+    return len(json.dumps(block, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8", "replace"))
 
 
 def merge_numerical_settings(earlier: Mapping[str, Any], document: Mapping[str, Any]) -> dict[str, Any]:
@@ -936,6 +1199,187 @@ def merge_numerical_settings(earlier: Mapping[str, Any], document: Mapping[str, 
     return document
 
 
+_SETUP_FIELDS = ("readers", "capture", "numerical_settings", "hardware", "earlier_attempts", "sdk_version",
+                 "torch_version", "python_version", "run_id_source", "versions", "git", "distributed")
+
+
+def _setup_value(value: Any, counts: dict[str, int] | None) -> Any:
+    """Setup uses schema keys and typed observations. Redact labels as text, even in history."""
+    if isinstance(value, str):
+        return _metadata_text(value, counts)
+    if isinstance(value, (list, tuple)):
+        return [_setup_value(item, counts) for item in value]
+    if _is_mapping(value):
+        result = {k: _setup_value(v, counts) for k, v in value.items()}
+        if isinstance(value.get("value"), str) and result["value"] != value["value"]:
+            result.pop("cut_from_length", None)
+        return result
+    return value
+
+
+def _bounded_entries(entries: dict[str, Any]) -> dict[str, Any]:
+    result = {}
+    for key, entry in entries.items():
+        if isinstance(entry, dict):
+            entry = dict(entry)
+            for name, value in tuple(entry.items()):
+                if isinstance(value, str):
+                    entry[name] = _setup_prefix(value, 192)
+                    if name == "value" and value != entry[name]:
+                        entry.setdefault("cut_from_length", len(value))
+            if key == "memory_per_device_bytes" and isinstance(entry.get("value"), list):
+                devices = entry["value"]
+                if len(devices) > HARDWARE_DEVICES_MAX:
+                    entry["devices_left_out"] = len(devices) - HARDWARE_DEVICES_MAX
+                    entry["value"] = devices[:HARDWARE_DEVICES_MAX]
+        elif isinstance(entry, str):
+            entry = _setup_prefix(entry, 192)
+        result[key] = entry
+    return result
+
+
+def _bounded_start(block: dict[str, Any]) -> dict[str, Any]:
+    result = dict(block)
+    if isinstance(result.get("not_read"), str):
+        result["not_read"] = _setup_prefix(result["not_read"], 192)
+    if isinstance(result.get("settings"), dict):
+        result["settings"] = _bounded_entries(result["settings"])
+    return result
+
+
+_ATTEMPT_BYTES = 6_144
+_ATTEMPT_FIELDS = ("attempt", "created_at", "sdk_version", "torch_version", "python_version", "world_size")
+
+
+def _bounded_attempt(entry: dict[str, Any]) -> dict[str, Any]:
+    result = dict(entry)
+    for field in _ATTEMPT_FIELDS:
+        if isinstance(result.get(field), str):
+            result[field] = _setup_prefix(result[field], 192)
+    if isinstance(result.get("hardware"), dict):
+        result["hardware"] = _bounded_entries(result["hardware"])
+    return result
+
+
+def _compact_endpoint(entry: dict[str, Any]) -> dict[str, Any]:
+    # If even the two endpoints together overflow, give each half the array.
+    # Keep version drift and actual observations ahead of source annotations.
+    result = {k: entry[k] for k in _ATTEMPT_FIELDS if k in entry and _block_bytes(entry[k]) <= 192}
+    hardware = entry.get("hardware")
+    if isinstance(hardware, dict):
+        kept = result["hardware"] = {}
+        for key in ("accelerator", "runtime_version", "device_type", "device_count", "platform", "machine",
+                    "cpu_count", "memory_per_device_bytes"):
+            if key not in hardware:
+                continue
+            fact = hardware[key]
+            if isinstance(fact, dict):
+                fact = {k: v for k, v in fact.items() if k not in ("source", "note")}
+            kept[key] = fact
+            if _block_bytes(result) > (_ATTEMPT_BYTES - 3) // 2:
+                del kept[key]
+    return result
+
+
+def _trim_history(block: dict[str, Any], key: str, limit: int) -> int:
+    if not isinstance(block.get(key), list):
+        return 0
+    items = block[key] = list(block[key])
+    omitted = key + "_left_out"
+    if len(items) > EARLIER_STARTS_MAX:
+        block[omitted] = block.get(omitted, 0) + len(items) - EARLIER_STARTS_MAX
+        del items[1:1 - EARLIER_STARTS_MAX]
+    shortened = 0
+    if key == "earlier_attempts":
+        for i, entry in enumerate(items):
+            if isinstance(entry, dict):
+                items[i] = _bounded_attempt(entry)
+                shortened += items[i] != entry
+    while _block_bytes(block if key == "earlier_starts" else items) > limit:
+        if len(items) < 3:
+            if key == "earlier_attempts":
+                block[key] = [_compact_endpoint(entry) for entry in items if isinstance(entry, dict)]
+                shortened += 1
+            break
+        del items[1]
+        block[omitted] = block.get(omitted, 0) + 1
+    return shortened
+
+
+def _count_unsampled(ledger: dict[str, Any]) -> None:
+    if "sample_paths" in ledger or "additional_paths_omitted" in ledger:
+        missing = sum(ledger["counts"].values()) - len(ledger.get("sample_paths", ()))
+        ledger["additional_paths_omitted"] = min(2**64 - 1, max(0, missing))
+
+
+def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
+    """Check setup again after attaching readers and after combining earlier starts."""
+    omitted = 0
+    for key in ("sdk_version", "torch_version", "python_version", "created_at", "run_id_source"):
+        if isinstance(document.get(key), str) and _block_bytes(document[key]) > 192:
+            document[key] = _setup_prefix(document[key], 192)
+            omitted += 1
+    for key, limit in (("git", 1024), ("versions", 2048), ("distributed", 1024), ("capture", 768)):
+        if key in document and _block_bytes(document[key]) > limit:
+            block = dict(document[key]) if isinstance(document[key], dict) else {}
+            while _block_bytes(block) > limit:
+                del block[max(block, key=lambda k: _block_bytes(block[k]))]
+            document[key] = block
+            omitted += 1
+    if isinstance(document.get("readers"), dict):
+        ledger = document.get("omissions_and_redactions", {"counts": {}})
+        names_by_family = _setup_value(document["readers"], ledger["counts"])
+        if ledger["counts"]:
+            _count_unsampled(ledger)
+            document["omissions_and_redactions"] = ledger
+        readers: dict[str, list[str]] = {}
+        for family, names in names_by_family.items():
+            if not isinstance(names, list):
+                continue
+            kept = [name for name in names[:16] if isinstance(name, str) and _block_bytes(name) <= 64]
+            while kept and _block_bytes({**readers, family: kept}) > 768:
+                kept.pop()
+            if kept or (not names and _block_bytes({**readers, family: []}) <= 768):
+                readers[family] = kept
+            omitted += len(names) - len(kept)
+        document["readers"] = readers
+    if isinstance(document.get(HARDWARE_KEY), dict):
+        hardware = _bounded_entries(document[HARDWARE_KEY])
+        if _block_bytes(hardware) > 3072:
+            for entry in hardware.values():
+                if isinstance(entry, dict):
+                    entry.pop("source", None)
+            omitted += 1
+        if _block_bytes(hardware) > 3072:
+            hardware = {"read_at": "init", "not_read": "hardware exceeded the manifest size limit"}
+        document[HARDWARE_KEY] = hardware
+    if isinstance(document.get(NUMERICAL_SETTINGS_KEY), dict):
+        block = _bounded_start(document[NUMERICAL_SETTINGS_KEY])
+        if isinstance(block.get("earlier_starts"), list):
+            block["earlier_starts"] = [_bounded_start(s) for s in block["earlier_starts"] if isinstance(s, dict)]
+        _trim_history(block, "earlier_starts", NUMERICAL_SETTINGS_MAX_BYTES)
+        if _block_bytes(block) > NUMERICAL_SETTINGS_MAX_BYTES:
+            block = {"read_at": "init", "not_read": "settings exceeded the manifest size limit"}
+            omitted += 1
+        document[NUMERICAL_SETTINGS_KEY] = block
+    omitted += _trim_history(document, "earlier_attempts", _ATTEMPT_BYTES)
+    # An unknown extension belongs to the final size check, not the core budget.
+    core = {k: document[k] for k in (
+        "schema_version", "project", "name", "run_id", "run_id_source", "group", "tags", "tags_omitted",
+        "created_at", "world_size", "sdk_version", "torch_version", "python_version", "pinned_flush",
+        "role", "capture", "readers") if k in document}
+    for key in ("capture", "readers"):
+        if key in core and _block_bytes(core) > 4500:
+            del document[key], core[key]
+            omitted += 1
+    if omitted:
+        ledger = document.setdefault("omissions_and_redactions", {"counts": {}})
+        counts = ledger["counts"]
+        counts["setup_fields_omitted"] = counts.get("setup_fields_omitted", 0) + omitted
+        _count_unsampled(ledger)
+    return document
+
+
 def build_manifest(
     *,
     run_id: str | None,
@@ -963,10 +1407,11 @@ def build_manifest(
     if counts is None:
         counts = {}
     project = _project_label(project, counts)
-    name = _metadata_text(name, counts) if name is not None else None
-    config = clean_config(config, counts=counts)
+    name = _label(name, counts, 256) if name is not None else None
+    paths: list[str] = []
+    config = clean_config(config, counts=counts, paths=paths)
     tags = clean_tags(tags, counts=counts)
-    group = _metadata_text(group, counts) if group is not None else None
+    group = _label(group, counts, 256) if group is not None else None
     role = _metadata_text(role, counts) if role is not None else None
     sdk_version, torch_version = _versions()
     created_at = created_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -979,26 +1424,31 @@ def build_manifest(
         "tags": list(tags or ()),
         "created_at": created_at,
         "world_size": world_size,
-        "sdk_version": sdk_version,
-        "torch_version": torch_version,
-        "run_id_source": run_id_source,
+        "sdk_version": _setup_value(sdk_version, counts),
+        "torch_version": _setup_value(torch_version, counts),
+        "run_id_source": _setup_value(run_id_source, counts),
         "config": dict(config or {}),
-        NUMERICAL_SETTINGS_KEY: {**numerical_settings_block(), "read_at_utc": created_at, "starts": 1},
+        NUMERICAL_SETTINGS_KEY: {**numerical_settings_block(counts=counts), "read_at_utc": created_at, "starts": 1},
     }
+    if hardware is not None:
+        document[HARDWARE_KEY] = _setup_value(dict(hardware), counts)
     if counts:
-        document["omissions_and_redactions"] = {"counts": counts}
+        ledger: dict[str, Any] = {"counts": counts}
+        if paths:
+            ledger.update(sample_paths=paths, additional_paths_omitted=sum(counts.values()) - len(paths))
+        document["omissions_and_redactions"] = ledger
+    if counts.get("tags_omitted"):
+        document["tags_omitted"] = counts["tags_omitted"]
     if pinned_flush is not None:
         document[PINNED_FLUSH_KEY] = bool(pinned_flush)
     if role is not None:
         document[ROLE_KEY] = role
-    if hardware is not None:
-        document[HARDWARE_KEY] = dict(hardware)
     try:
         text = json.dumps(document, ensure_ascii=False, default=str)
     except Exception:  # noqa: BLE001  nothing here may stop a run (a config integer past Python's digit limit)
-        return document
+        return _bound_setup(document)
     kept = re.sub("[\ud800-\udfff]", "-", text)
-    return document if kept == text else json.loads(kept)
+    return _bound_setup(document if kept == text else json.loads(kept))
 
 
 def pinned_flush_of(manifest: Mapping[str, Any] | None) -> bool | None:
@@ -1063,7 +1513,7 @@ def hardware_of(manifest: Mapping[str, Any] | None) -> dict[str, Any]:
     block = manifest.get(HARDWARE_KEY)
     if not isinstance(block, Mapping):
         return {"recorded": False, "why": HARDWARE_NOT_RECORDED}
-    return {"recorded": True, **block}
+    return {"recorded": True, **_setup_value(dict(block), None)}
 
 
 def _read_entry(read: Any, source: str) -> dict[str, Any]:
@@ -1073,11 +1523,11 @@ def _read_entry(read: Any, source: str) -> dict[str, Any]:
     try:
         value = read()
     except Exception as error:  # noqa: BLE001
-        return {"not_read": _cut(f"reading it raised {type(error).__name__}: {error}", _ERROR_TEXT_MAX)}
+        return {"not_read": f"reading it raised {type(error).__name__}: {error}"}
     if isinstance(value, list) and all(isinstance(v, int) and not isinstance(v, bool) for v in value):
         entry: dict[str, Any] = {"value": value}
     else:
-        entry = _setting_value(value)
+        entry = _setting_value(value, bound=False)
     entry["source"] = source
     return entry
 
@@ -1135,7 +1585,7 @@ def _device_reads(torch: Any, device: Any) -> dict[str, Any]:
     return {name: {"not_read": why} for name in names}
 
 
-def hardware_block(device: Any) -> dict[str, Any]:
+def hardware_block(device: Any, *, counts: dict[str, int] | None = None) -> dict[str, Any]:
     """The manifest's `hardware`, read once at `init` on the host: the device type the model is on (`device`, the
     session's buffers' device), the accelerator's name, the device count, each device's total memory and the
     runtime's version (`_device_reads`), and the CPU count (`os.cpu_count()`), the operating system and its release
@@ -1159,17 +1609,17 @@ def hardware_block(device: Any) -> dict[str, Any]:
             try:
                 block.update(_device_reads(torch, device))
             except Exception as error:  # noqa: BLE001
-                why = _cut(f"reading them raised {type(error).__name__}: {error}", _ERROR_TEXT_MAX)
+                why = f"reading them raised {type(error).__name__}: {error}"
                 block.update({name: {"not_read": why}
                               for name in ("accelerator", "device_count", "memory_per_device_bytes", "runtime_version")})
         block["cpu_count"] = _read_entry(os.cpu_count, "os.cpu_count()")
         block["platform"] = _read_entry(lambda: f"{platform.system()} {platform.release()}".strip(),
                                         "platform.system(), platform.release()")
         block["machine"] = _read_entry(platform.machine, "platform.machine()")
-        return block
+        return _bounded_entries(_setup_value(block, counts))
     except Exception as error:  # noqa: BLE001
-        return {"read_at": "init", "not_read": _cut(f"reading it raised {type(error).__name__}: {error}",
-                                                     _ERROR_TEXT_MAX)}
+        reason = _metadata_text(f"reading it raised {type(error).__name__}: {error}", counts)
+        return {"read_at": "init", "not_read": _setup_prefix(reason, _ERROR_TEXT_MAX)}
 
 
 def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -1179,13 +1629,15 @@ def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
     except Exception:  # noqa: BLE001  a supplied mapping can fail even before any field is read
         return None
     counts = {}
-    for key in ("name", "project", "role", "group", "tags", "config"):
+    for key in ("name", "project", "role", "group", "tags", "config", *_SETUP_FIELDS):
         if key not in document:
             continue
         value = document[key]
         # A readable older document can be deeper than a newly captured config.
         try:
-            if key == "tags" and issubclass(type(value), list):
+            if key in _SETUP_FIELDS:
+                document[key] = _setup_value(value, counts)
+            elif key == "tags" and issubclass(type(value), list):
                 document[key] = [_metadata_text(tag, counts) if issubclass(type(tag), str)
                                  else _plain(tag, depth=3, counts=counts, limit=DEPTH_LIMIT) for tag in value]
             elif key == "project" and issubclass(type(value), str):
@@ -1196,47 +1648,99 @@ def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
                 document[key] = _plain(value, depth=2, counts=counts, limit=DEPTH_LIMIT)
         except Exception:  # noqa: BLE001  a caller-supplied field may not be readable
             del document[key]
-    earlier = document.pop("omissions_and_redactions", None)
+    earlier = document.get("omissions_and_redactions")
     if type(earlier) is dict and type(earlier.get("counts")) is dict:
-        for reason in (*_REDACTIONS.values(), "redacted_signed_url"):
+        for reason in _LEDGER_REASONS:
             total = earlier["counts"].get(reason)
             if type(total) is int and 0 <= total < 2**64:
                 counts[reason] = min(2**64 - 1, total + counts.get(reason, 0))
     if counts:
-        document["omissions_and_redactions"] = {"counts": counts}
+        # New findings and restored counts must serialize in the same order on replay.
+        counts = {key: counts[key] for key in _LEDGER_REASONS if key in counts}
+        ledger: dict[str, Any] = {"counts": counts}
+        if type(earlier) is dict:
+            samples = earlier.get("sample_paths")
+            if type(samples) is list:
+                ledger["sample_paths"] = [s for s in samples[:32] if type(s) is str and len(s) <= 94
+                                          and _LEDGER_PATH.fullmatch(s)]
+            additional = earlier.get("additional_paths_omitted")
+            if type(additional) is int and 0 <= additional < 2**64:
+                ledger["additional_paths_omitted"] = additional
+            _count_unsampled(ledger)
+        document["omissions_and_redactions"] = ledger
+    else:
+        document.pop("omissions_and_redactions", None)
     return document
 
 
-def manifest_to_send(manifest: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
-    """The copy of the manifest that rides on a stream, and what was left out of it, if anything.
+def _fit_manifest(document: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None]:
+    """Last line of defense for future fields and unbounded legacy documents."""
+    _bound_setup(document)
+    try:
+        full = _block_bytes(document)
+    except ValueError:
+        # An integer beyond the interpreter's digit limit cannot go in JSON.
+        without = {**document, "config": {}, "config_left_out": True}
+        if _block_bytes(without) <= MANIFEST_SEND_BYTES:
+            return without, "the run config cannot be encoded as JSON, so the manifest has no config"
+        return None, "the run manifest cannot be encoded or sent"
+    if full <= MANIFEST_SEND_BYTES:
+        return document, None
 
-    The manifest travels inside a batch's metadata, so it must stay small: a `config` holding a
-    whole vocabulary would otherwise go with the first batch of every stream, and the server
-    would drop it on arrival. Over `MANIFEST_SEND_BYTES` the copy goes without its `config`
-    (marked `config_left_out`), so the store still has the project and the name; if it is
-    still too large it is not sent. The local file always has everything.
-    """
+    ledger = document.get("omissions_and_redactions", {})
+    samples = ledger.pop("sample_paths", [])
+    if samples:
+        _count_unsampled(ledger)
+        if _block_bytes(document) <= MANIFEST_SEND_BYTES:
+            return document, "the run manifest left out sample paths to fit the stream"
+
+    config = document.get("config")
+    # Keep the legacy fallback for unbounded configs. Only fingerprint complete,
+    # clean content that was small enough to inspect in full.
+    counts = ledger.get("counts", {})
+    incomplete = counts.get("keys_omitted") or any(k.startswith("redacted_") and v for k, v in counts.items())
+    if config and _block_bytes(config) <= _CONFIG_BYTES and not incomplete:
+        text = json.dumps(config, ensure_ascii=False)
+        if "_tq_" not in text and "<redacted:" not in text and "<cut:" not in text:
+            document["config_sha256"] = _fingerprint(config)
+    document.update(config={}, config_left_out=True)
+    for key in ("earlier_attempts", "earlier_starts"):
+        owner = document if key == "earlier_attempts" else document.get(NUMERICAL_SETTINGS_KEY)
+        if not isinstance(owner, dict) or not isinstance(owner.get(key), list):
+            continue
+        if owner is not document:
+            owner = document[NUMERICAL_SETTINGS_KEY] = dict(owner)
+        items = owner[key] = list(owner[key])
+        while len(items) > 2 and _block_bytes(document) > MANIFEST_SEND_BYTES:
+            del items[1]
+            owner[key + "_left_out"] = owner.get(key + "_left_out", 0) + 1
+    tags = document.get("tags")
+    if isinstance(tags, list) and _block_bytes(tags) <= 1024:
+        while tags and _block_bytes(document) > MANIFEST_SEND_BYTES:
+            tags.pop()
+            document["tags_omitted"] = document.get("tags_omitted", 0) + 1
+            ledger = document.setdefault("omissions_and_redactions", {"counts": {}})
+            ledger["counts"]["tags_omitted"] = document["tags_omitted"]
+            _count_unsampled(ledger)
+    size = _block_bytes(document)
+    if size <= MANIFEST_SEND_BYTES:
+        return document, (f"the run manifest is {full:,} bytes with its config, more than the {MANIFEST_SEND_BYTES:,} a "
+                          "stream carries, so the server's copy has the project and the name and no config")
+    return None, (f"the run manifest is {size:,} bytes even without its config, more than the "
+                  f"{MANIFEST_SEND_BYTES:,} a stream carries, so it is not sent and the server's store has no manifest "
+                  "for this run")
+
+
+def manifest_to_send(manifest: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
+    """The sanitized, bounded copy carried on the stream, with any last-resort omission warning."""
     if manifest is None:
         return None, None
-
-    def size(document: Mapping[str, Any]) -> int:
-        return len(json.dumps(document, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8"))
-
     whole = _safe_manifest(manifest)
     if whole is None:
         return None, "TensorQuill could not read the run manifest and did not send it."
     if not whole:
         return None, None
-    full = size(whole)
-    if full <= MANIFEST_SEND_BYTES:
-        return whole, None
-    without = {**whole, "config": {}, "config_left_out": True}
-    if size(without) <= MANIFEST_SEND_BYTES:
-        return without, (f"the run manifest is {full:,} bytes with its config, more than the {MANIFEST_SEND_BYTES:,} a "
-                         "stream carries, so the server's copy has the project and the name and no config")
-    return None, (f"the run manifest is {size(without):,} bytes even without its config, more than the "
-                  f"{MANIFEST_SEND_BYTES:,} a stream carries, so it is not sent and the server's store has no manifest "
-                  "for this run")
+    return _fit_manifest(whole)
 
 
 def _safe_run_id_component(run_id: str) -> str:
@@ -1277,10 +1781,14 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         if earlier and _text(earlier.get("created_at")) and earlier.get("run_id") == document.get("run_id"):
             document["created_at"] = earlier["created_at"]
         if earlier and earlier.get("run_id") == document.get("run_id"):
-            document = merge_numerical_settings(earlier, document)
+            document = merge_numerical_settings(_bound_setup(earlier), document)
         path.parent.mkdir(parents=True, exist_ok=True)
         scratch = process_scratch_path(path)
-        scratch.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+        document, _ = _fit_manifest(document)
+        if document is None:
+            _say("TensorQuill could not fit the run manifest and left it out.", stacklevel=4)
+            return False
+        scratch.write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         keep_private(scratch)
         os.replace(scratch, path)
         return True

@@ -754,7 +754,9 @@ async fn a_legacy_manifest_is_scrubbed_without_rounding_seeds_or_changing_identi
     let server = start(dir.path(), manual(), None).await;
     let manifest = r#"{"run_id":"run-a","name":"/Users/hidden","name":"safe","role":"Basic hidden",
         "omissions_and_redactions":{"counts":{"redacted_signed_url":1,"redacted_private_path":-1,
-            "redacted_unparseable_uri":1.5,"redacted_credential":true,"hidden":1},"examples":["/home/hidden"]},
+            "redacted_unparseable_uri":1.5,"redacted_credential":true,"hidden":1,"keys_omitted":15},
+            "examples":["/home/hidden"],"sample_paths":["config.3","config.hidden","/home/hidden","config.12"],
+            "additional_paths_omitted":13},
         "config":{"seed":22063635845461458547828473732655931990,"next":22063635845461458547828473732655931991,
         "password":"hidden","auth":{ "_tq_redacted" : "redacted_credential" },
         "deep":DEEP,
@@ -820,8 +822,9 @@ async fn a_legacy_manifest_is_scrubbed_without_rounding_seeds_or_changing_identi
     assert_eq!(
         saved["omissions_and_redactions"],
         json!({"counts":{
-            "redacted_credential": 5, "redacted_signed_url": 4, "redacted_private_path": 6, "redacted_unparseable_uri": 2
-        }})
+            "redacted_credential": 5, "redacted_signed_url": 4, "redacted_private_path": 6, "redacted_unparseable_uri": 2,
+            "keys_omitted": 15
+        }, "sample_paths":["config.3","config.12"], "additional_paths_omitted":30})
     );
 
     // A second sender can use different whitespace around a marker. Keep its bytes, with no extra counts.
@@ -849,6 +852,98 @@ async fn a_legacy_manifest_is_scrubbed_without_rounding_seeds_or_changing_identi
     put.send_meta(rows, &metadata.to_string()).await;
     put.finish().await;
     assert_eq!(stored_manifest(dir.path()).unwrap(), fixture["expected"]);
+
+    // Setup labels stay strings, including in earlier settings and hardware snapshots.
+    let setup = r#"{"run_id":"run-a","created_at":"2026-12-01T00:00:00Z","run_id_source":"Bearer hidden",
+        "readers":{"dataset":["/home/hidden/model","org/model"]},
+        "numerical_settings":{"settings":{"CUBLAS_WORKSPACE_CONFIG":{"cut_from_length":200,"value":"Bearer hidden"}},
+            "earlier_starts":[{"settings":{"CUBLAS_WORKSPACE_CONFIG":{"value":":4096:8"},"mode":{"not_read":"Basic hidden"}}}]},
+        "hardware":{"accelerator":{"value":"https://unit.test/device?sig=hidden","cut_from_length":201},
+            "model":{"value":"safe","cut_from_length":202},"memory_per_device_bytes":{"value":[22063635845461458547828473732655931992]}},
+        "earlier_attempts":[{"hardware":{"accelerator":"/mnt/hidden"},"sdk_version":"https://[hidden"}],
+        "capture":{"every":7,"token":false,"mode":"Bearer hidden"},
+        "sdk_version":"/tmp/hidden","torch_version":"https://[hidden","python_version":"Bearer hidden",
+        "versions":{"package":"https://unit.test/pkg?sig=hidden"},"git":{"remote":"https://unit.test/repo?sig=hidden"},
+        "distributed":{"backend":"/home/hidden","enabled":true},
+        "omissions_and_redactions":{"counts":{"keys_omitted":1},"sample_paths":["config.1"]}}"#;
+    let rows = proved(&batch(0, 15..20), 15, 20);
+    let metadata = v3_metadata(RUN, 0, 15, 20, 5).to_string();
+    let metadata = format!("{},\"run_manifest\":{setup}}}", metadata.strip_suffix('}').unwrap());
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata).await;
+    put.finish().await;
+    let stored = std::fs::read_to_string(dir.path().join("runs").join(RUN).join("run.json")).unwrap();
+    assert!(!stored.contains("hidden"));
+    assert!(stored.contains(r#""memory_per_device_bytes":{"value":[22063635845461458547828473732655931992]}"#));
+    let saved: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(saved["run_id"], RUN);
+    assert_eq!(saved["created_at"], "2026-12-01T00:00:00Z");
+    assert_eq!(saved["run_id_source"], "<redacted:credential>");
+    assert_eq!(
+        saved["readers"]["dataset"],
+        json!(["<redacted:private_path>", "org/model"])
+    );
+    assert_eq!(
+        saved["numerical_settings"],
+        json!({"settings":{"CUBLAS_WORKSPACE_CONFIG":{"value":"<redacted:credential>"}},
+            "earlier_starts":[{"settings":{"CUBLAS_WORKSPACE_CONFIG":{"value":":4096:8"},
+                "mode":{"not_read":"<redacted:credential>"}}}]})
+    );
+    assert_eq!(
+        saved["hardware"]["accelerator"],
+        json!({"value":"https://unit.test/device"})
+    );
+    assert_eq!(
+        saved["hardware"]["model"],
+        json!({"value":"safe","cut_from_length":202})
+    );
+    assert_eq!(
+        saved["earlier_attempts"],
+        json!([{"hardware":{"accelerator":"<redacted:private_path>"},
+        "sdk_version":"<redacted:unparseable_uri>"}])
+    );
+    assert_eq!(
+        saved["capture"],
+        json!({"every":7,"token":false,"mode":"<redacted:credential>"})
+    );
+    assert_eq!(saved["sdk_version"], "<redacted:private_path>");
+    assert_eq!(saved["torch_version"], "<redacted:unparseable_uri>");
+    assert_eq!(saved["python_version"], "<redacted:credential>");
+    assert_eq!(saved["versions"]["package"], "https://unit.test/pkg");
+    assert_eq!(saved["git"]["remote"], "https://unit.test/repo");
+    assert_eq!(
+        saved["distributed"],
+        json!({"backend":"<redacted:private_path>","enabled":true})
+    );
+    assert_eq!(
+        saved["omissions_and_redactions"],
+        json!({"counts":{"keys_omitted":1,
+        "redacted_credential":5,"redacted_private_path":4,"redacted_unparseable_uri":2,"redacted_signed_url":3},
+        "sample_paths":["config.1"],"additional_paths_omitted":14})
+    );
+
+    // Correct a stale total even when no other field changes. Keep an accurate ledger byte-exact.
+    let stale = concat!(
+        r#"{"run_id":"run-a","omissions_and_redactions":{"counts":{"redacted_credential":1,"setup_fields_omitted":1},"#,
+        r#""sample_paths":["config.0"],"additional_paths_omitted":0}}"#
+    );
+    let corrected = stale.replace(r#""additional_paths_omitted":0"#, r#""additional_paths_omitted":1"#);
+    let exact = r#"{"run_id":"run-a", "omissions_and_redactions":{
+        "counts":{"redacted_credential":18446744073709551615,"setup_fields_omitted":1},
+        "sample_paths":["config.0"],"additional_paths_omitted":18446744073709551615}}"#;
+    for (start, manifest, expected) in [(20, stale, corrected.as_str()), (25, exact, exact)] {
+        let end = start + 5;
+        let rows = proved(&batch(0, start..end), start, end);
+        let metadata = v3_metadata(RUN, 0, start, end, 5).to_string();
+        let metadata = format!("{},\"run_manifest\":{manifest}}}", metadata.strip_suffix('}').unwrap());
+        let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+        put.send_meta(rows, &metadata).await;
+        put.finish().await;
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("runs").join(RUN).join("run.json")).unwrap(),
+            expected
+        );
+    }
 }
 
 /// A config's integer past 64 bits (a 128-bit seed, as numpy's `SeedSequence().entropy` gives) is in `run.json` digit for

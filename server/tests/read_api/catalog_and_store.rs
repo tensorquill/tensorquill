@@ -195,6 +195,11 @@ async fn a_legacy_manifest_is_scrubbed_on_both_http_read_paths() {
         "runs/t/run.json",
         &json!({"run_id": "t", "omissions_and_redactions": {"counts": {}}}),
     );
+    put(
+        &root,
+        "runs/u/run.json",
+        &json!({"run_id": "u", "run_id_source": "Bearer hidden"}),
+    );
     let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
     let settings = CatalogConfig {
         setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
@@ -216,6 +221,14 @@ async fn a_legacy_manifest_is_scrubbed_on_both_http_read_paths() {
         let (status, detail) = get(address, "/v1/runs/t").await;
         assert_eq!(status, 200);
         assert_eq!(detail["manifest"], json!({"run_id": "t"}));
+        let (status, detail) = get(address, "/v1/runs/u").await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["run_id_source"], "<redacted:credential>");
+        assert_eq!(
+            detail["manifest"],
+            json!({"run_id":"u","run_id_source":"<redacted:credential>",
+                "omissions_and_redactions":{"counts":{"redacted_credential":1}}})
+        );
         let (status, detail) = get(address, "/v1/runs/s").await;
         assert_eq!(status, 200);
         let path = json!({"_tq_redacted": "redacted_private_path"});

@@ -154,13 +154,26 @@ def test_xc3_a_70_kb_config_streams_without_it_under_an_error_filter(tmp_path, m
         monkeypatch.setenv("TENSORQUILL_ENDPOINT", server.endpoint)
         path = train(tmp_path, folder="local", project="granite", name="wide", config=config)
         monkeypatch.delenv("TENSORQUILL_ENDPOINT")
+        assert store.steps() == [0, 1, 2, 3], "every record was streamed"
+        sent = store.batches[0][mf.METADATA_KEY]
+        assert sent == json.loads((tmp_path / "local" / "r.run.json").read_text())
+        assert sent["config"]["lr"] == 0.1 and sent["config"]["blob"]["_tq_truncated"]
+        # With an old unbounded local manifest, the sender must still warn safely.
+        from test_flight import append, fast_sender, record
+
+        old = tmp_path / "run-a.rank0.jsonl"
+        append(old, [record(i) for i in range(4)])
+        legacy = dict(run_id="run-a", project="granite", name="wide", config=config)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert fast_sender(old, server.endpoint, manifest=legacy).close()
+        sent = store.batches[-1][mf.METADATA_KEY]
+        assert (sent["project"], sent["name"], sent["config"], sent["config_left_out"]) == ("granite", "wide", {}, True)
+        assert legacy["config"] == config
     finally:
         server.stop()
     assert len(records(path)) == 4
-    assert store.steps() == [0, 1, 2, 3], "every record was streamed"
-    sent = store.batches[0][mf.METADATA_KEY]
-    assert (sent["project"], sent["name"], sent["config"], sent["config_left_out"]) == ("granite", "wide", {}, True)
-    assert json.loads((tmp_path / "local" / "r.run.json").read_text())["config"] == config
+    assert store.steps() == [0, 1, 2, 3] * 2
     assert said(caplog, "more than the 60,000 a stream carries")
 
 
@@ -179,7 +192,9 @@ def test_xc3_a_70_kb_config_reaches_the_real_server_under_an_error_filter(tmp_pa
     finally:
         assert server.terminate() == 0
     stored = json.loads((store / "runs" / "big" / "run.json").read_text())
-    assert (stored["project"], stored["name"], stored["config"], stored["config_left_out"]) == ("granite", "wide", {}, True)
+    assert stored == json.loads((tmp_path / "local" / "big.run.json").read_text())
+    assert (stored["project"], stored["name"]) == ("granite", "wide")
+    assert "config_left_out" not in stored and stored["config"]["blob"]["_tq_truncated"]
     assert len(tensorquill.evidence.load_records(store / "runs" / "big")) == 4
 
 

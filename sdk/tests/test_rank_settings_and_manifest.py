@@ -91,7 +91,9 @@ def test_a_manifest_built_without_the_switch_has_no_key():
 def test_the_switch_rides_on_the_stream_copy_of_the_manifest():
     built = mf.build_manifest(run_id="r", run_id_source="explicit", project="p", name="n", pinned_flush=True,
                               config={"vocab": "x" * 70_000})
-    sent, why = mf.manifest_to_send(built)
+    assert mf.manifest_to_send(built) == (built, None)
+    assert built["pinned_flush"] is True and built["config"]["vocab"]["_tq_truncated"]
+    sent, why = mf.manifest_to_send(dict(built, config={"vocab": "x" * 70_000}))
     assert sent["pinned_flush"] is True and sent["config_left_out"] and why
 
 

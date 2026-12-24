@@ -958,6 +958,12 @@ Before recording labels and nested configuration locally or on a stream, TensorQ
 
 These heuristics can miss custom paths, encoded secrets and ordinary-looking text. Check files before sharing them. To apply the same checks to a string, use `from tensorquill.manifest import sanitize_text, sanitize_url`. For example, `sanitize_url("https://example.org/shard?part=1")` returns `"https://example.org/shard"`.
 
+Rank 0 records and streams the same setup, capped at 60,000 bytes of compact UTF-8 JSON. TensorQuill filters reader names, setting values and hardware descriptions before shortening them. The limits include quotes, escapes and separators. Each run name and group gets 256 bytes. Up to 32 tags fit in a 1,024-byte array, with 64 bytes per tag. `tags_omitted` counts skipped tags when the length is known. For a one-shot iterable it counts only the first skipped tag.
+
+Keep important settings such as `lr` and `seed` at the top of `config`. The SDK takes scalars first and divides the remaining traversal allowance among nested collections. It inspects up to 2,048 nodes and keeps up to 256 items per collection, 32 levels and 20,480 bytes in total. Keys get 128 bytes each and strings 512. A large vocabulary can become `{"_tq_truncated": true, "type": "dict", "len": 100000}`. For a fully inspected, clean value, `sha256` can carry the first 16 hex digits of the SHA-256 digest of its compact UTF-8 JSON with sorted keys. A container that exceeds the traversal allowance gets no digest.
+
+Check `session.manifest["omissions_and_redactions"]` when present. Its counts include omitted keys and shortened fields. Up to 32 sample paths use known numeric positions such as `config.3` for the fourth supplied entry, so a sensitive key cannot become a sample label. `additional_paths_omitted` counts unsampled omissions and redactions. A manifest with `config_left_out: true`, including one from an older sender, has an unknown configuration.
+
 - **`runs <folder or store>`** lists one row a run, by project: name, run ID, run state, how many ranks, last step, incidents by class, the first incident and how many kinds were checked.
 - **`compare A B [C ...]`** takes each run by ID or name at `--source` (default `tensorquill-out`), or as a path, and says what differs in the setup, what was checked in one run and not in another, the incidents with each run's first step, and, for two paired runs, where the two part.
 

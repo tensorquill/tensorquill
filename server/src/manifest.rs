@@ -1,4 +1,4 @@
-//! The same privacy rules as the SDK for labels and config from older senders, folders and stores.
+//! The same privacy rules as the SDK for labels, setup and config from older senders, folders and stores.
 //! Only the caller knows whether its data is private. These checks catch recognizable mistakes.
 
 use std::borrow::Cow;
@@ -228,6 +228,8 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
 #[derive(Default)]
 struct Counts {
     values: BTreeMap<&'static str, u64>,
+    samples: Option<Vec<String>>,
+    additional: Option<u64>,
     changed: bool,
 }
 
@@ -238,7 +240,8 @@ impl Counts {
         *n = n.saturating_add(1);
     }
 
-    // Keep only known counts. Old example keys and paths can themselves contain credentials.
+    // Never retain arbitrary example keys or paths. New samples use only numeric
+    // positions in the supplied configuration, with no caller-provided label.
     fn restore(&mut self, fields: &mut Vec<(String, &RawValue)>) {
         let Some(i) = fields.iter().rposition(|(key, _)| key == "omissions_and_redactions") else {
             return;
@@ -253,12 +256,42 @@ impl Counts {
             .find(|(key, _)| key == "counts")
             .and_then(|(_, v)| members(v.get()));
         let counts = counts.unwrap_or_default();
-        self.changed = remaining != fields.len() || ledger.len() != 1 || counts.is_empty();
+        if let Some((_, paths)) = ledger.iter().rev().find(|(key, _)| key == "sample_paths") {
+            if let Ok(paths) = serde_json::from_str::<Vec<String>>(paths.get()) {
+                let safe: Vec<_> = paths
+                    .iter()
+                    .take(32)
+                    .filter(|s| {
+                        s.len() <= 94
+                            && s.strip_prefix("config.").is_some_and(|tail| {
+                                tail.split('.').count() <= 32
+                                    && tail.split('.').all(|pos| {
+                                        (1..=10).contains(&pos.len()) && pos.bytes().all(|b| b.is_ascii_digit())
+                                    })
+                            })
+                    })
+                    .cloned()
+                    .collect();
+                self.changed |= safe.len() != paths.len();
+                self.samples = Some(safe);
+            }
+        }
+        self.additional = ledger
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "additional_paths_omitted")
+            .and_then(|(_, v)| serde_json::from_str::<u64>(v.get()).ok());
+        let known = 1 + usize::from(self.samples.is_some()) + usize::from(self.additional.is_some());
+        self.changed |= remaining != fields.len() || ledger.len() != known || counts.is_empty();
         for reason in [
             "redacted_signed_url",
             "redacted_credential",
             "redacted_private_path",
             "redacted_unparseable_uri",
+            "field_truncated_size_limit",
+            "keys_omitted",
+            "tags_omitted",
+            "setup_fields_omitted",
         ] {
             if let Some((_, raw)) = counts.iter().rev().find(|(key, _)| key == reason) {
                 if let Ok(n) = serde_json::from_str::<u64>(raw.get()) {
@@ -360,6 +393,15 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
                 });
                 counts.changed = true;
             }
+            // Setup keys are schema names. A redacted value must not reveal its old length.
+            if field == "setup"
+                && keys.contains("cut_from_length")
+                && fields.iter().any(|(key, raw)| {
+                    key == "value" && serde_json::from_str::<String>(raw.get()).is_ok_and(|s| text(&s).0 != s)
+                })
+            {
+                fields.retain(|(key, _)| key != "cut_from_length");
+            }
             let mut suffixes = HashMap::new();
             out.push('{');
             for (i, (key, value)) in fields.into_iter().enumerate() {
@@ -368,7 +410,7 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
                 }
                 let mut name = Cow::Borrowed(key.as_str());
                 let mut replace = None;
-                if !field.is_empty() {
+                if !field.is_empty() && field != "setup" {
                     name = counted_text("config", &key, counts);
                     if name != key {
                         replace = marker(&name, depth + 1);
@@ -400,10 +442,28 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
                 out.push(':');
                 if let Some(replacement) = replace {
                     out.push_str(replacement);
+                } else if field == "setup" {
+                    write(value.get(), field, out, depth + 1, counts)?;
                 } else if !field.is_empty() {
                     write(value.get(), "config", out, depth + 1, counts)?;
                 } else if matches!(key.as_str(), "project" | "name" | "group" | "role" | "tags" | "config") {
                     write(value.get(), &key, out, depth + 1, counts)?;
+                } else if matches!(
+                    key.as_str(),
+                    "readers"
+                        | "numerical_settings"
+                        | "hardware"
+                        | "earlier_attempts"
+                        | "capture"
+                        | "sdk_version"
+                        | "torch_version"
+                        | "python_version"
+                        | "versions"
+                        | "git"
+                        | "distributed"
+                        | "run_id_source"
+                ) {
+                    write(value.get(), "setup", out, depth + 1, counts)?;
                 } else {
                     out.push_str(value.get());
                 }
@@ -414,15 +474,27 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
                 }
                 out.push_str(r#""omissions_and_redactions":{"counts":"#);
                 out.push_str(&serde_json::to_string(&counts.values).ok()?);
+                if let Some(paths) = &counts.samples {
+                    out.push_str(r#","sample_paths":"#);
+                    out.push_str(&serde_json::to_string(paths).ok()?);
+                }
+                if counts.additional.is_some() || counts.samples.is_some() {
+                    let total: u128 = counts.values.values().copied().map(u128::from).sum();
+                    let sampled = counts.samples.as_ref().map_or(0, Vec::len) as u128;
+                    let n = u64::try_from(total.saturating_sub(sampled)).unwrap_or(u64::MAX);
+                    counts.changed |= counts.additional != Some(n);
+                    out.push_str(r#","additional_paths_omitted":"#);
+                    out.push_str(&n.to_string());
+                }
                 out.push('}');
             }
             out.push('}');
         }
         b'[' => {
             let items = serde_json::from_str::<Vec<&RawValue>>(raw).ok()?;
-            // Only immediate string items of a tags list are labels.
-            let item_field = if field == "tags" && depth == 1 {
-                "tags"
+            // Setup strings stay labels at any depth. For tags only the immediate items do.
+            let item_field = if field == "setup" || (field == "tags" && depth == 1) {
+                field
             } else {
                 "config"
             };

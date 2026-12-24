@@ -526,8 +526,17 @@ def test_a_run_with_a_five_megabyte_config_still_streams_and_its_store_keeps_the
     server = real_server(store)
     config = {"lr": 0.01, "vocabulary": {f"token-{i}": "x" * 40 for i in range(100_000)}}
     try:
+        streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "big", project="granite", name="wide", config=config)
+        # A pre-existing sidecar can still contain a full vocabulary. Replay it separately.
+        from test_flight import append, record
+        from tensorquill.flight import FlightSender
+
+        path = tmp_path / "local" / "old.rank0.jsonl"
+        append(path, [record(i, run_id="old") for i in range(10)])
+        legacy = dict(schema_version=1, run_id="old", project="granite", name="old-wide", config=config)
+        (path.parent / "old.run.json").write_text(json.dumps(legacy))
         with pytest.warns(RuntimeWarning, match="more than the 60,000 a stream carries"):
-            streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "big", project="granite", name="wide", config=config)
+            assert FlightSender(path, server.endpoint, "old", 0, manifest=legacy).close()
         streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "small", project="granite", name="narrow",
                  config={"lr": 0.1})
     finally:
@@ -535,14 +544,19 @@ def test_a_run_with_a_five_megabyte_config_still_streams_and_its_store_keeps_the
     folder = store / "runs" / "big"
     assert len(ev.load_records(folder)) == 10, "every record arrived"
     stored = json.loads((folder / "run.json").read_text())
-    assert (stored["project"], stored["name"], stored["config"], stored["config_left_out"]) == ("granite", "wide", {}, True)
     local = json.loads((tmp_path / "local" / "big.run.json").read_text())
-    assert len(local["config"]["vocabulary"]) == 100_000 and "config_left_out" not in local
+    assert stored == local and stored["config"]["lr"] == 0.01 and "config_left_out" not in stored
+    assert local["config"]["vocabulary"] == {"_tq_truncated": True, "type": "dict", "len": 100_000}
+    old = json.loads((store / "runs" / "old" / "run.json").read_text())
+    assert (old["project"], old["name"], old["config"], old["config_left_out"]) == ("granite", "old-wide", {}, True)
+    original = json.loads((tmp_path / "local" / "old.run.json").read_text())
+    assert len(original["config"]["vocabulary"]) == 100_000 and "config_left_out" not in original
     assert ev.build_evidence(folder)["run"] == {"project": "granite", "name": "wide", "run_id": "big"}
     # A config that is not known is not compared as if no key were set.
-    from_store = tensorquill.compare_runs("wide", "narrow", source=store)["setup"]
+    from_store = tensorquill.compare_runs("old-wide", "narrow", source=store)["setup"]
     assert from_store["config_not_known"] == ["A"] and not [d for d in from_store["differs"] if d["field"].startswith("config.")]
     from_local = tensorquill.compare_runs("wide", "narrow", source=tmp_path / "local")["setup"]
+    assert tensorquill.compare_runs("wide", "narrow", source=store)["setup"] == from_local
     assert {"field": "config.lr", "values": {"A": 0.01, "B": 0.1}} in from_local["differs"] and "config_not_known" not in from_local
 
 
@@ -666,7 +680,14 @@ def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
     sent, warning = mf.manifest_to_send(large)
     assert sent == dict(doc, config={}, config_left_out=True) and "no config" in warning
     assert len(large["config"]["large"]) == 60000
-    assert mf.manifest_to_send(dict(doc, readers={"dataset": ["x" * 60000]}))[0] is None
+    oversized = dict(doc, readers={"dataset": ["x" * 60000]})
+    sent, warning = mf.manifest_to_send(oversized)
+    assert warning is None and sent == dict(doc, readers={}, omissions_and_redactions={
+        "counts": {"setup_fields_omitted": 1}})
+    assert mf.write_manifest(tmp_path / "bounded.run.json", oversized)
+    assert json.loads((tmp_path / "bounded.run.json").read_text()) == sent
+    assert oversized["readers"] == {"dataset": ["x" * 60000]}
+    assert mf.manifest_to_send(dict(doc, future="x" * 60000))[0] is None
     with tensorquill.init(model, run_id="plans", sink=tensorquill.JsonlSink(path), quiet=True,
                           auto_step=False, start_step=1) as session:
         assert dataset_info(Samples(), session=session)["revision"] == "hf"

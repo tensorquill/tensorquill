@@ -16156,7 +16156,15 @@
       "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names",
       "tests/test_checkpoint_manifest_and_is_follower.py::test_only_explicit_consent_records_clean_checkpoint_folders",
       "tests/test_dataset_readers.py::test_dataset_declarations_and_references_keep_their_sources",
-      "tests/test_dataset_readers.py::test_dataset_metadata_is_private_before_truncation"
+      "tests/test_dataset_readers.py::test_dataset_metadata_is_private_before_truncation",
+      "tests/test_manifest_redaction_and_budget.py::test_all_manifest_limits_hold_together[ascii]",
+      "tests/test_manifest_redaction_and_budget.py::test_all_manifest_limits_hold_together[emoji]",
+      "tests/test_manifest_redaction_and_budget.py::test_all_manifest_limits_hold_together[nul]",
+      "tests/test_manifest_redaction_and_budget.py::test_all_manifest_limits_hold_together[saturated]",
+      "tests/test_manifest_redaction_and_budget.py::test_final_shedding_preserves_counts_and_the_old_config_flag",
+      "tests/test_manifest_redaction_and_budget.py::test_flat_configs_have_bounded_work_and_safe_omission_counts",
+      "tests/test_manifest_redaction_and_budget.py::test_large_subtrees_leave_room_for_scalars_and_each_other",
+      "tests/test_manifest_redaction_and_budget.py::test_only_clean_complete_values_are_fingerprinted"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17684,7 +17692,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
-        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
       ]
     },
     {
@@ -19825,7 +19834,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
-        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
       ]
     },
     {
@@ -21392,7 +21402,8 @@
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
         "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
         "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata",
-        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight"
+        "tests/test_dataset_readers.py::test_late_dataset_and_checkpoint_privacy_survive_flight",
+        "tests/test_manifest_redaction_and_budget.py::test_the_full_bounded_manifest_reaches_the_store_unchanged"
       ]
     },
     {

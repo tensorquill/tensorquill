@@ -7572,7 +7572,8 @@ def init(
                 name=_manifest.resolve_name(name, run.run_id, labels.get("name"), counts=redactions),
                 group=group or labels.get("group"), tags=tags, config=config, world_size=_world_size(),
                 counts=redactions,
-                pinned_flush=_use_pinned_flush(pinned_flush, device), role=role, hardware=_manifest.hardware_block(device),
+                pinned_flush=_use_pinned_flush(pinned_flush, device), role=role,
+                hardware=_manifest.hardware_block(device, counts=redactions),
             )
             gradients = [r.name for r in plan.gradient_readers if r.selected]
             if gradients:
@@ -7586,6 +7587,8 @@ def init(
                 run_manifest.setdefault("readers", {})["checkpoint"] = plan.checkpoint_readers.selected
             if attention:
                 run_manifest.setdefault("readers", {})["attention"] = attention
+            if "readers" in run_manifest:
+                run_manifest = _manifest._bound_setup(run_manifest)
             if records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))

@@ -21,6 +21,7 @@ def run_metadata():
     return dict(project="language-models", name=url.format("run"), group=url.format("study"),
                 tags=["baseline", url.format("tag")],
                 config={"source": {"url": url.format("data"), "apiKey": "private-key", "cache": "/home/private-user"},
+                        "matrix": [[0] * 256 for _ in range(256)], "seed": 2**127 + 1,
                         "model": "org/model", "eos_token_id": 1, "max_tokens": 512, "lr": 0.01, "shuffle": True})
 
 

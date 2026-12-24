@@ -98,7 +98,13 @@ pub fn detail_json(detail: &RunDetail) -> Json {
     };
     members.retain(|(key, _)| key != "ranks");
     let mut run = Json::Obj(members);
-    run.push("run_id_source", detail.run_id_source.clone());
+    run.push(
+        "run_id_source",
+        detail
+            .run_id_source
+            .as_deref()
+            .map(|s| manifest::label("run_id_source", s)),
+    );
     run.push("world_size", detail.world_size);
     let clean = detail.manifest_json.as_deref().and_then(manifest::sanitize);
     run.push("manifest", document(clean.as_deref()));

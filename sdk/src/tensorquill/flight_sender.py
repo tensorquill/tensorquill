@@ -1376,6 +1376,8 @@ class FlightSender:
                     **({KEEPALIVE_KEY: keepalive} if keepalive is not None else {}),
                 }
                 first_batch = first_batch and asking
+                if MANIFEST_KEY in metadata:
+                    return json.dumps(metadata, ensure_ascii=False, separators=(",", ":")).encode()
                 return json.dumps(metadata).encode()
 
             def write(metadata: bytes, batch: Any = None) -> None:

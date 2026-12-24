@@ -68,11 +68,14 @@ def assert_saved_metadata(path):
         "config": {
             "source": {"url": "https://example.org/data", "apiKey": {"_tq_redacted": "redacted_credential"},
                        "cache": {"_tq_redacted": "redacted_private_path"}},
+            "matrix": {"_tq_truncated": True, "type": "list", "len": 256}, "seed": 2**127 + 1,
             "model": "org/model", "eos_token_id": 1, "max_tokens": 512, "lr": 0.01, "shuffle": True,
         },
     }
     assert json.dumps({key: manifest[key] for key in expected}, sort_keys=True) == json.dumps(expected, sort_keys=True)
-    counts = {"redacted_signed_url": 4, "redacted_credential": 1, "redacted_private_path": 1}
+    counts = {"redacted_signed_url": 4, "redacted_credential": 1, "redacted_private_path": 1,
+              "field_truncated_size_limit": 1}
+    assert len(raw.encode()) <= 60_000
     assert json.dumps(manifest["omissions_and_redactions"]["counts"], sort_keys=True) == json.dumps(counts, sort_keys=True)
 
 

@@ -3,6 +3,8 @@
 import json
 from pathlib import Path
 
+import pytest
+
 from tensorquill import manifest
 
 
@@ -165,6 +167,16 @@ def test_sensitive_keys_cannot_leak_or_overwrite_benign_fields():
     assert len(keys) == 2 and keys["https://bucket/file"] == "original"
     assert "signed" in keys.values() and manifest.clean_config(keys) == keys
 
+    # Removing malformed URLs can make a short key longer than its allowance.
+    expanding = "x" * 110 + " https://[bad"
+    assert len(compact(expanding)) == 125
+    assert len(compact(manifest.sanitize_text(expanding))) > 128
+    doc = build({"seed": 3, expanding: 1, "nested": {expanding: 2}, "<redacted:key>": 4})
+    assert doc["config"] == {"seed": 3, "nested": {"_tq_truncated": True, "type": "dict", "len": 1},
+                             "<redacted:key>": 4}
+    assert doc["omissions_and_redactions"]["counts"]["keys_omitted"] == 1
+    assert "sha256" not in compact(doc).decode()
+
     class Meta(type):
         def __hash__(cls):
             raise RuntimeError("hidden")
@@ -310,6 +322,46 @@ def test_old_files_and_mappings_are_scrubbed_without_mutation_or_double_counting
     copy = tmp_path / "copy.run.json"
     assert manifest.write_manifest(copy, old)
     assert json.loads(copy.read_text()) == safe
+
+    setup = {
+        "run_id": "trial", "created_at": "2026-12-01T00:00:00Z", "run_id_source": "Bearer hidden",
+        "readers": {"dataset": ["/home/hidden/model", "org/model"]},
+        "numerical_settings": {"settings": {"env": {"value": "Bearer hidden", "cut_from_length": 200}},
+                               "earlier_starts": [{"settings": {"env": {"value": ":4096:8"},
+                                                                 "mode": {"not_read": "Basic hidden"}}}]},
+        "hardware": {"accelerator": {"value": "https://unit.test/device?sig=hidden", "cut_from_length": 201},
+                     "model": {"value": "safe", "cut_from_length": 202},
+                     "memory_per_device_bytes": {"value": [2**100 + 1]}},
+        "earlier_attempts": [{"hardware": {"accelerator": "/mnt/hidden"}, "sdk_version": "https://[hidden"}],
+        "capture": {"every": 7, "token": False, "mode": "Bearer hidden"},
+        "sdk_version": "/tmp/hidden", "torch_version": "https://[hidden", "python_version": "Bearer hidden",
+        "versions": {"package": "https://unit.test/pkg?sig=hidden"}, "git": {"remote": "https://unit.test/repo?sig=hidden"},
+        "distributed": {"backend": "/home/hidden", "enabled": True},
+        "omissions_and_redactions": {"counts": {"keys_omitted": 1}, "sample_paths": ["config.1"]},
+    }
+    raw = compact(setup)
+    path.write_bytes(raw)
+    safe = manifest.read_manifest(path)
+    assert "hidden" not in compact(safe).decode()
+    assert safe["run_id"] == "trial" and safe["created_at"] == "2026-12-01T00:00:00Z"
+    assert safe["readers"]["dataset"] == ["<redacted:private_path>", "org/model"]
+    assert safe["numerical_settings"]["settings"]["env"] == {"value": "<redacted:credential>"}
+    assert safe["numerical_settings"]["earlier_starts"][0]["settings"]["env"] == {"value": ":4096:8"}
+    assert safe["hardware"]["accelerator"] == {"value": "https://unit.test/device"}
+    assert safe["hardware"]["model"] == {"value": "safe", "cut_from_length": 202}
+    assert safe["hardware"]["memory_per_device_bytes"]["value"] == [2**100 + 1]
+    assert safe["capture"] == {"every": 7, "token": False, "mode": "<redacted:credential>"}
+    assert safe["omissions_and_redactions"] == {
+        "counts": {"keys_omitted": 1, "redacted_private_path": 4, "redacted_credential": 5,
+                   "redacted_signed_url": 3, "redacted_unparseable_uri": 2},
+        "sample_paths": ["config.1"], "additional_paths_omitted": 14,
+    }
+    assert manifest.find_manifest(setup) == manifest.find_manifest(safe) == safe
+    assert manifest.manifest_to_send(setup) == (safe, None)
+    assert compact(manifest.manifest_to_send(safe)[0]) == compact(safe)
+    assert manifest.numerical_settings(setup)["settings"] == safe["numerical_settings"]["settings"]
+    assert manifest.hardware_of(setup)["accelerator"] == safe["hardware"]["accelerator"]
+    assert path.read_bytes() == compact(setup) == raw
 
 
 def test_failed_metadata_access_is_isolated_and_disabled_capture_never_inspects_it(tmp_path, monkeypatch, caplog):
@@ -497,3 +549,590 @@ def test_a_redacted_leaf_at_the_depth_limit_survives_repeated_reads(tmp_path):
     assert json.loads(path.read_text()) == manifest.read_manifest(path) == safe
     assert manifest.write_manifest(path, safe)
     assert json.loads(path.read_text()) == manifest.read_manifest(path) == safe
+
+
+def compact(value):
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
+
+
+def build(config, **kwargs):
+    return manifest.build_manifest(run_id="bounded", run_id_source="explicit", project="test",
+                                   name=kwargs.pop("name", "baseline"), config=config, **kwargs)
+
+
+def test_large_subtrees_leave_room_for_scalars_and_each_other(tmp_path):
+    matrix = [[i] * 256 for i in range(256)]
+    config = {"matrix": matrix, "small": {"levels": list(range(128))},
+              "nested": {"other": list(range(256))}, "local_checkpoint": "/home/private-cache",
+              "apiKey": {"token": "private-token"}, "lr": 0.001, "seed": 2**127 + 5}
+    doc = build(config)
+    clean = doc["config"]
+    assert clean["lr"] == 0.001 and clean["seed"] == 2**127 + 5
+    assert clean["local_checkpoint"] == {"_tq_redacted": "redacted_private_path"}
+    assert clean["apiKey"] == {"_tq_redacted": "redacted_credential"}
+    assert clean["matrix"] == {"_tq_truncated": True, "type": "list", "len": 256}
+    assert clean["small"] == config["small"] and clean["nested"] == config["nested"]
+    assert "private-" not in compact(doc).decode()
+    assert config["matrix"] is matrix and config["matrix"][-1][-1] == 255
+    assert manifest.clean_config(config) == clean
+
+    class Eager(dict):
+        def items(self):
+            pytest.fail("a subtree already wider than the item limit must not be expanded")
+
+    too_many = Eager({str(i): i for i in range(257)})
+    assert manifest.clean_config({"large": too_many, "lr": 0.1, "seed": 3}) == {
+        "lr": 0.1, "seed": 3, "large": {"_tq_truncated": True, "type": "dict", "len": 257},
+    }
+
+    # A converted scalar can itself contain an enormous collection of cells.
+    assert len(compact(manifest.clean_tags([matrix]))) <= 1024
+    # Capture does not assume every integer in a configuration is a seed.
+    huge = build({"integer": 10**400, "seed": 2**127 + 5})["config"]
+    assert huge["seed"] == 2**127 + 5
+    assert huge["integer"] == {"_tq_truncated": True, "type": "int"}
+    integer = 10**5000
+    marker = {"_tq_truncated": True, "type": "int"}
+    for tag, value, expected in (("direct", integer, marker), ("nested", [integer, 4], [marker, 4])):
+        doc = build({"extra": value, "note": "ordinary", "lr": 0.01, "seed": 17})
+        assert doc["config"]["lr"] == 0.01 and doc["config"]["seed"] == 17
+        path = tmp_path / f"{tag}.run.json"
+        assert manifest.write_manifest(path, doc)
+        sent, warning = manifest.manifest_to_send(doc)
+        assert sent["config"] == {"extra": expected, "note": "ordinary", "lr": 0.01, "seed": 17}
+        assert sent["omissions_and_redactions"]["counts"] == {"field_truncated_size_limit": 1}
+        assert warning is None and "config_left_out" not in sent
+        assert compact(sent) == path.read_bytes() and manifest.find_manifest(sent) == sent
+
+    # The integer is one Python scalar but its JSON marker occupies three nodes.
+    def nodes(value):
+        if isinstance(value, dict):
+            return 1 + sum(map(nodes, value.values()))
+        if isinstance(value, list):
+            return 1 + sum(map(nodes, value))
+        return 1
+
+    for tail in (248, 250):
+        matrix = [[0] * 255 for _ in range(7)] + [[0] * tail]
+        doc = build({"lr": 0.1, "seed": 17, "extra": integer, "matrix": matrix})
+        assert doc["config"]["extra"] == integer
+        path = tmp_path / f"node-limit-{tail}.run.json"
+        assert manifest.write_manifest(path, doc)
+        sent, warning = manifest.manifest_to_send(doc)
+        assert warning is None and compact(sent) == path.read_bytes()
+        assert sent["config"]["extra"] == marker
+        assert sent["config"]["lr"] == 0.1 and sent["config"]["seed"] == 17
+        assert nodes(sent["config"]) <= 2048
+        if tail == 248:
+            assert nodes(sent["config"]) == 2048 and sent["config"]["matrix"] == matrix
+
+
+def test_only_clean_complete_values_are_fingerprinted(monkeypatch):
+    import hashlib
+
+    clean = {f"w{i:03}": "x" * 200 for i in range(150)}
+    dirty = {**clean, "cache": "/home/private-cache", "token": "private-key"}
+    seed = 2**120 + 42
+    text = "🙂" * 128
+    config = {"words": clean, "dirty": dirty, "text": text, "seed": seed,
+              "query": "https://example.org/" + "x" * 520 + "?sig=private-value",
+              "oversized": ["short"] * 256 + ["/home/private-cache"],
+              "a" * 126: "x" * 510, "b" * 127: "private-extra"}
+    result = build(config)
+    kept = result["config"]
+    assert kept["words"] == {"_tq_truncated": True, "type": "dict", "len": 150,
+                             "sha256": hashlib.sha256(compact(clean)).hexdigest()[:16]}
+    assert kept["text"] == {"_tq_truncated": True, "type": "str", "len": 128,
+                            "sha256": hashlib.sha256(compact(text)).hexdigest()[:16]}
+    assert "sha256" not in compact([kept["dirty"], kept["query"], kept["oversized"]]).decode()
+    assert "private-" not in compact(result).decode()
+    assert kept["seed"] == seed and kept["a" * 126] == "x" * 510 and "b" * 127 not in kept
+    assert len(compact(kept)) <= 20_480
+    almost = {f"w{i:03}": "x" * 191 for i in range(100)}
+    limited = build({"note": "x" * 510, "words": almost})["config"]
+    assert limited["words"]["sha256"] == hashlib.sha256(compact(almost)).hexdigest()[:16]
+
+    words = {str(i): "x" * 510 for i in reversed(range(256))}
+    expected = hashlib.sha256(compact(dict(sorted(words.items())))).hexdigest()[:16]
+    encode = json.dumps
+    sizes = []
+
+    def bounded(*args, **kwargs):
+        text = encode(*args, **kwargs)
+        sizes.append(len(text))
+        return text
+
+    with monkeypatch.context() as patch:
+        patch.setattr(json, "dumps", bounded)
+        assert manifest.clean_config({"words": words})["words"]["sha256"] == expected
+    assert max(sizes, default=0) <= 20_480, "oversized configuration serialized in full"
+    cycle = []
+    cycle.append(cycle)
+    with pytest.warns(RuntimeWarning, match="inside itself"):
+        doc = build({"cycle": cycle, "words": words})
+    assert doc["config"]["words"]["sha256"] == expected
+    assert doc["omissions_and_redactions"]["counts"] == {"field_truncated_size_limit": 2}
+
+
+def test_flat_configs_have_bounded_work_and_safe_omission_counts():
+    from collections import OrderedDict, UserDict, defaultdict, deque
+
+    class Counted(dict):
+        seen = 0
+
+        def items(self):
+            for pair in super().items():
+                self.seen += 1
+                yield pair
+
+    values = Counted({f"field_{i}": i for i in range(100_000)})
+    assert len(manifest.clean_config(values)) == 256
+    assert values.seen <= 2_047
+    middle = build({**{f"x{i}": i for i in range(1500)}, "lr": 1e-4, "seed": 13,
+                    **{f"y{i}": i for i in range(1500)}})
+    assert middle["config"]["lr"] == 1e-4 and middle["config"]["seed"] == 13
+    doc = build({**values, "lr": 1e-4, "seed": 13})
+    assert doc["config"]["lr"] == 1e-4 and doc["config"]["seed"] == 13
+    ledger = doc["omissions_and_redactions"]
+    assert ledger["counts"]["keys_omitted"] == 100_002 - len(doc["config"])
+    assert len(ledger["sample_paths"]) == 32
+    assert ledger["additional_paths_omitted"] == ledger["counts"]["keys_omitted"] - 32
+    assert manifest.find_manifest(doc) == doc
+
+    front = {str(i): i for i in range(3000)}
+    for kind in (dict, OrderedDict, UserDict):
+        wide = kind({**front, "lr": 0.01, "seed": 2**80 + 1})
+        doc = build(wide)
+        assert doc["config"]["lr"] == 0.01 and doc["config"]["seed"] == 2**80 + 1
+        assert doc["omissions_and_redactions"]["counts"] == {"keys_omitted": 3002 - 256}
+        wide["seed"] = "/home/private-seed"
+        doc = build(wide)
+        assert doc["config"]["seed"] == {"_tq_redacted": "redacted_private_path"}
+        ledger = doc["omissions_and_redactions"]
+        # A direct lookup doesn't reveal a position. Only scanned omissions can be sampled.
+        assert ledger["sample_paths"] == [f"config.{i}" for i in range(254, 286)]
+        assert ledger["additional_paths_omitted"] == 3002 - 256 + 1 - 32
+    defaults = defaultdict(lambda: pytest.fail("lookup created a missing value"), front, seed=7)
+    assert manifest.clean_config(defaults)["seed"] == 7
+    assert "lr" not in defaults
+
+    class Filtered(dict):
+        def items(self):
+            return ((key, value) for key, value in super().items() if key != "seed")
+
+    # A custom mapping may not expose every value in its backing storage.
+    assert "seed" not in manifest.clean_config(Filtered(front, seed=7))
+
+    labels = deque(["x"] * 100)
+    doc = build({}, tags=labels)
+    assert len(doc["tags"]) == 32 and doc["tags_omitted"] == 68
+    assert doc["omissions_and_redactions"]["counts"] == {"tags_omitted": 68}
+    one_shot = (str(i) for i in range(100))
+    doc = build({}, tags=one_shot)
+    assert doc["tags_omitted"] == 1 and next(one_shot) == "33"
+
+    many = {f"password_{i}": "private-value" for i in range(500)}
+    many["/tmp/private-key"] = "/tmp/private-value"
+    doc = build({**many, "seed": 13})
+    ledger = doc["omissions_and_redactions"]
+    assert doc["config"]["seed"] == 13
+    assert ledger["counts"]["redacted_credential"] == 500
+    assert ledger["counts"]["redacted_private_path"] == 1
+    assert len(ledger["sample_paths"]) == 32
+    assert all(len(compact(path)) <= 96 for path in ledger["sample_paths"])
+    assert "private-" not in compact(doc).decode()
+    assert len(compact(doc["config"])) <= 20_480 and len(compact(ledger)) <= 4096
+    assert manifest.manifest_to_send(doc) == (doc, None)
+
+
+def large_config(fill):
+    tree = [1]
+    for _ in range(9):
+        tree = [tree]
+    return {
+        "vocab": {f"word{i}": "x" * 45 for i in range(100_000)},
+        "matrix": [[1] * 256 for _ in range(256)], "tree": tree,
+        **{f"{i}-" + "a" * 10_000: "private-key" for i in range(100)},
+        "local_checkpoint": "/home/private-path", "api_token": "private-token",
+        "data_url": "s3://bucket/data?sig=private-sig",
+        "description": "x" * 510, "notes": "y" * 510,
+        **{f"str{i}": fill * 2000 for i in range(200)},
+        **{f"cache_{i}": "/home/private-path/" + "p" * 2000 for i in range(256)},
+        **{f"api_key_{i}": "private-secret" for i in range(244)},
+        "lr": 0.01, "seed": 2**127 + 1,
+    }
+
+
+def setup_with_history(fill, path, monkeypatch):
+    # Supply the optional blocks as data. No machine or repository discovery is needed.
+    monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", "🙂" * 500)
+    hardware = {"memory_per_device_bytes": {"value": [2**36] * 64}, "device_count": {"value": 64},
+                **{name: {"value": fill * 256, "source": "observed"}
+                   for name in ("platform", "machine", "runtime_version", "accelerator")},
+                "cpu_count": {"not_read": fill * 256}}
+    built = build(large_config(fill), hardware=hardware, name=fill * 10_000, group=fill * 1000,
+                  tags=[fill * 500] * 200, role="trainer", pinned_flush=True)
+    assert len(compact(built["name"])) <= 256 and len(compact(built["group"])) <= 256
+    assert built["tags"] and all(len(compact(tag)) <= 64 for tag in built["tags"])
+    assert len(manifest.clean_tags(["x"] * 100)) == 32
+    assert len(built["tags"]) <= 32 and len(compact(built["tags"])) <= 1024
+    assert built["tags_omitted"] == 200 - len(built["tags"])
+    settings = built["numerical_settings"]["settings"]
+    assert len(compact(settings["os.environ.get('CUBLAS_WORKSPACE_CONFIG')"]["value"])) <= 192
+    assert settings["os.environ.get('CUBLAS_WORKSPACE_CONFIG')"]["cut_from_length"] == 500
+    assert len(compact(built["hardware"]["accelerator"]["value"])) <= 192
+    assert len(compact(built["hardware"]["cpu_count"]["not_read"])) <= 192
+    assert len(compact(built["hardware"])) <= 3072
+
+    def start(i):
+        return {"starts": 1, "read_at_utc": f"start-{i}",
+                "settings": {f"setting{j}": {"value": fill * 256, "warning": fill * 200}
+                             for j in range(5)}}
+
+    previous = {"run_id": "bounded", "created_at": "start-0",
+                "numerical_settings": {**start(11), "earlier_starts": [start(i) for i in range(11)]}}
+    path.write_bytes(compact(previous))
+    built.update(
+        python_version="3.11", readers={family: ["first"] + [fill * 100] * 20 for family in
+                                        ("gradient", "dataset", "attention", "router", "checkpoint", "update")},
+        capture={"every": 5, "layers": [fill * 1000]},
+        git={"commit": "a" * 40, "branch": fill * 2000},
+        versions={"python": "3.11", "dependencies": fill * 4000}, distributed={"mesh": fill * 1500},
+        earlier_attempts=[{"attempt": i, "hardware": {"accelerator": fill * 500}} for i in range(20)],
+    )
+    assert manifest.write_manifest(path, built)
+    doc = json.loads(path.read_bytes())
+    if fill == "🙂\0":
+        check_limits(doc)
+        # The oversized input above exercises eviction. Also fill all the blocks
+        # together with values that should *not* be evicted.
+        saturate(doc)
+        # A fresh path keeps these earlier starts intact.
+        full = path.with_suffix(".full")
+        assert manifest.write_manifest(full, doc)
+        full.replace(path)
+        assert json.loads(path.read_bytes()) == doc
+    return doc
+
+
+def saturate(doc):
+    doc.update(project="\0" * 128, role="🙂" * 64, python_version="3.11.0",
+               git={"commit": "a" * 40, "branch": "x" * 948},
+               versions={f"package{i}": "x" * 110 for i in range(16)},
+               distributed={"mesh": "x" * 1000},
+               capture={"every": 5, "layers": ["layer" + "x" * 52] * 12},
+               earlier_attempts_left_out=12,
+               earlier_attempts=[{"attempt": i, "hardware": {
+                   name: {"value": "x" * 157} for name in ("machine", "runtime_version", "accelerator", "platform")
+               }} for i in (0, 13, 14, 15, 16, 17, 18, 19)])
+    doc["readers"] = {family: ["first", "x" * 50, "y" * 50] for family in doc["readers"]}
+    doc["hardware"] = {
+        "memory_per_device_bytes": {"value": [2**36] * 64}, "device_count": {"value": 64},
+        **{field: {"value": "x" * 190, "source": "y" * 142} for field in
+           ("device_type", "platform", "machine", "runtime_version", "accelerator", "cpu_count")},
+    }
+    block = doc["numerical_settings"]
+    block["earlier_starts_left_out"] = 4
+    block["earlier_starts"] = [
+        {"starts": 1, "read_at_utc": f"start-{i}",
+         "settings": {f"s{j}": {"value": "x" * 178, "warning": "y" * 156} for j in range(5)}}
+        for i in (0, 5, 6, 7, 8, 9, 10, 11)]
+    # Dotted positions can describe nested containers without spelling a key.
+    doc["omissions_and_redactions"]["sample_paths"] = [f"config.{i}" + ".123" * 21 for i in range(32)]
+
+
+def check_limits(doc):
+    settings = doc["numerical_settings"]
+    assert doc["created_at"] == "start-0"
+    starts = settings["earlier_starts"]
+    assert [starts[0]["read_at_utc"], starts[-1]["read_at_utc"]] == ["start-0", "start-11"]
+    assert len(starts) <= 8 and settings["earlier_starts_left_out"] == 12 - len(starts)
+    assert all(len(compact(entry[field])) <= 192 for start in starts for entry in start["settings"].values()
+               for field in ("value", "warning"))
+    assert len(compact(settings)) <= 16_384
+    assert len(doc["hardware"]["memory_per_device_bytes"]["value"]) == 64
+    assert len(compact(doc["hardware"])) <= 3072
+    assert len(compact(doc["capture"])) <= 768 and doc["capture"]["every"] == 5
+    assert len(compact(doc["readers"])) <= 768
+    for names in doc["readers"].values():
+        assert names[0] == "first" and len(names) <= 16 and all(len(compact(s)) <= 64 for s in names)
+    history = doc["earlier_attempts"]
+    assert len(history) <= 8 and doc["earlier_attempts_left_out"] == 20 - len(history)
+    assert (history[0]["attempt"], history[-1]["attempt"]) == (0, 19)
+    assert all(entry["hardware"]["accelerator"] for entry in (history[0], history[-1]))
+    assert len(compact(history)) <= 6_144
+    assert len(compact(doc["git"])) <= 1024 and len(compact(doc["versions"])) <= 2048
+    assert len(compact(doc["distributed"])) <= 1024
+    config = doc["config"]
+    assert config["lr"] == 0.01 and config["seed"] == 2**127 + 1
+    assert config["local_checkpoint"] == {"_tq_redacted": "redacted_private_path"}
+    assert config["api_token"] == {"_tq_redacted": "redacted_credential"}
+    assert config["data_url"] == "s3://bucket/data"
+    assert len(config) <= 256 and len(compact(config)) <= 20_480
+    ledger = doc["omissions_and_redactions"]
+    assert ledger["counts"]["redacted_credential"] == 245
+    assert ledger["counts"]["redacted_private_path"] == 257
+    assert ledger["counts"]["redacted_signed_url"] == 1
+    assert len(compact(ledger)) <= 4_096 and len(ledger["sample_paths"]) == 32
+    assert ledger["additional_paths_omitted"] > 0
+    blocks = {"numerical_settings", "hardware", "earlier_attempts", "config", "omissions_and_redactions",
+              "git", "versions", "distributed"}
+    core = {k: v for k, v in doc.items() if k not in blocks}
+    assert len(compact(core)) <= 4500
+    assert len(compact(doc)) - len(compact(core)) - sum(len(compact(doc[k])) for k in blocks) <= 512
+    assert len(compact(doc)) <= 59_284 < 60_000 < 65_536
+    assert "private-" not in compact(doc).decode()
+    if doc["role"] == "🙂" * 64:
+        assert len(compact(core)) >= 4100 and len(compact(settings)) >= 15_500
+        assert len(compact(doc["hardware"])) >= 2900 and len(compact(history)) >= 5800
+        assert sum(len(compact(doc[k])) for k in ("git", "versions", "distributed")) >= 4000
+        assert len(compact(config)) >= 20_000 and len(compact(ledger)) >= 3200
+        assert len(compact(doc)) >= 55_500
+
+
+@pytest.mark.parametrize("fill", ["x", "🙂", "\0", "🙂\0"], ids=["ascii", "emoji", "nul", "saturated"])
+def test_all_manifest_limits_hold_together(fill, tmp_path, monkeypatch):
+    path = tmp_path / "bounded.run.json"
+    doc = setup_with_history(fill, path, monkeypatch)
+    check_limits(doc)
+    assert path.read_bytes() == compact(doc)
+    assert manifest.read_manifest(path) == doc
+    assert manifest.manifest_to_send(doc) == (doc, None)
+
+
+def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
+    import hashlib
+    from collections import deque
+
+    enriched = build({"api_key": "secret"})
+    enriched["readers"] = {"dataset": ["x" * 65, "chosen"]}
+    path = tmp_path / "enriched.run.json"
+    assert manifest.write_manifest(path, enriched)
+    local = json.loads(path.read_bytes())
+    assert local["readers"] == {"dataset": ["chosen"]}
+    assert local["omissions_and_redactions"] == {
+        "counts": {"redacted_credential": 1, "setup_fields_omitted": 1},
+        "sample_paths": ["config.0"], "additional_paths_omitted": 1,
+    }
+    assert manifest.manifest_to_send(local) == (local, None)
+    assert manifest.manifest_to_send(enriched) == (local, None)
+
+    fresh = build({"lr": 0.01, "seed": 17})
+    fresh["earlier_attempts"] = [{"attempt": i} for i in range(9)]
+    raw = compact(fresh)
+    path = tmp_path / "fresh.run.json"
+    assert manifest.write_manifest(path, fresh)
+    sent, warning = manifest.manifest_to_send(fresh)
+    assert warning is None and path.read_bytes() == compact(sent)
+    assert [s["attempt"] for s in sent["earlier_attempts"]] == [0, *range(2, 9)]
+    assert sent["earlier_attempts_left_out"] == 1 and compact(fresh) == raw
+
+    # A byte cut can turn a public label into an incomplete URL or a private path.
+    for kind, label in (("url", "x" * 181 + " https://gpu.example"), ("path", "x" * 184 + " /homebrew")):
+        fresh["earlier_attempts"] = [{"hardware": {"accelerator": {"value": label}}}]
+        path = tmp_path / f"clipped-{kind}.run.json"
+        assert manifest.write_manifest(path, fresh)
+        raw = path.read_bytes()
+        sent, warning = manifest.manifest_to_send(fresh)
+        assert warning is None and raw == compact(sent) == compact(manifest.read_manifest(path))
+        assert raw == compact(manifest.manifest_to_send(sent)[0])
+        entry = sent["earlier_attempts"][0]["hardware"]["accelerator"]
+        assert label.startswith(entry["value"]) and entry["value"].startswith("x" * 181)
+        assert len(compact(entry["value"])) <= 192 and entry["cut_from_length"] == len(label)
+        assert sent["omissions_and_redactions"]["counts"] == {"setup_fields_omitted": 1}
+
+    for ids in (True, False):
+        fresh["earlier_attempts"] = [
+            {**({"attempt": i} if ids else {}), "hardware": {"accelerator": f"gpu-{i} " + "🙂\0" * 310},
+             "sdk_version": f"0.{i}", "torch_version": "2.6", "python_version": "3.11", "world_size": 2}
+            for i in range(20)]
+        raw = compact(fresh)
+        path = tmp_path / f"large-{ids}.run.json"
+        assert manifest.write_manifest(path, fresh)
+        sent, warning = manifest.manifest_to_send(fresh)
+        assert warning is None and sent["config"] == fresh["config"]
+        assert compact(fresh) == raw and path.read_bytes() == compact(sent)
+        attempts = sent["earlier_attempts"]
+        assert 2 <= len(attempts) <= 8 and len(compact(attempts)) <= 6_144
+        assert sent["earlier_attempts_left_out"] == 20 - len(attempts)
+        for i, entry in ((0, attempts[0]), (19, attempts[-1])):
+            assert entry["hardware"]["accelerator"].startswith(f"gpu-{i} ")
+            assert len(compact(entry["hardware"]["accelerator"])) <= 192
+            assert entry["sdk_version"] == f"0.{i}" and entry["torch_version"] == "2.6"
+            assert entry["python_version"] == "3.11" and entry["world_size"] == 2
+        assert manifest.manifest_to_send(sent) == (sent, None)
+
+    # Two complete hardware blocks alone can exhaust the history allowance.
+    for attempt in fresh["earlier_attempts"]:
+        attempt["hardware"] = {
+            "memory_per_device_bytes": {"value": [2**36] * 64},
+            **{field: {"value": field + "x" * 500, "source": "y" * 500} for field in
+               ("device_type", "platform", "machine", "runtime_version", "accelerator", "cpu_count")},
+        }
+    sent, _ = manifest.manifest_to_send(fresh)
+    attempts = sent["earlier_attempts"]
+    assert [a["sdk_version"] for a in attempts] == ["0.0", "0.19"]
+    assert all(a["hardware"]["accelerator"]["value"].startswith("accelerator") for a in attempts)
+    assert len(compact(attempts)) <= 6_144 and sent["earlier_attempts_left_out"] == 18
+
+    # A future field can exhaust the margin independently of the known blocks.
+    def over(doc, extra):
+        whole = dict(doc, future="")
+        whole["future"] = "x" * (60_000 - len(compact(whole)) + extra)
+        return whole
+
+    doc = build({"seed": 3, **{f"password_{i}": "private" for i in range(80)}})
+    doc.update(readers={"dataset": ["chosen"]}, capture={"every": 7})
+    original = compact(doc)
+    one_over = over(doc, 1)
+    sent, _ = manifest.manifest_to_send(one_over)
+    path = tmp_path / "extension.run.json"
+    assert manifest.write_manifest(path, one_over)
+    assert path.read_bytes() == compact(sent)
+    assert sent["readers"] == doc["readers"] and sent["capture"] == doc["capture"]
+    assert sent["config"] == doc["config"] and "config_left_out" not in sent
+    ledger = sent["omissions_and_redactions"]
+    assert ledger["counts"] == {"redacted_credential": 80}
+    assert ledger["additional_paths_omitted"] + len(ledger.get("sample_paths", [])) == 80
+    assert len(compact(sent)) <= 60_000
+    payload = over(doc, 1000)
+    sent, warning = manifest.manifest_to_send(payload)
+    assert sent["config_left_out"] and sent["config"] == {} and "no config" in warning
+    assert "config_sha256" not in sent
+    assert sent["omissions_and_redactions"]["additional_paths_omitted"] == 80
+    assert compact(doc) == original
+    path = tmp_path / "bounded.run.json"
+    assert manifest.write_manifest(path, payload)
+    assert path.read_bytes() == compact(sent)
+    assert manifest.manifest_to_send(sent) == (sent, None)
+
+    tagged = build({"api_key": "private"}, tags=deque(["x" * 20] * 100))
+    assert tagged["tags_omitted"] == 68
+    payload = over(tagged, 200)
+    sent, _ = manifest.manifest_to_send(payload)
+    assert len(sent["tags"]) == 25 and sent["tags_omitted"] == 75
+    assert sent["omissions_and_redactions"] == {
+        "counts": {"redacted_credential": 1, "tags_omitted": 75}, "additional_paths_omitted": 76,
+    }
+    path = tmp_path / "tags.run.json"
+    assert manifest.write_manifest(path, payload)
+    assert path.read_bytes() == compact(sent) == compact(manifest.read_manifest(path))
+    assert len(path.read_bytes()) <= 60_000 and tagged["tags_omitted"] == 68
+
+    plain = build({"n": "x" * 450})
+    sent, _ = manifest.manifest_to_send(over(plain, 5))
+    assert sent["config_sha256"] == hashlib.sha256(compact(plain["config"])).hexdigest()[:16]
+    assert sent["config_left_out"] and len(compact(sent)) <= 60_000
+    cycle, deep = [], []
+    cycle.append(cycle)
+    for _ in range(33):
+        deep = [deep]
+    for value in (cycle, deep):
+        with pytest.warns(RuntimeWarning, match="config given to init"):
+            cut = build({"cut": value, "n": "x" * 450})
+        assert cut["omissions_and_redactions"]["counts"] == {"field_truncated_size_limit": 1}
+        assert "<cut:" in compact(cut["config"]).decode()
+        for source in (cut, manifest.find_manifest(cut), {"config": cut["config"]}):
+            sent, _ = manifest.manifest_to_send(over(source, 100))
+            assert sent["config_left_out"] and "config_sha256" not in sent
+    signed = build({"n": "x" * 450, "url": "https://bucket/train?sig=private"})
+    assert "config_sha256" not in manifest.manifest_to_send(over(signed, 100))[0]
+    shortened = build(plain["config"], name="n" * 300)
+    sent, _ = manifest.manifest_to_send(over(shortened, 5))
+    assert sent["config_sha256"] == hashlib.sha256(compact(plain["config"])).hexdigest()[:16]
+
+    plain.update(tags=["a" * 50] * 12, earlier_attempts=[{"id": i, "v": "x" * 250} for i in range(3)])
+    plain["numerical_settings"]["earlier_starts"] = [{"id": i, "v": "y" * 250} for i in range(3)]
+    for excess, retained in ((500, (2, 3, 12)), (780, (2, 2, 12)), (970, (2, 2, 9))):
+        sent, _ = manifest.manifest_to_send(over(plain, excess))
+        assert sent["config_left_out"] and len(compact(sent)) <= 60_000
+        attempts = sent["earlier_attempts"]
+        starts = sent["numerical_settings"]["earlier_starts"]
+        assert (len(attempts), len(starts)) == retained[:2]
+        assert [s["id"] for s in attempts] == [0, 2]
+        assert len(sent["tags"]) == 12 if excess < 970 else 0 < len(sent["tags"]) < 12
+        assert sent["earlier_attempts_left_out"] == 1
+        assert sent["numerical_settings"].get("earlier_starts_left_out", 0) == 3 - len(starts)
+        assert sent.get("tags_omitted", 0) == 12 - len(sent["tags"])
+        if sent.get("tags_omitted"):
+            assert sent["omissions_and_redactions"]["counts"]["tags_omitted"] == sent["tags_omitted"]
+
+
+def test_the_full_bounded_manifest_reaches_the_store_unchanged(toy_moe, tmp_path, monkeypatch):
+    from test_run_manifest import real_server, streamed
+
+    store = tmp_path / "store"
+    server = real_server(store)
+    try:
+        from test_flight import append, record
+        from tensorquill.flight import FlightSender
+
+        for i, fill in enumerate(("x", "🙂", "\0", "🙂\0")):
+            run_id = f"bounded-{i}"
+            path = tmp_path / f"{run_id}.run.json"
+            doc = setup_with_history(fill, path, monkeypatch)
+            check_limits(doc)
+            doc["run_id"] = run_id
+            assert manifest.write_manifest(path, doc)
+            rows = tmp_path / f"{run_id}.rank0.jsonl"
+            append(rows, [record(0, run_id=run_id)])
+            sender = FlightSender(rows, server.endpoint, run_id, 0, manifest=manifest.read_manifest(path))
+            assert sender.close() is True
+            saved = (store / "runs" / run_id / "run.json").read_bytes()
+            assert json.loads(saved) == doc and saved == path.read_bytes() == compact(doc)
+        streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "live-bounded",
+                 config=large_config("🙂\0"), tags=["🙂" * 64] * 100, name="x" * 10_000)
+
+        # Exercise both destinations on fresh input. An already bounded local
+        # sidecar would hide omissions made by only one of the two paths.
+        monkeypatch.setenv("CUBLAS_WORKSPACE_CONFIG", "Bearer private-value")
+        monkeypatch.setenv("CUDA_DEVICE_MAX_CONNECTIONS", "8")
+        fresh = build({"lr": 0.01, "seed": 17}, hardware={"machine": {"value": "/home/private-machine"}})
+        fresh.update(readers={"dataset": ["archive", "/home/private-reader"]}, capture={"every": 7},
+                     earlier_attempts=[{"hardware": {"accelerator": f"gpu-{i} " + "x" * 3100},
+                                        "sdk_version": str(i)} for i in range(20)])
+        fresh["earlier_attempts"][0]["hardware"]["machine"] = {"value": "x" * 181 + " https://gpu.example"}
+        fresh["earlier_attempts"][-1]["hardware"]["machine"] = {"value": "x" * 184 + " /homebrew"}
+        fresh["run_id"] = "fresh"
+        before = compact(fresh)
+        path = tmp_path / "fresh.run.json"
+        assert manifest.write_manifest(path, fresh)
+        rows = tmp_path / "fresh.rank0.jsonl"
+        append(rows, [record(0, run_id="fresh")])
+        sender = FlightSender(rows, server.endpoint, "fresh", 0, manifest=fresh)
+        assert sender.close() is True and compact(fresh) == before
+        saved = (store / "runs/fresh/run.json").read_bytes()
+        assert saved == path.read_bytes() and b"private-" not in saved
+        assert saved == compact(manifest.read_manifest(path)) == compact(manifest.manifest_to_send(json.loads(saved))[0])
+        doc = json.loads(saved)
+        assert doc["config"] == {"lr": 0.01, "seed": 17}
+        assert doc["readers"]["dataset"] == ["archive", "<redacted:private_path>"]
+        assert doc["hardware"]["machine"]["value"] == "<redacted:private_path>"
+        assert doc["omissions_and_redactions"]["counts"]["redacted_private_path"] == 2
+        assert doc["omissions_and_redactions"]["counts"]["redacted_credential"] == 1
+        history = doc["earlier_attempts"]
+        assert 2 <= len(history) <= 8 and len(compact(history)) <= 6144
+        assert history[0]["sdk_version"] == "0" and history[-1]["sdk_version"] == "19"
+        assert all(h["hardware"]["machine"]["value"].startswith("x" * 181) for h in (history[0], history[-1]))
+        assert doc["earlier_attempts_left_out"] == 20 - len(history)
+
+        from test_dataset_readers import Archive
+
+        class PrivateReader(Archive):
+            name = "/home/private-reader"
+
+        streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "private-setup",
+                 dataset_readers=[Archive, PrivateReader])
+        saved = (store / "runs/private-setup/run.json").read_bytes()
+        assert saved == (tmp_path / "local/private-setup.run.json").read_bytes()
+        assert b"private-reader" not in saved and b"private-value" not in saved
+        doc = json.loads(saved)
+        assert doc["readers"]["dataset"] == ["archive", "<redacted:private_path>"]
+        settings = doc["numerical_settings"]["settings"]
+        assert settings["os.environ.get('CUBLAS_WORKSPACE_CONFIG')"] == {"value": "<redacted:credential>"}
+        assert settings["os.environ.get('CUDA_DEVICE_MAX_CONNECTIONS')"] == {"value": "8"}
+    finally:
+        assert server.terminate() == 0
+    live = (tmp_path / "local" / "live-bounded.run.json").read_bytes()
+    assert live == (store / "runs/live-bounded/run.json").read_bytes()
+    assert json.loads(live)["config"]["seed"] == 2**127 + 1 and b"private-" not in live

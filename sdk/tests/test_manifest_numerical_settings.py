@@ -234,6 +234,12 @@ def test_a_value_that_is_not_plain_json_is_kept_as_its_text_and_a_long_one_is_cu
     monkeypatch.setenv(ENV[0], "x" * 5000)
     settings = manifest()[KEY]["settings"]
     assert settings[NAMES[8]] == {"value": "x" * mf.SETTING_TEXT_MAX, "cut_from_length": 5000}
+    monkeypatch.setenv(ENV[0], "x" * 200 + " Bearer hidden")
+    protected = manifest()
+    assert protected[KEY]["settings"][NAMES[8]] == {"value": "<redacted:credential>"}
+    assert protected["omissions_and_redactions"]["counts"] == {"redacted_credential": 1}
+    assert mf.numerical_settings_block()["settings"][NAMES[8]] == {"value": "<redacted:credential>"}
+    monkeypatch.setenv(ENV[0], ":4096:8")
     fake = _old_torch()
     fake.backends.cudnn = types.SimpleNamespace(deterministic=0.5, benchmark=object)
     monkeypatch.setitem(sys.modules, "torch", fake)
@@ -311,7 +317,10 @@ def test_a_run_started_again_with_other_settings_keeps_the_first_starts_beside_t
 
 def test_the_copy_sent_without_its_config_keeps_the_settings():
     built = manifest(config={"vocabulary": "x" * (mf.MANIFEST_SEND_BYTES + 10)})
-    sent, why = mf.manifest_to_send(built)
+    assert mf.manifest_to_send(built) == (built, None)
+    assert built["config"]["vocabulary"]["_tq_truncated"]
+    legacy = dict(built, config={"vocabulary": "x" * (mf.MANIFEST_SEND_BYTES + 10)})
+    sent, why = mf.manifest_to_send(legacy)
     assert sent["config_left_out"] is True and why
     assert sent[KEY] == built[KEY]
 
