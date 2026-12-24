@@ -559,6 +559,7 @@ impl Ingest {
         }
         let local = crate::manifest::restart::LocalGroup::read(&clean);
         let receipt = |digest| ManifestReceipt { sender, local, digest };
+        let mut proven = None;
         let clean = if let Some((digest, prior)) = last {
             let published = cached.pending.or(cached.confirmed);
             let fresh = published.is_some_and(changed);
@@ -583,6 +584,11 @@ impl Ingest {
                 return Ok(());
             }
             cached.confirmed = published;
+            // A file that changes other facts alone shows no start. The live sender and reading
+            // that the stored starts prove stay with the new bytes.
+            proven = published.filter(|last| {
+                sender.is_none() && last.sender.is_some() && crate::manifest::restart::same_starts(&prior, &next)
+            });
             std::borrow::Cow::Owned(next)
         } else {
             clean
@@ -590,7 +596,8 @@ impl Ingest {
         // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
         let copy = Reservation::take(&self.used, clean.len());
         let text = Bytes::from(clean.into_owned());
-        cached.pending = Some(receipt(sha256(&text)));
+        let digest = sha256(&text);
+        cached.pending = Some(proven.map_or(receipt(digest), |last| ManifestReceipt { digest, ..last }));
         // The local store can finish a blocking rename even after its waiter is cancelled.
         // Keep the FIFO turn, rank pin and charge with the write until it settles.
         let storage = self.storage.clone();

@@ -229,6 +229,33 @@ enum Position {
 struct History {
     entries: Vec<Fields>,
     omitted: u64,
+    // The last entry is the current observation, added for the alignment.
+    current: bool,
+}
+
+// A writer coalesces equal neighbours, so an omitted group differs from the
+// visible group on either side of it. `end` follows the last slot.
+fn beside<'a>(
+    slots: &[Position],
+    at: usize,
+    entries: &'a [Fields],
+    end: Option<&'a Fields>,
+) -> [Option<&'a Fields>; 2] {
+    let visible = |slot: Option<&Position>| match slot {
+        Some(&Position::Held(index)) => Some(&entries[index]),
+        _ => None,
+    };
+    let before = at.checked_sub(1).and_then(|index| visible(slots.get(index)));
+    let after = if at + 1 == slots.len() {
+        end
+    } else {
+        visible(slots.get(at + 1))
+    };
+    [before, after]
+}
+
+fn differs(group: &Fields, beside: [Option<&Fields>; 2]) -> bool {
+    !beside.into_iter().flatten().any(|other| same_settings(group, other))
 }
 
 impl History {
@@ -242,15 +269,20 @@ impl History {
             omitted = omitted.saturating_add((entries.len() - 8) as u64);
             entries.drain(1..entries.len() - 7);
         }
-        Self { entries, omitted }
+        Self {
+            entries,
+            omitted,
+            current: false,
+        }
     }
 
     // Only a bounded number of omitted positions can be recovered from
     // the opposite list. Keep a shared surplus as a count, never allocate
-    // in proportion to an untrusted omission counter.
+    // in proportion to an untrusted omission counter. The omissions follow
+    // the first earlier observation. With none left they precede the current one.
     fn slots(&self, common: u64) -> Vec<Position> {
         let mut slots: Vec<_> = (0..self.entries.len()).map(Position::Held).collect();
-        let at = slots.len().min(1);
+        let at = (slots.len() - usize::from(self.current)).min(1);
         let gap = (self.omitted - common).min(18);
         slots.splice(at..at, vec![Position::Gap; gap as usize]);
         slots
@@ -292,7 +324,7 @@ impl History {
                 let mut best = scores[i + 1][j].max(scores[i][j + 1]);
                 let (_, total, mut visible) = scores[i + 1][j + 1];
                 let pair = match (held[i], sent[j]) {
-                    (Position::Held(0), _) if j > 0 => false,
+                    (Position::Held(0), _) if i == 0 && j > 0 => false,
                     (Position::Held(a), Position::Held(b)) => {
                         visible += 1;
                         matches(&self.entries[a], &other.entries[b])
@@ -345,7 +377,9 @@ impl History {
 
     // Retain both ordered subsequences and charge the uncovered positions.
     fn include(&mut self, other: History, positions: &[Position], missing: u64) {
-        let boundary = self.entries.len();
+        // A recovered observation follows the first one, unless that is the current one.
+        let leading = self.entries.len() <= usize::from(self.current);
+        self.current = false;
         let mut result = Vec::new();
         let mut old = std::mem::take(&mut self.entries).into_iter();
         let mut pending = Vec::new();
@@ -359,7 +393,7 @@ impl History {
                     at = index + 1;
                 }
                 Position::Gap => {
-                    if at == 0 && boundary > 0 {
+                    if at == 0 && !leading {
                         result.push(old.next().expect("first observation"));
                         at = 1;
                     }
@@ -387,29 +421,40 @@ impl History {
         local: Option<LocalGroup>,
         fresh: bool,
     ) {
-        let has_current = !before.is_empty();
-        if has_current {
+        self.current = !before.is_empty();
+        if self.current {
             self.entries.push(before);
         }
         let common = self.omitted.min(recent.omitted).saturating_sub(9);
         let held = self.slots(common);
         let sent = recent.slots(common);
         let (n, m) = (held.len(), sent.len());
+        // The current observation keeps its role wherever the omissions lie.
+        let current = held
+            .iter()
+            .rposition(|slot| self.current && matches!(slot, Position::Held(_)));
+        let last = Some(&*latest).filter(|latest| !start(latest).is_empty());
+        // With nothing left out of the store's own history, the group an
+        // omission of the sender stands for is one of the visible ones.
+        let disclosed = self.omitted == 0;
         let mut scores = vec![vec![Score::default(); m + 1]; n + 1];
         let mut steps = vec![vec![Step::Insert; m]; n + 1];
 
         // Reserve the last incoming start. Only a continuation of the
         // current visit may share it, and a new publisher never shares it.
-        let joins = has_current && !start(latest).is_empty() && same_settings(self.entries.last().unwrap(), latest);
+        let joins = current.is_some() && last.is_some() && same_settings(self.entries.last().unwrap(), latest);
         let mut tails = vec![start_count(latest); n + 1];
         let mut available = 0_u64;
         let mut covered = 0;
         let mut anchor = joins && !fresh && !distinct_readings(self.entries.last().unwrap(), latest);
         let required = start_count(latest) - 1;
+        // The only omission before the current group is next to it, so it
+        // holds none of the same settings.
+        let alone = joins && self.entries.len() == 1 && self.omitted == 1;
         for i in (0..n).rev() {
-            if !joins || i + 1 < n {
+            if !joins || Some(i) != current {
                 match held[i] {
-                    Position::Gap => {
+                    Position::Gap if !alone => {
                         available = required;
                         covered = required;
                     }
@@ -459,7 +504,10 @@ impl History {
             for i in (0..n).rev() {
                 let mut best = scores[i + 1][j];
                 let mut step = Step::Keep;
-                if i != 0 && scores[i][j + 1] > best {
+                // An inserted group is stored after the omissions, wherever it came. An
+                // omission of the sender that stays unknown is passed over first.
+                let passed = group.is_none() && scores[i][j + 1] == best;
+                if i != 0 && (group.is_none() || held[i] != Position::Gap) && (scores[i][j + 1] > best || passed) {
                     best = scores[i][j + 1];
                     step = Step::Insert;
                 }
@@ -482,10 +530,10 @@ impl History {
                 };
                 if let Some(group) = group {
                     let (mut shared, mut visits) = match held[i] {
-                        Position::Gap => (count, 0),
+                        Position::Gap if differs(group, beside(&held, i, &self.entries, None)) => (count, 0),
                         Position::Held(a) if matches[a] => {
                             let old = &self.entries[a];
-                            let previous = local.filter(|_| has_current && i + 1 == n);
+                            let previous = local.filter(|_| Some(i) == current);
                             let needed = merged_count(old, group, 0, previous, false);
                             let extra = needed.saturating_sub(start_count(old));
                             (count.saturating_sub(extra), usize::from(!distinct_readings(old, group)))
@@ -516,7 +564,12 @@ impl History {
                             }
                         }
                     }
-                } else {
+                } else if match held[i] {
+                    Position::Held(a) if disclosed || Some(i) == current => {
+                        differs(&self.entries[a], beside(&sent, j, &recent.entries, last))
+                    }
+                    _ => true,
+                } {
                     share(i, count, 0, false);
                 }
                 scores[i][j] = best;
@@ -530,18 +583,31 @@ impl History {
         let mut unused = self.omitted;
         let mut surplus = common;
         let mut inserted = false;
+        // The sender's omission lies between its own groups. An observation
+        // kept from the store since the last of them is not known to precede it.
+        let mut between = false;
+        // Omissions of the sender passed over before the current observation.
+        // One the store already counts can be the same one.
+        let mut spare = 0;
         while j < m {
             match steps[i][j] {
                 Step::Keep => {
                     if let Position::Held(a) = held[i] {
                         entries.push((self.entries[a].clone(), false));
+                        between = true;
                     }
                     i += 1;
                 }
                 Step::Insert => {
                     if let Position::Held(b) = sent[j] {
-                        entries.push((recent.entries[b].clone(), j == 0 || sent[j - 1] != Position::Gap));
+                        entries.push((
+                            recent.entries[b].clone(),
+                            between || j == 0 || sent[j - 1] != Position::Gap,
+                        ));
                         inserted = true;
+                        between = false;
+                    } else if current.is_some_and(|at| i <= at) {
+                        spare += 1;
                     }
                     j += 1;
                 }
@@ -569,16 +635,19 @@ impl History {
                             entries.push((old, false));
                         }
                     }
+                    between &= sent[j] == Position::Gap && held[i] == Position::Gap;
                     i = through + 1;
                     j += 1;
                 }
             }
         }
-        let continuous = joins && i < n;
+        let continuous = joins && current.is_some_and(|at| i <= at);
+        missing = missing.saturating_sub(if continuous && !inserted {
+            unused
+        } else {
+            unused.min(spare)
+        });
         if continuous {
-            if !inserted {
-                missing = missing.saturating_sub(unused);
-            }
             if let Some(when) = self.entries.last().unwrap().get("read_at_utc") {
                 latest.insert("read_at_utc".into(), when.clone());
             }
@@ -586,13 +655,16 @@ impl History {
         if !start(latest).is_empty() {
             set_starts(latest, tails[i]);
         }
-        for &slot in &held[i..n - usize::from(continuous)] {
+        for (at, &slot) in held.iter().enumerate().skip(i) {
             if let Position::Held(a) = slot {
-                entries.push((self.entries[a].clone(), false));
+                if !continuous || Some(at) != current {
+                    entries.push((self.entries[a].clone(), false));
+                }
             }
         }
         self.omitted = self.omitted.saturating_add(missing);
         self.entries.clear();
+        self.current = false;
         // Unmatched observations at a known boundary are additional
         // starts, even if the same settings were just seen. A recovery
         // inside a remaining gap does not establish adjacency.
@@ -626,6 +698,21 @@ impl History {
             fields.remove(&counter);
         }
         Some(())
+    }
+}
+
+/// Whether two documents hold the same numerical settings history, as JSON facts: the current
+/// group, its reading and its starts, the earlier groups and the count of those left out.
+pub(crate) fn same_starts(previous: &[u8], next: &str) -> bool {
+    let block = |text: &str| {
+        let fields: Fields = serde_json::from_str(text).ok()?;
+        Some(fields.get("numerical_settings").map(|raw| raw.get().to_owned()))
+    };
+    let previous = std::str::from_utf8(previous).ok().and_then(block);
+    match (previous, block(next)) {
+        (Some(Some(old)), Some(Some(new))) => equivalent(&old, &new),
+        (Some(None), Some(None)) => true,
+        _ => false,
     }
 }
 
@@ -694,6 +781,7 @@ pub(crate) fn merge(
     let moved = !prior.is_empty() && changed_machine;
     if moved {
         attempts.entries.push(prior);
+        attempts.current = true;
     }
     let history = History::read(&new, "earlier_attempts");
     let (mut positions, mut missing) = attempts.align(&history, moved);
@@ -703,11 +791,13 @@ pub(crate) fn merge(
         && history.entries.iter().any(|entry| same_attempt(entry, &current))
     {
         attempts.entries.push(current.clone());
+        attempts.current = true;
         let candidate = attempts.align(&history, true);
         if candidate.0.contains(&Position::Held(attempts.entries.len() - 1)) {
             (positions, missing) = candidate;
         } else {
             attempts.entries.pop();
+            attempts.current = false;
         }
     }
     attempts.include(history, &positions, missing);
@@ -772,6 +862,10 @@ pub(crate) fn merge(
         if text.len() <= MANIFEST_MAX_BYTES * 4 && fits(&text) {
             let result: serde_json::Value = serde_json::from_str(&text).ok()?;
             if result.to_string().len() <= MANIFEST_MAX_BYTES {
+                // Nothing new is known: keep the stored bytes, whatever spelling brought the same facts.
+                if equivalent(&text, previous) {
+                    return Some(previous.to_owned());
+                }
                 // A local writer may already have done this merge. Keep its exact text.
                 if equivalent(&text, incoming) {
                     return Some(incoming.to_owned());
@@ -1580,6 +1674,322 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn an_omitted_group_differs_from_the_groups_beside_it() {
+        // The last group is the current one. A writer folds equal neighbours into one
+        // group, so what it left out differs from the group on either side.
+        let doc = |groups: &[(u8, u8, u64)], omitted: u64| {
+            let mut readings: Vec<_> = groups
+                .iter()
+                .map(|(day, mode, starts)| {
+                    json!({"read_at_utc":format!("2026-01-{day:02}T00:00:00Z"), "starts":starts,
+                    "settings":{"mode":{"value":mode}}})
+                })
+                .collect();
+            let mut current = readings.pop().unwrap();
+            current["earlier_starts"] = json!(readings);
+            if omitted != 0 {
+                current["earlier_starts_left_out"] = json!(omitted);
+            }
+            json!({"run_id":"run-a","numerical_settings":current}).to_string()
+        };
+        // The modes in order, the starts of each mode and the omissions.
+        let facts = |text: &str| {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let block = &value["numerical_settings"];
+            let mut groups = block["earlier_starts"].as_array().unwrap().clone();
+            groups.push(block.clone());
+            let mode = |group: &Value| group["settings"]["mode"]["value"].as_u64().unwrap();
+            let starts = |wanted| {
+                let same = groups.iter().filter(|group| mode(group) == wanted);
+                same.map(|group| group["starts"].as_u64().unwrap()).sum::<u64>()
+            };
+            let order: Vec<_> = groups.iter().map(mode).collect();
+            let omitted = block.get("earlier_starts_left_out").map_or(0, |n| n.as_u64().unwrap());
+            (order, [2, 4].map(starts), omitted)
+        };
+        let replays = |merged: &str, incoming: &str| {
+            for (changed, local) in [
+                (Some(false), super::LocalGroup::read(incoming)),
+                (Some(false), None),
+                (None, None),
+            ] {
+                assert_eq!(
+                    merge("run-a", merged.as_bytes(), incoming, changed, local).unwrap(),
+                    merged
+                );
+            }
+        };
+
+        // The sender left one group out between its 2 and its 4, so that group is not
+        // the store's 4. Both readings of 4 are kept and the omission is counted once.
+        let held = doc(&[(1, 9, 1), (2, 2, 1), (3, 4, 1)], 0);
+        let incoming = doc(&[(2, 2, 1), (5, 4, 1), (6, 5, 1)], 1);
+        for (changed, local) in [
+            (Some(true), super::LocalGroup::read(&held)),
+            (Some(true), None),
+            (Some(false), None),
+            (None, None),
+        ] {
+            let merged = merge("run-a", held.as_bytes(), &incoming, changed, local).unwrap();
+            let (order, [twos, fours], omitted) = facts(&merged);
+            assert_eq!((omitted, twos, fours), (1, 1, 2), "{merged}");
+            assert_eq!((order[0], order[order.len() - 1]), (9, 5), "{merged}");
+            assert_eq!(order.iter().filter(|mode| **mode == 2).count(), 1, "{merged}");
+            replays(&merged, &incoming);
+        }
+
+        // The same holds for an omission of the store beside its own 4.
+        let held = doc(&[(1, 9, 1), (5, 4, 1), (6, 5, 1)], 1);
+        let incoming = doc(&[(1, 9, 1), (3, 4, 1), (7, 6, 1)], 0);
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), None).unwrap();
+        let (order, [_, fours], omitted) = facts(&merged);
+        assert_eq!((omitted, fours), (1, 2), "{merged}");
+        assert_eq!((order[0], order[order.len() - 1]), (9, 6), "{merged}");
+        replays(&merged, &incoming);
+
+        // A middle that the other side shows in full is still recovered, from either side.
+        let whole = doc(&[(1, 9, 1), (2, 2, 1), (4, 3, 1), (5, 4, 1), (6, 5, 1)], 0);
+        let held = doc(&[(1, 9, 1), (2, 2, 1), (4, 3, 1), (5, 4, 1)], 0);
+        let incoming = doc(&[(2, 2, 1), (5, 4, 1), (6, 5, 1)], 1);
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), None).unwrap();
+        assert_eq!(merged, whole);
+        replays(&merged, &incoming);
+        let held = doc(&[(1, 9, 1), (5, 4, 1), (6, 5, 1)], 1);
+        let incoming = doc(&[(1, 9, 1), (2, 2, 1), (4, 3, 1), (5, 4, 1), (6, 5, 1)], 0);
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(false), None).unwrap();
+        assert_eq!(merged, whole);
+        replays(&merged, &incoming);
+    }
+
+    #[test]
+    fn each_start_is_counted_once_where_an_omission_meets_other_evidence() {
+        // The last group is the current one.
+        let doc = |groups: &[(u8, &str, u64)], omitted: u64| {
+            let mut readings: Vec<_> = groups
+                .iter()
+                .map(|(day, mode, starts)| {
+                    json!({"read_at_utc":format!("2026-01-{day:02}T00:00:00Z"), "starts":starts,
+                    "settings":{"mode":{"value":mode}}})
+                })
+                .collect();
+            let mut current = readings.pop().unwrap();
+            if !readings.is_empty() {
+                current["earlier_starts"] = json!(readings);
+            }
+            if omitted != 0 {
+                current["earlier_starts_left_out"] = json!(omitted);
+            }
+            json!({"run_id":"run-a","numerical_settings":current}).to_string()
+        };
+        let facts = |text: &str, wanted: &str| {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let block = &value["numerical_settings"];
+            let mut groups = block
+                .get("earlier_starts")
+                .map_or(Vec::new(), |list| list.as_array().unwrap().clone());
+            groups.push(block.clone());
+            let same = groups
+                .iter()
+                .filter(|group| group["settings"]["mode"]["value"] == wanted);
+            let starts: u64 = same.map(|group| group["starts"].as_u64().unwrap()).sum();
+            (
+                starts,
+                block.get("earlier_starts_left_out").map_or(0, |n| n.as_u64().unwrap()),
+            )
+        };
+        let (x, y, z) = ("X", "Y", "Z");
+        // What the store holds, what arrives, whether its sender is new, what the last sender showed,
+        // and then the starts of one mode and the omissions.
+        let cases = [
+            (
+                "the only omission is beside the current group, so it holds none of its starts",
+                doc(&[(3, y, 1)], 1),
+                doc(&[(2, y, 2)], 0),
+                false,
+                None,
+                (y, 3, 1),
+            ),
+            (
+                "a cumulative group still holds the start the store shows",
+                doc(&[(2, x, 1), (3, z, 1)], 1),
+                doc(&[(2, x, 2)], 1),
+                true,
+                Some(doc(&[(3, z, 1)], 0)),
+                (x, 2, 1),
+            ),
+            (
+                "what the sender left out before its current group is not that group",
+                doc(&[(1, x, 1), (2, y, 1), (5, y, 1)], 1),
+                doc(&[(2, y, 1), (5, y, 2)], 1),
+                true,
+                Some(doc(&[(2, y, 1), (5, y, 1)], 1)),
+                (y, 3, 1),
+            ),
+            (
+                "omissions that the store's own groups can be are not added",
+                doc(&[(2, x, 1), (1, y, 1), (5, x, 1), (6, z, 1), (7, y, 1)], 2),
+                doc(&[(1, y, 1), (8, y, 1)], 3),
+                true,
+                Some(doc(&[(2, x, 1), (7, y, 1)], 1)),
+                (y, 3, 2),
+            ),
+            (
+                "the sender's current group keeps its own count",
+                doc(&[(2, x, 1), (5, y, 1), (7, y, 1)], 1),
+                doc(&[(3, y, 1), (4, x, 2)], 0),
+                true,
+                Some(doc(&[(2, x, 1), (7, y, 1)], 2)),
+                (x, 3, 1),
+            ),
+            (
+                "a group the sender has shed since is still shown by the store",
+                doc(&[(1, y, 1), (2, x, 1), (4, y, 1)], 1),
+                doc(&[(2, x, 1), (5, x, 1)], 2),
+                true,
+                Some(doc(&[(2, x, 1), (4, y, 1)], 1)),
+                (y, 2, 1),
+            ),
+        ];
+        for (rule, held, incoming, fresh, last, (mode, starts, omitted)) in cases {
+            let local = last.and_then(|text| super::LocalGroup::read(&text));
+            let merged = merge("run-a", held.as_bytes(), &incoming, Some(fresh), local).unwrap();
+            assert_eq!(facts(&merged, mode), (starts, omitted), "{rule}: {merged}");
+            for (changed, local) in [
+                (Some(false), super::LocalGroup::read(&incoming)),
+                (Some(false), None),
+                (None, None),
+            ] {
+                assert_eq!(
+                    merge("run-a", merged.as_bytes(), &incoming, changed, local).unwrap(),
+                    merged,
+                    "{rule}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_bare_omission_count_precedes_the_only_visible_observation() {
+        // A writer under its byte budget can keep the current group and a count alone.
+        let doc = |day: u8, starts: u64, omitted: u64| {
+            let mut block = json!({"read_at_utc":format!("2026-01-{day:02}T00:00:00Z"), "starts":starts,
+                "settings":{"mode":{"value":"Y"}}});
+            if omitted != 0 {
+                block["earlier_starts_left_out"] = json!(omitted);
+            }
+            json!({"run_id":"run-a","numerical_settings":block}).to_string()
+        };
+        let held = doc(2, 1, 1);
+        let cached = super::LocalGroup::read(&held);
+        // An equal start from another folder at the same instant, the same folder's
+        // cumulative group, and another folder that read later.
+        for incoming in [doc(2, 1, 0), doc(2, 2, 1), doc(3, 1, 0)] {
+            for local in [cached, None] {
+                let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), local).unwrap();
+                assert_eq!(merged, doc(2, 2, 1));
+                for (changed, last) in [
+                    (Some(false), super::LocalGroup::read(&incoming)),
+                    (Some(false), None),
+                    (None, None),
+                ] {
+                    assert_eq!(
+                        merge("run-a", merged.as_bytes(), &incoming, changed, last).unwrap(),
+                        merged
+                    );
+                }
+                // The next live sender is one more start of the same group.
+                assert_eq!(
+                    merge(
+                        "run-a",
+                        merged.as_bytes(),
+                        &doc(2, 1, 0),
+                        Some(true),
+                        super::LocalGroup::read(&incoming)
+                    )
+                    .unwrap(),
+                    doc(2, 3, 1)
+                );
+            }
+        }
+        // A repeated delivery with no new sender and no new reading proves no start.
+        for changed in [Some(false), None] {
+            assert_eq!(
+                merge("run-a", held.as_bytes(), &doc(2, 1, 0), changed, cached).unwrap(),
+                held
+            );
+        }
+        // The current group can hold several starts.
+        let several = doc(2, 3, 1);
+        for incoming in [doc(2, 1, 0), doc(2, 4, 1)] {
+            let merged = merge(
+                "run-a",
+                several.as_bytes(),
+                &incoming,
+                Some(true),
+                super::LocalGroup::read(&several),
+            )
+            .unwrap();
+            assert_eq!(merged, doc(2, 4, 1));
+            assert_eq!(
+                merge("run-a", merged.as_bytes(), &incoming, Some(false), None).unwrap(),
+                merged
+            );
+        }
+
+        // The setup history has the same shape: one setup left out before the only one shown.
+        let setups = |earlier: &[u64], current: u64, omitted: u64| {
+            let mut value = json!({"run_id":"run-a","world_size":current});
+            if !earlier.is_empty() {
+                value["earlier_attempts"] = earlier.iter().map(|n| json!({"world_size":n})).collect();
+            }
+            if omitted != 0 {
+                value["earlier_attempts_left_out"] = json!(omitted);
+            }
+            value.to_string()
+        };
+        let held = setups(&[], 2, 1);
+        for (incoming, expected) in [
+            (setups(&[1, 2], 3, 0), setups(&[1, 2], 3, 0)),
+            (setups(&[1], 2, 0), setups(&[1], 2, 0)),
+            (setups(&[], 2, 0), setups(&[], 2, 1)),
+            (setups(&[], 3, 0), setups(&[2], 3, 1)),
+        ] {
+            for changed in [Some(true), Some(false), None] {
+                let merged = merge("run-a", held.as_bytes(), &incoming, changed, None).unwrap();
+                let (merged, expected): (Value, Value) = (
+                    serde_json::from_str(&merged).unwrap(),
+                    serde_json::from_str(&expected).unwrap(),
+                );
+                assert_eq!(merged, expected, "{incoming}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_merge_that_changes_no_fact_returns_the_stored_bytes() {
+        // A replay can spell the same document with its members in another order.
+        let held = r#"{"run_id":"run-a","name":"probe","numerical_settings":{"read_at_utc":"2026-01-01T00:00:00Z","starts":2,"settings":{"precision":{"value":"high"},"use_tf32":{"value":false}}}}"#;
+        let reordered = r#"{"run_id":"run-a","name":"probe","numerical_settings":{"read_at_utc":"2026-01-01T00:00:00Z","starts":1,"settings":{"use_tf32":{"value":false},"precision":{"value":"high"}}}}"#;
+        let spaced = r#"{"name": "probe", "run_id": "run-a", "numerical_settings": {"starts": 2, "read_at_utc": "2026-01-01T00:00:00Z", "settings": {"use_tf32": {"value": false}, "precision": {"value": "high"}}}}"#;
+        for incoming in [reordered, spaced] {
+            for changed in [Some(false), None] {
+                assert_eq!(merge("run-a", held.as_bytes(), incoming, changed, None).unwrap(), held);
+            }
+        }
+        // A changed fact is still written, and a new live sender is still one more start.
+        let renamed = reordered.replace("probe", "changed");
+        let merged = merge("run-a", held.as_bytes(), &renamed, None, None).unwrap();
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            (&value["name"], &value["numerical_settings"]["starts"]),
+            (&json!("changed"), &json!(2))
+        );
+        let merged = merge("run-a", held.as_bytes(), reordered, Some(true), None).unwrap();
+        let value: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(value["numerical_settings"]["starts"], 3);
     }
 
     #[test]

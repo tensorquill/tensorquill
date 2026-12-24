@@ -1264,6 +1264,133 @@ async fn file_replay_and_live_confirmation_preserve_the_last_live_manifest_sende
 }
 
 #[tokio::test]
+async fn a_file_replay_that_shows_no_new_start_keeps_the_live_manifest_sender() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    // Two live senders publish one start each. A file then replays the second one's row with no
+    // sender claim. The same setup under another member order, another display name or the name
+    // of another run shows no start, so the next live sender is still a new one. A setup that
+    // did change can be that sender's own, read from its folder before its first batch.
+    let setup = |name: &str, precision: &str, reversed: bool, run: &str| {
+        let precise = format!(r#""precision":{{"value":"{precision}"}}"#);
+        let settings = match reversed {
+            true => format!(r#""use_tf32":{{"value":false}},{precise}"#),
+            false => format!(r#"{precise},"use_tf32":{{"value":false}}"#),
+        };
+        let second = if precision == "high" { 1 } else { 5 };
+        format!(
+            r#"{{"run_id":"{run}","name":"{name}","numerical_settings":{{"read_at_utc":"2026-02-01T00:00:0{second}Z","starts":1,"settings":{{{settings}}}}}}}"#
+        )
+    };
+    let plain = setup("probe", "high", false, RUN);
+    let reordered = setup("probe", "high", true, RUN);
+    let renamed = setup("changed", "high", true, RUN);
+    let foreign = setup("probe", "high", false, "another-run");
+    let changed = setup("probe", "medium", false, RUN);
+    // What the file replays, whether its own write is uncertain and then landed, and what the next
+    // sender shows. After the replay, after that sender and after that sender again: the name, the
+    // starts of an earlier group, the starts of the current one and the writes of `run.json` so far.
+    let same = [("probe", 0, 2, 2), ("probe", 0, 3, 3), ("probe", 0, 3, 3)];
+    let named = [("changed", 0, 2, 3), ("probe", 0, 3, 4), ("probe", 0, 3, 4)];
+    let unnamed = [("probe", 0, 2, 3), ("probe", 0, 3, 4), ("probe", 0, 3, 4)];
+    let moved = [("probe", 2, 1, 3), ("probe", 2, 1, 3), ("probe", 2, 1, 3)];
+    let cases = [
+        (&reordered, None, &plain, same),
+        (&foreign, None, &plain, same),
+        (&renamed, None, &plain, named),
+        (&renamed, Some(true), &plain, named),
+        (&renamed, Some(false), &plain, unnamed),
+        (&changed, None, &changed, moved),
+    ];
+    for lost_reply in [false, true] {
+        for (replayed, uncertain, next, after) in cases {
+            let store = TestStore::new();
+            let config = IngestConfig {
+                flush_steps: 1,
+                ..manual()
+            };
+            let server = start_on(store.clone(), config, None).await;
+            // The client's helper would write the members in sorted order. Send each manifest as written.
+            let send = async |attempt: i64, file: bool, manifest: &str, landed: Option<bool>| {
+                let mut keys = v3_metadata(RUN, 0, 0, 1, 1);
+                match file {
+                    true => keys["file_replay"] = json!(true),
+                    false => keys["sender_attempt"] = json!(attempt),
+                }
+                let keys = keys.to_string();
+                let metadata = format!("{},\"run_manifest\":{manifest}}}", keys.strip_suffix('}').unwrap());
+                let mut put = open_attempts(&server).await;
+                let batch = proved(&attempt_batch(&[(attempt, 0)]), 0, 1);
+                let encoded: Vec<FlightData> = FlightDataEncoderBuilder::new()
+                    .with_max_flight_data_size(usize::MAX)
+                    .build(futures::stream::iter([Ok(batch)]))
+                    .try_collect()
+                    .await
+                    .unwrap();
+                store.knobs.hold_manifests.store(landed.is_some(), SeqCst);
+                for mut message in encoded.into_iter().skip(1) {
+                    message.app_metadata = metadata.clone().into();
+                    put.messages.send(Ok(message)).unwrap();
+                }
+                assert_eq!(put.ack().await, Ok(1));
+                if let Some(landed) = landed {
+                    store.knobs.commit_failed_puts.store(landed, SeqCst);
+                    store.knobs.fail_puts.store(1, SeqCst);
+                    store.knobs.hold_manifests.store(false, SeqCst);
+                }
+                put.finish().await;
+                assert_eq!(store.knobs.fail_puts.load(SeqCst), 0);
+                let path = object_store::path::Path::from("runs/run-a/run.json");
+                let bytes = store.inner.get(&path).await.unwrap().bytes().await.unwrap();
+                let log = store.knobs.writes.lock().unwrap();
+                let writes = log.iter().filter(|e| *e == "begin runs/run-a/run.json").count();
+                (bytes, writes)
+            };
+            let shown = |name: &str, earlier: u64, starts: u64| {
+                let mut first: serde_json::Value = serde_json::from_str(&plain).unwrap();
+                first["name"] = json!(name);
+                first["numerical_settings"]["starts"] = json!(if earlier == 0 { starts } else { earlier });
+                if earlier == 0 {
+                    return first;
+                }
+                let mut second: serde_json::Value = serde_json::from_str(&changed).unwrap();
+                second["numerical_settings"]["starts"] = json!(starts);
+                second["numerical_settings"]["earlier_starts"] = json!([first["numerical_settings"]]);
+                second
+            };
+            send(91, false, &plain, None).await;
+            let mut last = send(17, false, &plain, lost_reply.then_some(true)).await;
+            assert_eq!(last.1, 2);
+            let sends = [
+                (17, true, replayed, uncertain),
+                (43, false, next, None),
+                (43, false, next, None),
+            ];
+            for ((attempt, file, manifest, landed), (name, earlier, starts, writes)) in sends.into_iter().zip(after) {
+                let now = send(attempt, file, manifest, landed).await;
+                let context = format!("{manifest} from {attempt}, lost reply {lost_reply}, uncertain {uncertain:?}");
+                let stored: serde_json::Value = serde_json::from_slice(&now.0).unwrap();
+                assert_eq!(stored, shown(name, earlier, starts), "{context}");
+                assert_eq!(now.1, writes, "{context}");
+                if now.1 == last.1 {
+                    assert_eq!(now.0, last.0, "{context}");
+                }
+                last = now;
+            }
+            // Each live sender after that is one more start.
+            let (name, earlier, starts, writes) = after[2];
+            let now = send(55, false, next, None).await;
+            let stored: serde_json::Value = serde_json::from_slice(&now.0).unwrap();
+            assert_eq!(stored, shown(name, earlier, starts + 1), "{replayed}");
+            assert_eq!(now.1, writes + 1, "{replayed}");
+            assert_eq!(steps_in(&store).await, vec![0; 4]);
+            assert_eq!(server.ingest.buffered_bytes(), 0);
+        }
+    }
+}
+
+#[tokio::test]
 async fn cancelling_a_folder_waiter_keeps_the_manifest_write_in_order() {
     use serde_json::json;
     use std::sync::atomic::Ordering::SeqCst;
