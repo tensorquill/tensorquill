@@ -108,7 +108,7 @@ def test_after_a_resume_below_the_last_step_the_judges_block_is_the_readers_newe
     for rank, value in ((0, 3.0), (1, 4.0)):
         first = _records(rank, 7, value, (8, 4)[rank])
         second = _records(rank, 9, 2 * value, (8, 4)[rank])[4:]
-        for row in second:
+        for row in second:  # noqa: F402 this function does not use the imported row
             row["attempt"] = 50 + rank
         second[0]["slices"] = {**first[0]["slices"], "launch": "f" * 32}
         records[rank] = first + second
@@ -137,7 +137,7 @@ def test_a_restart_under_the_same_launch_that_has_not_reached_the_old_last_step_
     for rank, value in ((0, 3.0), (1, 4.0)):
         first = _records(rank, 7, value, (8, 4)[rank])
         second = _records(rank, 5, 2 * value, (8, 4)[rank])[4:]
-        for row in second:
+        for row in second:  # noqa: F402 this function does not use the imported row
             row["attempt"] = 50 + rank
         second[0]["slices"] = dict(first[0]["slices"])
         records[rank] = first + second
@@ -166,7 +166,7 @@ class Store:
     def __init__(self, folder, monkeypatch, rows):
         self.folder, self.monkeypatch, self.run, self.parts = folder, monkeypatch, folder / "runs" / "r", []
         attempts = {}
-        for row in rows:
+        for row in rows:  # noqa: F402 this function does not use the imported row
             attempts.setdefault((row["rank"], row["attempt"]), []).append(row)
         for (rank, attempt), own in sorted(attempts.items()):
             part = self.run / f"rank={rank}/attempt={attempt}/part-{own[0]['step']:08}-{own[-1]['step']:08}.parquet"

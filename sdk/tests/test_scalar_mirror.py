@@ -458,7 +458,7 @@ class _BrokenMapping(Mapping):
         return len(self._data)
 
     def items(self):
-        warnings.warn("broken items()", RuntimeWarning)
+        warnings.warn("broken items()", RuntimeWarning, stacklevel=1)
         return self._data.items()
 
 
@@ -473,7 +473,7 @@ def test_broken_internals_never_raise_under_warnings_as_errors(wandb_, mlflow_, 
         real_log = session.log
 
         def warning_log(*args, **kwargs):
-            warnings.warn("session.log broke", RuntimeWarning)
+            warnings.warn("session.log broke", RuntimeWarning, stacklevel=1)
             return real_log(*args, **kwargs)
 
         monkeypatch.setattr(session, "log", warning_log)
@@ -489,7 +489,7 @@ def test_broken_internals_never_raise_under_warnings_as_errors(wandb_, mlflow_, 
 
 class _Refusing(type):
     def __setattr__(cls, name, value):
-        warnings.warn("no patching here", RuntimeWarning)
+        warnings.warn("no patching here", RuntimeWarning, stacklevel=1)
         super().__setattr__(name, value)
 
 

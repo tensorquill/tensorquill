@@ -560,7 +560,7 @@ def _main() -> None:
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
     if whole_file and rank is not None and every and rank not in (
-            in_file := sorted({int(r.get("rank", 0)) for r in every})):
+            in_file := sorted({int(r.get("rank", 0)) for r in every})):  # noqa: F811 a local list of _main, which never calls identity.in_file
         parser.error(f"{args.input} has records of rank{'s' if len(in_file) > 1 else ''} "
                      f"{_ev_common._rank_ranges(in_file, 8)}, not of rank {rank}: choose a rank it has with --rank N")
     if whole_file and rank is not None and not every and rank != (

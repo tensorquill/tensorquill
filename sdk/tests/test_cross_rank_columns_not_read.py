@@ -24,7 +24,7 @@ import pytest
 
 from conftest import ProofSource
 from tensorquill import evidence as ev
-from tensorquill import evidence_common, evidence_replica
+from tensorquill import evidence_common
 from tensorquill import flight
 
 BAD = "{bad json"
@@ -646,7 +646,7 @@ def test_every_reader_of_the_ranks_comparison_shows_a_drift_not_raised(tmp_path)
     import sys
 
     pytest.importorskip("pyarrow.flight", reason="pyarrow is not installed")
-    from _judge_harness import HAS_BINARY, JudgedServer, judged
+    from _judge_harness import HAS_BINARY, JudgedServer
 
     if not HAS_BINARY:
         pytest.skip("tensorquill-server is not built")

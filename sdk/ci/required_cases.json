@@ -2696,7 +2696,8 @@
     "tests/test_guidance_model_routing.py::test_replica_guidance_reads_the_comparison_of_its_own_launch_and_group_at_a_step_two_places_share",
     "tests/test_guidance_model_routing.py::test_router_guidance_counts_assignments_and_not_tokens",
     "tests/test_guidance_model_routing.py::test_stalled_and_frozen_weight_guidance_keep_the_rules_of_their_checks",
-    "tests/test_guidance_model_routing.py::test_the_overload_summary_names_only_the_rule_the_incident_s_own_sample_gives"
+    "tests/test_guidance_model_routing.py::test_the_overload_summary_names_only_the_rule_the_incident_s_own_sample_gives",
+    "tests/test_ci_workflow.py::test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

@@ -536,7 +536,7 @@ def _split_totals(
     return sides[0], sides[1]
 
 
-def update_not_read_entry(said: "_Said") -> dict[str, Any] | None:
+def update_not_read_entry(said: "_ev_moe._Said") -> dict[str, Any] | None:
     """The `update_size` entry of `not_checked`, from the state of `update_not_read` read so far:
     optimizers whose update size was asked for
     (`init(..., updates=True)`) and could not be read.
@@ -579,7 +579,7 @@ def grads_not_read_not_checked(records: Iterable[Mapping[str, Any]]) -> dict[str
     return grads_not_read_entry(_ev_moe._Said("grads_not_read").feed(records))
 
 
-def grads_not_read_entry(said: "_Said") -> dict[str, Any] | None:
+def grads_not_read_entry(said: "_ev_moe._Said") -> dict[str, Any] | None:
     """`grads_not_read_not_checked`'s entry from its state."""
     first = said.first
     if not first:

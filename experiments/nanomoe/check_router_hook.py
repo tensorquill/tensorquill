@@ -4,7 +4,12 @@
 what TensorQuill counts (the assignments the router asked for) can be set against what was
 dispatched. Run from the work copy, with it and sdk/src on PYTHONPATH:  python ../check_router_hook.py
 """
-import glob, json, math, shutil, tempfile, os
+import glob
+import json
+import math
+import shutil
+import tempfile
+import os
 import torch
 import tensorquill
 from model import GPT, GPTConfig

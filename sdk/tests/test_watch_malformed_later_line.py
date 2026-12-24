@@ -26,7 +26,7 @@ import pytest
 
 import tensorquill
 from tensorquill import evidence as ev
-from tensorquill import evidence_all_ranks, evidence_records, evidence_status
+from tensorquill import evidence_records
 from tensorquill.identity import MalformedRecordError
 
 SRC = Path(__file__).parents[1] / "src"

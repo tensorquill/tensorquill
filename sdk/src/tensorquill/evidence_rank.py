@@ -1037,7 +1037,7 @@ _BUILD_OPTIONS = frozenset(inspect.signature(build_evidence).parameters) - {"sou
 
 def _build_evidence(
     source: str | Path | Iterable[Mapping[str, Any]],
-    memo: "_Incremental | None",
+    memo: "_Incremental | None",  # noqa: F821 evidence_watch's class; that module imports this one
     *,
     rank: int | None = None,
     overload_threshold: float = _ev_common.OVERLOAD_THRESHOLD,

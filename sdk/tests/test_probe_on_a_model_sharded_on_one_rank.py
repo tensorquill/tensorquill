@@ -82,7 +82,7 @@ import torch.nn.functional as F
 from torch import nn
 
 import tensorquill
-from tensorquill.evidence import ATTN_KINDS, detect_attention_anomalies
+from tensorquill.evidence import detect_attention_anomalies
 
 from _attention_kernels import KernelReader, OwnKernel, SdpaKernel
 

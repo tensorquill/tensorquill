@@ -17,11 +17,8 @@ from __future__ import annotations
 
 import copy
 import json
-import os
 import pickle
-import random
 import warnings
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -31,8 +28,7 @@ from torch import nn
 import tensorquill
 from tensorquill import evidence as ev
 from tensorquill import resume_config as rc
-from tensorquill import resume_config_checks as rcc
-from tensorquill.sink import JsonlSink, MemorySink
+from tensorquill.sink import MemorySink
 
 from test_rank_judge import _hold_the_prefix_rule
 

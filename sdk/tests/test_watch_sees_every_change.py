@@ -31,7 +31,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_all_ranks, evidence_rank, evidence_records, evidence_status, evidence_watch
+from tensorquill import evidence_records, evidence_status, evidence_watch
 from tensorquill.trigger import Trigger
 from test_report_wait import hand_run, write_status
 

@@ -115,6 +115,7 @@ def test_record_training_loss_weighting(monkeypatch):
         return original(tensor)
 
     monkeypatch.setattr(capture, "_cpu_copy", observe)
+    control = None
     for enabled in (False, True):
         copies.clear()
         model = torch.nn.Linear(1, 1, bias=False)

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import inspect
-import os
 import sys
 import threading
 import time
@@ -23,7 +22,6 @@ import tensorquill
 from tensorquill import capture
 from tensorquill.sink import MemorySink
 
-from capture_tracker_stand_ins import wandb_stand_in
 
 WAIT = 10.0
 

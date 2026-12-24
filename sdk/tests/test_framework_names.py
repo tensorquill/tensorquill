@@ -53,6 +53,7 @@ def test_allowances_match_exactly_once_at_their_declared_places(tmp_path):
 def _statements(text):
     """Logical statements retain the operation (assignment, test, import, decorator, etc.)."""
     parts = []
+    first = None
     for token in tokenize.generate_tokens(StringIO(text).readline):
         if token.type in (tokenize.INDENT, tokenize.DEDENT, tokenize.NL, tokenize.COMMENT, tokenize.ENDMARKER):
             continue

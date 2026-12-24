@@ -10,7 +10,8 @@ through evidence.detect_activation_anomalies.
 
     python drift_measure.py balance-on=<capture> balance-off=<capture>
 """
-import json, sys
+import json
+import sys
 from tensorquill import evidence as ev
 
 FACTORS = (2.0, 3.0, 4.0, 5.0, 8.0)
@@ -27,7 +28,7 @@ def measure(path, label):
     worst = {}                                   # module -> (ratio, stat, step)
     judged_steps = 0
     for r in rows:
-        best = 0.0; n_over = {f: 0 for f in FACTORS}; judged = False
+        n_over = {f: 0 for f in FACTORS}; judged = False
         for name, st in (r.get("layers") or {}).items():
             std, amax = ev._finite(st.get("std")), ev._finite(st.get("abs_max"))
             if std is None or amax is None or ev._finite(st.get("zero_frac")) is None:
@@ -55,7 +56,6 @@ def measure(path, label):
                 if first[f] is None:
                     first[f], mods_at_first[f] = r["step"], n_over[f]
     found = {i["kind"]: i for i in ev.detect_activation_anomalies(rows)}
-    d = found.get("activation_drift")
     top = sorted(worst.items(), key=lambda kv: -kv[1][0])[:3]
     print(f"\n{label}: {len(rows)} records, steps {rows[0]['step']}..{rows[-1]['step']}, {len(hist)} modules, {judged_steps} judged steps")
     print("  detector today:", {k: (v["step"], v["affected"], v["affected_steps"]) for k, v in found.items()} or "nothing")

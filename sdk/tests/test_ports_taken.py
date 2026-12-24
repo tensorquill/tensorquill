@@ -9,9 +9,7 @@ on a free one, having chosen again. Other failures are not retried.
 from __future__ import annotations
 
 import socket
-import subprocess
 import sys
-from pathlib import Path
 
 import pytest
 import torch

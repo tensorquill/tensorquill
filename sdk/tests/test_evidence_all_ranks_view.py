@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_all_ranks, evidence_records, evidence_replica, evidence_status
+from tensorquill import evidence_records, evidence_replica
 
 sys.path.insert(0, str(Path(__file__).parent))
 

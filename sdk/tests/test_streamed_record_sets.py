@@ -86,7 +86,7 @@ class Stream:
         from tensorquill.flight import send_file
 
         with self.file.open("a", encoding="utf-8") as out:
-            for record in records:
+            for record in records:  # noqa: F402 this function does not use the imported record
                 out.write(json.dumps(record) + "\n")
         self.sent.extend(records)
         assert send_file(self.file, self.server.endpoint, self.run, timeout=30.0)

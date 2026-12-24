@@ -41,7 +41,7 @@ def test_nothing_said_sees_a_line_logged_on_another_thread():
 def test_nothing_said_still_raises_a_warning_and_passes_a_quiet_block():
     with pytest.raises(RuntimeWarning):
         with nothing_said():
-            warnings.warn("raised", RuntimeWarning)
+            warnings.warn("raised", RuntimeWarning, stacklevel=1)
     with nothing_said() as lines:
         pass
     assert lines == []

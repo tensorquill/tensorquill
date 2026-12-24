@@ -1045,7 +1045,7 @@ def test_target_port_taken(tmp_path):
         except subprocess.TimeoutExpired:
             process.send_signal(signal.SIGTERM)
             out, err = process.communicate(timeout=30)
-            raise AssertionError(f"the server went on with {address} in use: {out[-300:]}")
+            raise AssertionError(f"the server went on with {address} in use: {out[-300:]}")  # noqa: B904 the timeout is kept as its context
     expect = http_listen([{"args": ["--http-listen", address], "taken": True}])[0]
     assert process.returncode == expect["exit"], (process.returncode, err[-300:])
     line = next((line for line in err.splitlines() if all(name in line for name in expect["names"])), None)

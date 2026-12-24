@@ -253,7 +253,7 @@ class HuggingFaceAttentionReader:
                 _set_attention(configs, before)
             except RuntimeError as error:
                 if not isinstance(failure, Exception):
-                    raise failure
+                    raise failure  # noqa: B904 re-raises the original failure as it was
                 raise _RestoreFailed("could not restore the attention implementation") from error
             raise
         return lambda: _set_attention(configs, before)

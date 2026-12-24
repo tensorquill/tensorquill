@@ -26,7 +26,7 @@ import pytest
 
 from tensorquill import evidence
 from tensorquill import evidence as ev
-from tensorquill import evidence_all_ranks, evidence_records, evidence_replica, evidence_status
+from tensorquill import evidence_records, evidence_replica
 
 
 CASES = Path(__file__).parent / "fixtures" / "replica"

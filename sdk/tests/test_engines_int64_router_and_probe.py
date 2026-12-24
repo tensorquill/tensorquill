@@ -16,7 +16,6 @@ comparisons went with them. What the comparisons alone held is held by `test_cou
 from __future__ import annotations
 
 import json
-import math
 
 import pytest
 

@@ -407,7 +407,7 @@ def _write_stuck_fr_dumps(dumps: Path) -> bool:
 
 def test_watch_surfaces_watchdog_and_external_sources_during_report_grace(tmp_path, monkeypatch):
     from tensorquill import evidence as ev
-    from tensorquill import evidence_rank, evidence_status, evidence_watch
+    from tensorquill import evidence_status
 
     now = time.time()
     run = tmp_path / "runs" / "r"

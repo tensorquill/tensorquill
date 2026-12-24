@@ -25,7 +25,6 @@ import sys
 import textwrap
 import time
 
-import pytest
 
 from test_mcp_server import child_env, needs_mcp
 from test_mcp_wire_fixture import CAPTURE

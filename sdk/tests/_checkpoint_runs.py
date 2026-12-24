@@ -15,7 +15,6 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import evidence as ev
 from tensorquill.sink import MemorySink
 
 RESUME_KINDS = ("resume_incomplete", "resume_lr_change", "resume_data_mismatch")

@@ -70,7 +70,7 @@ WRITTEN = {
     "float subclass": {"x": _Float(1.5), "y": [_Float(-0.0)]},
     "float subclass NaN": {"x": _Float("nan"), "y": [_Float("inf"), _Float("-inf")]},
     "float enum": {"w": _Weight.HALF, "v": [_Weight.HALF, NAN]},
-    "non-string keys": {1: "a", 2.5: "b", True: "c", None: "d", -3: [NAN]},
+    "non-string keys": {7: "a", 2.5: "b", True: "c", None: "d", -3: [NAN]},
     "finite float key": {0.1: 1.0, 1e300: 2.0},
     "bool and None values": {"a": True, "b": False, "c": None, "d": [None, NAN]},
     "text": {"name": "λ é \"quoted\" \\ \n", "nan": "nan"},

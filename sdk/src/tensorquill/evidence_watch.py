@@ -683,7 +683,7 @@ class _Incremental:
         self.texts: list[str] = []
         self.current: _ev_rank.RankJudge | None = None
 
-    def judge_tail(self, tail: _ev_records._Tail, options: Mapping[str, Any]) -> "RankJudge":
+    def judge_tail(self, tail: _ev_records._Tail, options: Mapping[str, Any]) -> "_ev_rank.RankJudge":
         """The judge of `tail.records` with `options` (the six detector options, every one given), for
         `watch`: `judge`'s rule, with the records judged before told by a cursor rather than compared.
 
@@ -736,7 +736,7 @@ class _Incremental:
         self.tail, self.restarts, self.consumed = tail, tail.restarts, len(records)
         return self.current
 
-    def judge(self, records: list[dict[str, Any]], options: Mapping[str, Any]) -> "RankJudge":
+    def judge(self, records: list[dict[str, Any]], options: Mapping[str, Any]) -> "_ev_rank.RankJudge":
         key = repr(sorted(options.items()))
         kept = self.records
         why = None

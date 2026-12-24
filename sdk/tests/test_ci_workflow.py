@@ -14,7 +14,7 @@ BASELINE = "tests/test_scalar_store_seams.py::test_hugging_face_s_eval_on_start_
 
 
 def job(name):
-    return re.split(r"\n  [\w-]+:\n", WORKFLOW.split(f"\n  {name}:\n", 1)[1], 1)[0]
+    return re.split(r"\n  [\w-]+:\n", WORKFLOW.split(f"\n  {name}:\n", 1)[1], maxsplit=1)[0]
 
 
 def test_frameworks_runs_and_requires_the_real_trainer_baseline_against_the_built_server():
@@ -200,3 +200,14 @@ def test_experiment_outcomes_require_clean_pytest_phases_and_exact_ids(tmp_path)
     for step in job("extras").split("          REQUIRED_CASES: |\n")[1:]:
         assert '-p ci.pytest_outcomes --outcomes="$CASES_REPORT.json"' in step
         assert 'python ci/check_experiment.py "$CASES_REPORT.json"' in step
+
+
+def test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins():
+    import tomllib
+
+    dev = tomllib.loads((SDK / "pyproject.toml").read_text(encoding="utf-8"))["project"]["optional-dependencies"]["dev"]
+    pinned = [spec for spec in dev if spec.startswith("ruff")]
+    lint = job("package").split("- name: Lint with Ruff", 1)[1].split("\n      - ", 1)[0]
+    assert len(pinned) == 1 and pinned[0].startswith("ruff=="), dev
+    assert re.findall(r"ruff==[\w.]+", lint) == pinned, lint
+    assert "ruff check " in lint

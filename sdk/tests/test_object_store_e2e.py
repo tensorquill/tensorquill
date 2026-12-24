@@ -38,7 +38,7 @@ from tensorquill.flight import FlightSender, offset_path, row_to_record  # noqa:
 
 from test_flight_e2e import BINARY  # noqa: E402
 
-from conftest import closes_its_files
+from conftest import closes_its_files  # noqa: E402 after the importorskip above
 
 pytestmark = pytest.mark.skipif(BINARY is None, reason="tensorquill-server is not built")
 

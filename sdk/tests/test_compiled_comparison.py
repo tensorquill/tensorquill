@@ -192,7 +192,7 @@ def test_invalid_options_are_bounded(option, value, reason):
 def bad_factory():
     import warnings
     warnings.simplefilter("error")
-    warnings.warn("private data" * 1000)
+    warnings.warn("private data" * 1000, stacklevel=1)
 
 
 def test_a_failed_factory_does_not_leak_or_raise():

@@ -81,7 +81,7 @@ def test_dataset_identity_follows_the_selected_readers():
         expected, revision="given", name="mine", origin="declared", config_origin="observed", split_origin="observed")
 
     class Label(str):
-        def __str__(self):
+        def __str__(self):  # noqa: PLE0307 fails the test if it is ever called
             pytest.fail("formatted a user string")
 
         def strip(self):
@@ -159,7 +159,7 @@ def test_dataset_refusal_keeps_independent_evidence(monkeypatch):
     import logging
 
     class Device(torch.Tensor):
-        def __str__(self):
+        def __str__(self):  # noqa: PLE0307 fails the test if it is ever called
             pytest.fail("formatted a device value")
 
         __repr__ = __bool__ = item = __str__
@@ -490,7 +490,7 @@ def test_dataset_metadata_is_private_before_truncation():
             return True
 
     class Sample(metaclass=PretendsToBeScalar):
-        def __str__(self):
+        def __str__(self):  # noqa: PLE0307 fails the test if it is ever called
             pytest.fail("formatted arbitrary metadata")
 
     assert dataset_info(SimpleNamespace(split=Sample(), info=SimpleNamespace(version=Sample()))) is None

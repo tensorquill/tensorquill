@@ -15,7 +15,6 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import capture_updates as cu
 from tensorquill import evidence as ev
 from tensorquill.preflight import UPDATE_READER_NOT_PROOF, scan
 

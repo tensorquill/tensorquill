@@ -282,7 +282,6 @@ def test_warns_when_only_another_optimizer_steps():
 
 
 def test_no_warning_when_the_models_optimizer_steps_too():
-    import warnings
 
     model = nn.Linear(4, 1)
     other = torch.optim.SGD([nn.Parameter(torch.zeros(5, requires_grad=True))], lr=0.1)

@@ -33,7 +33,7 @@ import torch
 SDK = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(SDK / "src"))
-import test_llamafactory_sft as checks
+import test_llamafactory_sft as checks  # noqa: E402 placed after the path setup
 
 
 def fixture(root):

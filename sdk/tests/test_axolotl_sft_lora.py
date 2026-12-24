@@ -255,6 +255,7 @@ def checkpoint(folder, start):
 def test_axolotl_public_loop_parity(monkeypatch, tmp_path):
     opts = plugin(monkeypatch)
     checkpoint(tmp_path, 1)
+    default = None
     for explicit in (False, True):
         rows, terms = loop(opts, start=1, folder=tmp_path, faults=FAULTS, explicit=explicit)
         train = steps(rows)

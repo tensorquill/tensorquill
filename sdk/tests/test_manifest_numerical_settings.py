@@ -184,7 +184,7 @@ def _old_torch(*, warn: bool = False) -> types.ModuleType:
 
     def enabled():
         if warn:
-            warnings.warn("are_deterministic_algorithms_enabled is deprecated", DeprecationWarning)
+            warnings.warn("are_deterministic_algorithms_enabled is deprecated", DeprecationWarning, stacklevel=1)
         return False
 
     def warn_only():

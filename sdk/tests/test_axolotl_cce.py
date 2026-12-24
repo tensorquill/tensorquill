@@ -4,7 +4,6 @@ import base64
 import copy
 import hashlib
 from importlib import metadata
-import json
 from pathlib import Path
 import shutil
 import sqlite3

@@ -105,6 +105,7 @@ def _replay(rows):
 
 
 def _restart(path):
+    saved = None
     for start, count in ((None, 4), (2, 2)):
         model = torch.nn.Linear(1, 1)
         opts = {} if start is None else {"resume_state": {"model": model.state_dict(), "tensorquill": saved}}
@@ -139,6 +140,7 @@ def test_resume_counts_only_completed_attempts():
     def train(restart):
         sink = tq.MemorySink()
         weights = []
+        state = None
         for lo, hi in ([(0, 2), (2, 4)] if restart else [(0, 4)]):
             model = torch.nn.Linear(1, 1, bias=False)
             model.weight.detach().fill_(8)

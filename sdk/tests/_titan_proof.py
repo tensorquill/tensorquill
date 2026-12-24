@@ -429,7 +429,6 @@ def check_probe(base, run, blocks):
 
 def train(cfg, trace, run, sink):
     import torch
-    import tensorquill as tq
     from tensorquill.integrations.torchtitan import build_trainer
 
     import random

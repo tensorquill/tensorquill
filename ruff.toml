@@ -1,0 +1,16 @@
+# Lint only (`ruff check`); the formatter is not used and no formatting rule is selected.
+target-version = "py311"
+
+[lint]
+select = ["E4", "E9", "F", "B", "PLE"]
+ignore = [
+    "B905",  # zip() without strict=: 459 calls, each a behaviour choice
+    "B023",  # a closure naming a loop variable: 133, those read are called at once
+    "B007",  # an unused loop variable: 45 renames
+]
+
+[lint.per-file-ignores]
+# The front modules give every name their callers import from them.
+"sdk/src/tensorquill/{capture,evidence,flight,mcp_server,runs}.py" = ["F401"]
+# A pytest fixture imported from another test file and named as a parameter.
+"sdk/tests/test_olmo_core_{metrics,evaluations_and_checkpoints}.py" = ["F811"]

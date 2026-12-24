@@ -38,7 +38,7 @@ import pytest
 pytest.importorskip("pyarrow.flight")
 
 from tensorquill import evidence as ev  # noqa: E402
-from tensorquill import evidence_all_ranks, evidence_status, evidence_watch
+from tensorquill import evidence_status
 from tensorquill.evidence import incident_summary, read_server_report, watch  # noqa: E402
 from tensorquill.flight import FlightSender, send_file  # noqa: E402
 

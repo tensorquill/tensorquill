@@ -343,7 +343,7 @@ def _records(path: Path) -> list[dict]:
 
 # ---- Wave AG, AUD-1: a model trained in eval mode with reentrant checkpointing ---------------
 
-import torch.utils.checkpoint as _cp
+import torch.utils.checkpoint as _cp  # noqa: E402 the import of this section
 
 
 class _CkptBlock(nn.Module):

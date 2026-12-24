@@ -24,7 +24,6 @@ from __future__ import annotations
 
 import math
 import operator
-import sys
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
@@ -543,8 +542,8 @@ def _router_hook(
             try:
                 with torch.no_grad():
                     idx = spec.indices(_detached(output))
-            except Exception as error:  # noqa: BLE001
-                refuse(lambda: f"its indices= function raised {_short(error)}")
+            except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
+                refuse(lambda: f"its indices= function raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
                 return
             wrong = _not_indices(idx, counts.device)
             if wrong is not None:
@@ -699,8 +698,8 @@ def _router_hook(
             return
         try:
             count(args, output)
-        except Exception as error:  # noqa: BLE001
-            refuse(lambda: f"counting its output raised {_short(error)}")
+        except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
+            refuse(lambda: f"counting its output raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.traced = traced  # type: ignore[attr-defined]
     return hook

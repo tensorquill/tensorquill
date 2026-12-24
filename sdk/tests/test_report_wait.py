@@ -22,7 +22,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_all_ranks, evidence_rank, evidence_records, evidence_status, evidence_watch
+from tensorquill import evidence_records, evidence_status
 from test_mcp_server import report
 
 RUN = "r"

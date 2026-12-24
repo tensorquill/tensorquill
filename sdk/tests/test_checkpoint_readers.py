@@ -171,7 +171,7 @@ def test_custom_checkpoint_folder_survives_a_separate_judge(tmp_path):
 
 def test_checkpoint_history_and_statements_agree():
     from tensorquill.evidence import RankJudge
-    from test_checkpoint_load_position import _load_at_20, _findings, _listed, COMPONENTS, SCHEDULED
+    from test_checkpoint_load_position import _load_at_20, _findings, _listed, SCHEDULED
 
     def same(records, stated):
         a, b = RankJudge(), RankJudge()

@@ -10,7 +10,6 @@ import threading
 import time
 import types
 
-import pytest
 
 from tensorquill import probe_ranks
 

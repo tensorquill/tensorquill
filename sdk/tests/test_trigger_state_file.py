@@ -19,7 +19,6 @@ from tensorquill import compact as _compact
 from tensorquill import evidence as ev
 from tensorquill import mcp_server
 from tensorquill.evidence import _progress_incidents
-from tensorquill.trigger import Trigger
 from tensorquill.trigger import Trigger, add_arguments, from_args
 
 

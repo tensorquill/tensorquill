@@ -16,7 +16,6 @@ import tensorquill
 from tensorquill import compact as compact_module
 from tensorquill import compact, mcp_server
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
 from tensorquill import mcp_render
 from tensorquill import evidence_rank
 

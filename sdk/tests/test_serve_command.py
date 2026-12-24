@@ -222,7 +222,7 @@ def test_a_stop_signal_that_lands_while_the_command_waits_on_its_stop_event_stop
         server = [pid for pid, parent, _, command in processes() if parent == done.pid and "tensorquill-server" in command]
         stack_dump(done)  # each thread's stack to stderr, then SIGKILL; its server follows
         out, err = done.communicate()
-        raise AssertionError(f"the command did not end within 60 s of a SIGTERM (its server {server})\n{err}")
+        raise AssertionError(f"the command did not end within 60 s of a SIGTERM (its server {server})\n{err}")  # noqa: B904 the timeout is kept as its context
     assert "SIGTERM sent with the lock held" in err, err
     assert done.returncode == 0, out + err
     assert out.splitlines()[0].startswith("tensorquill-server http on "), out

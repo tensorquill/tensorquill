@@ -27,7 +27,6 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-import torch
 
 from tensorquill import evidence as ev
 

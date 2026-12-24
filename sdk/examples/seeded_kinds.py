@@ -1242,7 +1242,7 @@ def run_dense(args, device, batches, out, spec: Spec) -> Arm:
         switch = SideSwitch()
 
         def call_side(module, inputs) -> None:
-            model.tq_side(planted if switch.on else normal)
+            model.tq_side(planted if switch.on else normal)  # noqa: F821 the hook is removed before del model
         switch.handle = model.get_submodule(block).register_forward_pre_hook(call_side)
         hooks.append(switch)
     blocks = block_names(model)

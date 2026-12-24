@@ -35,7 +35,7 @@ SRC = str(Path(tensorquill.__file__).resolve().parents[1])
 class Model(nn.Module):
     """Raises (`error`) on its `raise_at`-th forward, before that step's backward."""
 
-    def __init__(self, raise_at=None, error=RuntimeError("boom")):
+    def __init__(self, raise_at=None, error=RuntimeError("boom")):  # noqa: B008 one stand-in error, only ever raised
         super().__init__()
         self.net = nn.Sequential(nn.Linear(4, 8), nn.ReLU(), nn.Linear(8, 1))
         self.calls, self.raise_at, self.error = 0, raise_at, error

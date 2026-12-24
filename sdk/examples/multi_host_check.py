@@ -481,7 +481,7 @@ def row_cut(cluster: Cluster) -> tuple:
         steps_at_join = {r: e.get("last_step") or 0 for r, e in cluster.states(cluster.read_status()).items()}
         docker("network", "connect", "--ip", cluster.hosts["host-b"], "--alias", "host-b", NETWORK, f"{PREFIX}-host-b")
         # Back once its ranks have stored steps taken while the host was cut off.
-        back = cluster.wait_status(lambda s: all(cluster.states(s).get(r, {}).get("state") == "active"
+        cluster.wait_status(lambda s: all(cluster.states(s).get(r, {}).get("state") == "active"
                                                  and (cluster.states(s)[r].get("last_step") or 0)
                                                  > steps_at_join.get(r, 0) + 50 for r in (2, 3)), 180,
                                    "host-b's ranks active again past the cut")
@@ -950,7 +950,7 @@ def _scale_once(cluster: Cluster, size: int) -> dict:
             samples.append(row)
         previous = procs
         try:
-            seen = cluster.exec_json(SERVER, f"_reports")
+            seen = cluster.exec_json(SERVER, "_reports")
         except RuntimeError:
             seen = None
         if seen and seen.get("run") == cluster.run:

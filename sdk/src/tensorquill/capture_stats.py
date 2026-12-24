@@ -235,8 +235,8 @@ def _stats_hook(
             return
         try:
             read(output)
-        except Exception as error:  # noqa: BLE001
-            refuse(lambda: f"reading its output raised {_short(error)}")
+        except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
+            refuse(lambda: f"reading its output raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.problems = problems  # type: ignore[attr-defined]
     hook.traced = traced  # type: ignore[attr-defined]

@@ -17,7 +17,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_moe, evidence_rank
+from tensorquill import evidence_moe
 from tensorquill import mcp_server
 
 CASES = json.loads((Path(__file__).parent / "fixtures" / "wave_af" / "cases_ag.json").read_text())["cases"]

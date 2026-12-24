@@ -22,7 +22,7 @@ from tensorquill import evidence as ev
 from tensorquill import evidence_whole
 
 from _judge_harness import HAS_BINARY, HAS_PYARROW
-from test_whole_norms import LATER, LAUNCH, two_ranks, whole
+from test_whole_norms import LATER, two_ranks
 
 HOURS = 3 * 3600 * 1000
 EPOCH = 1_797_000_000_000

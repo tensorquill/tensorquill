@@ -623,7 +623,7 @@ class _ReplicaObservations:
         return steps, raised, attribution, details
 
     def _compare(self) -> tuple[dict[str, Any], dict[tuple[Any, ...], dict[str, Any]]]:
-        tolerance, legacy, covers, aside = self.tolerance, self.legacy, self.covers, self.aside
+        legacy, covers, aside = self.legacy, self.covers, self.aside
         steps: list[dict[str, Any]] = []
         raised: list[dict[str, Any]] = []
         attribution: list[dict[str, Any]] = []

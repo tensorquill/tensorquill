@@ -29,8 +29,8 @@ SDK = Path(__file__).resolve().parents[1]
 if __name__ == "__main__":
     sys.path.insert(0, str(SDK / "src"))
 
-import torch
-import torch.nn.functional as F
+import torch  # noqa: E402 placed after the path setup
+import torch.nn.functional as F  # noqa: E402 placed after the path setup
 
 FORK = "axolotl-cut-cross-entropy"
 PACKAGE = "cut_cross_entropy"

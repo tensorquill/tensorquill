@@ -719,7 +719,7 @@ def test_a_closed_session_with_a_beat_file_is_freed_without_a_collection(tmp_pat
             session = tensorquill.init(model, run_id="fr3-freed", every=1,
                                        sink=sink.JsonlSink(tmp_path / "fr3-freed.rank0.jsonl"), heartbeat_seconds=0.05)
             _steps(model, opt, 3)
-            assert _wait(lambda: session._beat_file.beats >= 2)
+            assert _wait(lambda: session._beat_file.beats >= 2)  # noqa: F821 _wait calls it at once, before del session
             session.close()
         gone = weakref.ref(session)
         del session

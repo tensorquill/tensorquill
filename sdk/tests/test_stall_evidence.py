@@ -101,7 +101,7 @@ def test_a_session_closed_by_an_exception_says_so(tmp_path):
     with pytest.raises(ZeroDivisionError):
         with tensorquill.init(model, run_id="raised", sink=tensorquill.JsonlSink(path)):
             model(torch.randn(2, 4)).sum().backward()
-            1 / 0
+            1 / 0  # noqa: B018 raises on purpose
     end = read_end_marker(path)
     assert (end["state"], end["outcome"], end["exception"]) == ("closed", "raised", "ZeroDivisionError")
     assert "closed" in ev.run_end_line({"run_end": end}) and "by an exception (ZeroDivisionError)" in ev.run_end_line(

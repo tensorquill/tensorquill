@@ -17,7 +17,7 @@ from typing import Any, Iterable, Mapping
 
 from .jsontext import loads as _json_loads
 from .evidence_common import ALL_RANKS_VIEW
-from .mcp_source import ToolError, _ranges
+from .mcp_source import Source, ToolError, _ranges
 from .mcp_render import _entries
 
 

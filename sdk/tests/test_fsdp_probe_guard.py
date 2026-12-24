@@ -21,7 +21,6 @@ from step 5, under a deadline that ends every process:
 from __future__ import annotations
 
 import socket
-import sys
 from pathlib import Path
 
 import pytest

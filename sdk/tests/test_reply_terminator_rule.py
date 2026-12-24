@@ -24,7 +24,7 @@ import tensorquill
 from tensorquill import evidence as ev
 from tensorquill.data import DataStep
 from tensorquill.reply_endings import COUNT_FIELDS, ReplyEndings
-from tensorquill.reply_terminator import KIND, ReplyTerminatorMasked, has_reply_endings
+from tensorquill.reply_terminator import KIND, has_reply_endings
 
 EOS = 2
 I = -100
@@ -174,7 +174,7 @@ def test_the_judges_report_reads_back_as_the_evidence(tmp_path):
 
 
 def test_a_reader_that_does_not_know_the_kind_never_reads_healthy(monkeypatch):
-    from tensorquill import evidence_kinds, evidence_status
+    from tensorquill import evidence_kinds
 
     records = [clean(0), masked(1), clean(2)]
     incidents = hits(tensorquill.build_evidence(records))

@@ -8,7 +8,6 @@ Skipped without the binary or pyarrow."""
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 

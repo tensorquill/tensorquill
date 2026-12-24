@@ -46,7 +46,6 @@ from test_replica_driver import (  # noqa: E402
     _stand_in_compare_replicas,
 )
 from test_replica_attribution_contract import DOCUMENT as ATTRIBUTION_CASES  # noqa: E402
-from test_replica_attribution_contract import attribution  # noqa: E402
 from test_replica_contract import reference  # noqa: E402
 
 TESTS = Path(__file__).resolve().parent

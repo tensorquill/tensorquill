@@ -6,7 +6,6 @@ from __future__ import annotations
 import ast
 import json
 import math
-import re
 import sys
 import types
 import warnings

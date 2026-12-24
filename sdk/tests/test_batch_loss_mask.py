@@ -34,7 +34,6 @@ from torch import nn
 from torch.utils.data import DataLoader, Dataset, IterableDataset, Subset
 
 import tensorquill
-from tensorquill import evidence as ev
 from tensorquill import mcp_server
 from tensorquill.data import (
     MAX_MICROBATCHES_RECORDED,

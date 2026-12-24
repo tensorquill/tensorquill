@@ -263,7 +263,7 @@ class DroppingSpy:
         if isinstance(self.namespace, dict):
             self.namespace["apply_router_token_dropping"] = value
         else:
-            setattr(self.namespace, "apply_router_token_dropping", value)
+            self.namespace.apply_router_token_dropping = value
 
     def restore(self) -> None:
         self._set(self.original)

@@ -283,7 +283,7 @@ print(json.dumps(said))
 
 def test_every_public_name_and_the_old_submodules_resolve_with_torch(tmp_path):
     pytest.importorskip("torch")
-    code = f"""
+    code = """
 import sys
 import tensorquill
 assert "torch" not in sys.modules

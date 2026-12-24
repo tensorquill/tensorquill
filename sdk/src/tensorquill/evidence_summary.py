@@ -1421,7 +1421,6 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
     groups = evidence.get("incident_groups", [])
     clean = evidence.get("clean_ranks", [])
     stopped = evidence.get("capture_stopped") if isinstance(evidence.get("capture_stopped"), Mapping) else {}
-    others = [n for n in unknown if str(n) not in stopped]
     counted = sorted({*judged, *(evidence.get("judged_to_stop_ranks") or ())})
     not_counted = [n for n in unknown if n not in counted]
     words = _RECORDS_FOLDER_WORDS if "records_folder" in evidence else _STORE_WORDS

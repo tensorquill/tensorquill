@@ -25,7 +25,7 @@ import warnings
 SDK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SDK / "src"))
 
-import torch
+import torch  # noqa: E402 placed after the path setup
 
 PLUGIN = "axolotl_sft_lora.TensorQuillPlugin"
 

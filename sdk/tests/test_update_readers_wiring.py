@@ -14,7 +14,6 @@ import torch
 from torch import nn
 
 import tensorquill
-from tensorquill import capture_updates as cu
 from tensorquill import environment
 from tensorquill.capture import Session
 

@@ -1114,6 +1114,11 @@ jobs:
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+      - name: Lint with Ruff (lint only; no formatter)
+        working-directory: ${{ github.workspace }}
+        run: |
+          python -m pip install "ruff==0.17.8"
+          ruff check --output-format=github .
       - name: Build the sdist and the wheel without the program
         # The wheels that carry the program are built and checked by server-wheels.yml.
         env:

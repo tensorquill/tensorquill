@@ -22,7 +22,6 @@ list is held by `test_kind_checks.py`.
 from __future__ import annotations
 
 import copy
-import json
 import random
 
 import pytest

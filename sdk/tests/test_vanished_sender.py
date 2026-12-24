@@ -13,7 +13,6 @@ sdk/examples/multi_host_check.py's rows 3 and 4b.
 from __future__ import annotations
 
 import json
-import os
 import signal
 import subprocess
 import sys

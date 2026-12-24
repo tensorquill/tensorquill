@@ -14,7 +14,7 @@ import tensorquill as tq
 
 SDK = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(SDK / "examples"))
-from trl_sft_lora import build_trainer
+from trl_sft_lora import build_trainer  # noqa: E402 found through the examples path added above
 
 
 def run(mode, case):

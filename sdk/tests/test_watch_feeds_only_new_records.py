@@ -173,14 +173,14 @@ def play(path: Path, out: Path, changes, *, incremental: bool, fed=None, made=No
                          sum(fed) if fed is not None else None, written.read_text()))
 
     previous = evidence_watch._INCREMENTAL_WATCH
-    setattr(evidence_watch, "_INCREMENTAL_WATCH", incremental)
+    evidence_watch._INCREMENTAL_WATCH = incremental
     error = None
     try:
         ev.watch(path, out, interval=0.0, polls=len(changes), trigger=Script(), default_rank=default_rank)
     except MalformedRecordError as raised:
         error = raised
     finally:
-        setattr(evidence_watch, "_INCREMENTAL_WATCH", previous)
+        evidence_watch._INCREMENTAL_WATCH = previous
     return seen, error
 
 

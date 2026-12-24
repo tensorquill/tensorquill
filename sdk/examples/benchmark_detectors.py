@@ -39,7 +39,6 @@ import argparse
 import contextlib
 import cProfile
 import gc
-import io
 import json
 import math
 import multiprocessing
@@ -445,10 +444,10 @@ def watch_update(run_dir: Path, rank: int, flush_low: int, output: Path) -> dict
     gc.collect()
     t0, c0 = time.perf_counter(), time.process_time()
     grown = tail.poll()
-    t1, c1 = time.perf_counter(), time.process_time()
+    t1, _ = time.perf_counter(), time.process_time()
     # The watcher names the store's status file, there or not: a server's store is expected to have one.
     built = evidence.build_evidence(tail.records, watchdog=evidence._watchdog_beside(run_dir))
-    t2, c2 = time.perf_counter(), time.process_time()
+    t2, _ = time.perf_counter(), time.process_time()
     written = evidence.write_evidence(built, output)
     t3, c3 = time.perf_counter(), time.process_time()
     assert grown and len(tail.records) == flush_low + FLUSH_STEPS, (grown, len(tail.records))
@@ -480,7 +479,7 @@ def _rss_mb() -> float:
 def run_child(args: argparse.Namespace) -> None:
     """The measured part of one memory scenario. Prints one JSON line."""
     from tensorquill import evidence
-    from tensorquill import evidence_all_ranks, evidence_records, evidence_status
+    from tensorquill import evidence_records
     from tensorquill.flight import row_to_record  # noqa: F401  (imported before the baseline)
 
     import pyarrow.parquet  # noqa: F401

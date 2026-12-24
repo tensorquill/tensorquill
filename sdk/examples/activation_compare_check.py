@@ -402,7 +402,7 @@ def judge_healthy(args: argparse.Namespace, launch: dict, lines: Lines, on_cpu: 
                              + ", ".join(f"{b} std {v.get('std', 0):.3g} abs_max {v.get('abs_max', 0):.3g}"
                                          for b, v in by_block.items()))
     if on_cpu:
-        lines.check(not differ, f"healthy on the CPU: no block differs (a difference here would be raised)")
+        lines.check(not differ, "healthy on the CPU: no block differs (a difference here would be raised)")
     check = ac.kind_check(found)[0]
     want = "checked" if on_cpu else "unavailable"
     lines.check(check["value"] == want and (on_cpu or ac.NOT_MEASURED_WORDS in str(check.get("reason", ""))),

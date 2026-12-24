@@ -29,7 +29,7 @@ from tensorquill import compare as compare_module
 from tensorquill import evidence, evidence_records, runs
 from tensorquill.compare import compare_runs, open_run
 from tensorquill.divergence import divergence_summary, first_divergence
-from tensorquill.evidence import load_records, resolve_attempts, resolve_attempts_across, scalar_series
+from tensorquill.evidence import load_records, resolve_attempts_across, scalar_series
 from tensorquill.identity import MalformedRecordError
 
 PARTIAL = '{"schema_version": 1, "run_id": "pine", "rank": 0, "step": 40, "scal'  # a line still being written
@@ -344,7 +344,7 @@ def test_a_refused_run_of_many_ranks_names_the_file_compare_names(tmp_path, monk
               + ([{**step_row("far", 1, -1), "rank": rank}] if rank in (2, 10) else []))
         write(out / f"near.rank{rank}.jsonl", [{**step_row("near", 1, s), "rank": rank, "ts": float(s)} for s in range(4)])
     said = _compare_refusal(monkeypatch, capsys, out)
-    assert f"far.rank2.jsonl, line 5" in said, said
+    assert "far.rank2.jsonl, line 5" in said, said
     (row,) = [row for row in runs.list_runs(out) if row["run_id"] == "far"]
     assert row["refused"] == {"path": str(out / "far.rank2.jsonl"), "reason": said}
 

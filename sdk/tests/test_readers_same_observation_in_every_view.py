@@ -79,7 +79,7 @@ import time  # noqa: E402
 import pytest  # noqa: E402
 
 from tensorquill import evidence as ev  # noqa: E402
-from tensorquill import evidence_gradients, evidence_rank
+from tensorquill import evidence_gradients  # noqa: E402 the imports of this section
 from tensorquill import mcp_server  # noqa: E402
 from tensorquill.compare import open_run  # noqa: E402
 

@@ -1682,7 +1682,7 @@ def _where_ranks_part(opened: list[Mapping[str, Any]], labels: list[str]) -> dic
         picked = unanswered[0]
         state = "no_answer"
         detail = (f"no answer on {_rank_text(unanswered)} of the {len(answers)} compared"
-                  + (f", and no divergence on the others" if len(unanswered) < len(answers) else "")
+                  + (", and no divergence on the others" if len(unanswered) < len(answers) else "")
                   + f"; rank {picked}: {answers[picked]['reason']}")
     else:
         picked = min(answers)

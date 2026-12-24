@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_rank, evidence_status, evidence_watch
+from tensorquill import evidence_status
 
 from test_evidence_all_ranks_view import SENTENCES
 

@@ -332,6 +332,7 @@ def _looks(records: list[dict], ends: list[int], **options) -> tuple[list[tuple[
     the paths it took, and the last look's evidence."""
     memo = ev._Incremental()
     paths = []
+    prefix = None
     for end in ends:
         prefix = copy.deepcopy(records[:end]) if not paths else prefix + copy.deepcopy(records[len(prefix):end])
         fresh = _text(ev.build_evidence(copy.deepcopy(prefix), **options))
