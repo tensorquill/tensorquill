@@ -204,8 +204,7 @@ def observe(cfg, trainer):
 
                 def failing_note(*a, **kw):
                     if opts["lifecycle"] and len(trace["completed"]) == 2:
-                        failing_session.record_microbatches("unknown")
-                        return
+                        raise ValueError("refused batch")
                     if opts["interrupt"] and len(trace["completed"]) == 4:
                         trace["observer_failure"] = True
                         tq.warn_safely("TensorQuill failed to observe a batch")

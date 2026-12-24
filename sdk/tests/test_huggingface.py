@@ -17,6 +17,7 @@ pytest.importorskip("accelerate")
 import tensorquill  # noqa: E402
 from accelerate import Accelerator  # noqa: E402
 from tensorquill.integrations.huggingface import TensorQuillCallback  # noqa: E402
+from test_batch_plan import found  # noqa: E402
 from test_batch_plan_capture import (  # noqa: E402
     Embedded, Text, TextStream, groups, prefetched, start, states, steps, trainer_records, units)
 from test_integration_twins import assert_same_training  # noqa: E402
@@ -407,6 +408,42 @@ def test_a_real_trainer_and_a_prefetching_loop_say_the_same_of_their_batches(
 
 
 PLANNED_UPDATE = {"microbatches": 2, "tail": "flush", "rows": 4}
+
+
+@pytest.mark.parametrize("wrapped", [False, True], ids=["standard", "wrapped"])
+def test_a_failed_batch_note_does_not_shorten_a_trainer_update(tmp_path, monkeypatch, wrapped):
+    sink = tensorquill.MemorySink()
+    callback = TensorQuillCallback(sink=sink, quiet=True, batch_stats=True, batch_plan=PLANNED_UPDATE)
+    args = transformers.TrainingArguments(output_dir=str(tmp_path), per_device_train_batch_size=2,
+                                           gradient_accumulation_steps=2, max_steps=3, report_to="none",
+                                           save_strategy="no", disable_tqdm=True, use_cpu=True)
+    trainer = transformers.Trainer(model=Embedded(), args=args, train_dataset=Text(12), callbacks=[callback])
+    if wrapped:
+        original = trainer.training_step
+        trainer.training_step = lambda *a, **kw: original(*a, **kw)
+    note = tensorquill.Session.data
+    calls = 0
+
+    def miss_one(session, *a, **kw):
+        nonlocal calls
+        calls += 1
+        if calls == 3:
+            raise ValueError("refused batch")
+        return note(session, *a, **kw)
+
+    monkeypatch.setattr(tensorquill.Session, "data", miss_one)
+    trainer.train()
+    records = [r for r in sink.records if r.get("seq") is None]
+    assert [tensorquill.training_loss(r)["contributions"] for r in records] == [2, 2, 2]
+    assert [r.get("microbatches") for r in records] == [2, None if wrapped else 2, 2]
+    assert records[1]["microbatches_noted"] == records[1]["data"]["train_batches"] == 1
+    evidence = tensorquill.build_evidence(records)
+    assert not found(evidence)
+    if wrapped:
+        assert records[1]["batch_units"]["groups"] == []
+        for name in ("grouping", "units"):
+            category = evidence["batch_plan"]["categories"][name]
+            assert category == dict(state="unavailable", compared=2, not_checked=["batch_count_unknown"])
 
 
 def _planned_twins(actual, plain):

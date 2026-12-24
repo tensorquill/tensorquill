@@ -20,7 +20,7 @@ from tensorquill import evidence as ev
 from tensorquill import mcp_server
 from tensorquill.flight import record_to_row, row_to_record
 from test_batch_plan import Stream, codes, found, of_two_ranks, states
-from test_incident_batches import batch_of
+from test_incident_batches import BAD, batch_of, hit
 from test_not_a_step import BATCH, DIM, EXPERTS, Model, without_wall_clock
 from test_per_block_compile import WIDTH, Block as PerBlock, Stack, _DynamoLog, _entries
 
@@ -417,7 +417,7 @@ PLAN = {"microbatches": 2, "tail": "flush", "rows": 8, "updates": 3}
 def automatic(*updates, plan=None):
     """A plain loop with automatic steps. Each update is what the loop does before its `optimizer.step()`, in turn:
     `"train"` trains on a microbatch of 4 rows and says nothing of it, `"data"` also notes it, `"rows"` also states its
-    rows, and anything else is given to `record_microbatches`. Returns the step records."""
+    rows, "eval" notes an evaluation batch, and anything else is given to `record_microbatches`. Returns the step records."""
     model = torch.nn.Linear(2, 1)
     optimizer = torch.optim.SGD(model.parameters(), lr=0.01)
     sink = tensorquill.MemorySink()
@@ -425,6 +425,10 @@ def automatic(*updates, plan=None):
                           batch_plan=plan) as session:
         for update in updates:
             for said in update:
+                if said == "eval":
+                    with session.phase("eval"):
+                        session.data([4])
+                    continue
                 if said not in ("train", "data", "rows"):
                     session.record_microbatches(said)
                     continue
@@ -524,6 +528,30 @@ def test_the_last_call_before_an_automatic_update_says_its_count(said, count, no
 def test_an_unknown_count_with_no_notes_adds_nothing_to_the_record():
     first, second = automatic(("train", "unknown"), ("train", 1))
     assert not {"data", "microbatches", "microbatches_noted"} & first.keys() and second["microbatches"] == 1
+
+
+@pytest.mark.parametrize("evaluate", [False, True], ids=["no notes", "evaluation only"])
+def test_zero_training_notes_are_valid_when_a_planned_count_is_unknown(tmp_path, evaluate):
+    whole = ("data", "data")
+    middle = ("train", "eval", "unknown") if evaluate else ("train", "unknown")
+    records = automatic(whole, middle, whole, plan=PLAN)
+    record = row_to_record(record_to_row(records[1]))
+    assert record["microbatches_noted"] == 0 and "microbatches" not in record
+    batch = batch_of(record)
+    assert (batch["microbatches"], batch["train_batches"]) == (None, 0)
+    assert batch["incomplete"] == ["microbatches_unknown", "non_training_notes" if evaluate else "no_batch_notes",
+                                    "hash_unavailable", "references_unavailable"]
+    records[1] = {**record, **BAD}
+    judge = ev.RankJudge(samples=False)
+    judge.feed(records)
+    evidence = judge.evidence()
+    assert hit(evidence)["batch"] == batch and not found(evidence)
+    saved = ev.write_evidence(evidence, tmp_path / "one.evidence.json")
+    [item] = mcp_server.list_incidents(mcp_server.Source(saved), {})["incidents"]
+    assert item["batch"] == batch
+    for conflict in (dict(microbatches=1), dict(batch_units={}), dict(microbatches_noted=False),
+                     dict(data={"batches": 1, "train_batches": 1})):
+        assert "invalid_evidence" in batch_of({**record, **conflict})["incomplete"]
 
 
 @pytest.mark.parametrize("how", ["data", "rows", "train"], ids=["noted", "rows stated", "nothing said"])
