@@ -10,6 +10,7 @@ pub mod ingest;
 pub mod judge;
 pub mod ledger;
 mod lock;
+mod manifest;
 pub mod page;
 pub mod proof;
 pub mod read;

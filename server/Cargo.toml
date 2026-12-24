@@ -39,6 +39,8 @@ http-body = "1"
 getrandom = "0.4"
 object_store = "0.14.2"
 parquet = { version = "60.2.0", default-features = false, features = ["arrow", "async", "zstd"] }
+# Run metadata from older senders and stores. Already in the lock through Arrow.
+regex = "1"
 serde = { version = "1", features = ["derive"] }
 # `float_roundtrip`: a number read from JSON text is the nearest double to its text, as Python reads
 # it. The default parser can be one unit in the last place off, and what the server reads and gives
@@ -58,7 +60,7 @@ percent-encoding = "2.3.2"
 aws-lc-rs = { version = "1.19.0", default-features = false, features = ["aws-lc-sys"] }
 # The catalog: a SQLite index of the store, rebuilt from it, on the server's local disk.
 # `bundled` compiles SQLite into the binary, so no system library is needed.
-rusqlite = { version = "0.43.0", features = ["bundled"] }
+rusqlite = { version = "0.43.0", features = ["bundled", "functions"] }
 # The read API's HTTP side, with HTTP/1 on Tokio only: no `json` or `query` feature, which would
 # add crates the lock does not hold. Already compiled into the binary through tonic.
 axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio"] }

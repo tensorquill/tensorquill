@@ -194,11 +194,12 @@ def test_mlflow_gives_the_run_name_and_the_experiment_only_from_the_environment(
         active_run=lambda: active, get_experiment=no_round_trip, get_run=no_round_trip, MlflowClient=no_round_trip))
     found = labels_of(toy_moe, tmp_path, monkeypatch)
     assert (found["project"], found["name"], found["run_id_source"]) == ("uncategorized", "mlflow-name", "mlflow")
-    # An MLflow experiment is often a path: it is made to fit, and said.
+    # A private experiment path must not be recoverable from the label or the warning.
     monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "/Users/me/granite")
-    with pytest.warns(RuntimeWarning, match="cannot be a TensorQuill project name"):
+    with pytest.warns(RuntimeWarning, match="cannot be a TensorQuill project name") as caught:
         found = labels_of(toy_moe, tmp_path, monkeypatch)
-    assert found["project"] == "-Users-me-granite"
+    assert found["project"] == "redacted"
+    assert all("granite" not in str(w.message) for w in caught)
 
 
 def test_a_tracker_whose_fields_raise_does_not_stop_the_run(toy_moe, tmp_path, monkeypatch):
@@ -218,6 +219,28 @@ def test_a_tracker_whose_fields_raise_does_not_stop_the_run(toy_moe, tmp_path, m
     monkeypatch.setitem(sys.modules, "wandb", types.SimpleNamespace(run=Run()))
     found = labels_of(toy_moe, tmp_path, monkeypatch)
     assert (found["project"], found["name"], found["group"]) == ("uncategorized", "w-2", None)
+
+    from unittest.mock import Mock
+
+    class Proxy:
+        @property
+        def __class__(self):
+            raise RuntimeError("hidden")
+
+    monkeypatch.setitem(sys.modules, "wandb", types.SimpleNamespace(run=types.SimpleNamespace(
+        id="proxy", name=Mock(spec=str), project=Proxy(), group="group")))
+    found = labels_of(toy_moe, tmp_path, monkeypatch)
+    assert (found["project"], found["name"], found["group"]) == ("uncategorized", "proxy", "group")
+
+    class Label(str):
+        def __bool__(self):
+            raise RuntimeError("the tracker cannot inspect a label")
+
+    monkeypatch.setitem(sys.modules, "wandb", types.SimpleNamespace(run=types.SimpleNamespace(
+        id="w-3", name=Label("trial"), project=Label("ghp_hidden"), group=Label("/home/hidden"))))
+    with pytest.warns(RuntimeWarning, match="cannot be a TensorQuill project name"):
+        found = labels_of(toy_moe, tmp_path, monkeypatch)
+    assert (found["project"], found["name"], found["group"]) == ("redacted", "trial", "<redacted:private_path>")
 
 
 @pytest.mark.parametrize("bad", ["a/b", "a\\b", "a#b", "a?b", "a%b", "a:b", "", "x" * 129])

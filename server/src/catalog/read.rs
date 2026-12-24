@@ -362,7 +362,7 @@ impl CatalogReader {
             };
             let mut statement = transaction.prepare_cached(
                 "SELECT run_id FROM runs
-                 WHERE (?1 IS NULL OR project = ?1)
+                 WHERE (?1 IS NULL OR project_label(project) = ?1)
                    AND (?2 IS NULL OR CASE WHEN active_until_ms < ?7 THEN ?8 ELSE state END = ?2)
                    AND (?4 IS NULL
                         OR (?5 = 0 AND (status_written_ms IS NULL

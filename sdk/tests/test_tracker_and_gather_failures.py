@@ -64,7 +64,7 @@ def _init(**kwargs):
 
 def _mlflow_raising():
     def active_run():
-        raise RuntimeError("tracker temporarily down")
+        raise RuntimeError('tracker temporarily down, {"api_key":"hidden"}')
 
     return types.SimpleNamespace(active_run=active_run)
 
@@ -75,7 +75,7 @@ def _mlflow_run_id_raising():
 
         @property
         def run_id(self):
-            raise RuntimeError("run_id unreadable")
+            raise RuntimeError("run_id unreadable, Bearer hidden")
 
     return types.SimpleNamespace(active_run=lambda: types.SimpleNamespace(info=Info()))
 
@@ -120,6 +120,7 @@ def test_c05_a_tracker_that_raises_gives_a_generated_run_id_and_one_warning(clea
     said = [str(w.message) for w in caught if "could not read the tracker's run" in str(w.message)]
     assert len(said) == 1, [str(w.message) for w in caught]
     assert "on rank 0" in said[0] and "RuntimeError" in said[0]
+    assert "hidden" not in said[0]
 
 
 def test_c05_a_tracker_that_raises_falls_through_to_the_launchers_id(clean):
@@ -156,16 +157,49 @@ def test_c05_tracker_labels_never_raises(clean):
     assert tracker.tracker_labels() == {}
 
 
+class _NameRaises(type):
+    @property
+    def __name__(cls):
+        raise RuntimeError("unreadable name")
+
+
 def test_c05_under_warnings_as_errors_init_still_returns(clean, caplog):
     # `python -W error`: the warning that names the failing tracker must not become the raise;
     # it is logged on the `tensorquill` logger instead.
-    clean.setitem(sys.modules, "mlflow", _mlflow_raising())
-    with caplog.at_level("WARNING", logger="tensorquill"), warnings.catch_warnings():
-        warnings.simplefilter("error")
-        session = _init()
-    session.close()
-    assert session.run.source == "generated"
-    assert "could not read the tracker's run" in caplog.text
+    class TrackerError(RuntimeError, metaclass=_NameRaises):
+        def __str__(self):
+            raise AssertionError("the exception must not be formatted")
+
+    formatted = []
+
+    class DeviceValue(torch.Tensor):
+        def __repr__(self):
+            formatted.append(True)
+            return "hidden"
+
+        __str__ = __repr__
+
+    def active_run():
+        raise failure
+
+    for failure, detail in (
+        (RuntimeError('request rejected: {"api_key":"hidden"}'), "RuntimeError"),
+        (type("Bearer hidden", (RuntimeError,), {})("bad shape"), "bad shape"),
+        (type("api_key", (RuntimeError,), {})("hidden"), "<redacted:credential>"),
+        (TrackerError("server unavailable"), "TrackerError: server unavailable"),
+        (RuntimeError(DeviceValue()), "RuntimeError"),
+        (RuntimeError("x" * 155 + " https://hidden" + "a" * 50 + "@host/"), "RuntimeError"),
+    ):
+        caplog.clear()
+        clean.setitem(sys.modules, "mlflow", types.SimpleNamespace(active_run=active_run))
+        with caplog.at_level("WARNING", logger="tensorquill"), warnings.catch_warnings():
+            warnings.simplefilter("error")
+            session = _init()
+        session.close()
+        assert session.run.source == "generated"
+        assert "could not read the tracker's run" in caplog.text
+        assert detail in caplog.text and "hidden" not in caplog.text
+    assert not formatted
 
 
 def test_c05_the_several_ranks_warnings_are_kept(clean):
@@ -445,10 +479,11 @@ if L is not None:
         unreachable (it creates the run on first use)."""
 
         name, version = "broken", "0"
+        message = 'request rejected: {"api_key":"hidden"}'
 
         @property
         def run_id(self):
-            raise RuntimeError("tracking server unreachable")
+            raise RuntimeError(self.message)
 
         def log_metrics(self, metrics, step=None):
             pass
@@ -484,16 +519,20 @@ def test_lightning_a_logger_that_raises_does_not_abort_the_fit(tmp_path, clean):
     assert len(files) == 1 and files[0].startswith("run-") and files[0].endswith(".rank0.jsonl")
     said = [str(w.message) for w in caught if "could not read the run ID of the trainer's logger" in str(w.message)]
     assert len(said) == 1 and "BrokenLogger" in said[0] and "RuntimeError" in said[0]
+    assert "hidden" not in said[0]
 
 
 @needs_lightning
-def test_lightning_a_logger_that_raises_is_passed_over_for_the_next(tmp_path, clean):
+def test_lightning_a_logger_that_raises_is_passed_over_for_the_next(tmp_path, clean, caplog):
     clean.chdir(tmp_path)
-    with warnings.catch_warnings():
+    clean.setattr(BrokenLogger, "message", "WANDB_API_KEY=hidden")
+    with caplog.at_level("WARNING", logger="tensorquill"), warnings.catch_warnings():
         # The callback's warning cannot become the raise (Lightning's own warnings are left alone).
         warnings.filterwarnings("error", message="TensorQuillCallback")
         files = _fit(tmp_path, [BrokenLogger(), GoodLogger()], devices=1)
     assert files == ["mlflow-run-9.rank0.jsonl"]
+    assert "BrokenLogger (RuntimeError" in caplog.text
+    assert "hidden" not in caplog.text
 
 
 @needs_lightning
@@ -508,10 +547,21 @@ def test_lightning_loggers_that_cannot_be_listed_or_read_give_none():
         def version(self):
             raise RuntimeError("wandb.init failed")
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+    class Broken(metaclass=_NameRaises):
+        @property
+        def run_id(self):
+            raise RuntimeError("tracking server unreachable")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         assert _logger_run_id(Trainer()) is None
         assert _logger_run_id(types.SimpleNamespace(loggers=[WandbLogger()])) is None
+        private = type("Bearer hidden", (Broken,), {})
+        assert _logger_run_id(types.SimpleNamespace(loggers=[private(), Broken()])) is None
+    messages = [str(w.message) for w in caught]
+    assert len(messages) == 4 and all("hidden" not in m for m in messages)
+    assert "WandbLogger (RuntimeError: wandb.init failed)" in messages[1]
+    assert "Broken (RuntimeError: tracking server unreachable)" in messages[-1]
 
 
 @needs_lightning

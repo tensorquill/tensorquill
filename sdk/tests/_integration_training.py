@@ -11,9 +11,17 @@ from torch.utils.data import DataLoader, RandomSampler
 import tensorquill
 
 
-def capture(path, **more):
+def capture(path, *, metadata=None, **more):
     return dict(run_id="twins", sink=tensorquill.JsonlSink(str(path)), capture="full", every=2,
-                system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True, **more)
+                system=False, heartbeat_seconds=None, stack_seconds=None, quiet=True, **(metadata or {}), **more)
+
+
+def run_metadata():
+    url = "https://private-user:private-pass@example.org/{};private-param?X-Amz-Signature=private-sig#private-ref"
+    return dict(project="language-models", name=url.format("run"), group=url.format("study"),
+                tags=["baseline", url.format("tag")],
+                config={"source": {"url": url.format("data"), "apiKey": "private-key", "cache": "/home/private-user"},
+                        "model": "org/model", "eos_token_id": 1, "max_tokens": 512, "lr": 0.01, "shuffle": True})
 
 
 def examples():
@@ -320,5 +328,5 @@ if __name__ == "__main__":
         else:
             resumed_update(name, Path(actual).with_name("again.jsonl"), Path(plain).with_name("again.jsonl"), folder)
     else:
-        plain_loop(Path(plain), name)
-        run(Path(actual))
+        plain_loop(Path(plain), name, metadata=run_metadata())
+        run(Path(actual), metadata=run_metadata())

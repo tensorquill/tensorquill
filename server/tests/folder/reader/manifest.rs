@@ -35,6 +35,7 @@ async fn each_batch_names_the_world_size_of_the_run_s_manifest() {
         (json!({"run_id": "fr-world", "world_size": 100_001}), Value::Null),
         (json!({"run_id": "fr-world", "world_size": 0}), Value::Null),
         (json!({"run_id": "fr-world", "world_size": "4"}), Value::Null),
+        (json!({"run_id": "fr-world", "world_size": 4.0}), Value::Null),
         (json!({"run_id": "fr-world"}), Value::Null),
         (json!({"run_id": "another", "world_size": 4}), Value::Null),
     ] {
@@ -50,6 +51,110 @@ async fn each_batch_names_the_world_size_of_the_run_s_manifest() {
             let named: Vec<Value> = sink.batches().iter().map(|batch| batch["world_size"].clone()).collect();
             assert_eq!(named, vec![want.clone(); 3], "rank {rank}, {document}");
         }
+    }
+}
+
+#[tokio::test]
+async fn a_legacy_manifest_is_scrubbed_before_the_folder_reader_sends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = "fr-legacy";
+    let document = json!({
+        "run_id": run, "world_size": 2, "project": "ghp_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+        "name": "--data s3://user:pass@Bucket/train;hidden?X-Amz-Signature=hidden#hidden --epochs 2",
+        "group": "/home/private/person", "role": "train",
+        "tags": ["debug", "Basic hidden", "https://user:pass word@host", "https://host;hidden/p",
+                 "https:/user:pass@host/train?sig=hidden", "https://host/my file?X-Amz-Signature=hidden",
+                 "--output file:///Users/Alice Cooper/private", "org/mask-language-modeling-base",
+                 "runs/task-abcdefghijklmnopq", "sk-abcdefghijklmnopq",
+                 "https:bucket.example/train?sig=hidden", "file:private hidden",
+                 "https://host/my file?X-Amz-Signature=hidden&next=https://example.org/x",
+                 "https://bucket/train?X-Amz-Signature=\nhidden", "https://host/a https://host/b --epochs 2"],
+        "config": {"inner": [{"apiKey": {"hidden": 1}, "path": "file:///tmp/hidden"}],
+                   "hf_token": "hidden", "wandb_api_key": "hidden", "myAPIKey": "hidden", "webhookURL": "hidden",
+                   "ghp_hidden": "hidden", "ghp_another": 2, "https://host/path?sig=hidden": 12,
+                   "max_tokens": 4, "eos_token_id": 2, "model": "org/name", "relative": "data/team/model"}
+    });
+    write_manifest(dir.path(), run, document.clone());
+    std::fs::write(dir.path().join("fr-legacy.rank0.jsonl"), line_of(run, 0, 1, 0)).unwrap();
+    let sink = Arc::new(StandIn::default());
+    catch_up(&mut follower_of(dir.path(), run, 0, sink.clone())).await;
+    let batch = &sink.batches()[0];
+    assert_eq!(batch["world_size"], 2);
+    let masked = json!({"_tq_redacted": "redacted_credential"});
+    assert_eq!(
+        batch["run_manifest"],
+        json!({
+            "run_id": run, "world_size": 2, "project": "redacted",
+            "name": "--data s3://Bucket/train --epochs 2",
+            "group": "<redacted:private_path>", "role": "train",
+            "tags": ["debug", "<redacted:credential>", "<redacted:unparseable_uri>", "<redacted:unparseable_uri>",
+                     "<redacted:unparseable_uri>", "<redacted:unparseable_uri>", "<redacted:private_path>",
+                     "org/mask-language-modeling-base", "runs/task-abcdefghijklmnopq", "<redacted:credential>",
+                     "<redacted:unparseable_uri>", "<redacted:private_path>", "<redacted:unparseable_uri>",
+                     "<redacted:unparseable_uri>", "https://host/a https://host/b --epochs 2"],
+            "config": {"inner": [{"apiKey": masked, "path": {"_tq_redacted": "redacted_private_path"}}],
+                       "hf_token": masked, "wandb_api_key": masked, "myAPIKey": masked, "webhookURL": masked,
+                       "<redacted:credential>": masked, "<redacted:credential>#2": masked, "https://host/path": 12,
+                       "max_tokens": 4, "eos_token_id": 2, "model": "org/name", "relative": "data/team/model"},
+            "omissions_and_redactions": {"counts": {"redacted_credential": 10, "redacted_signed_url": 2,
+                                                      "redacted_private_path": 4, "redacted_unparseable_uri": 7}}
+        })
+    );
+    let original = std::fs::read(dir.path().join("fr-legacy.run.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&original).unwrap(), document);
+    write_manifest(dir.path(), run, batch["run_manifest"].clone());
+    let again = Arc::new(StandIn::default());
+    catch_up(&mut follower_of(dir.path(), run, 0, again.clone())).await;
+    assert_eq!(again.batches()[0]["run_manifest"], batch["run_manifest"]);
+
+    // Both keys lose their queries. The first in the file keeps its URL, even if the other sorts first.
+    write_beside(
+        &dir.path().join("fr-legacy.run.json"),
+        r#"{"config":{"https://bucket/x?sig=z":1,"https://bucket/x?sig=a":2}}"#,
+    );
+    let ordered = Arc::new(StandIn::default());
+    catch_up(&mut follower_of(dir.path(), run, 0, ordered.clone())).await;
+    assert_eq!(
+        ordered.batches()[0]["run_manifest"],
+        json!({"config":{"https://bucket/x":1,"<redacted:key>#2":2},
+               "omissions_and_redactions":{"counts":{"redacted_signed_url":2}}})
+    );
+
+    // Whitespace in a legacy file does not count against the compact send limit.
+    let padded = format!(r#"{{"config":{{{}"seed":123}}}}"#, " ".repeat(60_000));
+    write_beside(&dir.path().join("fr-legacy.run.json"), &padded);
+    let compact = Arc::new(StandIn::default());
+    catch_up(&mut follower_of(dir.path(), run, 0, compact.clone())).await;
+    assert_eq!(compact.batches()[0]["run_manifest"], json!({"config":{"seed":123}}));
+
+    let fixture: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(include_str!("../../../../sdk/tests/fixtures/manifest_privacy.json")).unwrap();
+    write_beside(&dir.path().join("r.run.json"), fixture["input"].get());
+    std::fs::write(dir.path().join("r.rank0.jsonl"), line_of("r", 0, 1, 0)).unwrap();
+    let shared = Arc::new(StandIn::default());
+    catch_up(&mut follower_of(dir.path(), "r", 0, shared.clone())).await;
+    assert_eq!(
+        shared.batches()[0]["run_manifest"],
+        serde_json::from_str::<Value>(fixture["expected"].get()).unwrap()
+    );
+
+    // Redaction can either make a large config fit or expand a small one past the limit.
+    for (config, expected) in [
+        (
+            json!({"password":"x".repeat(61_000),"seed":123}),
+            json!({"config":{"password":masked,"seed":123},
+                "omissions_and_redactions":{"counts":{"redacted_credential":1}}}),
+        ),
+        (
+            json!({"paths":vec!["/tmp/a"; 2_000]}),
+            json!({"config":{},"config_left_out":true,
+                "omissions_and_redactions":{"counts":{"redacted_private_path":2_000}}}),
+        ),
+    ] {
+        write_manifest(dir.path(), run, json!({"config":config}));
+        let next = Arc::new(StandIn::default());
+        catch_up(&mut follower_of(dir.path(), run, 0, next.clone())).await;
+        assert_eq!(next.batches()[0]["run_manifest"], expected);
     }
 }
 

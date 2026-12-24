@@ -5,6 +5,17 @@ modules, since a reader's base class comes from a module that imports torch: `im
 library and no torch. A reader module imports no library either; it finds what it reads in `sys.modules`.
 """
 
+import re
+
+
+# Credential formats are recognized by their text alone, regardless of the active tracker.
+_CREDENTIAL_TOKEN = re.compile(
+    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[a-zA-Z0-9_-]{17,}"
+    r"|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}"
+    r"|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
+    r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|(?i:\b(?:Bearer|Basic)\s+\S+)"
+)
+
 
 def _reader_error(error: Exception) -> str:
     """Keep plain exception arguments. Formatting other objects can fetch tensor values."""

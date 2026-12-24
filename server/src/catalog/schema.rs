@@ -26,6 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 
 /// The catalog's schema number, held in `PRAGMA user_version` and in the file's name.
@@ -308,6 +309,18 @@ pub(crate) fn open_reader(path: &Path) -> rusqlite::Result<Connection> {
     let connection =
         Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     connection.busy_timeout(BUSY_TIMEOUT)?;
+    // Older catalogs can hold raw labels. Filter on the displayed project before applying the page limit.
+    connection.create_scalar_function(
+        "project_label",
+        1,
+        FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| {
+            Ok(ctx
+                .get_raw(0)
+                .as_str_or_null()?
+                .map(|value| crate::manifest::label("project", value)))
+        },
+    )?;
     Ok(connection)
 }
 

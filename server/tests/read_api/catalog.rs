@@ -541,6 +541,58 @@ async fn a_rank_out_of_range_in_a_status_does_not_fail_a_page() {
     catalog.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn legacy_manifest_project_filters_use_the_displayed_label_before_paging() {
+    use tensorquill_server::read::{self, CatalogIndex, Index, StoreReader};
+
+    let setup = setup().await;
+    for (run, project) in [
+        ("a", None),
+        ("b", Some("ghp_hidden")),
+        ("c", Some("plain")),
+        ("d", Some("redacted")),
+        ("e", Some("/home/private")),
+    ] {
+        setup
+            .storage
+            .write_manifest(run, &json!({"run_id": run, "project": project}))
+            .await
+            .unwrap();
+    }
+    // Reopen a catalog whose project column still holds the original labels.
+    let (catalog, _fed) = setup.start().await;
+    built(&catalog).await;
+    catalog.stop().await;
+    let (catalog, _fed) = setup.start().await;
+    assert_eq!(catalog.action(), StartAction::Open);
+    let indexed = CatalogIndex::new(catalog.reader());
+    let (store, root) = setup.storage.object_store();
+    let direct = StoreReader::new(store, root);
+    for (project, pages) in [
+        ("redacted", &[Some("b"), Some("d"), Some("e")][..]),
+        ("plain", &[Some("c")]),
+        ("ghp_hidden", &[None]),
+    ] {
+        let mut query = read::RunsQuery {
+            project: Some(project.into()),
+            limit: 1,
+            ..Default::default()
+        };
+        for (page_number, expected) in pages.iter().enumerate() {
+            let page = direct.runs_page(&query).await.unwrap();
+            assert_eq!(indexed.runs_page(&query).await.unwrap().unwrap(), page);
+            assert_eq!(page.items.len(), usize::from(expected.is_some()));
+            if let Some(item) = page.items.first() {
+                assert_eq!(item.get("run_id").unwrap().as_str(), *expected);
+                assert_eq!(item.get("project").unwrap().as_str(), Some(project));
+            }
+            assert_eq!(page.next_page_token.is_some(), page_number + 1 < pages.len());
+            query.page_token = page.next_page_token;
+        }
+    }
+    catalog.stop().await;
+}
+
 /// Runs with no status come after every run with one, by run ID, and a page boundary among them holds.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runs_with_no_status_are_paged_last_by_run_id() {

@@ -57,6 +57,25 @@ def assert_same_training(actual, plain):
     return rows
 
 
+def assert_saved_metadata(path):
+    # Inspect the file directly so a reader cannot hide a leak shared by both loops.
+    raw = path.with_name("twins.run.json").read_text()
+    assert "private-" not in raw
+    manifest = json.loads(raw)
+    expected = {
+        "run_id": "twins", "project": "language-models", "name": "https://example.org/run",
+        "group": "https://example.org/study", "tags": ["baseline", "https://example.org/tag"],
+        "config": {
+            "source": {"url": "https://example.org/data", "apiKey": {"_tq_redacted": "redacted_credential"},
+                       "cache": {"_tq_redacted": "redacted_private_path"}},
+            "model": "org/model", "eos_token_id": 1, "max_tokens": 512, "lr": 0.01, "shuffle": True,
+        },
+    }
+    assert json.dumps({key: manifest[key] for key in expected}, sort_keys=True) == json.dumps(expected, sort_keys=True)
+    counts = {"redacted_signed_url": 4, "redacted_credential": 1, "redacted_private_path": 1}
+    assert json.dumps(manifest["omissions_and_redactions"]["counts"], sort_keys=True) == json.dumps(counts, sort_keys=True)
+
+
 def compare_training(tmp_path, integration, *, extra=False):
     """A fresh process keeps trainer seeds and Accelerate's precision settings local to the pair."""
     actual = tmp_path / "integration" / "twins.rank0.jsonl"
@@ -68,6 +87,9 @@ def compare_training(tmp_path, integration, *, extra=False):
     args = [tmp_path / "save"] if extra else []
     subprocess.run([sys.executable, worker, integration, actual, plain, *args], cwd=tmp_path, env=env,
                    check=True, timeout=120)
+    if not extra:
+        assert_saved_metadata(actual)
+        assert_saved_metadata(plain)
     if extra and integration != "lightning":
         resumed, = assert_same_records(actual.with_name("again.jsonl"), plain.with_name("again.jsonl"))
         assert resumed["step"] == (1 if integration == "accelerate" else 3)
@@ -273,7 +295,10 @@ def test_torchtitan_records_match_the_plain_loop(tmp_path, freq):
     env = dict(os.environ, PYTHONPATH=str(worker.parents[1] / "src"))
     subprocess.run([sys.executable, worker, tmp_path, str(freq)], cwd=tmp_path, env=env,
                    check=True, timeout=120)
-    rows = assert_same_records(tmp_path / "actual.jsonl", tmp_path / "plain.jsonl")
+    actual, plain = tmp_path / "integration" / "actual.jsonl", tmp_path / "plain.jsonl"
+    assert_saved_metadata(actual)
+    assert_saved_metadata(plain)
+    rows = assert_same_records(actual, plain)
     if freq == 1:  # the metrics interval plays no part in a weight check
         from _extra_weight_checks import check_refused_weight, titan_run
 

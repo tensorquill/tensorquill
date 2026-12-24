@@ -7482,6 +7482,8 @@ def init(
         _manifest.resolve_project(project)
     if group is not None and not isinstance(group, str):
         raise ValueError(f"group must be a string, not {type(group).__name__}")
+    if group is not None:
+        group = str.__str__(group)
     _manifest.resolve_name(name, None)
     role = _manifest.resolve_role(role)
     run_id = _manifest.check_run_id(run_id)
@@ -7492,7 +7494,7 @@ def init(
             start_step = position["next_step"]
     elif start_step is _OMITTED:
         start_step = 0
-    tags, config = _manifest.clean_tags(tags), _manifest.clean_config(config)
+    _manifest.check_metadata(tags, config)
     plan = _plan_session(
         model, every=every, layers=layers, routers=routers, grads=grads, weights=weights,
         replica_every=replica_every, probe=probe, probe_every=probe_every, probe_head=probe_head,
@@ -7553,13 +7555,15 @@ def init(
                                       second_writer=second_writer)
         run_manifest = None
         if run.rank == 0 and not second_writer:
+            redactions = {}
             labels = tracker_labels()
             device = _model_device(model, plan)
             run_manifest = _manifest.build_manifest(
                 run_id=run.run_id, run_id_source=run.source,
-                project=_manifest.resolve_project(project, labels.get("project")),
-                name=_manifest.resolve_name(name, run.run_id, labels.get("name")),
+                project=_manifest.resolve_project(project, labels.get("project"), counts=redactions),
+                name=_manifest.resolve_name(name, run.run_id, labels.get("name"), counts=redactions),
                 group=group or labels.get("group"), tags=tags, config=config, world_size=_world_size(),
+                counts=redactions,
                 pinned_flush=_use_pinned_flush(pinned_flush, device), role=role, hardware=_manifest.hardware_block(device),
             )
             gradients = [r.name for r in plan.gradient_readers if r.selected]

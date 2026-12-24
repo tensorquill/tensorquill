@@ -8,6 +8,7 @@
 use std::collections::BTreeMap;
 
 use crate::catalog::read::{FirstIncident, RankIncident, RankSummary, RanksPage, ReportSummary, RunDetail, RunSummary};
+use crate::manifest;
 
 use super::error::ReadError;
 use super::json::Json;
@@ -50,8 +51,11 @@ fn first_incident(first: &FirstIncident) -> Json {
 pub fn run_json(summary: &RunSummary) -> Json {
     Json::obj()
         .with("run_id", summary.run_id.as_str())
-        .with("project", summary.project.clone())
-        .with("name", summary.name.clone())
+        .with(
+            "project",
+            summary.project.as_deref().map(|s| manifest::label("project", s)),
+        )
+        .with("name", summary.name.as_deref().map(|s| manifest::label("name", s)))
         .with("state", summary.state.clone())
         .with("last_step", summary.last_step)
         .with("ranks", summary.ranks)
@@ -96,7 +100,8 @@ pub fn detail_json(detail: &RunDetail) -> Json {
     let mut run = Json::Obj(members);
     run.push("run_id_source", detail.run_id_source.clone());
     run.push("world_size", detail.world_size);
-    run.push("manifest", document(detail.manifest_json.as_deref()));
+    let clean = detail.manifest_json.as_deref().and_then(manifest::sanitize);
+    run.push("manifest", document(clean.as_deref()));
     run.push("ranks", Json::Arr(detail.ranks.iter().map(rank_json).collect()));
     if let Some(omitted) = detail.ranks_omitted {
         run.push("ranks_omitted", Json::UInt(omitted));

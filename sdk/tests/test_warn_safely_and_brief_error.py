@@ -11,6 +11,7 @@ import subprocess
 import sys
 import warnings
 from pathlib import Path
+from zoneinfo import ZoneInfoNotFoundError
 
 import tensorquill
 
@@ -24,12 +25,39 @@ class _Unprintable(Exception):
 
 def test_brief_error_gives_the_type_and_message_cut_to_200_characters():
     assert tensorquill.brief_error(ValueError("bad shape")) == "ValueError: bad shape"
+    assert tensorquill.brief_error(ValueError(5)) == "ValueError: 5"
+    assert tensorquill.brief_error(ValueError("axis", 2, 0.5, False, None)) == "ValueError: ('axis', 2, 0.5, False, None)"
+    assert tensorquill.brief_error(KeyError("k")) == "KeyError: 'k'"
+    assert tensorquill.brief_error(ZoneInfoNotFoundError("missing")) == "ZoneInfoNotFoundError: 'missing'"
+    for error in (OSError(28, "No space left on device"), OSError(28, "No space left on device", "/tmp/hidden")):
+        assert tensorquill.brief_error(error) == "OSError: [Errno 28] No space left on device"
+    assert "hidden" not in tensorquill.brief_error(ValueError("request", '{"api_key":"hidden"}'))
+    assert "hidden" not in tensorquill.brief_error(ValueError("api_key", "hidden"))
+    for name in ("TokenError", "ServicePollForTokenError", "api_key"):
+        error = type(name, (RuntimeError,), {})("hidden")
+        assert tensorquill.brief_error(error) == f"{name}: <redacted:credential>"
     long = tensorquill.brief_error(OSError("x" * 500))
     assert long == ("OSError: " + "x" * 500)[:200] and len(long) == 200
 
 
 def test_brief_error_falls_back_to_the_type_when_the_message_cannot_be_formatted():
     assert tensorquill.brief_error(_Unprintable()) == "_Unprintable"
+    encode = UnicodeEncodeError("ascii", "private input", 0, 1, "invalid")
+    translate = UnicodeTranslateError("private input", 0, 1, "invalid")
+    assert tensorquill.brief_error(encode) == "UnicodeEncodeError"
+    assert tensorquill.brief_error(translate) == "UnicodeTranslateError"
+    called = []
+
+    class Number(int):
+        def __repr__(self):
+            called.append(True)
+            return "hidden"
+
+        __str__ = __repr__
+
+    assert tensorquill.brief_error(ValueError("axis", Number(1))) == "ValueError"
+    assert tensorquill.brief_error(OSError(28, "full", Number(1))) == "OSError: [Errno 28] full"
+    assert not called
 
 
 def _an_integration_warns(message: str, stacklevel: int = 2) -> None:

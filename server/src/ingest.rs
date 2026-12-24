@@ -782,7 +782,7 @@ pub struct Ingest {
     /// `evidence.py` reads it), and judges the rank only for `report_grace`.
     stored: Mutex<HashMap<Key, Stored>>,
     /// The manifest last written per run, as JSON text, so the same one is written once.
-    manifests: Mutex<HashMap<String, String>>,
+    manifests: Mutex<HashMap<String, bytes::Bytes>>,
     /// Streams that ended in an error, and the lines written about them (RUST-18).
     stream_errors: std::sync::atomic::AtomicU64,
     error_log: Mutex<ErrorLog>,

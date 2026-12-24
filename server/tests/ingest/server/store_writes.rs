@@ -623,6 +623,8 @@ async fn a_manifest_that_cannot_be_stored_never_refuses_the_batch() {
         serde_json::json!({"run_id": "another-run", "project": "p"}),
         serde_json::json!({"run_id": "../../escape", "project": "p"}),
         too_large,
+        // Small on the wire but over the store's limit after replacing the paths.
+        serde_json::json!({"run_id": RUN, "config": {"paths": vec!["/tmp/a"; 2_000]}}),
     ] {
         let mut put = open(&server, 0).await;
         put.send_with_metadata(batch(0, end..end + 5), manifest_metadata(end + 5, &bad))
@@ -741,6 +743,112 @@ async fn ten_batches_sent_again_after_a_failed_flush_are_not_counted_as_not_newe
     // The rows held since the failure are stored at the first batch, and each batch after is its own part.
     while put.ack().await.unwrap() < 1000 {}
     assert_eq!(not_newer(), serde_json::Value::Null);
+}
+
+/// Older senders can put unfiltered labels and config next to a seed that no u64 holds.
+#[tokio::test]
+async fn a_legacy_manifest_is_scrubbed_without_rounding_seeds_or_changing_identity() {
+    use serde_json::json;
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), manual(), None).await;
+    let manifest = r#"{"run_id":"run-a","name":"/Users/hidden","name":"safe","role":"Basic hidden",
+        "omissions_and_redactions":{"counts":{"redacted_signed_url":1,"redacted_private_path":-1,
+            "redacted_unparseable_uri":1.5,"redacted_credential":true,"hidden":1},"examples":["/home/hidden"]},
+        "config":{"seed":22063635845461458547828473732655931990,"next":22063635845461458547828473732655931991,
+        "password":"hidden","auth":{ "_tq_redacted" : "redacted_credential" },
+        "deep":DEEP,
+        "sources":{"https://b/x?sig=a":"hidden","middle":42,"https://b/x?sig=b":"second","https://b/x?sig=a":"last"},
+        "/mnt/hidden": "hidden","<redacted:private_path>": 17,"nested": [{"awsSessionToken":"hidden"}],
+        "remote":"https://hidden@Abc:443/A%20B?sig=hidden","bad":"https://host:99999/hidden",
+        "unc":"\\\\server\\hidden","token_ids":[1,2],"tag":"https://user@host/a@hidden"},
+        "future":{"zeta":1,"alpha":2},"padding":[SPACE22063635845461458547828473732655931989]}"#;
+    // The compact limit excludes whitespace, including in an unknown field whose bytes are kept.
+    let pad = " ".repeat(66_000);
+    // Root, config, 96 arrays and two objects leave no room for a marker object inside the last one.
+    let leaf = r#"{"outer":"/mnt/hidden","last":{"seed":42,"password":"hidden","path":"/mnt/hidden",
+        "/home/hidden":1,"auth":"<redacted:credential>","url":"https://[hidden"}}"#;
+    let deep = format!("{}{leaf}{}", "[".repeat(96), "]".repeat(96));
+    let manifest = manifest.replace("SPACE", &pad).replace("DEEP", &deep);
+    let rows = proved(&batch(0, 0..5), 0, 5);
+    let metadata = v3_metadata(RUN, 0, 0, 5, 5).to_string();
+    let metadata = format!("{},\"run_manifest\":{manifest}}}", metadata.strip_suffix('}').unwrap());
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata).await;
+    put.finish().await;
+
+    let stored = std::fs::read_to_string(dir.path().join("runs").join(RUN).join("run.json")).unwrap();
+    // A repeated key keeps the last value in the first slot. Distinct signed keys still need distinct slots.
+    assert!(stored.contains(r#""sources":{"https://b/x":"last","middle":42,"<redacted:key>#2":"second"}"#));
+    assert!(!stored.contains("hidden"));
+    assert!(stored
+        .contains(r#""seed":22063635845461458547828473732655931990,"next":22063635845461458547828473732655931991"#));
+    assert!(stored.contains(r#""future":{"zeta":1,"alpha":2}"#));
+    assert!(stored.contains(&format!(r#""padding":[{pad}22063635845461458547828473732655931989]"#)));
+    let saved: serde_json::Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(saved["run_id"], RUN);
+    assert_eq!(saved["name"], "safe");
+    assert_eq!(saved["role"], "<redacted:credential>");
+    let config = &saved["config"];
+    let mut deep = &config["deep"];
+    for _ in 0..96 {
+        deep = &deep[0];
+    }
+    assert_eq!(
+        deep,
+        &json!({
+            "outer": {"_tq_redacted": "redacted_private_path"},
+            "last": {"seed":42, "password":"<redacted:credential>", "path":"<redacted:private_path>",
+                "<redacted:private_path>":"<redacted:private_path>", "auth":"<redacted:credential>",
+                "url":"<redacted:unparseable_uri>"}
+        })
+    );
+    assert_eq!(config["<redacted:private_path>"], 17);
+    assert_eq!(
+        config["<redacted:private_path>#2"],
+        json!({"_tq_redacted": "redacted_private_path"})
+    );
+    assert_eq!(
+        config["nested"][0]["awsSessionToken"],
+        json!({"_tq_redacted": "redacted_credential"})
+    );
+    assert_eq!(config["remote"], "https://Abc:443/A%20B");
+    assert_eq!(config["bad"], json!({"_tq_redacted": "redacted_unparseable_uri"}));
+    assert_eq!(config["unc"], json!({"_tq_redacted": "redacted_private_path"}));
+    assert_eq!(config["token_ids"], json!([1, 2]));
+    assert_eq!(config["tag"], json!({"_tq_redacted": "redacted_credential"}));
+    assert_eq!(
+        saved["omissions_and_redactions"],
+        json!({"counts":{
+            "redacted_credential": 5, "redacted_signed_url": 4, "redacted_private_path": 6, "redacted_unparseable_uri": 2
+        }})
+    );
+
+    // A second sender can use different whitespace around a marker. Keep its bytes, with no extra counts.
+    let spaced = stored.replace(r#""_tq_redacted":"#, r#""_tq_redacted" : "#);
+    let rows = proved(&batch(0, 5..10), 5, 10);
+    let metadata = v3_metadata(RUN, 0, 5, 10, 5).to_string();
+    let metadata = format!("{},\"run_manifest\":{spaced}}}", metadata.strip_suffix('}').unwrap());
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata).await;
+    put.finish().await;
+    assert_eq!(
+        std::fs::read_to_string(dir.path().join("runs").join(RUN).join("run.json")).unwrap(),
+        spaced
+    );
+
+    // Send the same unfiltered metadata that older stores can contain.
+    let mut fixture: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../sdk/tests/fixtures/manifest_privacy.json")).unwrap();
+    fixture["input"]["run_id"] = json!(RUN);
+    fixture["expected"]["run_id"] = json!(RUN);
+    let rows = proved(&batch(0, 10..15), 10, 15);
+    let mut metadata = v3_metadata(RUN, 0, 10, 15, 5);
+    metadata["run_manifest"] = fixture["input"].take();
+    let mut put = crate::lane_aa3_support::open(&server.address, RUN, 0, rows.schema()).await;
+    put.send_meta(rows, &metadata.to_string()).await;
+    put.finish().await;
+    assert_eq!(stored_manifest(dir.path()).unwrap(), fixture["expected"]);
 }
 
 /// A config's integer past 64 bits (a 128-bit seed, as numpy's `SeedSequence().entropy` gives) is in `run.json` digit for

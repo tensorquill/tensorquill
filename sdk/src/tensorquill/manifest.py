@@ -14,16 +14,17 @@ records, `<run_id>.rank<N>.settings.json` (`write_rank_settings`, local only).
 A run recorded before the manifest existed has none. It reads as project `uncategorized` with
 its run ID as its name (`run_block`).
 
-This module imports nothing else of the package, so `capture`, `evidence`, `runs` and
-`compare` can all use it.
+The metadata checks need only the standard library, also when reading older files.
 """
 
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 
-from .jsontext import loads as _json_loads
+from .jsontext import DEPTH_LIMIT, loads as _json_loads
+from .readers import _CREDENTIAL_TOKEN
 import math
 import os
 import platform
@@ -36,7 +37,9 @@ import warnings
 from collections.abc import Mapping
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 MANIFEST_SCHEMA_VERSION = 1
 DEFAULT_PROJECT = "uncategorized"
@@ -298,11 +301,160 @@ def fit_run_id(run_id: Any, source: str) -> Any:
     return fitted
 
 
+_URI = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{0,15}://[^\s]*")
+# A host such as s3:9000 or file:443 inside a valid URL isn't a second scheme.
+_FILE_URI = re.compile(r"\bfile\s*(?::|//)", re.I)
+_NETWORK_SCHEME = r"(?:https?|s3a?|gs|gcs|az|abfss?|ftps?|wss?)"
+_MALFORMED_SCHEME = re.compile(r"\b" + _NETWORK_SCHEME + r"\s*(?://|:)", re.I)
+_BAD_URI = "<redacted:unparseable_uri>"
+_CREDENTIAL = "<redacted:credential>"
+_PRIVATE_PATH = "<redacted:private_path>"
+_REDACTIONS = {_CREDENTIAL: "redacted_credential", _PRIVATE_PATH: "redacted_private_path",
+               _BAD_URI: "redacted_unparseable_uri"}
+_ABSOLUTE_PATH = (
+    r"(?:/(?:Users|home|root|mnt|Volumes|scratch|workspace|data|tmp|var|private|opt)(?:/|$)"
+    r"|[a-zA-Z]:[\\/]|\\\\|~[\\/])"
+)
+_PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
+_PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
+_PATH = re.compile(_PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + r"|//)|(?:^|[\\/])\.\.[\\/]")
+
+
+def sanitize_url(url: str) -> str:
+    """Keep a remote URL's scheme, host, port and path, without credentials or options."""
+    url = re.sub("[\ud800-\udfff]", "-", str.__str__(url))
+    if url.lower().startswith("file:"):
+        return _PRIVATE_PATH
+    if not _URI.fullmatch(url) or "\\" in url or re.search(r"[\x00-\x1f\x7f]", url):
+        return _BAD_URI
+    scheme, _, rest = url.partition("://")
+    authority = re.split("[/?#]", rest, maxsplit=1)[0]
+    tail = rest[len(authority):]
+    if authority.count("@") > 1 or "@" in tail:
+        return _CREDENTIAL
+    # urlsplit caches its arguments. Validate only the authority we intend to keep.
+    host = authority.rsplit("@", 1)[-1]
+    if ";" in host or ("[" in host and not re.fullmatch(r"\[[^]]+\](?::[0-9]+)?", host)):
+        return _BAD_URI
+    try:
+        parts = urlsplit(f"{scheme}://{host}")
+        if not parts.hostname or host.endswith(":"):
+            return _BAD_URI
+        if host.startswith("["):
+            if "%" in host or ":" not in parts.hostname:
+                return _BAD_URI
+        else:
+            name = unquote(parts.hostname, errors="strict")
+            if not name.isascii() and any(unicodedata.category(c) == "Cf" for c in name):
+                return _BAD_URI
+            if re.search(r"[/#?@:]", unicodedata.normalize("NFKC", name)):
+                return _BAD_URI
+            if re.search(r"[\s\x00-\x1f\x7f|<>^%/#?@:\\\[\]]", name):
+                return _BAD_URI
+            # For these schemes the server parses numeric final labels as IPv4.
+            special = scheme.lower() in ("http", "https", "ftp", "ws", "wss")
+            domain = unicodedata.normalize("NFKC", name).replace("。", ".")
+            last = domain.removesuffix(".").rsplit(".", 1)[-1]
+            if (special and re.fullmatch(r"[0-9]+|0[xX][\da-fA-F]*", last)) or (
+                    "." in name and re.fullmatch("[0-9.]+", name)):
+                ipaddress.IPv4Address(name.removesuffix("."))
+        _ = parts.port  # Reject non-numeric and out-of-range ports.
+    except ValueError:
+        return _BAD_URI
+    path = re.split("[;?#]", tail, maxsplit=1)[0]
+    # A punctuation-separated second URI may share the first whitespace token.
+    # Preserve ordinary remote path segments such as /file:443/https:/train.
+    if re.search(r"(?i)\bfile://|[^\w/]file\s*(?::|//)", path):
+        return _PRIVATE_PATH
+    if "://" in path or re.search(r"(?i)[^\w/]" + _NETWORK_SCHEME + r"(?::|//)", path):
+        return _BAD_URI
+    clean = f"{scheme}://{host}{path}"
+    return _CREDENTIAL if _has_credential(clean) else clean
+
+
+def sanitize_text(text: str) -> str:
+    """Remove recognized private metadata from text, including embedded URLs."""
+    return _metadata_text(text, None)
+
+
+def _urls_in_text(text: str) -> tuple[str, str | None]:
+    # Check for broken schemes only outside complete URLs. Inspect both the
+    # prefix and all gaps so punctuation can't hide an embedded private URL.
+    matches = _URI.finditer(text)
+    current = next(matches, None)
+    end = 0
+    signed = False
+    while True:
+        gap = text[end:current.start() if current else len(text)].strip()
+        if _FILE_URI.search(gap) or (current and current.group()[:5].lower() == "file:"):
+            return _PRIVATE_PATH, _PRIVATE_PATH
+        if "://" in gap or _MALFORMED_SCHEME.search(gap):
+            return _BAD_URI, _BAD_URI
+        # Whitespace can split a credential or a signed query across tokens.
+        if end and gap and (text[end - 1] == ":" or gap.startswith(":") or re.search("[@?;#&]", gap) or
+                             (signed and not re.fullmatch(r"--[a-zA-Z][\w-]*(?:\s+\d+)?", gap))):
+            return _BAD_URI, _BAD_URI
+        # A colon can separate local paths, but is also valid in remote URL paths.
+        if _PATH_LIST.search(gap):
+            return _PRIVATE_PATH, _PRIVATE_PATH
+        if current is None:
+            break
+        signed = bool(re.search("[?;#]", current.group()))
+        end = current.end()
+        current = next(matches, None)
+
+    # One count per changed field, even when several URLs occur in the same text.
+    marker = None
+
+    def replace(match: re.Match[str]) -> str:
+        nonlocal marker
+        raw = match.group()
+        clean = sanitize_url(raw)
+        if marker == _PRIVATE_PATH:
+            return clean
+        if clean == _PRIVATE_PATH or (clean in _REDACTIONS and marker != _CREDENTIAL):
+            marker = clean
+        elif clean != raw and "@" in raw and not re.search("[;?#]", raw.rpartition("@")[2]):
+            marker = _CREDENTIAL
+        return clean
+
+    result = _URI.sub(replace, text)
+    return (_PRIVATE_PATH if marker == _PRIVATE_PATH else result), marker
+
+
+def _metadata_text(text: str, counts: dict[str, int] | None) -> str:
+    text = re.sub("[\ud800-\udfff]", "-", str.__str__(text))
+    if text.isalnum() and not any(prefix in text for prefix in ("AKIA", "ASIA", "AIza")):
+        return text
+    safe, marker = _urls_in_text(text) if ":" in text or "//" in text else (text, None)
+    if _PATH.search(safe):
+        safe = _PRIVATE_PATH
+    elif _has_credential(safe):
+        safe = _CREDENTIAL
+    if counts is not None and safe != text:
+        reason = _REDACTIONS.get(safe, _REDACTIONS[marker] if marker else "redacted_signed_url")
+        counts[reason] = counts.get(reason, 0) + 1
+    return safe
+
+
+def _config_text(text: str, counts: dict[str, int] | None) -> str | dict[str, str]:
+    safe = _metadata_text(text, counts)
+    if safe != str.__str__(text) and safe in _REDACTIONS:
+        return {"_tq_redacted": _REDACTIONS[safe]}
+    return safe
+
+
 def _text(value: Any) -> str | None:
-    return value if isinstance(value, str) and value else None
+    return (str.__str__(value) or None) if isinstance(value, str) else None
 
 
-def resolve_project(argument: str | None, tracker: str | None = None) -> str:
+def _project_label(text: str, counts: dict[str, int] | None = None) -> str:
+    text = re.sub("[\ud800-\udfff]", "-", str.__str__(text))
+    return text if _metadata_text(text, counts) == text else "redacted"
+
+
+def resolve_project(argument: str | None, tracker: str | None = None, *,
+                    counts: dict[str, int] | None = None) -> str:
     """The argument, then `TENSORQUILL_PROJECT`, then the tracker's, then `uncategorized`.
 
     An argument that breaks the rule raises `ValueError`, at `init`, like any other bad
@@ -313,13 +465,24 @@ def resolve_project(argument: str | None, tracker: str | None = None) -> str:
     if argument is not None:
         if not isinstance(argument, str):
             raise ValueError(f"project must be a string, not {type(argument).__name__}")
+        argument = str.__str__(argument)
+        label = _project_label(argument, counts)
         problem = project_problem(argument)
         if problem:
+            if label != argument:
+                raise ValueError("a private project label cannot be used")
             raise ValueError(f"project {argument!r} cannot be used: {problem}")
-        return argument
+        return label
     for found, where in ((os.environ.get(PROJECT_ENV), PROJECT_ENV), (tracker, "the tracker's project")):
         if not _text(found):
             continue
+        found = str.__str__(found)
+        label = _project_label(found, counts)
+        if label != found and label == "redacted":
+            _say(f"{where} is private and cannot be a TensorQuill project name. The run is filed under 'redacted'.",
+                 stacklevel=4)
+            return label
+        found = label
         problem = project_problem(found)
         if problem is None:
             return found
@@ -333,56 +496,181 @@ def resolve_project(argument: str | None, tracker: str | None = None) -> str:
     return DEFAULT_PROJECT
 
 
-def resolve_name(argument: str | None, run_id: str | None, tracker: str | None = None) -> str | None:
+def resolve_name(argument: str | None, run_id: str | None, tracker: str | None = None, *,
+                 counts: dict[str, int] | None = None) -> str | None:
     """The argument, then `TENSORQUILL_RUN_NAME`, then the tracker's run name, then the run ID.
     A label: it may repeat within a project."""
     if argument is not None and not isinstance(argument, str):
         raise ValueError(f"name must be a string, not {type(argument).__name__}")
-    return _text(argument) or _text(os.environ.get(NAME_ENV)) or _text(tracker) or run_id
+    name = _text(argument) or _text(os.environ.get(NAME_ENV)) or _text(tracker) or run_id
+    return _metadata_text(name, counts) if name is not None else None
+
+
+_SECRET_KEY = re.compile(
+    r"(?:^|_)(?:token|secret|password|passwd|pwd|api_?key|access_?key|private_?key|auth|authorization|bearer"
+    r"|cookie|credentials?|dsn|signing_?key|webhook_?url)(?:_|$)"
+)
+_TRAINING_TOKEN = re.compile(
+    r"^(?:(?:pad|eos|bos|unk|sep|cls|mask)_token(?:_i_?ds?)?|token_(?:i_?ds?|type_i_?ds|entropy))$"
+)
+
+
+def _secret_key(key: str) -> bool:
+    """Check both the literal segments and camel case, including APIKey and webhookURL."""
+    split = re.sub(r"([A-Z])([A-Z][a-z])", r"\1_\2", key)
+    split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", split)
+    for form in (key, split):
+        normalized = re.sub("[^a-z0-9]+", "_", form.lower()).strip("_")
+        if _TRAINING_TOKEN.fullmatch(normalized):
+            return False
+        if _SECRET_KEY.search(normalized):
+            return True
+    return False
+
+
+_ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)(?:\\*["'])?\s*([:=])\s*(?=\S)""")
+
+
+def _has_credential(text: str) -> bool:
+    # Treat an inline assignment like the same key in a config dictionary.
+    if _CREDENTIAL_TOKEN.search(text):
+        return True
+    for match in _ASSIGNMENT.finditer(text):
+        if match[2] == ":" and text.endswith("://", 0, match.start()):
+            continue  # A host followed by its port.
+        if _secret_key(match[1]):
+            return True
+    return False
+
+
+def _metadata_string(value: Any) -> str:
+    """Formatting an existing tensor can read the device, even for a single scalar."""
+    if isinstance(value, str):
+        return str.__str__(value)
+    tensor = getattr(sys.modules.get("torch"), "Tensor", None)
+    if tensor is not None and isinstance(value, tensor):
+        return "<Tensor>"
+    # A container repr can format its tensors without going through Tensor.__str__.
+    for kind in (set, frozenset, SimpleNamespace):
+        if issubclass(type(value), kind):
+            return f"<{kind.__name__}>"
+    if issubclass(type(value), getattr(sys.modules.get("argparse"), "Namespace", ())):
+        return "<Namespace>"
+    return str(value)
+
+
+def _is_mapping(value: Any) -> bool:
+    """Check the actual type. A proxy's __class__ may raise or pretend to be a scalar."""
+    kind = type(value)
+    if issubclass(kind, dict):
+        return True
+    try:
+        return issubclass(kind, Mapping)
+    except Exception:  # noqa: BLE001  ABC caching can invoke a user metaclass's hash
+        return any(base is Mapping for base in type.__dict__["__mro__"].__get__(kind))
+
+
+def _value_type(value: Any) -> str:
+    return sanitize_text(type.__dict__["__name__"].__get__(type(value)))
 
 
 CONFIG_DEPTH = 32
 
 
-def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut: list[str] | None = None) -> Any:
-    """A config value as JSON can hold it: numbers, strings, booleans and None as they are (a
+def _plain(value: Any, depth: int = 1, above: frozenset[int] = frozenset(), cut: list[str] | None = None,
+           counts: dict[str, int] | None = None, limit: int = CONFIG_DEPTH) -> Any:
+    """A config value with private keys and values masked. Keep scalar types (a
     number that is not finite as its text), lists and dictionaries of those, anything else
     as its text. `depth` is the level `value` sits at (the config's own dictionary is 1): a dictionary or list at a
-    level past `CONFIG_DEPTH` is replaced by a text that says it was cut there, and one that holds a dictionary or
+    level past `limit` is replaced by a text that says it was cut there, and one that holds a dictionary or
     list it is inside by a text that says so; each is noted in `cut`. What lies under a cut is not read at all, so a
     cut costs nothing however much it held (its depth is not measured: that would walk every value under it)."""
-    if value is None or isinstance(value, (bool, str, int)):
+    if issubclass(type(value), str):
+        # At the JSON reader's last container, an object marker would make the
+        # sanitized file unreadable. A text marker needs no additional level.
+        if depth > DEPTH_LIMIT:
+            return _metadata_text(value, counts)
+        return _config_text(value, counts)
+    if value is None or issubclass(type(value), int):
         return value
-    if isinstance(value, float):
-        return value if math.isfinite(value) else str(value)
-    if isinstance(value, (Mapping, list, tuple)):
+    if issubclass(type(value), float):
+        return value if math.isfinite(value) else float.__repr__(value)
+    mapping = _is_mapping(value)
+    if mapping or issubclass(type(value), (list, tuple)):
         if id(value) in above:
             if cut is not None:
                 cut.append("itself")
-            return f"<cut: holds a {type(value).__name__} it is inside>"
-        if depth > CONFIG_DEPTH:
+            return f"<cut: holds a {_value_type(value)} it is inside>"
+        if depth > limit:
+            # A scalar at the last level can become a one-field marker on the first pass.
+            if depth <= DEPTH_LIMIT and type(value) is dict and len(value) == 1:
+                key, reason = next(iter(value.items()))
+                if type(key) is str and key == "_tq_redacted" and type(reason) is str and reason in _REDACTIONS.values():
+                    return {"_tq_redacted": reason}
             if cut is not None:
                 cut.append("deep")
-            return f"<cut: a {type(value).__name__} nested past the {CONFIG_DEPTH} levels kept>"
+            return f"<cut: a {_value_type(value)} nested past the {limit} levels kept>"
         inside = above | {id(value)}
-        if isinstance(value, Mapping):
-            return {str(k): _plain(v, depth + 1, inside, cut) for k, v in value.items()}
-        return [_plain(v, depth + 1, inside, cut) for v in value]
+        if mapping:
+            result = {}
+            renamed = []
+            for key, item in value.items():
+                raw = _metadata_string(key)
+                safe = _metadata_text(raw, counts)
+                if safe != raw and safe in _REDACTIONS:
+                    kept = safe if depth >= DEPTH_LIMIT else {"_tq_redacted": _REDACTIONS[safe]}
+                elif _secret_key(safe) and item is not None:
+                    kept = _CREDENTIAL if depth >= DEPTH_LIMIT else {"_tq_redacted": "redacted_credential"}
+                    if counts is not None and not (type(item) is type(kept) and item == kept):
+                        counts["redacted_credential"] = counts.get("redacted_credential", 0) + 1
+                else:
+                    kept = _plain(item, depth + 1, inside, cut, counts, limit)
+                if safe == raw:
+                    result[safe] = kept
+                else:
+                    renamed.append((safe, kept))
+            suffixes = {}
+            for key, kept in renamed:
+                candidate = key
+                base = key if key in _REDACTIONS else "<redacted:key>"
+                while candidate in result:
+                    suffixes[base] = suffixes.get(base, 1) + 1
+                    candidate = f"{base}#{suffixes[base]}"
+                result[candidate] = kept
+            return result
+        return [_plain(v, depth + 1, inside, cut, counts, limit) for v in value]
     try:
-        return str(value)
+        return _config_text(_metadata_string(value), counts)
     except Exception:  # noqa: BLE001  a config value's own __str__
-        return f"<{type(value).__name__}>"
+        return f"<{_value_type(value)}>"
 
 
-def clean_config(config: Any) -> dict[str, Any]:
+def check_metadata(tags: Any, config: Any) -> None:
+    """Validate arguments on every rank. Only the manifest writer traverses their contents."""
+    if config is not None and not _is_mapping(config):
+        raise ValueError(f"config must be a dictionary of hyperparameters, not {type(config).__name__}")
+    if tags is not None:
+        # Check iteration support without invoking user metaclass attributes or descriptors.
+        bases = type.__dict__["__mro__"].__get__(type(tags))
+        for base in bases:
+            namespace = type.__dict__["__dict__"].__get__(base)
+            if "__iter__" in namespace or "__getitem__" in namespace:
+                return
+        raise ValueError(f"tags must be a list of strings, not {type(tags).__name__}")
+
+
+def clean_config(config: Any, *, counts: dict[str, int] | None = None) -> dict[str, Any]:
     """`config` as the manifest keeps it (`_plain`): nested at most `CONFIG_DEPTH` levels, with one warning, never an
     error, when something was cut."""
     if config is None:
         return {}
-    if not isinstance(config, Mapping):
-        raise ValueError(f"config must be a dictionary of hyperparameters, not {type(config).__name__}")
+    check_metadata(None, config)
     cut: list[str] = []
-    cleaned = _plain(config, 1, frozenset(), cut)
+    try:
+        cleaned = _plain(config, 1, frozenset(), cut, counts)
+    except Exception:  # noqa: BLE001  a mapping may fail while being inspected
+        _say("TensorQuill could not read the run config and left it out.", stacklevel=3)
+        return {}
     if cut:
         what = [words for kind, words in (("deep", f"is nested more than {CONFIG_DEPTH} levels deep"),
                                           ("itself", "holds a dictionary or list inside itself")) if kind in cut]
@@ -391,15 +679,22 @@ def clean_config(config: Any) -> dict[str, Any]:
     return cleaned
 
 
-def clean_tags(tags: Any) -> list[str]:
+def clean_tags(tags: Any, *, counts: dict[str, int] | None = None) -> list[str]:
     if tags is None:
         return []
-    if isinstance(tags, str):
-        return [tags]
+    if issubclass(type(tags), str):
+        return [_metadata_text(tags, counts)]
+    check_metadata(tags, None)
     try:
-        return [str(tag) for tag in tags]
-    except TypeError:
-        raise ValueError(f"tags must be a list of strings, not {type(tags).__name__}") from None
+        def label(tag: Any) -> str:
+            if _is_mapping(tag) or issubclass(type(tag), (list, tuple)):
+                tag = _plain(tag, counts=counts)
+            return _metadata_text(_metadata_string(tag), counts)
+
+        return [label(tag) for tag in tags]
+    except Exception:  # noqa: BLE001  a tag or the iterator may fail
+        _say("TensorQuill could not read the run tags and left them out.", stacklevel=3)
+        return []
 
 
 def _versions() -> tuple[str | None, str | None]:
@@ -648,13 +943,14 @@ def build_manifest(
     project: str,
     name: str | None,
     group: str | None = None,
-    tags: list[str] | None = None,
-    config: dict[str, Any] | None = None,
+    tags: Any = None,
+    config: Mapping[str, Any] | None = None,
     world_size: int | None = None,
     created_at: str | None = None,
     pinned_flush: bool | None = None,
     role: str | None = None,
     hardware: Mapping[str, Any] | None = None,
+    counts: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """The run manifest. `pinned_flush` records the switch after applying the device default.
     The flush may still have fallen back to the blocking copy (no CUDA, a failed copy), which
@@ -664,6 +960,14 @@ def build_manifest(
     `role` (`init(role=...)`, `"trainer"` by default) and `hardware` (`hardware_block`, read at `init`) are
     left out the same way when None, so a manifest that has neither was not written by an `init` that recorded
     them, and `role_of` and `hardware_of` read it as not recorded."""
+    if counts is None:
+        counts = {}
+    project = _project_label(project, counts)
+    name = _metadata_text(name, counts) if name is not None else None
+    config = clean_config(config, counts=counts)
+    tags = clean_tags(tags, counts=counts)
+    group = _metadata_text(group, counts) if group is not None else None
+    role = _metadata_text(role, counts) if role is not None else None
     sdk_version, torch_version = _versions()
     created_at = created_at or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     document = {
@@ -681,6 +985,8 @@ def build_manifest(
         "config": dict(config or {}),
         NUMERICAL_SETTINGS_KEY: {**numerical_settings_block(), "read_at_utc": created_at, "starts": 1},
     }
+    if counts:
+        document["omissions_and_redactions"] = {"counts": counts}
     if pinned_flush is not None:
         document[PINNED_FLUSH_KEY] = bool(pinned_flush)
     if role is not None:
@@ -732,8 +1038,11 @@ def resolve_role(argument: Any) -> str:
         return DEFAULT_ROLE
     if not isinstance(argument, str):
         raise ValueError(f"role must be a string, not {type(argument).__name__}")
+    argument = str.__str__(argument)
     problem = role_problem(argument)
     if problem:
+        if sanitize_text(argument) != argument:
+            raise ValueError("a private role label cannot be used")
         raise ValueError(f"role {argument!r} cannot be used: {problem}")
     return argument
 
@@ -863,6 +1172,41 @@ def hardware_block(device: Any) -> dict[str, Any]:
                                                      _ERROR_TEXT_MAX)}
 
 
+def _safe_manifest(manifest: Mapping[str, Any]) -> dict[str, Any] | None:
+    """Also protect files and direct mappings written before metadata was filtered."""
+    try:
+        document = dict(manifest)
+    except Exception:  # noqa: BLE001  a supplied mapping can fail even before any field is read
+        return None
+    counts = {}
+    for key in ("name", "project", "role", "group", "tags", "config"):
+        if key not in document:
+            continue
+        value = document[key]
+        # A readable older document can be deeper than a newly captured config.
+        try:
+            if key == "tags" and issubclass(type(value), list):
+                document[key] = [_metadata_text(tag, counts) if issubclass(type(tag), str)
+                                 else _plain(tag, depth=3, counts=counts, limit=DEPTH_LIMIT) for tag in value]
+            elif key == "project" and issubclass(type(value), str):
+                document[key] = _project_label(value, counts)
+            elif key != "config" and issubclass(type(value), str):
+                document[key] = _metadata_text(value, counts)
+            else:
+                document[key] = _plain(value, depth=2, counts=counts, limit=DEPTH_LIMIT)
+        except Exception:  # noqa: BLE001  a caller-supplied field may not be readable
+            del document[key]
+    earlier = document.pop("omissions_and_redactions", None)
+    if type(earlier) is dict and type(earlier.get("counts")) is dict:
+        for reason in (*_REDACTIONS.values(), "redacted_signed_url"):
+            total = earlier["counts"].get(reason)
+            if type(total) is int and 0 <= total < 2**64:
+                counts[reason] = min(2**64 - 1, total + counts.get(reason, 0))
+    if counts:
+        document["omissions_and_redactions"] = {"counts": counts}
+    return document
+
+
 def manifest_to_send(manifest: Mapping[str, Any] | None) -> tuple[dict[str, Any] | None, str | None]:
     """The copy of the manifest that rides on a stream, and what was left out of it, if anything.
 
@@ -872,13 +1216,17 @@ def manifest_to_send(manifest: Mapping[str, Any] | None) -> tuple[dict[str, Any]
     (marked `config_left_out`), so the store still has the project and the name; if it is
     still too large it is not sent. The local file always has everything.
     """
-    if not manifest:
+    if manifest is None:
         return None, None
 
     def size(document: Mapping[str, Any]) -> int:
         return len(json.dumps(document, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8"))
 
-    whole = dict(manifest)
+    whole = _safe_manifest(manifest)
+    if whole is None:
+        return None, "TensorQuill could not read the run manifest and did not send it."
+    if not whole:
+        return None, None
     full = size(whole)
     if full <= MANIFEST_SEND_BYTES:
         return whole, None
@@ -909,7 +1257,7 @@ def read_manifest(path: str | Path) -> dict[str, Any] | None:
         found = _json_loads(Path(path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return found if isinstance(found, dict) else None
+    return _safe_manifest(found) if isinstance(found, dict) else None
 
 
 def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
@@ -922,7 +1270,10 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
     scratch: Path | None = None
     try:
         earlier = read_manifest(path)
-        document = dict(manifest)
+        document = _safe_manifest(manifest)
+        if document is None:
+            _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=4)
+            return False
         if earlier and _text(earlier.get("created_at")) and earlier.get("run_id") == document.get("run_id"):
             document["created_at"] = earlier["created_at"]
         if earlier and earlier.get("run_id") == document.get("run_id"):
@@ -933,14 +1284,14 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         keep_private(scratch)
         os.replace(scratch, path)
         return True
-    except Exception as error:  # noqa: BLE001  nothing here may stop a run
+    except Exception:  # noqa: BLE001  nothing here may stop a run
         if scratch is not None:
             try:
                 scratch.unlink(missing_ok=True)
             except Exception:  # noqa: BLE001  a scratch file that stays is untidy, never a failure
                 pass
         _say(
-            f"tensorquill could not write the run manifest {path} ({error}); the run goes on, and is listed "
+            "tensorquill could not write the run manifest; the run goes on, and is listed "
             f"under {DEFAULT_PROJECT!r} with its run ID as its name.",
             stacklevel=4,
         )
@@ -981,8 +1332,8 @@ def manifest_candidates(source: str | Path, run_id: str | None = None) -> list[P
 def find_manifest(source: Any, run_id: Any = None) -> dict[str, Any] | None:
     """The manifest of the run at `source` (see `manifest_candidates`), a manifest given as a
     dictionary, or None. A manifest that names another run ID than `run_id` is not this run's."""
-    if isinstance(source, Mapping):
-        found: dict[str, Any] | None = dict(source)
+    if _is_mapping(source):
+        found: dict[str, Any] | None = _safe_manifest(source)
     elif isinstance(source, (str, Path)):
         if run_id is not None and os.path.basename(str(run_id)) != str(run_id):
             return None
@@ -1000,9 +1351,10 @@ def run_block(run_id: Any, manifest: Mapping[str, Any] | None) -> dict[str, Any]
     is the run ID."""
     manifest = manifest if isinstance(manifest, Mapping) else {}
     project = _text(manifest.get("project"))
+    name = _text(manifest.get("name"))
     return {
-        "project": project if project and project_problem(project) is None else DEFAULT_PROJECT,
-        "name": _text(manifest.get("name")) or (str(run_id) if run_id is not None else None),
+        "project": _project_label(project) if project and project_problem(project) is None else DEFAULT_PROJECT,
+        "name": sanitize_text(name) if name else (str(run_id) if run_id is not None else None),
         "run_id": run_id,
     }
 

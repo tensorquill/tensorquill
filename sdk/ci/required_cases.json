@@ -2562,7 +2562,16 @@
     "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[1]",
     "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[2]",
     "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[evaluation only]",
-    "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[no notes]"
+    "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[no notes]",
+    "tests/test_manifest_redaction_and_budget.py::test_a_redacted_leaf_at_the_depth_limit_survives_repeated_reads",
+    "tests/test_manifest_redaction_and_budget.py::test_failed_metadata_access_is_isolated_and_disabled_capture_never_inspects_it",
+    "tests/test_manifest_redaction_and_budget.py::test_mixed_case_secret_keys_hide_the_entire_value_but_keep_training_options",
+    "tests/test_manifest_redaction_and_budget.py::test_offline_redaction_never_attempts_optional_imports",
+    "tests/test_manifest_redaction_and_budget.py::test_old_files_and_mappings_are_scrubbed_without_mutation_or_double_counting",
+    "tests/test_manifest_redaction_and_budget.py::test_private_paths_are_hashless_and_public_ids_and_relative_names_survive",
+    "tests/test_manifest_redaction_and_budget.py::test_sensitive_keys_cannot_leak_or_overwrite_benign_fields",
+    "tests/test_manifest_redaction_and_budget.py::test_signed_urls_lose_credentials_parameters_and_fragments_even_inside_text",
+    "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
@@ -3117,7 +3126,8 @@
     "tests/test_batch_plan_judge.py::test_a_job_s_wrong_sum_is_one_incident_in_the_status_and_the_view",
     "tests/test_batch_plan_judge.py::test_a_judge_restarted_before_the_end_does_not_leave_the_rank_pending",
     "tests/test_batch_plan_judge.py::test_a_rank_that_ends_after_its_last_part_was_judged_is_reported_again",
-    "tests/test_batch_plan_judge.py::test_two_ranks_of_a_job_are_compared_and_a_peer_that_ends_short_is_missing"
+    "tests/test_batch_plan_judge.py::test_two_ranks_of_a_job_are_compared_and_a_peer_that_ends_short_is_missing",
+    "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

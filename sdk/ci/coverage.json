@@ -16144,7 +16144,16 @@
       "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[1]",
       "tests/test_zero_observation_parity.py::test_weight_checks_leave_the_ownership_of_copied_masters_unknown[2]",
       "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[evaluation only]",
-      "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[no notes]"
+      "tests/test_microbatch_count.py::test_zero_training_notes_are_valid_when_a_planned_count_is_unknown[no notes]",
+      "tests/test_manifest_redaction_and_budget.py::test_a_redacted_leaf_at_the_depth_limit_survives_repeated_reads",
+      "tests/test_manifest_redaction_and_budget.py::test_failed_metadata_access_is_isolated_and_disabled_capture_never_inspects_it",
+      "tests/test_manifest_redaction_and_budget.py::test_mixed_case_secret_keys_hide_the_entire_value_but_keep_training_options",
+      "tests/test_manifest_redaction_and_budget.py::test_offline_redaction_never_attempts_optional_imports",
+      "tests/test_manifest_redaction_and_budget.py::test_old_files_and_mappings_are_scrubbed_without_mutation_or_double_counting",
+      "tests/test_manifest_redaction_and_budget.py::test_private_paths_are_hashless_and_public_ids_and_relative_names_survive",
+      "tests/test_manifest_redaction_and_budget.py::test_sensitive_keys_cannot_leak_or_overwrite_benign_fields",
+      "tests/test_manifest_redaction_and_budget.py::test_signed_urls_lose_credentials_parameters_and_fragments_even_inside_text",
+      "tests/test_manifest_redaction_and_budget.py::test_token_formats_and_auth_headers_are_removed_under_innocent_names"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17670,7 +17679,8 @@
         "tests/test_values_the_columns_cannot_hold.py::test_d6_the_sender_skips_the_line_and_stores_every_valid_one[step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
-        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it"
+        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
       ]
     },
     {
@@ -19809,7 +19819,8 @@
         "tests/test_values_the_columns_cannot_hold.py::test_d6_the_sender_skips_the_line_and_stores_every_valid_one[step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
-        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it"
+        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
       ]
     },
     {
@@ -21374,7 +21385,8 @@
         "tests/test_values_the_columns_cannot_hold.py::test_d6_the_sender_skips_the_line_and_stores_every_valid_one[step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_not_a_training_step]",
         "tests/test_wave_al_contract.py::test_a_scalar_record_on_a_live_server_is_stored_apart_and_never_judged[scalar_record_keys]",
-        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it"
+        "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
+        "tests/test_manifest_redaction_and_budget.py::test_local_and_streamed_files_contain_only_sanitized_metadata"
       ]
     },
     {

@@ -681,15 +681,19 @@ def _logger_run_id(trainer: L.Trainer) -> str | None:
         )
         return None
     for logger in loggers:
+        # Read the actual class name without calling a logger metaclass.
+        name = str.__str__(type.__dict__["__name__"].__get__(type(logger)))
         try:
             run_id = getattr(logger, "run_id", None)
             if run_id:
                 return str(run_id)
-            if type(logger).__name__ == "WandbLogger" and logger.version:
+            if name == "WandbLogger" and logger.version:
                 return str(logger.version)
         except Exception as error:  # noqa: BLE001  nothing here may stop the fit
+            from ..manifest import sanitize_text
+
             warn_safely(
-                f"TensorQuillCallback could not read the run ID of the trainer's logger {type(logger).__name__} "
+                f"TensorQuillCallback could not read the run ID of the trainer's logger {sanitize_text(name)[:200]} "
                 f"({brief_error(error)}), {_PASSED_OVER}",
                 stacklevel=3,
             )

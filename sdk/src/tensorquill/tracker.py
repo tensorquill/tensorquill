@@ -529,11 +529,44 @@ def call_bounded(fn: Any, timeout: float) -> Any:
 
 
 def brief_error(error: BaseException) -> str:
-    """The error's type and message, cut to 200 characters; the type alone when the message cannot be formatted."""
+    """The type and sanitized scalar arguments, or just the type, in at most 200 characters."""
+    from .manifest import _CREDENTIAL, _secret_key, sanitize_text
+
+    # Formatting an exception can call user code or read a device tensor. Scrub the
+    # whole message before shortening it so a cut through a token cannot hide it.
+    name = sanitize_text(type.__dict__["__name__"].__get__(type(error)))
+    args = BaseException.args.__get__(error)
+    # Encoding and translation failures carry the entire original input.
+    if not args or issubclass(type(error), (UnicodeEncodeError, UnicodeTranslateError)):
+        return name[:200]
+    os_error = len(args) >= 2 and issubclass(type(error), OSError)
+    if os_error:
+        args = args[:2]  # Keep errno and strerror without inspecting filenames.
+    safe: list[Any] = []
+    for index, arg in enumerate(args):
+        if type(arg) is str:
+            # The next argument may be the value of a sensitive key.
+            if index + 1 < len(args) and _secret_key(arg):
+                return name[:200]
+            safe.append(sanitize_text(arg))
+        elif arg is None or any(type(arg) is kind for kind in (int, float, bool, complex)):
+            safe.append(arg)
+        else:
+            return name[:200]
     try:
-        return f"{type(error).__name__}: {error}"[:200]
-    except Exception:  # noqa: BLE001  an error whose str() raises
-        return type(error).__name__
+        if os_error:
+            message = f"[Errno {safe[0]}] {safe[1]}"
+        elif len(safe) == 1:
+            message = repr(safe[0]) if issubclass(type(error), KeyError) else str(safe[0])
+        else:
+            message = repr(tuple(safe))
+    except ValueError:  # Python limits how many digits an integer can print.
+        return name[:200]
+    # A dynamic class name and the colon can turn a plain value into "api_key: ...".
+    detail = sanitize_text(f"{name}: {message}")
+    if detail == _CREDENTIAL:
+        detail = f"{name}: {detail}"  # Keep the sanitized type, including names like TokenError.
+    return detail[:200]
 
 
 _brief = brief_error
@@ -646,10 +679,12 @@ def tracker_labels() -> dict[str, str]:
             return
         try:
             value = read()
+            if isinstance(value, str):
+                label = str.__str__(value)
+                if label:
+                    found[key] = label
         except Exception:  # noqa: BLE001  a tracker's attribute must never stop a run
             return
-        if isinstance(value, str) and value:
-            found[key] = value
 
     mlflow = sys.modules.get("mlflow")
     if mlflow is not None:

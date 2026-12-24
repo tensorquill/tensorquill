@@ -1,0 +1,450 @@
+//! The same privacy rules as the SDK for labels and config from older senders, folders and stores.
+//! Only the caller knows whether its data is private. These checks catch recognizable mistakes.
+
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt;
+use std::net::Ipv4Addr;
+use std::sync::LazyLock;
+
+use percent_encoding::percent_decode_str;
+use regex::Regex;
+use serde::de::{Deserializer, MapAccess, Visitor};
+use serde_json::value::RawValue;
+use url::Url;
+
+const CREDENTIAL: &str = "<redacted:credential>";
+const PATH: &str = "<redacted:private_path>";
+const BAD_URI: &str = "<redacted:unparseable_uri>";
+
+fn marker(text: &str, depth: u8) -> Option<&'static str> {
+    // A legacy leaf at the reader's limit cannot gain another enclosing object.
+    let at_limit = usize::from(depth) >= crate::convert::MAX_DEPTH;
+    match text {
+        CREDENTIAL if at_limit => Some(r#""<redacted:credential>""#),
+        PATH if at_limit => Some(r#""<redacted:private_path>""#),
+        BAD_URI if at_limit => Some(r#""<redacted:unparseable_uri>""#),
+        CREDENTIAL => Some(r#"{"_tq_redacted":"redacted_credential"}"#),
+        PATH => Some(r#"{"_tq_redacted":"redacted_private_path"}"#),
+        BAD_URI => Some(r#"{"_tq_redacted":"redacted_unparseable_uri"}"#),
+        _ => None,
+    }
+}
+
+fn secret(key: &str) -> bool {
+    static ACRONYM: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([A-Z])([A-Z][a-z])").unwrap());
+    static CAMEL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"([a-z0-9])([A-Z])").unwrap());
+    static SEPARATOR: LazyLock<Regex> = LazyLock::new(|| Regex::new("[^a-z0-9]+").unwrap());
+    static TRAINING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(?:(?:pad|eos|bos|unk|sep|cls|mask)_token(?:_i_?ds?)?|token_(?:i_?ds?|type_i_?ds|entropy))$")
+            .unwrap()
+    });
+    static SECRET: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|_)(?:token|secret|password|passwd|pwd|api_?key|access_?key|private_?key|auth|authorization|bearer",
+            r"|cookie|credentials?|dsn|signing_?key|webhook_?url)(?:_|$)"
+        ))
+        .unwrap()
+    });
+    let split = ACRONYM.replace_all(key, "${1}_${2}");
+    let split = CAMEL.replace_all(&split, "${1}_${2}");
+    for form in [key, &split] {
+        let lower = form.to_ascii_lowercase();
+        let normalized = SEPARATOR.replace_all(&lower, "_");
+        let normalized = normalized.trim_matches('_');
+        if TRAINING.is_match(normalized) {
+            return false;
+        }
+        if SECRET.is_match(normalized) {
+            return true;
+        }
+    }
+    false
+}
+
+static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[A-Za-z0-9_-]{17,}|(?:AKIA|ASIA)[A-Z0-9]{16}",
+        r"|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
+        r"|(?:^|[^a-zA-Z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
+        r"|(?i:\b(?:Bearer|Basic)\s+\S+)"
+    ))
+    .unwrap()
+});
+
+fn has_credential(value: &str) -> bool {
+    // Leave the value for the next match, as in --set=clientSecret=...
+    static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w.-]+)(?:\\*['"])?\s*([:=])\s*"#).unwrap());
+    TOKEN.is_match(value)
+        || ASSIGNMENT.captures_iter(value).any(|m| {
+            let assignment = m.get(0).unwrap();
+            let host_port = &m[2] == ":" && value[..assignment.start()].ends_with("://");
+            assignment.end() < value.len() && !host_port && secret(&m[1])
+        })
+}
+
+// The URL parser accepts shorthand IPv4 and treats non-HTTP hosts as opaque.
+fn valid_hostname(name: &str, parsed: &Url) -> bool {
+    static FORMAT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\p{Cf}").unwrap());
+    // These characters introduce /, ?, #, @ or : under Unicode NFKC normalization.
+    const AMBIGUOUS: &str = "⁇⁈⁉℀℁℅℆⩴︓︖﹕﹖﹟﹫＃／：？＠";
+    let Ok(name) = percent_decode_str(name).decode_utf8() else {
+        return false;
+    };
+    if FORMAT.is_match(&name)
+        || name
+            .chars()
+            .any(|c| c.is_ascii_control() || c.is_whitespace() || r"|<>^%/#?@:\[]".contains(c) || AMBIGUOUS.contains(c))
+    {
+        return false;
+    }
+    // For a numeric host the decoded spelling itself must be dotted decimal, before URL normalization.
+    if matches!(parsed.host(), Some(url::Host::Ipv4(_)))
+        || (name.contains('.') && name.bytes().all(|b| b.is_ascii_digit() || b == b'.'))
+    {
+        return name.strip_suffix('.').unwrap_or(&name).parse::<Ipv4Addr>().is_ok();
+    }
+    true
+}
+
+static FILE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\bfile\s*(?::|//)").unwrap());
+static MALFORMED: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)\b(?:https?|s3a?|gs|gcs|az|abfss?|ftps?|wss?)\s*(?://|:)").unwrap());
+
+fn url(raw: &str) -> String {
+    let (scheme, rest) = raw.split_once("://").unwrap();
+    // Validate with url, but keep the caller's spelling of host, port and path.
+    let (authority, tail) = rest.split_at(rest.find(['/', '?', '#']).unwrap_or(rest.len()));
+    if raw.contains('\\') || raw.chars().any(char::is_control) {
+        return BAD_URI.into();
+    }
+    if authority.matches('@').count() > 1 || tail.contains('@') {
+        return CREDENTIAL.into();
+    }
+    let host = authority.rsplit('@').next().unwrap();
+    let Ok(parsed) = Url::parse(raw) else {
+        return BAD_URI.into();
+    };
+    if host.is_empty()
+        || host.ends_with(':')
+        || host.contains(';')
+        || !parsed.has_host()
+        || (!host.starts_with('[') && !valid_hostname(host.split(':').next().unwrap(), &parsed))
+    {
+        return BAD_URI.into();
+    }
+    let path = tail.split([';', '?', '#']).next().unwrap();
+    // Adjacent URLs can share one match. Keep ordinary segments such as /file:443/https:/train.
+    if FILE
+        .find_iter(path)
+        .any(|m| !path[..m.start()].ends_with('/') || (m.as_str().ends_with(':') && path[m.end()..].starts_with("//")))
+    {
+        return PATH.into();
+    }
+    if path.contains("://") || MALFORMED.find_iter(path).any(|m| !path[..m.start()].ends_with('/')) {
+        return BAD_URI.into();
+    }
+    let clean = format!("{scheme}://{host}{path}");
+    if has_credential(&clean) {
+        CREDENTIAL.into()
+    } else {
+        clean
+    }
+}
+
+fn text(value: &str) -> (Cow<'_, str>, &'static str) {
+    static URI: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[a-zA-Z][a-zA-Z0-9+.-]{0,15}://\S*").unwrap());
+    static OPTION: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^--[a-zA-Z][\w-]*(?:\s+\d+)?$").unwrap());
+    const ABSOLUTE_PATH: &str = concat!(
+        r"(?:/(?:Users|home|root|mnt|Volumes|scratch|workspace|data|tmp|var|private|opt)(?:/|$)",
+        r"|[a-zA-Z]:[\\/]|\\\\|~[\\/])"
+    );
+    const BOUNDARY: &str = r#"(?:^|[\s="'`<>|“”‘’(\[{,;])"#;
+    static LOCAL: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(&format!(r"{BOUNDARY}(?:{ABSOLUTE_PATH}|//)|(?:^|[\\/])\.\.[\\/]")).unwrap());
+    static PATH_LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(":{ABSOLUTE_PATH}")).unwrap());
+    // Never probe authorities for broken schemes. A host and port can look like one (http://s3:9000).
+    let mut urls = URI.find_iter(value);
+    let mut end = 0;
+    let mut signed = false;
+    loop {
+        let current = urls.next();
+        let gap = value[end..current.map_or(value.len(), |m| m.start())].trim();
+        if FILE.is_match(gap)
+            || current.is_some_and(|m| m.as_str().split_once(':').unwrap().0.eq_ignore_ascii_case("file"))
+        {
+            return (PATH.into(), "redacted_private_path");
+        }
+        // A space can leave part of a password or signed query outside the match.
+        if gap.contains("://")
+            || MALFORMED.is_match(gap)
+            || (end != 0
+                && !gap.is_empty()
+                && (value[..end].ends_with(':')
+                    || gap.starts_with(':')
+                    || gap.contains(['@', ';', '#', '?', '&'])
+                    || (signed && !OPTION.is_match(gap))))
+        {
+            return (BAD_URI.into(), "redacted_unparseable_uri");
+        }
+        // A colon can introduce a local path here, but is also valid inside a remote URL.
+        if PATH_LIST.is_match(gap) {
+            return (PATH.into(), "redacted_private_path");
+        }
+        let Some(current) = current else { break };
+        signed = current.as_str().contains([';', '#', '?']);
+        end = current.end();
+    }
+    // Count one change per text. Stripping userinfo alone is a credential redaction.
+    let mut reason = "redacted_signed_url";
+    let mut private_path = false;
+    let clean = URI.replace_all(value, |m: &regex::Captures<'_>| {
+        let raw = &m[0];
+        let clean = url(raw);
+        match clean.as_str() {
+            PATH => private_path = true,
+            CREDENTIAL => reason = "redacted_credential",
+            BAD_URI if reason != "redacted_credential" => reason = "redacted_unparseable_uri",
+            _ if clean != raw
+                && raw
+                    .split_once('@')
+                    .is_some_and(|(_, rest)| !rest.contains([';', '?', '#'])) =>
+            {
+                reason = "redacted_credential";
+            }
+            _ => {}
+        }
+        clean
+    });
+    if private_path || LOCAL.is_match(&clean) {
+        (PATH.into(), "redacted_private_path")
+    } else if has_credential(&clean) {
+        (CREDENTIAL.into(), "redacted_credential")
+    } else {
+        (clean, reason)
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    values: BTreeMap<&'static str, u64>,
+    changed: bool,
+}
+
+impl Counts {
+    fn record(&mut self, reason: &'static str) {
+        self.changed = true;
+        let n = self.values.entry(reason).or_default();
+        *n = n.saturating_add(1);
+    }
+
+    // Keep only known counts. Old example keys and paths can themselves contain credentials.
+    fn restore(&mut self, fields: &mut Vec<(String, &RawValue)>) {
+        let Some(i) = fields.iter().rposition(|(key, _)| key == "omissions_and_redactions") else {
+            return;
+        };
+        let (_, old) = fields.remove(i);
+        let remaining = fields.len();
+        fields.retain(|(key, _)| key != "omissions_and_redactions");
+        let ledger = members(old.get()).unwrap_or_default();
+        let counts = ledger
+            .iter()
+            .rev()
+            .find(|(key, _)| key == "counts")
+            .and_then(|(_, v)| members(v.get()));
+        let counts = counts.unwrap_or_default();
+        self.changed = remaining != fields.len() || ledger.len() != 1 || counts.is_empty();
+        for reason in [
+            "redacted_signed_url",
+            "redacted_credential",
+            "redacted_private_path",
+            "redacted_unparseable_uri",
+        ] {
+            if let Some((_, raw)) = counts.iter().rev().find(|(key, _)| key == reason) {
+                if let Ok(n) = serde_json::from_str::<u64>(raw.get()) {
+                    self.values.insert(reason, n);
+                }
+            }
+        }
+        self.changed |= counts.len() != self.values.len();
+    }
+}
+
+fn counted_text<'a>(field: &str, value: &'a str, counts: &mut Counts) -> Cow<'a, str> {
+    let (clean, reason) = text(value);
+    if clean != value {
+        counts.record(reason);
+        if field == "project" {
+            return "redacted".into();
+        }
+    }
+    clean
+}
+
+pub(crate) fn label(field: &str, value: &str) -> String {
+    counted_text(field, value, &mut Counts::default()).into_owned()
+}
+
+// Keep the input order and the raw bytes of numbers, including 128-bit seeds next to redacted fields.
+// Walking every occurrence also covers a private value shadowed by a repeated key.
+struct Members;
+
+impl<'de> Visitor<'de> for Members {
+    type Value = Vec<(String, &'de RawValue)>;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<M: MapAccess<'de>>(self, mut map: M) -> Result<Self::Value, M::Error> {
+        let mut fields = Vec::new();
+        while let Some(pair) = map.next_entry()? {
+            fields.push(pair);
+        }
+        Ok(fields)
+    }
+}
+
+fn members(raw: &str) -> Option<Vec<(String, &RawValue)>> {
+    let mut input = serde_json::Deserializer::from_str(raw);
+    let fields = input.deserialize_map(Members).ok()?;
+    input.end().ok()?;
+    Some(fields)
+}
+
+fn already_masked(raw: &str, depth: u8) -> bool {
+    if usize::from(depth) >= crate::convert::MAX_DEPTH && raw.starts_with('"') {
+        return serde_json::from_str::<String>(raw).is_ok_and(|value| value == CREDENTIAL);
+    }
+    raw.starts_with('{')
+        && members(raw).is_some_and(|fields| {
+            matches!(fields.as_slice(), [(key, value)] if key == "_tq_redacted" &&
+            serde_json::from_str::<String>(value.get()).is_ok_and(|value| value == "redacted_credential"))
+        })
+}
+
+/// Leave clean documents byte-exact. The reader may also receive text from an older catalog.
+pub(crate) fn sanitize(raw: &str) -> Option<Cow<'_, str>> {
+    let mut out = String::new();
+    let mut counts = Counts::default();
+    write(raw.trim_ascii(), "", &mut out, 0, &mut counts)?;
+    if !counts.changed {
+        return Some(Cow::Borrowed(raw));
+    }
+    // Ingest charges the length of this buffer while a write is pending.
+    out.shrink_to_fit();
+    Some(Cow::Owned(out))
+}
+
+fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Counts) -> Option<()> {
+    // RawValue skips validation of nested containers against serde_json's recursion limit.
+    if depth >= 128 {
+        return None;
+    }
+    match raw.as_bytes().first()? {
+        b'{' => {
+            let mut fields = members(raw)?;
+            if depth == 0 {
+                counts.restore(&mut fields);
+            }
+            let mut keys: HashSet<_> = fields.iter().map(|(key, _)| key.clone()).collect();
+            // Resolve duplicate inputs before giving distinct keys that scrub to the same name a suffix.
+            if depth > 0 && keys.len() != fields.len() {
+                let mut last: HashMap<_, _> = fields.iter().cloned().collect();
+                fields.retain_mut(|(key, value)| {
+                    let Some(latest) = last.remove(key) else {
+                        return false;
+                    };
+                    *value = latest;
+                    true
+                });
+                counts.changed = true;
+            }
+            let mut suffixes = HashMap::new();
+            out.push('{');
+            for (i, (key, value)) in fields.into_iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                let mut name = Cow::Borrowed(key.as_str());
+                let mut replace = None;
+                if !field.is_empty() {
+                    name = counted_text("config", &key, counts);
+                    if name != key {
+                        replace = marker(&name, depth + 1);
+                    }
+                    if replace.is_none() && secret(&name) && value.get() != "null" {
+                        let mask = marker(CREDENTIAL, depth + 1)?;
+                        if !already_masked(value.get(), depth + 1) {
+                            counts.record("redacted_credential");
+                        }
+                        replace = Some(mask);
+                    }
+                    if name != key && !keys.insert(name.to_string()) {
+                        let base = if marker(&name, depth + 1).is_some() {
+                            name.to_string()
+                        } else {
+                            "<redacted:key>".into()
+                        };
+                        let n = suffixes.entry(base.clone()).or_insert(1);
+                        loop {
+                            *n += 1;
+                            name = Cow::Owned(format!("{base}#{n}"));
+                            if keys.insert(name.to_string()) {
+                                break;
+                            }
+                        }
+                    }
+                }
+                out.push_str(&serde_json::to_string(&name).ok()?);
+                out.push(':');
+                if let Some(replacement) = replace {
+                    out.push_str(replacement);
+                } else if !field.is_empty() {
+                    write(value.get(), "config", out, depth + 1, counts)?;
+                } else if matches!(key.as_str(), "project" | "name" | "group" | "role" | "tags" | "config") {
+                    write(value.get(), &key, out, depth + 1, counts)?;
+                } else {
+                    out.push_str(value.get());
+                }
+            }
+            if depth == 0 && !counts.values.is_empty() {
+                if !keys.is_empty() {
+                    out.push(',');
+                }
+                out.push_str(r#""omissions_and_redactions":{"counts":"#);
+                out.push_str(&serde_json::to_string(&counts.values).ok()?);
+                out.push('}');
+            }
+            out.push('}');
+        }
+        b'[' => {
+            let items = serde_json::from_str::<Vec<&RawValue>>(raw).ok()?;
+            // Only immediate string items of a tags list are labels.
+            let item_field = if field == "tags" && depth == 1 {
+                "tags"
+            } else {
+                "config"
+            };
+            out.push('[');
+            for (i, value) in items.into_iter().enumerate() {
+                if i != 0 {
+                    out.push(',');
+                }
+                write(value.get(), item_field, out, depth + 1, counts)?;
+            }
+            out.push(']');
+        }
+        b'"' => {
+            let value = serde_json::from_str::<String>(raw).ok()?;
+            let clean = counted_text(field, &value, counts);
+            if let Some(replacement) = marker(&clean, depth).filter(|_| clean != value && field == "config") {
+                out.push_str(replacement);
+            } else {
+                out.push_str(&serde_json::to_string(&clean).ok()?);
+            }
+        }
+        _ => out.push_str(raw),
+    }
+    Some(())
+}

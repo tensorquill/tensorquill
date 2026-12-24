@@ -130,6 +130,7 @@ use super::sink::{FolderSink, RankKey, RankRows, SinkError};
 use super::{is_racy, Progress, StampFn};
 use crate::convert::{convert_chunk, Chunk};
 use crate::proof::{hex, sha256, PROOF_SCHEMA_VERSION};
+use crate::read::Json;
 
 /// The end message's version on every batch of the folder's rows (section 9, Q15 a).
 pub const END_VERSION: i64 = 1;
@@ -599,7 +600,7 @@ fn first_line_attempt(
 }
 
 /// The run manifest at `path` (`<run_id>.run.json`), whole; none for a file that is not one, or of more than 16 MiB.
-fn run_manifest(path: &std::path::Path) -> Option<serde_json::Map<String, Value>> {
+fn run_manifest(path: &std::path::Path) -> Option<Json> {
     let found = std::fs::metadata(path).ok()?;
     if !found.is_file() || found.len() > 16 * 1024 * 1024 {
         return None;
@@ -607,36 +608,43 @@ fn run_manifest(path: &std::path::Path) -> Option<serde_json::Map<String, Value>
     let Small::Bytes(bytes) = read_manifest(path) else {
         return None;
     };
-    match serde_json::from_slice(&bytes).ok()? {
-        Value::Object(whole) => Some(whole),
-        _ => None,
-    }
+    // Keep file order until redaction assigns distinct names to keys that sanitize to the same text.
+    let whole = Json::parse(&bytes)?;
+    whole.as_object()?;
+    Some(whole)
 }
 
 /// The world size a run's manifest names, as `python -m tensorquill send` reads it: none from a manifest that names
 /// another run, and none past what the watchdog uses, since ingest refuses a batch that claims more ranks than it
 /// takes.
-fn world_size_of(manifest: &serde_json::Map<String, Value>, run_id: &str) -> Option<i64> {
+fn world_size_of(manifest: &Json, run_id: &str) -> Option<i64> {
     let named = manifest.get("run_id").filter(|named| !named.is_null());
     if named.is_some_and(|named| named.as_str() != Some(run_id)) {
         return None;
     }
-    let size = manifest.get("world_size").and_then(Value::as_i64)?;
+    let size = manifest.get("world_size")?.as_exact_i64()?;
     crate::watchdog::world_size_used(size).then_some(size)
 }
 
 /// The run manifest as the sender sends it on rank 0's streams (`manifest.manifest_to_send`): whole when small
 /// enough, else without its `config`, else none.
-fn manifest_to_send(whole: serde_json::Map<String, Value>) -> Option<Value> {
-    let size =
-        |document: &serde_json::Map<String, Value>| serde_json::to_vec(document).map_or(usize::MAX, |text| text.len());
-    if size(&whole) <= MANIFEST_SEND_BYTES {
-        return Some(Value::Object(whole));
+fn manifest_to_send(whole: Json) -> Option<Value> {
+    let text = whole.text();
+    drop(whole);
+    let clean = crate::manifest::sanitize(&text)?;
+    if clean.len() <= MANIFEST_SEND_BYTES {
+        return serde_json::from_str(&clean).ok();
     }
-    let mut without = whole;
-    without.insert("config".into(), json!({}));
-    without.insert("config_left_out".into(), json!(true));
-    (size(&without) <= MANIFEST_SEND_BYTES).then_some(Value::Object(without))
+    // Keep the counts from the full document without building a tree of the oversized config.
+    let mut without: std::collections::BTreeMap<String, &serde_json::value::RawValue> =
+        serde_json::from_str(&clean).ok()?;
+    without.insert("config".into(), serde_json::from_str("{}").ok()?);
+    without.insert("config_left_out".into(), serde_json::from_str("true").ok()?);
+    let smaller = serde_json::to_string(&without).ok()?;
+    if smaller.len() > MANIFEST_SEND_BYTES {
+        return None;
+    }
+    serde_json::from_str(&smaller).ok()
 }
 
 fn read_manifest(path: &std::path::Path) -> Small {
@@ -1229,20 +1237,23 @@ impl<S: FolderSink, O: Offsets> Follower<S, O> {
     /// one goes with that record's batch.
     async fn add_manifest(&mut self, metadata: &mut Value) {
         let first = std::mem::take(&mut self.rows_fresh);
-        let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", self.key.run_id));
+        let key = self.key.clone();
+        let path = self.folder.join(format!("{}{MANIFEST_SUFFIX}", key.run_id));
         let (stamp, seen) = (self.config.stamp, self.manifest.as_ref().map(|(sig, _)| *sig));
         let found = self
             .blocking(move || {
                 let sig = std::fs::metadata(&path).ok().map(|found| file_sig(&found, stamp));
-                (first || seen != Some(sig)).then(|| (sig, run_manifest(&path)))
+                (first || seen != Some(sig)).then(|| {
+                    let manifest = run_manifest(&path);
+                    let world_size = manifest.as_ref().and_then(|doc| world_size_of(doc, &key.run_id));
+                    let send = manifest.filter(|_| key.rank == 0).and_then(manifest_to_send);
+                    (sig, world_size, send)
+                })
             })
             .await;
-        if let Ok(Some((sig, manifest))) = found {
-            let world_size = manifest
-                .as_ref()
-                .and_then(|manifest| world_size_of(manifest, &self.key.run_id));
+        if let Ok(Some((sig, world_size, manifest))) = found {
             self.manifest = Some((sig, world_size));
-            if let Some(manifest) = manifest.filter(|_| self.key.rank == 0).and_then(manifest_to_send) {
+            if let Some(manifest) = manifest {
                 metadata["run_manifest"] = manifest;
             }
         }

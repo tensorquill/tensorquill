@@ -31,9 +31,12 @@ PyTorch 2.11.0, OLMo-core 2.6.0; 33 tests here, 34 with the last row added after
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import threading
 import warnings
+from pathlib import Path
 
 import pytest
 
@@ -54,7 +57,7 @@ from tensorquill.integrations.olmo_core import TensorQuillCallback  # noqa: E402
 
 from _olmo_plan import Bypass, Cut, Fail, Own, Phases, Planted, Twice, WholeBatch, Witness, melt, planned  # noqa: E402
 from test_batch_plan import KIND, codes, found, states  # noqa: E402
-from test_integration_twins import assert_same_records  # noqa: E402
+from test_integration_twins import assert_same_records, assert_saved_metadata  # noqa: E402
 
 RUN = "olmo-tiny"
 SEQ, VOCAB = 16, 32
@@ -1087,22 +1090,32 @@ def olmo_twin_paths(tmp_path):
 
 
 def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
+    """Run the pair without precision or compiler state from earlier tests."""
+    worker = Path(__file__).resolve()
+    env = {key: value for key, value in os.environ.items() if not key.startswith("TENSORQUILL_")}
+    env.update(PYTHONPATH=str(worker.parents[1] / "src"), PYTHONOPTIMIZE="0",
+               CUDA_VISIBLE_DEVICES="", TORCHINDUCTOR_CACHE_DIR=str(tmp_path / "inductor"),
+               TRITON_CACHE_DIR=str(tmp_path / "triton"), CUDA_CACHE_PATH=str(tmp_path / "cuda"))
+    subprocess.run([sys.executable, worker, *olmo_twin_paths], cwd=tmp_path, env=env, check=True, timeout=120)
+
+
+def _run_olmo_twin(tmp_path, actual, plain):
     """Integration parity on CPU (Dec 2026). The plain loop starts directly at the first update, so the
     trainer's large dry run must leave no trace. Compare the reduced scalar rows and final save too."""
     from copy import deepcopy
     from itertools import islice
 
     from _extra_weight_checks import check_refused_weight
-    from _integration_training import capture
+    from _integration_training import capture, run_metadata
 
-    actual, plain = olmo_twin_paths
     configs = _configs(tmp_path, steps=3)
     trainer = _build(configs)
     trainer.callbacks["checkpointer"].pre_train_checkpoint = False
     trainer.callbacks["checkpointer"].save_async = False
     model = deepcopy(trainer.train_module.model)
     metric = "optim/total grad norm"
-    trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **capture(actual)))
+    options = capture(actual, metadata=run_metadata())
+    trainer.add_callback("tensorquill", TensorQuillCallback(metrics=[metric], **options))
     _fit_with_large_dry_run(trainer)
 
     loader = configs["data_loader"].build(configs["dataset"].build())
@@ -1126,11 +1139,14 @@ def test_olmo_core_records_match_the_plain_loop(tmp_path, olmo_twin_paths):
         session.step(step=step, lr=[LR], microbatches=2)
         session.log({metric: norm}, step=step, whole=True)
 
-    with tensorquill.init(model, auto_step=False, mirror_scalars=False, **capture(plain)) as session:
+    options = capture(plain, metadata=run_metadata())
+    with tensorquill.init(model, auto_step=False, mirror_scalars=False, **options) as session:
         for step, batch in enumerate(islice(batches, 3), 1):
             update(session, step, batch)
         session.checkpoint_files(tmp_path / "save" / "step3", event="save", after_step=3, record_folder=True)
 
+    assert_saved_metadata(actual)
+    assert_saved_metadata(plain)
     rows = assert_same_records(actual, plain)
     steps = [row for row in rows if row.get("seq") is None]
     metrics = [row for row in rows if row.get("seq") is not None]
@@ -1794,3 +1810,7 @@ def test_olmo_plan_records_match_the_plain_loop_that_says_the_count_is_unknown(t
     """The same loops with no plan before the restore, so that the checkpoint holds no count. What the callback finds, the
     plain loop states with a public option: `completed_updates="unknown"`."""
     test_olmo_plan_records_match_the_plain_loop(tmp_path, olmo_twin_paths, counted=False)
+
+
+if __name__ == "__main__":
+    _run_olmo_twin(Path.cwd(), Path(sys.argv[1]), Path(sys.argv[2]))

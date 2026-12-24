@@ -387,10 +387,10 @@ impl StoreReader {
                 .state
                 .as_deref()
                 .is_none_or(|wanted| status.state.as_deref() == Some(wanted))
-                && query
-                    .project
-                    .as_deref()
-                    .is_none_or(|wanted| string_of(manifest.as_ref(), "project").as_deref() == Some(wanted))
+                && query.project.as_deref().is_none_or(|wanted| {
+                    string_of(manifest.as_ref(), "project")
+                        .is_some_and(|value| crate::manifest::label("project", &value) == wanted)
+                })
         });
         let key = |(run_id, status, _): &ListedRun| listing_key(status.written_ms, run_id);
         runs.sort_by_cached_key(key);

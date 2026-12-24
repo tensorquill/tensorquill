@@ -136,6 +136,132 @@ const PATHS: [&str; 8] = [
     "/v1/runs/run-a/incidents",
 ];
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_legacy_manifest_is_scrubbed_on_both_http_read_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("store");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::write(root.join("store.json"), br#"{"store_id": "0123abcd"}"#).unwrap();
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../sdk/tests/fixtures/manifest_privacy.json")).unwrap();
+    let original = fixture["input"].clone();
+    put(&root, "runs/r/run.json", &original);
+    let public = json!([
+        "https://[::1]:8080/a",
+        "s3://127.0.0.1./a",
+        "https://auth:443/data",
+        "https://api-key.com:2345/path",
+        "s3://bücher.example/data",
+        "s3://123/train",
+        "ws://127.0.0.1./train",
+        "https://example.org/file:443/https:/train",
+        "https://example.org/source:/home/team",
+        "https://example.org/train:",
+        "max_tokens=1024",
+        "tokenTypeIDs=1",
+        "password: "
+    ]);
+    put(
+        &root,
+        "runs/s/run.json",
+        &json!({
+            "run_id": "s", "project": ["/home/hidden"], "name": {"nested": "file \t://hidden"},
+            "tags": ["src:\\\\server\\hidden", {"label": "public;//host/hidden"}, ["--set=accessKey=hidden"]],
+            "config": {
+                "urls": ["s3://%FF/hidden", "gs://bad%zz/hidden", "s3://bad%7Chost/hidden", "https://127.1/hidden"],
+                "numeric": ["ftp://0x7f000001/hidden", "https://１２７.０.０.１/hidden", "ws://123/hidden"],
+                "gap": "https://a/public src:ws//hidden https://b/public",
+                "quoted": ["“//host/hidden”", "‘/home/hidden’", "public|C:\\hidden"],
+                "local": ["src:C:\\hidden", "C:\\hidden", "https://host/train src:/home/hidden"],
+                "nested": [
+                    "--source https://public/train/file://corp/share/hidden", "https://public/train,https://corp/hidden",
+                    "https://public/train:ws//corp/hidden", "https://public/train,https ://corp/hidden",
+                    "--data https://public/train,custom://corp/hidden", "https://a/a@b https://b/train,file://corp/hidden"
+                ],
+                "format": "s3://repo%E2%80%8B/hidden",
+                "discarded": [
+                    "https://file:hidden@host/train", "https://host/train?next=file://corp/hidden",
+                    "https://host/train;file://corp/hidden"
+                ],
+                "encoded": ["s3://host%E2%84%80/hidden", r#"{\"API_KEY\": \"hidden\"}"#, "file//host/hidden"],
+                "userinfo": ["https://u;hidden@host/train", "https://u:hidden@host/train;params"],
+                "public": public, "path": "https://host/api-key:hidden",
+                "mixed": ["https://[bad https://host/a@b", "<redacted:credential> https://host/train?sig=hidden"]
+            }
+        }),
+    );
+    put(
+        &root,
+        "runs/t/run.json",
+        &json!({"run_id": "t", "omissions_and_redactions": {"counts": {}}}),
+    );
+    let store: Arc<dyn ObjectStore> = Arc::new(LocalFileSystem::new_with_prefix(&root).unwrap());
+    let settings = CatalogConfig {
+        setting: CatalogSetting::Path(dir.path().join("catalog.sqlite3")),
+        ..CatalogConfig::default()
+    };
+    let (_events, inbox) = catalog::channel(settings.queue);
+    let storage = Storage::new(store.clone(), "".into());
+    let CatalogStart::On(catalog) = Catalog::start(&settings, inbox, storage, "0123abcd", Some(&root))
+        .await
+        .unwrap()
+    else {
+        panic!("the catalog is off")
+    };
+    level(&catalog).await;
+    let plain = listen(Api::new(config(), store.clone(), "".into())).await;
+    let indexed =
+        listen(Api::new(config(), store, "".into()).with_index(Arc::new(CatalogIndex::new(catalog.reader())))).await;
+    for address in [plain, indexed] {
+        let (status, detail) = get(address, "/v1/runs/t").await;
+        assert_eq!(status, 200);
+        assert_eq!(detail["manifest"], json!({"run_id": "t"}));
+        let (status, detail) = get(address, "/v1/runs/s").await;
+        assert_eq!(status, 200);
+        let path = json!({"_tq_redacted": "redacted_private_path"});
+        let bad = json!({"_tq_redacted": "redacted_unparseable_uri"});
+        assert_eq!(
+            detail["manifest"],
+            json!({
+                "run_id": "s", "project": [path], "name": {"nested": path},
+                "tags": ["<redacted:private_path>", {"label": path}, [{"_tq_redacted": "redacted_credential"}]],
+                "config": {
+                    "urls": [bad, bad, bad, bad],
+                    "numeric": [bad, bad, bad],
+                    "gap": bad,
+                    "quoted": [path, path, path],
+                    "local": [path, path, path],
+                    "nested": [path, bad, bad, bad, "--data <redacted:unparseable_uri>", path],
+                    "format": bad,
+                    "discarded": ["https://host/train", "https://host/train", "https://host/train"],
+                    "encoded": [bad, {"_tq_redacted": "redacted_credential"}, path],
+                    "userinfo": ["https://host/train", "https://host/train"],
+                    "public": public, "path": {"_tq_redacted": "redacted_credential"},
+                    "mixed": ["<redacted:unparseable_uri> <redacted:credential>", "<redacted:credential> https://host/train"]
+                },
+                "omissions_and_redactions": {"counts": {
+                    "redacted_private_path": 13, "redacted_credential": 6,
+                    "redacted_unparseable_uri": 14, "redacted_signed_url": 4
+                }}
+            })
+        );
+        let (status, page) = get(address, "/v1/runs").await;
+        assert_eq!(status, 200);
+        let (status, detail) = get(address, "/v1/runs/r").await;
+        assert_eq!(status, 200);
+        for run in [&page["runs"][0], &detail] {
+            assert_eq!(run["run_id"], "r");
+            assert_eq!(run["name"], "https://Host/train");
+            assert_eq!(run["project"], "redacted");
+            assert!(!run.to_string().contains("hidden"));
+        }
+        assert_eq!(detail["manifest"], fixture["expected"]);
+    }
+    catalog.stop().await;
+    let saved = std::fs::read(root.join("runs/r/run.json")).unwrap();
+    assert_eq!(serde_json::from_slice::<Value>(&saved).unwrap(), original);
+}
+
 /// The same store read with the catalog level, and with no catalog: the same bodies, compared as JSON
 /// values (a document the catalog holds comes back with its keys sorted; the store's keeps its order).
 /// Then, with the catalog stopped (its state `off`), the catalog's own read API answers from the store,

@@ -443,7 +443,7 @@ impl Ingest {
         ack.keepalive.offer(put_result(&reply));
     }
 
-    /// Writes `runs/<run_id>/run.json`, the manifest's text as it was sent, when it is new for this run or differs
+    /// Writes `runs/<run_id>/run.json`, the manifest's text after redaction, when it is new for this run or differs
     /// from the one last written (a run started again under its run ID). The folder comes from the
     /// stream's descriptor, never from the manifest. One that is not an object, names another
     /// run or is too large is left out with a line on stderr, and so is a failed write, which
@@ -451,10 +451,7 @@ impl Ingest {
     async fn store_manifest(&self, run_id: &str, raw: &serde_json::value::RawValue) {
         let raw_text = raw.get();
         if raw_text.len() > MANIFEST_MAX_BYTES * 4 {
-            crate::say_err!(
-                "tensorquill-server: the run manifest of {run_id} is {} bytes (limit {MANIFEST_MAX_BYTES}); not stored",
-                raw_text.len()
-            );
+            crate::say_err!("tensorquill-server: the run manifest of {run_id} is too large; not stored");
             return;
         }
         // The parsed manifest lives for these checks alone, never across the write.
@@ -476,21 +473,37 @@ impl Ingest {
             }
             let compact = manifest.to_string().len();
             if compact > MANIFEST_MAX_BYTES {
-                crate::say_err!(
-                    "tensorquill-server: the run manifest of {run_id} is {compact} bytes (limit {MANIFEST_MAX_BYTES}); not stored"
-                );
+                crate::say_err!("tensorquill-server: the run manifest of {run_id} is too large; not stored");
                 return;
             }
         }
-        if locked(&self.manifests).get(run_id).is_some_and(|last| last == raw_text) {
+        let Some(clean) = crate::manifest::sanitize(raw_text) else {
+            crate::say_err!("tensorquill-server: cannot sanitize the run manifest of {run_id}; not stored");
+            return;
+        };
+        // A short path can grow into a longer marker. Unknown fields can still contain whitespace.
+        if matches!(clean, std::borrow::Cow::Owned(_))
+            && (clean.len() > MANIFEST_MAX_BYTES * 4
+                || !serde_json::from_str::<serde_json::Value>(&clean)
+                    .is_ok_and(|value| value.to_string().len() <= MANIFEST_MAX_BYTES))
+        {
+            crate::say_err!(
+                "tensorquill-server: the run manifest of {run_id} is too large after redaction; not stored"
+            );
+            return;
+        }
+        if locked(&self.manifests)
+            .get(run_id)
+            .is_some_and(|last| last == clean.as_bytes())
+        {
             return;
         }
         // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
-        let _copy = Reservation::take(&self.used, raw_text.len());
-        let text = Bytes::copy_from_slice(raw_text.as_bytes());
-        match self.storage.write_manifest_text(run_id, text).await {
+        let _copy = Reservation::take(&self.used, clean.len());
+        let text = Bytes::from(clean.into_owned());
+        match self.storage.write_manifest_text(run_id, text.clone()).await {
             Ok(()) => {
-                locked(&self.manifests).insert(run_id.to_string(), raw_text.to_string());
+                locked(&self.manifests).insert(run_id.to_string(), text);
             }
             Err(error) => crate::say_err!("tensorquill-server: cannot write the run manifest of {run_id}: {error}"),
         }

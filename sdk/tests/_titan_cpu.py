@@ -13,6 +13,8 @@ from torchtitan.tools import utils
 from torchtitan.training_engine import TrainingEngine
 from torchtitan_recipes.tests.models.llama3 import llama3_debugmodel
 
+from _integration_training import run_metadata
+
 
 class Scale(nn.Module):
     def __init__(self):
@@ -163,6 +165,8 @@ def plain(root, freq, *, load=None, plan=None):
     if plan:
         # The first step is numbered 1, so the updates done before it are one fewer than its number.
         options.update(batch_plan=plan, completed_updates=start - 1)
+    elif load is None:
+        options.update(run_metadata())
     model = Scale()
     nn.init.constant_(model.layers[0].weight, (1., .75, .5625)[start - 1])
     optimizer = torch.optim.AdamW(model.parameters(), lr=.25, betas=(0., 0.), eps=1e-8, weight_decay=0.,
@@ -208,8 +212,11 @@ def twin(patch, root, freq, plan=None):
 
     plain(root, freq, plan=plan)
     cfg = validation(patch, checkpoints(config(patch, root, freq=freq)))
-    actual = build_trainer(cfg, sink=tq.JsonlSink(root / "actual.jsonl"), every=2, grads=True,
-                           updates=True, record_folder=True, run_id="twins", **({"batch_plan": plan} if plan else {}))
+    # Keep the integration's twins.run.json separate from the plain loop's manifest.
+    output = root if plan else root / "integration"
+    actual = build_trainer(cfg, sink=tq.JsonlSink(output / "actual.jsonl"), every=2, grads=True,
+                           updates=True, record_folder=True, run_id="twins",
+                           **({"batch_plan": plan} if plan else run_metadata()))
     try:
         actual.train()
         assert actual.engine.model_parts[0].layers[0].weight.item() == .4375
