@@ -11,6 +11,10 @@ exits non-zero then, else by a PASS line it printed that the repository records.
   line of the repository says otherwise. A result counts for the commit it ran on.
 - `"cpu"`: such a check is recorded as passed on CPU processes only (or trains on the CPU wherever it is run), which
   says nothing of CUDA, NCCL or GPU timing.
+  For `collective_desync`, `memory_imbalance` and `traincheck_violation`, whose inputs come from NCCL's Flight
+  Recorder, the CUDA allocator and TrainCheck, the check script writes that input by hand in the producer's format
+  and reads it through the reader a user has, beside a matched control that must read the kind as checked and report
+  nothing: the row says the rule catches the planted input, and nothing about the producer.
 - `"untested"`: no check script that plants a failure of the kind and asserts its incident is recorded as passed.
   Tests that build records by hand hold a rule's arithmetic and are not counted; nor is a script that saw the kind
   fire without asserting it, nor one whose run on the CPU reads not proven.
@@ -321,7 +325,15 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
             ("sdk/VERIFICATION.md", "`seeded_kinds.py --case <kind>` printed PASS for sixteen kinds on an RTX PRO 6000 Blackwell at `12fe107a` (Dec 12, 2026; PyTorch 2.15.0, SmolLM2-360M in BF16, eager)"),
         ),
     ),
-    "memory_imbalance": ("untested", "", ()),
+    "memory_imbalance": (
+        "cpu",
+        "cpu_controls_check.py --case memory_imbalance reads four ranks' records written by hand, with the system.cuda object a session writes, and exits 1 unless the one rank planted 8 GiB over the median is named and the matched control, checked on every rank, reports nothing; no CUDA allocator was read",
+        (
+            ("sdk/examples/cpu_controls_check.py", "Planted: rank 2 peaks at 30 GiB where ranks 0, 1 and 3 peak at 20, 21 and 23 GiB"),
+            ("sdk/examples/cpu_controls_check.py", "return FAIL, [f\"the planted arm reports {[i.get('kind') for i in found]}, expected one {kind}\"]"),
+            ("sdk/VERIFICATION.md", "Three kinds judged from inputs outside a rank's step records were tested on CPU only"),
+        ),
+    ),
     "job_stalled": (
         "cpu",
         "multi_host_check.py row 4 kills a host of a Gloo job and exits 1 unless the run reads job_stalled naming its ranks; every row passed in three runs on CPU",
@@ -347,8 +359,24 @@ _ROWS: dict[str, tuple[str, str, tuple[tuple[str, str], ...]]] = {
             ("sdk/VERIFICATION.md", "and the Flight Recorder hang check each passed their own checks"),
         ),
     ),
-    "collective_desync": ("untested", "", ()),
-    "traincheck_violation": ("untested", "", ()),
+    "collective_desync": (
+        "cpu",
+        "cpu_controls_check.py --case collective_desync reads four ranks' Flight Recorder dumps written by hand in the format PyTorch's FlightRecorder::dump writes, and exits 1 unless the rank planted with another collective is named at the sixth one and the matched control, with every dump read, reports nothing; PyTorch's own analyzer read the dumps and no NCCL collective ran",
+        (
+            ("sdk/examples/cpu_controls_check.py", "rank 2 issues `all_gather` where ranks 0, 1 and 3 issue `all_reduce`"),
+            ("sdk/examples/cpu_controls_check.py", "return FAIL, [f\"the planted arm reports {[i.get('kind') for i in found]}, expected one {kind}\"]"),
+            ("sdk/VERIFICATION.md", "Three kinds judged from inputs outside a rank's step records were tested on CPU only"),
+        ),
+    ),
+    "traincheck_violation": (
+        "cpu",
+        "cpu_controls_check.py --case traincheck_violation reads a TrainCheck violations summary written by hand as its build_violations_summary writes one, and exits 1 unless the one planted invariant is reported at its first step and the summary of a trace with no violation, read as checked, reports nothing; TrainCheck did not run",
+        (
+            ("sdk/examples/cpu_controls_check.py", "Planted: one violated invariant, at TrainCheck's steps 3 to 7"),
+            ("sdk/examples/cpu_controls_check.py", "return FAIL, [f\"the planted arm reports {[i.get('kind') for i in found]}, expected one {kind}\"]"),
+            ("sdk/VERIFICATION.md", "Three kinds judged from inputs outside a rank's step records were tested on CPU only"),
+        ),
+    ),
     "routing_entropy_collapse": (
         "gpu",
         "seeded_failures.py exits 1 unless the incident names the gate at the seeded step; on an A100 at 89a1884 (Dec 2, 2026) it found the planted collapse on a toy router at step 250. The thresholds were tried on CPU toys only, which says how they were chosen, not whether the rule caught a planted failure",

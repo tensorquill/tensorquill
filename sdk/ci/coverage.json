@@ -13066,7 +13066,20 @@
       "tests/test_whole_norms_ranks.py::test_a_hybrid_mesh_combines_each_replica_group_and_never_sums_over_replicas",
       "tests/test_whole_norms_ranks.py::test_a_partly_written_last_line_is_no_record_so_its_step_reads_not_yet",
       "tests/test_whole_norms_ranks.py::test_a_rank_missing_from_the_fsdp2_run_leaves_every_whole_value_not_checked",
-      "tests/test_whole_norms_ranks.py::test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter"
+      "tests/test_whole_norms_ranks.py::test_two_fsdp2_ranks_give_a_one_rank_runs_norms_for_every_step_and_parameter",
+      "tests/test_cpu_controls_check.py::test_a_control_that_was_not_checked_makes_the_case_not_proven_and_the_script_exit_3[collective_desync]",
+      "tests/test_cpu_controls_check.py::test_a_planted_desync_is_one_incident_at_the_collective_and_rank_the_dumps_show",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_dump_cut_short-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_dump_cut_short-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_dump_absent-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_dump_absent-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_dump-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_dump-planted]",
+      "tests/test_cpu_controls_check.py::test_dumps_in_the_format_pytorch_2_6_writes_are_read_the_same[control]",
+      "tests/test_cpu_controls_check.py::test_dumps_in_the_format_pytorch_2_6_writes_are_read_the_same[planted]",
+      "tests/test_cpu_controls_check.py::test_the_command_line_the_report_and_the_mcp_tools_say_cpu_only_for_the_two_kinds_read_from_files",
+      "tests/test_cpu_controls_check.py::test_the_desync_control_is_checked_from_all_four_dumps_and_reports_nothing",
+      "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[collective_desync]"
     ],
     "extras": [
       "tests/test_accelerator.py::test_a_disabled_session_is_watched_without_touching_accelerate",
@@ -16197,7 +16210,35 @@
       "tests/test_provenance.py::test_setup_distinguishes_observed_declared_redacted_and_truncated_values",
       "tests/test_provenance_replica.py::test_a_failed_flag_does_not_erase_an_observed_difference",
       "tests/test_provenance_replica.py::test_a_stored_comparison_must_cover_the_current_reports",
-      "tests/test_provenance_replica.py::test_agreement_requires_readings_from_the_whole_group_at_one_step"
+      "tests/test_provenance_replica.py::test_agreement_requires_readings_from_the_whole_group_at_one_step",
+      "tests/test_cpu_controls_check.py::test_a_control_that_reports_the_kind_or_a_planted_arm_that_does_not_fails_the_case",
+      "tests/test_cpu_controls_check.py::test_a_control_that_was_not_checked_makes_the_case_not_proven_and_the_script_exit_3[memory_imbalance]",
+      "tests/test_cpu_controls_check.py::test_a_control_that_was_not_checked_makes_the_case_not_proven_and_the_script_exit_3[traincheck_violation]",
+      "tests/test_cpu_controls_check.py::test_a_planted_memory_peak_is_one_incident_naming_the_rank_the_records_show",
+      "tests/test_cpu_controls_check.py::test_a_planted_violation_is_one_incident_at_the_step_and_invariant_the_summary_shows",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_file_absent-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_file_absent-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_whose_cuda_is_unavailable-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_whose_cuda_is_unavailable-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_without_readings-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_without_readings-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_summary_of_another_shape-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_summary_of_another_shape-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_summary_that_is_not_json-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_summary_that_is_not_json-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_violation_without_a_name-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_violation_without_a_name-planted]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_summary-control]",
+      "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_summary-planted]",
+      "tests/test_cpu_controls_check.py::test_the_all_ranks_command_line_and_the_mcp_tools_say_cpu_only_for_a_planted_memory_peak",
+      "tests/test_cpu_controls_check.py::test_the_kinds_no_check_plants_stay_untested_and_the_other_rows_keep_their_value",
+      "tests/test_cpu_controls_check.py::test_the_memory_control_is_checked_on_all_four_ranks_and_reports_nothing",
+      "tests/test_cpu_controls_check.py::test_the_planted_memory_reading_is_what_the_capture_writes_from_those_allocator_counters",
+      "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[memory_imbalance]",
+      "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[traincheck_violation]",
+      "tests/test_cpu_controls_check.py::test_the_three_kinds_read_cpu_and_cite_the_script_and_its_recorded_run",
+      "tests/test_cpu_controls_check.py::test_the_traincheck_control_is_checked_and_reports_nothing",
+      "tests/test_cpu_controls_check.py::test_without_pytorch_s_analyzer_the_desync_case_is_not_proven"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17320,7 +17361,20 @@
         "tests/test_readers_integer_too_large_for_a_float.py::test_a_ts_too_large_for_a_float_is_no_time_when_a_dump_corroborates_a_stall[-1]",
         "tests/test_readers_integer_too_large_for_a_float.py::test_a_ts_too_large_for_a_float_is_no_time_when_a_dump_corroborates_a_stall[1]",
         "tests/test_watchdog.py::test_a_stuck_collective_in_pytorch_s_dump_confirms_the_hang_the_stream_suggested",
-        "tests/test_watchdog.py::test_the_summary_handles_every_incident_kind_from_outside_tools"
+        "tests/test_watchdog.py::test_the_summary_handles_every_incident_kind_from_outside_tools",
+        "tests/test_cpu_controls_check.py::test_a_control_that_was_not_checked_makes_the_case_not_proven_and_the_script_exit_3[collective_desync]",
+        "tests/test_cpu_controls_check.py::test_a_planted_desync_is_one_incident_at_the_collective_and_rank_the_dumps_show",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_dump_cut_short-control]",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_dump_cut_short-planted]",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_dump_absent-control]",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[a_rank_s_dump_absent-planted]",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_dump-control]",
+        "tests/test_cpu_controls_check.py::test_an_input_short_of_the_plan_reads_as_it_does_today_and_is_not_proven[no_dump-planted]",
+        "tests/test_cpu_controls_check.py::test_dumps_in_the_format_pytorch_2_6_writes_are_read_the_same[control]",
+        "tests/test_cpu_controls_check.py::test_dumps_in_the_format_pytorch_2_6_writes_are_read_the_same[planted]",
+        "tests/test_cpu_controls_check.py::test_the_command_line_the_report_and_the_mcp_tools_say_cpu_only_for_the_two_kinds_read_from_files",
+        "tests/test_cpu_controls_check.py::test_the_desync_control_is_checked_from_all_four_dumps_and_reports_nothing",
+        "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[collective_desync]"
       ]
     },
     {
@@ -17740,7 +17794,8 @@
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
       ]
     },
     {
@@ -19896,7 +19951,8 @@
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
       ]
     },
     {
@@ -21478,7 +21534,8 @@
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
       ]
     },
     {
