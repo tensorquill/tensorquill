@@ -829,9 +829,11 @@ def setup_with_history(fill, path, monkeypatch):
         full = path.with_suffix(".full")
         assert manifest.write_manifest(full, doc)
         full.replace(path)
-        # A fresh path is another folder: it makes a token of its own.
+        # The folder held settings of this run without a token, so it got none. A fresh path is
+        # another folder: it makes a token of its own.
         written = json.loads(path.read_bytes())
-        assert unmarked(written) == unmarked(doc) and start_identity(written) != start_identity(doc)
+        assert "origin" not in doc["numerical_settings"] and "origin_start" not in doc["numerical_settings"]
+        assert unmarked(written) == doc and start_identity(written)
         doc = written
     return doc
 
@@ -1098,7 +1100,8 @@ def test_the_full_bounded_manifest_reaches_the_store_unchanged(toy_moe, tmp_path
             assert manifest.write_manifest(path, doc)
             # The path held another run's manifest: this run starts there under a token of its own.
             written = json.loads(path.read_bytes())
-            assert unmarked(written) == unmarked(doc) and start_identity(written) != start_identity(doc)
+            assert unmarked(written) == unmarked(doc)
+            assert start_identity(written)["origin"] != doc["numerical_settings"].get("origin")
             doc = written
             rows = tmp_path / f"{run_id}.rank0.jsonl"
             append(rows, [record(0, run_id=run_id)])

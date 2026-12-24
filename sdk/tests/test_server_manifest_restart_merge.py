@@ -447,3 +447,29 @@ def test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_sen
         assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
     finally:
         assert server.terminate() == 0
+
+
+def test_a_token_younger_than_the_history_beside_it_counts_no_start_twice(tmp_path):
+    """A folder that showed two starts without the start identity and then recorded ten under a token
+    sends a number that does not cover the history beside it. The server merges that manifest by its
+    settings: the group it already shows keeps its two starts, the two groups the folder left out are
+    counted once, and no start of that token is recorded."""
+    store, run_id, folder = tmp_path / "store", "late-token", tmp_path / "folder"
+    server = _server(store)
+    try:
+        first = _folder_manifest(folder, run_id, [("X", 1), ("X", 2)], keys=1)
+        _deliver(server, store, tmp_path / "rows-0", run_id, 910, first)
+        later = _folder_manifest(folder, run_id, [("YZ"[second % 2], second) for second in range(3, 13)], keys=1,
+                                 identified=True)
+        # As a build wrote it that made the token at the folder's third start: ten starts counted.
+        assert later["numerical_settings"]["origin_start"] == 12
+        later["numerical_settings"]["origin_start"] = 10
+        shown = _groups(later)
+        assert shown == ([("X", 1, 2), *(("YZ"[second % 2], second, 1) for second in range(5, 13))], 2)
+        stored = _deliver(server, store, tmp_path / "rows-1", run_id, 132, later)
+        document = json.loads(stored[2])
+        assert _groups(document) == shown
+        assert "origin_starts" not in document and "origin" not in document["numerical_settings"]
+        assert _deliver(server, store, tmp_path / "rows-warm", run_id, 132, later, replay=True) == stored
+    finally:
+        assert server.terminate() == 0

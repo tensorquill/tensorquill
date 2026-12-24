@@ -597,6 +597,28 @@ def test_compare_counts_the_starts_left_out_and_a_start_not_recorded(tmp_path):
         "settings": [NAMES[0]]}}
 
 
+def test_compare_counts_the_starts_left_out_behind_settings_over_the_size_limit(tmp_path):
+    """A start whose settings are over the manifest's limit keeps the count of the groups before it, so
+    the comparison says that starts were left out where the run would read as one of a single start."""
+    folder = tmp_path / "out"
+    _local(folder, "run-1", _settings())
+    _local(folder, "run-2", _settings())
+    path = folder / "run-2.run.json"
+    path.unlink()
+    _start(path, "2026-11-26T10:00:00Z", run_id="run-2")
+    _start(path, "2026-11-26T10:00:01Z", run_id="run-2", s0=True)
+    over = manifest(created_at="2026-11-26T10:00:02Z")
+    over["run_id"] = "run-2"
+    over[KEY] = {**over[KEY], "settings": {f"extra.{i}": {"value": "x" * 190} for i in range(100)}}
+    assert mf.write_manifest(path, over)
+    block = json.loads(path.read_text())[KEY]
+    assert block["not_read"] == "settings exceeded the manifest size limit" and block["earlier_starts_left_out"] == 2
+    result = tensorquill.compare_runs("run-1", "run-2", source=folder)
+    assert result["setup"]["numerical_settings_starts_differ"] == {
+        "B": {"earlier_starts": 0, "earlier_starts_left_out": 2, "settings": []}}
+    assert "none of those kept (0 earlier starts kept; 2 more left out)" in result["summary"]
+
+
 def test_a_streamed_run_started_again_keeps_both_starts_in_the_servers_run_json(toy_moe, tmp_path, monkeypatch):
     from test_run_manifest import real_server, streamed
 

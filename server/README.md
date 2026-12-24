@@ -54,7 +54,11 @@ counts each folder's starts once: in `origin_starts` it keeps, for at most 16 fo
 the highest start number counted (`origin_start`) and a short hash of the settings block counted at
 that number (`history`). While the stored settings are one folder's own block, the two keys in it
 are that record and no `origin_starts` is written. Only the server writes `origin_starts`: one that
-arrives in a manifest is dropped, and no size limit removes it.
+arrives in a manifest is dropped, and no size limit removes it. The count of starts is exact when
+every folder of the run has had its own token since its first recorded start and the run has at
+most 16 folders. A manifest without the two keys, a copy of a folder that shares its token and a
+seventeenth folder are merged by settings and reading times, and the store can then show fewer
+starts than happened.
 
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their

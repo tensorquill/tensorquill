@@ -3223,7 +3223,8 @@
     "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
     "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
     "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
-    "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
+    "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
+    "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

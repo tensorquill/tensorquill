@@ -5225,16 +5225,6 @@
       "tests/test_manifest_numerical_settings.py::test_without_torch_imported_the_torch_settings_are_not_read_and_the_environment_still_is",
       "tests/test_manifest_numerical_settings.py::test_a_manifest_that_could_not_be_written_is_streamed_without_a_start_identity",
       "tests/test_manifest_start_identity.py::test_each_start_a_folder_records_adds_one_to_its_number_under_one_token",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair0]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair1]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair2]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair3]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair4]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair5]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair6]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair7]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair8]",
-      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair9]",
       "tests/test_manifest_start_identity.py::test_another_run_s_manifest_at_the_path_gives_no_identity_to_this_one",
       "tests/test_manifest_start_identity.py::test_the_pair_is_never_trimmed_cut_or_redacted",
       "tests/test_manifest_start_identity.py::test_a_manifest_without_the_block_has_no_identity_and_a_failed_write_gives_none",
@@ -12875,7 +12865,21 @@
       "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[batch plan, a step taken early]",
       "tests/test_judge_report.py::test_a_report_read_back_gives_build_evidence_on_each_golden_record_set[batch plan, rows not noted]",
       "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[batch plan, a step taken early]",
-      "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[batch plan, rows not noted]"
+      "tests/test_run_detect.py::test_the_parity_record_sets_as_two_ranks_give_the_duplicates_they_hold[batch plan, rows not noted]",
+      "tests/test_manifest_numerical_settings.py::test_compare_counts_the_starts_left_out_behind_settings_over_the_size_limit",
+      "tests/test_manifest_start_identity.py::test_a_first_recorded_start_gets_its_token_whatever_cannot_be_read_at_the_path",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair0]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair1]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair2]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair3]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair4]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair5]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair6]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair7]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair8]",
+      "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair9]",
+      "tests/test_manifest_start_identity.py::test_starts_before_settings_over_the_limit_stay_counted_as_left_out",
+      "tests/test_manifest_start_identity.py::test_the_pair_is_outside_the_size_limit_of_the_settings_block"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
@@ -17817,7 +17821,8 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
-        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
       ]
     },
     {
@@ -19974,7 +19979,8 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
-        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
       ]
     },
     {
@@ -21557,7 +21563,8 @@
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[False]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_server_manifest_restart_merge.py::test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own",
-        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only"
+        "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
+        "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice"
       ]
     },
     {

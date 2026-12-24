@@ -1154,6 +1154,14 @@ def _block_bytes(block: Any) -> int:
     return len(json.dumps(block, separators=(",", ":"), ensure_ascii=False, default=str).encode("utf-8", "replace"))
 
 
+def _settings_bytes(block: Any) -> int:
+    """The size of a numerical settings block as its limit counts it: without the start identity, so
+    the same settings fit with it and without it."""
+    if _origin_of(block):
+        block = {k: v for k, v in block.items() if k not in ("origin", "origin_start")}
+    return _block_bytes(block)
+
+
 def merge_numerical_settings(earlier: Mapping[str, Any], document: Mapping[str, Any]) -> dict[str, Any]:
     """`document`, the manifest of a start of the run whose manifest was `earlier`, with the earlier
     starts' numerical settings kept as docs/adr/sdk-manifest/numerical-settings-across-restarts.md says.
@@ -1186,7 +1194,7 @@ def merge_numerical_settings(earlier: Mapping[str, Any], document: Mapping[str, 
             merged["earlier_starts"] = kept
             if left_out:
                 merged["earlier_starts_left_out"] = left_out
-            if len(kept) <= EARLIER_STARTS_MAX and _block_bytes(merged) <= NUMERICAL_SETTINGS_MAX_BYTES:
+            if len(kept) <= EARLIER_STARTS_MAX and _settings_bytes(merged) <= NUMERICAL_SETTINGS_MAX_BYTES:
                 break
             del kept[1 if len(kept) > 1 else 0]
             left_out += 1
@@ -1219,21 +1227,28 @@ def _mark_start(earlier: Any, document: dict[str, Any]) -> None:
     server can tell which starts of this folder it has already counted. `origin` is a random token
     the folder makes at its first recorded start (`secrets.token_hex(16)`, never derived from the
     host, the path, the process, the time or the run ID) and keeps from then on. `origin_start` is 1
-    at that start and one more at each later start the folder records. `earlier` is the manifest the
-    folder holds: one of another run, or without a well-formed pair (a folder written before the
-    pair existed), gets a new token and starts at 1. A document without the block gets nothing.
-    Never raises: a start that cannot be marked is written without the pair."""
+    at that start and one more at each later start the folder records, so the number is never
+    below the starts the block shows. `earlier` is the manifest the folder holds. The token is made
+    only when that holds no numerical settings of this run: no manifest, one that cannot be read,
+    one of another run, or one without the block. Settings of this run without a well-formed pair
+    (a folder written before the pair existed, or a damaged pair) get none, at this start or any
+    later one, and what is left of a pair is taken out: a token would be younger than the starts
+    beside it. A document without the block gets nothing. Never raises: a start that cannot be
+    marked is written without the pair."""
     try:
         block = document.get(NUMERICAL_SETTINGS_KEY)
         if not isinstance(block, dict):
             return
-        before = {}
+        pair = None
         if isinstance(earlier, Mapping) and earlier.get("run_id") == document.get("run_id"):
-            before = _origin_of(earlier.get(NUMERICAL_SETTINGS_KEY))
+            held = earlier.get(NUMERICAL_SETTINGS_KEY)
+            if isinstance(held, Mapping):
+                before = _origin_of(held)
+                pair = {"origin": before["origin"], "origin_start": before["origin_start"] + 1} if before else {}
+        if pair is None:
+            pair = {"origin": secrets.token_hex(16), "origin_start": 1}
         document[NUMERICAL_SETTINGS_KEY] = {
-            **{k: v for k, v in block.items() if k not in ("origin", "origin_start")},
-            "origin": before.get("origin") or secrets.token_hex(16),
-            "origin_start": before.get("origin_start", 0) + 1}
+            **{k: v for k, v in block.items() if k not in ("origin", "origin_start")}, **pair}
     except Exception:  # noqa: BLE001  nothing here may stop a run
         pass
 
@@ -1341,7 +1356,7 @@ def _trim_history(block: dict[str, Any], key: str, limit: int) -> int:
             if isinstance(entry, dict):
                 items[i] = _bounded_attempt(entry)
                 shortened += items[i] != entry
-    while _block_bytes(block if key == "earlier_starts" else items) > limit:
+    while (_settings_bytes(block) if key == "earlier_starts" else _block_bytes(items)) > limit:
         if len(items) < 3:
             if key == "earlier_attempts":
                 block[key] = [_compact_endpoint(entry) for entry in items if isinstance(entry, dict)]
@@ -1434,8 +1449,13 @@ def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
         if isinstance(block.get("earlier_starts"), list):
             block["earlier_starts"] = [_bounded_start(s) for s in block["earlier_starts"] if isinstance(s, dict)]
         _trim_history(block, "earlier_starts", NUMERICAL_SETTINGS_MAX_BYTES)
-        if _block_bytes(block) > NUMERICAL_SETTINGS_MAX_BYTES:
-            block = {"read_at": "init", "not_read": "settings exceeded the manifest size limit", **_origin_of(block)}
+        if _settings_bytes(block) > NUMERICAL_SETTINGS_MAX_BYTES:
+            # The earlier groups go with the settings. They stay counted as left out.
+            dropped, left_out = block.get("earlier_starts"), block.get("earlier_starts_left_out")
+            left_out = (left_out if type(left_out) is int and left_out > 0 else 0) + (
+                len(dropped) if isinstance(dropped, list) else 0)
+            block = {"read_at": "init", "not_read": "settings exceeded the manifest size limit",
+                     **({"earlier_starts_left_out": left_out} if left_out else {}), **_origin_of(block)}
             omitted += 1
         document[NUMERICAL_SETTINGS_KEY] = block
     omitted += _trim_history(document, "earlier_attempts", _ATTEMPT_BYTES)

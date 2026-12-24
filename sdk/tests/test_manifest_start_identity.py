@@ -3,7 +3,8 @@
 A server that merges the manifests of several folders cannot tell from settings and reading times
 alone which starts it has already counted. So each folder marks its starts:
 
-- `origin` is a random token the folder makes at its first recorded start and keeps;
+- `origin` is a random token the folder makes at its first recorded start and keeps; settings of the
+  run that are already there without a well-formed pair never get one;
 - `origin_start` is 1 at that start and one more at every later start the folder records, in step
   with `starts` and the earlier groups, once per start;
 - neither is ever trimmed, redacted or copied into `earlier_starts`, and neither goes into another
@@ -73,18 +74,29 @@ def test_each_start_a_folder_records_adds_one_to_its_number_under_one_token(tmp_
     {"origin": "0123456789abcdef" * 2, "origin_start": True}, {"origin": "0123456789abcdef" * 2, "origin_start": "4"},
     {"origin": 7, "origin_start": 4}, {"origin": "0123456789abcdef" * 2 + "\n", "origin_start": 4},
 ])
-def test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start(tmp_path, pair):
-    """A folder written by a build without the pair, or one whose pair was damaged, starts again at 1
-    and keeps its history."""
+def test_settings_of_the_run_without_a_well_formed_pair_never_get_one(tmp_path, pair):
+    """A folder written by a build without the pair, or one whose pair was damaged, keeps its history
+    and records its later starts without the pair: a token made now would be younger than the starts
+    beside it. What is left of a damaged pair is taken out and stays out."""
     path = tmp_path / "r.run.json"
     older = _document(1)
     older[KEY] = {**older[KEY], "starts": 3, **pair}
     path.write_text(json.dumps(older))
-    written = _start(path, 2)
-    token, number = _identity(written)
-    assert TOKEN.fullmatch(token) and token != pair.get("origin") and number == 1
-    assert written[KEY]["starts"] == 4
-    assert _identity(_start(path, 3)) == (token, 2)
+    for second, value, starts in ((2, "a", 4), (3, "a", 5), (4, "b", 1), (5, "b", 2)):
+        written = _start(path, second, value)
+        assert _identity(written) == (None, None) and "origin_start" not in json.dumps(written)
+        assert written[KEY]["starts"] == starts
+    assert [group["starts"] for group in written[KEY]["earlier_starts"]] == [5]
+    assert mf.manifest_to_send(mf.read_manifest(path)) == (written, None)
+
+
+def test_a_first_recorded_start_gets_its_token_whatever_cannot_be_read_at_the_path(tmp_path):
+    path = tmp_path / "r.run.json"
+    path.write_text("{not a manifest")
+    first = _start(path, 1)
+    token, number = _identity(first)
+    assert TOKEN.fullmatch(token) and number == 1 and first[KEY]["starts"] == 1
+    assert _identity(_start(path, 2)) == (token, 2)
 
 
 def test_another_run_s_manifest_at_the_path_gives_no_identity_to_this_one(tmp_path):
@@ -128,6 +140,75 @@ def test_the_pair_is_never_trimmed_cut_or_redacted(tmp_path):
     assert mf.write_manifest(path, unread) and mf.write_manifest(path, unread)
     written = json.loads(path.read_text())
     assert TOKEN.fullmatch(written[KEY]["origin"]) and written[KEY]["origin_start"] == 2 and written[KEY]["starts"] == 2
+
+
+def _exact(limit: int, pad: int = 0) -> dict:
+    """A settings block of `limit + pad` bytes as its limit counts it."""
+    block = {"read_at_utc": "2026-01-01T00:00:01Z", "read_at": "init", "starts": 1, "settings": {}}
+    while mf._block_bytes(block) < limit - 420:
+        block["settings"][f"mode.{len(block['settings'])}"] = {"value": "v" * 190}
+    block["settings"].update({"last.0": {"value": ""}, "last.1": {"value": ""}})
+    rest = limit + pad - mf._block_bytes(block)
+    block["settings"]["last.0"]["value"], block["settings"]["last.1"]["value"] = "p" * min(rest, 190), "p" * max(rest - 190, 0)
+    assert mf._block_bytes(block) == limit + pad and 0 < rest <= 380
+    return block
+
+
+def test_the_pair_is_outside_the_size_limit_of_the_settings_block(tmp_path):
+    """Settings that fill the block's limit to the byte are kept with the pair beside them, alone and
+    with the earlier group they fit beside: the pair takes no room from them."""
+    limit = mf.NUMERICAL_SETTINGS_MAX_BYTES
+    document = {"schema_version": 1, "run_id": "r", "created_at": "2026-01-01T00:00:01Z", KEY: _exact(limit)}
+    path = tmp_path / "alone" / "r.run.json"
+    assert mf.write_manifest(path, document)
+    written = json.loads(path.read_text())[KEY]
+    assert written["settings"] == document[KEY]["settings"] and "not_read" not in written
+    assert TOKEN.fullmatch(written["origin"]) and written["origin_start"] == 1
+    assert mf._block_bytes(written) > limit
+    assert mf._block_bytes({k: v for k, v in written.items() if k not in ("origin", "origin_start")}) == limit
+    assert mf.manifest_to_send(mf.read_manifest(path))[0][KEY] == written
+    # One byte more is over the limit, as it was.
+    over = tmp_path / "over" / "r.run.json"
+    assert mf.write_manifest(over, {**document, KEY: _exact(limit, 1)})
+    assert json.loads(over.read_text())[KEY]["not_read"] == "settings exceeded the manifest size limit"
+    # Two groups that fill the limit together: the earlier one is kept, not counted as left out.
+    first = {"read_at_utc": "2026-01-01T00:00:00Z", "read_at": "init", "starts": 1, "settings": {"mode.0": {"value": "a"}}}
+    entry = mf._block_bytes({"earlier_starts": [{k: first[k] for k in ("read_at_utc", "starts", "settings")}]}) - 1
+    for pad, kept in ((0, 1), (1, 0)):
+        path = tmp_path / f"two-{pad}" / "r.run.json"
+        assert mf.write_manifest(path, {**document, KEY: first})
+        assert mf.write_manifest(path, {**document, KEY: _exact(limit - entry, pad)})
+        written = json.loads(path.read_text())[KEY]
+        assert len(written.get("earlier_starts", [])) == kept and written.get("earlier_starts_left_out", 0) == 1 - kept
+        assert written["origin_start"] == 2 and "not_read" not in written
+
+
+def test_starts_before_settings_over_the_limit_stay_counted_as_left_out(tmp_path):
+    """A start whose settings alone are over the block's limit is written without them and without the
+    earlier groups. Those groups stay counted, and the starts after it go on counting: every start the
+    folder recorded is shown or is in a group counted as left out."""
+    path = tmp_path / "r.run.json"
+    token = _start(path, 1, "a")[KEY]["origin"]
+    _start(path, 2, "b")
+    reason = "settings exceeded the manifest size limit"
+    third = _start(path, 3, "c", size=100)
+    assert third[KEY] == {"read_at": "init", "not_read": reason, "earlier_starts_left_out": 2,
+                          "origin": token, "origin_start": 3}
+    fourth = _start(path, 4, "d")
+    assert fourth[KEY]["earlier_starts"] == [{"not_read": reason}] and fourth[KEY]["earlier_starts_left_out"] == 2
+    assert fourth[KEY]["starts"] == 1 and _identity(fourth) == (token, 4)
+    # Again over the limit: the two groups shown since are counted too.
+    fifth = _start(path, 5, "e", size=100)
+    assert fifth[KEY] == {"read_at": "init", "not_read": reason, "earlier_starts_left_out": 4,
+                          "origin": token, "origin_start": 5}
+    # A document that reaches the limit check with earlier groups still listed loses none uncounted.
+    listed = {"schema_version": 1, "run_id": "r", KEY: {
+        **_document(6, "f", size=100)[KEY], "earlier_starts": [{"starts": 1, "settings": {}}] * 2,
+        "earlier_starts_left_out": 3}}
+    assert mf._bound_setup(listed)[KEY] == {"read_at": "init", "not_read": reason, "earlier_starts_left_out": 5}
+    # The first start of a folder has nothing before it to count.
+    alone = _start(tmp_path / "alone" / "r.run.json", 1, "a", size=100)
+    assert set(alone[KEY]) == {"read_at", "not_read", "origin", "origin_start"}
 
 
 def test_a_manifest_without_the_block_has_no_identity_and_a_failed_write_gives_none(tmp_path):

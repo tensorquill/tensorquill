@@ -175,6 +175,17 @@ fn identity(block: &Fields) -> Option<(String, u64)> {
     ))
 }
 
+/// The fewest starts a numerical settings block can hold: those its groups show, and one for each
+/// group it says it left out. A folder's number below that was not counted from the block's first
+/// start, so it cannot say which of the block's starts are new.
+fn accounted(block: &Fields) -> u64 {
+    let earlier = History::read(block, "earlier_starts");
+    let shown = earlier.entries.iter().map(start_count);
+    shown
+        .fold(start_count(block), u64::saturating_add)
+        .saturating_add(earlier.omitted)
+}
+
 /// A short hash of a numerical settings block as JSON facts, whatever its spelling.
 fn history(block: &str) -> Option<String> {
     let mut value = Json::parse_manifest(block.as_bytes()).ok()?;
@@ -233,11 +244,9 @@ fn table(rows: &[Counted]) -> Option<Box<RawValue>> {
 }
 
 /// The manifest without an `origin_starts` member, for one that arrived with it: only the server
-/// writes that table. None when there is nothing to remove.
+/// writes that table. The member is found by its decoded name, however the text spells it. None
+/// when there is nothing to remove.
 pub(crate) fn without_table(text: &str) -> Option<String> {
-    if !text.contains("origin_starts") {
-        return None;
-    }
     let mut fields: Fields = serde_json::from_str(text).ok()?;
     fields.remove("origin_starts")?;
     serde_json::to_string(&Object(&fields)).ok()
@@ -807,7 +816,8 @@ impl History {
     /// of the store's current group joins it under that group's first reading, another opens a
     /// group with the first reading of the folder's group it belongs to. Starts in groups the
     /// folder left out add to the count of groups left out: all of the folder's when every one
-    /// of its hidden starts is new, else one. The group that follows them stays a group of its own.
+    /// of its hidden starts is new, else one, also when the document counts no group left out
+    /// (a block replaced as too large). The group that follows them stays a group of its own.
     /// A document does not say whether the groups it left out came before or after its first
     /// earlier group, so of that group only the starts that are new in either order are taken.
     fn append(&mut self, recent: History, before: Fields, latest: &mut Fields, fresh: u64, number: u64) {
@@ -847,6 +857,11 @@ impl History {
         if recent.entries.is_empty() && recent.omitted > 0 && left > 0 {
             pass(&mut left);
             after = Some(0);
+        }
+        // New starts that the document neither shows nor counts are in a group it left out.
+        if left > 0 && gaps == 0 {
+            gaps = 1;
+            after = Some(groups.len() - 1);
         }
         if !before.is_empty() {
             self.entries.push(before);
@@ -963,7 +978,8 @@ enum Delivery {
     /// A later document of the one folder whose own document the store holds, counted as `Newer`.
     /// When it says that it left groups out, it is that folder's own account of the same starts
     /// and the new ones, and replaces the stored history. One that left nothing out gives the
-    /// same history counted as `Newer`, and a block the folder replaced as too large shows none.
+    /// same history counted as `Newer`, and a block the folder replaced as too large shows no
+    /// group, so it replaces nothing.
     Own(u64, u64),
 }
 
@@ -993,11 +1009,13 @@ pub(crate) fn merge(
     let (mut folders, mut tabled) = counted(&old);
     let sent = new.get("numerical_settings").and_then(|raw| {
         let block: Fields = serde_json::from_str(raw.get()).ok()?;
-        let known = identity(&block).filter(|_| !start(&block).is_empty())?;
+        let known = identity(&block).filter(|(_, number)| !start(&block).is_empty() && *number >= accounted(&block))?;
         Some((known, history(raw.get())?, raw.get().to_owned()))
     });
     // An identified folder's document says how many starts it has recorded. What the store has
-    // counted of that folder decides what is new, whoever delivers it and whenever.
+    // counted of that folder decides what is new, whoever delivers it and whenever. A document
+    // whose number does not cover its own history is merged by its settings, and what the store
+    // has counted of its token stays as it is.
     let mut delivery = Delivery::Unidentified;
     if let Some(((origin, number), hash, _)) = &sent {
         let room = folders.len() < ORIGINS_MAX;
@@ -1108,7 +1126,7 @@ pub(crate) fn merge(
             }
 
             match delivery {
-                Delivery::Own(..) if recent.omitted > 0 => starts = recent,
+                Delivery::Own(..) if recent.omitted > 0 && !latest.contains_key("not_read") => starts = recent,
                 Delivery::Own(fresh, number) | Delivery::Newer(fresh, number) => {
                     starts.append(recent, before, latest, fresh, number)
                 }
@@ -1134,7 +1152,15 @@ pub(crate) fn merge(
         if let Some(latest) = &mut latest {
             starts.write(latest, "earlier_starts")?;
             let mut settings = to_raw_value(&Object(latest)).ok()?;
-            if starts.entries.len() > 8 || compact_len(settings.get())? > 16_384 {
+            // The start identity takes no room from the settings: the limit counts the block without it.
+            let mut size = compact_len(settings.get())?;
+            if latest.contains_key("origin") || latest.contains_key("origin_start") {
+                let mut bare = latest.clone();
+                bare.remove("origin");
+                bare.remove("origin_start");
+                size = compact_len(to_raw_value(&Object(&bare)).ok()?.get())?;
+            }
+            if starts.entries.len() > 8 || size > 16_384 {
                 if starts.entries.is_empty() {
                     return None;
                 }
@@ -2671,27 +2697,175 @@ mod tests {
     }
 
     #[test]
-    fn a_folder_from_a_build_without_the_identity_is_counted_from_its_first_identified_start() {
-        // Its earlier starts reached the server as before. The token arrives with the next start.
-        let mut folder = Folder::new(3, 8);
-        folder.origin = None;
-        folder.start("X", 1);
-        let mut store = Some(folder.start("X", 2));
-        folder.origin = Some(format!("{:032x}", 3));
-        folder.number = 0;
-        let third = folder.start("X", 3);
-        assert_eq!(shown(&deliver(&mut store, &third)), (vec![group("X", 1, 3)], 0));
-        let fourth = folder.start("Y", 4);
+    fn a_document_whose_number_does_not_cover_its_history_is_merged_by_its_settings() {
+        let document = |origin: Option<u8>, number, groups: &[(&'static str, u8, u64)], omitted| {
+            let folder = Folder {
+                origin: origin.map(|tag| format!("{tag:032x}")),
+                number,
+                groups: groups.to_vec(),
+                omitted,
+                keep: 8,
+            };
+            folder.document("probe")
+        };
+        let groups = |list: &[(&str, u8, u64)]| -> Vec<_> {
+            list.iter()
+                .map(|&(mode, second, starts)| group(mode, second.into(), starts))
+                .collect()
+        };
+        // A folder showed two starts before it had a token, then recorded ten more under one and
+        // delivered none. Its number is ten where its document shows ten starts and says that two
+        // groups were left out: no start of the group the store shows is new.
+        let store = document(None, 0, &[("X", 1, 2)], 0);
+        let mut later = vec![("X", 1, 2)];
+        later.extend((5..=12).map(|second| (if second % 2 == 1 { "Y" } else { "Z" }, second, 1)));
+        let sent = document(Some(1), 10, &later, 2);
+        let merged = merge("run-a", store.as_bytes(), &sent, Some(true), None).unwrap();
+        assert_eq!(shown(&merged), (groups(&later), 2));
+        // It is merged as the same document without an identity, and no start of the token is recorded.
+        let plain = merge("run-a", store.as_bytes(), &unidentified(&sent), Some(true), None).unwrap();
+        assert_eq!(merged, plain);
+        assert!(!merged.contains("origin"));
         assert_eq!(
-            shown(&deliver(&mut store, &fourth)),
-            (vec![group("X", 1, 3), group("Y", 4, 1)], 0)
+            merge("run-a", merged.as_bytes(), &sent, Some(false), None).unwrap(),
+            merged
         );
-        // Earlier starts that never reached the server stay uncounted: only the identified one is new.
-        let mut store = Some(Folder::new(4, 8).start("Z", 1));
+
+        // A folder that keeps one earlier group showed X and Y before its token. Its first start
+        // under the token shows two starts and one group left out at number 1.
+        let store = document(None, 0, &[("X", 1, 1), ("Y", 2, 1)], 0);
+        let third = document(Some(1), 1, &[("X", 1, 1), ("Z", 3, 1)], 1);
+        let merged = merge("run-a", store.as_bytes(), &third, Some(true), None).unwrap();
+        assert_eq!(shown(&merged), (groups(&[("X", 1, 1), ("Y", 2, 1), ("Z", 3, 1)]), 0));
+        // Its third, after one never delivered: one group is left out, and X is shown once.
+        let fifth = document(Some(1), 3, &[("X", 1, 1), ("V", 5, 1)], 3);
+        let after = merge("run-a", merged.as_bytes(), &fifth, Some(true), None).unwrap();
         assert_eq!(
-            shown(&deliver(&mut store, &third)),
-            (vec![group("Z", 1, 1), group("X", 1, 1)], 0)
+            shown(&after),
+            (groups(&[("X", 1, 1), ("Y", 2, 1), ("Z", 3, 1), ("V", 5, 1)]), 1)
         );
+        assert!(!after.contains("origin"));
+        // Its second alone, the first never delivered.
+        let fourth = document(Some(1), 2, &[("X", 1, 1), ("W", 4, 1)], 2);
+        let merged = merge("run-a", store.as_bytes(), &fourth, Some(true), None).unwrap();
+        assert_eq!(shown(&merged), (groups(&[("X", 1, 1), ("Y", 2, 1), ("W", 4, 1)]), 1));
+
+        // Beside a folder the store has counted, that folder's record stays as it is.
+        let mut counted = Some(Folder::new(4, 8).start("Q", 0));
+        deliver(&mut counted, &Folder::new(5, 8).start("R", 1));
+        let held = counted.unwrap();
+        let table = |text: &str| serde_json::from_str::<Value>(text).unwrap()["origin_starts"].clone();
+        let merged = merge("run-a", held.as_bytes(), &third, Some(true), None).unwrap();
+        assert_eq!(table(&merged), table(&held));
+        assert_eq!(table(&merged).as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn a_table_of_counted_starts_that_arrives_under_an_escaped_name_is_not_stored() {
+        let mut folder = Folder::new(1, 8);
+        let first = folder.start("X", 1);
+        // The member's name spelled with an escape is the same member, with a number never counted.
+        let table = format!(
+            "\"origin\\u005fstarts\":[{{\"history\":\"0000000000000000\",\"origin\":\"{:032x}\",\"origin_start\":9}}],",
+            1
+        );
+        let forged = first.replacen("\"run_id\"", &format!("{table}\"run_id\""), 1);
+        assert!(!forged.contains("origin_starts") && forged.contains("u005f"));
+        let stored = super::without_table(&forged).expect("the table is taken out of a first publication");
+        let value: Value = serde_json::from_str(&stored).unwrap();
+        assert_eq!(value, serde_json::from_str::<Value>(&first).unwrap());
+        // A later start of that folder is counted.
+        let mut store = Some(stored);
+        let second = folder.start("Y", 2);
+        assert_eq!(
+            shown(&deliver(&mut store, &second)),
+            (vec![group("X", 1, 1), group("Y", 2, 1)], 0)
+        );
+        // A manifest without the member is stored as it arrived.
+        assert!(super::without_table(&first).is_none());
+    }
+
+    #[test]
+    fn the_start_identity_takes_no_room_from_the_settings_block() {
+        let document = |pad: usize, identified: bool| {
+            let mut block = json!({"read_at_utc":"2026-01-01T00:00:02Z", "starts":1,
+                "settings":{"mode":{"value":"B"}, "pad":{"value":"p".repeat(pad)}},
+                "earlier_starts":[{"read_at_utc":"2026-01-01T00:00:01Z", "starts":1, "settings":{"mode":{"value":"A"}}}]});
+            if identified {
+                block["origin"] = json!(format!("{:032x}", 1));
+                block["origin_start"] = json!(2);
+            }
+            json!({"run_id":"run-a","name":"probe","numerical_settings":block}).to_string()
+        };
+        let size = |pad| {
+            let value: Value = serde_json::from_str(&document(pad, false)).unwrap();
+            super::compact_len(&value["numerical_settings"].to_string()).unwrap()
+        };
+        // Two groups that fill the block's limit to the byte, counted without the pair.
+        let pad = 16_384 - size(0);
+        assert_eq!(size(pad), 16_384);
+        let first = Folder::new(1, 8).start("A", 1);
+        for (extra, expected) in [
+            (0, (vec![group("A", 1, 1), group("B", 2, 1)], 0)),
+            (1, (vec![group("B", 2, 1)], 1)),
+        ] {
+            for identified in [true, false] {
+                let held = if identified {
+                    first.clone()
+                } else {
+                    unidentified(&first)
+                };
+                let sent = document(pad + extra, identified);
+                let merged = merge("run-a", held.as_bytes(), &sent, Some(true), None).unwrap();
+                assert_eq!(shown(&merged), expected, "{extra} {identified}");
+            }
+        }
+    }
+
+    #[test]
+    fn new_starts_a_document_neither_shows_nor_counts_add_a_group_left_out() {
+        let replaced = |number: u64, left_out: Option<u64>| {
+            let mut block = json!({"read_at":"init", "not_read":"settings exceeded the manifest size limit",
+                "origin":format!("{:032x}", 1), "origin_start":number});
+            if let Some(count) = left_out {
+                block["earlier_starts_left_out"] = json!(count);
+            }
+            json!({"run_id":"run-a","name":"probe","numerical_settings":block}).to_string()
+        };
+        let block = |text: &str| serde_json::from_str::<Value>(text).unwrap()["numerical_settings"].clone();
+        // The store holds five starts of the folder, beside another folder's.
+        let mut folder = Folder::new(1, 8);
+        let mut store = Some(Folder::new(2, 8).start("Q", 0));
+        for (mode, second) in [("A", 1), ("A", 2), ("B", 3), ("B", 4), ("B", 5)] {
+            let document = folder.start(mode, second);
+            deliver(&mut store, &document);
+        }
+        let held = store.clone().unwrap();
+        assert_eq!(
+            shown(&held),
+            (vec![group("Q", 0, 1), group("A", 1, 2), group("B", 3, 3)], 0)
+        );
+        // Its document at number 7 shows one start. The sixth is in no group it shows: one group
+        // left out, whether the folder counts groups of its own or none. Nothing shown changes.
+        let before = block(&held);
+        let mut groups = before["earlier_starts"].as_array().unwrap().clone();
+        groups.push(
+            json!({"read_at_utc":before["read_at_utc"], "settings":before["settings"], "starts":before["starts"]}),
+        );
+        for count in [None, Some(4)] {
+            let mut store = Some(held.clone());
+            let after = block(&deliver(&mut store, &replaced(7, count)));
+            assert_eq!(after["earlier_starts_left_out"], json!(1), "{count:?}");
+            assert_eq!(after["earlier_starts"], json!(groups), "{count:?}");
+            assert_eq!(after["not_read"], json!("settings exceeded the manifest size limit"));
+        }
+        // None of the folder's starts counted yet: its own count when it has one, else one group.
+        for (count, added) in [(None, 1), (Some(4), 4)] {
+            let mut store = Some(Folder::new(2, 8).start("Q", 0));
+            let after = block(&deliver(&mut store, &replaced(7, count)));
+            assert_eq!(after["earlier_starts_left_out"], json!(added), "{count:?}");
+            assert_eq!(after["earlier_starts"].as_array().map(Vec::len), Some(1));
+        }
     }
 
     #[test]
@@ -2949,6 +3123,16 @@ mod tests {
             json!("A"),
             "{merged}"
         );
+        // So it is when the replaced block still carries the folder's count of groups left out.
+        replaced["numerical_settings"]["earlier_starts_left_out"] = json!(1);
+        let merged = merge("run-a", first.as_bytes(), &replaced.to_string(), Some(true), None).unwrap();
+        let merged: Value = serde_json::from_str(&merged).unwrap();
+        assert_eq!(
+            merged["numerical_settings"]["earlier_starts"][0]["settings"]["mode"]["value"],
+            json!("A"),
+            "{merged}"
+        );
+        assert_eq!(merged["numerical_settings"]["earlier_starts_left_out"], json!(1));
         // Beside another folder's start the store's history is not that folder's own. The document
         // does not say whether the group it left out came before its earlier group or after it,
         // so of that group only the starts new in either order are shown, and one group is counted.
