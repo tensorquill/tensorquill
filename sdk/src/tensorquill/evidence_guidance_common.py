@@ -1,0 +1,363 @@
+"""What every guidance form is built with: the limits, the one place where a string from the run becomes guidance text
+(`_Look.text`), and the builders of the parts all kinds share (the batch tiers, the location, the coverage limits, the
+timing and the notes on gaps that the evidence shows).
+
+A family module imports this module and no other guidance module. Every name is private.
+
+Imports the standard library and `evidence_common`, `evidence_kinds`, `evidence_thresholds` and `kind_support`.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+from typing import Any, Callable, Mapping, Sequence
+
+from . import evidence_common as _ev_common
+from . import evidence_kinds as _ev_kinds
+from . import evidence_thresholds as _ev_thresholds
+from . import kind_support as _kind_support
+
+
+_TEXT_LIMIT = 200
+
+_LIST_LIMIT = 10
+
+
+
+_DEPTH_LIMIT = 3
+
+
+
+_REFERENCE_GAPS = frozenset({"references_unavailable", "references_partial", "references_limited"})
+
+
+
+def _whole(value: Any) -> int | None:
+    return value if type(value) is int and value >= 0 else None
+
+
+
+def _wholes(values: Any) -> list[int]:
+    return [n for n in values if _whole(n) is not None] if isinstance(values, list) else []
+
+
+
+def _at(source: Any, path: str) -> tuple[bool, Any]:
+    for key in path.split("."):
+        if not isinstance(source, Mapping) or key not in source:
+            return False, None
+        source = source[key]
+    return True, source
+
+
+
+class _Look:
+    """One incident with what its evidence document says beside it. `text` is the one place where a string from the
+    run becomes guidance text."""
+
+    def __init__(self, incident: Mapping[str, Any], evidence: Mapping[str, Any], sanitize: Callable[[str], str], *,
+                 rank: int | None, ranks: Sequence[int], freshness: str, numbers_differ: bool = False,
+                 repeats: Sequence[Mapping[str, Any]] = ()) -> None:
+        self.incident, self.evidence, self.sanitize = incident, evidence, sanitize
+        self.rank, self.ranks, self.freshness, self.numbers_differ = rank, list(ranks), freshness, numbers_differ
+        self.repeats = repeats
+        self.kind = incident.get("kind")
+        self.all_ranks = isinstance(evidence.get("incident_groups"), list)
+        self.across = isinstance(incident.get("ranks"), list)
+        self.step = _whole(incident.get("step"))
+
+    def text(self, value: Any) -> str:
+        text = _ev_common.one_line(str(self.sanitize(value if isinstance(value, str) else str(value))))
+        return text if len(text) <= _TEXT_LIMIT else text[:_TEXT_LIMIT - 1] + "…"
+
+    def value(self, raw: Any, depth: int = 0) -> Any:
+        """`raw` as a bounded JSON value: strings as `text`, a float that is not finite by its name, at most
+        `_LIST_LIMIT` entries of a list or an object, and nothing below `_DEPTH_LIMIT` levels."""
+        if raw is None or isinstance(raw, (bool, int)):
+            return raw
+        if isinstance(raw, float):
+            return raw if math.isfinite(raw) else str(raw)
+        if isinstance(raw, Mapping) and depth < _DEPTH_LIMIT:
+            return {self.text(key): self.value(item, depth + 1) for key, item in list(raw.items())[:_LIST_LIMIT]}
+        if isinstance(raw, (list, tuple)) and depth < _DEPTH_LIMIT:
+            return [self.value(item, depth + 1) for item in raw[:_LIST_LIMIT]]
+        return self.text(raw)
+
+    def show(self, raw: Any) -> str:
+        if isinstance(raw, bool) or raw is None:
+            return {True: "yes", False: "no", None: "not recorded"}[raw]
+        if isinstance(raw, int):
+            return str(raw)
+        if isinstance(raw, float):
+            return format(raw, ".6g")
+        if isinstance(raw, (list, tuple)):
+            shown = ", ".join(self.show(item) for item in raw[:_LIST_LIMIT]) or "none"
+            return shown if len(raw) <= _LIST_LIMIT else f"{shown} and {len(raw) - _LIST_LIMIT} more"
+        return self.text(raw)
+
+    def say(self, words: str, /, **fields: Any) -> str:
+        return words.format(**{name: self.show(raw) for name, raw in fields.items()})
+
+    def facts(self, *named: tuple[str, str]) -> list[dict[str, Any]]:
+        """One fact for each `(label, field)` the incident carries; a field it does not carry gives none."""
+        out = []
+        for label, path in named:
+            found, raw = _at(self.incident, path)
+            if not found:
+                continue
+            if isinstance(raw, (list, tuple, Mapping)) and len(raw) > _LIST_LIMIT:
+                label = f"{label} (first {_LIST_LIMIT} of {len(raw)})"
+            out.append({"label": label, "value": self.value(raw), "source_field": path})
+        return out
+
+    def measured(self, name: str, raw: Any = None, *, status: str = "present", step: int | None = None,
+                 note: str | None = None) -> dict[str, Any]:
+        return {"name": name, "status": status, "value": self.value(raw), "step": step, "note": note}
+
+    def block(self, name: str) -> Mapping[str, Any] | None:
+        """A block of this incident's own scope: the document's in one rank's evidence and for an incident across
+        ranks, and for one rank's incident in an all-ranks document that rank's entry of `<name>_by_rank`, never the
+        run's block."""
+        if self.across or not self.all_ranks:
+            own = self.evidence.get(name)
+            return own if isinstance(own, Mapping) else None
+        listed = self.evidence.get(f"{name}_by_rank")
+        for entry in listed if isinstance(listed, list) else ():
+            if isinstance(entry, Mapping) and entry.get("rank") == self.rank and isinstance(entry.get(name), Mapping):
+                return entry[name]
+        return None
+
+    def scalars(self) -> list[dict[str, Any]]:
+        logged = self.incident.get("scalars")
+        if not isinstance(logged, Mapping) or not logged:
+            return [self.measured("scalars", status="missing", note="No logged scalar is attached to this incident.")]
+        out = [self.measured("scalars." + self.text(name), reading) for name, reading in list(logged.items())[:_LIST_LIMIT]]
+        if len(logged) > _LIST_LIMIT:
+            out.append(self.measured("scalars", status="omitted_for_size",
+                                     note=f"{len(logged) - _LIST_LIMIT} more logged scalars are not listed here."))
+        return out
+
+    def batch(self) -> Mapping[str, Any] | None:
+        return _ev_common._saved_batch(self.incident.get("batch"), self.rank, self.incident.get("step"))
+
+    def attempt(self) -> int | None:
+        batch = self.batch()
+        return batch["attempt"] if batch is not None else _whole(self.incident.get("attempt"))
+
+
+
+def _microbatch(look: _Look) -> dict[str, Any]:
+    """The whole-update batch of the incident in three tiers: `verified` with no gap, `partial` when the hash covers
+    the whole update and only references are missing or cut, `unavailable` otherwise, also for a batch kind whose
+    incident carries no batch a reader may show; `not_applicable` for a kind that carries none."""
+    empty = {"batch_hash": None, "microbatches": None, "train_batches": None, "step_skipped": None, "references": [],
+             "incomplete_reasons": []}
+    if "batch" not in look.incident and look.kind not in _ev_common._BATCH_KINDS:
+        return {"status": "not_applicable", **empty}
+    batch = look.batch()
+    if batch is None:
+        return {"status": "unavailable", **empty}
+    reasons = list(batch["incomplete"])
+    whole = batch["batch_hash"] is not None and batch["microbatches"] == batch["train_batches"]
+    status = "verified" if not reasons else "partial" if whole and _REFERENCE_GAPS.issuperset(reasons) else "unavailable"
+    return {"status": status, "batch_hash": batch["batch_hash"], "microbatches": batch["microbatches"],
+            "train_batches": batch["train_batches"], "step_skipped": batch["step_skipped"],
+            "references": [{"mb": ref.get("mb"), "ref": look.value(ref.get("ref"))} for ref in batch["references"]],
+            "incomplete_reasons": [look.text(reason) for reason in reasons]}
+
+
+
+def _rank_not_checked(look: _Look) -> list[tuple[Mapping[str, Any], list[int]]]:
+    """The `not_checked` entries the ranks of an all-ranks document list for themselves, on each rank's entry of
+    `ranks` (a store's reports) or of `not_checked_by_rank` (ranks' evidence combined): those of the incident's rank,
+    or for an incident across ranks those of every rank. Each distinct entry is given once, with the ranks that list
+    it, in the order first listed; entries that differ, also only in their count of records, stay apart. None in one
+    rank's evidence."""
+    held: dict[str, tuple[Mapping[str, Any], list[int]]] = {}
+    for name in ("ranks", "not_checked_by_rank") if look.all_ranks else ():
+        listed = look.evidence.get(name)
+        for row in listed if isinstance(listed, list) else ():
+            items = row.get("not_checked") if isinstance(row, Mapping) else None
+            rank = _whole(row.get("rank")) if isinstance(row, Mapping) else None
+            if not isinstance(items, list) or rank is None or not (look.across or rank == look.rank):
+                continue
+            for item in items:
+                if isinstance(item, Mapping):
+                    ranks = held.setdefault(json.dumps(item, sort_keys=True, default=str), (item, []))[1]
+                    if rank not in ranks:
+                        ranks.append(rank)
+    return [(item, sorted(ranks)) for item, ranks in held.values()]
+
+
+def _bearing(look: _Look, checks: Sequence[str]) -> list[tuple[Mapping[str, Any], list[int]]]:
+    """The `not_checked` entries that name this incident's kind, or one of the form's own `checks`, each with the
+    ranks whose own list holds it: no rank for an entry of the document itself, and in an all-ranks document the ranks
+    of `_rank_not_checked`. The incident's own rank comes first; for an incident across ranks the document's own do."""
+    found = []
+    listed = look.evidence.get("not_checked")
+    own: list[tuple[Any, list[int]]] = [(entry, []) for entry in listed] if isinstance(listed, list) else []
+    for entry, ranks in [*own, *_rank_not_checked(look)] if look.across else [*_rank_not_checked(look), *own]:
+        if not isinstance(entry, Mapping):
+            continue
+        kinds = entry.get("kinds")
+        if not isinstance(kinds, (list, tuple)):
+            kinds = _ev_kinds._CHECK_KINDS.get(str(entry.get("check")), ())
+        if look.kind in kinds or entry.get("check") in checks:
+            found.append((entry, ranks))
+    return found
+
+
+def _coverage(look: _Look, known: bool, scope_limit: str, cadence: str | None,
+              entries: Sequence[tuple[Mapping[str, Any], list[int]]]) -> dict[str, Any]:
+    evidence = look.evidence
+    check = _at(evidence, f"kind_checks.{look.kind}.value")[1] if known else None
+    stopped = _wholes(evidence.get("capture_stopped_ranks"))
+    end = evidence.get("run_end")
+    if isinstance(end, Mapping) and end.get("state") == "capture_stopped" and look.rank is not None:
+        stopped.append(look.rank)
+    reasons = []
+    for entry, ranks in entries:
+        names = entry.get("parameters")
+        reasons.append({
+            "check": look.text(entry.get("check")), "reason": look.text(entry.get("reason")),
+            "records": _whole(entry.get("records")),
+            "first_step": _whole(entry.get("step")) if "step" in entry else _whole(entry.get("first_step")),
+            "parameters": [look.text(name) for name in (names if isinstance(names, list) else [])[:_LIST_LIMIT]],
+            "ranks": list(ranks),
+        })
+    return {
+        "proven_tier": (_kind_support._incident_proven(look.incident) if known else None) or "unknown",
+        "kind_check_state": check if check in ("checked", "not_configured", "unavailable") else "unknown",
+        "not_checked_reasons": reasons,
+        "missing_ranks": [n for n in _wholes(evidence.get("unknown_ranks")) if n not in stopped],
+        "stopped_ranks": sorted(set(stopped)),
+        "sampling_cadence_note": cadence,
+        "scope_limit": scope_limit,
+        "report_freshness": look.freshness,
+    }
+
+
+
+def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], coverage: Mapping[str, Any],
+                  entries: Sequence[tuple[Mapping[str, Any], list[int]]]) -> list[str]:
+    """The notes every form gives for a gap its evidence shows: the batch, the kind's check, refused records, ranks
+    without evidence, a stale report, and step numbers that `repeated_steps` found written more than once."""
+    notes = []
+    step, rank = look.step, look.rank
+    batch = look.batch()
+    if microbatch["status"] == "partial":
+        notes.append(look.say("The batch hash covers the whole update, but references are shown for {shown} of {total}"
+                              " microbatches ({codes}); the listed ones are not all of them.",
+                              shown=len(batch["references"]), total=batch["microbatches"], codes=batch["incomplete"]))
+    elif microbatch["status"] == "unavailable":
+        notes.append(look.say("Batch attribution unavailable ({codes}); no other step's or attempt's batch stands in"
+                              " for it.", codes=batch["incomplete"]) if batch is not None and batch["incomplete"] else
+                     "Batch attribution unavailable: the incident carries no batch that this reader can show.")
+    if known and coverage["kind_check_state"] != "checked":
+        why = _at(look.evidence, f"kind_checks.{look.kind}.reason")[1]
+        notes.append(look.say("The check of this kind reads {state} in ", state=coverage["kind_check_state"])
+                     + ("the run's kind_checks" if look.all_ranks else "kind_checks")
+                     + (look.say(" ({why})", why=why) if why else "")
+                     + "; steps that were not checked are not covered by this incident.")
+    for (entry, ranks), reason in zip(entries, coverage["not_checked_reasons"]):
+        notes.append((look.say("Not checked on rank(s) {ranks} (", ranks=ranks) if ranks else "Not checked (")
+                     + look.say("{check}), {records} record(s)", check=entry.get("check"), records=reason["records"])
+                     + (" on each" if len(ranks) > 1 else "")
+                     + look.say(" from step {first}: {reason}", first=reason["first_step"], reason=entry.get("reason")))
+    if len(look.ranks) > 1:
+        notes.append(look.say("Ranks {ranks} show this incident; the values and the batch shown are rank {rank}'s",
+                              ranks=look.ranks, rank=rank)
+                     + (", and the other ranks' numbers differ." if look.numbers_differ else "."))
+    if coverage["missing_ranks"]:
+        notes.append(look.say("Rank(s) {ranks} have no evidence in this document; this guidance covers the judged ranks"
+                              " only.", ranks=coverage["missing_ranks"]))
+    if coverage["stopped_ranks"]:
+        notes.append(look.say("Capture stopped on rank(s) {ranks}: what followed the stop is unknown, and a stopped"
+                              " capture does not show that training stopped.", ranks=coverage["stopped_ranks"]))
+    if look.freshness in ("stale_behind_stored", "pending_judge"):
+        notes.append("The report is behind the stored records; steps stored after it was written are not judged here.")
+    for other in look.repeats if look.kind != "repeated_steps" else ():
+        steps = other.get("steps")
+        if step is None or not isinstance(steps, list):
+            continue
+        if step in steps:
+            notes.append(look.say("repeated_steps lists step {step} on rank {rank}: batch attribution and measurements"
+                                  " at that step may belong to more than one record.", step=step, rank=rank))
+        elif _whole(other.get("repeated")) is None or other["repeated"] > len(steps):
+            notes.append(look.say("repeated_steps on rank {rank} lists only the first {shown} of its steps; step {step}"
+                                  " may be among those not listed.", rank=rank, shown=len(steps), step=step))
+    return notes
+
+
+
+def _repeated_by_rank(evidence: Mapping[str, Any]) -> dict[int | None, list[Mapping[str, Any]]]:
+    """The `repeated_steps` incidents of an evidence document under each rank that shows one; under the document's own
+    rank for one rank's evidence."""
+    found: dict[int | None, list[Mapping[str, Any]]] = {}
+    groups = evidence.get("incident_groups")
+    if isinstance(groups, list):
+        for group in groups:
+            hit = group.get("incident") if isinstance(group, Mapping) else None
+            if isinstance(hit, Mapping) and hit.get("kind") == "repeated_steps":
+                for rank in _wholes(group.get("ranks")):
+                    found.setdefault(rank, []).append(hit)
+        return found
+    own = evidence.get("incidents")
+    own = own if isinstance(own, list) else []
+    hits = [hit for hit in own if isinstance(hit, Mapping) and hit.get("kind") == "repeated_steps"]
+    return {_whole(evidence.get("rank")): hits} if hits else {}
+
+
+
+def _update_window(look: _Look) -> int:
+    """The baseline length the incident's rank was judged with: its own set where an all-ranks document lists the
+    ranks' thresholds apart, else the document's, else the default."""
+    apart = look.evidence.get("thresholds_by_rank")
+    for entry in apart if isinstance(apart, list) else ():
+        own = entry.get("thresholds") if isinstance(entry, Mapping) else None
+        if isinstance(own, Mapping) and look.rank in _wholes(entry.get("ranks")):
+            return _whole(own.get("update_window")) or _ev_common.UPDATE_WINDOW
+    return _whole(_ev_thresholds._judged_thresholds(look.evidence).get("update_window")) or _ev_common.UPDATE_WINDOW
+
+
+
+def _entities(look: _Look, **named: Any) -> dict[str, Any]:
+    empty = {"category": None, "layers": [], "modules": [], "parameters": [], "routers": [], "experts": [],
+             "replica_group": []}
+    return {**empty, **{key: [look.text(name) for name in names[:_LIST_LIMIT]] for key, names in named.items()}}
+
+
+
+def _names(incident: Mapping[str, Any], field: str) -> list[Any]:
+    listed = incident.get(field)
+    listed = listed if isinstance(listed, list) else []
+    return [item.get("name") if isinstance(item, Mapping) else item for item in listed]
+
+
+
+def _timing(first: int | None, detected: int | None, lag_kind: str, basis: str, note: str) -> dict[str, Any]:
+    return {"first_affected_step": first, "detected_at_step": detected, "through_step": None, "lag_kind": lag_kind,
+            "lag_basis": basis, "interval_note": note}
+
+
+
+_NO_SINGLE_EXAMPLE = "A batch hash and its references name whole microbatches; they do not single out one example."
+
+
+
+_NO_ATTEMPT = ("The incident names no attempt, so this guidance does not scope it to one attempt; where a run wrote"
+               " the same step in more than one attempt, the step number alone does not say which.")
+
+
+
+def _location(look: _Look, microbatch: Mapping[str, Any], entities: Mapping[str, Any]) -> dict[str, Any]:
+    across = look.incident.get("ranks")
+    if isinstance(across, list):
+        ranks, scope, rank = _wholes(across), "cross_rank", None
+    else:
+        ranks, rank = look.ranks, look.rank
+        scope = "rank" if rank is not None else "unknown"
+    attempt = None if scope == "cross_rank" else look.attempt()
+    return {"scope": scope, "rank": rank, "ranks": ranks, "attempt": attempt, "attempt_known": attempt is not None,
+            "step": look.step, "microbatch": dict(microbatch), "entities": dict(entities)}

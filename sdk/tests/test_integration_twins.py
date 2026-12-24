@@ -50,8 +50,31 @@ def assert_same_records(actual, plain):
     return rows
 
 
+def assert_same_guidance(actual, plain):
+    """A loss that is not finite on the last update gives the same guidance whichever loop wrote the record: the
+    typed fields are all it reads. The attempt and the clock, which differ between two processes, are set alike."""
+    from tensorquill import build_evidence
+    from tensorquill import evidence_guidance
+
+    found = []
+    for path in (actual, plain):
+        rows = [json.loads(line) for line in path.read_text().splitlines()]
+        for index, row in enumerate(rows):
+            row["attempt"], row["ts"] = 1, float(index)
+        last = [row for row in rows if "seq" not in row][-1]
+        last["training_loss"]["value"] = "nan"
+        guidance, = [g for g in evidence_guidance._read_guidance(build_evidence(rows), sanitize=str)
+                     if g is not None and g["kind"] == "non_finite"]
+        assert guidance["location"]["step"] == last["step"] and guidance["location"]["attempt"] == 1
+        assert {f["source_field"]: f["value"] for f in guidance["observed"]["facts"]}["training_loss.value"] == "nan"
+        found.append(json.dumps(guidance, sort_keys=True))
+    assert found[0] == found[1]
+    return json.loads(found[0])
+
+
 def assert_same_training(actual, plain):
     rows = assert_same_records(actual, plain)
+    assert_same_guidance(actual, plain)
     assert [row["step"] for row in rows] == [0, 1, 2]
     assert [r["training_loss"]["contributions"] for r in rows] == [2, 2, 2]
     for row in rows:
