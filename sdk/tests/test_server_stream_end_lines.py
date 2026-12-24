@@ -25,6 +25,7 @@ import subprocess
 import sys
 import textwrap
 import time
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -273,14 +274,17 @@ def test_each_rank_has_its_own_limit_and_a_ranks_clean_ends_do_not_hold_back_its
         other.finish()
         refused = Stream(server.endpoint, "ad2-limit", 0, at=300)  # rank 0's error: a line of its own
         refused.send([5], "not-a-number")
-        refused.fail()
-        lines = server.wait_lines(3)
+        assert refused.fail() != "no error"
+        server.wait_lines(3)
         time.sleep(0.5)  # a fourth line, if one were written, would be there by now
-        lines = server.lines()
     finally:
         assert server.stop() == 0
+    lines = server.lines()
     found = [parsed(line) for line in lines]
-    assert [(f["rank"], f["code"]) for f in found] == [("0", None), ("1", None), ("0", "InvalidArgument")], lines
+    # A clean end can be logged after a later stream's error. Each rank and outcome has its own limit.
+    assert Counter((f["rank"], f["code"]) for f in found) == {
+        ("0", None): 1, ("1", None): 1, ("0", "InvalidArgument"): 1,
+    }, lines
 
 
 def test_a_stream_that_names_no_run_is_said_to_have_ended_too(tmp_path):
