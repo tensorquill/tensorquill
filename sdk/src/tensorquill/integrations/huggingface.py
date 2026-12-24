@@ -15,7 +15,7 @@ import sys
 import weakref
 from collections.abc import Callable, Mapping, Sized
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from transformers import TrainerCallback
 from transformers.trainer_callback import CallbackHandler
@@ -165,7 +165,7 @@ class TensorQuillCallback(TrainerCallback):
         self._saved: tuple[int, Any, int, Path, dict[str, Any]] | None = None
         self._restore_step: Callable[[], None] | None = None
         self._count_step: int | None = None
-        self._count = 0
+        self._count: int | Literal["unknown"] = 0
         self._first_step: int | None = None
         self._baseline_keys: set[str] = set()
         self._unreadable: set[str] = set()
@@ -293,11 +293,12 @@ class TensorQuillCallback(TrainerCallback):
             if self.session is not session:
                 return original(*args, **kwargs)
             step = session.next_step
+            missed = False
             if self._batch_watch is not None:
                 try:
                     self._batch_watch._on_training_step(args[1] if len(args) > 1 else kwargs["inputs"])
                 except Exception:
-                    pass
+                    missed = True
             watch = self._watch
             if watch is not None:
                 watch._trainer_active = True
@@ -310,10 +311,15 @@ class TensorQuillCallback(TrainerCallback):
             finally:
                 if watch is not None:
                     watch._trainer_active = False
-            if standard and self.session is session and session.next_step == step:
-                if self._count_step != step:
-                    self._count_step, self._count = step, 0
-                self._count += 1
+            if (standard or missed) and self.session is session and session.next_step == step:
+                # Only Trainer's own method proves one microbatch per call. An override's
+                # surviving notes cannot count the update once any observation failed.
+                if standard:
+                    previous = self._count if self._count_step == step and self._count != "unknown" else 0
+                    self._count = previous + 1
+                else:
+                    self._count = "unknown"
+                self._count_step = step
             return result
 
         def restore() -> None:

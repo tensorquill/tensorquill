@@ -397,8 +397,11 @@ def _incident_batch(record: Mapping[str, Any]) -> dict[str, Any]:
     trained = count(data, "train_batches")
     if "train_batches" not in data:
         trained = noted if noted else 0 if batches == 0 else None
+    # A planned update with an unknown count can explicitly retain zero training notes.
+    groups = _object(extra, "batch_units").get("groups")
+    unknown = "microbatches" not in extra and isinstance(groups, list) and not groups
     if ("data" in record and "data_json" not in columns and batches is None
-            or noted is not None and (not noted or trained != noted)
+            or noted is not None and (trained != noted or noted == 0 and not unknown)
             or trained is not None and "data_json" not in columns and (batches is None or trained > batches)):
         reasons.add("invalid_evidence")
         trained = None
