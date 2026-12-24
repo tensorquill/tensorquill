@@ -114,18 +114,19 @@ fn start(block: &Fields) -> Fields {
         .collect()
 }
 
+fn order(value: &mut Json) {
+    match value {
+        Json::Obj(fields) => {
+            fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+            fields.iter_mut().for_each(|(_, v)| order(v));
+        }
+        Json::Arr(items) => items.iter_mut().for_each(order),
+        _ => {}
+    }
+}
+
 // Keep JSON types and integer digits, ignoring whitespace, escaping and member order.
 fn equivalent(a: &str, b: &str) -> bool {
-    fn order(value: &mut Json) {
-        match value {
-            Json::Obj(fields) => {
-                fields.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-                fields.iter_mut().for_each(|(_, v)| order(v));
-            }
-            Json::Arr(items) => items.iter_mut().for_each(order),
-            _ => {}
-        }
-    }
     if a == b {
         return true;
     }
@@ -135,6 +136,102 @@ fn equivalent(a: &str, b: &str) -> bool {
     order(&mut a);
     order(&mut b);
     a == b
+}
+
+/// The most folders whose counted starts a stored manifest records.
+const ORIGINS_MAX: usize = 16;
+
+fn lower_hex(text: &str, len: usize) -> bool {
+    text.len() == len && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn hex_text(raw: &RawValue, len: usize) -> Option<String> {
+    serde_json::from_str::<String>(raw.get())
+        .ok()
+        .filter(|text| lower_hex(text, len))
+}
+
+fn start_number(raw: &RawValue) -> Option<u64> {
+    raw.get().parse().ok().filter(|&number| number >= 1)
+}
+
+/// The start identity a run folder puts on its numerical settings block: `origin`, the token the
+/// folder made at its first recorded start (32 lowercase hexadecimal characters), and
+/// `origin_start`, the number of the start that wrote the block (an integer of at least 1).
+/// Anything else is no identity.
+fn identity(block: &Fields) -> Option<(String, u64)> {
+    Some((
+        hex_text(block.get("origin")?, 32)?,
+        start_number(block.get("origin_start")?)?,
+    ))
+}
+
+/// A short hash of a numerical settings block as JSON facts, whatever its spelling.
+fn history(block: &str) -> Option<String> {
+    let mut value = Json::parse_manifest(block.as_bytes()).ok()?;
+    order(&mut value);
+    Some(hex::encode(&crate::proof::sha256(value.text().as_bytes())[..8]))
+}
+
+/// How far one folder's starts are counted in the store: its token, the highest start number
+/// counted and the hash of its block at that number.
+#[derive(Clone, PartialEq)]
+struct Counted {
+    origin: String,
+    start: u64,
+    history: String,
+}
+
+/// The folders a stored manifest has counted, and whether its `origin_starts` table says so.
+/// Without a well-formed table, a stored block that still carries a folder's identity is that
+/// folder's own block and is the record itself.
+fn counted(old: &Fields) -> (Vec<Counted>, bool) {
+    let table = old.get("origin_starts").and_then(|raw| {
+        let rows: Vec<Fields> = serde_json::from_str(raw.get()).ok()?;
+        let rows = rows
+            .iter()
+            .map(|row| {
+                Some(Counted {
+                    origin: hex_text(row.get("origin")?, 32)?,
+                    start: start_number(row.get("origin_start")?)?,
+                    history: hex_text(row.get("history")?, 16).filter(|_| row.len() == 3)?,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        let distinct = (1..rows.len()).all(|i| rows[..i].iter().all(|row| row.origin != rows[i].origin));
+        (rows.len() <= ORIGINS_MAX && distinct).then_some(rows)
+    });
+    if let Some(rows) = table {
+        return (rows, true);
+    }
+    let own = old.get("numerical_settings").and_then(|raw| {
+        let (origin, start) = identity(&serde_json::from_str(raw.get()).ok()?)?;
+        Some(Counted {
+            origin,
+            start,
+            history: history(raw.get())?,
+        })
+    });
+    (own.into_iter().collect(), false)
+}
+
+fn table(rows: &[Counted]) -> Option<Box<RawValue>> {
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| serde_json::json!({"origin": row.origin, "origin_start": row.start, "history": row.history}))
+        .collect();
+    to_raw_value(&rows).ok()
+}
+
+/// The manifest without an `origin_starts` member, for one that arrived with it: only the server
+/// writes that table. None when there is nothing to remove.
+pub(crate) fn without_table(text: &str) -> Option<String> {
+    if !text.contains("origin_starts") {
+        return None;
+    }
+    let mut fields: Fields = serde_json::from_str(text).ok()?;
+    fields.remove("origin_starts")?;
+    serde_json::to_string(&Object(&fields)).ok()
 }
 
 fn same(a: &Fields, b: &Fields) -> bool {
@@ -686,6 +783,75 @@ impl History {
         }
     }
 
+    /// The newest `fresh` starts of an identified folder's history, of `number` in all, are the
+    /// only new ones. They follow what the store holds, oldest first: a start with the settings
+    /// of the store's current group joins it under that group's first reading, another opens a
+    /// group with the first reading of the folder's group it belongs to. Starts in groups the
+    /// folder left out add to the count of groups left out: all of the folder's when every one
+    /// of its hidden starts is new, else one. The group that follows them stays a group of its own.
+    fn append(&mut self, recent: History, before: Fields, latest: &mut Fields, fresh: u64, number: u64) {
+        let shown = recent.entries.iter().map(start_count);
+        let hidden = number.checked_sub(shown.fold(start_count(latest), u64::saturating_add));
+        let mut left = fresh;
+        let mut gaps = 0;
+        let mut pass = |left: &mut u64| match hidden {
+            Some(0) => {}
+            Some(all) if *left >= all => {
+                gaps = recent.omitted;
+                *left -= all;
+            }
+            _ => {
+                gaps = 1;
+                *left = 0;
+            }
+        };
+        // Newest first: the current group, the earlier ones back to the second, the groups
+        // left out, which follow the first, and the first.
+        let take = left.min(start_count(latest));
+        let mut groups = vec![(start(latest), take)];
+        left -= take;
+        let mut after = None;
+        for (at, entry) in recent.entries.iter().enumerate().rev() {
+            if at == 0 && recent.omitted > 0 && left > 0 {
+                pass(&mut left);
+                after = Some(groups.len() - 1);
+            }
+            if left == 0 {
+                break;
+            }
+            let take = left.min(start_count(entry));
+            groups.push((entry.clone(), take));
+            left -= take;
+        }
+        if recent.entries.is_empty() && recent.omitted > 0 && left > 0 {
+            pass(&mut left);
+            after = Some(0);
+        }
+        if !before.is_empty() {
+            self.entries.push(before);
+        }
+        for (at, (mut group, count)) in groups.into_iter().enumerate().rev() {
+            let apart = gaps > 0 && after == Some(at);
+            match self
+                .entries
+                .last_mut()
+                .filter(|last| !apart && same_settings(last, &group))
+            {
+                Some(last) => set_starts(last, start_count(last).saturating_add(count)),
+                None => {
+                    set_starts(&mut group, count);
+                    self.entries.push(group);
+                }
+            }
+        }
+        self.omitted = self.omitted.saturating_add(gaps);
+        let current = self.entries.pop().expect("the newest start is of the current group");
+        set_starts(latest, start_count(&current));
+        if let Some(when) = current.get("read_at_utc") {
+            latest.insert("read_at_utc".into(), when.clone());
+        }
+    }
+
     fn trim(&mut self) {
         self.entries.remove(if self.entries.len() > 1 { 1 } else { 0 });
         self.omitted = self.omitted.saturating_add(1);
@@ -749,6 +915,18 @@ impl serde::Serialize for Object<'_> {
     }
 }
 
+/// What a delivery is to the store's count of its folder's starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Delivery {
+    /// No identity, a folder past the cap, or another history at a number already counted:
+    /// merged by settings, readings and senders.
+    Unidentified,
+    /// The number and history already counted.
+    Repeat,
+    /// The newest starts are new: how many, and the folder's number.
+    Newer(u64, u64),
+}
+
 pub(crate) fn merge(
     run_id: &str,
     previous: &[u8],
@@ -770,13 +948,56 @@ pub(crate) fn merge(
     if !checked["run_id"].is_null() && checked["run_id"].as_str() != Some(run_id) {
         return None;
     }
+    // Only the server writes the table of counted starts. One that arrives is not read.
+    let arrived = new.remove("origin_starts").is_some();
+    let (mut folders, mut tabled) = counted(&old);
+    let sent = new.get("numerical_settings").and_then(|raw| {
+        let block: Fields = serde_json::from_str(raw.get()).ok()?;
+        let known = identity(&block).filter(|_| !start(&block).is_empty())?;
+        Some((known, history(raw.get())?, raw.get().to_owned()))
+    });
+    // An identified folder's document says how many starts it has recorded. What the store has
+    // counted of that folder decides what is new, whoever delivers it and whenever.
+    let mut delivery = Delivery::Unidentified;
+    if let Some(((origin, number), hash, _)) = &sent {
+        let room = folders.len() < ORIGINS_MAX;
+        match folders.iter_mut().find(|folder| folder.origin == *origin) {
+            // The document of an older start: nothing in it is news.
+            Some(folder) if *number < folder.start => return Some(previous.to_owned()),
+            Some(folder) if *number == folder.start => {
+                if folder.history == *hash && old.contains_key("numerical_settings") {
+                    delivery = Delivery::Repeat;
+                }
+            }
+            Some(folder) => {
+                delivery = Delivery::Newer(*number - folder.start, *number);
+                (folder.start, folder.history) = (*number, hash.clone());
+            }
+            None if room => {
+                delivery = Delivery::Newer(*number, *number);
+                folders.push(Counted {
+                    origin: origin.clone(),
+                    start: *number,
+                    history: hash.clone(),
+                });
+            }
+            None => {}
+        }
+    }
     // A metadata-only update with no attempt or setup is not a restart.
     if changed_sender.is_none()
         && !new.contains_key("created_at")
         && !new.contains_key("numerical_settings")
         && attempt(&new).is_empty()
     {
-        return Some(incoming.to_owned());
+        if !arrived && folders.is_empty() {
+            return Some(incoming.to_owned());
+        }
+        if !folders.is_empty() {
+            new.insert("origin_starts".into(), table(&folders)?);
+        }
+        let text = serde_json::to_string(&Object(&new)).ok()?;
+        return fits(&text).then_some(text);
     }
     if creation(&old).is_some_and(|first| creation(&new).is_none_or(|current| first < current)) {
         new.insert("created_at".into(), old["created_at"].clone());
@@ -822,6 +1043,11 @@ pub(crate) fn merge(
     // A sender without settings can still carry forward the previous observations as history.
     let earlier = block(&old);
     let mut latest = block(&new).or_else(|| earlier.as_ref().map(|_| Fields::new()));
+    if delivery == Delivery::Repeat {
+        // Nothing is counted and the stored history stays as it is. Other facts are stored as ever.
+        new.insert("numerical_settings".into(), old.get("numerical_settings")?.clone());
+        latest = None;
+    }
     let mut starts = History::read(latest.as_ref().unwrap_or(&Fields::new()), "earlier_starts");
     if let Some(latest) = &mut latest {
         if let Some(earlier) = earlier {
@@ -837,8 +1063,12 @@ pub(crate) fn merge(
                 before = starts.entries.pop()?;
             }
 
-            let fresh = changed_sender == Some(true) || (moved && !current.is_empty());
-            starts.reconcile(recent, before, latest, local, fresh);
+            if let Delivery::Newer(fresh, number) = delivery {
+                starts.append(recent, before, latest, fresh, number);
+            } else {
+                let fresh = changed_sender == Some(true) || (moved && !current.is_empty());
+                starts.reconcile(recent, before, latest, local, fresh);
+            }
             if gap
                 || earlier
                     .get("earlier_starts_not_recorded")
@@ -855,7 +1085,7 @@ pub(crate) fn merge(
         attempts.write(&mut new, "earlier_attempts")?;
         if let Some(latest) = &mut latest {
             starts.write(latest, "earlier_starts")?;
-            let settings = to_raw_value(&Object(latest)).ok()?;
+            let mut settings = to_raw_value(&Object(latest)).ok()?;
             if starts.entries.len() > 8 || compact_len(settings.get())? > 16_384 {
                 if starts.entries.is_empty() {
                     return None;
@@ -863,7 +1093,24 @@ pub(crate) fn merge(
                 starts.trim();
                 continue;
             }
+            // While the block is one folder's own, and that folder is the only one counted, the
+            // block is the record. Otherwise it is the store's, and the table says who is counted.
+            let own = sent.as_ref().is_some_and(|((origin, number), hash, block)| {
+                let folder = Counted {
+                    origin: origin.clone(),
+                    start: *number,
+                    history: hash.clone(),
+                };
+                folders == [folder] && equivalent(settings.get(), block)
+            });
+            if !own && (latest.remove("origin").is_some() | latest.remove("origin_start").is_some()) {
+                settings = to_raw_value(&Object(latest)).ok()?;
+            }
+            tabled = !own;
             new.insert("numerical_settings".into(), settings);
+        }
+        if tabled && !folders.is_empty() {
+            new.insert("origin_starts".into(), table(&folders)?);
         }
         let text = serde_json::to_string(&Object(&new)).ok()?;
         if text.len() <= MANIFEST_MAX_BYTES * 4 && fits(&text) {
@@ -2043,6 +2290,453 @@ mod tests {
         let incoming = doc(&[("X", 5, 2), ("Z", 9, 1)]);
         let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), last).unwrap();
         assert_eq!(facts(&merged), facts(&doc(&[("X", 5, 3), ("Z", 9, 1)])));
+    }
+
+    /// A run folder as the SDK keeps its numerical settings: its token, its start number and its
+    /// groups, of which it shows the first and the newest `keep` earlier ones.
+    struct Folder {
+        origin: Option<String>,
+        number: u64,
+        groups: Vec<(&'static str, u8, u64)>,
+        omitted: u64,
+        keep: usize,
+    }
+
+    impl Folder {
+        fn new(tag: u8, keep: usize) -> Self {
+            Self {
+                origin: Some(format!("{tag:032x}")),
+                number: 0,
+                groups: Vec::new(),
+                omitted: 0,
+                keep,
+            }
+        }
+
+        fn start(&mut self, mode: &'static str, second: u8) -> String {
+            self.number += 1;
+            match self.groups.last_mut() {
+                Some(last) if last.0 == mode => last.2 += 1,
+                _ => self.groups.push((mode, second, 1)),
+            }
+            while self.groups.len() > self.keep + 1 {
+                self.groups.remove(usize::from(self.groups.len() > 2));
+                self.omitted += 1;
+            }
+            self.document("probe")
+        }
+
+        fn document(&self, name: &str) -> String {
+            let group = |&(mode, second, starts): &(&str, u8, u64)| {
+                json!({"read_at_utc":format!("2026-01-01T00:00:{second:02}Z"), "starts":starts,
+                    "settings":{"mode":{"value":mode}}})
+            };
+            let (current, earlier) = self.groups.split_last().unwrap();
+            let mut block = group(current);
+            if !earlier.is_empty() {
+                block["earlier_starts"] = earlier.iter().map(group).collect();
+            }
+            if self.omitted != 0 {
+                block["earlier_starts_left_out"] = json!(self.omitted);
+            }
+            if let Some(origin) = &self.origin {
+                block["origin"] = json!(origin);
+                block["origin_start"] = json!(self.number);
+            }
+            json!({"run_id":"run-a","name":name,"numerical_settings":block}).to_string()
+        }
+    }
+
+    /// The document as a build without the start identity writes it.
+    fn unidentified(document: &str) -> String {
+        let mut value: Value = serde_json::from_str(document).unwrap();
+        let block = value["numerical_settings"].as_object_mut().unwrap();
+        block.remove("origin");
+        block.remove("origin_start");
+        value.to_string()
+    }
+
+    /// Each group shown as its settings, the second of its reading and its starts, then the count left out.
+    fn shown(text: &str) -> (Vec<(String, u64, u64)>, u64) {
+        let value: Value = serde_json::from_str(text).unwrap();
+        let block = &value["numerical_settings"];
+        let mut groups = block["earlier_starts"].as_array().cloned().unwrap_or_default();
+        groups.push(block.clone());
+        let groups = groups.iter().map(|group| {
+            (
+                group["settings"]["mode"]["value"].as_str().unwrap().to_owned(),
+                group["read_at_utc"].as_str().unwrap()[17..19].parse().unwrap(),
+                group["starts"].as_u64().unwrap(),
+            )
+        });
+        (groups.collect(), block["earlier_starts_left_out"].as_u64().unwrap_or(0))
+    }
+
+    /// One delivery to the store. For an identified folder the result does not depend on the
+    /// sender, on what the server remembers of the last one or on a restart, and the same
+    /// document again changes no byte.
+    fn deliver(store: &mut Option<String>, document: &str) -> String {
+        let Some(held) = store.clone() else {
+            *store = Some(super::without_table(document).unwrap_or_else(|| document.to_owned()));
+            return store.clone().unwrap();
+        };
+        let cached = super::LocalGroup::read(&held);
+        let merged = merge("run-a", held.as_bytes(), document, Some(true), cached).unwrap();
+        for (changed, local) in [
+            (Some(true), None),
+            (Some(false), cached),
+            (Some(false), None),
+            (None, None),
+        ] {
+            let other = merge("run-a", held.as_bytes(), document, changed, local).unwrap();
+            assert_eq!(other, merged, "{changed:?}");
+            let again = merge("run-a", merged.as_bytes(), document, changed, local).unwrap();
+            assert_eq!(again, merged, "again {changed:?}");
+        }
+        assert_eq!(
+            merge("run-a", merged.as_bytes(), document, Some(true), cached).unwrap(),
+            merged
+        );
+        *store = Some(merged.clone());
+        merged
+    }
+
+    fn group(mode: &str, second: u64, starts: u64) -> (String, u64, u64) {
+        (mode.to_owned(), second, starts)
+    }
+
+    #[test]
+    fn an_identified_folder_s_starts_are_counted_once_whoever_delivers_them() {
+        let mut folder = Folder::new(1, 8);
+        let mut store = None;
+        let first = folder.start("X", 1);
+        assert_eq!(deliver(&mut store, &first), first);
+        // Two starts never reach the server. The next delivery brings them with its own.
+        folder.start("X", 2);
+        folder.start("Y", 3);
+        let fourth = folder.start("Y", 4);
+        let stored = deliver(&mut store, &fourth);
+        assert_eq!(shown(&stored), (vec![group("X", 1, 2), group("Y", 3, 2)], 0));
+        // The store of one folder is that folder's own document: the block is the record.
+        assert_eq!(stored, fourth);
+        // The document of an older start changes no byte, from a new live sender or from a file.
+        let renamed = first.replace("probe", "older");
+        for late in [&first, &renamed] {
+            for changed in [Some(true), Some(false), None] {
+                assert_eq!(merge("run-a", stored.as_bytes(), late, changed, None).unwrap(), stored);
+            }
+        }
+        // The same start again under another name: the name is stored and nothing is counted.
+        let renamed = folder.document("renamed");
+        assert_eq!(deliver(&mut store, &renamed), renamed);
+        // A start with settings the store shows earlier opens a group of its own.
+        let fifth = folder.start("X", 5);
+        let stored = deliver(&mut store, &fifth);
+        assert_eq!(
+            shown(&stored),
+            (vec![group("X", 1, 2), group("Y", 3, 2), group("X", 5, 1)], 0)
+        );
+        assert_eq!(stored, fifth);
+    }
+
+    #[test]
+    fn two_identified_folders_show_exactly_the_starts_they_delivered() {
+        // Each start: its folder, its settings and whether it is delivered.
+        let history = [
+            (1, "Y", true),
+            (1, "X", true),
+            (0, "Y", false),
+            (1, "X", true),
+            (0, "X", true),
+            (0, "X", false),
+            (1, "X", true),
+            (0, "Z", true),
+        ];
+        let mut folders = [Folder::new(1, 8), Folder::new(2, 8)];
+        let mut store = None;
+        let mut seen = Vec::new();
+        for (second, (folder, mode, delivered)) in (1..).zip(history) {
+            let document = folders[folder].start(mode, second);
+            if delivered {
+                seen.push(shown(&deliver(&mut store, &document)));
+            }
+        }
+        let (y, x) = (group("Y", 1, 1), group("X", 2, 2));
+        assert_eq!(
+            seen,
+            [
+                (vec![y.clone()], 0),
+                (vec![y.clone(), group("X", 2, 1)], 0),
+                (vec![y.clone(), x.clone()], 0),
+                (vec![y.clone(), x.clone(), group("Y", 3, 1), group("X", 5, 1)], 0),
+                (vec![y.clone(), x.clone(), group("Y", 3, 1), group("X", 5, 2)], 0),
+                (vec![y, x, group("Y", 3, 1), group("X", 5, 3), group("Z", 8, 1)], 0),
+            ]
+        );
+        // Two folders are counted: the block is the store's own and the table names both.
+        let stored: Value = serde_json::from_str(store.as_deref().unwrap()).unwrap();
+        let block = stored["numerical_settings"].as_object().unwrap();
+        assert!(!block.contains_key("origin") && !block.contains_key("origin_start"));
+        let rows = stored["origin_starts"].as_array().unwrap();
+        let named: Vec<_> = rows.iter().map(|row| (&row["origin"], &row["origin_start"])).collect();
+        assert_eq!(
+            named,
+            [
+                (&json!(format!("{:032x}", 2)), &json!(4)),
+                (&json!(format!("{:032x}", 1)), &json!(4))
+            ]
+        );
+        for row in rows {
+            assert!(row.as_object().unwrap().len() == 3 && super::lower_hex(row["history"].as_str().unwrap(), 16));
+        }
+    }
+
+    #[test]
+    fn a_delivery_without_a_usable_identity_is_merged_by_settings_and_loses_no_record() {
+        let senders = [(Some(true), None), (Some(false), None), (None, None)];
+        // Sixteen folders are counted. The next one is merged as one without an identity, and not recorded.
+        let mut store = None;
+        for tag in 1..=16 {
+            deliver(&mut store, &Folder::new(tag, 8).start("X", tag));
+        }
+        let held = store.clone().unwrap();
+        assert_eq!(shown(&held), (vec![group("X", 1, 16)], 0));
+        let late = Folder::new(17, 8).start("X", 17);
+        for (changed, local) in senders {
+            let merged = merge("run-a", held.as_bytes(), &late, changed, local).unwrap();
+            assert_eq!(
+                merged,
+                merge("run-a", held.as_bytes(), &unidentified(&late), changed, local).unwrap()
+            );
+            let (before, after): (Value, Value) = (
+                serde_json::from_str(&held).unwrap(),
+                serde_json::from_str(&merged).unwrap(),
+            );
+            assert_eq!(before["origin_starts"], after["origin_starts"]);
+            assert_eq!(after["origin_starts"].as_array().unwrap().len(), 16);
+        }
+
+        // Another history under a number already counted is merged as before, and the record stays.
+        let mut folder = Folder::new(1, 8);
+        let mut store = None;
+        folder.start("X", 1);
+        let second = folder.start("Y", 2);
+        deliver(&mut store, &second);
+        folder.groups.last_mut().unwrap().0 = "Z";
+        let other = folder.document("probe");
+        let held = store.clone().unwrap();
+        let record = |text: &str| serde_json::from_str::<Value>(text).unwrap()["origin_starts"].clone();
+        let hash = |text: &str| {
+            let fields: super::Fields = serde_json::from_str(text).unwrap();
+            super::history(fields["numerical_settings"].get()).unwrap()
+        };
+        let kept = json!([{"origin": format!("{:032x}", 1), "origin_start": 2, "history": hash(&second)}]);
+        for (changed, local) in senders {
+            let merged = merge("run-a", held.as_bytes(), &other, changed, local).unwrap();
+            assert_eq!(
+                merged,
+                merge("run-a", held.as_bytes(), &unidentified(&other), changed, local).unwrap()
+            );
+            assert_eq!(record(&merged), kept);
+            assert!(shown(&merged).0.contains(&group("Z", 2, 1)));
+        }
+
+        // A pair that is not well formed is no identity: merged as before and never recorded.
+        let fresh = Folder::new(9, 8).start("X", 3);
+        for (origin, number) in [
+            (json!("0123456789ABCDEF0123456789ABCDEF"), json!(1)),
+            (json!("0123456789abcdef"), json!(1)),
+            (json!(format!("{:032x}", 9)), json!(0)),
+            (json!(format!("{:032x}", 9)), json!("1")),
+            (json!(format!("{:032x}", 9)), json!(1.5)),
+            (json!(7), json!(1)),
+        ] {
+            let mut value: Value = serde_json::from_str(&fresh).unwrap();
+            value["numerical_settings"]["origin"] = origin;
+            value["numerical_settings"]["origin_start"] = number;
+            let malformed = value.to_string();
+            for (changed, local) in senders {
+                let merged = merge("run-a", held.as_bytes(), &malformed, changed, local).unwrap();
+                assert_eq!(
+                    merged,
+                    merge("run-a", held.as_bytes(), &unidentified(&malformed), changed, local).unwrap()
+                );
+                assert_eq!(record(&merged), kept, "{malformed}");
+            }
+        }
+
+        // A document without an identity, merged into a store that is one folder's own document,
+        // moves that folder's record into the table. The folder's next start is one start.
+        let plain = unidentified(&Folder::new(5, 8).start("Y", 3));
+        let moved = merge("run-a", held.as_bytes(), &plain, Some(true), None).unwrap();
+        assert_eq!(record(&moved), kept);
+        assert_eq!(shown(&moved), (vec![group("X", 1, 1), group("Y", 2, 2)], 0));
+        let mut store = Some(moved);
+        folder.groups.last_mut().unwrap().0 = "Y";
+        let third = folder.start("Y", 4);
+        assert_eq!(
+            shown(&deliver(&mut store, &third)),
+            (vec![group("X", 1, 1), group("Y", 2, 3)], 0)
+        );
+        // An update of other facts alone, with no setup in it, keeps the record too.
+        let update = r#"{"run_id":"run-a","name":"later"}"#;
+        let updated = merge("run-a", held.as_bytes(), update, None, None).unwrap();
+        assert_eq!(record(&updated), kept);
+        assert_eq!(serde_json::from_str::<Value>(&updated).unwrap()["name"], "later");
+        // The counted document again brings the setup back and counts nothing.
+        let back = merge("run-a", updated.as_bytes(), &second, Some(true), None).unwrap();
+        assert_eq!(record(&back), kept);
+        assert_eq!(shown(&back), (vec![group("X", 1, 1), group("Y", 2, 1)], 0));
+
+        // A table that arrives is not the server's: it is removed, at first publication as well.
+        let mut forged: Value = serde_json::from_str(&third).unwrap();
+        forged["origin_starts"] =
+            json!([{"origin": format!("{:032x}", 1), "origin_start": 99, "history": "0123456789abcdef"}]);
+        let forged = forged.to_string();
+        assert_eq!(super::without_table(&third), None);
+        let first: Value = serde_json::from_str(&super::without_table(&forged).unwrap()).unwrap();
+        assert_eq!(first, serde_json::from_str::<Value>(&third).unwrap());
+        let stored = store.clone().unwrap();
+        assert_eq!(
+            merge("run-a", stored.as_bytes(), &forged, Some(true), None).unwrap(),
+            stored
+        );
+        let mut alone = Folder::new(6, 8);
+        let one = alone.start("X", 1);
+        let mut two: Value = serde_json::from_str(&alone.start("X", 2)).unwrap();
+        let plain = two.to_string();
+        two["origin_starts"] =
+            json!([{"origin": format!("{:032x}", 6), "origin_start": 1, "history": "0123456789abcdef"}]);
+        let merged = merge("run-a", one.as_bytes(), &two.to_string(), None, None).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Value>(&merged).unwrap(),
+            serde_json::from_str::<Value>(&plain).unwrap()
+        );
+        // A stored table that is not well formed is read as absent, and replaced when a folder is counted.
+        let mut broken: Value = serde_json::from_str(&stored).unwrap();
+        broken["origin_starts"] = json!([{"origin": "short", "origin_start": 3, "history": "0123456789abcdef"}]);
+        let mended = merge("run-a", broken.to_string().as_bytes(), &third, Some(true), None).unwrap();
+        assert_eq!(
+            record(&mended),
+            json!([{"origin": format!("{:032x}", 1), "origin_start": 3, "history": hash(&third)}])
+        );
+    }
+
+    #[test]
+    fn a_folder_from_a_build_without_the_identity_is_counted_from_its_first_identified_start() {
+        // Its earlier starts reached the server as before. The token arrives with the next start.
+        let mut folder = Folder::new(3, 8);
+        folder.origin = None;
+        folder.start("X", 1);
+        let mut store = Some(folder.start("X", 2));
+        folder.origin = Some(format!("{:032x}", 3));
+        folder.number = 0;
+        let third = folder.start("X", 3);
+        assert_eq!(shown(&deliver(&mut store, &third)), (vec![group("X", 1, 3)], 0));
+        let fourth = folder.start("Y", 4);
+        assert_eq!(
+            shown(&deliver(&mut store, &fourth)),
+            (vec![group("X", 1, 3), group("Y", 4, 1)], 0)
+        );
+        // Earlier starts that never reached the server stay uncounted: only the identified one is new.
+        let mut store = Some(Folder::new(4, 8).start("Z", 1));
+        assert_eq!(
+            shown(&deliver(&mut store, &third)),
+            (vec![group("Z", 1, 1), group("X", 1, 1)], 0)
+        );
+    }
+
+    #[test]
+    fn new_starts_in_groups_a_folder_left_out_add_to_the_count_of_groups_left_out() {
+        // A folder that shows its first and its current group alone records four starts.
+        let history = [("X", 2), ("Y", 3), ("Z", 4), ("X", 5)];
+        // None of them reached the server: both groups it left out are new.
+        let mut folder = Folder::new(2, 1);
+        let mut store = Some(Folder::new(1, 8).start("Z", 1));
+        let mut last = String::new();
+        for (mode, second) in history {
+            last = folder.start(mode, second);
+        }
+        assert_eq!(shown(&last), (vec![group("X", 2, 1), group("X", 5, 1)], 2));
+        assert_eq!(
+            shown(&deliver(&mut store, &last)),
+            (vec![group("Z", 1, 1), group("X", 2, 1), group("X", 5, 1)], 2)
+        );
+        // Two of them reached the server: of the two groups left out, one start is new.
+        let mut folder = Folder::new(2, 1);
+        let mut store = Some(Folder::new(1, 8).start("Z", 1));
+        for (index, (mode, second)) in history.into_iter().enumerate() {
+            last = folder.start(mode, second);
+            if index < 2 {
+                deliver(&mut store, &last);
+            }
+        }
+        assert_eq!(
+            shown(store.as_deref().unwrap()),
+            (vec![group("Z", 1, 1), group("X", 2, 1), group("Y", 3, 1)], 0)
+        );
+        assert_eq!(
+            shown(&deliver(&mut store, &last)),
+            (
+                vec![group("Z", 1, 1), group("X", 2, 1), group("Y", 3, 1), group("X", 5, 1)],
+                1
+            )
+        );
+    }
+
+    #[test]
+    fn starts_left_out_by_a_folder_or_by_the_store_are_never_shown_twice() {
+        use std::collections::BTreeMap;
+        let mut seed = 7_u64;
+        let mut next = |below: u64| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) % below
+        };
+        let modes = ["X", "Y", "Z"];
+        let mut exact = 0;
+        for round in 0..150 {
+            let keep = [1, 2, 8][next(3) as usize];
+            let mut folders = [Folder::new(1, keep), Folder::new(2, keep)];
+            let mut store = None;
+            let mut happened: BTreeMap<&str, u64> = BTreeMap::new();
+            let mut pending: [BTreeMap<&str, u64>; 2] = Default::default();
+            let mut told: BTreeMap<&str, u64> = BTreeMap::new();
+            for second in 1..=4 + next(14) as u8 {
+                let (at, mode) = (next(2) as usize, modes[next(3) as usize]);
+                let document = folders[at].start(mode, second);
+                *happened.entry(mode).or_default() += 1;
+                *pending[at].entry(mode).or_default() += 1;
+                if next(3) == 0 {
+                    continue;
+                }
+                for (mode, starts) in std::mem::take(&mut pending[at]) {
+                    *told.entry(mode).or_default() += starts;
+                }
+                let (groups, left_out) = shown(&deliver(&mut store, &document));
+                let mut seen: BTreeMap<&str, u64> = BTreeMap::new();
+                for (mode, _, starts) in &groups {
+                    *seen.entry(modes.iter().find(|m| *m == mode).unwrap()).or_default() += starts;
+                }
+                for (mode, starts) in &seen {
+                    assert!(
+                        starts <= &told[mode],
+                        "round {round} second {second}: {mode} {groups:?}"
+                    );
+                }
+                let all = seen.values().sum::<u64>() + left_out;
+                assert!(
+                    all <= told.values().sum(),
+                    "round {round} second {second}: {groups:?} {left_out}"
+                );
+                assert!(groups.len() <= 9);
+                // With nothing left out anywhere, the store shows every start it was told of.
+                if left_out == 0 && folders.iter().all(|folder| folder.omitted == 0) {
+                    assert_eq!(seen, told, "round {round} second {second}: {groups:?}");
+                    exact += 1;
+                }
+            }
+        }
+        assert!(exact > 150, "{exact}");
     }
 
     #[test]

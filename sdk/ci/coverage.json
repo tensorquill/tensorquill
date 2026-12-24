@@ -5223,6 +5223,22 @@
       "tests/test_manifest_numerical_settings.py::test_two_long_values_cut_alike_but_of_other_lengths_differ",
       "tests/test_manifest_numerical_settings.py::test_two_real_runs_with_different_settings_differ_in_compare",
       "tests/test_manifest_numerical_settings.py::test_without_torch_imported_the_torch_settings_are_not_read_and_the_environment_still_is",
+      "tests/test_manifest_numerical_settings.py::test_a_manifest_that_could_not_be_written_is_streamed_without_a_start_identity",
+      "tests/test_manifest_start_identity.py::test_each_start_a_folder_records_adds_one_to_its_number_under_one_token",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair0]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair1]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair2]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair3]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair4]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair5]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair6]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair7]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair8]",
+      "tests/test_manifest_start_identity.py::test_a_folder_without_a_well_formed_pair_gets_a_token_at_its_next_start[pair9]",
+      "tests/test_manifest_start_identity.py::test_another_run_s_manifest_at_the_path_gives_no_identity_to_this_one",
+      "tests/test_manifest_start_identity.py::test_the_pair_is_never_trimmed_cut_or_redacted",
+      "tests/test_manifest_start_identity.py::test_a_manifest_without_the_block_has_no_identity_and_a_failed_write_gives_none",
+      "tests/test_manifest_start_identity.py::test_another_rank_s_settings_file_carries_no_identity",
       "tests/test_mcp_answers.py::test_a_compact_files_flags_are_used_only_for_the_rank_it_judged",
       "tests/test_mcp_answers.py::test_an_error_of_the_summary_is_the_tools_failure_and_not_an_answer_without_a_summary",
       "tests/test_mcp_answers.py::test_an_evidence_file_that_does_not_say_its_rank_is_not_taken_on_trust",
@@ -17717,7 +17733,11 @@
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group",
+        "tests/test_server_manifest_restart_merge.py::test_an_identified_folder_is_counted_once_over_starts_the_server_never_saw",
+        "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
+        "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
+        "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once"
       ]
     },
     {
@@ -19866,7 +19886,11 @@
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group",
+        "tests/test_server_manifest_restart_merge.py::test_an_identified_folder_is_counted_once_over_starts_the_server_never_saw",
+        "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
+        "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
+        "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once"
       ]
     },
     {
@@ -21441,7 +21465,11 @@
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
-        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
+        "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group",
+        "tests/test_server_manifest_restart_merge.py::test_an_identified_folder_is_counted_once_over_starts_the_server_never_saw",
+        "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
+        "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
+        "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once"
       ]
     },
     {

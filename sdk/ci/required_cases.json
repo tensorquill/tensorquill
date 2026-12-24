@@ -3165,7 +3165,11 @@
     "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
     "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
     "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
-    "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
+    "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group",
+    "tests/test_server_manifest_restart_merge.py::test_an_identified_folder_is_counted_once_over_starts_the_server_never_saw",
+    "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
+    "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
+    "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once"
   ],
   "trackers": [
     "tests/test_frozen_weights_evidence.py::test_the_tree_before_the_kind_reads_the_new_records_without_failing",

@@ -693,7 +693,10 @@ def test_dataset_reader_plan_reaches_run_detail(tmp_path, monkeypatch):
     assert warning is None and sent == dict(doc, readers={}, omissions_and_redactions={
         "counts": {"setup_fields_omitted": 1}})
     assert mf.write_manifest(tmp_path / "bounded.run.json", oversized)
-    assert json.loads((tmp_path / "bounded.run.json").read_text()) == sent
+    # A fresh path is another folder: it makes a token of its own.
+    written = json.loads((tmp_path / "bounded.run.json").read_text())
+    token = written["numerical_settings"].pop("origin")
+    assert len(token) == 32 and token != sent["numerical_settings"].pop("origin") and written == sent
     assert oversized["readers"] == {"dataset": ["x" * 60000]}
     assert mf.manifest_to_send(dict(doc, future="x" * 60000))[0] is None
     with tensorquill.init(model, run_id="plans", sink=tensorquill.JsonlSink(path), quiet=True,

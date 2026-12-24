@@ -555,6 +555,24 @@ def compact(value):
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode()
 
 
+def start_identity(document):
+    block = document["numerical_settings"]
+    assert len(block["origin"]) == 32 and block["origin_start"] >= 1
+    return {"origin": block["origin"], "origin_start": block["origin_start"]}
+
+
+def marked(document, path):
+    """`document` with the start identity that the run folder's file at `path` carries. A built manifest
+    has none: the file gets it when it is written, and the folder's file is what a run sends."""
+    pair = start_identity(json.loads(path.read_bytes()))
+    return {**document, "numerical_settings": {**document["numerical_settings"], **pair}}
+
+
+def unmarked(document):
+    block = {k: v for k, v in document["numerical_settings"].items() if k not in ("origin", "origin_start")}
+    return {**document, "numerical_settings": block}
+
+
 def build(config, **kwargs):
     return manifest.build_manifest(run_id="bounded", run_id_source="explicit", project="test",
                                    name=kwargs.pop("name", "baseline"), config=config, **kwargs)
@@ -598,7 +616,7 @@ def test_large_subtrees_leave_room_for_scalars_and_each_other(tmp_path):
         assert doc["config"]["lr"] == 0.01 and doc["config"]["seed"] == 17
         path = tmp_path / f"{tag}.run.json"
         assert manifest.write_manifest(path, doc)
-        sent, warning = manifest.manifest_to_send(doc)
+        sent, warning = manifest.manifest_to_send(marked(doc, path))
         assert sent["config"] == {"extra": expected, "note": "ordinary", "lr": 0.01, "seed": 17}
         assert sent["omissions_and_redactions"]["counts"] == {"field_truncated_size_limit": 1}
         assert warning is None and "config_left_out" not in sent
@@ -618,7 +636,7 @@ def test_large_subtrees_leave_room_for_scalars_and_each_other(tmp_path):
         assert doc["config"]["extra"] == integer
         path = tmp_path / f"node-limit-{tail}.run.json"
         assert manifest.write_manifest(path, doc)
-        sent, warning = manifest.manifest_to_send(doc)
+        sent, warning = manifest.manifest_to_send(marked(doc, path))
         assert warning is None and compact(sent) == path.read_bytes()
         assert sent["config"]["extra"] == marker
         assert sent["config"]["lr"] == 0.1 and sent["config"]["seed"] == 17
@@ -811,7 +829,10 @@ def setup_with_history(fill, path, monkeypatch):
         full = path.with_suffix(".full")
         assert manifest.write_manifest(full, doc)
         full.replace(path)
-        assert json.loads(path.read_bytes()) == doc
+        # A fresh path is another folder: it makes a token of its own.
+        written = json.loads(path.read_bytes())
+        assert unmarked(written) == unmarked(doc) and start_identity(written) != start_identity(doc)
+        doc = written
     return doc
 
 
@@ -915,14 +936,14 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
         "sample_paths": ["config.0"], "additional_paths_omitted": 1,
     }
     assert manifest.manifest_to_send(local) == (local, None)
-    assert manifest.manifest_to_send(enriched) == (local, None)
+    assert manifest.manifest_to_send(marked(enriched, path)) == (local, None)
 
     fresh = build({"lr": 0.01, "seed": 17})
     fresh["earlier_attempts"] = [{"attempt": i} for i in range(9)]
     raw = compact(fresh)
     path = tmp_path / "fresh.run.json"
     assert manifest.write_manifest(path, fresh)
-    sent, warning = manifest.manifest_to_send(fresh)
+    sent, warning = manifest.manifest_to_send(marked(fresh, path))
     assert warning is None and path.read_bytes() == compact(sent)
     assert [s["attempt"] for s in sent["earlier_attempts"]] == [0, *range(2, 9)]
     assert sent["earlier_attempts_left_out"] == 1 and compact(fresh) == raw
@@ -933,7 +954,7 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
         path = tmp_path / f"clipped-{kind}.run.json"
         assert manifest.write_manifest(path, fresh)
         raw = path.read_bytes()
-        sent, warning = manifest.manifest_to_send(fresh)
+        sent, warning = manifest.manifest_to_send(marked(fresh, path))
         assert warning is None and raw == compact(sent) == compact(manifest.read_manifest(path))
         assert raw == compact(manifest.manifest_to_send(sent)[0])
         entry = sent["earlier_attempts"][0]["hardware"]["accelerator"]
@@ -949,7 +970,7 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
         raw = compact(fresh)
         path = tmp_path / f"large-{ids}.run.json"
         assert manifest.write_manifest(path, fresh)
-        sent, warning = manifest.manifest_to_send(fresh)
+        sent, warning = manifest.manifest_to_send(marked(fresh, path))
         assert warning is None and sent["config"] == fresh["config"]
         assert compact(fresh) == raw and path.read_bytes() == compact(sent)
         attempts = sent["earlier_attempts"]
@@ -988,7 +1009,7 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
     sent, _ = manifest.manifest_to_send(one_over)
     path = tmp_path / "extension.run.json"
     assert manifest.write_manifest(path, one_over)
-    assert path.read_bytes() == compact(sent)
+    assert path.read_bytes() == compact(manifest.manifest_to_send(marked(one_over, path))[0])
     assert sent["readers"] == doc["readers"] and sent["capture"] == doc["capture"]
     assert sent["config"] == doc["config"] and "config_left_out" not in sent
     ledger = sent["omissions_and_redactions"]
@@ -1003,7 +1024,7 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
     assert compact(doc) == original
     path = tmp_path / "bounded.run.json"
     assert manifest.write_manifest(path, payload)
-    assert path.read_bytes() == compact(sent)
+    assert path.read_bytes() == compact(manifest.manifest_to_send(marked(payload, path))[0])
     assert manifest.manifest_to_send(sent) == (sent, None)
 
     tagged = build({"api_key": "private"}, tags=deque(["x" * 20] * 100))
@@ -1016,7 +1037,8 @@ def test_final_shedding_preserves_counts_and_the_old_config_flag(tmp_path):
     }
     path = tmp_path / "tags.run.json"
     assert manifest.write_manifest(path, payload)
-    assert path.read_bytes() == compact(sent) == compact(manifest.read_manifest(path))
+    filed = compact(manifest.manifest_to_send(marked(payload, path))[0])
+    assert path.read_bytes() == filed == compact(manifest.read_manifest(path))
     assert len(path.read_bytes()) <= 60_000 and tagged["tags_omitted"] == 68
 
     plain = build({"n": "x" * 450})
@@ -1074,6 +1096,10 @@ def test_the_full_bounded_manifest_reaches_the_store_unchanged(toy_moe, tmp_path
             check_limits(doc)
             doc["run_id"] = run_id
             assert manifest.write_manifest(path, doc)
+            # The path held another run's manifest: this run starts there under a token of its own.
+            written = json.loads(path.read_bytes())
+            assert unmarked(written) == unmarked(doc) and start_identity(written) != start_identity(doc)
+            doc = written
             rows = tmp_path / f"{run_id}.rank0.jsonl"
             append(rows, [record(0, run_id=run_id)])
             sender = FlightSender(rows, server.endpoint, run_id, 0, manifest=manifest.read_manifest(path))
@@ -1099,7 +1125,7 @@ def test_the_full_bounded_manifest_reaches_the_store_unchanged(toy_moe, tmp_path
         assert manifest.write_manifest(path, fresh)
         rows = tmp_path / "fresh.rank0.jsonl"
         append(rows, [record(0, run_id="fresh")])
-        sender = FlightSender(rows, server.endpoint, "fresh", 0, manifest=fresh)
+        sender = FlightSender(rows, server.endpoint, "fresh", 0, manifest=marked(fresh, path))
         assert sender.close() is True and compact(fresh) == before
         saved = (store / "runs/fresh/run.json").read_bytes()
         assert saved == path.read_bytes() and b"private-" not in saved

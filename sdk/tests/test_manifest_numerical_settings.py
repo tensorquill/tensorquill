@@ -294,6 +294,26 @@ def test_a_real_init_writes_the_settings_into_the_manifest_beside_the_records(to
     assert session.manifest[KEY] == written[KEY]
 
 
+def test_a_manifest_that_could_not_be_written_is_streamed_without_a_start_identity(toy_moe, tmp_path, monkeypatch):
+    """The start identity belongs to the folder's file. A start whose file could not be written is not one
+    the folder recorded, so the manifest of that start carries none, and the run goes on."""
+    real = mf.process_scratch_path
+
+    def refuse(path, *args, **kwargs):
+        if str(path).endswith(mf.MANIFEST_SUFFIX):
+            raise OSError("no room")
+        return real(path, *args, **kwargs)
+
+    monkeypatch.setattr(mf, "process_scratch_path", refuse)
+    with pytest.warns(Warning, match="could not write the run manifest"):
+        session = _run(toy_moe, tmp_path / "run-1.rank0.jsonl", "run-1")
+    assert not (tmp_path / "run-1.run.json").exists()
+    assert session.manifest[KEY]["starts"] == 1 and "settings" in session.manifest[KEY]
+    assert "origin" not in session.manifest[KEY] and "origin_start" not in session.manifest[KEY]
+    assert mf.manifest_to_send(session.manifest)[0][KEY] == session.manifest[KEY]
+    assert (tmp_path / "run-1.rank0.jsonl").stat().st_size > 0
+
+
 def test_a_run_started_again_with_other_settings_keeps_the_first_starts_beside_the_later(toy_moe, tmp_path,
                                                                                          monkeypatch):
     path = tmp_path / "run-1.rank0.jsonl"
@@ -538,7 +558,7 @@ def test_a_start_whose_settings_were_not_recorded_is_said_and_another_runs_manif
     assert written[KEY]["earlier_starts_not_recorded"] is True and len(written[KEY]["earlier_starts"]) == 1
     # A manifest of another run ID at the path is replaced, not merged.
     written = _start(path, "2026-11-26T12:00:00Z", run_id="other")
-    assert set(written[KEY]) == {"read_at", "read_at_utc", "starts", "settings"}
+    assert set(written[KEY]) == {"read_at", "read_at_utc", "starts", "settings", "origin", "origin_start"}
 
 
 def test_compare_says_when_a_runs_own_starts_differ_and_compares_runs_by_their_latest_start(tmp_path):

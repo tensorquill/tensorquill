@@ -1200,6 +1200,44 @@ def merge_numerical_settings(earlier: Mapping[str, Any], document: Mapping[str, 
     return document
 
 
+_ORIGIN = re.compile("[0-9a-f]{32}")
+
+
+def _origin_of(block: Any) -> dict[str, Any]:
+    """The start identity on a numerical settings block, or nothing when the pair is not well formed:
+    `origin`, 32 lowercase hexadecimal characters, and `origin_start`, an integer of at least 1."""
+    if not isinstance(block, Mapping):
+        return {}
+    token, number = block.get("origin"), block.get("origin_start")
+    if type(token) is str and _ORIGIN.fullmatch(token) and type(number) is int and number >= 1:
+        return {"origin": token, "origin_start": number}
+    return {}
+
+
+def _mark_start(earlier: Any, document: dict[str, Any]) -> None:
+    """Put the identity of the start that `document` records on its numerical settings block, so a
+    server can tell which starts of this folder it has already counted. `origin` is a random token
+    the folder makes at its first recorded start (`secrets.token_hex(16)`, never derived from the
+    host, the path, the process, the time or the run ID) and keeps from then on. `origin_start` is 1
+    at that start and one more at each later start the folder records. `earlier` is the manifest the
+    folder holds: one of another run, or without a well-formed pair (a folder written before the
+    pair existed), gets a new token and starts at 1. A document without the block gets nothing.
+    Never raises: a start that cannot be marked is written without the pair."""
+    try:
+        block = document.get(NUMERICAL_SETTINGS_KEY)
+        if not isinstance(block, dict):
+            return
+        before = {}
+        if isinstance(earlier, Mapping) and earlier.get("run_id") == document.get("run_id"):
+            before = _origin_of(earlier.get(NUMERICAL_SETTINGS_KEY))
+        document[NUMERICAL_SETTINGS_KEY] = {
+            **{k: v for k, v in block.items() if k not in ("origin", "origin_start")},
+            "origin": before.get("origin") or secrets.token_hex(16),
+            "origin_start": before.get("origin_start", 0) + 1}
+    except Exception:  # noqa: BLE001  nothing here may stop a run
+        pass
+
+
 _SETUP_FIELDS = ("readers", "capture", "numerical_settings", "hardware", "earlier_attempts", "sdk_version",
                  "torch_version", "python_version", "run_id_source", "versions", "git", "distributed")
 
@@ -1397,7 +1435,7 @@ def _bound_setup(document: dict[str, Any]) -> dict[str, Any]:
             block["earlier_starts"] = [_bounded_start(s) for s in block["earlier_starts"] if isinstance(s, dict)]
         _trim_history(block, "earlier_starts", NUMERICAL_SETTINGS_MAX_BYTES)
         if _block_bytes(block) > NUMERICAL_SETTINGS_MAX_BYTES:
-            block = {"read_at": "init", "not_read": "settings exceeded the manifest size limit"}
+            block = {"read_at": "init", "not_read": "settings exceeded the manifest size limit", **_origin_of(block)}
             omitted += 1
         document[NUMERICAL_SETTINGS_KEY] = block
     omitted += _trim_history(document, "earlier_attempts", _ATTEMPT_BYTES)
@@ -1869,6 +1907,7 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         if document is None:
             _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=4)
             return False
+        _mark_start(earlier, document)
         if earlier and earlier.get("run_id") == document.get("run_id"):
             document = _restart(_bound_setup(earlier), document)
         path.parent.mkdir(parents=True, exist_ok=True)

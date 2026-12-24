@@ -47,6 +47,15 @@ steps. Each rank's folder also holds `incidents.json` (the rank's report from th
 `attempts.json` (the order of attempts that decides which one owns the rank after a restart).
 The run's `watchdog.json` says whether each rank is making progress ("Rank states").
 
+The run's `run.json` is the manifest rank 0 sent, merged across restarts and run folders
+([how](../sdk/README.md#projects-run-names-and-comparing-runs)). A run folder marks its numerical
+settings with a random token and the number of its start (`origin`, `origin_start`). The server
+counts each folder's starts once: in `origin_starts` it keeps, for at most 16 folders, the token,
+the highest start number counted (`origin_start`) and a short hash of the settings block counted at
+that number (`history`). While the stored settings are one folder's own block, the two keys in it
+are that record and no `origin_starts` is written. Only the server writes `origin_starts`: one that
+arrives in a manifest is dropped, and no size limit removes it.
+
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their
 relative order. To place a new prefix before a known session, the folder reader or SDK may scan

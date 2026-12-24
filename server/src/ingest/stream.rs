@@ -591,7 +591,11 @@ impl Ingest {
             });
             std::borrow::Cow::Owned(next)
         } else {
-            clean
+            // Only the server writes the table of counted starts.
+            match crate::manifest::restart::without_table(&clean) {
+                Some(own) => std::borrow::Cow::Owned(own),
+                None => clean,
+            }
         };
         // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
         let copy = Reservation::take(&self.used, clean.len());

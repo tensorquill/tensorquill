@@ -207,9 +207,12 @@ def test_a_path_run_id_and_the_equal_string_give_the_same_capture(tmp_path, monk
         end = json.loads((out / "same.rank0.end.json").read_text())
         # The file's size, which follows the length of the time fields' text: checked against the file, not compared.
         assert end.pop("records_bytes") == (out / "same.rank0.jsonl").stat().st_size
+        document = json.loads((out / "same.run.json").read_text())
+        # Each run folder makes its own random token.
+        assert len(document["numerical_settings"].pop("origin")) == 32
         captured[kind] = (
             _files(out),
-            _untimed(json.loads((out / "same.run.json").read_text())),
+            _untimed(document),
             _untimed(_records(out / "same.rank0.jsonl")),
             _untimed(end),
             (session.run.run_id, type(session.run.run_id), session.run.source),
