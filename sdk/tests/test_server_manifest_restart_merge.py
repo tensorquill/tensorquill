@@ -173,3 +173,36 @@ def test_a_group_the_sender_left_out_is_counted_once_on_every_delivery(tmp_path)
         assert _deliver(server, store, tmp_path / "rows-5", run_id, 401, events[3], replay=True) == stored
     finally:
         assert server.terminate() == 0
+
+
+def test_a_group_the_store_shows_is_matched_whichever_folder_sent_last(tmp_path):
+    """Two folders take turns and leave nothing out. What the server remembers of the last sender is the
+    reading of an earlier group, so it proves no start of the current one, and the next sender's groups are
+    the ones the store already shows."""
+    store, run_id = tmp_path / "store", "turns"
+    # Each start: its folder, its settings, whether it is sent, and whether the server restarts first.
+    history = (("b", "Y", True, False), ("b", "X", True, False), ("a", "Y", False, False),
+               ("b", "X", True, False), ("a", "X", True, False), ("a", "X", False, False),
+               ("b", "X", True, True), ("a", "Z", True, False))
+    attempts = (910, 132, 577, 244, 803, 361, 695, 428)
+    shown = []
+    server = _server(store)
+    try:
+        for index, (folder, value, live, cold) in enumerate(history):
+            document = _folder_manifest(tmp_path / folder, run_id, [(value, index + 1)], keys=1)
+            if cold:
+                assert server.terminate() == 0
+                server = _server(store)
+            if live:
+                stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempts[index], document)
+                shown.append(_groups(json.loads(stored[2])))
+        assert shown[-2] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 1)], 0)
+        assert shown[-1] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2), ("Z", 8, 1)], 0)
+        assert _deliver(server, store, tmp_path / "rows-warm", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
+    finally:
+        assert server.terminate() == 0

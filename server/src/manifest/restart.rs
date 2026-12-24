@@ -533,7 +533,14 @@ impl History {
                         Position::Gap if differs(group, beside(&held, i, &self.entries, None)) => (count, 0),
                         Position::Held(a) if matches[a] => {
                             let old = &self.entries[a];
-                            let previous = local.filter(|_| Some(i) == current);
+                            // A cached reading that an earlier group with these settings shows
+                            // is that group's, and says nothing about the current one.
+                            let known = |g: &LocalGroup| {
+                                self.entries[..a]
+                                    .iter()
+                                    .any(|e| same_settings(e, old) && read_at(e) == Some(g.first))
+                            };
+                            let previous = local.filter(|g| Some(i) == current && !known(g));
                             let needed = merged_count(old, group, 0, previous, false);
                             let extra = needed.saturating_sub(start_count(old));
                             (count.saturating_sub(extra), usize::from(!distinct_readings(old, group)))
@@ -1990,6 +1997,52 @@ mod tests {
         let merged = merge("run-a", held.as_bytes(), reordered, Some(true), None).unwrap();
         let value: Value = serde_json::from_str(&merged).unwrap();
         assert_eq!(value["numerical_settings"]["starts"], 3);
+    }
+
+    #[test]
+    fn a_cached_reading_that_an_earlier_group_shows_proves_no_start_of_the_current_group() {
+        let doc = |groups: &[(&str, u8, u64)]| {
+            let mut blocks: Vec<Value> = groups
+                .iter()
+                .map(|&(mode, second, starts)| {
+                    json!({"read_at_utc":format!("2026-01-01T00:00:{second:02}Z"), "starts":starts,
+                        "settings":{"mode":{"value":mode}}})
+                })
+                .collect();
+            let mut block = blocks.pop().unwrap();
+            if !blocks.is_empty() {
+                block["earlier_starts"] = json!(blocks);
+            }
+            json!({"run_id":"run-a","numerical_settings":block}).to_string()
+        };
+        let facts = |text: &str| serde_json::from_str::<Value>(text).unwrap();
+        // Two folders, each start at its own second, nothing left out. The last sender's current
+        // group is the earlier X the store shows. The next sender's Y and X are shown as well.
+        let held = doc(&[("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 1)]);
+        let last = doc(&[("Y", 1, 1), ("X", 2, 3)]);
+        let incoming = doc(&[("Y", 3, 1), ("X", 5, 2), ("Z", 8, 1)]);
+        let expected = doc(&[("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2), ("Z", 8, 1)]);
+        for cached in [super::LocalGroup::read(&last), None] {
+            let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), cached).unwrap();
+            assert_eq!(facts(&merged), facts(&expected));
+            // The same sender again, with the server's memory of it and after a restart.
+            for (changed, local) in [
+                (Some(false), super::LocalGroup::read(&incoming)),
+                (Some(false), None),
+                (None, None),
+            ] {
+                assert_eq!(
+                    merge("run-a", merged.as_bytes(), &incoming, changed, local).unwrap(),
+                    merged
+                );
+            }
+        }
+        // A cached reading that no earlier group shows is another folder's start of the current group.
+        let held = doc(&[("X", 5, 2)]);
+        let last = super::LocalGroup::read(&doc(&[("X", 7, 1)]));
+        let incoming = doc(&[("X", 5, 2), ("Z", 9, 1)]);
+        let merged = merge("run-a", held.as_bytes(), &incoming, Some(true), last).unwrap();
+        assert_eq!(facts(&merged), facts(&doc(&[("X", 5, 3), ("Z", 9, 1)])));
     }
 
     #[test]

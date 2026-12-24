@@ -17716,6 +17716,7 @@
         "tests/test_provenance.py::test_local_and_streamed_provenance_agree_on_the_same_two_runs",
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
+        "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
         "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
       ]
     },
@@ -19864,6 +19865,7 @@
         "tests/test_provenance.py::test_local_and_streamed_provenance_agree_on_the_same_two_runs",
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
+        "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
         "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
       ]
     },
@@ -21438,6 +21440,7 @@
         "tests/test_provenance.py::test_local_and_streamed_provenance_agree_on_the_same_two_runs",
         "tests/test_server_manifest_restart_merge.py::test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup",
         "tests/test_server_manifest_restart_merge.py::test_a_group_the_sender_left_out_is_counted_once_on_every_delivery",
+        "tests/test_server_manifest_restart_merge.py::test_a_group_the_store_shows_is_matched_whichever_folder_sent_last",
         "tests/test_server_manifest_restart_merge.py::test_a_start_after_a_bare_omission_count_joins_the_current_group"
       ]
     },
