@@ -480,12 +480,13 @@ def _count_feeds(monkeypatch, judge, counted: dict[str, int]) -> None:
     states = {name: value for name, value in vars(judge).items() if hasattr(type(value), "feed")}
     by_class = {type(state): name for name, state in states.items()}
     assert len(by_class) == len(states), "one state a class"
-    by_class[ev._Said] = "said"  # the four not_checked entries said once, four states of one class
+    by_class[ev._Said] = "said"  # Each not_checked field has its own state of this class.
 
     for cls, name in by_class.items():
         def counting(self, records, _feed=cls.feed, _name=name):
             records = list(records)
-            counted[_name] = counted.get(_name, 0) + len(records)
+            key = f"said.{self.field}" if _name == "said" else _name
+            counted[key] = counted.get(key, 0) + len(records)
             return _feed(self, records)
 
         monkeypatch.setattr(cls, "feed", counting)
@@ -498,10 +499,12 @@ def test_a_feed_hands_every_state_only_its_new_records(monkeypatch):
     _count_feeds(monkeypatch, judge, fed)
     judge.feed([_record(s) for s in range(300, 350)])
     judge.evidence()
-    assert len(fed) >= 25, fed
-    assert {name: n for name, n in fed.items() if name not in (*SAMPLE_STATES, "said")} == {
-        name: 50 for name in fed if name not in (*SAMPLE_STATES, "said")}
-    assert fed["said"] == 4 * 50
+    said = {name for name in fed if name.startswith("said.")}
+    assert said == {"said.moe_refused", "said.update_not_read", "said.grads_not_read",
+                    "said.weights_not_read", "said.layers_not_read"}
+    assert len(fed.keys() - said) >= 24, fed
+    assert {name: n for name, n in fed.items() if name not in SAMPLE_STATES} == {
+        name: 50 for name in fed if name not in SAMPLE_STATES}
     assert all(fed[name] == 100 for name in SAMPLE_STATES)
 
 
