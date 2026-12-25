@@ -18058,7 +18058,10 @@
       "tests/test_stored_judgment_report.py::test_a_rank_s_folder_of_a_store_carries_the_rank_in_the_report_s_name[prefix-one_rank]",
       "tests/test_stored_judgment_report.py::test_a_rank_s_folder_of_a_store_carries_the_rank_in_the_report_s_name[prefix-size_unknown]",
       "tests/test_stored_judgment_report.py::test_a_rank_s_folder_of_a_store_carries_the_rank_in_the_report_s_name[prefix-two_ranks]",
-      "tests/test_stored_judgment_report.py::test_two_ranks_folders_and_the_run_s_folder_are_reported_side_by_side"
+      "tests/test_stored_judgment_report.py::test_two_ranks_folders_and_the_run_s_folder_are_reported_side_by_side",
+      "tests/test_stored_judgment_report.py::test_recompute_names_an_incident_of_a_rank_started_three_times_in_the_attempt_the_judge_named[numbered_against_order]",
+      "tests/test_stored_judgment_report.py::test_recompute_names_an_incident_of_a_rank_started_three_times_in_the_attempt_the_judge_named[numbered_in_order]",
+      "tests/test_stored_judgment_report.py::test_recompute_still_lists_an_incident_the_stored_report_holds_alone"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

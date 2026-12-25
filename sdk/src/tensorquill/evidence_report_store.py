@@ -206,10 +206,12 @@ def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[st
 
 
 def _recompute_rank(rank: int, folder: Path) -> dict[str, Any]:
-    """One rank's parts judged here, as the report of a records file judges a rank's records."""
+    """One rank's parts judged here, as the report of a records file judges a rank's records: every attempt's rows,
+    rolled back or not, in the rank's stored order of attempts (`load_records` with `all_attempts`, which reads the
+    parts in the order the judge reads them), so that each incident is named in the attempt the judge named it in."""
     from . import evidence_report_runs as _ev_report_runs
 
-    every = _ev_records.load_records(folder, rank=rank, scalars=True)
+    every = _ev_records.load_records(folder, rank=rank, all_attempts=True, scalars=True)
     training, _ = _ev_records.set_apart_scalars(every)
     evidence, judge = _ev_report._judged(training, rank=rank, path=None, end=None, run_manifest=None)
     return {"evidence": evidence, "parts": _ev_report_runs._rank_parts(rank, every, training, judge, 0),

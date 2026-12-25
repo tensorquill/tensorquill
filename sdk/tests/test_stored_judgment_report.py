@@ -457,6 +457,66 @@ def test_recompute_says_a_stored_report_judged_under_other_thresholds(tmp_path):
     assert compared[0]["same"] == [{"kind": "non_finite", "step": 12460, "attempt": A2}]
 
 
+def _three_starts(tmp_path, numbers, planted=()):
+    """One rank started three times, its attempts numbered `numbers` in the order they ran (`attempts.json` says
+    that order). The first runs steps 0 to 59 with a learning rate of 1e-4 at step 0 and 1e-3 after; the second
+    resumes at 40 with 1e-4, the first rate again, and stops after 49; the third resumes at 40 with 1e-4 too and
+    runs to 59. Read as the judge reads them, every attempt's rows: the second attempt's rate at 40 differs from
+    the first attempt's at 40, one `resume_lr_change` at step 40 named in the second attempt; the third's equals the
+    second's at 40, nothing. The stored report is judged so through the third attempt's step 59, with the incidents
+    `planted` added to it alone. Every attempt's rows are real parts."""
+    first, second, third = numbers
+    run = "three-starts"
+
+    def lr_rows(attempt, start, last, lr):
+        return [{"schema_version": 1, "run_id": run, "rank": 0, "attempt": attempt, "step": step, "ts": 1.0 + step,
+                 "grad_norm": 1.0, "lr": [1e-4 if step == 0 else lr]} for step in range(start, last + 1)]
+
+    by_attempt = [(first, lr_rows(first, 0, 59, 1e-3)), (second, lr_rows(second, 40, 49, 1e-4)),
+                  (third, lr_rows(third, 40, 59, 1e-4))]
+    report = stored_report([r for _, rs in by_attempt for r in rs], attempt=third, last_step=59)
+    report["incidents"] += [dict(i) for i in planted]
+    folder = run_folder(tmp_path, run, [finished(0, third, 59)])
+    rank_folder(folder, 0, [(a, rs[0]["step"], rs[-1]["step"]) for a, rs in by_attempt], report, order=numbers)
+    _write_parts(folder / "rank=0", by_attempt)
+    return folder
+
+
+@pytest.mark.parametrize("numbers", [(A1, A2, A2 + 3_600_000), (A2 + 3_600_000, A2, A1)],
+                         ids=["numbered_in_order", "numbered_against_order"])
+def test_recompute_names_an_incident_of_a_rank_started_three_times_in_the_attempt_the_judge_named(tmp_path, numbers):
+    pytest.importorskip("pyarrow")
+    first, second, third = numbers
+    folder = _three_starts(tmp_path, numbers)
+    stored = json.loads((folder / "rank=0" / "incidents.json").read_text(encoding="utf-8"))
+    assert [(i["kind"], i["step"], i["attempt"]) for i in stored["incidents"]] == [("resume_lr_change", 40, second)]
+    report, _ = store_report._store_document(folder, generated_at_utc=NOW, recompute=True)
+    assert [(i["kind"], i["step"], i["attempt"]) for i in report["incidents"]] == [("resume_lr_change", 40, second)]
+    assert report["recompute"] == [{"rank": 0, "compared_through": {"attempt": third, "step": 59},
+                                    "same": [{"kind": "resume_lr_change", "step": 40, "attempt": second}],
+                                    "only_stored": [], "only_recomputed": [], "thresholds_match": True}]
+    assert [(a["attempt"], a["first_step"], a["last_step"], a["status"], a.get("superseded_from_step"),
+             a.get("superseded_rows")) for a in report["attempts"]] == [
+        (first, 0, 59, "superseded_from_step", 40, 20), (second, 40, 49, "superseded_from_step", 40, 10),
+        (third, 40, 59, "active", None, None)]
+    [entry] = report["progress"]["ranks"]
+    assert place(entry["judged_place"]) == place(entry["stored_place"]) == (third, 59)
+    assert entry["current"] is True and entry["unjudged_steps"] == 0
+    text = rep._markdown(report)
+    assert "only stored: none · only judged here: none" in text
+
+
+def test_recompute_still_lists_an_incident_the_stored_report_holds_alone(tmp_path):
+    pytest.importorskip("pyarrow")
+    folder = _three_starts(tmp_path, (A1, A2, A2 + 3_600_000),
+                           planted=[{"kind": "non_finite", "class": "corruption", "step": 45, "attempt": A2}])
+    report, _ = store_report._store_document(folder, generated_at_utc=NOW, recompute=True)
+    [compared] = report["recompute"]
+    assert compared["same"] == [{"kind": "resume_lr_change", "step": 40, "attempt": A2}]
+    assert compared["only_stored"] == [{"kind": "non_finite", "step": 45, "attempt": A2}]
+    assert compared["only_recomputed"] == []
+
+
 def test_recompute_without_pyarrow_is_refused_before_anything_is_read(tmp_path, monkeypatch, no_pyarrow):
     folder = make_case(tmp_path, "current")
     monkeypatch.setattr(store_report, "_one_reading", lambda *a, **k: pytest.fail("read"))
