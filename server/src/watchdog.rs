@@ -40,8 +40,18 @@
 //! world size is the one the newest attempt says, by when the server first saw it, and the ranks
 //! of an earlier, larger job past it are neither listed nor waited for (since Dec 22, 2026; until
 //! then the largest size any rank last said stood, and a job started again with fewer ranks read
-//! degraded, and stalled at its end, for the ranks it no longer had). Where the newest attempt
-//! says none, the largest stands. The size a status gives stands for every attempt first seen before
+//! degraded, and stalled at its end, for the ranks it no longer had). A rank of the larger job whose
+//! rows were read beside the newer job's run manifest says the newer size too; it is told by attempt
+//! numbers alone, as one whose number is nearer to an attempt the newer job replaced than to every
+//! attempt of the newer job, and never by this server's clock (since Dec 25, 2026; until then the
+//! server's first sight of it was compared with the newest attempt's number, and senders' clocks
+//! ahead of the server's kept such ranks in the smaller job, which read stalled). Where the numbers
+//! cannot tell, the rank is judged: a false alarm, never a rank of the running job left out. Two
+//! such false alarms stay: numbers given by hand one per rank, and a killed rank whose clock ran
+//! ahead of the restarted ranks' by about half the time between the jobs or more. Run on Dec 25,
+//! 2026 with a debug build on macOS, records folders read and sent, senders' clocks from a day
+//! behind the server's to a day ahead (`status.rs`, `left_behind`, has the cases). Where the newest
+//! attempt says none, the largest stands. The size a status gives stands for every attempt first seen before
 //! it was written: a run taken up from it (a restart, or a run let go of that comes back) is not
 //! judged by a rank of the larger job that sends its last rows or a beat only then. The thresholds are not
 //! calibrated: set `--silent-seconds` above the longest evaluation or checkpoint pause.

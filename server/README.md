@@ -103,6 +103,20 @@ status names at most the lowest 1,000 missing ranks in `missing_ranks` and count
 An earlier job's clean close cannot finish a missing rank. A smaller job can still show an incident
 from a rank it no longer needs if that rank's stored report is current.
 
+When the files of both jobs are read from one records folder, or sent from it, after the smaller
+job began, the larger job's ranks say the smaller job's size too, from the folder's one run
+manifest. They are told by their attempt numbers, the times their sessions began: a rank whose
+number is nearer to a session the smaller job replaced than to every session of the smaller job is
+left out. The server's clock is never compared with those numbers, so a training host whose clock is
+ahead of the server's, or behind it, changes nothing (until Dec 25, 2026 a clock ahead could make a
+finished run read stalled). Where the numbers cannot tell, the rank is watched, which is a false
+alarm and never a rank of the running job left out: numbers given by hand that do not follow the
+sessions' starts, and a killed rank whose host's clock ran ahead of the restarted ranks' by about
+half the time between the two jobs or more, still make a finished run read stalled. This was run on
+Dec 25, 2026 with a debug build of the server on macOS, on folders read with `--records` and sent
+with `python -m tensorquill send`, with training clocks from a day behind the server's to a day
+ahead of it.
+
 Each `restart` entry in `watchdog.json` can include `declared_size` for a size reported before the
 first step and `previous_job` for a rank retained from the previous job. A heartbeat can announce a
 new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined

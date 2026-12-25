@@ -55,18 +55,17 @@ fn judged<'a>(
     now: Instant,
     config: &WatchdogConfig,
 ) -> (Option<i32>, Vec<(i32, &'a Progress)>) {
-    let retry = started_again(members);
-    let again = retry.map(|(p, replaced)| (p.owner(), replaced));
+    let job = started_again(members);
     // A clean end of the job that was replaced cannot finish even an in-range rank of this one.
     // After a restart an omitted rank can come back from its stored parts or beat file, without its close.
     let written = members.iter().map(|(_, p)| p.status_ms).max().unwrap_or(0);
     let prior_close = |p: &Progress| {
-        (p.stream == Stream::Finished && p.previous_job(latest)) || (p.omitted_at(written) && retry.is_some())
+        (p.stream == Stream::Finished && p.previous_job(latest)) || (p.omitted_at(written) && !job.is_empty())
     };
     let newest = members
         .iter()
         .filter(|(_, p)| !prior_close(p))
-        .filter(|(_, p)| !left_behind(p, again))
+        .filter(|(_, p)| !left_behind(p, &job))
         .filter_map(|(rank, p)| Some(((p.owner_first_seen_ms(), p.declared_size()?, *rank), p)))
         .max_by_key(|(key, _)| *key);
     if let Some(((seen, Some(size), rank), declaring)) = newest {
@@ -85,7 +84,7 @@ fn judged<'a>(
                             && p.owner() != declaring.owner()
                             && declaring.order.entries.len() > 1
                             && !p.beat_fresh(now, config));
-                let left = left_behind(p, again);
+                let left = left_behind(p, &job);
                 previous_beat
                     || p.declared_size().flatten().is_some_and(|own| rank < own || left)
                     || p.status_ms == 0 && (left || (1..before).contains(&p.owner_first_seen_ms()))
@@ -103,32 +102,46 @@ fn judged<'a>(
     )
 }
 
-/// The attempt of the run that was started again last, and the one it replaced, on a rank its own size covers. A world
-/// of one does not count: processes that share no process group each say it, and one of them started again alone leaves
-/// the same files as a larger job started again on one rank. The others may be training, so they are judged.
-fn started_again<'a>(members: &[(i32, &'a Progress)]) -> Option<(&'a Progress, i64)> {
-    let covered = members
+/// The job the run was started again as, in attempt numbers: for every rank its own size covers, a size over one, whose
+/// order holds an attempt before the one that owns it, the attempt that owns it and the one it replaced, whichever of
+/// those ranks the server saw first or last. A world of one does not count: processes that share no process group each
+/// say it, and one of them started again alone leaves the same files as a larger job started again on one rank. The
+/// others may be training, so they are judged. Empty when no rank was started again.
+fn started_again(members: &[(i32, &Progress)]) -> Vec<(i64, i64)> {
+    members
         .iter()
-        .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| own > 1 && *rank < own));
-    covered
+        .filter(|(rank, p)| p.declared_size().flatten().is_some_and(|own| own > 1 && *rank < own))
         .filter_map(|(_, p)| match p.order.entries.as_slice() {
-            [.., replaced, newest] => Some(((newest.first_seen_ms, newest.attempt), *p, replaced.attempt)),
+            [.., replaced, newest] => Some((newest.attempt, replaced.attempt)),
             _ => None,
         })
-        .max_by_key(|(key, _, _)| *key)
-        .map(|(_, newest, replaced)| (newest, replaced))
+        .collect()
 }
 
-/// Whether a rank is one of the job before the run was started again (`again`, [`started_again`]), read only after that:
-/// the files of both jobs come from one folder then, whose one run manifest is the newer job's, so the rank's batches say
-/// the newer job's size and not its own. An attempt's number is the time its session began, in Unix milliseconds, and
-/// the ranks of one job begin together: the rank's began nearer to the attempt that was replaced than to the newest, and
-/// the server first saw it after the newest had begun. One seen before that is judged by what it said then.
-fn left_behind(p: &Progress, again: Option<(i64, i64)>) -> bool {
-    let (Some((newest, replaced)), Some(own)) = (again, p.order.entries.last()) else {
+/// Whether a rank is one of the job before the run was started again (`job`, [`started_again`]), read only after that:
+/// the files of both jobs come from one folder then, whose one run manifest is the newer job's, so the rank's batches
+/// say the newer job's size and not its own. An attempt's number is the time its session began, in Unix milliseconds by
+/// its sender's clock, and the ranks of one job begin together: the rank is one of the earlier job when the attempt
+/// that owns it is nearer to one of the attempts the newer job replaced than to every attempt of the newer job. Attempt
+/// numbers are compared only with attempt numbers, and no time of the server's is: until Dec 25, 2026 the server's
+/// first sight of the rank was compared with the newest attempt's number, so on senders' clocks ahead of the server's
+/// by more than the time from the newer job's start to that first sight the killed job's ranks were judged with it (a
+/// finished run read stalled), and which restarted rank the server saw last could decide it. Where the numbers cannot
+/// tell (as near to both, or nearer the newer job's), the rank is judged: the mistake made there is a false alarm, not
+/// a rank of the running job left out. It is made for numbers given by hand that do not follow the sessions' starts
+/// (the killed job's sessions numbered 1 to 4 by rank and the newer job's 5 and 6: rank 3's 4 is nearer 5 than 2), and
+/// for a killed rank whose sender's clock ran ahead of the restarted ranks' by about half the time between the two jobs
+/// or more. Run on Dec 25, 2026 with a debug build of this server on macOS, reading records folders: senders' clocks 1
+/// s, 60 s, an hour and a day ahead of the server's and behind it, senders of one job as far apart, a job of two grown
+/// to four, a server that watched the earlier job live and one started again between the jobs; and sending the folder
+/// with `python -m tensorquill send`, at 1 s, 60 s and an hour ahead and 60 s and a day behind.
+fn left_behind(p: &Progress, job: &[(i64, i64)]) -> bool {
+    let Some(own) = p.order.entries.last() else {
         return false;
     };
-    own.first_seen_ms >= newest && own.attempt.abs_diff(replaced) < own.attempt.abs_diff(newest)
+    let replaced = job.iter().map(|(_, replaced)| own.attempt.abs_diff(*replaced)).min();
+    let newest = job.iter().map(|(newest, _)| own.attempt.abs_diff(*newest)).min();
+    replaced.zip(newest).is_some_and(|(replaced, newest)| replaced < newest)
 }
 
 /// The status document of one run. Pure, so tests can give it any clock.

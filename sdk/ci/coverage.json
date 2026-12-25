@@ -18138,8 +18138,6 @@
       "tests/test_store_named_through_parent_folder.py::test_a_store_whose_parent_folder_is_reached_through_a_link_is_refused",
       "tests/test_cross_rank_object_keys.py::test_a_key_nested_too_deep_for_the_status_is_refused_by_name",
       "tests/test_part_column_of_another_type.py::test_the_command_line_names_the_part_and_the_column[probe_json as a number]",
-      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[records]",
-      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[send]",
       "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[records]",
       "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[send]",
       "tests/test_records_folder_unread_first_lines.py::test_lines_of_an_unread_version_do_not_hold_up_the_lines_after_them[5-None]",
@@ -18266,7 +18264,13 @@
       "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
       "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
       "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
-      "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
+      "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-records]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-send]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
     ]
   },
   "exceptions": [
@@ -20297,8 +20301,6 @@
         "tests/test_store_named_through_parent_folder.py::test_a_store_whose_parent_folder_is_reached_through_a_link_is_refused",
         "tests/test_cross_rank_object_keys.py::test_a_key_nested_too_deep_for_the_status_is_refused_by_name",
         "tests/test_part_column_of_another_type.py::test_the_command_line_names_the_part_and_the_column[probe_json as a number]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[send]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[records]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[send]",
         "tests/test_records_folder_unread_first_lines.py::test_lines_of_an_unread_version_do_not_hold_up_the_lines_after_them[5-None]",
@@ -20420,7 +20422,13 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
         "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
-        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
       ]
     },
     {
@@ -22315,8 +22323,6 @@
         "tests/test_store_named_through_parent_folder.py::test_a_store_whose_parent_folder_is_reached_through_a_link_is_refused",
         "tests/test_cross_rank_object_keys.py::test_a_key_nested_too_deep_for_the_status_is_refused_by_name",
         "tests/test_part_column_of_another_type.py::test_the_command_line_names_the_part_and_the_column[probe_json as a number]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[send]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[records]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[send]",
         "tests/test_records_folder_unread_first_lines.py::test_lines_of_an_unread_version_do_not_hold_up_the_lines_after_them[5-None]",
@@ -22438,7 +22444,13 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
         "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
-        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
       ]
     },
     {
@@ -23776,8 +23788,6 @@
         "tests/test_store_named_through_parent_folder.py::test_a_store_whose_parent_folder_is_reached_through_a_link_is_refused",
         "tests/test_cross_rank_object_keys.py::test_a_key_nested_too_deep_for_the_status_is_refused_by_name",
         "tests/test_part_column_of_another_type.py::test_the_command_line_names_the_part_and_the_column[probe_json as a number]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[send]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[records]",
         "tests/test_records_folder_sessions.py::test_the_last_lines_of_a_larger_job_read_after_the_smaller_one_began_do_not_hold_the_run[send]",
         "tests/test_records_folder_unread_first_lines.py::test_lines_of_an_unread_version_do_not_hold_up_the_lines_after_them[5-None]",
@@ -23899,7 +23909,13 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
         "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
-        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_ahead-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
       ]
     },
     {

@@ -1084,3 +1084,219 @@ fn processes_of_one_that_log_a_scalar_and_die_before_a_step_are_a_stall() {
         .collect();
     assert_eq!(json!(named), json!([["job_stalled", [1, 2, 3]]]), "{done}");
 }
+
+const HOUR: i64 = 3_600_000;
+const DAY: i64 = 86_400_000;
+
+/// The files of a job of four, killed, whose sessions began at `first`, and of the job started again under its run ID at
+/// `second` (attempt numbers, the senders' clocks), whose first `again` ranks closed, all read at 1 s, rank by rank in
+/// `ranks`, the first at `read` by the server's clock and each next 10 ms later. The folder holds one run manifest, the
+/// newer job's, so every rank's batches say its `world`.
+fn read_after_both_at(
+    t0: Instant,
+    ranks: [i32; 4],
+    world: i32,
+    again: i32,
+    first: [i64; 4],
+    second: [i64; 4],
+    read: i64,
+) -> Watchdog {
+    let dog = Watchdog::new(config());
+    for (place, rank) in (0i64..).zip(ranks) {
+        let seen = read + 10 * place;
+        let of = usize::try_from(rank).unwrap();
+        steps(&dog, rank, first[of], seen, Some(world), at(t0, 1));
+        dog.stream_ended(&key(rank), false, at(t0, 1));
+        if rank < again {
+            steps(&dog, rank, second[of], seen + 1, Some(world), at(t0, 1));
+            dog.stream_ended(&key(rank), true, at(t0, 2));
+        }
+    }
+    dog
+}
+
+fn moved(times: [i64; 4], by: [i64; 4]) -> [i64; 4] {
+    [0, 1, 2, 3].map(|rank| times[rank] + by[rank])
+}
+
+/// Every rank's clock `ahead` of the server's: the files of both jobs are read 30 s after the newer job began by the
+/// server's clock, which is before its attempt numbers when the senders' clock is ahead by more.
+#[test]
+fn a_smaller_job_read_after_both_is_judged_by_its_own_size_on_a_senders_clock_an_hour_ahead() {
+    let t0 = Instant::now();
+    for ahead in [HOUR, DAY, -HOUR, -DAY, 0] {
+        for ranks in [[0, 1, 2, 3], [3, 2, 1, 0]] {
+            let by = [ahead; 4];
+            let dog = read_after_both_at(t0, ranks, 2, 2, moved(FIRST, by), moved(SECOND, by), SECOND[0] + 30_000);
+            assert_eq!(
+                read(&status(&dog, at(t0, 1000))),
+                json!(["finished", 2, [0, 1], []]),
+                "senders' clock {ahead} ms ahead, ranks read in the order {ranks:?}"
+            );
+        }
+    }
+}
+
+/// The killed job's ranks are read half a second after the newer job began, by the server's clock, on a senders' clock a
+/// second ahead of it, or a second behind.
+#[test]
+fn the_ranks_of_the_larger_job_read_a_second_after_the_smaller_began_on_a_clock_a_second_ahead_are_left_out() {
+    let t0 = Instant::now();
+    for ahead in [1_000, -1_000, 0] {
+        let by = [ahead; 4];
+        let dog = read_after_both_at(
+            t0,
+            [0, 1, 2, 3],
+            2,
+            2,
+            moved(FIRST, by),
+            moved(SECOND, by),
+            SECOND[0] + 500,
+        );
+        assert_eq!(
+            read(&status(&dog, at(t0, 1000))),
+            json!(["finished", 2, [0, 1], []]),
+            "senders' clock {ahead} ms ahead"
+        );
+    }
+}
+
+/// The senders of one job do not agree: the newer job's rank 1 runs a day ahead of rank 0, or the killed job's ranks past
+/// rank 0 an hour ahead of it. Whichever of the two ranks started again the server saw last, the killed job's ranks are
+/// left out.
+#[test]
+fn the_larger_jobs_ranks_are_left_out_whichever_restarted_rank_was_seen_last() {
+    let t0 = Instant::now();
+    let cases = [
+        ("the newer job's rank 1 a day ahead", [0; 4], [0, DAY, 0, 0]),
+        ("the newer job's rank 1 a day behind", [0; 4], [0, -DAY, 0, 0]),
+        (
+            "the killed job's ranks 1 to 3 an hour ahead",
+            [0, HOUR, HOUR, HOUR],
+            [0; 4],
+        ),
+        (
+            "the killed job's ranks 1 to 3 an hour behind",
+            [0, -HOUR, -HOUR, -HOUR],
+            [0; 4],
+        ),
+    ];
+    for (what, old, new) in cases {
+        for ranks in [[2, 3, 0, 1], [2, 3, 1, 0], [0, 1, 2, 3]] {
+            let dog = read_after_both_at(
+                t0,
+                ranks,
+                2,
+                2,
+                moved(FIRST, old),
+                moved(SECOND, new),
+                SECOND[0] + 30_000,
+            );
+            assert_eq!(
+                read(&status(&dog, at(t0, 1000))),
+                json!(["finished", 2, [0, 1], []]),
+                "{what}, ranks read in the order {ranks:?}"
+            );
+        }
+    }
+}
+
+/// What the attempt numbers cannot tell leaves a rank judged, and a rank of the job that runs is never left out, whatever
+/// the senders' clocks say: a job that grows from two ranks to four, read after both (and with its ranks 2 and 3 on a
+/// clock an hour off ranks 0 and 1); a job started again on one rank at the same size; ranks past the newer job's size
+/// whose numbers are no nearer the attempts the newer job replaced than its own; the larger job watched live, with and
+/// without a restart of the server in between.
+#[test]
+fn a_rank_of_the_job_that_runs_is_never_left_out_whatever_the_senders_clocks() {
+    let t0 = Instant::now();
+    for ahead in [0, 1_000, -1_000, 60_000, -60_000, HOUR, -HOUR, DAY, -DAY] {
+        for off in [0, HOUR, -HOUR] {
+            let first = moved(FIRST, [ahead; 4]);
+            let second = moved(SECOND, [ahead, ahead, ahead + off, ahead + off]);
+            let dog = Watchdog::new(config());
+            for (place, rank) in (0i64..).zip([0, 1, 2, 3]) {
+                let of = usize::try_from(rank).unwrap();
+                let seen = SECOND[0] + 30_000 + 10 * place;
+                if rank < 2 {
+                    steps(&dog, rank, first[of], seen, Some(4), at(t0, 1));
+                    dog.stream_ended(&key(rank), false, at(t0, 1));
+                }
+                steps(&dog, rank, second[of], seen + 1, Some(4), at(t0, 1));
+                dog.stream_ended(&key(rank), true, at(t0, 2));
+            }
+            assert_eq!(
+                read(&status(&dog, at(t0, 1000))),
+                json!(["finished", 4, [0, 1, 2, 3], []]),
+                "a job of two grown to four, clock {ahead} ms ahead, ranks 2 and 3 {off} ms off"
+            );
+        }
+
+        let dog = Watchdog::new(config());
+        for rank in 0..4 {
+            let of = usize::try_from(rank).unwrap();
+            steps(&dog, rank, FIRST[of] + ahead, FIRST[0] + 1_000, Some(4), at(t0, 1));
+        }
+        dog.stream_ended(&key(0), false, at(t0, 299));
+        steps(&dog, 0, SECOND[0] + ahead, SECOND[0] + 1_000, Some(4), at(t0, 300));
+        for rank in 1..4 {
+            dog.batch(
+                &key(rank),
+                FIRST[usize::try_from(rank).unwrap()] + ahead,
+                Some(10),
+                Some(4),
+                at(t0, 300),
+            );
+        }
+        assert_eq!(
+            read(&status(&dog, at(t0, 301))),
+            json!(["active", 4, [0, 1, 2, 3], []]),
+            "rank 0 alone started again, clock {ahead} ms ahead"
+        );
+
+        let middle = (FIRST[0] + 2 + SECOND[0]) / 2 + ahead;
+        for (two, three) in [(middle, middle), (middle + 1, middle + 2)] {
+            let dog = read_after_both_at(
+                t0,
+                [0, 1, 2, 3],
+                2,
+                2,
+                [FIRST[0] + ahead, FIRST[0] + 2 + ahead, two, three],
+                moved(SECOND, [ahead; 4]),
+                SECOND[0] + 30_000,
+            );
+            assert_eq!(
+                read(&status(&dog, at(t0, 1000)))[2],
+                json!([0, 1, 2, 3]),
+                "ranks 2 and 3 began as near the newer job's sessions as the killed job's, or nearer: {two}, {three}"
+            );
+        }
+
+        for restarted in [false, true] {
+            let live = Watchdog::new(config());
+            for rank in 0..4 {
+                let of = usize::try_from(rank).unwrap();
+                steps(&live, rank, FIRST[of] + ahead, FIRST[0] + 2_000, Some(4), at(t0, 1));
+                live.stream_ended(&key(rank), false, at(t0, 10));
+            }
+            let dog = if restarted {
+                let again = Watchdog::new(config());
+                assert_eq!(again.restore(RUN, &status(&live, at(t0, 11)), at(t0, 12)), Ok(true));
+                for rank in 0..4 {
+                    again.load_order(&key(rank), live.order(&key(rank)), at(t0, 12));
+                }
+                again
+            } else {
+                live
+            };
+            for rank in 0..2 {
+                let of = usize::try_from(rank).unwrap();
+                steps(&dog, rank, SECOND[of] + ahead, SECOND[0] + 2_000, Some(2), at(t0, 14));
+            }
+            assert_eq!(
+                read(&status(&dog, at(t0, 15))),
+                json!(["active", 2, [0, 1], []]),
+                "the larger job watched live, clock {ahead} ms ahead, the server restarted in between: {restarted}"
+            );
+        }
+    }
+}

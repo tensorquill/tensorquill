@@ -54,20 +54,25 @@ def test_ranks_with_no_file_are_missing_from_a_folder_whose_manifest_names_more(
 
 
 @pytest.mark.parametrize("way", ["records", "send"])
-def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size(tmp_path, way):
+@pytest.mark.parametrize("clock", [None, 3_600_000, -3_600_000], ids=["fixed", "an_hour_ahead", "an_hour_behind"])
+def test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size(tmp_path, way, clock):
     """Four ranks killed, then two of them started again under the run ID and closed. The folder holds one run manifest,
     the newer job's, so what is read of the old ranks says its world size too. The status looked at is the one written
-    at the stop: one written before the last old rows were judged can say the same."""
+    at the stop: one written before the last old rows were judged can say the same. The sessions' numbers are fixed ones
+    of an earlier day, or taken from a senders' clock an hour ahead of the server's or an hour behind it, with the newer
+    job begun 30 s before the files are read: the server first sees the old ranks before the newer job's numbers, by
+    its own clock, when the senders' clock is ahead."""
     folder, store = tmp_path / "rec", tmp_path / "store"
     folder.mkdir()
+    first = FIRST if clock is None else int(time.time() * 1000) + clock - 630_000
     (folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": 2}))
     for rank in range(4):
         path = folder / f"job.rank{rank}.jsonl"
-        path.write_text(lines("job", range(20), rank=rank, attempt=FIRST + rank))
+        path.write_text(lines("job", range(20), rank=rank, attempt=first + rank))
         if rank < 2:
             with path.open("a") as out:
-                out.write(lines("job", range(20, 40), rank=rank, attempt=FIRST + 600_000 - rank))
-            end_marker(folder, "job", path.stat().st_size, attempt=FIRST + 600_000 - rank, rank=rank)
+                out.write(lines("job", range(20, 40), rank=rank, attempt=first + 600_000 - rank))
+            end_marker(folder, "job", path.stat().st_size, attempt=first + 600_000 - rank, rank=rank)
 
     def said():
         found = status(store, "job")
