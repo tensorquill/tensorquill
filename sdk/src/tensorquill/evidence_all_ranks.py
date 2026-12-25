@@ -141,8 +141,12 @@ def _rank_look(
 def _incident_identity(incident: Mapping[str, Any]) -> str:
     """What makes two ranks' incidents "the same": the kind, the step and what it names (the
     layer, router, experts, parameters or modules), never the measured numbers or the logged
-    scalars, which differ from rank to rank for the same fault. A kind this function does not
-    know is the same only when it is equal, but for its `scalars`."""
+    scalars, which differ from rank to rank for the same fault. A packed finding, which a rank
+    holds once for each kind (its first affected training note and its totals), is named by the
+    rule it was checked against: the position policy for `packed_position_mismatch`, the target
+    alignment for the other two; the microbatch it was first seen in and its counts are its
+    numbers. A kind this function does not know is the same only when it is equal, but for its
+    `scalars`."""
     kind, step = incident.get("kind"), incident.get("step")
     if kind == "moe_imbalance":
         parts: Any = [incident.get("layer"), incident.get("router"), sorted(incident.get("overloaded") or ()),
@@ -192,6 +196,10 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
         parts = [incident.get("since_step"), sorted(incident.get("parameters") or ())]
     elif kind == "reply_terminator_masked":
         parts = [incident.get("policy"), incident.get("boundary")]
+    elif kind == "packed_position_mismatch":
+        parts = [incident.get("position_policy")]
+    elif kind in ("packed_first_token_supervised", "packed_padding_supervised"):
+        parts = [incident.get("alignment")]
     elif kind == "hardware_errors":
         parts = sorted(incident.get("xid") or ())
     elif kind == "gpu_throttled":
@@ -208,6 +216,34 @@ def _without_scalars(incident: Mapping[str, Any]) -> dict[str, Any]:
     its attempt by its own session start. None is a measured difference in the incident."""
     return {k: v for k, v in incident.items() if k not in ("scalars", "rank", "attempt") and
             not (k == "batch" and incident.get("kind") in _ev_common._BATCH_KINDS)}
+
+
+def _same_below(left: Any, right: Any, ranks: tuple[int, int]) -> bool:
+    """Whether two ranks' copies of one finding hold the same facts inside one of its top-level values, `ranks` being
+    the rank of each copy. A key `attempt` or ending in `_attempt` is not compared: an attempt is numbered by the
+    session start of the rank that ran it (a resume's change names the attempt it resumed in and the one it was
+    compared with, a load the attempt its save was written in). A `rank` is the same when both name one rank, or when
+    each names the rank whose finding it is (each rank's resume names itself, and the save it wrote itself); one that
+    names another rank, such as the writer of a save one rank loaded, is compared. Where each copy's `rank` names its
+    own rank, the `id` beside it is not compared either: each rank that records its save writes a sidecar of its own
+    with an id of its own, and loads its own back; where both name one writer, the id is compared. Every other key is
+    compared. The rule goes by key name, for every kind: a kind that put a measured value under a nested `rank`, an
+    `id` beside such a `rank`, or a key ending in `_attempt` would not have it compared."""
+    if isinstance(left, Mapping) and isinstance(right, Mapping):
+        own = left.get("rank") == ranks[0] and right.get("rank") == ranks[1]
+        return all(
+            (k in left and k in right and _same_below(left[k], right[k], ranks)) or (own and k in ("rank", "id"))
+            for k in left.keys() | right.keys() if not (k == "attempt" or str(k).endswith("_attempt")))
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_same_below(a, b, ranks) for a, b in zip(left, right))
+    return left is right or left == right
+
+
+def _numbers_differ(incident: Mapping[str, Any], other: Mapping[str, Any], ranks: tuple[int, int]) -> bool:
+    """Whether the incidents of two ranks (`ranks`, in that order) differ in anything but what `_without_scalars`
+    leaves out and the addresses `_same_below` does not compare."""
+    left, right = _without_scalars(incident), _without_scalars(other)
+    return left.keys() != right.keys() or not all(_same_below(left[k], right[k], ranks) for k in left)
 
 
 def _empty_step_ranges(incident: Mapping[str, Any]) -> Iterable[tuple[int, int]]:
@@ -268,8 +304,9 @@ def _group_incidents(
     Incidents with the same identity are one group with the ranks that show it; those that
     differ in kind, step or what they name are separate groups, so an incident on one rank is
     listed with that rank alone. A group holds one incident, the first rank's, and says whether
-    the other ranks' incidents differ from it in their numbers (not counting `scalars`, the
-    rank and the attempt: the incident's logged context and its address are the first rank's).
+    the other ranks' incidents differ from it in their numbers (`_numbers_differ`: not counting
+    `scalars`, the rank and the attempts: the incident's logged context and its addresses are the
+    first rank's).
     """
     groups: dict[str, dict[str, Any]] = {}
     for number in judged:
@@ -291,7 +328,8 @@ def _group_incidents(
             else:
                 group["ranks"].append(number)
                 group["members"].append(incident)
-                if not group["numbers_differ"] and _without_scalars(incident) != _without_scalars(group["incident"]):
+                if not group["numbers_differ"] and _numbers_differ(incident, group["incident"],
+                                                                   (number, group["incident_rank"])):
                     group["numbers_differ"] = True
     order = {kind: i for i, kind in enumerate(_ev_kinds.SERVER_KINDS)}
     found = sorted(
