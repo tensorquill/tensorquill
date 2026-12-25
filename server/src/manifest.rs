@@ -83,11 +83,12 @@ fn has_credential(value: &str) -> bool {
     // `X-Goog-Signature`, `X-OSS-Signature` or `q-signature` in any case, at the start or after any character but an
     // ASCII letter or digit, as these names are nothing else (`a=1 & X-Amz-Signature=x`, `k;q-signature=x`,
     // `my-x-amz-signature=x`; not `myx-amz-signature=x`). `sig` or `Signature` in any case only directly after a `?`,
-    // `&` or `&amp;` that is not at the start and follows a character other than an ASCII space: a setting named `sig`
-    // is ordinary, so a short key is kept where a space stands before it or before its `?` or `&` (`k?a=1& sig=x`,
-    // `h/k ?sig=x`; `h/k ?sv=1&sig=x` is replaced), after `;` (`k;sig=x`) and alone. Kept too: the short keys outside
-    // a query (`signature: x`, `sig=0.5`), any of the six names without `=`, a percent-encoded `&`, `=` or key, a
-    // value in quotes and, before a short key, the numeric forms of the ampersand (`&#38;`).
+    // `&` or `&amp;` that is not at the start and follows a character other than ASCII white space (the six below).
+    // Kept, as accepted limits, since a setting named `sig` is ordinary: a short key not directly after its `?` or
+    // `&` (`k?a=1& sig=x`, `k;sig=x`, `sig=x`) or whose `?` or `&` follows white space (`h/k ?sig=x`;
+    // `h/k ?sv=1&sig=x` is replaced); any of the six names with `:` in place of `=` (`X-Amz-Signature: x`) and a
+    // value in quotes. Kept too: the short keys outside a query (`signature: x`, `sig=0.5`), a percent-encoded `&`,
+    // `=` or key and, before a short key, the numeric forms of the ampersand (`&#38;`).
     static MAKERS_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(concat!(
             r"(?:^|[^A-Za-z0-9])(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)",
@@ -103,10 +104,7 @@ fn has_credential(value: &str) -> bool {
             let start = m.get(0).unwrap().start();
             start > 0
                 && !value[..start].ends_with([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
-                && matches!(
-                    m[1].to_ascii_lowercase().as_str(),
-                    "sig" | "signature" | "x-amz-signature" | "x-goog-signature" | "x-oss-signature" | "q-signature"
-                )
+                && matches!(m[1].to_ascii_lowercase().as_str(), "sig" | "signature")
         })
         || ASSIGNMENT.captures_iter(value).any(|m| {
             let assignment = m.get(0).unwrap();
@@ -194,7 +192,8 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     const BOUNDARY: &str = r#"(?:^|[\s="'`<>|“”‘’(\[{,;])"#;
     // A private root directly behind a flag, one hyphen and one letter at a boundary (`-I/home/alice/x`,
     // `CFLAGS=-I/home/alice/x`); a drive letter, two backslashes, `~/` or `//` behind a flag is not taken, and a flag
-    // of more than one letter glued to its path is kept like a word before a root (`--train/data/num_workers=4`).
+    // of more than one letter glued to its path is kept like a word before a root (`--train/data/num_workers=4`), so
+    // a private path behind one is shown, an accepted limit (`-isystem/home/alice/include`).
     const ROOT: &str = r"/(?:Users|home|root|mnt|Volumes|scratch|workspace|data|tmp|var|private|opt)(?:/|$)";
     static LOCAL: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
@@ -208,6 +207,8 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     // `/home/`, `/root/` or `/private/` before the next boundary (`key:/gpfs/home/alice/x`, also
     // `git@host:/org/private/repo.git`, which cannot be told from it). Looked for outside a URL. The SDK's copy tries
     // only the first such colon between two boundaries, which gives the same answer and keeps its search linear.
+    // Shown, as accepted limits: such a path behind other punctuation or with a space in its leading part
+    // (`x-/gpfs/home/a/b`, `/My Drive/home/alice/x`); a root behind a word is kept by design (`run_7/home/alice/x`).
     static GLUED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
             r#"/(?:Users|mnt|Volumes)/|(?:{BOUNDARY}(?:-[A-Za-z])?/|:/[^/\s="'`<>|“”‘’(\[{{,;])[^\s="'`<>|“”‘’(\[{{,;]*/(?:home|root|private)/"#

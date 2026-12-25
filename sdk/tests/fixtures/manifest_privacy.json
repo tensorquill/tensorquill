@@ -207,7 +207,8 @@
         "k;sig=abc",
         "myx-amz-signature=deadbeef",
         "x-amz-signatures=deadbeef",
-        "X-Amz-Signature="
+        "X-Amz-Signature=",
+        "X-Goog-SIGNATURE=deadbeef"
       ],
       "path": "/Users/hidden",
       "eos_token_id": 5,
@@ -435,7 +436,8 @@
         "k;sig=abc",
         "myx-amz-signature=deadbeef",
         "x-amz-signatures=deadbeef",
-        "X-Amz-Signature="
+        "X-Amz-Signature=",
+        {"_tq_redacted": "redacted_credential"}
       ],
       "path": {"_tq_redacted": "redacted_private_path"},
       "eos_token_id": 5,
@@ -456,7 +458,7 @@
     },
     "omissions_and_redactions": {
       "counts": {
-        "redacted_credential": 67,
+        "redacted_credential": 68,
         "redacted_private_path": 42,
         "redacted_signed_url": 1,
         "redacted_unparseable_uri": 28

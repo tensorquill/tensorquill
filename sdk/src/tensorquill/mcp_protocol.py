@@ -513,7 +513,9 @@ def _safe(text: str, own: tuple[str, ...], names: Callable[[], frozenset[str]] |
     a space may part a signed query from its URL. A sentence in which it
     finds a credential is replaced whole. There, a name the run's own evidence gives (`names`, `_incident_names`)
     that stands before a colon or an equals sign is a place and no assignment of a credential, and the shape of a
-    key is still looked for in every word."""
+    key is still looked for in every word. The same exemption covers the four makers' signature keys, an accepted
+    limit: where the run gives `X-Amz-Signature` as the name of a scalar, `X-Amz-Signature=deadbeef at step 3` is
+    shown as written, since a name the run gives must be shown as written or its series cannot be asked for."""
     held: dict[str, str] = {}
     for number, path in enumerate(own):
         if path in text:

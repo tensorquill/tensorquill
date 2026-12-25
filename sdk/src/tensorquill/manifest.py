@@ -403,16 +403,10 @@ def sanitize_text(text: str) -> str:
     - directly behind a flag, one hyphen and one letter at a path boundary (`-I/home/alice/include`,
       `CFLAGS=-I/gpfs/home/alice/include`, `-L/home/alice/lib`, `-o/tmp/out`): a private root, or a path that runs
       through `/home/`, `/root/` or `/private/` before the next boundary. A drive letter, two backslashes, `~/` or
-      `//` behind a flag is not taken, a hyphen inside a word begins no flag (`top-k/tmp/acc`, `eval-A/home/loss`),
-      and a flag of more than one letter glued to its path is kept like a word before a root, since a training
-      script's option is written so (`--train/data/num_workers=4`, `-isystem/home/alice/include`,
-      `--sysroot/opt/alice`).
+      `//` behind a flag is not taken, and a hyphen inside a word begins no flag (`top-k/tmp/acc`,
+      `eval-A/home/loss`).
 
-    Every other root after a word is kept, since it is an everyday name of a folder in a relative path and of a
-    group of metrics (`outputs/data/run1`, `train/opt/lr`, `eval/private/accuracy`, `run_7/home/alice/x`), also
-    where it begins a private path (`www/data/alice/x`). For the same reason a path through a home folder is kept
-    after any character but a path boundary, a colon or a flag (`x-/gpfs/home/a/b`, `cache@/home/alice/x`). The
-    words "the file: x" (a colon, a space and one word with no slash) are no `file:` URI; `file:x`, `file: /x`,
+    The words "the file: x" (a colon, a space and one word with no slash) are no `file:` URI; `file:x`, `file: /x`,
     `file: a/b` and `file://x` are, and are replaced as a private path.
 
     A text that holds a credential is replaced whole. Besides a key of a known shape and an assignment to a secret
@@ -426,15 +420,43 @@ def sanitize_text(text: str) -> str:
       key shapes are taken after `_` or `-`; one glued to a letter or digit (`myx-amz-signature=...`, a
       percent-encoded `&` before it) is kept;
     - `sig` or `Signature`, in any case of letters, only directly after a `?`, `&` or `&amp;` that is not at the
-      start of the text and follows a character other than an ASCII space. A setting named `sig` is ordinary in a
-      training configuration (`sig=0.5 lr=0.1`), so a short key is kept where a space stands before it or before
-      its `?` or `&` (`k?a=1& sig=abc`, `h/k ?sig=abc`; `h/k ?sv=1&sig=abc` is replaced), after `;` (`k;sig=abc`)
-      and alone (`sig=abc`).
+      start of the text and follows a character other than ASCII white space (a space, a tab, a line feed, a
+      carriage return, a vertical tab or a form feed).
 
     Kept too: the short keys outside a query, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`),
-    any of the six names without `=` (`X-Amz-Signature: abc`), a percent-encoded `&`, `=` or key, a value in quotes,
-    and the numeric forms of the ampersand (`&#38;`) before a short key; before one of the four names they end in
-    `;` and are taken."""
+    a percent-encoded `&`, `=` or key, and the numeric forms of the ampersand (`&#38;`) before a short key; before
+    one of the four names they end in `;` and are taken.
+
+    What it does not replace, and what it replaces too much, accepted as limits:
+
+    - not looked for at all, and so shown as written: an e-mail address (`alice@example.com`), a host name or an IP
+      address, also as the host of an address with its port (`node17.cluster.example.org`,
+      `tcp://192.0.2.10:29500`), a bucket or container name (`s3://example-bucket/train`), a relative path that
+      holds none of the forms above (`data/train.jsonl`, `./ckpt/model.pt`) and a home folder named by its user
+      (`~alice/data/x`);
+    - a root behind a word is kept, since it is an everyday name of a folder in a relative path and of a group of
+      metrics (`outputs/data/run1`, `train/opt/lr`, `eval/private/accuracy`), also where it begins a private path
+      (`www/data/alice/x`, `run_7/home/alice/x`);
+    - a home path behind punctuation that is no path boundary, or with a space in its leading part, is shown
+      (`x-/gpfs/home/a/b`, `cache@/home/alice/x`, `/My Drive/home/alice/x`): taking every character but a letter
+      or digit as the beginning of a path would replace relative paths and groups of metrics
+      (`./gpfs/home/alice/x`, `data/*/x/private/y`);
+    - a path glued behind a flag of more than one letter is shown (`-isystem/home/alice/include`,
+      `--sysroot/opt/alice`), since a training script's option is written so (`--train/data/num_workers=4`) and
+      would be replaced;
+    - a short signature key is kept where it does not stand directly after its `?` or `&` (`k?a=1& sig=abc`,
+      `k;sig=abc`, `sig=abc`), and where its `?` or `&` follows white space, any of the six characters above
+      (`h/k ?sig=abc`; `h/k ?sv=1&sig=abc` is replaced, its `&` following `1`), since a setting named `sig` is
+      ordinary in a training configuration (`sig=0.5 lr=0.1`). Kept too: any of the six key names with `:` in
+      place of `=` (`X-Amz-Signature: abc`, as a header is written) and a value in quotes
+      (`X-Amz-Signature="abc"`);
+    - a name shaped like a key, `hf_` or `sk-` and 17 or more letters, digits, `_` or `-`, is read as a key: a
+      module, metric or run so named (`hf_vision_text_dual_encoder.vision_model`) is replaced whole as a
+      credential, and cannot be asked for by its name.
+
+    In an answer of the MCP server, a name the run's own evidence gives is read as a name, not as a credential,
+    where this function keeps it as it stands (a scalar named `X-Amz-Signature`); the shape of a key is still
+    looked for in every word, so a name shaped like a key is replaced there too (`mcp_protocol._safe`)."""
     return _metadata_text(text, None)
 
 
@@ -594,7 +616,7 @@ _QUERY_KEY = re.compile(r"(?:&[Aa][Mm][Pp];|[?&])([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]
 _MAKERS_SIGNATURE = re.compile(
     r"(?:^|[^A-Za-z0-9])(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)"
     r"[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]=[A-Za-z0-9%+/_.~-]")
-_SIGNATURE_KEYS = ("sig", "signature", "x-amz-signature", "x-goog-signature", "x-oss-signature", "q-signature")
+_SIGNATURE_KEYS = ("sig", "signature")
 
 
 def _has_credential(text: str) -> bool:
