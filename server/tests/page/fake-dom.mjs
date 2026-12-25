@@ -92,6 +92,10 @@ class FakeElement extends FakeNode {
   setAttribute(name, value) {
     this._attrs.set(name, String(value));
   }
+  getAttributeNames() {
+    return [...this._attrs.keys()];
+  }
+
   getAttribute(name) {
     return this._attrs.has(name) ? this._attrs.get(name) : null;
   }

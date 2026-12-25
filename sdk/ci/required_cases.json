@@ -3691,7 +3691,8 @@
     "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change7-update 0: fc1.weight has no finite nonzero gradient]",
     "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change8-update 0: fc1.weight has no finite nonzero gradient]",
     "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change9-update 0: fc1.weight has no finite nonzero gradient]",
-    "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[stand-in]"
+    "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[stand-in]",
+    "tests/test_page_guidance_fixtures.py::test_the_page_s_guidance_fixtures_are_what_the_catalog_gives_now"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

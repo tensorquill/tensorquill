@@ -313,6 +313,8 @@ pre.raw-json { background: var(--surface); border: 1px solid var(--rule); border
 .fields dt { color: var(--soft); }
 .fields dd { margin: 0; overflow-wrap: anywhere; min-width: 0; }
 .fields .list-more, .list-more { color: var(--soft); }
+section.guidance h3 { font-size: var(--s-body); margin: 14px 0 6px; }
+.guidance-lines { margin: 0; padding-left: 1.2em; max-width: var(--measure); overflow-wrap: anywhere; }
 .object-table { overflow-x: auto; max-width: 100%; }
 .object-table td, .object-table th { white-space: nowrap; }
 .chart-part { margin-top: 8px; }

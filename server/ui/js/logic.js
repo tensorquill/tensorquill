@@ -41,3 +41,4 @@ export {
   HEATMAP_EMPTY, HEATMAP_HINT, heatmapBandWords, heatmapCell, heatmapCellText, heatmapLabel, heatmapLegend,
   heatmapSummary, heatmapTitle, routerFor, routerQuery, shareText,
 } from "./logic/heatmap.js";
+export { GUIDANCE_NONE, GUIDANCE_UNREAD, guidanceView, visibleText } from "./logic/guidance.js";

@@ -112,6 +112,8 @@ const DECISIONS = [
   /not answering/i, /last known/i, /latest read/i, /not read yet/i, /no report/i, /judged whole/i, /"reading"/,
   /so far/i, /being read/i, /is shown from/i, /not known whole/i, /later attempt/i, /a resume\b/i, /--rank/, /"Read from /,
   /<=?\s*0\.\d/,
+  /\.guidance\b/, /guidance_version|guidance_status|unknown_kind_fallback|co_occurring_at_step|batch_comparison|attempt_known/,
+  /no guidance/i, /stores no guidance/i, /form this page reads/i, /hypothes/i,
 ];
 
 // What the heatmap's judgement is made of: its colours, its words of shares and its rule of which step a cell shows.
@@ -256,6 +258,29 @@ export const tests = {
     check(caption.textContent === said, "the live region is not rewritten");
     check(/read \d+ min ago/.test(token.target.querySelector(".ribbon-age").textContent), "the caption's age, outside the live region, counts on");
     shell.leave();
+  },
+
+  async "an opened fold of the guidance is open again when the incident view is drawn again"() {
+    serveRun();
+    server.down = false;
+    const guidance = JSON.parse(readFileSync(new URL("./guidance-fixtures.json", import.meta.url), "utf8")).identical[0];
+    guidance.supporting_measurements = Array.from({ length: 45 }, (_, i) => ({ name: "m" + i, status: "present", value: null, step: null, note: null }));
+    const incident = { rank: 0, kind: "grad_spike", class: "observation", step: 4, parameters: [{ name: "w" }], proven: "gpu", guidance };
+    server.bodies["./v1/runs/r/incidents"] = { incidents: [incident] };
+    const target = element("div");
+    const route = { view: "incident", run: "r", key: L.incidentKeys([incident])[0] };
+    const ctx = { ...STAND_IN_CTX };
+    await incidentView.render(target, route, ctx, false);
+    const fold = target.querySelector("details.guidance-more");
+    check(fold && !fold.open, "drawn closed");
+    fold.open = true;
+    for (const listener of fold.listeners?.toggle || []) listener();
+    server.bodies["./v1/runs/r"].last_step = 10;
+    server.bodies["./v1/runs/r"].ranks[0].last_step = 10;
+    await incidentView.render(target, route, ctx, true);
+    const again = target.querySelector("details.guidance-more");
+    check(again && again !== fold, "drawn again");
+    check(again.open, "the opened fold is open after the redraw");
   },
 
   async "the ribbon's caption goes back to what the view says now when the pointer leaves"() {
@@ -807,6 +832,8 @@ export const tests = {
     const bad = 'const mark = judged ? "clear" : "none"; caption.textContent = "Every stored step judged.";';
     const hits = DECISIONS.filter((pattern) => pattern.test(bad));
     if (hits.length < 2) throw new Error("the check missed a decision");
+    const guided = 'if (!incident.guidance) part.append(h("p", null, "No guidance is stored with this incident."));';
+    if (DECISIONS.filter((pattern) => pattern.test(guided)).length < 2) throw new Error("the check missed a guidance decision");
   },
 
   async "a view's release that throws is reported once, the releases after it still run, and the next view shows"() {

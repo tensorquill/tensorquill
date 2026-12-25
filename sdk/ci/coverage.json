@@ -17425,7 +17425,8 @@
       "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change7-update 0: fc1.weight has no finite nonzero gradient]",
       "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change8-update 0: fc1.weight has no finite nonzero gradient]",
       "tests/test_qat_prepared.py::test_the_verdict_names_what_is_wrong_with_one_run[change9-update 0: fc1.weight has no finite nonzero gradient]",
-      "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[stand-in]"
+      "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[stand-in]",
+      "tests/test_page_guidance_fixtures.py::test_the_page_s_guidance_fixtures_are_what_the_catalog_gives_now"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -18262,7 +18263,8 @@
       "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
       "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
       "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
-      "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered"
+      "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
+      "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
     ]
   },
   "exceptions": [
@@ -20415,7 +20417,8 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
-        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered"
+        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
       ]
     },
     {
@@ -22432,7 +22435,8 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
-        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered"
+        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
       ]
     },
     {
@@ -23892,7 +23896,8 @@
         "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
         "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads",
         "tests/test_wave_ad_seams.py::test_expert_load_reaches_a_reader_of_an_actual_server_report",
-        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered"
+        "tests/test_report_cli_safety.py::test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_made_is_covered",
+        "tests/test_ui_browser.py::test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy[chromium]"
       ]
     },
     {

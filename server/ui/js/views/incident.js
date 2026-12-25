@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchDisplay, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -124,6 +124,7 @@ export async function render(target, route, ctx, again) {
   const chartPart = h("section", { class: "chart-part", "aria-label": "The series" });
   view.push(chartPart);
   view.push(atStep(incident));
+  view.push(guidancePart(incident));
   view.push(fieldsPart(incident, data.ranks));
   target.replaceChildren(...view);
   const caption = ribbonCaption(target, data, lastKnown(null, 0));
@@ -303,6 +304,15 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
     h("tbody", null, scalars.map((scalar) => h("tr", null, h("td", { class: "code" }, scalar.name), h("td", { class: "num-cell" }, scalar.value),
       medians ? h("td", { class: "num-cell" }, scalar.before) : null)))));
   return { row, failure };
+}
+
+export function guidancePart(incident) {
+  const { sentence, parts } = guidanceView(incident);
+  return h("section", { class: "part guidance", "aria-labelledby": "guidance-head" }, h("h2", { id: "guidance-head" }, "Guidance"),
+    sentence ? h("p", { class: "soft prose" }, sentence) : null,
+    parts.map(({ heading, lines, more }) => [h("h3", null, heading), h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line))),
+      more ? h("details", { class: "guidance-more", "data-fold": "guidance " + heading }, h("summary", null, more.summary),
+        h("ul", { class: "guidance-lines" }, more.lines.map((line) => h("li", null, line)))) : null]));
 }
 
 const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);

@@ -203,6 +203,7 @@ def test_serve_with_ui_serves_the_page_and_every_read_of_its_first_views(tmp_pat
         files = _page_files(served.address)
         assert {"/ui/js/main.js", "/ui/js/logic.js", "/ui/js/views/incident.js", "/ui/app.css",
                 "/ui/fonts/recursive.woff2", "/ui/vendor/uPlot.iife.min.js"} <= set(files), sorted(files)
+        assert files["/ui/js/logic/guidance.js"] == (ROOT / "server" / "ui" / "js" / "logic" / "guidance.js").read_bytes()
         for path, keys in READS.items():
             status, body = served.get(path)
             assert status == 200, (path, status, body)

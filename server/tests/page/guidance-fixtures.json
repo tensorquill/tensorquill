@@ -1,0 +1,1477 @@
+{
+ "identical": [
+  {
+   "guidance_version": 1,
+   "kind": "non_finite",
+   "category": null,
+   "class": "invariant",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "A value that is not finite was recorded at step 27 of attempt 2 in the identified training loss train/loss (nan).",
+    "facts": [
+     {
+      "label": "layer outputs with a value that is not finite",
+      "value": [],
+      "source_field": "layers"
+     },
+     {
+      "label": "gradient norms that are not finite",
+      "value": [],
+      "source_field": "gradients"
+     },
+     {
+      "label": "identified training loss",
+      "value": "train/loss",
+      "source_field": "training_loss.name"
+     },
+     {
+      "label": "training loss value",
+      "value": "nan",
+      "source_field": "training_loss.value"
+     },
+     {
+      "label": "loss contributions in the update",
+      "value": 2,
+      "source_field": "training_loss.contributions"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars.loss",
+     "status": "present",
+     "value": {
+      "value": 1.9,
+      "median_before": 2.0
+     },
+     "step": null,
+     "note": null
+    },
+    {
+     "name": "evidence.training_loss",
+     "status": "present",
+     "value": {
+      "known": 30,
+      "missing": 0,
+      "first_non_finite": {
+       "attempt": 2,
+       "step": 27,
+       "name": "train/loss",
+       "value": "nan",
+       "contributions": 2
+      }
+     },
+     "step": null,
+     "note": "Records with an identified training loss, records without one, and the first one that was not finite."
+    },
+    {
+     "name": "kind_checks.loss_mask_empty",
+     "status": "present",
+     "value": "checked",
+     "step": null,
+     "note": "Supervised-target counts were checked on this rank; a step with none is an incident of kind loss_mask_empty."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": 2,
+      "step": 27,
+      "batch_comparison": "verified_identical",
+      "members": [
+       {
+        "kind": "grad_spike",
+        "category": null,
+        "class": "observation",
+        "microbatch_status": "verified"
+       }
+      ]
+     },
+     "note": "Verified identical whole-update batch on every member."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": 2,
+    "attempt_known": true,
+    "step": 27,
+    "microbatch": {
+     "status": "verified",
+     "batch_hash": "v2:000000000000101b",
+     "microbatches": 2,
+     "train_batches": 2,
+     "step_skipped": null,
+     "references": [
+      {
+       "mb": 0,
+       "ref": {
+        "indices": [
+         54
+        ]
+       }
+      },
+      {
+       "mb": 1,
+       "ref": {
+        "indices": [
+         55
+        ]
+       }
+      }
+     ],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "The rule reads each step record once (records needed: 1) and reports the first recorded step with a layer output, a gradient norm or an identified training loss that is not finite.",
+    "interval_note": "The first affected step and the detection step are the same recorded step. A value that is not recorded on every step can have been non-finite on an earlier step that was not recorded."
+   },
+   "coverage_limits": {
+    "proven_tier": "cpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": "The evidence does not state how often layer statistics were recorded; a step without them was not judged on its layers.",
+    "scope_limit": "One rank's recorded layer statistics, gradient norms and identified training loss. Rows that hold only logged scalars are never read by this rule, and a logged loss is not the identified training loss. On a skipped update the gradient norms are not judged.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "non_finite.degenerate_microbatch_input",
+      "statement": "One microbatch may hold an input, a label or a mask that the loss cannot evaluate, such as a microbatch with no supervised target.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.reduced_precision_overflow",
+      "statement": "A value may have overflowed in reduced-precision arithmetic in the forward or backward pass, or under a high dynamic loss scale.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.unstable_operation",
+      "statement": "An operation may have been evaluated outside its stable range, such as a logarithm of zero, a square root of a negative value or an exponential that overflowed.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.filtered_logged_loss",
+      "statement": "The logged loss may be a filtered or averaged value that stayed finite while the loss passed to the backward pass was not.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Replay the recorded microbatches of step 27 on the weights of the checkpoint before it, in one forward and backward pass, and read each microbatch's raw loss, its count of supervised targets and the first tensor that is not finite, before changing the learning rate or the precision.",
+    "inspect": [
+     "batch.batch_hash",
+     "batch.references",
+     "training_loss",
+     "layers",
+     "gradients",
+     "scalars"
+    ],
+    "what_it_separates": "A raw loss that is not finite in one microbatch with a normal target count is consistent with an input or an operation outside its stable range; one with no supervised target is consistent with the mask; a replay that stays finite is consistent with state the checkpoint does not hold, such as the loss scale."
+   },
+   "cannot_conclude": [
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "One non-finite value does not show that the whole batch is unusable: one microbatch or one operation can be the only place it appears.",
+    "A finite logged loss at this step does not show that the update was clean."
+   ],
+   "incomplete_evidence_notes": []
+  },
+  {
+   "guidance_version": 1,
+   "kind": "grad_spike",
+   "category": null,
+   "class": "observation",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "The total gradient norm at step 27 was not recorded, not recorded times the median not recorded of the totals before it.",
+    "facts": [
+     {
+      "label": "rule that fired",
+      "value": "total",
+      "source_field": "trigger"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars",
+     "status": "missing",
+     "value": null,
+     "step": null,
+     "note": "No logged scalar is attached to this incident."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": 2,
+      "step": 27,
+      "batch_comparison": "verified_identical",
+      "members": [
+       {
+        "kind": "non_finite",
+        "category": null,
+        "class": "invariant",
+        "microbatch_status": "verified"
+       }
+      ]
+     },
+     "note": "Verified identical whole-update batch on every member."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": 2,
+    "attempt_known": true,
+    "step": 27,
+    "microbatch": {
+     "status": "verified",
+     "batch_hash": "v2:000000000000101b",
+     "microbatches": 2,
+     "train_batches": 2,
+     "step_skipped": null,
+     "references": [
+      {
+       "mb": 0,
+       "ref": {
+        "indices": [
+         54
+        ]
+       }
+      },
+      {
+       "mb": 1,
+       "ref": {
+        "indices": [
+         55
+        ]
+       }
+      }
+     ],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "Total-norm rule: one reading of the total gradient norm at least 5 times the median of the previous 50 readings, once 10 readings are held (SPIKE_FACTOR=5, SPIKE_WINDOW=50, SPIKE_MIN_HISTORY=10). One reading is enough; no run of readings is required.",
+    "interval_note": "The first affected step and the detection step are the same step. The spike is one reading; spike_steps lists the later steps that met the rule again."
+   },
+   "coverage_limits": {
+    "proven_tier": "gpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": null,
+    "scope_limit": "An observation on one rank's recorded gradient norms, left out of compute at risk. Where gradients are held in shards across ranks, one rank's norm can differ from the global norm. When a total before clipping is recorded on any step the rule reads it, and the incident still names the field grad_norm. spike_count and spike_steps count total-norm spikes only.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "grad_spike.ordinary_training_phase",
+      "statement": "The rise may be an ordinary feature of this phase of training, such as steep curvature, the peak of a warm-up or a change of phase.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.hard_microbatches",
+      "statement": "The microbatches of this update may be unusually long, hard or noisy.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.saturating_layer",
+      "statement": "One layer or embedding may have begun to saturate, or may lie outside any clipping.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.schedule_or_resume_change",
+      "statement": "A resume or a change in the learning-rate schedule may have raised the gradients of this step.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Compare the gradient norm, the learning rate, the logged loss and the listed parameters over the five steps on each side of step 27, and see whether the rise passed after one step and whether an update_spike is reported at the same step, before changing the learning rate or the clipping.",
+    "inspect": [
+     "trigger",
+     "grad_norm",
+     "baseline",
+     "ratio",
+     "parameters",
+     "spike_steps",
+     "scalars",
+     "batch"
+    ],
+    "what_it_separates": "A rise of one step that the update size does not follow is consistent with one hard update that clipping absorbed; a rise that lasts, or that the update size follows, is consistent with a change in the layer named or in the schedule."
+   },
+   "cannot_conclude": [
+    "This is an observation: by itself it reports no failure.",
+    "A gradient spike alone does not show divergence, an unusable batch or a learning rate that is too high.",
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "A total-norm spike is one reading; it does not show that the rise lasted."
+   ],
+   "incomplete_evidence_notes": [
+    "No parameter is listed: only the total gradient norm is shown for this step."
+   ]
+  }
+ ],
+ "different": [
+  {
+   "guidance_version": 1,
+   "kind": "non_finite",
+   "category": null,
+   "class": "invariant",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "A value that is not finite was recorded at step 27 of attempt 2 in the identified training loss train/loss (nan).",
+    "facts": [
+     {
+      "label": "layer outputs with a value that is not finite",
+      "value": [],
+      "source_field": "layers"
+     },
+     {
+      "label": "gradient norms that are not finite",
+      "value": [],
+      "source_field": "gradients"
+     },
+     {
+      "label": "identified training loss",
+      "value": "train/loss",
+      "source_field": "training_loss.name"
+     },
+     {
+      "label": "training loss value",
+      "value": "nan",
+      "source_field": "training_loss.value"
+     },
+     {
+      "label": "loss contributions in the update",
+      "value": 2,
+      "source_field": "training_loss.contributions"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars.loss",
+     "status": "present",
+     "value": {
+      "value": 1.9,
+      "median_before": 2.0
+     },
+     "step": null,
+     "note": null
+    },
+    {
+     "name": "evidence.training_loss",
+     "status": "present",
+     "value": {
+      "known": 30,
+      "missing": 0,
+      "first_non_finite": {
+       "attempt": 2,
+       "step": 27,
+       "name": "train/loss",
+       "value": "nan",
+       "contributions": 2
+      }
+     },
+     "step": null,
+     "note": "Records with an identified training loss, records without one, and the first one that was not finite."
+    },
+    {
+     "name": "kind_checks.loss_mask_empty",
+     "status": "present",
+     "value": "checked",
+     "step": null,
+     "note": "Supervised-target counts were checked on this rank; a step with none is an incident of kind loss_mask_empty."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": 2,
+      "step": 27,
+      "batch_comparison": "verified_different",
+      "members": [
+       {
+        "kind": "grad_spike",
+        "category": null,
+        "class": "observation",
+        "microbatch_status": "verified"
+       }
+      ]
+     },
+     "note": "Not batch-grouped: verified batch differs across members."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": 2,
+    "attempt_known": true,
+    "step": 27,
+    "microbatch": {
+     "status": "verified",
+     "batch_hash": "v2:000000000000101b",
+     "microbatches": 2,
+     "train_batches": 2,
+     "step_skipped": null,
+     "references": [
+      {
+       "mb": 0,
+       "ref": {
+        "indices": [
+         54
+        ]
+       }
+      },
+      {
+       "mb": 1,
+       "ref": {
+        "indices": [
+         55
+        ]
+       }
+      }
+     ],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "The rule reads each step record once (records needed: 1) and reports the first recorded step with a layer output, a gradient norm or an identified training loss that is not finite.",
+    "interval_note": "The first affected step and the detection step are the same recorded step. A value that is not recorded on every step can have been non-finite on an earlier step that was not recorded."
+   },
+   "coverage_limits": {
+    "proven_tier": "cpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": "The evidence does not state how often layer statistics were recorded; a step without them was not judged on its layers.",
+    "scope_limit": "One rank's recorded layer statistics, gradient norms and identified training loss. Rows that hold only logged scalars are never read by this rule, and a logged loss is not the identified training loss. On a skipped update the gradient norms are not judged.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "non_finite.degenerate_microbatch_input",
+      "statement": "One microbatch may hold an input, a label or a mask that the loss cannot evaluate, such as a microbatch with no supervised target.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.reduced_precision_overflow",
+      "statement": "A value may have overflowed in reduced-precision arithmetic in the forward or backward pass, or under a high dynamic loss scale.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.unstable_operation",
+      "statement": "An operation may have been evaluated outside its stable range, such as a logarithm of zero, a square root of a negative value or an exponential that overflowed.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.filtered_logged_loss",
+      "statement": "The logged loss may be a filtered or averaged value that stayed finite while the loss passed to the backward pass was not.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Replay the recorded microbatches of step 27 on the weights of the checkpoint before it, in one forward and backward pass, and read each microbatch's raw loss, its count of supervised targets and the first tensor that is not finite, before changing the learning rate or the precision.",
+    "inspect": [
+     "batch.batch_hash",
+     "batch.references",
+     "training_loss",
+     "layers",
+     "gradients",
+     "scalars"
+    ],
+    "what_it_separates": "A raw loss that is not finite in one microbatch with a normal target count is consistent with an input or an operation outside its stable range; one with no supervised target is consistent with the mask; a replay that stays finite is consistent with state the checkpoint does not hold, such as the loss scale."
+   },
+   "cannot_conclude": [
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "One non-finite value does not show that the whole batch is unusable: one microbatch or one operation can be the only place it appears.",
+    "A finite logged loss at this step does not show that the update was clean."
+   ],
+   "incomplete_evidence_notes": []
+  },
+  {
+   "guidance_version": 1,
+   "kind": "grad_spike",
+   "category": null,
+   "class": "observation",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "The total gradient norm at step 27 was not recorded, not recorded times the median not recorded of the totals before it.",
+    "facts": [
+     {
+      "label": "rule that fired",
+      "value": "total",
+      "source_field": "trigger"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars",
+     "status": "missing",
+     "value": null,
+     "step": null,
+     "note": "No logged scalar is attached to this incident."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": 2,
+      "step": 27,
+      "batch_comparison": "verified_different",
+      "members": [
+       {
+        "kind": "non_finite",
+        "category": null,
+        "class": "invariant",
+        "microbatch_status": "verified"
+       }
+      ]
+     },
+     "note": "Not batch-grouped: verified batch differs across members."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": 2,
+    "attempt_known": true,
+    "step": 27,
+    "microbatch": {
+     "status": "verified",
+     "batch_hash": "v2:00000000000000ff",
+     "microbatches": 2,
+     "train_batches": 2,
+     "step_skipped": null,
+     "references": [
+      {
+       "mb": 0,
+       "ref": {
+        "indices": [
+         54
+        ]
+       }
+      },
+      {
+       "mb": 1,
+       "ref": {
+        "indices": [
+         55
+        ]
+       }
+      }
+     ],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "Total-norm rule: one reading of the total gradient norm at least 5 times the median of the previous 50 readings, once 10 readings are held (SPIKE_FACTOR=5, SPIKE_WINDOW=50, SPIKE_MIN_HISTORY=10). One reading is enough; no run of readings is required.",
+    "interval_note": "The first affected step and the detection step are the same step. The spike is one reading; spike_steps lists the later steps that met the rule again."
+   },
+   "coverage_limits": {
+    "proven_tier": "gpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": null,
+    "scope_limit": "An observation on one rank's recorded gradient norms, left out of compute at risk. Where gradients are held in shards across ranks, one rank's norm can differ from the global norm. When a total before clipping is recorded on any step the rule reads it, and the incident still names the field grad_norm. spike_count and spike_steps count total-norm spikes only.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "grad_spike.ordinary_training_phase",
+      "statement": "The rise may be an ordinary feature of this phase of training, such as steep curvature, the peak of a warm-up or a change of phase.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.hard_microbatches",
+      "statement": "The microbatches of this update may be unusually long, hard or noisy.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.saturating_layer",
+      "statement": "One layer or embedding may have begun to saturate, or may lie outside any clipping.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.schedule_or_resume_change",
+      "statement": "A resume or a change in the learning-rate schedule may have raised the gradients of this step.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Compare the gradient norm, the learning rate, the logged loss and the listed parameters over the five steps on each side of step 27, and see whether the rise passed after one step and whether an update_spike is reported at the same step, before changing the learning rate or the clipping.",
+    "inspect": [
+     "trigger",
+     "grad_norm",
+     "baseline",
+     "ratio",
+     "parameters",
+     "spike_steps",
+     "scalars",
+     "batch"
+    ],
+    "what_it_separates": "A rise of one step that the update size does not follow is consistent with one hard update that clipping absorbed; a rise that lasts, or that the update size follows, is consistent with a change in the layer named or in the schedule."
+   },
+   "cannot_conclude": [
+    "This is an observation: by itself it reports no failure.",
+    "A gradient spike alone does not show divergence, an unusable batch or a learning rate that is too high.",
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "A total-norm spike is one reading; it does not show that the rise lasted."
+   ],
+   "incomplete_evidence_notes": [
+    "No parameter is listed: only the total gradient norm is shown for this step."
+   ]
+  }
+ ],
+ "unavailable": [
+  {
+   "guidance_version": 1,
+   "kind": "non_finite",
+   "category": null,
+   "class": "invariant",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "A value that is not finite was recorded at step 27 of attempt 2 in the identified training loss train/loss (nan).",
+    "facts": [
+     {
+      "label": "layer outputs with a value that is not finite",
+      "value": [],
+      "source_field": "layers"
+     },
+     {
+      "label": "gradient norms that are not finite",
+      "value": [],
+      "source_field": "gradients"
+     },
+     {
+      "label": "identified training loss",
+      "value": "train/loss",
+      "source_field": "training_loss.name"
+     },
+     {
+      "label": "training loss value",
+      "value": "nan",
+      "source_field": "training_loss.value"
+     },
+     {
+      "label": "loss contributions in the update",
+      "value": 2,
+      "source_field": "training_loss.contributions"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars.loss",
+     "status": "present",
+     "value": {
+      "value": 1.9,
+      "median_before": 2.0
+     },
+     "step": null,
+     "note": null
+    },
+    {
+     "name": "evidence.training_loss",
+     "status": "present",
+     "value": {
+      "known": 30,
+      "missing": 0,
+      "first_non_finite": {
+       "attempt": 2,
+       "step": 27,
+       "name": "train/loss",
+       "value": "nan",
+       "contributions": 2
+      }
+     },
+     "step": null,
+     "note": "Records with an identified training loss, records without one, and the first one that was not finite."
+    },
+    {
+     "name": "kind_checks.loss_mask_empty",
+     "status": "present",
+     "value": "checked",
+     "step": null,
+     "note": "Supervised-target counts were checked on this rank; a step with none is an incident of kind loss_mask_empty."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": null,
+      "step": 27,
+      "batch_comparison": "unavailable_on_one_or_more_members",
+      "members": [
+       {
+        "kind": "grad_spike",
+        "category": null,
+        "class": "observation",
+        "microbatch_status": "unavailable"
+       }
+      ]
+     },
+     "note": "Not batch-grouped: batch identity unavailable or unverified on one or more members; cannot determine whether they share a batch."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": 2,
+    "attempt_known": true,
+    "step": 27,
+    "microbatch": {
+     "status": "verified",
+     "batch_hash": "v2:000000000000101b",
+     "microbatches": 2,
+     "train_batches": 2,
+     "step_skipped": null,
+     "references": [
+      {
+       "mb": 0,
+       "ref": {
+        "indices": [
+         54
+        ]
+       }
+      },
+      {
+       "mb": 1,
+       "ref": {
+        "indices": [
+         55
+        ]
+       }
+      }
+     ],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "The rule reads each step record once (records needed: 1) and reports the first recorded step with a layer output, a gradient norm or an identified training loss that is not finite.",
+    "interval_note": "The first affected step and the detection step are the same recorded step. A value that is not recorded on every step can have been non-finite on an earlier step that was not recorded."
+   },
+   "coverage_limits": {
+    "proven_tier": "cpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": "The evidence does not state how often layer statistics were recorded; a step without them was not judged on its layers.",
+    "scope_limit": "One rank's recorded layer statistics, gradient norms and identified training loss. Rows that hold only logged scalars are never read by this rule, and a logged loss is not the identified training loss. On a skipped update the gradient norms are not judged.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "non_finite.degenerate_microbatch_input",
+      "statement": "One microbatch may hold an input, a label or a mask that the loss cannot evaluate, such as a microbatch with no supervised target.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.reduced_precision_overflow",
+      "statement": "A value may have overflowed in reduced-precision arithmetic in the forward or backward pass, or under a high dynamic loss scale.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.unstable_operation",
+      "statement": "An operation may have been evaluated outside its stable range, such as a logarithm of zero, a square root of a negative value or an exponential that overflowed.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "non_finite.filtered_logged_loss",
+      "statement": "The logged loss may be a filtered or averaged value that stayed finite while the loss passed to the backward pass was not.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Replay the recorded microbatches of step 27 on the weights of the checkpoint before it, in one forward and backward pass, and read each microbatch's raw loss, its count of supervised targets and the first tensor that is not finite, before changing the learning rate or the precision.",
+    "inspect": [
+     "batch.batch_hash",
+     "batch.references",
+     "training_loss",
+     "layers",
+     "gradients",
+     "scalars"
+    ],
+    "what_it_separates": "A raw loss that is not finite in one microbatch with a normal target count is consistent with an input or an operation outside its stable range; one with no supervised target is consistent with the mask; a replay that stays finite is consistent with state the checkpoint does not hold, such as the loss scale."
+   },
+   "cannot_conclude": [
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "One non-finite value does not show that the whole batch is unusable: one microbatch or one operation can be the only place it appears.",
+    "A finite logged loss at this step does not show that the update was clean."
+   ],
+   "incomplete_evidence_notes": []
+  },
+  {
+   "guidance_version": 1,
+   "kind": "grad_spike",
+   "category": null,
+   "class": "observation",
+   "guidance_status": "known",
+   "observed": {
+    "summary": "The total gradient norm at step 27 was not recorded, not recorded times the median not recorded of the totals before it.",
+    "facts": [
+     {
+      "label": "rule that fired",
+      "value": "total",
+      "source_field": "trigger"
+     }
+    ]
+   },
+   "supporting_measurements": [
+    {
+     "name": "scalars",
+     "status": "missing",
+     "value": null,
+     "step": null,
+     "note": "No logged scalar is attached to this incident."
+    },
+    {
+     "name": "co_occurring_at_step",
+     "status": "present",
+     "step": 27,
+     "value": {
+      "rank": 0,
+      "attempt": null,
+      "step": 27,
+      "batch_comparison": "unavailable_on_one_or_more_members",
+      "members": [
+       {
+        "kind": "non_finite",
+        "category": null,
+        "class": "invariant",
+        "microbatch_status": "verified"
+       }
+      ]
+     },
+     "note": "Not batch-grouped: batch identity unavailable or unverified on one or more members; cannot determine whether they share a batch."
+    }
+   ],
+   "location": {
+    "scope": "rank",
+    "rank": 0,
+    "ranks": [
+     0
+    ],
+    "attempt": null,
+    "attempt_known": false,
+    "step": 27,
+    "microbatch": {
+     "status": "unavailable",
+     "batch_hash": null,
+     "microbatches": null,
+     "train_batches": null,
+     "step_skipped": null,
+     "references": [],
+     "incomplete_reasons": []
+    },
+    "entities": {
+     "category": null,
+     "layers": [],
+     "modules": [],
+     "parameters": [],
+     "routers": [],
+     "experts": [],
+     "replica_group": []
+    }
+   },
+   "timing": {
+    "first_affected_step": 27,
+    "detected_at_step": 27,
+    "through_step": null,
+    "lag_kind": "immediate",
+    "lag_basis": "Total-norm rule: one reading of the total gradient norm at least 5 times the median of the previous 50 readings, once 10 readings are held (SPIKE_FACTOR=5, SPIKE_WINDOW=50, SPIKE_MIN_HISTORY=10). One reading is enough; no run of readings is required.",
+    "interval_note": "The first affected step and the detection step are the same step. The spike is one reading; spike_steps lists the later steps that met the rule again."
+   },
+   "coverage_limits": {
+    "proven_tier": "gpu",
+    "kind_check_state": "checked",
+    "not_checked_reasons": [],
+    "missing_ranks": [],
+    "stopped_ranks": [],
+    "sampling_cadence_note": null,
+    "scope_limit": "An observation on one rank's recorded gradient norms, left out of compute at risk. Where gradients are held in shards across ranks, one rank's norm can differ from the global norm. When a total before clipping is recorded on any step the rule reads it, and the incident still names the field grad_norm. spike_count and spike_steps count total-norm spikes only.",
+    "report_freshness": "static_snapshot"
+   },
+   "hypotheses": {
+    "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+    "items": [
+     {
+      "id": "grad_spike.ordinary_training_phase",
+      "statement": "The rise may be an ordinary feature of this phase of training, such as steep curvature, the peak of a warm-up or a change of phase.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.hard_microbatches",
+      "statement": "The microbatches of this update may be unusually long, hard or noisy.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.saturating_layer",
+      "statement": "One layer or embedding may have begun to saturate, or may lie outside any clipping.",
+      "provenance_scope": "neutral"
+     },
+     {
+      "id": "grad_spike.schedule_or_resume_change",
+      "statement": "A resume or a change in the learning-rate schedule may have raised the gradients of this step.",
+      "provenance_scope": "neutral"
+     }
+    ]
+   },
+   "next_check": {
+    "action": "Compare the gradient norm, the learning rate, the logged loss and the listed parameters over the five steps on each side of step 27, and see whether the rise passed after one step and whether an update_spike is reported at the same step, before changing the learning rate or the clipping.",
+    "inspect": [
+     "trigger",
+     "grad_norm",
+     "baseline",
+     "ratio",
+     "parameters",
+     "spike_steps",
+     "scalars",
+     "batch"
+    ],
+    "what_it_separates": "A rise of one step that the update size does not follow is consistent with one hard update that clipping absorbed; a rise that lasts, or that the update size follows, is consistent with a change in the layer named or in the schedule."
+   },
+   "cannot_conclude": [
+    "This is an observation: by itself it reports no failure.",
+    "A gradient spike alone does not show divergence, an unusable batch or a learning rate that is too high.",
+    "A batch hash and its references name whole microbatches; they do not single out one example.",
+    "A total-norm spike is one reading; it does not show that the rise lasted."
+   ],
+   "incomplete_evidence_notes": [
+    "No parameter is listed: only the total gradient norm is shown for this step.",
+    "Batch attribution unavailable: the incident carries no batch that this reader can show."
+   ]
+  }
+ ],
+ "unknown": {
+  "guidance_version": 1,
+  "kind": "future_kind",
+  "category": null,
+  "class": "anomaly",
+  "guidance_status": "unknown_kind_fallback",
+  "observed": {
+   "summary": "Incident of unrecognized kind 'future_kind' recorded at step 5.",
+   "facts": [
+    {
+     "label": "<img src=x onerror=alert(1)>\\u202eevil\\x07",
+     "value": "<img src=x onerror=alert(1)>\\u202eevil\\x07",
+     "source_field": "<img src=x onerror=alert(1)>\\u202eevil\\x07"
+    }
+   ]
+  },
+  "supporting_measurements": [
+   {
+    "name": "scalars",
+    "status": "missing",
+    "value": null,
+    "step": null,
+    "note": "No logged scalar is attached to this incident."
+   }
+  ],
+  "location": {
+   "scope": "rank",
+   "rank": 0,
+   "ranks": [
+    0
+   ],
+   "attempt": null,
+   "attempt_known": false,
+   "step": 5,
+   "microbatch": {
+    "status": "not_applicable",
+    "batch_hash": null,
+    "microbatches": null,
+    "train_batches": null,
+    "step_skipped": null,
+    "references": [],
+    "incomplete_reasons": []
+   },
+   "entities": {
+    "category": null,
+    "layers": [],
+    "modules": [],
+    "parameters": [],
+    "routers": [],
+    "experts": [],
+    "replica_group": []
+   }
+  },
+  "timing": {
+   "first_affected_step": 5,
+   "detected_at_step": 5,
+   "through_step": null,
+   "lag_kind": "unknown",
+   "lag_basis": "Unrecognized kind 'future_kind': the detector's history, window and confirmation lag are unknown to this version.",
+   "interval_note": "The recorded step is shown as written; whether it is the onset or the detection is not known to this version."
+  },
+  "coverage_limits": {
+   "proven_tier": "unknown",
+   "kind_check_state": "unknown",
+   "not_checked_reasons": [],
+   "missing_ranks": [],
+   "stopped_ranks": [],
+   "sampling_cadence_note": null,
+   "scope_limit": "This version does not recognize incident kind 'future_kind'. Its recorded class, sentence and fields are shown as written, without reclassification.",
+   "report_freshness": "static_snapshot"
+  },
+  "hypotheses": {
+   "disclaimer": "No hypotheses offered: 'future_kind' is not in this version's guidance catalog.",
+   "items": []
+  },
+  "next_check": {
+   "action": "Inspect the raw incident record, the logged scalars of the same step and the release notes of the TensorQuill version that wrote 'future_kind', before changing training.",
+   "inspect": [
+    "the raw incident record",
+    "scalars",
+    "the version of the SDK that wrote the report"
+   ],
+   "what_it_separates": "It establishes what the newer version's rule measures and when it reports."
+  },
+  "cannot_conclude": [
+   "This version cannot interpret thresholds, timing or explanations for unrecognized kind 'future_kind'.",
+   "The class shown is the one recorded on the incident; this version did not verify it."
+  ],
+  "incomplete_evidence_notes": [
+   "Unknown incident kind 'future_kind': this version has no built-in guidance for it."
+  ]
+ },
+ "no_attempt": {
+  "guidance_version": 1,
+  "kind": "loss_scale_trouble",
+  "category": null,
+  "class": "invariant",
+  "guidance_status": "known",
+  "observed": {
+   "summary": "The loss scale recorded at step 7 was not recorded, below 1 after a higher recorded scale.",
+   "facts": []
+  },
+  "supporting_measurements": [
+   {
+    "name": "scalars",
+    "status": "missing",
+    "value": null,
+    "step": null,
+    "note": "No logged scalar is attached to this incident."
+   },
+   {
+    "name": "evidence.skipped_updates",
+    "status": "missing",
+    "value": null,
+    "step": null,
+    "note": "The document carries no count of skipped updates by reporter."
+   },
+   {
+    "name": "grad_scale history",
+    "status": "unavailable",
+    "value": null,
+    "step": null,
+    "note": "The loss scale of the steps before this one is on the step records and not in this evidence."
+   }
+  ],
+  "location": {
+   "scope": "rank",
+   "rank": 0,
+   "ranks": [
+    0
+   ],
+   "attempt": null,
+   "attempt_known": false,
+   "step": 7,
+   "microbatch": {
+    "status": "not_applicable",
+    "batch_hash": null,
+    "microbatches": null,
+    "train_batches": null,
+    "step_skipped": null,
+    "references": [],
+    "incomplete_reasons": []
+   },
+   "entities": {
+    "category": null,
+    "layers": [],
+    "modules": [],
+    "parameters": [],
+    "routers": [],
+    "experts": [],
+    "replica_group": []
+   }
+  },
+  "timing": {
+   "first_affected_step": 7,
+   "detected_at_step": 7,
+   "through_step": null,
+   "lag_kind": "immediate",
+   "lag_basis": "Reported at the first step whose recorded loss scale is zero or less, or is below 1 (SCALE_FLOOR) after a higher scale was recorded.",
+   "interval_note": "The first affected step and the detection step are the same record; a scale at or below zero needs one record, a fall below the floor needs an earlier record with a higher scale."
+  },
+  "coverage_limits": {
+   "proven_tier": "gpu",
+   "kind_check_state": "unknown",
+   "not_checked_reasons": [],
+   "missing_ranks": [],
+   "stopped_ranks": [],
+   "sampling_cadence_note": null,
+   "scope_limit": "Reads the recorded skip flag and loss scale of one rank only. It does not locate the tensor that overflowed, and it is not configured for a run that records no skip flag. The incident names no attempt, so this guidance does not scope it to one attempt; where a run wrote the same step in more than one attempt, the step number alone does not say which.",
+   "report_freshness": "static_snapshot"
+  },
+  "hypotheses": {
+   "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+   "items": [
+    {
+     "id": "loss_scale_trouble.repeated_overflow",
+     "statement": "Gradients may overflow in reduced precision on the same or on repeated inputs, so that the scaler keeps skipping the update.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "loss_scale_trouble.scaler_settings",
+     "statement": "The scaler's starting scale, growth or backoff settings may not suit the size of the gradients or the learning rate.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "loss_scale_trouble.extreme_loss_or_gradient",
+     "statement": "An extreme loss value or an unclipped gradient may be feeding the backward pass.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "loss_scale_trouble.large_or_non_finite_weight",
+     "statement": "A weight that is already very large or not finite may make every step overflow.",
+     "provenance_scope": "neutral"
+    }
+   ]
+  },
+  "next_check": {
+   "action": "Read the recorded loss scale and skip flags back to the first skip before step 7, then run one backward pass that logs the loss scale beside each module's largest gradient magnitude to find the first tensor that overflows, before changing the precision or the scaler's settings.",
+   "inspect": [
+    "grad_scale",
+    "consecutive_skips",
+    "skipped_steps",
+    "recorded_steps",
+    "partial_steps",
+    "the step records' skip flags and loss scale"
+   ],
+   "what_it_separates": "One module that overflows on every input is consistent with a weight or a layer outside the range of the precision; an overflow that follows particular inputs is consistent with those inputs; neither is consistent with the scaler's own settings."
+  },
+  "cannot_conclude": [
+   "The incident does not show that reduced precision cannot train this model: that needs the overflowing layer or input to be isolated first.",
+   "A skipped update changed no weight, so the steps counted here are not steps of training progress."
+  ],
+  "incomplete_evidence_notes": [
+   "No loss scale was recorded at this step: the skip flags are shown, the scale is not.",
+   "The check of this kind reads unknown in kind_checks; steps that were not checked are not covered by this incident."
+  ]
+ },
+ "limits": {
+  "guidance_version": 1,
+  "kind": "non_finite",
+  "category": null,
+  "class": "invariant",
+  "guidance_status": "known",
+  "observed": {
+   "summary": "A value that is not finite was recorded at step 27 of attempt 2 in 1 layer output(s) and the identified training loss train/loss (nan).",
+   "facts": [
+    {
+     "label": "layer outputs with a value that is not finite",
+     "value": [
+      {
+       "name": "<img src=x onerror=alert(1)>\\u202eevil\\x07"
+      }
+     ],
+     "source_field": "layers"
+    },
+    {
+     "label": "gradient norms that are not finite",
+     "value": [],
+     "source_field": "gradients"
+    },
+    {
+     "label": "identified training loss",
+     "value": "train/loss",
+     "source_field": "training_loss.name"
+    },
+    {
+     "label": "training loss value",
+     "value": "nan",
+     "source_field": "training_loss.value"
+    },
+    {
+     "label": "loss contributions in the update",
+     "value": 2,
+     "source_field": "training_loss.contributions"
+    }
+   ]
+  },
+  "supporting_measurements": [
+   {
+    "name": "scalars.loss",
+    "status": "present",
+    "value": {
+     "value": 1.9,
+     "median_before": 2.0
+    },
+    "step": null,
+    "note": null
+   },
+   {
+    "name": "evidence.training_loss",
+    "status": "present",
+    "value": {
+     "known": 30,
+     "missing": 0,
+     "first_non_finite": {
+      "attempt": 2,
+      "step": 27,
+      "name": "train/loss",
+      "value": "nan",
+      "contributions": 2
+     }
+    },
+    "step": null,
+    "note": "Records with an identified training loss, records without one, and the first one that was not finite."
+   },
+   {
+    "name": "kind_checks.loss_mask_empty",
+    "status": "present",
+    "value": "checked",
+    "step": null,
+    "note": "Supervised-target counts were checked on this rank; a step with none is an incident of kind loss_mask_empty."
+   }
+  ],
+  "location": {
+   "scope": "rank",
+   "rank": 0,
+   "ranks": [
+    0
+   ],
+   "attempt": 2,
+   "attempt_known": true,
+   "step": 27,
+   "microbatch": {
+    "status": "partial",
+    "batch_hash": "v2:000000000000101b",
+    "microbatches": 2,
+    "train_batches": 2,
+    "step_skipped": null,
+    "references": [
+     {
+      "mb": 0,
+      "ref": {
+       "ids": [
+        "<img src=x onerror=alert(1)>\\u202eevil\\x07"
+       ]
+      }
+     }
+    ],
+    "incomplete_reasons": [
+     "references_partial"
+    ]
+   },
+   "entities": {
+    "category": null,
+    "layers": [
+     "<img src=x onerror=alert(1)>\\u202eevil\\x07"
+    ],
+    "modules": [],
+    "parameters": [],
+    "routers": [],
+    "experts": [],
+    "replica_group": []
+   }
+  },
+  "timing": {
+   "first_affected_step": 27,
+   "detected_at_step": 27,
+   "through_step": null,
+   "lag_kind": "immediate",
+   "lag_basis": "The rule reads each step record once (records needed: 1) and reports the first recorded step with a layer output, a gradient norm or an identified training loss that is not finite.",
+   "interval_note": "The first affected step and the detection step are the same recorded step. A value that is not recorded on every step can have been non-finite on an earlier step that was not recorded."
+  },
+  "coverage_limits": {
+   "proven_tier": "cpu",
+   "kind_check_state": "checked",
+   "not_checked_reasons": [
+    {
+     "check": "layers",
+     "reason": "planted reason <img src=x onerror=alert(1)>\\u202eevil\\x07",
+     "records": 3,
+     "first_step": 5,
+     "parameters": [
+      "p.<img src=x onerror=alert(1)>\\u202eevil\\x07"
+     ],
+     "ranks": []
+    }
+   ],
+   "missing_ranks": [
+    1,
+    2
+   ],
+   "stopped_ranks": [
+    3
+   ],
+   "sampling_cadence_note": "The evidence does not state how often layer statistics were recorded; a step without them was not judged on its layers.",
+   "scope_limit": "One rank's recorded layer statistics, gradient norms and identified training loss. Rows that hold only logged scalars are never read by this rule, and a logged loss is not the identified training loss. On a skipped update the gradient norms are not judged.",
+   "report_freshness": "static_snapshot"
+  },
+  "hypotheses": {
+   "disclaimer": "Possible explanations \u2014 hypotheses only, not established causes.",
+   "items": [
+    {
+     "id": "non_finite.degenerate_microbatch_input",
+     "statement": "One microbatch may hold an input, a label or a mask that the loss cannot evaluate, such as a microbatch with no supervised target.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "non_finite.reduced_precision_overflow",
+     "statement": "A value may have overflowed in reduced-precision arithmetic in the forward or backward pass, or under a high dynamic loss scale.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "non_finite.unstable_operation",
+     "statement": "An operation may have been evaluated outside its stable range, such as a logarithm of zero, a square root of a negative value or an exponential that overflowed.",
+     "provenance_scope": "neutral"
+    },
+    {
+     "id": "non_finite.filtered_logged_loss",
+     "statement": "The logged loss may be a filtered or averaged value that stayed finite while the loss passed to the backward pass was not.",
+     "provenance_scope": "neutral"
+    }
+   ]
+  },
+  "next_check": {
+   "action": "Find every microbatch of step 27 from the data order (references are listed for only some of them), then replay them on the weights of the checkpoint before it, in one forward and backward pass, and read each microbatch's raw loss, its count of supervised targets and the first tensor that is not finite, before changing the learning rate or the precision.",
+   "inspect": [
+    "batch.batch_hash",
+    "batch.incomplete",
+    "training_loss",
+    "layers",
+    "gradients",
+    "scalars"
+   ],
+   "what_it_separates": "A raw loss that is not finite in one microbatch with a normal target count is consistent with an input or an operation outside its stable range; one with no supervised target is consistent with the mask; a replay that stays finite is consistent with state the checkpoint does not hold, such as the loss scale."
+  },
+  "cannot_conclude": [
+   "A batch hash and its references name whole microbatches; they do not single out one example.",
+   "One non-finite value does not show that the whole batch is unusable: one microbatch or one operation can be the only place it appears.",
+   "A finite logged loss at this step does not show that the update was clean."
+  ],
+  "incomplete_evidence_notes": [
+   "The batch hash covers the whole update, but references are shown for 1 of 2 microbatches (references_partial); the listed ones are not all of them.",
+   "Not checked (layers), 3 record(s) from step 5: planted reason <img src=x onerror=alert(1)>\\u202eevil\\x07",
+   "Rank(s) 1, 2 have no evidence in this document; this guidance covers the judged ranks only.",
+   "Capture stopped on rank(s) 3: what followed the stop is unknown, and a stopped capture does not show that training stopped."
+  ]
+ }
+}

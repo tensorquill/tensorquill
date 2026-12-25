@@ -2,6 +2,7 @@
 finding it named (from the run's list, its ribbon or the address itself), after a reload, the browser's back and
 forward, a rollback that writes the same step again, and an earlier finding of the same kinds that arrives late at the
 front of the list, or the page's own sentence for why that finding is gone, and never another finding in its place.
+The guidance stored with a finding is shown as text under the page's policy, also where its run text holds markup.
 
 Each test starts its own `python -m tensorquill serve --records <folder> --ui` on free ports and stops it. It waits for
 what the store or the page shows, never for a time."""
@@ -219,5 +220,59 @@ def test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_ar
             expect(page.locator("details.raw pre")).to_contain_text(f'"kind": "{kind}"')
             assert json.loads(page.locator("details.raw pre").text_content())["rank"] == 0
             page.go_back()
+    finally:
+        served.stop()
+
+
+# Run text a page must show as text: markup with an event handler, a mark that turns the reading direction and a
+# control character, as the name of the identified training loss. The judge's catalog stores the last two as escapes.
+HOSTILE = "<img src=x onerror=window.__ran=1>\u202eevil\u0007"
+SHOWN = "<img src=x onerror=window.__ran=1>\\u202eevil\\x07"
+WATCH = ("window.__violations = []; document.addEventListener('securitypolicyviolation',"
+         " (event) => window.__violations.push(event.violatedDirective));")
+OWN_TAGS = {"H2", "H3", "P", "UL", "LI", "DETAILS", "SUMMARY"}
+OWN_ATTRIBUTES = {"class", "id", "aria-labelledby"}
+
+
+def test_hostile_run_text_in_stored_guidance_is_shown_as_text_under_the_page_s_policy(tmp_path, page):
+    records = tmp_path / "records"
+    records.mkdir()
+    lines = [json.loads(line) for line in _batch_lines(0, GROUPED, GROUPED + 5).splitlines()]
+    lines[GROUPED]["training_loss"] = {**SPIKE["training_loss"], "name": HOSTILE}
+    (records / f"{RUN}.rank0.jsonl").write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+    store = tmp_path / "store"
+    served = Served(tmp_path, records, store, "--ui", wait=False)
+    try:
+        base = _ready(served, page)
+        served.wait_for(lambda: judged(store, RUN, {0: GROUPED + 5}), "rank 0's report", timeout=WAIT_S)
+        (stored,) = [i for i in _report(store)["incidents"] if i["kind"] == "non_finite"]
+        assert SHOWN in stored["guidance"]["observed"]["summary"], stored["guidance"]["observed"]
+
+        # The loss is one member of the update's group: opened from the expanded group by its own link.
+        page.add_init_script(WATCH)
+        page.goto(base + f"#/runs/{RUN}")
+        for selector in ("a.incident-row", "details.related a.incident-row"):
+            _expand_every_group(page, 1)
+            page.locator(selector).first.click()
+            expect(page.locator("details.raw pre")).to_contain_text(f'"step": {GROUPED}')
+            if json.loads(page.locator("details.raw pre").text_content())["kind"] == "non_finite":
+                break
+            page.go_back()
+        section = page.locator("section.guidance")
+        expect(section.locator("h3")).to_have_count(9)
+        expect(section).to_contain_text(SHOWN)
+        tags, names = section.evaluate("(part) => [[...part.querySelectorAll('*')].map((n) => n.tagName),"
+                                       " [...part.querySelectorAll('*')].flatMap((n) => n.getAttributeNames())]")
+        assert set(tags) <= OWN_TAGS, tags
+        assert set(names) <= OWN_ATTRIBUTES, names
+        assert page.locator("main img").count() == 0
+        raw = page.locator("details.raw pre").text_content()
+        assert "guidance" not in raw and json.loads(raw)["training_loss"]["name"] == HOSTILE
+        assert page.evaluate("window.__violations") == [] and page.evaluate("window.__ran") is None
+        # The check can fail: a handler put on the page by hand is refused, reported, and does not run.
+        page.evaluate("() => { const image = document.createElement('img'); image.setAttribute('onerror', 'window.__ran = 1');"
+                      " image.src = 'data:,x'; document.body.append(image); }")
+        page.wait_for_function("window.__violations.length > 0")
+        assert page.evaluate("window.__violations") == ["script-src-attr"] and page.evaluate("window.__ran") is None
     finally:
         served.stop()
