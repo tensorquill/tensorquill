@@ -242,7 +242,7 @@ class TensorQuillCallback(Callback):
         self._split: tuple[int, list[int] | None] | None = None
         self._raised_at: int | None = None
         self._undo: list[Callable[[], None]] = []
-        self._reports: list[tuple[int, threading.Event]] = []
+        self._reports: list[tuple[Any, threading.Event]] = []
         self._skipped: set[int] = set()
         self._skipped_before: int | None = None
         self._attempted: Any = None
@@ -620,15 +620,24 @@ class TensorQuillCallback(Callback):
             if heard % self._copies:
                 return
         try:
-            step = _saved_step(self.trainer, path)
-            if step is not None and event == "save":
-                step = max(0, step + self._offset)
+            step = self._save_step(path) if event == "save" else _saved_step(self.trainer, path)
             self.session.checkpoint_files(path, event=event, after_step=step, record_folder=self.record_folder)
         except Exception as error:  # noqa: BLE001  nothing here may reach OLMo-core, on any thread
             if not self._said_checkpoint:
                 self._said_checkpoint = True
                 warn_safely(f"TensorQuill's OLMo-core callback could not record a checkpoint {event} ({brief_error(error)}); "
                      "capture goes on.", stacklevel=3)
+        if event == "save":
+            for saved, reported in self._reports:
+                if saved == path and not reported.is_set():
+                    reported.set()
+                    break
+
+    def _save_step(self, path: Any) -> int | None:
+        """The step a save of `path` is recorded after: the step in its folder's name in the session's numbering, or
+        None for a name that holds none, which the session reads as its newest step."""
+        step = _saved_step(self.trainer, path)
+        return None if step is None else max(0, step + self._offset)
 
     def _read_updates(self, optimizer: Any, args: Any, kwargs: Any) -> None:
         """After each step of the trainer's optimizer, before OLMo-core clears the gradients, read the sizes of the
@@ -747,12 +756,14 @@ class TensorQuillCallback(Callback):
         self._close("close", lambda: self.session.close())
 
     def _watch_async_saves(self) -> None:
-        """Put a pass-through on the trainer's `save_checkpoint_async` that adds one done callback to the future it
-        returns, after the trainer's own, which reports the save to every callback (`post_checkpoint_saved`, on the
-        save's thread): when ours runs, the save has been handed to the session. `_close` waits for those not run
-        yet. A call that returns no future, or raises, is passed through as it is, and nothing is waited for. A save
-        completed before the call returned runs ours at once, while the trainer's report may still be under way on the
-        save's thread: one that reaches the session after `close()` began is not recorded, and the session says so."""
+        """Put a pass-through on the trainer's `save_checkpoint_async` that keeps, for the path and future it returns,
+        an event `_close` waits for. It is set by the first of two things: this callback's report of a save of that
+        path (`post_checkpoint_saved`) has been taken by the session; or a done callback added to the future after the
+        trainer's own has run, by when the trainer's callback, which reports the save to every callback in turn on the
+        save's thread and reports none of a save that failed, is over. A call that returns no future, or raises, is
+        passed through as it is, and nothing is waited for. A save completed before the call returned runs the done
+        callback at once, while the trainer's report may still be under way on the save's thread: one that reaches the
+        session after `close()` began is not recorded, and the session says so."""
         trainer = self.trainer
         save = getattr(trainer, "save_checkpoint_async", None)
         if not callable(save):
@@ -760,36 +771,41 @@ class TensorQuillCallback(Callback):
 
         @functools.wraps(save)
         def save_checkpoint_async(*args: Any, **kwargs: Any) -> Any:
-            given = save(*args, **kwargs)
+            given, reported = save(*args, **kwargs), threading.Event()
             try:
-                step, reported = trainer.global_step, threading.Event()
-                given[1].add_done_callback(lambda _: reported.set())
+                path, future = given
+                self._reports = [report for report in self._reports if not report[1].is_set()] + [(path, reported)]
+                future.add_done_callback(lambda _: reported.set())
             except Exception:  # noqa: BLE001  no future: nothing to wait for
-                return given
-            self._reports = [report for report in self._reports if not report[1].is_set()] + [(step, reported)]
+                reported.set()
             return given
 
         self._put(trainer, "save_checkpoint_async", save_checkpoint_async)
 
-    def _await_reports(self, outstanding: list[tuple[int, threading.Event]]) -> None:
+    def _await_reports(self, outstanding: list[tuple[Any, threading.Event]]) -> None:
         """Wait at the end of the fit for OLMo-core to report the asynchronous saves in `outstanding`, which it does on
         the save's thread and nothing in OLMo-core 2.6.0 waits for, under one bound for all of them
-        (`_REPORT_SECONDS`): each reported in time is on the records. When the bound passes first, say so once, by the
-        first not reported."""
+        (`_REPORT_SECONDS`): each this callback has heard of in time is on the records. When the bound passes first,
+        say so once, by the first not heard of, named by the step the records give a save (`_save_step`); for a folder
+        whose name holds no step, the session's newest step, which the session names such a save by when it takes one
+        late, since the step a save with no step in its name follows on the records is set only when its report
+        comes."""
         deadline = time.monotonic() + _REPORT_SECONDS
-        for step, reported in outstanding:
+        for path, reported in outstanding:
             if not reported.wait(max(0.0, deadline - time.monotonic())):
+                step = self._save_step(path)
                 warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training for "
-                            f"OLMo-core to report its asynchronous checkpoint save of step {step}; it is not on the "
-                            "records.", stacklevel=4)
+                            "OLMo-core to report its asynchronous checkpoint save of step "
+                            f"{self.session.next_step - 1 if step is None else step}; it is not on the records.",
+                            stacklevel=4)
                 return
 
     def _close(self, where: str, call: Callable[[], Any]) -> None:
         if self.session is not None:
             outstanding = [report for report in self._reports if not report[1].is_set()]
-            self._reports = []
             if outstanding:
                 self._guarded("waiting for its asynchronous saves", lambda: self._await_reports(outstanding))
+            self._reports = []
             if self._restore_forward is not None:
                 restore, self._restore_forward = self._restore_forward, None
                 self._guarded("restoring model_forward", restore)

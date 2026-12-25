@@ -54,6 +54,26 @@ def test_a_report_that_misses_the_callbacks_bound_is_said_and_refused_when_it_co
     assert found["said"] == [W3, W1]
 
 
+@pytest.mark.parametrize("mode", ["after", "after-wait"])
+def test_a_report_held_after_the_callbacks_own_is_not_waited_for_and_nothing_is_said(tmp_path, mode):
+    """Another callback, after TensorQuill's in OLMo-core's order, holds its report of the last save until the fit has
+    ended (a notifier's network call, an upload). TensorQuill's callback has taken the save before it closes, and
+    does not wait (its bound set to 0.2 s), or takes it while it waits at the close: either way the save is on update
+    8's record and nothing is said."""
+    found, _, _ = _stand_in(tmp_path, mode)
+    assert found["raised"] == [] and found["said"] == [] and found["queued"] == 0 and len(found["waits"]) == (mode == "after-wait")
+    assert sorted(after for _, after in found["saves"]) == [4, 8] and [8, 8] in found["saves"]
+
+
+def test_a_save_whose_write_fails_is_not_waited_for_and_nothing_is_said_of_it(tmp_path):
+    """The write of the save of update 4 fails: OLMo-core reports no save for it and raises where it next waits for
+    it, at update 8. The callback, closing on that error, does not sit out its bound (10 s) for a report that will
+    not come; the save is on no record and nothing is said of it."""
+    found, _, _ = _stand_in(tmp_path, "fails")
+    assert found["said"] == [] and found["queued"] == 0 and found["saves"] == []
+    assert found["steps"] == list(range(1, 9)) and found["raised"] == ["OSError('the write failed')"] * 2
+
+
 def test_a_run_with_no_async_save_never_enters_the_callbacks_wait_and_writes_the_records_it_wrote_before(tmp_path):
     """Synchronous saves only: the callback never waits at `close()`, and with the clock fixed its records file is,
     byte for byte, the one written with the callback's watch of asynchronous saves and its wait taken off."""

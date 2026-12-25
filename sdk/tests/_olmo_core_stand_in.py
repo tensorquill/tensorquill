@@ -19,6 +19,10 @@ Modes:
   until-wait  the report of the save of the last update is held until TensorQuill's callback waits for it at close();
               where the callback has no such wait, until the fit has ended
   late        the report is held until the fit has ended, with the callback's bound set to 0.2 s
+  after       a callback after TensorQuill's in OLMo-core's order holds its report of the save of the last update
+              until the fit has ended, which ends only once the report has reached it; the bound is set to 0.2 s
+  after-wait  as after, with the report held before TensorQuill's callback until it waits at close(), as until-wait
+  fails       the write of the save of update 4 fails; the checkpointer raises at its next save, at update 8
   sync        synchronous saves only (reported on the training thread); counts the callback's waits
   sync-base   as sync, with the callback's watch of asynchronous saves and its wait taken off (what the callback did
               before it had them); with sync, the clock is fixed, so the two records files can be compared byte for
@@ -89,11 +93,13 @@ class Checkpointer:
 
         def write():
             go.wait()
+            if MODE == "fails" and path.name == f"step{SAVE_INTERVAL}":
+                raise OSError("the write failed")
             path.mkdir(parents=True)
 
         future = executor.submit(write)
         future.add_done_callback(lambda _: executor.shutdown(wait=False))
-        future.add_done_callback(lambda _: (path / ".metadata.json").write_text("{}"))
+        future.add_done_callback(lambda done: done.exception() or (path / ".metadata.json").write_text("{}"))
         return future
 
 
@@ -112,7 +118,7 @@ class Trainer:
     def __init__(self, model, optim):
         self.checkpointer, self.callbacks, self.global_step = Checkpointer(), {}, 0
         self.train_module = TrainModule(model, optim)
-        self.release, self.reported = threading.Event(), threading.Event()
+        self.release, self.reported, self.ended = threading.Event(), threading.Event(), threading.Event()
         self.raised, self.writing, self.before_report = [], {}, {}
 
     def get_metric(self, name):
@@ -145,17 +151,36 @@ class Trainer:
         def callback(done):
             try:
                 done.result()
-                if step == STEPS and MODE in ("until-wait", "late"):
+                if step == STEPS and MODE in ("until-wait", "late", "after-wait"):
                     self.release.wait()
                 self._report(path)
             except BaseException as error:  # noqa: BLE001
                 self.raised.append(repr(error))
             finally:
-                if step == STEPS:
+                if step == STEPS or MODE == "fails":
                     self.reported.set()
 
         future.add_done_callback(callback)
         return path, future
+
+
+class Slow(Callback):
+    """After TensorQuill's callback in OLMo-core's order (a notifier's network call, an upload): its report of the save
+    of the last update takes until the fit has ended; in after mode its `post_train` waits until that report has
+    reached it."""
+    priority = -20
+
+    def __init__(self, trainer):
+        self.trainer, self.reached = trainer, threading.Event()
+
+    def post_checkpoint_saved(self, path):
+        if path.name == f"step{STEPS}":
+            self.reached.set()
+            self.trainer.ended.wait()
+
+    def post_train(self):
+        if MODE == "after":
+            self.reached.wait()
 
 
 class CheckpointerCallback(Callback):
@@ -198,6 +223,8 @@ def main():
         record_folder=MODE not in ("sync", "sync-base"))
     ours.trainer = trainer
     callbacks = {"checkpointer": CheckpointerCallback(trainer, MODE not in ("sync", "sync-base")), "tensorquill": ours}
+    if MODE in ("after", "after-wait"):
+        callbacks["slow"] = Slow(trainer)
     trainer.callbacks = dict(sorted(callbacks.items(), key=lambda item: -item[1].priority))  # as OLMo-core orders them
     waits = []
     wait = getattr(ours, "_await_reports", None)
@@ -209,12 +236,12 @@ def main():
     elif wait is not None:
         def waiting(*args):
             waits.append(len(args))
-            if MODE == "until-wait":
+            if MODE in ("until-wait", "after-wait"):
                 trainer.release.set()
             return wait(*args)
 
         ours._await_reports = waiting
-    if MODE == "late" and hasattr(integration, "_REPORT_SECONDS"):
+    if MODE in ("late", "after") and hasattr(integration, "_REPORT_SECONDS"):
         integration._REPORT_SECONDS = 0.2
     raised_here, recording = [], "error" not in sys.warnoptions  # under -W error, warnings stay errors
     with warnings.catch_warnings(record=True) if recording else contextlib.nullcontext([]) as seen:
@@ -248,7 +275,8 @@ def main():
             for callback in trainer.callbacks.values():
                 callback.close()
         trainer.release.set()
-        if MODE in ("until-wait", "late"):
+        trainer.ended.set()
+        if MODE in ("until-wait", "late", "after", "after-wait", "fails"):
             trainer.reported.wait()
     rows = [json.loads(line) for line in (FOLDER / "stand-in.rank0.jsonl").read_text().splitlines()]
     steps = [r for r in rows if "step" in r and r.get("seq") is None]

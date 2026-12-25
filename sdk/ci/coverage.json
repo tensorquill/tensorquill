@@ -17428,7 +17428,10 @@
       "tests/test_qat_prepared.py::test_two_fresh_processes_from_one_saved_state_end_equal_with_capture_off_and_on[stand-in]",
       "tests/test_page_guidance_fixtures.py::test_the_page_s_guidance_fixtures_are_what_the_catalog_gives_now",
       "tests/test_report_cli_safety.py::test_a_manifest_path_too_long_as_a_whole_is_an_error_and_not_a_missing_manifest",
-      "tests/test_report_cli_safety.py::test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder[300_letters]"
+      "tests/test_report_cli_safety.py::test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder[300_letters]",
+      "tests/test_olmo_core_async_save_reports.py::test_a_report_held_after_the_callbacks_own_is_not_waited_for_and_nothing_is_said[after-wait]",
+      "tests/test_olmo_core_async_save_reports.py::test_a_report_held_after_the_callbacks_own_is_not_waited_for_and_nothing_is_said[after]",
+      "tests/test_olmo_core_async_save_reports.py::test_a_save_whose_write_fails_is_not_waited_for_and_nothing_is_said_of_it"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

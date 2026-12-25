@@ -460,6 +460,161 @@ def test_an_asynchronous_save_in_flight_when_training_raises_is_waited_for_and_o
             or "from another thread" in str(w.message)] == []
 
 
+class _HoldsTheReport(Callback):
+    """Holds OLMo-core's report of the asynchronous save of update `at` (`post_checkpoint_saved`, made on the save's
+    thread to each callback in order of priority) until `release` is set, before TensorQuill's callback (priority 100)
+    or after it; `reached` is set when the report reaches it. With `settle`, it lets the fit end only once the report
+    has reached it, after TensorQuill's callback, so TensorQuill's callback has taken the save before it closes."""
+
+    def __init__(self, at, priority, settle=False) -> None:
+        self.at, self.priority, self.settle = at, priority, settle
+        self.reached, self.release = threading.Event(), threading.Event()
+
+    def post_checkpoint_saved(self, path) -> None:
+        if str(path).rstrip("/").endswith(f"step{self.at}"):
+            self.reached.set()
+            self.release.wait(60)
+
+    def post_train(self) -> None:
+        if self.settle:
+            self.reached.wait(60)
+
+
+class _Reached(Callback):
+    """Last in OLMo-core's order: `reached` is set once OLMo-core's report of the save of update `at` has passed every
+    other callback."""
+
+    priority = -30
+
+    def __init__(self, at) -> None:
+        self.at, self.reached = at, threading.Event()
+
+    def post_checkpoint_saved(self, path) -> None:
+        if str(path).rstrip("/").endswith(f"step{self.at}"):
+            self.reached.set()
+
+
+class _WriteFails(Callback):
+    """The checkpoint write of update `at` fails as it ends, on its own thread; once every done callback of its future
+    has run, the next update raises (an error that does not come from the save)."""
+
+    priority = 101
+
+    def __init__(self, at) -> None:
+        self.at, self.failed = at, threading.Event()
+
+    def pre_step(self, batch) -> None:
+        if self.trainer.global_step == self.at + 1:
+            assert self.failed.wait(60)
+            raise RuntimeError("planted")
+
+    def pre_train(self) -> None:
+        checkpointer = self.trainer.checkpointer
+        save_async = checkpointer.save_async
+
+        def fails(path, *args, **kwargs):
+            inner = save_async(path, *args, **kwargs)
+            if not str(path).rstrip("/").endswith(f"step{self.at}"):
+                return inner
+            outer = Future()
+
+            def finish():
+                try:
+                    inner.result()
+                finally:
+                    outer.set_exception(OSError("the write failed"))
+                    self.failed.set()
+
+            threading.Thread(target=finish).start()
+            return outer
+
+        checkpointer.save_async = fails
+
+
+def _late(step, seconds="0.2"):
+    return [f"TensorQuill's OLMo-core callback waited {seconds} s at the end of training for OLMo-core to report its "
+            f"asynchronous checkpoint save of step {step}; it is not on the records.",
+            f"TensorQuill: a checkpoint save after step {step} was handed over from another thread after close() began, "
+            "so it is not on the records."]
+
+
+@pytest.mark.parametrize("where", ["after", "after-during-the-wait", "before"])
+def test_a_report_held_past_the_bound_is_said_only_when_tensorquill_has_not_taken_the_save(tmp_path, out,
+                                                                                         monkeypatch, where):
+    """Saves every 12 updates, asynchronous, each write ending only after its save call has returned, so OLMo-core
+    reports the last save, of update 24, on the save's thread, to each callback in turn. Another callback's report
+    of it is held until the fit has ended. After TensorQuill's callback (a slow notifier or upload), which has taken
+    the save before the fit ends, or takes it while closing, during its wait (OLMo-core's report held before it until
+    then, `_HeldReport`): the save is on the records and nothing is said. Before it, past a bound of 0.2 s: the
+    callback says at the close that the save is not on the records, which is true, and the closed session says so
+    again when the report comes; both name step 24."""
+    import warnings
+
+    if where != "after-during-the-wait":
+        monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0.2)
+    writes = _HeldReport(STEPS if where == "after-during-the-wait" else -1)
+    holds = _HoldsTheReport(STEPS, 101 if where == "before" else -20, settle=where == "after")
+    spy = _Reached(STEPS)
+    trainer = _fit(tmp_path, ("writes", writes), ("lets", _LetsWritesEnd(writes)), ("holds", holds), ("spy", spy),
+                   save_interval=12, save_async=True, every=4, record_folder=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            trainer.fit()
+        finally:
+            holds.release.set()
+        assert spy.reached.wait(60)
+    said = [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
+    if where != "before":
+        assert _all_saves(_rows(out)) == [0, 12, 24] and said == []
+    else:
+        assert _all_saves(_rows(out)) == [0, 12] and said == _late(STEPS)
+
+
+def test_a_save_whose_write_fails_is_not_waited_for_and_nothing_is_said_of_it(tmp_path, out):
+    """Saves every 12 updates, asynchronous; the write of update 12 fails, and once it has, update 13 raises. OLMo-core
+    reports no save for it. TensorQuill's callback, closing on the error, does not sit out its bound (10 s) for a
+    report that will not come: the save is on no record, nothing is said of it, and the error reaches the caller
+    unchanged."""
+    import warnings
+
+    trainer = _fit(tmp_path, ("fails", _WriteFails(12)), save_interval=12, save_async=True, every=4,
+                   record_folder=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with pytest.raises(RuntimeError, match="planted"):
+            trainer.fit()
+    assert _all_saves(_rows(out)) == [0]
+    assert [str(w.message) for w in caught if "TensorQuill" in str(w.message)] == []
+
+
+def test_a_resumed_fit_with_an_offset_names_one_step_for_a_save_left_off_the_records(tmp_path, out, monkeypatch):
+    """A first fit numbered from step 101 (`start_step=101`, 100 past OLMo-core's numbering) saves updates 12 and
+    24; a second resumes from update 24, numbered on from 125, and saves updates 27 and 30, asynchronous. The save of
+    27 is on the records after step 127. OLMo-core's report of the save of 30 is held before TensorQuill's callback
+    past a bound of 0.2 s: the callback's sentence and the closed session's both name step 130, the step the records
+    give that save."""
+    import warnings
+
+    _fit(tmp_path, save_interval=12, start_step=101, every=4, record_folder=True).fit()
+    monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0.2)
+    writes, holds, spy = _HeldReport(-1), _HoldsTheReport(30, 101), _Reached(30)
+    second = _fit(tmp_path, ("writes", writes), ("lets", _LetsWritesEnd(writes)), ("holds", holds), ("spy", spy),
+                  steps=30, save_interval=3, save_async=True, every=4, record_folder=True)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        try:
+            second.fit()
+        finally:
+            holds.release.set()
+        assert spy.reached.wait(60)
+    rows = _rows(out)
+    assert max(r["step"] for r in rows) == 130
+    assert _all_saves(rows) == [100, 112, 124, 127]
+    assert [str(w.message) for w in caught if "asynchronous checkpoint save" in str(w.message)
+            or "from another thread" in str(w.message)] == _late(130)
+
+
 def test_a_remote_or_missing_folder_is_recorded_as_text_and_nothing_raises_or_reaches_the_network(tmp_path, out,
                                                                                                     monkeypatch):
     """OLMo-core saves to and loads from a local or remote directory. A save the trainer reports at a remote folder
