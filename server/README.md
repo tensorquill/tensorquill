@@ -117,6 +117,17 @@ Dec 25, 2026 with a debug build of the server on macOS, on folders read with `--
 with `python -m tensorquill send`, with training clocks from a day behind the server's to a day
 ahead of it.
 
+A run ID started again on more ranks is not told apart in this way. When a new rank's first records
+reach the server before those of a rank that was started again, the new rank is taken for a rank of
+the earlier job: the run then reads `degraded`, with one or more of the new ranks left out of
+`ranks` and named in `missing_ranks`, and a `rank_silent` incident that says they never connected,
+also after every rank closed cleanly. That is a false alarm; the stored records and each rank's own
+evidence are complete, and the status never reads healthier than the run. It was seen on Dec 25,
+2026 with a debug build of the server on macOS: with live senders, with a records folder the server
+followed while the job wrote, with `python -m tensorquill send` after the earlier job had been sent,
+and with a folder written while the server was down. Starting the larger job under a run ID of its
+own avoids it.
+
 Each `restart` entry in `watchdog.json` can include `declared_size` for a size reported before the
 first step and `previous_job` for a rank retained from the previous job. A heartbeat can announce a
 new attempt before it sends a batch. When needed, `member_attempt` records which attempt joined
