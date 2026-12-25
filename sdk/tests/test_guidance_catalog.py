@@ -906,6 +906,6 @@ def test_guidance_is_private_and_imports_without_torch():
     assert done.returncode == 0, done.stderr
     users = [path.name for path in (SDK / "src/tensorquill").rglob("*.py")
              if path not in modules and "evidence_guidance" in path.read_text()]
-    assert sorted(users) == ["evidence.py", "evidence_report.py"]
+    assert sorted(users) == ["evidence.py", "evidence_report.py", "judge.py"]
     evidence = cases.COMPLETE["non_finite"]()
     assert "guidance" not in json.dumps(evidence)

@@ -643,4 +643,4 @@ def stored(result: Any) -> dict[str, Any] | None:
                        and isinstance(hit.get("ranks"), list) for hit in hits)
             or {hit["category"] for hit in hits} != {name for name, entry in categories.items() if entry["state"] == "mismatch"}):
         return None
-    return {**result, "incidents": [{k: v for k, v in hit.items() if k not in ("sentence", "proven")} for hit in hits]}
+    return {**result, "incidents": [{k: v for k, v in hit.items() if k not in ("sentence", "proven", "guidance")} for hit in hits]}

@@ -1847,6 +1847,7 @@
     "late findings keep the affected update and the most severe lead",
     "a rollback and a peer retain separate incident links",
     "only a shared update and full batch hash group findings",
+    "the guidance a report carries is neither a field of the incident's record nor in its raw record",
     "grouped run text stays text",
     "a collapsed group keeps partial evidence and stopped and missing ranks visible",
     "replay and refresh preserve the same members and disclosure",

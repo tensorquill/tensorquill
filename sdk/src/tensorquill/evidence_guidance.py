@@ -27,8 +27,9 @@ tables differ or that holds a key of another family, and the catalog's tests ref
 incomplete case among their fixtures.
 
 Every built-in kind has a form. Every name of these modules is private. The command line prints guidance through
-`evidence_guidance_text`, which `evidence.py` imports when it prints; no other reader or report uses these modules
-yet. A built-in kind without a form would read None from `_read_guidance`.
+`evidence_guidance_text`, which `evidence.py` imports when it prints, and the judge's reports carry it on each incident
+(`judge.report_from_evidence`), where readers of the evidence leave it out. A built-in kind without a form would read
+None from `_read_guidance`.
 
 Findings that one rank recorded on the same update refer to each other by a `co_occurring_at_step` entry among their
 supporting measurements (`_add_co_occurring`); each stays its own guidance, and no batch, value or explanation of one
@@ -278,23 +279,30 @@ def _add_co_occurring(found: Sequence[dict[str, Any] | None],
 
 
 def _read_guidance(evidence: Mapping[str, Any], *, sanitize: Callable[[str], str],
-                   freshness: str = "static_snapshot") -> list[dict[str, Any] | None]:
+                   freshness: str = "static_snapshot", tolerant: bool = False) -> list[dict[str, Any] | None]:
     """Guidance for every incident of one evidence document, in the document's order: one rank's `incidents`, or an
     all-ranks document's `incident_groups` followed by its `run_incidents`. An entry is None for a built-in kind
     without a form yet. `sanitize` is applied to every string that comes from the run; `freshness` is how current the
     caller knows the document to be, `static_snapshot` for one judged once from records or a file. Findings one rank
-    recorded on the same update refer to each other (`_add_co_occurring`)."""
+    recorded on the same update refer to each other (`_add_co_occurring`). With `tolerant`, an incident whose guidance
+    raises gets None as well, and the others are made as they would be without it."""
     repeats = _guide._repeated_by_rank(evidence)
     all_ranks = isinstance(evidence.get("incident_groups"), list)
     out = []
     for incident, group in _listed_incidents(evidence):
-        if group is not None:
-            out.append(_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
+        try:
+            if group is not None:
+                made = _incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
                                           rank=_guide._whole(group.get("incident_rank")),
                                           ranks=_guide._wholes(group.get("ranks")),
-                                          numbers_differ=group.get("numbers_differ") is True))
-        else:
-            out.append(_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
-                                          rank=None if all_ranks else _guide._whole(evidence.get("rank"))))
+                                          numbers_differ=group.get("numbers_differ") is True)
+            else:
+                made = _incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
+                                          rank=None if all_ranks else _guide._whole(evidence.get("rank")))
+        except Exception:
+            if not tolerant:
+                raise
+            made = None
+        out.append(made)
     _add_co_occurring(out, repeats)
     return out

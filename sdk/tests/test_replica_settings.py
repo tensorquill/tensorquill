@@ -35,6 +35,7 @@ from tensorquill import judge as jd
 from tensorquill import manifest
 
 import test_judge_intake as intake
+from _judge_harness import JUDGE_REVISION
 from _records import differences
 
 FILE = Path(__file__).resolve().parent / "fixtures" / "replica" / "settings_cases.json"
@@ -139,7 +140,7 @@ def test_the_judges_object_is_made_again_once_for_the_settings():
     assert made_with["numerical_settings"] == 2
     assert {k: v for k, v in made_with.items() if k != "numerical_settings"} == {
         "drift_tolerance": 1e-6, "duplicate_window": jd.DUPLICATE_WINDOW, "columns_not_read": 8, "activation_compare": 1,
-        "loss_weighting": 1, "batch_plan": 1, "whole_norms": 1, "judge_revision": jd._JUDGE_REVISION}
+        "loss_weighting": 1, "batch_plan": 1, "whole_norms": 1, "judge_revision": JUDGE_REVISION}
 
 
 # --- the capture -----------------------------------------------------------------------------

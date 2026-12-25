@@ -395,6 +395,10 @@ def test_stop_coverage_accompanies_the_saved_batch(tmp_path):
         assert any(r["code"] == "capture_stopped" for r in mcp.list_incidents(source, {})["run_state"]["reasons"])
 
 
+def without_guidance(report):
+    """The report as it stands once its guidance has gone, which goes before any reference, batch or incident."""
+    return {**report, "incidents": [{k: v for k, v in i.items() if k != "guidance"} for i in report["incidents"]]}
+
 def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
     from tensorquill import judge, mcp_protocol
 
@@ -410,7 +414,7 @@ def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
         assert "a" * 40 not in json.dumps(result)
         assert any(".batch.references" in note for note in result["truncated"])
         assert b["batch_hash"] == "v2:f68fa927b529f60f"
-    report = judge.report_from_evidence(evidence, attempt=101, last_step=10, steps=1)
+    report = without_guidance(judge.report_from_evidence(evidence, attempt=101, last_step=10, steps=1))
     bare = copy.deepcopy(report)
     del bare["incidents"][0]["batch"]
     size = len(judge.report_body(bare))
@@ -498,7 +502,8 @@ def send_report_with_limit(tmp_path, monkeypatch, report, limit):
 def test_a_413_sheds_attribution_before_any_original_incident(tmp_path, monkeypatch):
     from tensorquill import judge
 
-    report = judge.report_from_evidence(tq.build_evidence([row(10, **BAD)]), attempt=101, last_step=10, steps=1)
+    report = without_guidance(
+        judge.report_from_evidence(tq.build_evidence([row(10, **BAD)]), attempt=101, last_step=10, steps=1))
     bare = copy.deepcopy(report)
     del hit(bare)["batch"]
     limit = len(judge.report_body(bare))
@@ -650,7 +655,8 @@ def test_a_413_keeps_the_hash_and_counts_when_only_references_exceed_the_limit(t
 
     r = four()
     r["data"]["microbatches"] = [{"mb": i, "ref": {"ids": ["a" * 120] * 128}} for i in range(4)]
-    report = judge.report_from_evidence(tq.build_evidence([dict(r, **BAD)]), attempt=101, last_step=10, steps=1)
+    report = without_guidance(
+        judge.report_from_evidence(tq.build_evidence([dict(r, **BAD)]), attempt=101, last_step=10, steps=1))
     limited = copy.deepcopy(report)
     hit(limited)["batch"].update(references=[], incomplete=["references_unavailable", "references_limited"])
     limit = len(judge.report_body(limited))

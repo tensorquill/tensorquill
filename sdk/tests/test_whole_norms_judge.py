@@ -23,6 +23,7 @@ from tensorquill import evidence as ev
 from tensorquill import evidence_whole
 from tensorquill import judge as jd
 
+from _judge_harness import JUDGE_REVISION, WITHOUT_BATCHES
 from test_batch_plan_ranks import note, rank_rows
 from test_incident_batches import BAD, hit, row
 
@@ -220,6 +221,11 @@ def _resumed(rank: int) -> list[dict]:
     return [{"schema_version": 1, **row} for row in rows]
 
 
+def without_guidance(report: dict) -> dict:
+    """A rank's report as a judge sends it without the guidance of its incidents."""
+    return {**report, "incidents": [{k: v for k, v in i.items() if k != "guidance"} for i in report["incidents"]]}
+
+
 def _older(name: str, document: dict) -> dict:
     """The document as another judge left it: rank 1's report with another revision's mark and the others with none, the
     update past the plan not counted, and the weights those of the check before the newest."""
@@ -259,8 +265,8 @@ def test_what_a_judge_of_another_revision_left_is_made_again_once_from_the_same_
     assert store.restart() == (list(dict.fromkeys([*stale, OBJECT])), store.parts)
     assert {name: store.read(name) for name in right} == right
     assert store.restart() == ([], [])
-    assert [right[name].get("judge_revision") for name in REPORTS] == [jd._JUDGE_REVISION] * 2
-    assert right[OBJECT]["replica"]["made_with"].get("judge_revision") == jd._JUDGE_REVISION
+    assert [right[name].get("judge_revision") for name in REPORTS] == [JUDGE_REVISION] * 2
+    assert right[OBJECT]["replica"]["made_with"].get("judge_revision") == JUDGE_REVISION
 
 
 def test_an_older_judges_match_over_two_attempts_becomes_what_build_evidence_says_of_the_rows(tmp_path, monkeypatch):
@@ -300,15 +306,15 @@ def test_a_report_that_a_lower_cap_leaves_without_its_batch_is_made_again_once(t
     old = copy.deepcopy(right)
     del (hit(old) if gone == "batch" else old)[gone]
     store.write(REPORTS[0], old)
-    cap = len(jd.report_body(old if lower else right))
+    cap = len(jd.report_body(without_guidance(old) if lower else right))
 
     def refuse(name, body):
         return (413, "", "") if name != OBJECT and len(body) > cap else None
 
     assert store.restart(refuse=refuse) == ([REPORTS[0], OBJECT], store.parts)
     made = store.read(REPORTS[0])
-    assert hit(made) == {key: value for key, value in hit(right).items() if key != "batch" or not lower}
-    assert made["judge_revision"] == (jd._WITHOUT_BATCHES if lower else jd._JUDGE_REVISION)
+    assert hit(made) == {key: value for key, value in hit(right).items() if key not in ("batch", "guidance") or not lower}
+    assert made["judge_revision"] == (WITHOUT_BATCHES if lower else JUDGE_REVISION)
     assert lower or made == right
     assert ev.read_server_report(store.file(REPORTS[0]).parent)["state"] == "current"
     assert store.restart(refuse=refuse) == ([], [])

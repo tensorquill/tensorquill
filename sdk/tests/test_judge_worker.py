@@ -27,7 +27,7 @@ from tensorquill import kind_support
 from tensorquill.data_checks import _hashed_steps, _ranks_compared, detect_duplicate_batches
 from tensorquill.identity import MalformedRecordError, is_scalar_record
 
-from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, alive, judged, stored_rows
+from _judge_harness import HAS_BINARY, HAS_PYARROW, JUDGE_REVISION, Served, alive, judged, stored_rows
 from _records import differences, everything
 from test_judge_report import SHOWN
 
@@ -156,7 +156,7 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
                 else kind_support.proven(i["kind"]) for i in own]
     if proven != expected or None in proven:
         found.append(f"{run} rank {rank} GET .../report proven {proven}")
-    bare = [{k: v for k, v in i.items() if k not in ("sentence", "proven")} for i in stored["incidents"]]
+    bare = [{k: v for k, v in i.items() if k not in ("sentence", "proven", "guidance")} for i in stored["incidents"]]
     # And its `attempt`, the attempt whose records hold its step, which a reader of the evidence leaves out.
     attempts = [i.get("attempt") for i in stored["incidents"] if type(i.get("step")) is int]
     if not all(type(attempt) is int for attempt in attempts):
@@ -482,8 +482,8 @@ def test_a_finished_run_judged_after_it_settled_is_read_once_and_not_again(tmp_p
             assert (len(reads) > 0) == bool(stale), (stale, reads)
         finally:
             assert served.stop() == 0, served.said()
-    assert [report["judge_revision"] for report in right] == [tensorquill.judge._JUDGE_REVISION] * 2
-    assert json.loads(status_file.read_text(encoding="utf-8"))["replica"]["made_with"]["judge_revision"] == tensorquill.judge._JUDGE_REVISION
+    assert [report["judge_revision"] for report in right] == [JUDGE_REVISION] * 2
+    assert json.loads(status_file.read_text(encoding="utf-8"))["replica"]["made_with"]["judge_revision"] == JUDGE_REVISION
 
 
 def _tolerance_differences(served: Served, files: list[Path], tolerance: float) -> list[str]:

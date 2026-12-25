@@ -873,9 +873,9 @@ def combine_rank_evidence(
         _ev_replica._fold_replica(combined, *_ev_replica._replica_from_status(status), run_incidents, not_checked)
         marks = {str(rank): [d.get("report_attempt"), d.get("report_last_step")]
                  for rank, own in per_rank.items() if (d := own.get("detection")) and d.get("state") == "current"}
-        if len(marks) == len(per_rank):
-            _stored_weighting(combined, marks, not_checked)
-        batch_plan = _stored_batch_plan(combined, marks if len(marks) == len(per_rank) else {})
+        current = marks if len(marks) == len(per_rank) else {}
+        _stored_weighting(combined, current, not_checked)
+        batch_plan = _stored_batch_plan(combined, current)
     _fold_batch_plan(combined, batch_plan, not_checked)
     _ev_checks._cross_unread_not_checked({"replica_drift": (combined.get("kind_checks") or {}).get("replica_drift")}, not_checked)
     if replica_records is not None:
@@ -900,6 +900,9 @@ def combine_rank_evidence(
 
 
 def _stored_weighting(evidence, marks, not_checked):
+    """The judge's comparison of the loss weighting across ranks, taken out of the view's `replica` whether or not every
+    rank is current, and folded into the view, its incidents without the keys the judge adds for a reader (`sentence`,
+    `proven`, `guidance`), when it covers just the reports the view is made of."""
     replica = evidence.get("replica", {})
     result = replica.pop("loss_weighting", None)
     made = replica.get("made_with")
@@ -925,7 +928,7 @@ def _stored_weighting(evidence, marks, not_checked):
         if (not complete or last.get("ranks") != sorted(map(int, marks))
                 or pending != dict.fromkeys(marks, complete)):
             return
-    result["incidents"] = [{k: v for k, v in hit.items() if k not in ("sentence", "proven")} for hit in hits]
+    result["incidents"] = [{k: v for k, v in hit.items() if k not in ("sentence", "proven", "guidance")} for hit in hits]
     _fold_weighting(evidence, result, not_checked)
 
 

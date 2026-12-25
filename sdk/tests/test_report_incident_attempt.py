@@ -10,6 +10,7 @@ from tensorquill import evidence_common
 from tensorquill import evidence_status as ev_status
 from tensorquill import judge as jd
 
+from _judge_harness import JUDGE_REVISION
 from test_incident_batches import BAD, row
 from test_whole_norms_judge import OBJECT, REPORTS, Store
 
@@ -92,21 +93,38 @@ def test_a_report_of_an_older_mark_is_read_as_it_is_and_made_again_once(tmp_path
     assert store.restart() == ([], [])
 
 
-@pytest.mark.parametrize("mark", [1, 2], ids=["complete report before the attempt", "report without batches before it"])
+@pytest.mark.parametrize("mark", [1, 2, 3, 4], ids=["complete report before the attempt", "report without batches before it",
+                                                    "complete report before the guidance",
+                                                    "report without batches before the guidance"])
 def test_reports_stored_before_the_attempt_was_named_are_made_again_once(tmp_path, monkeypatch, mark):
-    """The marks as stored before this change, written out: 1 on a rank report and on the cross-rank object, 2 on a
-    rank report left without its batches. The current mark is 3."""
+    """The marks as stored before, written out: 1 on a rank report and on the cross-rank object, 2 on a rank report left
+    without its batches, both before the attempt was named; 3 and 4 the same with the attempt, before the guidance was
+    stored, 3 also on the cross-rank object. The current mark is `JUDGE_REVISION`."""
     store = _store(tmp_path, monkeypatch, _rows(ROLLED, ROLLED))
     store.restart()
     right, whole = store.read(REPORTS[0]), store.read(OBJECT)
-    assert right["judge_revision"] == 3 and whole["replica"]["made_with"]["judge_revision"] == 3
-    drop = {"attempt", "batch"} if mark == 2 else {"attempt"}
+    assert right["judge_revision"] == JUDGE_REVISION and whole["replica"]["made_with"]["judge_revision"] == JUDGE_REVISION
+    drop = ({"attempt"} if mark < 3 else set()) | ({"batch"} if mark in (2, 4) else set()) | {"guidance"}
     store.write(REPORTS[0], {**right, "judge_revision": mark,
                              "incidents": [{k: v for k, v in i.items() if k not in drop} for i in right["incidents"]]})
-    store.write(OBJECT, {**whole, "replica": {**whole["replica"], "made_with": {**whole["replica"]["made_with"], "judge_revision": 1}}})
+    older = jd._without_guidance(whole)
+    store.write(OBJECT, {**older, "replica": {**older["replica"], "made_with": {**older["replica"]["made_with"],
+                                                                               "judge_revision": 1 if mark < 3 else 3}}})
     sent, reads = store.restart()
     assert (sent, sorted(set(reads))) == ([REPORTS[0], OBJECT], store.parts)
     assert (store.read(REPORTS[0]), store.read(OBJECT)) == (right, whole)
+    assert store.restart() == ([], [])
+
+
+def test_a_cross_rank_object_stored_before_the_guidance_is_made_again_once(tmp_path, monkeypatch):
+    store = _store(tmp_path, monkeypatch, _rows(ROLLED, ROLLED))
+    store.restart()
+    whole = store.read(OBJECT)
+    older = jd._without_guidance(whole)
+    store.write(OBJECT, {**older, "replica": {**older["replica"], "made_with": {**older["replica"]["made_with"], "judge_revision": 3}}})
+    sent, reads = store.restart()
+    assert (sent, sorted(set(reads))) == ([OBJECT], store.parts)
+    assert store.read(OBJECT) == whole
     assert store.restart() == ([], [])
 
 

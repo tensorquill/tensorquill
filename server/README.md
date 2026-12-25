@@ -522,6 +522,13 @@ read API's listener:
   `last_step`, `incidents`, `not_checked`, `kind_checks`). It is stored as the rank's
   `incidents.json`, so the catalog, `GET .../report` and `/incidents` read it, and the run state in
   `watchdog.json` judges the rank by it. Keys the intake does not read are kept as given.
+  Each incident of a rank's report, served by `GET .../report` and `/incidents`, and each incident of the cross-rank
+  object's `replica.batch_plan` and `replica.loss_weighting`, served by the run's `/status`, carries `guidance` where
+  the judge can make it, the guidance `--guidance` prints for that incident (for a cross-rank finding, on the judge's
+  own all-ranks view at the time of the report) with `report_freshness` `static_snapshot` and every string of the
+  run passed through the shared sanitizer, which readers of the evidence leave out and which a report or object over
+  the intake's limit sheds before anything else; `duplicate_batches`, `replica.replica_drift` and `replica.probe`
+  carry none, and a reader makes theirs when it reads.
 - `PUT /v1/judge/runs/{run_id}/cross-rank`: `{"duplicate_batches", "ranks_compared", "replica"}`,
   written into every status of the run, the first of them before the answer. The intake keeps
   unknown keys as given, with one exception. If a comparison uses `$serde_json::private::RawValue`

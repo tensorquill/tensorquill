@@ -790,9 +790,8 @@ class Trigger:
     def _payload(self, delivery: Mapping[str, Any], unit: Mapping[str, Any], target: str) -> dict[str, Any]:
         ranks = [r for r in unit["ranks"] if isinstance(r, int)]
         # Consent to record sample references locally does not extend to commands or webhooks.
-        incident = unit["incident"]
-        if unit["kind"] in _ev_common._BATCH_KINDS:
-            incident = {k: v for k, v in incident.items() if k != "batch"}
+        left_out = ("batch", "guidance") if unit["kind"] in _ev_common._BATCH_KINDS else ("guidance",)
+        incident = {k: v for k, v in unit["incident"].items() if k not in left_out}
         return _strict({
             "event": "incident",
             "version": PAYLOAD_VERSION,

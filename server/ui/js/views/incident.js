@@ -305,7 +305,7 @@ async function fillScalars(target, run, rank, incident, needsGradientRow) {
   return { row, failure };
 }
 
-const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars"]);
+const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);
 
 export function fieldsPart(incident, ranks) {
   const { text, references, record } = batchDisplay(incident, ranks);
@@ -318,7 +318,7 @@ export function fieldsPart(incident, ranks) {
     list.append(h("dt", null, recordLabel(incident.kind, key)), h("dd", null, valueOf(value, 0, key)));
   }
   const raw = h("details", { class: "raw", "data-fold": "raw" }, h("summary", null, "Show the raw record"),
-    h("pre", { class: "raw-json" }, JSON.stringify(record, null, 2)));
+    h("pre", { class: "raw-json" }, JSON.stringify(Object.fromEntries(Object.entries(record).filter(([key]) => key !== "guidance")), null, 2)));
   return h("section", { class: "part", "aria-labelledby": "record-head" }, h("h2", { id: "record-head" }, "The record"), list, raw);
 }
 

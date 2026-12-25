@@ -92,7 +92,7 @@ def everywhere(rows, ended=()):
     folded = {key: local["batch_plan"][key] for key in ("scope", "launches", "categories")}
     assert folded == {key: result[key] for key in folded}
     mine = [i for i in local["run_incidents"] if i["kind"] == KIND]
-    assert [{k: v for k, v in i.items() if k not in ("sentence", "proven")} for i in result["incidents"]] == mine
+    assert [{k: v for k, v in i.items() if k not in ("sentence", "proven", "guidance")} for i in result["incidents"]] == mine
     assert result["not_checked"] == [g for g in local.get("not_checked", ()) if g["kinds"] == [KIND]]
     if len({r["attempt"] for r in rows}) == len(of_rank(rows)):
         numbers = of_rank([{**r, "i": i} for i, r in enumerate(rows)])

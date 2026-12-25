@@ -17039,7 +17039,31 @@
       "tests/test_traincheck_names_listed_once.py::test_the_guidance_gives_a_name_in_two_traces_with_its_occurrences_summed_from_its_first_step_to_its_last",
       "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[a_later_violation_of_the_first_name_not_kept]",
       "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[a_name_in_two_traces]",
-      "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[the_same_five_names_in_two_traces]"
+      "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[the_same_five_names_in_two_traces]",
+      "tests/test_guidance_cross_rank.py::test_a_finding_the_view_does_not_list_gets_no_guidance_and_hostile_ones_are_sent_as_they_are",
+      "tests/test_guidance_cross_rank.py::test_a_run_let_go_holds_no_evidence_and_a_later_report_or_look_for_its_rank_is_answered",
+      "tests/test_guidance_cross_rank.py::test_generated_cross_rank_objects_with_or_without_guidance_reconstruct_the_same_pure_evidence_and_none",
+      "tests/test_guidance_cross_rank.py::test_over_the_cap_the_loss_weighting_findings_guidance_goes_first_too",
+      "tests/test_guidance_cross_rank.py::test_over_the_cap_the_objects_guidance_goes_first_and_a_413_sends_it_without",
+      "tests/test_guidance_cross_rank.py::test_the_objects_guidance_reads_nothing_of_the_store",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_of_an_older_revision_is_read_as_it_is_and_made_again_once[absent]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_of_an_older_revision_is_read_as_it_is_and_made_again_once[four]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_of_an_older_revision_is_read_as_it_is_and_made_again_once[one]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_of_an_older_revision_is_read_as_it_is_and_made_again_once[three]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_of_an_older_revision_is_read_as_it_is_and_made_again_once[two]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_sent_without_its_batch_keeps_the_reduced_mark_and_a_later_loss_is_found",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_report_with_or_without_guidance_reads_back_the_same_bytes_and_without_it",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_trigger_hands_on_no_guidance_and_keeps_its_delivery_ids",
+      "tests/test_guidance_protocol8_roundtrip.py::test_an_incident_whose_guidance_cannot_be_made_is_reported_without_it_and_nothing_else_changes",
+      "tests/test_guidance_protocol8_roundtrip.py::test_an_intake_with_a_lower_cap_takes_the_report_without_guidance_before_it_loses_its_batch",
+      "tests/test_guidance_protocol8_roundtrip.py::test_each_rank_incident_of_a_report_carries_the_guidance_the_command_prints_for_it",
+      "tests/test_guidance_protocol8_roundtrip.py::test_generated_rank_reports_with_or_without_guidance_read_back_to_the_same_pure_evidence_and_none",
+      "tests/test_guidance_protocol8_roundtrip.py::test_over_the_cap_guidance_goes_before_any_reference_batch_or_incident_and_once_is_enough",
+      "tests/test_guidance_protocol8_roundtrip.py::test_stored_guidance_holds_the_sanitizers_text_and_the_incident_its_own_fields",
+      "tests/test_guidance_protocol8_roundtrip.py::test_the_reduced_mark_on_a_report_that_holds_its_batch_is_made_again_once",
+      "tests/test_report_incident_attempt.py::test_a_cross_rank_object_stored_before_the_guidance_is_made_again_once",
+      "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[complete report before the guidance]",
+      "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[report without batches before the guidance]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17865,7 +17889,16 @@
       "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]",
       "tests/test_single_run_report.py::test_the_store_read_through_the_server_makes_a_report_that_says_its_figure",
       "tests/test_ui_browser.py::test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replaced[chromium]",
-      "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]"
+      "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]",
+      "tests/test_guidance_cross_rank.py::test_a_comparison_of_a_store_whose_rank_is_not_current_reads_no_stored_finding_of_the_judge",
+      "tests/test_guidance_cross_rank.py::test_a_receiver_that_refuses_the_objects_size_takes_it_without_guidance_and_keeps_the_comparison",
+      "tests/test_guidance_cross_rank.py::test_a_stored_batch_plan_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+      "tests/test_guidance_cross_rank.py::test_a_stored_loss_weighting_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+      "tests/test_guidance_cross_rank.py::test_the_objects_guidance_goes_through_the_real_intake_and_reads_and_no_status_incident_or_reader_keeps_it",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_body_over_the_intakes_cap_is_refused_and_the_same_report_without_guidance_is_taken",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[absent]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
+      "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads"
     ]
   },
   "exceptions": [
@@ -20007,7 +20040,16 @@
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]",
         "tests/test_ui_browser.py::test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replaced[chromium]",
-        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]"
+        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]",
+        "tests/test_guidance_cross_rank.py::test_a_comparison_of_a_store_whose_rank_is_not_current_reads_no_stored_finding_of_the_judge",
+        "tests/test_guidance_cross_rank.py::test_a_receiver_that_refuses_the_objects_size_takes_it_without_guidance_and_keeps_the_comparison",
+        "tests/test_guidance_cross_rank.py::test_a_stored_batch_plan_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_a_stored_loss_weighting_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_the_objects_guidance_goes_through_the_real_intake_and_reads_and_no_status_incident_or_reader_keeps_it",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_body_over_the_intakes_cap_is_refused_and_the_same_report_without_guidance_is_taken",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[absent]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads"
       ]
     },
     {
@@ -22013,7 +22055,16 @@
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]",
         "tests/test_ui_browser.py::test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replaced[chromium]",
-        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]"
+        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]",
+        "tests/test_guidance_cross_rank.py::test_a_comparison_of_a_store_whose_rank_is_not_current_reads_no_stored_finding_of_the_judge",
+        "tests/test_guidance_cross_rank.py::test_a_receiver_that_refuses_the_objects_size_takes_it_without_guidance_and_keeps_the_comparison",
+        "tests/test_guidance_cross_rank.py::test_a_stored_batch_plan_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_a_stored_loss_weighting_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_the_objects_guidance_goes_through_the_real_intake_and_reads_and_no_status_incident_or_reader_keeps_it",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_body_over_the_intakes_cap_is_refused_and_the_same_report_without_guidance_is_taken",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[absent]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads"
       ]
     },
     {
@@ -23462,7 +23513,16 @@
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
         "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]",
         "tests/test_ui_browser.py::test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replaced[chromium]",
-        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]"
+        "tests/test_ui_browser.py::test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late[chromium]",
+        "tests/test_guidance_cross_rank.py::test_a_comparison_of_a_store_whose_rank_is_not_current_reads_no_stored_finding_of_the_judge",
+        "tests/test_guidance_cross_rank.py::test_a_receiver_that_refuses_the_objects_size_takes_it_without_guidance_and_keeps_the_comparison",
+        "tests/test_guidance_cross_rank.py::test_a_stored_batch_plan_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_a_stored_loss_weighting_finding_carries_what_the_command_gives_for_it_on_the_stores_view",
+        "tests/test_guidance_cross_rank.py::test_the_objects_guidance_goes_through_the_real_intake_and_reads_and_no_status_incident_or_reader_keeps_it",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_body_over_the_intakes_cap_is_refused_and_the_same_report_without_guidance_is_taken",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[absent]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_a_restarted_server_and_judge_make_an_older_report_again_once[two]",
+        "tests/test_guidance_protocol8_roundtrip.py::test_guidance_through_flight_the_intake_and_the_http_reads"
       ]
     },
     {

@@ -319,6 +319,7 @@ def test_distributed_prefixes_agree_with_worker_and_whole_replay(monkeypatch):
                 assert {k: result[k] for k in ("compared", "missing", "last")} == expected["loss_weighting"]
                 for hit in result["incidents"]:
                     assert hit.pop("proven") == "cpu" and "tolerance" in hit.pop("sentence")
+                    hit.pop("guidance", None)
                 assert result["incidents"] == _hits(expected)
                 assert result["not_checked"] == expected.get("not_checked", [])
     assert _hits(_combined([a, b, c, d]))[0]["step"] == 0

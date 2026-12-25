@@ -19,6 +19,8 @@ from tensorquill import evidence as ev
 from tensorquill.judge import find_binary
 
 SDK = Path(__file__).resolve().parents[1]
+# The judge's revision marks of this version, written here only: a report as made, and one sent without its batches.
+JUDGE_REVISION, WITHOUT_BATCHES = 5, 6
 BINARY = find_binary()
 HAS_BINARY = bool(BINARY) and os.path.isfile(BINARY)
 try:  # each test is collected and skipped without pyarrow

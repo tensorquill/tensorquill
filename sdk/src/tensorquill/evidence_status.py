@@ -249,7 +249,7 @@ def read_server_report(
     ):
         return result("unusable", "incidents.json is not a report this version can read")
     report["incidents"] = [
-        _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("sentence", "proven")}, report.get("rank"))
+        _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("sentence", "proven", "guidance")}, report.get("rank"))
         if isinstance(i, dict) else i for i in report["incidents"]
     ]
     report["incidents"] = [_ev_common._without_added_attempt(i) for i in report["incidents"]]

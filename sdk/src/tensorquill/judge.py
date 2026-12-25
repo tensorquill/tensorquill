@@ -12,7 +12,7 @@ child's environment only, passes the server's own lines through unchanged, and r
 this process.
 
 What a report holds (`report_from_evidence`) is what the retired Rust detectors' report held, made from
-`RankJudge.evidence()`, with `"engine": "python"` and `judge_revision` more, and each incident's `sentence` and `proven`, which readers
+`RankJudge.evidence()`, with `"engine": "python"` and `judge_revision` more, and each incident's `sentence`, `proven` and `guidance`, which readers
 of the evidence leave out. Read back through `read_server_report` and `_report_evidence` it gives the evidence `build_evidence` gives on the same
 records, but for the keys a report never carried (the per-step samples, the weight trends, the router names
 and sizes and `top_k`, `superseded_rows`, one rank's own `replica`, `memory` in one rank's view,
@@ -109,7 +109,7 @@ BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set 
 PROTOCOL = 8
 # Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
 # from a report that lost them later. A change in judgment must advance both marks together.
-_JUDGE_REVISION = 3
+_JUDGE_REVISION = 5
 _WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
@@ -384,11 +384,11 @@ def incident_sentence(incident: Mapping[str, Any]) -> str | None:
     return text if len(text) <= SENTENCE_CAP else text[:SENTENCE_CAP - 1] + "…"
 
 
-def _with_sentence(incident: Mapping[str, Any]) -> dict[str, Any]:
+def _with_sentence(incident: Mapping[str, Any], guidance: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The incident as a report carries it: its scalar context made safe (`_context_nulls`), its `sentence`, made
-    from the evidence's own incident, before any value is made safe for the wire, and its `proven`: how its kind's
+    from the evidence's own incident, before any value is made safe for the wire, its `proven`: how its kind's
     rule has been proven (`kind_support.proven`: "gpu", "cpu" or "untested"), left out for a kind the table does
-    not hold."""
+    not hold, and its `guidance` where one is given."""
     out = _context_nulls(dict(incident))
     sentence = incident_sentence(incident)
     if sentence is not None:
@@ -396,7 +396,112 @@ def _with_sentence(incident: Mapping[str, Any]) -> dict[str, Any]:
     proven = _kind_support._incident_proven(incident)
     if proven is not None:
         out["proven"] = proven
+    if guidance is not None:
+        out["guidance"] = guidance
     return out
+
+
+def _guidance_by_incident(evidence: Mapping[str, Any]) -> dict[int, dict[str, Any]]:
+    """The guidance `--guidance` prints for each incident of `evidence` (`evidence_guidance._read_guidance`, every string
+    of the run through `manifest.sanitize_text`), by the incident's `id`; none for an incident whose guidance cannot be
+    made, and none at all where the document's cannot: the report is then sent without it, as it is otherwise, since
+    every reader of the evidence makes guidance again. Its `report_freshness` is `static_snapshot`: a stored text cannot
+    know how old it is when it is read, and a reader that knows the stored steps says more."""
+    from . import evidence_guidance as _guidance
+    from . import manifest as _manifest
+
+    try:
+        found = _guidance._read_guidance(evidence, sanitize=_manifest.sanitize_text, tolerant=True)
+        listed = _guidance._listed_incidents(evidence)
+    except Exception:
+        return {}
+    return {id(incident): made for (incident, _), made in zip(listed, found) if made is not None}
+
+
+def _with_view_guidance(made: dict[str, Any], view: Mapping[str, Any]) -> dict[str, Any]:
+    """The object with each incident of `replica.batch_plan` and `replica.loss_weighting` given the guidance the command
+    gives for the same finding on `view` (the incident the view lists, equal to it less the keys the judge adds for a
+    reader), its `report_freshness` `static_snapshot`; an incident the view does not list, or whose guidance cannot be
+    made, gets none, and the object is otherwise unchanged."""
+    from . import evidence_guidance as _guidance
+    from . import manifest as _manifest
+
+    try:
+        found = _guidance._read_guidance(view, sanitize=_manifest.sanitize_text, tolerant=True)
+        guided = [(incident, made_) for (incident, _), made_ in zip(_guidance._listed_incidents(view), found)
+                  if made_ is not None]
+    except Exception:  # noqa: BLE001  the object goes as it would without guidance
+        return made
+    replica, blocks = made.get("replica"), {}
+    for name in ("batch_plan", "loss_weighting"):
+        block = replica.get(name) if isinstance(replica, dict) else None
+        if not isinstance(block, dict) or not isinstance(block.get("incidents"), list):
+            continue
+        incidents = []
+        for item in block["incidents"]:
+            bare = {k: v for k, v in item.items() if k not in _READER_LEAVES} if isinstance(item, dict) else None
+            match = next((g for incident, g in guided if bare is not None and incident == bare), None)
+            incidents.append({**item, "guidance": match} if match is not None else item)
+        blocks[name] = {**block, "incidents": incidents}
+    return {**made, "replica": {**replica, **blocks}} if blocks else made
+
+
+def _held_view(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
+               status: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The all-ranks document composed in memory by the all-ranks reader's own composing function
+    (`combine_rank_evidence`) from the evidence the judge holds for each rank in this pass, current at the mark the
+    object covers, and the status it read in this pass with `made`'s keys in place of its own. Nothing is read."""
+    covers = made["replica"].get("covers") or {}
+    ranks = {}
+    for rank, evidence in per_rank.items():
+        own = copy.deepcopy(dict(evidence))
+        if (mark := covers.get(str(rank))) is not None:
+            own["detection"] = {"state": "current", "report_attempt": mark[0], "report_last_step": mark[1]}
+        ranks[rank] = own
+    now = {**copy.deepcopy(dict(status or {})), **{key: copy.deepcopy(made[key])
+                                                    for key in ("duplicate_batches", "ranks_compared", "replica")}}
+    return _ev_all_ranks.combine_rank_evidence(ranks, status=now, status_expected=True)
+
+
+def _guided(made: dict[str, Any], per_rank: Mapping[int, Mapping[str, Any]],
+            status: Mapping[str, Any] | None) -> dict[str, Any]:
+    """`made` with the guidance of its batch plan and loss weighting findings made from the judge's own view
+    (`_held_view`, `_with_view_guidance`); `made` as it is where that view cannot be composed. Stored cross-rank
+    guidance is the judge's view at the time of the report: a rank the judge holds no evidence for in this pass is
+    not in it, and a reader then says of that rank what it reads itself."""
+    try:
+        view = _held_view(made, per_rank, status)
+    except Exception:  # noqa: BLE001  the object goes as it would without guidance
+        return made
+    return _with_view_guidance(made, view)
+
+
+def _held_evidence(state: Any) -> dict[str, Any] | None:
+    """The evidence the rank's last report was made from (`Judge.report`), with the server's own not_checked entries
+    that report adds; None when the rank has no judge or no report of it was made. Nothing is built again here."""
+    if state.judge is None or state.held is None:
+        return None
+    evidence = dict(state.held)
+    gaps = list(evidence.get("not_checked") or ())
+    checks = {item.get("check") for item in gaps if isinstance(item, Mapping)}
+    evidence["not_checked"] = gaps + [dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks]
+    return evidence
+
+
+_READER_LEAVES = ("sentence", "proven", "guidance")
+
+
+def _without_guidance(made: dict[str, Any]) -> dict[str, Any]:
+    """The cross-rank object with no guidance in its blocks' incidents: `made` itself where none has any."""
+    replica = made.get("replica")
+    if not isinstance(replica, dict):
+        return made
+    blocks = {name: {**block, "incidents": [{k: v for k, v in i.items() if k != "guidance"} if isinstance(i, dict) else i
+                                            for i in block["incidents"]]}
+              for name, block in ((name, replica.get(name)) for name in ("loss_weighting", "batch_plan"))
+              if isinstance(block, dict) and isinstance(block.get("incidents"), list)
+              and any(isinstance(i, dict) and "guidance" in i for i in block["incidents"])}
+    return {**made, "replica": {**replica, **blocks}} if blocks else made
 
 
 def report_from_evidence(
@@ -421,14 +526,16 @@ def report_from_evidence(
     The incidents are the evidence's own (with `class`, and `scalars` where a step had them), less any read
     from a status, which a report never holds. Each carries `sentence`: the line a summary prints for it
     (`incident_sentence`), for a reader of the server, which serves the report as it is stored, and `proven`, how
-    its kind's rule has been proven (`kind_support`), which readers of the evidence leave out too. A reader of the
+    its kind's rule has been proven (`kind_support`), and `guidance`, what `--guidance` prints for it where it can be made
+    (`_guidance_by_incident`), which readers of the evidence leave out too. A reader of the
     evidence leaves it out (`evidence.read_server_report`): it is made from the incident, so the evidence read back
     is what `build_evidence` gives and a summary of it makes its lines from the incident (the same words, but for
     `moe_imbalance` and `starved_experts`, which one rank's summary tells over several lines). `kind_checks` is the evidence's entry for each kind the report
     covers (`SERVER_KINDS`, listed under `checked`), `replica_drift`'s as `build_evidence` gives it for one
     rank; the other kinds are the reader's to work out from the status (`other_kind_checks`). The value is not
     made safe for the wire here: `report_body` does that."""
-    incidents = [_with_sentence(i) for i in evidence.get("incidents") or ()
+    guidance = _guidance_by_incident(evidence)
+    incidents = [_with_sentence(i, guidance.get(id(i))) for i in evidence.get("incidents") or ()
                  if isinstance(i, Mapping) and i.get("kind") not in _ev_all_ranks._STATUS_INCIDENT_KINDS]
     checks = evidence.get("kind_checks") or {}
     options: dict[str, Any] = {name: evidence[name] for name in ("overload_threshold", "starve_window", "starve_ratio")
@@ -503,6 +610,16 @@ def _drop_batch_references(incidents: list[Any]) -> bool:
     return changed
 
 
+def _drop_guidance(incidents: list[Any]) -> bool:
+    """Remove the guidance from copies of the incident dictionaries: every reader of the evidence makes it again."""
+    changed = False
+    for item in incidents:
+        if isinstance(item, dict) and "guidance" in item:
+            del item["guidance"]
+            changed = True
+    return changed
+
+
 def _drop_batches(incidents: list[Any]) -> bool:
     """Remove optional attribution from copies of the incident dictionaries."""
     changed = False
@@ -518,10 +635,21 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
     (preserving every fired failure kind and severity class), then as many earliest incidents as fit, recording
     the omitted count in `not_checked` so readers never read healthier than the data. When trimming must drop
     every incident of a kind to fit `cap`, that kind is named on the `report_size` `not_checked` entry and its
-    `kind_checks` entry is marked `unavailable` so no reader lists a dropped kind as checked."""
+    `kind_checks` entry is marked `unavailable` so no reader lists a dropped kind as checked. The guidance of every
+    incident goes first, all of it at once, and leaves no mark: a report shed of guidance cannot be told from one whose
+    guidance could not be made, and both keep every incident."""
     incidents = made.get("incidents")
     if not isinstance(incidents, list) or not incidents:
         return dict(made), report_body(made), 0
+    # Guidance goes before any batch or incident.
+    if any(isinstance(i, dict) and "guidance" in i for i in incidents):
+        if len(body := report_body(made)) <= cap:
+            return dict(made), body, 0
+        incidents = [dict(i) if isinstance(i, dict) else i for i in incidents]
+        made = {**made, "incidents": incidents}
+        _drop_guidance(incidents)
+        if len(body := report_body(made)) <= cap:
+            return made, body, 0
     # A batch must never crowd out an incident that would otherwise fit.
     if any(isinstance(i, dict) and "batch" in i and i.get("kind") in _ev_common._BATCH_KINDS for i in incidents):
         if len(body := report_body(made)) <= cap:
@@ -1182,7 +1310,16 @@ def cross_rank_object(ranks: Mapping[int, RankCross], tolerance: float) -> dict[
     is duplicated), `ranks_compared` always, and `replica`, every rank's observations compared (`compare_replicas`)
     as the server's status object (`v`, `tolerance`; empty lists for a run without observations, as the Rust
     server wrote it), with `legacy` in step order. The judge keeps a `RunReplica` a run instead, and adds
-    `covers` (`Judge`)."""
+    `covers` (`Judge`).
+
+    The object made here carries no guidance. The worker gives each incident of `replica.batch_plan` and
+    `replica.loss_weighting` the guidance the command gives for the same finding on an all-ranks view composed from
+    the evidence the judge holds for each rank in that pass with this object as its status, where it can be made
+    (`_guided`); stored cross-rank guidance is the judge's view at the time of the report. `duplicate_batches`, `replica.replica_drift` and
+    `replica.probe` carry none, and a reader makes theirs when it reads: the server copies `duplicate_batches` whole
+    into its status's incidents, the all-ranks reader keeps the stored drift entries as they are under `replica` and
+    makes one incident from the first of them, and it keeps the stored probe result whole under
+    `activation_across_ranks`."""
     replica = RunReplica(tolerance)
     for rank, cross in sorted(ranks.items()):
         replica.take(rank, cross.pending)
@@ -1192,8 +1329,8 @@ def cross_rank_object(ranks: Mapping[int, RankCross], tolerance: float) -> dict[
 
 
 def _within_cap(made: dict[str, Any]) -> tuple[dict[str, Any], bytes, bool]:
-    """The object and its body, and whether it is within the intake's cap. Over it, the whole values are cut first to the
-    line that says they were not sent (`evidence_whole.not_sent`), then the activation compare is cut to
+    """The object and its body, and whether it is within the intake's cap. Over it, the guidance of the findings goes
+    first, all of it at once (`_without_guidance`); then the whole values are cut to the line that says they were not sent (`evidence_whole.not_sent`), then the activation compare is cut to
     a stub (`PROBE_STUB` bytes: its counts, spans and first incident); where the stub does not fit either, to
     the line that says it was not sent (`activation_compare.not_sent`, at most about 170 bytes: the kind unavailable,
     the run degraded, and the first incident's kind and step if one was raised); and where not even that fits, it is
@@ -1201,6 +1338,8 @@ def _within_cap(made: dict[str, Any]) -> tuple[dict[str, Any], bytes, bool]:
     the run its replica comparison. Only if the object is over the cap without it is the comparison left out
     (`Judge._not_made`), and the object returned then is the one with the stub, which fits beside what is kept."""
     body = _object_body(made)
+    if len(body) > INTAKE_CAP and (shed := _without_guidance(made)) is not made:
+        made, body = shed, _object_body(shed)
     whole = made["replica"].get(_ev_whole.WHOLE_CHECK)
     if len(body) > INTAKE_CAP and isinstance(whole, dict):
         made = {**made, "replica": {**made["replica"], _ev_whole.WHOLE_CHECK: _ev_whole.not_sent(whole)}}
@@ -1249,10 +1388,11 @@ class _Rank:
     `"start_over"`, whether a report is still to be handed over, and the parts its judge raised on (`bad`, with
     each one's size and time then: tried again once either changes). `waits_end` is whether its last report has a
     comparison of its batch plan that the rank's end settles, `end` the end its report is made with, and `end_seen` one
-    that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`)."""
+    that names a step not judged yet, given one more look for its part (`Judge._reported_at_end`). `held` is the
+    evidence its last report was made from."""
 
     __slots__ = ("judge", "cross", "read", "rebuilds", "pending", "skipped", "skipped_at", "bad", "waits_at",
-                 "waits_end", "matched_total_only", "end", "end_seen")
+                 "waits_end", "matched_total_only", "end", "end_seen", "held")
 
     def __init__(self) -> None:
         self.judge: _ev_rank.RankJudge | None = None
@@ -1268,10 +1408,11 @@ class _Rank:
         self.matched_total_only = False
         self.end: dict[str, Any] | None = None
         self.end_seen: dict[str, Any] | None = None
+        self.held: dict[str, Any] | None = None
 
     def drop(self) -> None:
         """Forget what was judged: the rank is judged again from its first part at the next look."""
-        self.judge, self.cross, self.read = None, None, set()
+        self.judge, self.cross, self.read, self.held = None, None, set(), None
 
 
 def _batch_plan_waits(replica: Any) -> bool:
@@ -1706,7 +1847,7 @@ class Judge:
                 state.cross.pending = []
             if state.judge is not None and not state.pending and state.waits_at is None and not state.bad:
                 state.skipped, state.skipped_at = set(state.read), None
-                state.judge, state.cross, state.read = None, None, set()
+                state.drop()
                 released.add(rank)
             elif state.judge is None and not state.pending and state.waits_at is None and not state.bad:
                 state.cross = None
@@ -1856,7 +1997,7 @@ class Judge:
             if built is not None:
                 made.append(built.finish())
 
-        state.judge, state.cross, state.read = None, None, set()
+        state.drop()
         try:
             judge.feed_all(chunks)
         except _Stopped:
@@ -1887,7 +2028,8 @@ class Judge:
         newest = _newest_of(folder, state.read)
         if judge is None or newest is None or not getattr(judge, "count", 0):
             return None
-        made = report_from_evidence(judge.evidence() if state.end is None else judge._evidence(state.end), attempt=newest[0], last_step=newest[1], steps=judge.count,
+        state.held = judge.evidence() if state.end is None else judge._evidence(state.end)
+        made = report_from_evidence(state.held, attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
         _with_attempts(made, getattr(judge, "_attempt_steps", ()))
         checks = {item.get("check") for item in made["not_checked"]}
@@ -1925,7 +2067,7 @@ class Judge:
             # A receiver can impose a lower cap. Try the same reductions in order.
             copies = [dict(item) if isinstance(item, dict) else item for item in made["incidents"]]
             made = {**made, "incidents": copies}
-            for reduce_size in (_drop_batch_references, _drop_batches):
+            for reduce_size in (_drop_guidance, _drop_batch_references, _drop_batches):
                 if reduce_size(copies):
                     smaller = report_body(made)
                     if len(smaller) < len(body):
@@ -2050,6 +2192,9 @@ class Judge:
         made["replica"]["made_with"] = self.made_with()
         if waiting:
             made["replica"]["waiting"] = waiting
+        held_evidence = {rank: found for (named, rank), state in self.ranks.items()
+                         if named == run and rank in crosses and (found := _held_evidence(state)) is not None}
+        made = _guided(made, held_evidence, status)
         made, body, whole = _within_cap(made)
         probe = made["replica"].get("probe")
         if whole and (isinstance(probe, dict) and "not_sent" in probe or probe is None and held.replica.probes.asked()):
@@ -2062,6 +2207,9 @@ class Judge:
         held.took = took
         held.next_at = time.monotonic() + 10 * took if took > self.interval else 0.0
         status, code, message = self.put(f"/v1/judge/runs/{_quote(run)}/cross-rank", body)
+        if status == 413 and (shed := _without_guidance(made)) is not made:
+            made, body = shed, _object_body(shed)
+            status, code, message = self.put(f"/v1/judge/runs/{_quote(run)}/cross-rank", body)
         if status == 413:
             whole = False
             body = self._not_made(run, made, f"the intake refused its size ({message})")
