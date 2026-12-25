@@ -603,9 +603,10 @@ def _summary_names_the_block_and_holds_none_of_it(one: str, other: str) -> None:
     assert with_block == bare
 
 
-def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, dict[str, Any]]]) -> None:
+def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, dict[str, Any]]]) -> int:
     """Each call answers on `document` what it answers on the same file with the block taken out here, byte for byte,
-    and no answer holds the key. The run summary, where it answers, is the one call that speaks of the block."""
+    and no answer holds the key. The run summary, where it answers, is the one call that speaks of the block. Gives
+    how many run summaries answered."""
     path.write_text(json.dumps(document), encoding="utf-8")
     assert not {"expert_load", "expert_load_by_rank"} & set(mcp_server.Source(path).open(None)["evidence"])
     with_block = _replies(path, calls)
@@ -619,7 +620,7 @@ def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, d
             continue
         assert "expert_load" not in one, call
         assert one == other, call
-    assert summaries, "no run summary answered"
+    return summaries
 
 
 @pytest.mark.parametrize("ranks", [1, 4])
@@ -627,7 +628,7 @@ def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, d
 def test_every_mcp_call_answers_on_a_file_with_the_block_what_it_answers_on_the_file_without_it(
         tmp_path, routers, experts, ranks):
     path, document = _document(tmp_path, routers, experts, 300, ranks)
-    _same_answers(path, document, _calls(tmp_path / "calls"))
+    assert _same_answers(path, document, _calls(tmp_path / "calls")), "no run summary answered"
 
 
 @settings(max_examples=5, deadline=None, suppress_health_check=[HealthCheck.too_slow])
