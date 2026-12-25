@@ -16651,7 +16651,9 @@
       "tests/test_guidance_values_and_limits.py::test_a_wide_value_below_the_depth_limit_reaches_the_sanitizer_cut_and_is_said_to_be_cut",
       "tests/test_guidance_values_and_limits.py::test_the_label_of_a_list_the_detector_cut_gives_the_total_the_incident_holds_or_says_at_least",
       "tests/test_guidance_values_and_limits.py::test_a_gradients_entry_of_any_depth_width_or_type_is_shown_cut_and_raises_nothing",
-      "tests/test_guidance_values_and_limits.py::test_a_store_report_carries_the_training_loss_block_exactly_where_a_record_identified_one"
+      "tests/test_guidance_values_and_limits.py::test_a_store_report_carries_the_training_loss_block_exactly_where_a_record_identified_one",
+      "tests/test_guidance_values_and_limits.py::test_a_starved_expert_s_router_of_any_depth_width_or_type_is_shown_cut_and_raises_nothing",
+      "tests/test_guidance_values_and_limits.py::test_the_router_counts_shown_are_the_incident_s_own_sample_where_its_step_was_written_twice"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

@@ -52,9 +52,21 @@ def _thresholds_path(look: "_guide._Look", name: str) -> list[str]:
     return []
 
 
+def _own_sample(look: "_guide._Look", counted: list[Mapping[str, Any]], at: Any) -> Mapping[str, Any] | None:
+    """The incident's own sample among a router's samples with counts: the one at step `at`, or, where the step was
+    written more than once, the one whose layer, diversity and overloaded and dead experts equal those the incident
+    carries; None where no single sample is, so that no other writing's counts stand in for the incident's."""
+    here = [s for s in counted if s.get("step") == at]
+    if len(here) > 1:
+        keys = [key for key in ("layer", "diversity", "overloaded", "dead") if key in look.incident]
+        here = [s for s in here if keys and all(s.get(key) == look.incident[key] for key in keys)]
+    return here[0] if len(here) == 1 else None
+
+
 def _counts(look: "_guide._Look", router: Any, at: Any, notes: list[str], *keys: str) -> list[dict[str, Any]]:
-    """What the document's samples say beside an incident on `router` at step `at`: the counts of that sample as
-    assignments, the router's last sample with counts at its own step, and how many samples are marked missing."""
+    """What the document's samples say beside an incident on `router` at step `at`: the counts of the incident's own
+    sample (`_own_sample`) as assignments, or no count where the step holds several and none is told to be its own, the
+    router's last sample with counts at its own step, and how many samples are marked missing."""
     samples = _router_samples(look, router)
     if samples is None:
         return [look.measured("evidence.samples", status="missing",
@@ -66,7 +78,7 @@ def _counts(look: "_guide._Look", router: Any, at: Any, notes: list[str], *keys:
     counted = [s for s in samples if not s.get("missing")]
     absent = [s for s in samples if s.get("missing")]
     out = []
-    here = next((s for s in counted if s.get("step") == at), None)
+    here = _own_sample(look, counted, at)
     if here is not None:
         out.append(look.measured(
             "evidence.samples at the incident's step",
@@ -74,6 +86,12 @@ def _counts(look: "_guide._Look", router: Any, at: Any, notes: list[str], *keys:
              **{key: here[key] for key in keys if key in here}}, step=_guide._whole(here.get("step")),
             note="The router's expert counts at this step. routed_tokens in the samples is their sum, the assignments:"
                  " a token sent to several experts is counted once for each."))
+    elif any(s.get("step") == at for s in counted):
+        out.append(look.measured(
+            "evidence.samples at the incident's step", status="unavailable",
+            note=look.say("Step {step} holds {n} samples of this router with counts, as a step written more than once"
+                          " does, and the incident's fields do not tell which one is its own, so no counts are shown"
+                          " for it.", step=at, n=sum(1 for s in counted if s.get("step") == at))))
     last = counted[-1] if counted else None
     if last is not None and last is not here:
         out.append(look.measured(
@@ -102,7 +120,8 @@ def _moe_imbalance(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[
     notes: list[str] = []
     measured = _counts(look, router, incident.get("step"), notes, "overload_rule")
     base = _number(_guide._threshold(look, "overload_threshold"), _ev_common.OVERLOAD_THRESHOLD)
-    here = next((s for s in _router_samples(look, router) or () if s.get("step") == incident.get("step")), {})
+    counted = [s for s in _router_samples(look, router) or () if not s.get("missing")]
+    here = _own_sample(look, counted, incident.get("step")) or {}
     fired = here["overload_rule"].get("rule") if isinstance(here.get("overload_rule"), Mapping) else None
     parts = ([look.say("expert(s) {over} listed as overloaded", over=over)
               + (look.say(" (overload_rule {fired})", fired=fired) if isinstance(fired, str) else "")] if over else []) \
@@ -184,7 +203,7 @@ def _starved_experts(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dic
                             expert=first.get("expert"), router=router, step=step, share=first.get("window_share")),
         "facts": look.facts(("starved experts, each with the first step its window met the rule", "experts")),
         "measured": measured,
-        "entities": _guide._entities(look, routers=list(dict.fromkeys(str(e.get("router")) for e in experts)),
+        "entities": _guide._entities(look, routers=list(dict.fromkeys(_guide._brief(e.get("router")) for e in experts)),
                                       experts=[e.get("expert") for e in experts]),
         "timing": _guide._timing(
             None, step, "sliding_window",

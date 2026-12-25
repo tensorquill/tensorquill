@@ -9,6 +9,7 @@ import json
 import time
 
 import _guidance_cases as cases
+import _guidance_model_cases as model_cases
 from _guidance_cases import contract_problems, marked, wording_problems
 
 from tensorquill import build_evidence
@@ -159,3 +160,55 @@ def test_a_gradients_entry_of_any_depth_width_or_type_is_shown_cut_and_raises_no
         next(hit for hit in evidence["incidents"] if hit["kind"] == "non_finite")["gradients"] = [planted, "<total>"]
         found = of_kind(evidence, "non_finite")
         assert found["location"]["entities"]["parameters"] == [shown], shown
+
+
+def _imbalance(rows):
+    evidence = build_evidence(rows)
+    found = of_kind(evidence, "moe_imbalance")
+    at = [s for s in evidence["samples"] if s["router"] == model_cases.ROUTER and s["step"] == found["location"]["step"]]
+    return evidence, found, at
+
+
+def test_the_router_counts_shown_are_the_incident_s_own_sample_where_its_step_was_written_twice():
+    routed, even, uneven = model_cases.routed, model_cases.even(), model_cases.imbalance_counts()
+    assignments = sum(uneven)
+
+    _, found, at = _imbalance([routed(s, even) for s in range(26)]
+                              + [routed(s, uneven if s >= 20 else even, attempt=2) for s in range(22)])
+    assert found["location"]["step"] == 20 and [s["counts"] for s in at] == [uneven]
+    own = measured(found)["evidence.samples at the incident's step"]["value"]
+    assert (own["counts"], own["assignments"]) == (uneven, assignments)
+
+    _, found, at = _imbalance([routed(s, even) for s in range(21)]
+                              + [routed(s, uneven if s == 20 else even) for s in range(20, 30)])
+    assert found["location"]["step"] == 20 and [s["counts"] for s in at] == [even, uneven]
+    own = measured(found)["evidence.samples at the incident's step"]["value"]
+    assert (own["counts"], own["assignments"]) == (uneven, assignments)
+    assert "(overload_rule share)" in found["observed"]["summary"]
+
+    evidence, found, at = _imbalance([routed(s, even) for s in range(20)] + [routed(20, uneven), routed(20, uneven)]
+                                     + [routed(s, even) for s in range(21, 30)])
+    assert found["location"]["step"] == 20 and [s["counts"] for s in at] == [uneven, uneven]
+    entry = measured(found)["evidence.samples at the incident's step"]
+    assert (entry["status"], entry["value"], entry["step"]) == ("unavailable", None, None)
+    assert "overload_rule" not in found["observed"]["summary"]
+    assert contract_problems(of_kind(evidence, "moe_imbalance", sanitize=marked)) == []
+    assert wording_problems(of_kind(evidence, "moe_imbalance", sanitize=marked)) == []
+
+
+def test_a_starved_expert_s_router_of_any_depth_width_or_type_is_shown_cut_and_raises_nothing():
+    for planted, shown in ((nested(100_000), CUT), (list(range(1_000_000)), "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …]"),
+                           (7, "7")):
+        handed = []
+
+        def sanitize(text):
+            handed.append(len(text))
+            return text
+
+        evidence = model_cases.COMPLETE["starved_experts"]()
+        incident = next(hit for hit in evidence["incidents"] if hit["kind"] == "starved_experts")
+        for expert in incident["experts"]:
+            expert["router"] = planted
+        found = of_kind(evidence, "starved_experts", sanitize=sanitize)
+        assert found["location"]["entities"]["routers"] == [shown], shown
+        assert max(handed) < 1_000, (shown, max(handed))
