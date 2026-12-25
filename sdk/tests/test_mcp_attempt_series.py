@@ -108,12 +108,24 @@ def test_each_attempt_at_12480_is_its_own_even_when_its_clock_reads_earlier(capt
     assert first["attempts"] == later["attempts"] == SPANS
     assert first["attempt_note"] == (
         f"This series is attempt {FIRST}'s own rows as written, every one read here, in step order; no row of another"
-        " attempt is in it. A later attempt resumed from step 12480: 1 of the 1 points of this series in the range lie"
-        " from step 12480 on and are history that training rolled back, which a reply without `attempt` does not give.")
+        " attempt is in it. A later attempt resumed from step 12480: 1 of the 1 points of this series in the range lies"
+        " from step 12480 on and is history that training rolled back, which a reply without `attempt` does not give.")
     assert later["attempt_note"] == (
         f"This series is attempt {LATER}'s own rows as written, every one read here, in step order; no row of another"
         " attempt is in it.")
 
+
+def test_the_attempt_an_incident_names_through_get_incident_gives_that_attempts_own_rows(capture):
+    """Step 12,485 written twice in the later attempt is an incident that names its own attempt: the number
+    get_incident gives under `incident.attempt` is the one get_series takes, and the answer is that attempt's rows
+    alone, the step written twice included, with nothing of the first attempt's rows before 12,480."""
+    source = mcp_server.Source(capture)
+    incident = mcp_server.get_incident(source, {"id": "repeated_steps@12485"})["incident"]
+    assert (incident["kind"], incident["attempt"]) == ("repeated_steps", LATER)
+    answer = _series(source, name="loss", start=12478, end=12487, attempt=incident["attempt"])
+    assert answer["attempt"] == LATER
+    assert answer["steps"] == [12480, 12481, 12482, 12483, 12484, 12485, 12485, 12486, 12487]
+    assert answer["values"]["value"] == [2.0, 2.0, 2.0, 2.0, 2.0, 2.0, 2.5, 2.0, 2.0]
 
 def test_the_rolled_back_rows_are_kept_before_the_rollback_is_resolved(capture):
     """The first attempt's rows from 12,480 to 12,490 are history a resolved read leaves out; selected, all 21 come
@@ -378,8 +390,8 @@ def test_the_rolled_back_points_said_are_the_series_points_also_of_an_attempt_th
         _scalar(150, 2, 0.5, seq=1, name="eval"), _scalar(150, 8, 0.8, seq=2, name="eval")] + train(300, range(6, 10))))
     logged = _series(alone, name="eval", attempt=150)
     assert (logged["steps"], logged["values"]["value"]) == ([2, 8], [0.5, 0.8])
-    assert (" A later attempt resumed from step 6: 1 of the 2 points of this series in the range lie from step 6 on and"
-            " are history that training rolled back, which a reply without `attempt` does not give.") in logged["attempt_note"]
+    assert (" A later attempt resumed from step 6: 1 of the 2 points of this series in the range lies from step 6 on and"
+            " is history that training rolled back, which a reply without `attempt` does not give.") in logged["attempt_note"]
     assert _series(alone, name="eval")["steps"] == [2]
     common = mcp_server.Source(_write(tmp_path / "b.rank0.jsonl", train(100, range(10)) + [
         _scalar(100, 8, 0.8, name="eval")] + train(200, range(6, 10))))

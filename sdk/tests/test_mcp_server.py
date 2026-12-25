@@ -550,10 +550,11 @@ def test_a_10_000_step_run_gives_bounded_answers_and_a_spike_between_points_is_s
     series = client.call("get_series", name="blocks.1.weight")
     assert series["recorded"] == {"first_step": 0, "last_step": 9_999, "steps": 10_000}
     assert series["range"] == {"start": 0, "end": 9_999, "steps": 10_000}
-    assert (series["stride"], series["points"]) == (50, 200) and series["steps"][:3] == [0, 50, 100]
-    assert 7_777 not in series["steps"] and max(series["values"]["grad_norm"]) < 1.0
+    assert (series["stride"], series["points"]) == (50, 200) and (series["steps"][0], series["steps"][-1]) == (0, 9_999)
     assert series["over_range"]["grad_norm"]["max_step"] == 7_777 and series["over_range"]["grad_norm"]["max"] > 100
-    assert "every 50th recorded step" in series["note"]
+    assert series["values"]["grad_norm"][series["steps"].index(7_777)] == series["over_range"]["grad_norm"]["max"]
+    assert 7_777 in series["thinning"]["pinned_extrema_steps"]
+    assert series["note"].startswith("200 of the 10000 recorded points in the range are shown, about one in 50:")
     near = client.call("get_series", name="blocks.1.weight", start=7_770, end=7_780)
     assert (near["stride"], near["points"]) == (1, 11) and "note" not in near
     assert near["values"]["grad_norm"][7] == near["over_range"]["grad_norm"]["max"]

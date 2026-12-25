@@ -400,7 +400,8 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
 
         if handler is list_incidents:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
-        answer = handler(source, arguments, fits) if handler is get_series else handler(source, arguments)
+        answer = (handler(source, arguments, fits, lambda text: _safe(text, _own_paths(source), names))
+                  if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)
     except ToolError as error:
         return _tool_error(request_id, _private_words(name, str(error), _own_paths(source), names), margin)

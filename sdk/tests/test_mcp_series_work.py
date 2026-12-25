@@ -39,6 +39,12 @@ def _counting(monkeypatch, name: str) -> Counter:
     return calls
 
 
+def _but_asked(answer: dict) -> dict:
+    """A thinned answer without `thinning.max_points`, the one key by which a reply cut to fit differs from one
+    asked for that many points: it says what was asked."""
+    return {**answer, "thinning": {k: v for k, v in answer["thinning"].items() if k != "max_points"}}
+
+
 def test_a_reply_cut_to_fit_computes_each_columns_range_once(tmp_path, monkeypatch):
     """Cut from 128 points to 8, the reply halved its points four times and computed the whole range's summary,
     median and all, five times. It computes it once a column now, and the reply is the one asked for 8 points."""
@@ -46,11 +52,14 @@ def test_a_reply_cut_to_fit_computes_each_columns_range_once(tmp_path, monkeypat
     asked = {"kind": "scalar", "name": "loss", "max_points": 128}
     direct = mcp_series.get_series(mcp_server.Source(capture), {**asked, "max_points": 8})
     calls = _counting(monkeypatch, "_over_range")
+    anchors = _counting(monkeypatch, "_anchors")
+    lookups = _counting(monkeypatch, "_lookup_calls")
     answer = mcp_series.get_series(mcp_server.Source(capture), asked, lambda reply: reply["points"] <= 8)
-    assert calls == {"value": 1}
-    assert answer["points"] == 8 and answer["stride"] == 16 and 37 not in answer["steps"]
+    assert calls == {"value": 1} and anchors == {"_anchors": 1} and lookups == {"_lookup_calls": 1}
+    assert answer["points"] == 8 and answer["stride"] == 16 and 37 in answer["steps"]
     assert answer["over_range"]["value"]["max_step"] == 37
-    assert json.dumps(answer) == json.dumps(direct)
+    assert (answer["thinning"]["max_points"], direct["thinning"]["max_points"]) == (128, 8)
+    assert json.dumps(_but_asked(answer)) == json.dumps(_but_asked(direct))
 
 
 def test_a_routers_reply_cut_to_fit_says_its_routing_once(tmp_path, monkeypatch):
@@ -65,7 +74,8 @@ def test_a_routers_reply_cut_to_fit_says_its_routing_once(tmp_path, monkeypatch)
     assert set(ranges.values()) == {1} and "largest_share" in ranges
     assert said == {"_routing": 1} and scoring == {"_entropy_scoring": 1}
     assert answer["first_flagged_step"] == direct["first_flagged_step"]
-    assert json.dumps(answer) == json.dumps(direct)
+    assert (answer["thinning"]["max_points"], direct["thinning"]["max_points"]) == (128, 8)
+    assert json.dumps(_but_asked(answer)) == json.dumps(_but_asked(direct))
 
 
 def _refused_router_records(steps: range) -> list[dict]:
@@ -128,7 +138,7 @@ def test_a_second_window_over_the_same_records_reads_the_series_index(tmp_path, 
     walked.clear()
     assert warm == [_cold(capture, arguments) for arguments in asked]
     spread = json.loads(warm[2])
-    assert spread["stride"] > 1 and 37 not in spread["steps"] and spread["over_range"]["value"]["max_step"] == 37
+    assert spread["stride"] > 1 and 37 in spread["steps"] and spread["over_range"]["value"]["max_step"] == 37
     assert warm[4].startswith("error: ") and "from 0 to 299" in warm[4]
 
 

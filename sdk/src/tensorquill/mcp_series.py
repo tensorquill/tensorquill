@@ -1,6 +1,7 @@
 """The MCP server's series tool, `get_series`: one layer's, parameter's, router's, logged scalar's, or the probe's
-head's or attention module's values over a step range, thinned to at most `MAX_POINTS` points with the stride
-reported, with what every recorded step in the range did (`_over_range`); and the check that a router's samples in
+head's or attention module's values over a step range, thinned to at most `MAX_POINTS` points that keep each
+column's extrema and both ends where the points allow (`_anchors`, `_select`), with what every recorded step in the range did
+(`_over_range`); and the check that a router's samples in
 an evidence file are of the records read now (`_router_steps_changed`).
 
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
@@ -449,6 +450,87 @@ def _over_range(rows: list[tuple[int, dict[str, Any]]], column: str) -> dict[str
     return out
 
 
+LOOKUP_SPAN = 20
+
+
+def _anchors(rows: list[tuple[int, dict[str, Any]]], columns: list[str]) -> list[int]:
+    """The positions a thinned series keeps first, in this order, each once: every column's first value that is
+    not a finite number, then every column's first integer too large for a float, then every column's first
+    maximum, then every column's first minimum, the columns in the reply's order. A point read as `_over_range`
+    reads it, so each is a step `over_range` names. The reply's order of columns is the order they first appear in
+    the rows as read, which a store and a records file do not share, so at a cap below the number of anchors the two
+    can keep different extrema, each naming the ones it left out."""
+    tiers: list[list[int]] = [[], [], [], []]
+    for column in columns:
+        bad = large = high = low = None
+        top = bottom = None
+        for i, (_, point) in enumerate(rows):
+            value = point.get(column)
+            if value is None:
+                continue
+            number = _finite(value)
+            if number is None:
+                if _too_large(value):
+                    large = i if large is None else large
+                elif bad is None:
+                    bad = i
+                continue
+            if top is None or number > top:
+                high, top = i, number
+            if bottom is None or number < bottom:
+                low, bottom = i, number
+        for tier, at in zip(tiers, (bad, large, high, low)):
+            if at is not None:
+                tier.append(at)
+    return list(dict.fromkeys(i for tier in tiers for i in tier))
+
+
+def _grid(j: int, n: int, budget: int) -> int:
+    """`round(j * (n - 1) / (budget + 1))` worked in integers, a half rounded to the even number (half to even),
+    as `round` does."""
+    q, r = divmod(j * (n - 1), budget + 1)
+    if 2 * r > budget + 1 or (2 * r == budget + 1 and q % 2 == 1):
+        q += 1
+    return q
+
+
+def _select(n: int, found: list[int], cap: int) -> tuple[list[int], list[int], list[int]]:
+    """Of `n` points, the positions shown, ascending, with the anchors `found` kept and left out, in their order:
+    every position when `cap >= n`; else the first `cap` anchors, then the first and the last position while there
+    is room, then `round(j * (n - 1) / (b + 1))` for j = 1 to b, b the room left, then the midpoint of the largest
+    gap between two positions chosen (the leftmost of equal ones) until exactly `cap` are chosen. The grid's
+    positions are distinct and between the ends, so only an anchor can take one's place."""
+    if cap >= n:
+        return list(range(n)), list(found), []
+    pinned, omitted = found[:cap], found[cap:]
+    chosen = set(pinned)
+    for end in (0, n - 1):
+        if len(chosen) < cap:
+            chosen.add(end)
+    budget = cap - len(chosen)
+    for j in range(1, budget + 1):
+        chosen.add(_grid(j, n, budget))
+    while len(chosen) < cap:
+        ordered = sorted(chosen)
+        a, b = max(zip(ordered, ordered[1:]), key=lambda gap: (gap[1] - gap[0], -gap[0]))
+        chosen.add((a + b) // 2)
+    return sorted(chosen), pinned, omitted
+
+
+def _lookup_calls(rows: list[tuple[int, dict[str, Any]]], found: list[int], asked: Mapping[str, Any],
+                  after: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """For each anchor in its order, the `get_series` call that reads the points within `LOOKUP_SPAN` steps of its
+    step, inside the range; a call equal to one before it is given once."""
+    calls: list[dict[str, Any]] = []
+    for at in found:
+        step = rows[at][0]
+        call = {"tool": "get_series", "arguments": {**asked, "start": max(rows[0][0], step - LOOKUP_SPAN),
+                                                     "end": min(rows[-1][0], step + LOOKUP_SPAN), **after}}
+        if call not in calls:
+            calls.append(call)
+    return calls
+
+
 WHOLE_COLUMNS = ("grad_norm", "weight_norm")
 
 
@@ -459,7 +541,8 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
     writes to holds (`evidence_whole.whole_norms`), by `evidence_whole.whole_series`: per replica group its ranks, the
     steps, the whole values and each rank's slice's value; the steps of the range at which a value was not made,
     each with its ranks and why (`not_checked`); the parameter's reason when it is sharded and never combined. Read
-    on each call, with no index kept; thinned to `max_points` steps as any series is."""
+    on each call, with no index kept; thinned to `max_points` steps by showing every nth, n doubled until the
+    answer fits."""
     if kind not in (None, "parameter"):
         raise ToolError("`whole` is for a parameter, or for the total grad_norm: drop `kind` or pass kind='parameter'.")
     if stat is not None and stat not in WHOLE_COLUMNS:
@@ -608,7 +691,7 @@ def _attempt_keys(chosen: Mapping[str, Any], attempt: int, kind: str, inside: li
         cut = span["superseded_from_step"]
         later = sum(1 for step, _ in inside if step >= cut)
         words += (f" A later attempt resumed from step {cut}: {later} of the {len(inside)} points of this series in"
-                  f" the range lie from step {cut} on and are history that training rolled back, which a reply without"
+                  f" the range {'lies' if later == 1 else 'lie'} from step {cut} on and {'is' if later == 1 else 'are'} history that training rolled back, which a reply without"
                   " `attempt` does not give.")
     if repeated:
         words += (" Where this attempt has more than one point of this series at a step (`occurrences`), they are its"
@@ -640,11 +723,15 @@ def _attempt_keys(chosen: Mapping[str, Any], attempt: int, kind: str, inside: li
     return out
 
 
-def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dict[str, Any]], bool] = lambda _: True) -> dict[str, Any]:
-    """One series over a step range, as the tool answers it. A reply that `fits` refuses is shown again with
-    twice the stride until it fits or holds one point; what does not depend on the stride (the range's summary
-    of each column, the router's refusal, routing, scoring and first flagged step) is computed once before that,
-    so only the steps and values shown are built again. Before Dec 11, 2026 a reply cut from 128 points to 8
+def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dict[str, Any]], bool] = lambda _: True,
+               shown_as: Callable[[str], str] = lambda text: text) -> dict[str, Any]:
+    """One series over a step range, as the tool answers it. A range of more than `max_points` points is thinned
+    by `_select` to exactly that many, and a reply that `fits` refuses is shown again with half as many points
+    until it fits or holds none; what does not depend on the points shown (the range's summary of each column, the
+    extrema kept first and the calls that read them, the router's refusal, routing, scoring and first flagged step)
+    is computed once before that, so only the steps and values shown are built again. `shown_as` is how the reply
+    will show a text: where it shows the series' name otherwise than asked (the sanitizer withholds it), the note of a
+    thinned reply says that its calls are to be made with the name asked. Before Dec 11, 2026 a reply cut from 128 points to 8
     computed the whole range's summary, median included, five times. The judge's refusal of a router with a
     negative count (`routers_refused`) runs only for a series that can be a router's (the kind asked is a router,
     or none is asked and a router has the name), and then over every record of the rank, so a refusal before the
@@ -836,7 +923,6 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
             f" {end if end is not None else last}: it is recorded at {len(rows)} steps, from {first} to {last}."
             + (f" {compact_note}" if compact_note is not None and held is None else "")
         )
-    stride = math.ceil(len(inside) / max_points)
     head: dict[str, Any] = {
         "name": name, "kind": kind, **origin,
         "recorded": {"first_step": first, "last_step": last, "steps": len(rows)},
@@ -871,18 +957,45 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
     if also:
         tail["also"] = (f"{name!r} is also the name of {' and of '.join(map(_a, also))} of the probe: pass "
                         + " or ".join(f"kind={k!r}" for k in also) + " for that series")
+    n = len(inside)
+    found = _anchors(inside, [column for column in columns if column != "largest_expert"])
+    lookups = _lookup_calls(inside, found, {"name": name, "kind": kind, **({"stat": stat} if stat is not None else {}),
+                                            **({"expert": expert} if expert is not None else {})},
+                            {**({"rank": origin["rank"]} if origin.get("rank") is not None else
+                                {"rank": rank} if rank is not None else {}),
+                             **({"attempt": attempt} if chosen is not None else {})})
+    withheld = shown_as(name) != name
+    cap = min(n, max_points)
     while True:
-        shown = inside[::stride]
+        at, pinned, omitted = _select(n, found, cap)
+        shown = [inside[i] for i in at]
+        stride = 1 if cap >= n else math.ceil(n / cap) if cap else n
         answer: dict[str, Any] = {
             **head, "stride": stride, "points": len(shown), "steps": [step for step, _ in shown],
             "values": {column: [_strict_number(point.get(column)) for _, point in shown] for column in columns},
             "over_range": over_range, **tail,
         }
-        if stride > 1:
+        if cap < n:
+            answer["thinning"] = {
+                "thinned": True, "stride": stride, "recorded_points": n, "returned_points": len(shown),
+                "max_points": max_points,
+                "pinned_extrema_steps": sorted({inside[i][0] for i in pinned}),
+                "extrema_omitted_from_points": list(dict.fromkeys(inside[i][0] for i in omitted)),
+                "exact_lookup_calls": lookups,
+            }
             answer["note"] = (
-                f"every {stride}th recorded step is shown; over_range covers every recorded step in the range, so a"
-                " one-step spike is in max and max_step even when its point is not shown. Narrow start and end to see each step."
+                (f"{len(shown)} of the {n} recorded points in the range {'is' if len(shown) == 1 else 'are'} shown,"
+                 f" about one in {stride}" if shown else f"None of the {n} recorded points in the range is shown")
+                + ": the first value that is not a finite number, the first integer too large for a float, the maximum"
+                " and the minimum of each column over_range summarizes come first (thinning.pinned_extrema_steps),"
+                " then, while there is room, the first and the last point, then points spread evenly between."
+                " over_range covers every recorded point in the range; an extremum not shown is listed under"
+                " thinning.extrema_omitted_from_points, and thinning.exact_lookup_calls holds for each extremum a call"
+                f" that reads the points within {LOOKUP_SPAN} steps of it."
+                + (" The series' name is withheld in this reply, in each call of thinning.exact_lookup_calls too: made"
+                   " with the name that was asked for, each call reads the series." if withheld else "")
+                + " Narrow start and end to see each step."
             )
-        if fits(answer) or len(shown) <= 1:
+        if fits(answer) or cap == 0:
             return answer
-        stride *= 2
+        cap //= 2
