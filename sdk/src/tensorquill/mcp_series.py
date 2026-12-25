@@ -539,10 +539,26 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
     """A sharded parameter's whole values (or, for `grad_norm`, the whole model's total) per step, combined from the
     stored records of every rank of a run folder, or the records of the run a folder of records files every rank
     writes to holds (`evidence_whole.whole_norms`), by `evidence_whole.whole_series`: per replica group its ranks, the
-    steps, the whole values and each rank's slice's value; the steps of the range at which a value was not made,
-    each with its ranks and why (`not_checked`); the parameter's reason when it is sharded and never combined. Read
-    on each call, with no index kept; thinned to `max_points` steps by showing every nth, n doubled until the
-    answer fits."""
+    steps, the whole values and each rank's slice's value; under `not_checked`, first what kept a rank's records out
+    of a span of steps (no `step`: a rank that labelled no slice, a start with no launch, a rank not the job's), then
+    each step of the range at which a value was not made, with its ranks and why; the parameter's reason when it is
+    sharded and never combined. Read on each call, with no index kept.
+
+    Each group is a series of its own: its `over_range` covers every step of the range it combined, and it is thinned
+    by `_select` around its own extrema to at most `max_points` steps, with its own `thinning` and calls, `by_rank`
+    aligned to its steps; the answer's `stride` is the largest group's. The whole answer is measured, and while
+    `fits` refuses it, in this order: the cap every group shares is halved, down to 1; the entries of `not_checked`
+    listed are cut from the end, never below `WHOLE_NOT_CHECKED_KEPT`, `not_checked_omitted` counting every one left
+    out; every group's `by_rank` is left out (`by_rank_omitted`); no group shows a step. Each group then still has
+    its ranks, `over_range` and calls. An answer even that does not fit is cut by `mcp_protocol.fit`, which drops
+    groups from the end and says so under `truncated`. Measured on Dec 25, 2026 (macOS, CPU), over 1,400 steps with
+    200 entries of `not_checked`, at the default `max_points` and a margin of 256 or 512 bytes: 64 groups of 8 ranks
+    show 48 of 64 (over 60 steps with no entry, all 64 fit, one step each); 8 groups of 8 ranks show no step from a
+    parameter name of 2,470 letters at 256 (2,452 at 512), and with 2,500 letters 6 of the 8 groups, every call
+    keeping the whole name.
+
+    A name with no group, no step's entry and no `not_combined` reason is refused, as when no rank labels a slice,
+    also where a rank's records were kept out of a span of steps."""
     if kind not in (None, "parameter"):
         raise ToolError("`whole` is for a parameter, or for the total grad_norm: drop `kind` or pass kind='parameter'.")
     if stat is not None and stat not in WHOLE_COLUMNS:
@@ -555,7 +571,10 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
     found = _ev_whole.whole_norms(folder)
     total = name == "grad_norm"
     columns = ("grad_norm",) if total else tuple(c for c in WHOLE_COLUMNS if stat in (None, c))
-    groups: dict[tuple[int, ...], dict[str, Any]] = {}
+    groups: dict[tuple[int, ...], list[tuple[int, dict[str, Any]]]] = {}
+    spans = [item for item in found["not_checked"]
+             if (start is None or item.get("last_step") is None or item["last_step"] >= start)
+             and (end is None or item.get("first_step") is None or item["first_step"] <= end)]
     not_checked: list[dict[str, Any]] = []
     for entry in found["steps"]:
         step = entry["step"]
@@ -568,31 +587,78 @@ def _whole_series(source: Source, name: str, kind: str | None, stat: str | None,
             held = group if total else group["params"].get(name)
             point = {c: held[c] for c in columns if isinstance(held, Mapping) and isinstance(held.get(c), Mapping)}
             if point:
-                groups.setdefault(tuple(group["ranks"]), {"rows": []})["rows"].append((step, point))
+                groups.setdefault(tuple(group["ranks"]), []).append((step, point))
     if not groups and not not_checked and name not in found["not_combined"]:
         raise ToolError(f"no rank of this run labels {name!r} as a slice of a sharded parameter, so it has no whole"
                         " values: ask without `whole` for its own values." if not total else
                         "no rank of this run labels a slice, so there is no whole total: ask without `whole`.")
-    stride = 1
-    while True:
-        answer: dict[str, Any] = {
-            "name": name, "whole": True, "stride": stride,
-            "groups": [{"ranks": list(ranks), "steps": [s for s, _ in rows["rows"][::stride]],
-                        "values": {c: [_strict_number((p.get(c) or {}).get("whole")) for _, p in rows["rows"][::stride]]
-                                   for c in columns},
-                        "by_rank": _by_rank(rows["rows"][::stride], columns[0])}
-                       for ranks, rows in sorted(groups.items())],
-            "not_checked": not_checked[:_ev_whole.PARAMETERS_LISTED * 8],
-            **({"not_checked_omitted": len(not_checked) - _ev_whole.PARAMETERS_LISTED * 8}
-               if len(not_checked) > _ev_whole.PARAMETERS_LISTED * 8 else {}),
+    not_checked[:0] = spans
+    asked = {"name": name, **({"kind": kind} if kind is not None else {}),
+             **({"stat": stat} if stat is not None else {}), "whole": True}
+    made = []
+    for ranks, rows in sorted(groups.items()):
+        plain = [(step, {c: (point.get(c) or {}).get("whole") for c in columns}) for step, point in rows]
+        anchors = _anchors(plain, list(columns))
+        made.append((ranks, rows, plain, {c: _over_range(plain, c) for c in columns}, anchors,
+                     _lookup_calls(plain, anchors, asked, {})))
+    listed = min(len(not_checked), _ev_whole.PARAMETERS_LISTED * 8)
+
+    def answer(cap: int, kept: int, by_rank: bool) -> dict[str, Any]:
+        shown_groups, strides = [], [1]
+        for ranks, rows, plain, over_range, anchors, lookups in made:
+            n = len(rows)
+            at, pinned, omitted = _select(n, anchors, min(cap, n))
+            shown = [rows[i] for i in at]
+            stride = 1 if cap >= n else math.ceil(n / cap) if cap else n
+            strides.append(stride)
+            group: dict[str, Any] = {
+                "ranks": list(ranks), "points": len(shown), "steps": [step for step, _ in shown],
+                "values": {c: [_strict_number((p.get(c) or {}).get("whole")) for _, p in shown] for c in columns},
+                "by_rank": _by_rank(shown, columns[0]) if by_rank else {},
+                **({} if by_rank else {"by_rank_omitted": True}),
+                "over_range": over_range,
+            }
+            if cap < n:
+                group["thinning"] = {
+                    "thinned": True, "stride": stride, "recorded_points": n, "returned_points": len(shown),
+                    "max_points": max_points, "pinned_extrema_steps": sorted({plain[i][0] for i in pinned}),
+                    "extrema_omitted_from_points": list(dict.fromkeys(plain[i][0] for i in omitted)),
+                    "exact_lookup_calls": lookups,
+                }
+            shown_groups.append(group)
+        return {
+            "name": name, "whole": True, "stride": max(strides), "groups": shown_groups,
+            "not_checked": not_checked[:kept],
+            **({"not_checked_omitted": len(not_checked) - kept} if kept < len(not_checked) else {}),
             **({"not_combined": found["not_combined"][name]} if name in found["not_combined"] else {}),
             "words": f"each rank's own value is {_ev_whole.SLICE_WORDS}; the whole is the root of the sum of the"
                      " squares of one replica group's slices, never summed over replicas",
         }
-        longest = max((len(g["steps"]) for g in answer["groups"]), default=0)
-        if (longest <= max_points and fits(answer)) or longest <= 1:
-            return answer
-        stride *= 2
+
+    cap = min(max_points, max((len(rows) for rows in groups.values()), default=0))
+    while True:
+        reply = answer(cap, listed, True)
+        if fits(reply):
+            return reply
+        if cap <= 1:
+            break
+        cap //= 2
+    floor = min(listed, WHOLE_NOT_CHECKED_KEPT)
+    if listed > floor:
+        if fits(reply := answer(cap, floor, True)):
+            low, high = floor, listed - 1
+            while low < high:
+                middle = (low + high + 1) // 2
+                low, high = (middle, high) if fits(answer(cap, middle, True)) else (low, middle - 1)
+            return answer(cap, low, True)
+        listed = floor
+    if fits(reply := answer(cap, listed, False)):
+        return reply
+    return answer(0, listed, False)
+
+
+WHOLE_NOT_CHECKED_KEPT = 8
+"""The fewest entries of `not_checked` a whole reply cut to fit lists, as `mcp_protocol.fit` keeps."""
 
 
 def _by_rank(rows: list[tuple[int, Mapping[str, Any]]], column: str) -> dict[str, list[Any]]:

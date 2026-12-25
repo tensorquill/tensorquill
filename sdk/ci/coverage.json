@@ -17769,7 +17769,35 @@
       "tests/test_all_ranks_same_finding.py::test_two_ranks_resume_findings_with_equal_facts_differ_only_at_their_own_addresses[resume_config_mismatch]",
       "tests/test_all_ranks_same_finding.py::test_two_ranks_resume_findings_with_equal_facts_differ_only_at_their_own_addresses[resume_data_mismatch]",
       "tests/test_all_ranks_same_finding.py::test_two_ranks_resume_findings_with_equal_facts_differ_only_at_their_own_addresses[resume_incomplete]",
-      "tests/test_all_ranks_same_finding.py::test_two_ranks_resume_findings_with_equal_facts_differ_only_at_their_own_addresses[resume_lr_change]"
+      "tests/test_all_ranks_same_finding.py::test_two_ranks_resume_findings_with_equal_facts_differ_only_at_their_own_addresses[resume_lr_change]",
+      "tests/test_mcp_whole_series_groups.py::test_a_lookup_call_carries_the_kind_and_stat_the_call_asked",
+      "tests/test_mcp_whole_series_groups.py::test_a_missing_behind_stopped_other_launch_or_mismatched_shard_gives_no_value_and_keeps_its_reason",
+      "tests/test_mcp_whole_series_groups.py::test_a_name_no_rank_labels_as_a_slice_is_refused_as_before[256]",
+      "tests/test_mcp_whole_series_groups.py::test_a_name_no_rank_labels_as_a_slice_is_refused_as_before[512]",
+      "tests/test_mcp_whole_series_groups.py::test_a_rank_that_labelled_no_slice_is_listed_first_with_its_span",
+      "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_the_servers_standard_input_and_output",
+      "tests/test_mcp_whole_series_groups.py::test_a_whole_series_within_max_points_shows_every_step_with_no_thinning",
+      "tests/test_mcp_whole_series_groups.py::test_attempt_with_whole_is_refused_as_before",
+      "tests/test_mcp_whole_series_groups.py::test_each_stage_is_reached_by_a_budget_of_its_own_and_leaves_its_reply[entries_cut]",
+      "tests/test_mcp_whole_series_groups.py::test_each_stage_is_reached_by_a_budget_of_its_own_and_leaves_its_reply[halved]",
+      "tests/test_mcp_whole_series_groups.py::test_each_stage_is_reached_by_a_budget_of_its_own_and_leaves_its_reply[no_step]",
+      "tests/test_mcp_whole_series_groups.py::test_each_stage_is_reached_by_a_budget_of_its_own_and_leaves_its_reply[ranks_left_out]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_of_eight_ranks_read_from_their_files_fit_in_the_first_stage[256]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_of_eight_ranks_read_from_their_files_fit_in_the_first_stage[512]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_of_eight_ranks_read_from_their_files_fit_in_the_first_stage[None]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2200-2-256]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2200-2-512]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2450-3-256]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2450-3-512]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2600-4-256]",
+      "tests/test_mcp_whole_series_groups.py::test_eight_groups_with_long_names_on_the_line_end_in_their_stage[2600-4-512]",
+      "tests/test_mcp_whole_series_groups.py::test_every_lookup_call_of_a_whole_reply_read_as_given_shows_its_groups_extremum",
+      "tests/test_mcp_whole_series_groups.py::test_no_partial_norm_nothing_pooled_each_group_bounded_and_the_reply_within_its_budget",
+      "tests/test_mcp_whole_series_groups.py::test_one_ranks_own_values_of_a_folder_of_records_files_come_from_its_own_file",
+      "tests/test_mcp_whole_series_groups.py::test_the_run_level_entries_are_cut_after_every_step_entry",
+      "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[256]",
+      "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[512]",
+      "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[None]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -18613,7 +18641,8 @@
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
       "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
-      "tests/test_mcp_attempt_series.py::test_a_store_the_server_wrote_keeps_its_order_of_arrival_and_not_a_step_written_again"
+      "tests/test_mcp_attempt_series.py::test_a_store_the_server_wrote_keeps_its_order_of_arrival_and_not_a_step_written_again",
+      "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
     ]
   },
   "exceptions": [
@@ -18894,7 +18923,8 @@
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
         "tests/test_mcp_incident_continuation.py::test_the_servers_own_lines_carry_the_walk_of_the_6016_to_its_end",
-        "tests/test_mcp_series_extrema.py::test_the_named_cases_over_the_servers_standard_input_and_output"
+        "tests/test_mcp_series_extrema.py::test_the_named_cases_over_the_servers_standard_input_and_output",
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_the_servers_standard_input_and_output"
       ]
     },
     {
@@ -19395,7 +19425,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
-        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
       ]
     },
     {
@@ -21156,7 +21187,8 @@
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
         "tests/test_mcp_incident_continuation.py::test_the_servers_own_lines_carry_the_walk_of_the_6016_to_its_end",
-        "tests/test_mcp_series_extrema.py::test_the_named_cases_over_the_servers_standard_input_and_output"
+        "tests/test_mcp_series_extrema.py::test_the_named_cases_over_the_servers_standard_input_and_output",
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_the_servers_standard_input_and_output"
       ]
     },
     {
@@ -21619,7 +21651,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
-        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
       ]
     },
     {
@@ -23243,7 +23276,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
-        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
       ]
     },
     {
