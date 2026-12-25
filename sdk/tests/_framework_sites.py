@@ -536,6 +536,7 @@ ALLOWED = [
         ('invariants.py', 'read_traincheck', 'name = str(entry["display_name"])', 1),
         ('invariants.py', 'read_traincheck', 'first = _step(entry.get("first_step"))', 1),
         ('invariants.py', 'read_traincheck', 'violations.append( { "display_name": name[:LABEL], "relation_type": entry.get("relation_type"), "first_step": first, "last_step": _step(entry.get("last_step")), "occurrences": _step(entry.get("occurrences")), } )', 1),
+        ('invariants.py', '_lists_every_violation', 'listed, count = incident.get("violations"), incident.get("distinct_invariants_violated")', 1),
     ]),
     ('Private compiler buffer marking. Avoid per-block specialization.', [
         ('capture_stats.py', '_mark_static', 'torch._dynamo.mark_static_address(buf, guard=False)', 1),
