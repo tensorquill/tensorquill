@@ -62,6 +62,7 @@ export const tests = {
       { ...batch, references: [{ mb: 0, ref: { indices: [1], text: "secret" } }] },
       { ...batch, incomplete: ["non_training_notes"] },
       { ...batch, microbatches: 0, incomplete: ["count_mismatch"] },
+      { ...batch, batch_hash: "v2:f68fa927b529f60" }, { ...batch, batch_hash: "v2:f68fa927b529f60f0" },
     ]) {
       const item = { ...incident, batch: bad };
       const display = L.batchDisplay(item, data().ranks);

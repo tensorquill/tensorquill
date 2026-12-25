@@ -176,6 +176,10 @@ export const tests = {
       { step_skipped: null }, { step_skipped: true }]) {
       assert.equal(rows(finding("activation_spike", fields), finding("non_finite", fields)).length, 1);
     }
+    for (const hash of ["f68fa927b529f60f", "v3:f68fa927b529f60f"]) {
+      assert.equal(rows(finding("activation_spike", { batch_hash: hash }), finding("grad_spike", { batch_hash: hash })).length, 1, hash);
+    }
+    assert.equal(rows(activation, finding("grad_spike", { batch_hash: "v2:F68FA927B529F60F" })).length, 2);
     const original = { references: [{ mb: 0, ref: { indices: [40], shard: "x" } }] };
     const reordered = { references: [{ ref: { shard: "x", indices: [40] }, mb: 0 }] };
     assert.equal(rows(finding("activation_spike", original), finding("grad_spike", reordered)).length, 1);
@@ -183,7 +187,8 @@ export const tests = {
     const limited = { ...bounded, incomplete: ["references_partial", "references_limited"] };
     assert.equal(rows(finding("activation_spike", limited), finding("grad_spike", limited)).length, 1);
     for (const fields of [
-      bounded, { batch_hash: null }, { batch_hash: "v9:f68fa927b529f60f" }, { microbatches: null },
+      bounded, { batch_hash: null }, { batch_hash: "v9:f68fa927b529f60f" }, { batch_hash: "v2:f68fa927b529f60" },
+      { batch_hash: "f68fa927" }, { batch_hash: "V2:f68fa927b529f60f" }, { batch_hash: "v2:f68fa927b529f60f0" }, { microbatches: null },
       { train_batches: 2, references: batch.references.slice(0, 1), incomplete: ["count_mismatch", "references_partial"] },
       { incomplete: ["phase_unknown"] }, { incomplete: [] }, { references: [batch.references[0], batch.references[0]] },
       { references: [{ mb: 0, ref: { indices: [2 ** 53] } }] }, { attempt: -1 }, { step: 2 ** 53 },
