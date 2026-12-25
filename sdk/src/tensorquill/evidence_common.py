@@ -266,7 +266,9 @@ def _sanitized_copy(value: Any, own: tuple[str, ...] = ()) -> tuple[Any, dict[in
 
 
 _BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")
-# The kinds whose incident names its own attempt. A judge's report adds the attempt to every other rank incident.
+# The kinds whose incident names its own attempt. A judge's report adds an attempt to other rank incidents: the one the
+# change an incident lists at its step names, else the one that holds its step; `repeated_steps`, an incident without a
+# whole step and one placed by its step before the first step judged get none (`judge._with_attempts`).
 _ATTEMPT_KINDS = ("batch_plan_mismatch", "frozen_weights_changed", "packed_first_token_supervised", "packed_padding_supervised",
                   "packed_position_mismatch", "reply_terminator_masked")
 _BATCH_UNAVAILABLE = "Batch attribution unavailable in this report."

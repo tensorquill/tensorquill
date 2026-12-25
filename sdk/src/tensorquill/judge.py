@@ -20,9 +20,12 @@ and sizes and `top_k`, `superseded_rows`, one rank's own `replica`, `memory` in 
 values a report cannot carry as they are: a NaN or an infinity is `null` (as in the Rust report), a string
 with a lone surrogate has U+FFFD in its place, and an integer too large for a double is `null`.
 
-The report a judge sends also gives each rank incident whose kind names no attempt the `attempt` whose records hold
-its step (`_with_attempts`), so that a reader can tell a finding of a rolled-back attempt from the one written again at
-the same step; readers of the evidence leave it out too (`evidence_common._without_added_attempt`).
+The report a judge sends also gives a rank incident whose kind names no attempt an `attempt` (`_with_attempts`): the
+attempt that the change it lists at its own step names (the resume kinds list such changes), and otherwise the attempt
+whose records hold its step, so that a reader can tell a finding of a rolled-back attempt from the one written again at
+the same step. `repeated_steps`, judged on the rows of every attempt, is given none, as are an incident without a
+whole step and one placed by its step before the first step judged. Readers of the evidence leave the key out too
+(`evidence_common._without_added_attempt`).
 
 This module imports only the standard library and the package's core at its top; pyarrow is imported where
 a part is read, and `serve` says which extra to install when it is missing.
@@ -744,18 +747,32 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
 
 
 def _with_attempts(report: dict[str, Any], starts: Iterable[tuple[int, Any]]) -> dict[str, Any]:
-    """The report with `attempt` on each rank incident whose kind names none (`_ATTEMPT_KINDS` do): the attempt whose
-    records hold the incident's step. `starts` gives the first step judged of each attempt, in step order, as the judge
-    met them; after a rollback the later attempt holds every step from its first on. An incident without a whole
-    `step`, or before the first start, is left without one. `read_server_report` takes the key out again."""
+    """The report with `attempt` added to the rank incidents whose kind names none (`_ATTEMPT_KINDS` do) and that have a
+    whole `step`, as below. `read_server_report` takes the key out again.
+
+    A rule fed only the rows that count raises its incident at the step of such a row, and the attempt that holds that
+    step wrote the row: such an incident is given the attempt whose records hold its step. `starts` gives the first
+    step judged of each attempt, in step order, as the judge met them; after a rollback the later attempt holds every
+    step from its first on, and an incident before the first start is left without one. A rule that reads the rows of
+    every attempt (the four resume kinds, `repeated_steps`) can raise its incident about a row a later attempt rolled
+    back, so its step does not say which attempt wrote that row. An incident that lists `changes` is given the attempt
+    that the first of them at the incident's own step names, as the judge numbers attempts (one that is not a whole
+    number is 0); one with no change there, or whose change there names none, is placed by its step. `repeated_steps`
+    lists no change and is left without an attempt: an attempt rolled back from below its step may have written that
+    step twice, and one rolled back whole has no start at all."""
     starts = list(starts)
     firsts = [step for step, _ in starts]
     for incident in report.get("incidents") or ():
         step = incident.get("step") if isinstance(incident, dict) else None
-        if (type(step) is not int or "attempt" in incident or incident.get("kind") in _ev_common._ATTEMPT_KINDS
-                or (at := bisect.bisect_right(firsts, step)) == 0):
+        if type(step) is not int or "attempt" in incident or incident.get("kind") in _ev_common._ATTEMPT_KINDS:
             continue
-        incident["attempt"] = starts[at - 1][1]
+        changes = incident.get("changes")
+        own = next((c for c in changes if isinstance(c, dict) and c.get("step") == step), None) if isinstance(
+            changes, list) else None
+        if own is not None and "attempt" in own:
+            incident["attempt"] = _ev_records._whole_attempt(own["attempt"]) or 0
+        elif incident.get("kind") != "repeated_steps" and (at := bisect.bisect_right(firsts, step)) > 0:
+            incident["attempt"] = starts[at - 1][1]
     return report
 
 

@@ -182,7 +182,7 @@ def _readers(evidence, starts, kind):
     return [made for incident, made in zip(dated["incidents"], found) if incident["kind"] == kind]
 
 
-@pytest.mark.parametrize("kind", ["repeated_steps", "loss_scale_trouble"])
+@pytest.mark.parametrize("kind", ["loss_scale_trouble"])
 def test_the_stored_guidance_names_the_attempt_its_report_gives_the_incident(tmp_path, kind):
     """In a first attempt, and after a restart beside the earlier attempt's finding, the guidance stored with an
     incident whose report names its attempt is scoped to that attempt and does not say the incident names none."""
@@ -222,3 +222,83 @@ def test_a_finding_across_ranks_keeps_its_scope_limit_whatever_attempt_its_incid
                         rank=0, ranks=[0], freshness="static_snapshot")
     assert common._attempt_scoped(across, limit) == limit and common._attempt_scoped(none, limit) == limit
     assert common._attempt_scoped(one, limit) == "One limit."
+
+
+def test_a_repeated_step_is_given_no_attempt_by_its_step(tmp_path):
+    """`repeated_steps` is judged on the rows of every attempt in the order they were written, so its step need not be
+    the attempt's that holds the step after a rollback: an attempt rolled back from below it may have written it twice,
+    and one rolled back whole is not among the starts at all."""
+    twice = {"kind": "repeated_steps", "rank": 0, "step": ROLLED + 1, "repeated": 1, "steps": [ROLLED + 1]}
+    made = jd._with_attempts({"incidents": [dict(twice)]}, [(ROLLED - 2, FIRST), (ROLLED, SECOND)])
+    assert made["incidents"] == [twice]
+    whole = jd._with_attempts({"incidents": [dict(twice)]}, [(ROLLED - 2, SECOND)])
+    assert whole["incidents"] == [twice]
+    from tensorquill import evidence_guidance_common as common
+
+    for starts, also_at in (([(0, 1)], None), ([(0, 1), (4, 2)], 3)):
+        found, evidence = _stored_guidance(tmp_path, "repeated_steps", starts, also_at)
+        assert [attempt for attempt, _ in found] == [None] * len(found)
+        assert [guidance for _, guidance in found] == _readers(evidence, starts, "repeated_steps")
+        for _, guidance in found:
+            assert (guidance["location"]["attempt"], guidance["location"]["attempt_known"]) == (None, False)
+            assert common._NO_ATTEMPT in guidance["coverage_limits"]["scope_limit"]
+
+
+RESUME_KINDS = ("resume_lr_change", "resume_data_mismatch", "resume_incomplete", "resume_config_mismatch")
+
+
+def _loaded(kind):
+    """Ten steps of attempt 1 whose record of step 7 carries a checkpoint load that raises `kind` there: the shared
+    guidance cases of a load inside an attempt, and for `resume_config_mismatch` a load whose saved learning rate
+    differs from the current one."""
+    import _guidance_data_cases as cases
+
+    if kind == "resume_config_mismatch":
+        held = cases.config(cases.SAVED, cases.CURRENT, "model", "optimizer", "rng", "data")
+        return cases.inside_records(held["checkpoint"]["load"])
+    return cases.INSIDE[kind]()
+
+
+def _again(rows, attempt, low):
+    """Attempt `attempt` writes `rows` again from step `low` on, without the load."""
+    return [{**{k: v for k, v in r.items() if k != "checkpoint"}, "attempt": attempt} for r in rows if r["step"] >= low]
+
+
+# Each setup: the rows around attempt 1's load at step 7, and the attempt that wrote the load's record.
+LOAD_SETUPS = {
+    "a second attempt resumes below the load": (lambda rows: rows + _again(rows, 2, 5), 1),
+    "a second attempt restarts from 0": (lambda rows: rows + _again(rows, 2, 0), 1),
+    "a third attempt rolls the load back": (lambda rows: rows + _again(rows, 2, 9) + _again(rows, 3, 5), 1),
+    "the load is below the rollback": (lambda rows: rows + _again(rows, 2, 8), 1),
+    "the load resumes an attempt a later one rolls back whole": (
+        lambda rows: [r for r in rows if r["step"] < 7] + [{**r, "attempt": 2} for r in rows if r["step"] >= 7]
+        + _again(rows, 3, 5), 2),
+}
+
+
+@pytest.mark.parametrize("setup", list(LOAD_SETUPS))
+@pytest.mark.parametrize("kind", RESUME_KINDS)
+def test_a_resume_incident_names_the_attempt_its_own_change_names(tmp_path, monkeypatch, kind, setup):
+    """The resume rules read the rows of every attempt, so a load in a stretch a later attempt rolled back keeps its
+    incident at the load's step, which the later attempt holds: the report names the attempt that wrote the load's
+    record, as the incident's change at its step does, and its stored guidance is scoped to that attempt."""
+    make, wrote = LOAD_SETUPS[setup]
+    store = _store(tmp_path, monkeypatch, make(_loaded(kind)))
+    store.restart()
+    [found] = [i for i in store.read(REPORTS[0])["incidents"] if i["kind"] == kind]
+    named = next(c for c in found["changes"] if c["step"] == found["step"])
+    assert (found["step"], named["attempt"], found["attempt"]) == (7, wrote, wrote)
+    assert found["guidance"]["location"]["attempt"] == wrote
+
+
+def test_the_change_at_the_incident_s_step_names_its_attempt_and_the_first_of_two_there():
+    """The attempt is read from the incident's own change at its step, the first there as the incident lists them; a
+    change there that names none, and an incident whose changes stand elsewhere, are placed by the step."""
+    starts = [(0, FIRST), (5, SECOND)]
+    listed = {"kind": "resume_incomplete", "rank": 0, "step": 7, "resumes": 3,
+              "changes": [{"step": 3, "attempt": 7}, {"step": 7, "attempt": FIRST}, {"step": 7, "attempt": SECOND}]}
+    unnamed = {"kind": "resume_incomplete", "rank": 0, "step": 7, "changes": [{"step": 7, "rank": 0}]}
+    elsewhere = {"kind": "resume_lr_change", "rank": 0, "step": 7, "changes": [{"step": 3, "attempt": FIRST}]}
+    made = jd._with_attempts({"incidents": [dict(listed), dict(unnamed), dict(elsewhere)]}, starts)
+    assert [i["attempt"] for i in made["incidents"]] == [FIRST, SECOND, SECOND]
+    assert made["incidents"][0]["changes"] == listed["changes"]
