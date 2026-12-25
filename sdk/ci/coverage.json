@@ -17547,7 +17547,12 @@
       "tests/test_report_cli_safety.py::test_a_way_into_a_file_and_back_out_is_written_by_the_report_and_refused_by_the_evidence_command[file-console]",
       "tests/test_report_cli_safety.py::test_a_way_into_a_file_and_back_out_is_written_by_the_report_and_refused_by_the_evidence_command[file-module]",
       "tests/test_report_cli_safety.py::test_the_destination_check_refuses_a_file_where_a_folder_is_needed[False]",
-      "tests/test_report_cli_safety.py::test_the_destination_check_refuses_a_file_where_a_folder_is_needed[True]"
+      "tests/test_report_cli_safety.py::test_the_destination_check_refuses_a_file_where_a_folder_is_needed[True]",
+      "tests/test_all_ranks_attempt.py::test_a_measured_number_that_differs_still_reads_as_differing[a store's reports]",
+      "tests/test_all_ranks_attempt.py::test_a_measured_number_that_differs_still_reads_as_differing[local records files]",
+      "tests/test_all_ranks_attempt.py::test_the_same_finding_in_each_rank_s_own_attempt_has_numbers_that_do_not_differ[a store's reports]",
+      "tests/test_all_ranks_attempt.py::test_the_same_finding_in_each_rank_s_own_attempt_has_numbers_that_do_not_differ[local records files]",
+      "tests/test_all_ranks_attempt.py::test_the_two_ranks_findings_differ_only_in_the_rank_and_the_attempt_they_name"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

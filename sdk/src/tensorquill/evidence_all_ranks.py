@@ -204,8 +204,9 @@ def _incident_identity(incident: Mapping[str, Any]) -> str:
 
 
 def _without_scalars(incident: Mapping[str, Any]) -> dict[str, Any]:
-    """Scalar context and the batch are rank-local. Neither is a measured difference in the incident."""
-    return {k: v for k, v in incident.items() if k != "scalars" and
+    """Scalar context, the batch, and the rank and attempt an incident names are rank-local: each rank names itself, and
+    its attempt by its own session start. None is a measured difference in the incident."""
+    return {k: v for k, v in incident.items() if k not in ("scalars", "rank", "attempt") and
             not (k == "batch" and incident.get("kind") in _ev_common._BATCH_KINDS)}
 
 
@@ -267,8 +268,8 @@ def _group_incidents(
     Incidents with the same identity are one group with the ranks that show it; those that
     differ in kind, step or what they name are separate groups, so an incident on one rank is
     listed with that rank alone. A group holds one incident, the first rank's, and says whether
-    the other ranks' incidents differ from it in their numbers (not counting `scalars`: the
-    incident's logged context is the first rank's).
+    the other ranks' incidents differ from it in their numbers (not counting `scalars`, the
+    rank and the attempt: the incident's logged context and its address are the first rank's).
     """
     groups: dict[str, dict[str, Any]] = {}
     for number in judged:
