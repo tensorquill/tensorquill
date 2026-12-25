@@ -20,8 +20,8 @@ use tonic::{Status, Streaming};
 use super::injected;
 use super::{
     after_a_fault, batch_metadata, check_unique_fields, end_keys, keepalive_of, parse_descriptor, proving, put_result,
-    AckSender, Comeback, Decoder, InHand, Ingest, Key, ManifestCache, ManifestReceipt, OpenStream, Reservation,
-    StreamSource, StreamTally, MANIFEST_MAX_BYTES,
+    AckSender, Comeback, Decoder, InHand, Ingest, Key, ManifestCache, OpenStream, Reservation, StreamSource,
+    StreamTally, MANIFEST_MAX_BYTES,
 };
 use crate::lock::locked;
 use crate::proof::sha256;
@@ -448,7 +448,6 @@ impl Ingest {
     pub(super) async fn queue_manifest<'a>(
         &'a self,
         key: &'a Key,
-        sender: Option<i64>,
         known_attempt: bool,
         raw: Option<&'a serde_json::value::RawValue>,
         rank: &std::sync::Arc<tokio::sync::Mutex<super::RankBuffer>>,
@@ -464,7 +463,7 @@ impl Ingest {
                 std::task::Poll::Ready(held) => held,
                 std::task::Poll::Pending => turn.await,
             };
-            if let Err(error) = self.store_manifest(key, sender, known_attempt, raw, cached, rank).await {
+            if let Err(error) = self.store_manifest(key, known_attempt, raw, cached, rank).await {
                 if error.is_panic() {
                     std::panic::resume_unwind(error.into_panic());
                 }
@@ -482,7 +481,6 @@ impl Ingest {
     async fn store_manifest(
         &self,
         key: &Key,
-        sender: Option<i64>,
         known_attempt: bool,
         raw: &serde_json::value::RawValue,
         mut cached: tokio::sync::OwnedMutexGuard<ManifestCache>,
@@ -517,16 +515,7 @@ impl Ingest {
                 return Ok(());
             }
         }
-        let changed = |last: ManifestReceipt| last.sender.zip(sender).is_some_and(|(old, new)| old != new);
-        if let Some(last) = cached
-            .confirmed
-            .filter(|last| cached.pending.is_none() && !changed(*last) && last.digest == sha256(raw_text.as_bytes()))
-        {
-            // A live sender can confirm the same bytes first supplied by a file.
-            cached.confirmed = Some(ManifestReceipt {
-                sender: sender.or(last.sender),
-                ..last
-            });
+        if cached.pending.is_none() && cached.confirmed == Some(sha256(raw_text.as_bytes())) {
             return Ok(());
         }
         let last = match self.storage.read_manifest_text(run_id, MANIFEST_MAX_BYTES * 4).await {
@@ -536,9 +525,8 @@ impl Ingest {
                 return Ok(());
             }
         };
-        // A failed or cancelled PUT may have landed. Only the bytes actually read can tell
-        // which sender's setup survived, even when both senders had identical clocks and settings.
-        let matches = |receipt: &ManifestReceipt| last.as_ref().is_some_and(|(digest, _)| *digest == receipt.digest);
+        // A failed or cancelled PUT may have landed. Only the bytes actually read say what the store holds.
+        let matches = |written: &[u8; 32]| last.as_ref().is_some_and(|(digest, _)| digest == written);
         cached.confirmed = cached.confirmed.filter(matches);
         cached.pending = cached.pending.filter(matches);
         let Some(clean) = crate::manifest::sanitize(raw_text) else {
@@ -557,58 +545,25 @@ impl Ingest {
             );
             return Ok(());
         }
-        let local = crate::manifest::restart::LocalGroup::read(&clean);
-        // A publication that made the store's current group or added to it has its start there.
-        let receipt = |digest, joined: bool| ManifestReceipt {
-            sender,
-            local: local.map(|group| if joined { group.joined() } else { group }),
-            digest,
-        };
-        let mut joined = true;
-        let mut proven = None;
-        let mut unremembered = false;
         let clean = if let Some((digest, prior)) = last {
-            let published = cached.pending.or(cached.confirmed);
-            // The manifest of a start the store has counted is no news of who is sending. It leaves
-            // what the server remembers of the last publication as it was. When it brings another
-            // fact, which changes the stored bytes, nothing of its sender or reading is remembered.
-            let repeat = crate::manifest::restart::repeats(&prior, &clean);
-            let fresh = published.is_some_and(changed);
-            let previous = published.and_then(|last| last.local);
-            let Some(next) =
-                crate::manifest::restart::merge(run_id, &prior, &clean, known_attempt.then_some(fresh), previous)
-            else {
+            let Some(next) = crate::manifest::restart::merge(run_id, &prior, &clean, known_attempt) else {
                 crate::say_err!("tensorquill-server: cannot merge the run manifest of {run_id}; not stored");
                 return Ok(());
             };
+            // A repeat, an older start's manifest or one that says nothing new: nothing is written.
             if prior == next.as_bytes() {
                 // A cancelled put or lost reply may have reached the store but missed the catalog.
                 if cached.confirmed.is_none() {
                     self.storage.offer_manifest(run_id, prior);
                 }
-                if repeat {
-                    return Ok(());
-                }
-                // A file replay cannot revoke the live sender and reading proved by these bytes.
-                cached.confirmed = Some(match published {
-                    Some(last) if sender.is_none() && last.sender.is_some() => last,
-                    _ => receipt(digest, false),
-                });
+                cached.confirmed = Some(digest);
                 cached.pending = None;
                 return Ok(());
             }
-            joined = !crate::manifest::restart::same_current(&prior, &next);
-            cached.confirmed = published;
-            // A file that changes other facts alone shows no start. The live sender and reading
-            // that the stored starts prove stay with the new bytes.
-            proven = published.filter(|last| {
-                sender.is_none() && last.sender.is_some() && crate::manifest::restart::same_starts(&prior, &next)
-            });
-            unremembered = repeat && proven.is_none();
+            cached.confirmed = cached.pending.or(cached.confirmed);
             std::borrow::Cow::Owned(next)
         } else {
-            // Only the server writes the table of counted starts.
-            match crate::manifest::restart::without_table(&clean) {
+            match crate::manifest::restart::first(&clean) {
                 Some(own) => std::borrow::Cow::Owned(own),
                 None => clean,
             }
@@ -617,11 +572,7 @@ impl Ingest {
         let copy = Reservation::take(&self.used, clean.len());
         let text = Bytes::from(clean.into_owned());
         let digest = sha256(&text);
-        cached.pending = match proven {
-            Some(last) => Some(ManifestReceipt { digest, ..last }),
-            None if unremembered => None,
-            None => Some(receipt(digest, joined)),
-        };
+        cached.pending = Some(digest);
         // The local store can finish a blocking rename even after its waiter is cancelled.
         // Keep the FIFO turn, rank pin and charge with the write until it settles.
         let storage = self.storage.clone();

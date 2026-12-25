@@ -1107,8 +1107,14 @@ def test_the_full_bounded_manifest_reaches_the_store_unchanged(toy_moe, tmp_path
             append(rows, [record(0, run_id=run_id)])
             sender = FlightSender(rows, server.endpoint, run_id, 0, manifest=manifest.read_manifest(path))
             assert sender.close() is True
-            saved = (store / "runs" / run_id / "run.json").read_bytes()
-            assert json.loads(saved) == doc and saved == path.read_bytes() == compact(doc)
+            assert path.read_bytes() == compact(doc)
+            # The history beside the new token is older than the token, so its number does not cover it. The
+            # server keeps such a first manifest without the pair and counts its folder as far as the block shows.
+            saved = json.loads((store / "runs" / run_id / "run.json").read_bytes())
+            (row,) = saved.pop("origin_starts")
+            assert row["origin"] == doc["numerical_settings"]["origin"]
+            assert row["origin_start"] > doc["numerical_settings"]["origin_start"]
+            assert saved == unmarked(doc)
         streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "live-bounded",
                  config=large_config("🙂\0"), tags=["🙂" * 64] * 100, name="x" * 10_000)
 

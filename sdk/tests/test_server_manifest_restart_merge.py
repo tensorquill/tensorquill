@@ -10,7 +10,8 @@ from test_run_manifest import real_server, streamed
 
 
 def test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup(toy_moe, tmp_path, monkeypatch):
-    # As a build without the start identity writes its folders: the server merges by settings and readings.
+    # As a build without the start identity writes its folders: the server counts each start by the time its
+    # settings were read, and keeps the newest such reading it has counted.
     monkeypatch.setattr(manifest, "_mark_start", lambda earlier, document: None)
     store = tmp_path / "store"
     saved = store / "runs/move/run.json"
@@ -35,12 +36,13 @@ def test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup(toy_moe
             assert "earlier_attempts" not in current and "earlier_starts" not in current["numerical_settings"]
             starts.append(current)
             if day == 1:
-                assert saved.read_bytes() == raw
+                assert json.loads(saved.read_bytes()) == {**current, "unidentified_read_at_utc": "2026-01-01T00:00:00Z"}
     finally:
         assert server.terminate() == 0
 
     first, second = starts
     result = json.loads(saved.read_bytes())
+    assert result.pop("unidentified_read_at_utc") == "2026-01-02T00:00:00Z"
     assert result["name"] == "second" and result["hardware"] == second["hardware"]
     assert result["config"] == {"seed": 22063635845461458547828473732655931991}
     settings = result["numerical_settings"]
@@ -71,8 +73,8 @@ def _server(store):
 def _folder_manifest(folder, run_id, starts, keys, identified=False):
     """A folder's manifest after `starts`, (value, second) each, as the local writer keeps it under its
     byte budget. `keys` settings of about 400 bytes make a group; a value of 9 makes a small one. The copy
-    returned is the one to send: as a build without the start identity writes it, so that the server merges
-    by settings and readings, unless `identified`."""
+    returned is the one to send: without the start identity, so that the server counts it by the time its
+    settings were read, unless `identified`."""
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{run_id}.run.json"
     for value, second in starts:
@@ -116,104 +118,6 @@ def _deliver(server, store, folder, run_id, attempt, document, replay=False):
     assert sender.verdicts["replayed" if replay else "stored"] == 1
     saved = store / "runs" / run_id / "run.json"
     return saved.stat().st_ino, saved.stat().st_mtime_ns, saved.read_bytes()
-
-
-def test_a_start_after_a_bare_omission_count_joins_the_current_group(tmp_path):
-    """A folder under its byte budget can keep its current settings group and a count of what it left out,
-    with no earlier group shown. An equal start after that is one more start of the same group."""
-    store = tmp_path / "store"
-    # The next delivery: its folder and that folder's starts.
-    cases = {"same-instant": ("other", [(7, 2)]), "same-folder": ("first", [(7, 3)]),
-             "later-instant": ("other", [(7, 3)])}
-    sent, stored = {}, {}
-    server = _server(store)
-    try:
-        for run_id, (folder, more) in cases.items():
-            held = _folder_manifest(tmp_path / run_id / "first", run_id, [(3, 1), (7, 2)], keys=20)
-            assert _groups(held) == ([("7", 2, 1)], 1) and "earlier_starts" not in held["numerical_settings"]
-            sent[run_id] = _folder_manifest(tmp_path / run_id / folder, run_id, more, keys=20)
-            first = _deliver(server, store, tmp_path / run_id / "rows-0", run_id, 910, held)
-            assert _groups(json.loads(first[2])) == ([("7", 2, 1)], 1)
-            stored[run_id] = _deliver(server, store, tmp_path / run_id / "rows-1", run_id, 132, sent[run_id])
-            document = json.loads(stored[run_id][2])
-            assert _groups(document) == ([("7", 2, 2)], 1), run_id
-            assert "earlier_starts" not in document["numerical_settings"], run_id
-            again = _deliver(server, store, tmp_path / run_id / "rows-2", run_id, 132, sent[run_id], replay=True)
-            assert again == stored[run_id], run_id
-    finally:
-        assert server.terminate() == 0
-    server = _server(store)
-    try:
-        for run_id in cases:
-            again = _deliver(server, store, tmp_path / run_id / "rows-3", run_id, 132, sent[run_id], replay=True)
-            assert again == stored[run_id], run_id
-    finally:
-        assert server.terminate() == 0
-
-
-def test_a_group_the_sender_left_out_is_counted_once_on_every_delivery(tmp_path):
-    """A folder that left one settings group out between two it still shows sends that history to a store
-    which holds another folder's start of the later settings. The omitted group is not that start."""
-    store, run_id = tmp_path / "store", "omitted"
-    events = []
-    for folder, value, second, live in (("p", 9, 1, True), ("q", 2, 2, True), ("r", 4, 3, True),
-                                        ("q", 3, 4, False), ("q", 4, 5, False), ("q", 5, 6, True)):
-        document = _folder_manifest(tmp_path / folder, run_id, [(value, second)], keys=10)
-        if live:
-            events.append(document)
-    assert _groups(events[-1]) == ([("2", 2, 1), ("4", 5, 1), ("5", 6, 1)], 1)
-    server = _server(store)
-    try:
-        for index, attempt in enumerate((910, 132, 715)):
-            held = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempt, events[index])
-        assert _groups(json.loads(held[2])) == ([("9", 1, 1), ("2", 2, 1), ("4", 3, 1)], 0)
-        stored = _deliver(server, store, tmp_path / "rows-3", run_id, 401, events[3])
-        groups, omitted = _groups(json.loads(stored[2]))
-        assert omitted == 1, groups
-        assert (groups[0][0], groups[-1][0]) == ("9", "5"), groups
-        assert [starts for value, _, starts in groups if value == "2"] == [1], groups
-        assert sum(starts for value, _, starts in groups if value == "4") == 2, groups
-        assert _deliver(server, store, tmp_path / "rows-4", run_id, 401, events[3], replay=True) == stored
-    finally:
-        assert server.terminate() == 0
-    server = _server(store)
-    try:
-        assert _deliver(server, store, tmp_path / "rows-5", run_id, 401, events[3], replay=True) == stored
-    finally:
-        assert server.terminate() == 0
-
-
-def test_a_group_the_store_shows_is_matched_whichever_folder_sent_last(tmp_path):
-    """Two folders take turns and leave nothing out. What the server remembers of the last sender is the
-    reading of an earlier group, so it proves no start of the current one, and the next sender's groups are
-    the ones the store already shows."""
-    store, run_id = tmp_path / "store", "turns"
-    # Each start: its folder, its settings, whether it is sent, and whether the server restarts first.
-    history = (("b", "Y", True, False), ("b", "X", True, False), ("a", "Y", False, False),
-               ("b", "X", True, False), ("a", "X", True, False), ("a", "X", False, False),
-               ("b", "X", True, True), ("a", "Z", True, False))
-    attempts = (910, 132, 577, 244, 803, 361, 695, 428)
-    shown = []
-    server = _server(store)
-    try:
-        for index, (folder, value, live, cold) in enumerate(history):
-            document = _folder_manifest(tmp_path / folder, run_id, [(value, index + 1)], keys=1)
-            if cold:
-                assert server.terminate() == 0
-                server = _server(store)
-            if live:
-                stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempts[index], document)
-                shown.append(_groups(json.loads(stored[2])))
-        assert shown[-2] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 1)], 0)
-        assert shown[-1] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2), ("Z", 8, 1)], 0)
-        assert _deliver(server, store, tmp_path / "rows-warm", run_id, attempts[-1], document, replay=True) == stored
-    finally:
-        assert server.terminate() == 0
-    server = _server(store)
-    try:
-        assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
-    finally:
-        assert server.terminate() == 0
 
 
 def test_an_identified_folder_is_counted_once_over_starts_the_server_never_saw(tmp_path):
@@ -386,12 +290,12 @@ def test_identified_folders_that_left_groups_out_are_counted_once(tmp_path):
         assert server.terminate() == 0
 
 
-@pytest.mark.parametrize("identified", [False, True])
+@pytest.mark.parametrize("identified", [True])
 def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tmp_path, identified):
     """One folder whose first two groups do not fit together under the byte budget shows the second alone
     behind a count, then as its only earlier group beside that count. That is one group left out, on
-    whichever side of the group shown, so the store is the folder's own history after every start, with
-    the start identity and without it, across a server restart, and a repeat changes no byte."""
+    whichever side of the group shown, so the store is the folder's own history after every start,
+    across a server restart, and a repeat changes no byte."""
     store, run_id, folder = tmp_path / "store", "one-folder", tmp_path / "folder"
     # Each start: its settings, how many of them, and whether the server restarts first.
     history = (("1", 21, False), ("2", 19, False), (9, 1, False), ("4", 1, False), ("4", 1, True))
@@ -420,87 +324,142 @@ def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tm
         assert server.terminate() == 0
 
 
-def test_a_start_that_joined_the_current_group_stays_counted_beside_the_next_senders_own(tmp_path):
-    """Two folders take turns on one running server and leave nothing out. The last sender's start joined
-    the store's current group, so the two starts of that group in the next sender's document are beside
-    it, and every start that happened is shown."""
-    store, run_id = tmp_path / "store", "joined"
-    # Each start: its folder, its settings, and whether it is sent.
-    history = (("b", "Y", True), ("b", "X", True), ("a", "Y", False), ("b", "X", True), ("a", "X", True),
-               ("b", "X", True), ("a", "X", False), ("a", "Z", True))
-    attempts = (910, 132, 577, 244, 803, 361, 695, 428)
-    shown = []
-    server = _server(store)
-    try:
-        for index, (folder, value, live) in enumerate(history):
-            document = _folder_manifest(tmp_path / folder, run_id, [(value, index + 1)], keys=1)
-            if live:
-                stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempts[index], document)
-                shown.append(_groups(json.loads(stored[2])))
-        assert shown[-2] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 2)], 0)
-        assert shown[-1] == ([("Y", 1, 1), ("X", 2, 2), ("Y", 3, 1), ("X", 5, 3), ("Z", 8, 1)], 0)
-        assert _deliver(server, store, tmp_path / "rows-warm", run_id, attempts[-1], document, replay=True) == stored
-    finally:
-        assert server.terminate() == 0
-    server = _server(store)
-    try:
-        assert _deliver(server, store, tmp_path / "rows-cold", run_id, attempts[-1], document, replay=True) == stored
-    finally:
-        assert server.terminate() == 0
-
-
 def test_a_token_younger_than_the_history_beside_it_counts_no_start_twice(tmp_path):
     """A folder that showed two starts without the start identity and then recorded ten under a token
-    sends a number that does not cover the history beside it. The server merges that manifest by its
-    settings: the group it already shows keeps its two starts, the two groups the folder left out are
-    counted once, and no start of that token is recorded."""
+    sends a number that does not cover the history beside it. Such a number cannot say which starts are
+    new: the manifest changes no byte of `run.json`, and no start of that token is recorded."""
     store, run_id, folder = tmp_path / "store", "late-token", tmp_path / "folder"
     server = _server(store)
     try:
         first = _folder_manifest(folder, run_id, [("X", 1), ("X", 2)], keys=1)
-        _deliver(server, store, tmp_path / "rows-0", run_id, 910, first)
+        stored = _deliver(server, store, tmp_path / "rows-0", run_id, 910, first)
         later = _folder_manifest(folder, run_id, [("YZ"[second % 2], second) for second in range(3, 13)], keys=1,
                                  identified=True)
         # As a build wrote it that made the token at the folder's third start: ten starts counted.
         assert later["numerical_settings"]["origin_start"] == 12
         later["numerical_settings"]["origin_start"] = 10
-        shown = _groups(later)
-        assert shown == ([("X", 1, 2), *(("YZ"[second % 2], second, 1) for second in range(5, 13))], 2)
-        stored = _deliver(server, store, tmp_path / "rows-1", run_id, 132, later)
+        assert _groups(later) == ([("X", 1, 2), *(("YZ"[second % 2], second, 1) for second in range(5, 13))], 2)
+        assert _deliver(server, store, tmp_path / "rows-1", run_id, 132, later) == stored
         document = json.loads(stored[2])
-        assert _groups(document) == shown
-        assert "origin_starts" not in document and "origin" not in document["numerical_settings"]
+        assert _groups(document) == ([("X", 1, 2)], 0) and "origin_starts" not in document
         assert _deliver(server, store, tmp_path / "rows-warm", run_id, 132, later, replay=True) == stored
     finally:
         assert server.terminate() == 0
 
 
-@pytest.mark.parametrize("repeat", ["none", "same-bytes", "another-fact", "after-restart",
-                                    "another-fact-after-restart"])
-def test_a_repeat_of_a_counted_start_from_a_new_sender_proves_nothing_about_the_next_start(tmp_path, repeat):
-    """One folder's manifest, already counted, arrives again from a sender the server has not seen. It adds
-    no start, and it is no news of who is sending: the next manifest without the start identity is merged as
-    if the repeat had not come. Before, the repeat's sender and reading replaced what the server remembered
-    of the last publication, and the other folder's second start was counted as two."""
-    store, run_id = tmp_path / "store", f"repeat-{repeat}"
+def test_a_folder_first_counted_below_its_own_account_is_never_counted_twice(tmp_path):
+    """Manifests written by hand: a token whose number is below the starts its block shows. The run's first
+    manifest is stored with what it shows and its folder is counted that far. Later numbers below their own
+    account change no byte, whatever their reading, and the first number that covers its block adds only
+    what lies above the starts already shown. At no step does the store show more starts than that
+    number, also after a server restart."""
+    store, run_id, token = tmp_path / "store", "by-hand", "ab" * 16
+
+    def written(number, current, earlier=(), left_out=0):
+        def group(value, second, starts):
+            return {"read_at_utc": f"2026-01-01T00:00:{second:02d}Z", "starts": starts,
+                    "settings": {"mode.0": {"value": value}}}
+        block = {**group(*current), "read_at": "init", "origin": token, "origin_start": number}
+        if earlier:
+            block["earlier_starts"] = [group(*entry) for entry in earlier]
+        if left_out:
+            block["earlier_starts_left_out"] = left_out
+        return {"run_id": run_id, "created_at": "2026-01-01T00:00:00Z", "numerical_settings": block}
+
+    def total(document):
+        groups, left_out = _groups(document)
+        return sum(starts for _, _, starts in groups) + left_out
+
+    short = [written(2, ("X", 1, 2), [("W", 0, 1)]), written(3, ("X", 1, 3), [("W", 0, 1)]),
+             written(4, ("Y", 2, 1), [("W", 0, 1), ("X", 1, 3)]), written(6, ("Y", 2, 3), [("W", 0, 1), ("X", 1, 3)])]
     server = _server(store)
     try:
-        first = _folder_manifest(tmp_path / "one", run_id, [("Y", 1)], keys=1, identified=True)
-        _deliver(server, store, tmp_path / "rows-0", run_id, 100, first)
-        second = _folder_manifest(tmp_path / "two", run_id, [("X", 2)], keys=1)
-        stored = _deliver(server, store, tmp_path / "rows-1", run_id, 200, second)
-        assert _groups(json.loads(stored[2])) == ([("Y", 1, 1), ("X", 2, 1)], 0)
-        if "after-restart" in repeat:
-            assert server.terminate() == 0
-            server = _server(store)
-        if "another-fact" in repeat:
-            again = _deliver(server, store, tmp_path / "rows-2", run_id, 300, {**first, "name": "renamed"})
-            assert _groups(json.loads(again[2])) == ([("Y", 1, 1), ("X", 2, 1)], 0)
-            assert json.loads(again[2])["name"] == "renamed"
-        elif repeat != "none":
-            assert _deliver(server, store, tmp_path / "rows-2", run_id, 300, first) == stored
-        third = _folder_manifest(tmp_path / "two", run_id, [("X", 3)], keys=1)
-        after = _deliver(server, store, tmp_path / "rows-3", run_id, 400, third)
-        assert _groups(json.loads(after[2])) == ([("Y", 1, 1), ("X", 2, 2)], 0)
+        stored = _deliver(server, store, tmp_path / "rows-0", run_id, 100, written(1, ("X", 1, 1), [("W", 0, 1)]))
+        document = json.loads(stored[2])
+        assert _groups(document) == ([("W", 0, 1), ("X", 1, 1)], 0)
+        assert [(row["origin"], row["origin_start"]) for row in document["origin_starts"]] == [(token, 2)]
+        assert "unidentified_read_at_utc" not in document and "origin" not in document["numerical_settings"]
+        for index, manifest_ in enumerate(short[:2]):
+            assert _deliver(server, store, tmp_path / f"rows-a{index}", run_id, 110 + index, manifest_) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        for index, manifest_ in enumerate(short[2:]):
+            assert _deliver(server, store, tmp_path / f"rows-b{index}", run_id, 120 + index, manifest_) == stored
+        covering = written(7, ("Y", 2, 4), left_out=2)
+        stored = _deliver(server, store, tmp_path / "rows-7", run_id, 130, covering)
+        document = json.loads(stored[2])
+        assert total(document) == 7, _groups(document)
+        assert [row["origin_start"] for row in document["origin_starts"]] == [7]
+        assert _deliver(server, store, tmp_path / "rows-8", run_id, 131, short[3]) == stored
+        assert _deliver(server, store, tmp_path / "rows-9", run_id, 132, covering) == stored
+    finally:
+        assert server.terminate() == 0
+
+
+def test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_changes_no_byte(tmp_path):
+    """Folder A's last manifest arrives again after folder B's newer one, from a sender the server has not
+    seen and after a server restart. A sender builds a start's manifest once, so the repeat brings no newer
+    fact: the store keeps B's name and config, nothing is added to `earlier_attempts`, and `run.json` is not
+    written again. Before, the repeat's name, config and machine were stored over B's."""
+    store, run_id = tmp_path / "store", "repeat"
+    facts = {"a": {"name": "a", "config": {"lr": 0.1}, "world_size": 1, "python_version": "3.11.1"},
+             "b": {"name": "b", "config": {"lr": 0.2}, "world_size": 2, "python_version": "3.12.3"}}
+    server = _server(store)
+    try:
+        a = {**_folder_manifest(tmp_path / "a", run_id, [("X", 1)], keys=1, identified=True), **facts["a"]}
+        b = {**_folder_manifest(tmp_path / "b", run_id, [("Y", 2)], keys=1, identified=True), **facts["b"]}
+        assert manifest.manifest_to_send(a)[0] == a and manifest.manifest_to_send(b)[0] == b
+        _deliver(server, store, tmp_path / "rows-0", run_id, 910, a)
+        stored = _deliver(server, store, tmp_path / "rows-1", run_id, 132, b)
+        document = json.loads(stored[2])
+        assert _groups(document) == ([("X", 1, 1), ("Y", 2, 1)], 0)
+        assert (document["name"], document["config"]) == ("b", {"lr": 0.2})
+        assert document["earlier_attempts"] == [{"world_size": 1, "python_version": "3.11.1"}]
+        assert _deliver(server, store, tmp_path / "rows-2", run_id, 577, a) == stored
+        assert _deliver(server, store, tmp_path / "rows-3", run_id, 577, a, replay=True) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        assert _deliver(server, store, tmp_path / "rows-4", run_id, 244, a) == stored
+        assert _deliver(server, store, tmp_path / "rows-5", run_id, 803, b) == stored
+    finally:
+        assert server.terminate() == 0
+
+
+def test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read(tmp_path):
+    """Three starts of a run that keeps no records file: each sends a fresh settings block with its own
+    reading and no start identity. The server adds one start for each reading later than the newest it has
+    counted, which it keeps in `unidentified_read_at_utc`. The same manifest again, from its sender, from a
+    sender the server has not seen and after a server restart, and the manifest of an older start arriving
+    late, change no byte of `run.json`."""
+    store, run_id = tmp_path / "store", "streamed"
+    starts = [_folder_manifest(tmp_path / f"start-{second}", run_id, [(value, second)], keys=1)
+              for second, value in ((1, "X"), (2, "X"), (3, "Y"), (4, "Y"))]
+    assert all(_groups(start)[0][0][2] == 1 and "origin" not in start["numerical_settings"] for start in starts)
+    shown = []
+    server = _server(store)
+    try:
+        for index, attempt in enumerate((910, 132, 577)):
+            stored = _deliver(server, store, tmp_path / f"rows-{index}", run_id, attempt, starts[index])
+            document = json.loads(stored[2])
+            shown.append((_groups(document), document["unidentified_read_at_utc"][17:19]))
+        assert shown == [(([("X", 1, 1)], 0), "01"), (([("X", 1, 2)], 0), "02"),
+                         (([("X", 1, 2), ("Y", 3, 1)], 0), "03")]
+        assert _deliver(server, store, tmp_path / "rows-3", run_id, 577, starts[2], replay=True) == stored
+        assert _deliver(server, store, tmp_path / "rows-4", run_id, 244, starts[2]) == stored
+        assert _deliver(server, store, tmp_path / "rows-5", run_id, 803, starts[1]) == stored
+    finally:
+        assert server.terminate() == 0
+    server = _server(store)
+    try:
+        assert _deliver(server, store, tmp_path / "rows-6", run_id, 803, starts[1], replay=True) == stored
+        assert _deliver(server, store, tmp_path / "rows-7", run_id, 361, starts[2]) == stored
+        assert _deliver(server, store, tmp_path / "rows-8", run_id, 695, starts[0]) == stored
+        after = json.loads(_deliver(server, store, tmp_path / "rows-9", run_id, 428, starts[3])[2])
+        assert _groups(after) == ([("X", 1, 2), ("Y", 3, 2)], 0)
+        assert after["unidentified_read_at_utc"] == "2026-01-01T00:00:04Z"
     finally:
         assert server.terminate() == 0

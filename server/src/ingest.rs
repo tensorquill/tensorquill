@@ -390,17 +390,13 @@ struct OpenStream {
 /// hyperparameters; anything larger is not a manifest.
 pub const MANIFEST_MAX_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy)]
-struct ManifestReceipt {
-    sender: Option<i64>,
-    local: Option<crate::manifest::restart::LocalGroup>,
-    digest: [u8; 32],
-}
-
+/// The hashes of a run's manifest as this server last wrote it: the text the store is known to hold
+/// and the one of a write that has not ended. They save reading the store for a manifest that
+/// arrives again as the same bytes, and no count of starts reads them.
 #[derive(Default)]
 struct ManifestCache {
-    confirmed: Option<ManifestReceipt>,
-    pending: Option<ManifestReceipt>,
+    confirmed: Option<[u8; 32]>,
+    pending: Option<[u8; 32]>,
 }
 
 type Key = (String, i32);

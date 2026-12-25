@@ -168,8 +168,9 @@ async fn the_folder_preserves_neighboring_wide_seeds_across_restarts() {
         let folder = tempfile::tempdir().unwrap();
         // Use text on both sides of the reader. Converting either seed to a float gives the same number.
         let manifest = r#"{"run_id":"fr-end","config":{"seed":SEED,"apiKey":"hidden"},
-            "numerical_settings":{"starts":1,"settings":{"seed":{"value":SEED}}}}"#
-            .replace("SEED", seed);
+            "numerical_settings":{"read_at_utc":"2026-01-0DAYT00:00:00Z","starts":1,"settings":{"seed":{"value":SEED}}}}"#
+            .replace("SEED", seed)
+            .replace("DAY", &attempt.to_string());
         write_beside(&folder.path().join("fr-end.run.json"), &manifest);
         session_file(&folder.path().join("fr-end.rank0.jsonl"), attempt, 0..1, 0, true, false);
         let mut f = follower_of(folder.path(), "fr-end", 0, sink.clone());
@@ -184,12 +185,16 @@ async fn the_folder_preserves_neighboring_wide_seeds_across_restarts() {
     assert!(saved.contains("redacted_credential"));
 }
 
+/// One start of the run in `folder`: its sidecar, with settings read on the day of the machine's
+/// letter (A on the first, B on the second), and two rows of `attempt`. The attempts' numbers do
+/// not follow the order of the starts.
 fn record_start(folder: &Path, attempt: i64, machine: &str) {
+    let day = machine.as_bytes()[0] - b'A' + 1;
     write_manifest(
         folder,
         "fr-end",
         json!({"run_id":"fr-end","world_size":1,"hardware":{"machine":machine},
-               "numerical_settings":{"starts":1,"read_at_utc":format!("2026-01-0{attempt}T00:00:00Z"),
+               "numerical_settings":{"starts":1,"read_at_utc":format!("2026-01-0{day}T00:00:00Z"),
                                      "settings":{"mode":{"value":machine}}}}),
     );
     let mut file = std::fs::OpenOptions::new()
@@ -243,10 +248,11 @@ async fn reopening_rows_with_the_same_sidecar_does_not_count_a_third_start() {
     catch_up(&mut f).await;
     assert_eq!(starts(), 1);
     // The next init updates the sidecar before the reader has drained the last rows of the first attempt.
+    // Its settings are the same, read a day later.
     append(&path, &records_line("fr-end", 1, 2));
     end_marker(&path, "closed", size(&path));
     let mut second: Value = serde_json::from_slice(&std::fs::read(&saved).unwrap()).unwrap();
-    second["numerical_settings"]["starts"] = json!(2);
+    second["numerical_settings"]["read_at_utc"] = json!("2026-01-02T00:00:00Z");
     write_manifest(folder.path(), "fr-end", second);
     assert_eq!(catch_up(&mut f).await, Step::Ended);
     assert_eq!(starts(), 2);

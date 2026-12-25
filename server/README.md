@@ -56,10 +56,15 @@ that number (`history`). While the stored settings are one folder's own block, t
 are that record and no `origin_starts` is written. Only the server writes `origin_starts`: one that
 arrives in a manifest is dropped, and no size limit removes it. The count of starts is exact when
 every folder of the run has had its own token since its first recorded start and the run has at
-most 16 folders. A manifest without the two keys, a copy of a folder that shares its token and a
-seventeenth folder are merged by settings and reading times, and the count can then differ from
-what happened: fewer starts where one was not delivered, and it can be more, as when a manifest
-without the keys arrives late from a sender the store has not seen.
+most 16 folders. A manifest at or below the number counted for its token changes nothing in
+`run.json`, whatever else it says, so a copy of a folder that shares its token is counted only
+above that number. A number below the starts its own block shows changes nothing either; as a
+run's first manifest it is stored, and its folder is counted as far as the block shows. A manifest
+without the two keys and one of a seventeenth folder are counted by the time their settings were
+read: the server keeps the newest such reading it has counted in `unidentified_read_at_utc`, which
+only it writes, settings read later than that add one start, and settings read at that time or
+earlier change nothing. The store can then show fewer starts than happened, and with the manifests
+the SDK writes never more; the SDK's page says where.
 
 The server records live attempts as it first sees them. For a records file read from a folder or
 sent later, the first accepted rows of each session give their order. Known sessions keep their

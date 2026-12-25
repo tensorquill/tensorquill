@@ -319,8 +319,7 @@ impl Ingest {
                 .run_manifest
                 .filter(|_| key.1 == 0 && proven && from.zip(owner).is_none_or(|(attempt, owner)| attempt == owner));
             // A sidecar can change before the last rows of the previous attempt are read.
-            // Its rows establish ownership, but only a declared sender proves a new start.
-            self.queue_manifest(key, sender, from.is_some(), raw, &rank)
+            self.queue_manifest(key, from.is_some(), raw, &rank)
         };
         if question {
             let mut reply = self.acknowledgement(0);
