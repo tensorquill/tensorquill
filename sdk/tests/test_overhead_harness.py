@@ -29,6 +29,11 @@ BASE_MS = 143.0
 DRIFT_MS = 4.0  # the capture-off arm alone: 146.3, 142.2, 143.1 ms
 
 
+def memory_met(analysis: dict) -> dict:
+    """A memory verdict of "met" for every arm of `analysis` but the baseline: these cases plant timings only."""
+    return {name: {"verdict": "met"} for name in analysis["arms"] if name != "off"}
+
+
 def arms_with(**factors: float) -> list[dict]:
     """The two capture-off arms the harness always has, then one arm per planted factor."""
     arms = [dict(spec) for spec in oh.BASELINE_ARMS]
@@ -491,7 +496,7 @@ def test_a_run_on_a_gpu_not_shown_unshared_reports_its_figures_and_calls_every_l
     cheap = result["arms"]["cheap"]
     assert cheap["median"] is not None and cheap["interval"] is not None  # measured and reported
     assert cheap["verdict"] == "cannot tell" and "not shown to be unshared" in cheap["why"]
-    assert oh.overall(result, errors={}, dry_run=False) == ("not_proven", 3)
+    assert oh.overall(result, errors={}, dry_run=False, memory=memory_met(result)) == ("not_proven", 3)
 
 
 def test_no_reader_on_cuda_is_not_checked_and_not_usable():
@@ -510,13 +515,13 @@ def test_off_cuda_the_check_does_not_apply():
 def test_status_and_exit_follow_the_run_sheet():
     factors = {"cheap": 1.002}
     good = analyzed(simulate(30, factors, paired_sd=0.004, seed=3), factors)  # a seed whose identical pair agrees
-    assert oh.overall(good, errors={}, dry_run=False) == ("pass", 0)
-    assert oh.overall(good, errors={}, dry_run=True) == ("dry_run", 0)
-    assert oh.overall(good, errors={"cheap": ["boom"]}, dry_run=False) == ("fail", 1)
+    assert oh.overall(good, errors={}, dry_run=False, memory=memory_met(good)) == ("pass", 0)
+    assert oh.overall(good, errors={}, dry_run=True, memory=memory_met(good)) == ("dry_run", 0)
+    assert oh.overall(good, errors={"cheap": ["boom"]}, dry_run=False, memory=memory_met(good)) == ("fail", 1)
     dear = analyzed(simulate(30, {"dear": 1.03}, paired_sd=0.004, seed=3), {"dear": 1.03})
-    assert oh.overall(dear, errors={}, dry_run=False) == ("fail", 1)
+    assert oh.overall(dear, errors={}, dry_run=False, memory=memory_met(dear)) == ("fail", 1)
     few = analyzed(simulate(4, factors, paired_sd=0.004, seed=2), factors)
-    assert oh.overall(few, errors={}, dry_run=False) == ("not_proven", 3)
+    assert oh.overall(few, errors={}, dry_run=False, memory=memory_met(few)) == ("not_proven", 3)
 
 
 def table_of(arms: list[dict]) -> str:
@@ -692,3 +697,432 @@ def test_a_failed_arm_baseline_stops_its_dependent_branch(tmp_path, monkeypatch)
     assert result["rounds"]["token-entropy-r0"]["state"] == "error"
     assert "skipped: baseline arm 'routers-logits' failed" in result["rounds"]["token-entropy-r0"]["error"]
     assert result["rounds"]["token-entropy-r1"]["state"] == "error"
+
+
+# ---- memory: the readings every arm carries, and what the run's status makes of them ---------
+
+
+def _level(rounds: int, off: float, arm: float) -> dict:
+    return {r: {"off": off, "off-again": off, "cheap": arm} for r in range(rounds)}
+
+
+def test_a_sleep_planted_in_the_capture_arm_is_not_met_and_the_limit_is_held_on_both_sides():
+    """Planted block times, the same in each of six rounds, so the interval is one point. Capture off takes 4 ms a
+    step. An arm at 5 ms is 25% over: at a limit of 25% that is met (the interval's top at the limit); an arm at
+    5.0001 ms is over it and not met. A sleep of 1 ms a step against a 3% limit (25% over) is not met."""
+    arms = arms_with(cheap=1.0)
+    arms[2]["limit"] = 0.25
+    assert oh.analyze(_level(6, 4.0, 5.0), arms)["arms"]["cheap"]["verdict"] == "met"
+    assert oh.analyze(_level(6, 4.0, 5.0001), arms)["arms"]["cheap"]["verdict"] == "not met"
+    arms[2]["limit"] = 0.03
+    slept = oh.analyze(_level(6, 4.0, 5.0), arms)
+    assert slept["arms"]["cheap"]["verdict"] == "not met"
+    assert oh.overall(slept, errors={}, dry_run=False, memory=memory_met(slept)) == ("fail", 1)
+
+
+def test_a_memory_rejection_fails_the_run_a_dry_run_too_and_memory_untold_is_not_proven():
+    good = oh.analyze(_level(6, 4.0, 4.0), arms_with(cheap=1.0))
+    assert good["arms"]["cheap"]["verdict"] == "met"
+    met = memory_met(good)
+    rejected = {**met, "cheap": {"verdict": "not met"}}
+    untold = {**met, "cheap": {"verdict": "cannot tell"}}
+    assert oh.overall(good, errors={}, dry_run=False, memory=met) == ("pass", 0)
+    assert oh.overall(good, errors={}, dry_run=False, memory=rejected) == ("fail", 1)
+    assert oh.overall(good, errors={}, dry_run=True, memory=rejected) == ("fail", 1)
+    assert oh.overall(good, errors={}, dry_run=False, memory=untold) == ("not_proven", 3)
+    assert oh.overall(good, errors={}, dry_run=True, memory=untold) == ("dry_run", 0)
+    assert oh.overall(good, errors={}, dry_run=False, memory={}) == ("not_proven", 3)  # no verdict is not "met"
+    assert oh.overall(good, errors={}, dry_run=False, memory={"off-again": {"verdict": "met"}}) == ("not_proven", 3)
+
+
+def _with_a_reported_arm(*, judged: bool) -> dict:
+    """Six level rounds of `off`, `off-again`, with `judged` the arm `cheap` under a limit, and `extra`, timed over
+    `cheap` (or over `off`) with no limit, as the opt-in set's `updates` and `probe` are timed over `default`."""
+    arms = arms_with(cheap=1.0) if judged else arms_with()
+    arms.append(oh.normalize_arm({"name": "extra", "init": {"updates": True}, "baseline": "cheap" if judged else "off",
+                                  "limit": None}, default_limit=0.01))
+    times = {r: {"off": 4.0, "off-again": 4.0, "extra": 5.0, **({"cheap": 4.0} if judged else {})} for r in range(6)}
+    analysis = oh.analyze(times, arms)
+    assert analysis["arms"]["extra"]["verdict"] == "reported" and analysis["arms"]["off-again"]["verdict"] == "agrees"
+    return analysis
+
+
+@pytest.mark.parametrize("twin", ["not met", "cannot tell"], ids=["twin_not_met", "twin_cannot_tell"])
+def test_the_identical_capture_off_arms_memory_verdict_never_fails_the_run_and_off_a_dry_run_leaves_it_not_proven(twin):
+    """`off-again` against `off` measures the noise between two capture-off processes, not the capture: one retry
+    more, or a peak over a ceiling, is a noisy control. Its memory verdict, other than met, leaves the run not proven
+    (as its timing verdict other than "agrees" does) and never fails it; the twin rule has already made every other
+    arm's met "cannot tell". An arm under a limit that is not met in memory still fails the run beside it."""
+    good = oh.analyze(_level(6, 4.0, 4.0), arms_with(cheap=1.0))
+    noisy = {**memory_met(good), "off-again": {"verdict": twin}, "cheap": {"verdict": "cannot tell"}}
+    assert oh.overall(good, errors={}, dry_run=False, memory=noisy) == ("not_proven", 3)
+    assert oh.overall(good, errors={}, dry_run=True, memory=noisy) == ("dry_run", 0)
+    both = {**noisy, "cheap": {"verdict": "not met"}}
+    assert oh.overall(good, errors={}, dry_run=False, memory=both) == ("fail", 1)
+    assert oh.overall(good, errors={}, dry_run=True, memory=both) == ("fail", 1)
+    measured = _with_a_reported_arm(judged=False)
+    noisy = {"off-again": {"verdict": twin}, "extra": {"verdict": "cannot tell"}}
+    assert oh.overall(measured, errors={}, dry_run=False, memory=noisy) == ("not_proven", 3)
+    assert oh.overall(measured, errors={}, dry_run=True, memory=noisy) == ("dry_run", 0)
+
+
+@pytest.mark.parametrize("extra", ["not met", "cannot tell", None], ids=["not_met", "cannot_tell", "none"])
+def test_the_memory_verdict_of_an_arm_only_reported_does_not_move_the_runs_status(extra):
+    """An arm with no limit (the opt-in set's `updates` and `probe`) is reported in time and in memory: its own memory
+    verdict is printed for it, and the run's status is what the arms under a limit and the twin give."""
+    said = {} if extra is None else {"extra": {"verdict": extra}}
+    passed = _with_a_reported_arm(judged=True)
+    memory = {"off-again": {"verdict": "met"}, "cheap": {"verdict": "met"}, **said}
+    assert oh.overall(passed, errors={}, dry_run=False, memory=memory) == ("pass", 0)
+    assert oh.overall(passed, errors={}, dry_run=True, memory=memory) == ("dry_run", 0)
+    assert oh.overall(passed, errors={}, dry_run=False, memory={**memory, "cheap": {"verdict": "not met"}}) == ("fail", 1)
+    assert oh.overall(passed, errors={}, dry_run=False, memory={**memory, "cheap": {"verdict": "cannot tell"}}) == (
+        "not_proven", 3)
+    measured = _with_a_reported_arm(judged=False)
+    memory = {"off-again": {"verdict": "met"}, **said}
+    assert oh.overall(measured, errors={}, dry_run=False, memory=memory) == ("measured", 0)
+    assert oh.overall(measured, errors={}, dry_run=True, memory=memory) == ("dry_run", 0)
+
+
+def _dry(tmp_path, *more, arm_set="none"):
+    out = tmp_path / "run"
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLES / "overhead_harness.py"), "--out", str(out), "--model", "toy", "--device", "cpu",
+         "--rounds", "1", "--warmup", "50", "--steps", "150", "--compile", "none", "--arm-set", arm_set,
+         *(["--arm", 'default={"init": {}}'] if arm_set == "none" else []), *more],
+        capture_output=True, text=True, timeout=900, env={**os.environ, "PYTHONPATH": str(SRC)})
+    return proc, out
+
+
+def test_the_cpu_dry_run_carries_every_memory_block_with_its_reason_and_tells_no_memory_verdict(tmp_path):
+    """On a CPU nothing of a GPU's memory is read: every device and host counter is unavailable with its reason,
+    the transfer is blocking from the request to the close, and the memory verdict is "cannot tell"."""
+    proc, out = _dry(tmp_path)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    result = json.loads((out / "result.json").read_text())
+    memory = result["rounds"]["default-r0"]["memory"]
+    assert memory["device"] == {"available": False, "reason": "the device counters are CUDA's allocator's: this arm ran on cpu"}
+    assert memory["host_pinned"]["available"] is False and "this arm ran on cpu" in memory["host_pinned"]["reason"]
+    assert memory["supplementary_process_memory"]["note"].startswith("Supplementary OS process metric; NOT equated")
+    assert memory["supplementary_host_heap"]["available"] is False and "--memray" in memory["supplementary_host_heap"]["reason"]
+    assert memory["transfer"] == {"requested": "default", "resolved": False, "live_after_init": False,
+                                  "live_after_timed": False, "live_after_close": False, "fallback": False}
+    buffers = memory["capture_buffers"]
+    assert buffers["worked_out"]["ring_bytes"] == buffers["allocated"]["ring_bytes"] > 0
+    assert buffers["agree"] is None and "no pinned buffer" in buffers["why"]
+    assert "transfer" not in result["rounds"]["off-r0"]["memory"]
+    verdict = json.loads((out / "verdict.json").read_text())
+    assert verdict["status"] == "dry_run" and verdict["arms"]["default"]["memory"]["verdict"] == "cannot tell"
+    assert verdict["arms"]["default"]["memory"]["ceilings"]["vram"] == {
+        "verdict": "reported", "ceiling_mib": None, "worst_delta_mib": None}
+    assert "Memory: default: cannot tell" in (out / "table.txt").read_text()
+
+
+@pytest.mark.parametrize(("planted", "code", "said"), [
+    ({}, 0, "met"),
+    ({"default": {"ooms": 1}}, 1, "not met"),
+    ({"default": {"retries": 1}}, 1, "not met"),
+    ({"default": {"leak": 64}}, 1, "not met"),
+], ids=["clean", "oom", "retry", "leak"])
+def test_a_planted_oom_retry_or_leak_in_the_dry_run_is_rejected_by_the_memory_verdict(tmp_path, planted, code, said):
+    """The dry run with its allocator's counters planted (three windows, so growth can be told): the clean plant is
+    met by the memory verdict and the run stays a dry run; one OOM, one retry more than capture off, or 64 bytes
+    more after every reading each make it "not met" and the run fail."""
+    proc, out = _dry(tmp_path, "--memory-stand-in-for-test", json.dumps(planted))
+    assert proc.returncode == code, proc.stdout[-3000:] + proc.stderr[-3000:]
+    verdict = json.loads((out / "verdict.json").read_text())
+    assert verdict["arms"]["default"]["memory"]["verdict"] == said
+    assert verdict["status"] == ("dry_run" if code == 0 else "fail")
+    assert verdict["arms"]["default"]["verdict"] == "cannot tell"  # the timing of a dry run is never met
+
+
+@pytest.mark.parametrize(("planted", "more", "arm_set", "own"), [
+    ({"off-again": {"retries": 1}}, (), "none", {"off-again": "not met", "default": "cannot tell"}),
+    ({"off-again": {"leak": 64}}, (), "none", {"off-again": "not met", "default": "cannot tell"}),
+    ({"off-again": {"peak": 2 ** 21}}, ("--max-vram-delta-mib", "1"), "none",
+     {"off-again": "not met", "default": "cannot tell"}),
+    ({"updates": {"retries": 1}}, (), "opt_in", {"default": "met", "updates": "not met", "probe": "met"}),
+], ids=["twin_retry", "twin_leak", "twin_peak_over_a_ceiling", "opt_in_updates_retry"])
+def test_a_noisy_twin_or_an_arm_only_reported_not_met_in_memory_leaves_the_dry_run_a_dry_run(
+        tmp_path, planted, more, arm_set, own):
+    """The dry run with planted counters: one retry more in `off-again` than in `off`, allocated bytes of `off-again`
+    that rise after every window, its peak 2 MiB over `off`'s against a 1 MiB ceiling, or one retry more in the
+    opt-in set's `updates` than in `default`. Each arm's own memory verdict is printed for it, and the run is a dry
+    run that exits 0: neither the twin nor an arm with no limit is the capture being judged."""
+    proc, out = _dry(tmp_path, "--memory-stand-in-for-test", json.dumps(planted), *more, arm_set=arm_set)
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    verdict = json.loads((out / "verdict.json").read_text())
+    assert (verdict["status"], verdict["code"]) == ("dry_run", 0)
+    assert {name: verdict["arms"][name]["memory"]["verdict"] for name in own} == own
+    table = (out / "table.txt").read_text()
+    for name, said in own.items():
+        assert f"Memory: {name}: {said} (" in table, table
+    assert "Status: dry_run (exit 0)" in table, table
+
+
+def test_the_opt_in_set_puts_the_update_cost_and_the_probe_cost_each_over_the_default_capture():
+    """Three arms after the two capture-off ones. Only `default` has a limit and is paired with capture off; `updates`
+    turns on the update sizes alone and `probe` the probe alone, so neither figure holds the other's cost."""
+    arms = {a["name"]: a for a in oh.resolve_arms("opt_in", [], None, default_limit=0.03)}
+    assert list(arms) == ["off", "off-again", "default", "updates", "probe"]
+    assert (arms["default"]["init"], arms["default"]["baseline"], arms["default"]["limit"]) == ({}, "off", 0.03)
+    assert (arms["updates"]["init"], arms["updates"]["baseline"], arms["updates"]["limit"]) == ({"updates": True}, "default", None)
+    assert arms["probe"]["init"] == {"probe": "batch", "probe_every": 50} and arms["probe"]["baseline"] == "default"
+    assert arms["probe"]["limit"] is None
+    oh.check_alignment(list(arms.values()), warmup=50, steps=200, window=50)
+    odd = oh.normalize_arm({"name": "p", "init": {"probe": "batch", "probe_every": 40}}, default_limit=None)
+    with pytest.raises(oh.ArmError, match="probe_every=40 must divide --window"):
+        oh.check_alignment([odd], warmup=50, steps=200, window=50)
+    with pytest.raises(oh.ArmError, match="probe names what the probe runs"):
+        oh.normalize_arm({"name": "p", "init": {"probe": "everything"}}, default_limit=None)
+
+
+def test_the_cpu_dry_run_of_the_opt_in_set_records_the_probe_and_the_update_sizes_in_their_own_arms(tmp_path):
+    """150 timed steps after 50 of warm-up, a probe every 50: four probe records in the probe arm and none
+    elsewhere; update sizes in every record of the updates arm and in none elsewhere."""
+    out = tmp_path / "run"
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLES / "overhead_harness.py"), "--out", str(out), "--model", "toy", "--device", "cpu",
+         "--rounds", "1", "--warmup", "50", "--steps", "150", "--compile", "none", "--arm-set", "opt_in"],
+        capture_output=True, text=True, timeout=900, env={**os.environ, "PYTHONPATH": str(SRC)})
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    rounds = json.loads((out / "result.json").read_text())["rounds"]
+    seen = {name: (rounds[f"{name}-r0"]["probe_records"], rounds[f"{name}-r0"]["capture"]["with_update_rms"])
+            for name in ("default", "updates", "probe")}
+    assert seen == {"default": (0, 0), "updates": (0, 200), "probe": (4, 0)}
+    verdict = json.loads((out / "verdict.json").read_text())["arms"]
+    assert (verdict["updates"]["verdict"], verdict["probe"]["verdict"]) == ("reported", "reported")
+    assert verdict["probe"]["memory"]["verdict"] == "cannot tell"
+    assert "no device counter was read (the device counters are CUDA's allocator's: this arm ran on cpu)" in verdict["probe"]["memory"]["why"]
+
+
+# ---- the ceilings, memray and an older plan, from the command line to the verdict ------------
+
+MIB = 2 ** 20
+
+
+def _finished(tmp_path, memory, *more, old_plan=False):
+    """A one-round CPU run of `off`, `off-again` and `default` that is already measured: its plan and each arm's
+    result, with the memory readings given, as the harness would have left them. Returns the arguments that resume
+    it, which runs no arm and judges what is there."""
+    argv = ["--out", str(tmp_path / "run"), "--model", "toy", "--device", "cpu", "--rounds", "1", "--arm-set", "none",
+            "--arm", 'default={"init": {}}', *more]
+    args = oh.build_parser().parse_args(argv)
+    arms = oh.resolve_arms("none", [oh.parse_arm_option(text) for text in args.arm], None, default_limit=args.limit)
+    settings = json.loads(json.dumps(oh._settings(args, arms)))
+    if old_plan:
+        settings = {key: value for key, value in settings.items() if key not in oh.SETTINGS_SINCE_MEMORY}
+    (args.out / "arms").mkdir(parents=True)
+    (args.out / "plan.json").write_text(json.dumps({"settings": settings, "rounds": 1, "extended_after_a_look": []}))
+    for arm in arms:
+        result = {"arm": arm["name"], "round": 0, "state": "measured", "block_ms": 4.0}
+        if arm["name"] in memory:
+            result["memory"] = memory[arm["name"]]
+        (args.out / "arms" / f"{arm['name']}-r0.json").write_text(json.dumps(result))
+    return [*argv, "--resume"], args.out
+
+
+def _memory(**default):
+    from test_overhead_memory import block
+
+    return {"off": block(), "off-again": block(), "default": block(capture=True, **default)}
+
+
+@pytest.mark.parametrize(("over", "said", "code"), [(0, "met", 0), (1, "not met", 1)], ids=["at", "one_byte_over"])
+def test_max_vram_delta_mib_is_judged_from_the_command_line_on_both_sides_of_it(tmp_path, over, said, code):
+    """Planted: the arm's allocated peak is 3 MiB (and then one byte more) over capture off's 5,000 bytes; the
+    ceiling given is 3 MiB."""
+    argv, out = _finished(tmp_path, _memory(peak=5000 + 3 * MIB + over), "--max-vram-delta-mib", "3")
+    assert oh.main(argv) == code
+    found = json.loads((out / "verdict.json").read_text())["arms"]["default"]["memory"]
+    assert found["ceilings"]["vram"]["verdict"] == said and found["ceilings"]["vram"]["ceiling_mib"] == 3.0
+    assert found["verdict"] == said and found["ceilings"]["host_pinned"]["verdict"] == "reported"
+    assert f"against 3 MiB: {said}" in (out / "table.txt").read_text()
+
+
+@pytest.mark.parametrize(("planted", "said", "code"), [
+    ({"host_peak": 2 * MIB}, "met", 0), ({"host_peak": 2 * MIB + 1}, "not met", 1), ({"host": False}, "cannot tell", 0),
+], ids=["at", "one_byte_over", "no_host_counters"])
+def test_max_host_pinned_delta_mib_is_judged_from_the_command_line_and_never_without_the_host_counters(
+        tmp_path, planted, said, code):
+    """Planted: 2 MiB of pinned host bytes over capture off's none, then one byte more, then a PyTorch with no host
+    counters; the ceiling given is 2 MiB. A dry run that cannot tell stays a dry run."""
+    argv, out = _finished(tmp_path, _memory(**planted), "--max-host-pinned-delta-mib", "2")
+    assert oh.main(argv) == code
+    verdict = json.loads((out / "verdict.json").read_text())
+    found = verdict["arms"]["default"]["memory"]
+    assert found["ceilings"]["host_pinned"]["verdict"] == said and found["verdict"] == said
+    assert found["ceilings"]["vram"]["verdict"] == "reported"
+    assert verdict["status"] == ("fail" if code else "dry_run")
+
+
+def test_no_ceiling_is_judged_unless_its_flag_is_given(tmp_path):
+    argv, out = _finished(tmp_path, _memory(peak=5000 + 900 * MIB, host_peak=900 * MIB))
+    assert oh.main(argv) == 0
+    found = json.loads((out / "verdict.json").read_text())["arms"]["default"]["memory"]
+    assert found["verdict"] == "met"
+    assert found["ceilings"] == {"vram": {"verdict": "reported", "ceiling_mib": None, "worst_delta_mib": 900.0},
+                                 "host_pinned": {"verdict": "reported", "ceiling_mib": None, "worst_delta_mib": 900.0}}
+
+
+@pytest.mark.parametrize("flag", ["--max-vram-delta-mib", "--max-host-pinned-delta-mib"])
+@pytest.mark.parametrize("value", ["nan", "inf", "-1", "much"])
+def test_a_ceiling_that_is_not_a_size_is_refused(capsys, flag, value):
+    """Every delta would pass a comparison with NaN or infinity, so such a ceiling is no ceiling: argparse refuses
+    it as it refuses a word, which is before anything runs."""
+    with pytest.raises(SystemExit) as stopped:
+        oh.build_parser().parse_args(["--out", "run", f"{flag}={value}"])
+    assert stopped.value.code == 2 and f"argument {flag}: invalid mebibytes value: '{value}'" in capsys.readouterr().err
+    assert vars(oh.build_parser().parse_args(["--out", "run", flag, "0"]))[flag[2:].replace("-", "_")] == 0.0
+
+
+def test_a_run_planned_before_the_memory_readings_is_resumed_and_its_memory_cannot_be_told(tmp_path, capsys):
+    """Its plan has none of the three settings added since and its arms hold no memory readings. Resumed with no new
+    flag it goes on, and says of each arm that it has no readings; resumed with a ceiling it is refused, as any
+    other change of a plan's settings is."""
+    argv, out = _finished(tmp_path, {}, old_plan=True)
+    assert "memray" not in json.loads((out / "plan.json").read_text())["settings"]
+    assert oh.main(argv) == 0
+    verdict = json.loads((out / "verdict.json").read_text())
+    assert verdict["status"] == "dry_run" and verdict["arms"]["default"]["memory"]["verdict"] == "cannot tell"
+    assert verdict["arms"]["default"]["memory"]["why"] == "round 1: the arm has no memory readings"
+    assert json.loads((out / "plan.json").read_text())["settings"]["memray"] is False
+    capsys.readouterr()
+    assert oh.main([*argv, "--max-vram-delta-mib", "1"]) == 2
+    assert "--resume with other settings than the plan's (max_vram_delta_mib)" in capsys.readouterr().err
+
+
+def test_memray_asked_for_where_it_is_not_installed_is_refused_before_anything_runs(tmp_path, monkeypatch, capsys):
+    monkeypatch.setitem(sys.modules, "memray", None)  # an import of it fails
+    out = tmp_path / "run"
+    assert oh.main(["--out", str(out), "--model", "toy", "--device", "cpu", "--rounds", "1", "--warmup", "50",
+                    "--steps", "50", "--compile", "none", "--memray"]) == 2
+    assert "overhead_harness: --memray: memray is not installed in this environment" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_a_memray_run_reads_the_heap_of_each_arm_and_judges_no_timing(tmp_path):
+    """With a stand-in `memray` package on the arms' import path (a tracker that writes its file, a reader that gives
+    a peak of 7 MiB over 3 allocations): every arm's result holds that reading under its own key, away from the
+    pinned counters, and the run says its timings are not judged."""
+    package = tmp_path / "stand_in" / "memray"
+    package.mkdir(parents=True)
+    (package / "__init__.py").write_text(
+        "import types\n__version__ = '0.0-stand-in'\n"
+        "class Tracker:\n"
+        "    def __init__(self, path):\n        self.path = path\n"
+        "    def __enter__(self):\n        open(self.path, 'w').close()\n        return self\n"
+        "    def __exit__(self, *error):\n        return False\n"
+        "class FileReader:\n"
+        "    def __init__(self, path):\n"
+        "        open(path).close()\n"
+        "        self.metadata = types.SimpleNamespace(peak_memory=7 * 2 ** 20, total_allocations=3)\n")
+    out = tmp_path / "run"
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLES / "overhead_harness.py"), "--out", str(out), "--model", "toy", "--device", "cpu",
+         "--rounds", "1", "--warmup", "50", "--steps", "50", "--compile", "none", "--arm-set", "none",
+         "--arm", 'default={"init": {}}', "--memray"],
+        capture_output=True, text=True, timeout=900,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([str(SRC), str(package.parent)])})
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    result = json.loads((out / "result.json").read_text())
+    for name in ("off", "default"):
+        memory = result["rounds"][f"{name}-r0"]["memory"]
+        assert memory["supplementary_host_heap"] == {
+            "available": True, "tool": "memray", "version": "0.0-stand-in", "note": memory["supplementary_host_heap"]["note"],
+            "peak_bytes": 7 * MIB, "allocations": 3}
+        assert "part of no ceiling" in memory["supplementary_host_heap"]["note"]
+        assert memory["host_pinned"]["available"] is False and "peak_bytes" not in memory["host_pinned"]
+    assert "memray was tracing every arm, which slows it: this run's timings are not judged" in result["analysis"]["problems"]
+    assert result["analysis"]["arms"]["default"]["verdict"] == "cannot tell"
+
+
+def _arm_here(tmp_path, monkeypatch, copies, name, init):
+    """One arm of the toy model run in this process on the CPU, its session given `copies`, the tests' stand-in for the
+    CUDA copier, so that the pinned transfer is live."""
+    import warnings
+
+    from tensorquill import capture
+
+    monkeypatch.setattr(capture, "_pinned_backend", lambda device: copies)
+    (tmp_path / name).mkdir()
+    arm = oh.normalize_arm({"name": name, "init": init, "limit": None}, default_limit=None)
+    spec = {"arm": arm, "round": 0, "device": "cpu", "model": "toy", "compile": "none", "backend": None, "warmup": 50,
+            "steps": 150, "window": 50, "batch_size": 2, "seq_len": 32, "data_seed": 0, "lora": 0,
+            "result": str(tmp_path / name / f"{name}-r0.json")}
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        return oh.run_arm(spec)
+
+
+def test_an_arm_with_the_pinned_transfer_live_reads_it_through_close_and_its_buffers_agree(tmp_path, monkeypatch):
+    """With the stand-in copier the transfer is pinned from the request to the close, and the pool's kept buffers
+    are the size worked out from the toy model's counts (at most two of them)."""
+    from test_pinned_flush import FakeCopies
+
+    copies = FakeCopies("late")
+    memory = _arm_here(tmp_path, monkeypatch, copies, "pinned", {"pinned_flush": True})["memory"]
+    assert copies.copies >= 4
+    assert memory["transfer"] == {"requested": True, "resolved": True, "live_after_init": True,
+                                  "live_after_timed": True, "live_after_close": True, "fallback": False}
+    buffers = memory["capture_buffers"]
+    assert (buffers["agree"], buffers["why"]) == (True, None), buffers
+    assert 1 <= len(buffers["pinned_pool"]["buffers"]) <= 2
+    assert set(buffers["pinned_pool"]["buffers"]) == {buffers["worked_out"]["pinned_buffer_bytes"]}
+
+
+def test_a_transfer_that_falls_back_while_the_session_closes_is_seen_in_the_reading_after_close(tmp_path, monkeypatch):
+    """A block of 30 steps leaves 20 of the 200 for `close()` to move. A first run counts the copies; in the second
+    the wait for the last one, which only `close()` makes, fails. The session was pinned after `init` and after the
+    timed steps and is not after the close, and the judge does not call such an arm met."""
+    from test_pinned_flush import FakeCopies
+
+    init = {"pinned_flush": True, "every": 30}
+    counted = FakeCopies("late")
+    clean = _arm_here(tmp_path, monkeypatch, counted, "counted", init)["memory"]["transfer"]
+    assert clean["fallback"] is False and counted.waits == counted.copies >= 7
+    failing = FakeCopies("late", fail_wait=lambda copies: copies.waits >= counted.copies)
+    memory = _arm_here(tmp_path, monkeypatch, failing, "falls", init)["memory"]
+    assert memory["transfer"] == {"requested": True, "resolved": True, "live_after_init": True,
+                                  "live_after_timed": True, "live_after_close": False, "fallback": True}
+    arms = [{"name": "off", "init": None, "baseline": None}, {"name": "falls", "init": init, "baseline": "off"}]
+    found = oh.om.judge_memory({0: {"off": None, "falls": memory}}, arms, planned_rounds=1)["falls"]
+    assert found["verdict"] == "cannot tell" and found["transfer_untold"] is True and "fell back" in found["why"]
+
+
+def test_a_pinned_transfer_asked_for_on_a_cpu_is_reported_as_fallen_back_from_the_resolved_switch(tmp_path):
+    """Asked for where there is no CUDA device, the session resolves the switch as asked and runs blocking copies
+    from `init` on: the request, the resolved switch and the live mode are three values in the result, and neither
+    of the arm's verdicts is met."""
+    out = tmp_path / "run"
+    proc = subprocess.run(
+        [sys.executable, str(EXAMPLES / "overhead_harness.py"), "--out", str(out), "--model", "toy", "--device", "cpu",
+         "--rounds", "1", "--warmup", "50", "--steps", "50", "--compile", "none", "--arm-set", "none",
+         "--arm", 'pinned={"init": {"pinned_flush": true}}'],
+        capture_output=True, text=True, timeout=900, env={**os.environ, "PYTHONPATH": str(SRC)})
+    assert proc.returncode == 0, proc.stdout[-3000:] + proc.stderr[-3000:]
+    result = json.loads((out / "result.json").read_text())
+    assert result["rounds"]["pinned-r0"]["memory"]["transfer"] == {
+        "requested": True, "resolved": True, "live_after_init": False, "live_after_timed": False,
+        "live_after_close": False, "fallback": True}
+    found = result["memory"]["pinned"]
+    assert found["transfer"] == {"requested": True, "resolved": True, "live": [False, False, False]}
+    assert found["verdict"] == "cannot tell" and "fell back" in found["why"]
+    assert result["analysis"]["arms"]["pinned"]["verdict"] == "cannot tell"
+
+
+def test_a_timing_verdict_of_met_is_withheld_from_an_arm_whose_transfer_fell_back():
+    """Planted timings that are met (the arm level with capture off). With the arm's transfer fallen back the timing
+    verdict is "cannot tell" and gives the reason; with the transfer as resolved it stays met; a verdict of "not met"
+    is left alone."""
+    arms = arms_with(cheap=1.0)
+    fell = {"off-again": {"transfer_untold": False, "why": ""}, "cheap": {"transfer_untold": True, "why": "round 1: the transfer fell back"}}
+    met = oh.analyze(_level(6, 4.0, 4.0), arms)
+    oh.withhold_for_transfer(met, {**fell, "cheap": {"transfer_untold": False, "why": ""}})
+    assert met["arms"]["cheap"]["verdict"] == "met"
+    oh.withhold_for_transfer(met, fell)
+    assert (met["arms"]["cheap"]["verdict"], met["arms"]["cheap"]["why"]) == ("cannot tell", "round 1: the transfer fell back")
+    assert oh.overall(met, errors={}, dry_run=False, memory=memory_met(met)) == ("not_proven", 3)
+    slow = oh.analyze(_level(6, 4.0, 5.0), arms)
+    oh.withhold_for_transfer(slow, fell)
+    assert slow["arms"]["cheap"]["verdict"] == "not met"

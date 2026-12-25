@@ -29,8 +29,8 @@ def test_every_supported_execution_is_required(monkeypatch):
 
     cells = coverage.inventory()
     assert {name: len(passes) for name, (passes, _) in cells.items()} == {
-        "cpu-3.11-2.6": 15968, "cpu-3.14-2.15": 16165, "extras": 16885,
-        "server": 17083, "frameworks": 80, "olmo-core": 251, "trackers": 21, "torchtitan": 72}
+        "cpu-3.11-2.6": 16063, "cpu-3.14-2.15": 16260, "extras": 16980,
+        "server": 17178, "frameworks": 80, "olmo-core": 251, "trackers": 21, "torchtitan": 72}
     case = "tests/test_ui_page.py::test_the_page_s_pure_functions_pass_their_tests"
     assert case in cells["server"][0]
     expected = ({case}, {})
@@ -120,6 +120,6 @@ def test_experiments_require_their_exact_lists(tmp_path):
         assert bad.returncode == 1 and "test_" in bad.stdout
     steps = job("extras").split("          REQUIRED_CASES: |\n")[1:]
     assert [len(step.split("        run:")[0].split("          EXPECTED_SKIPS:")[0].splitlines())
-            for step in steps] == [6, 17, 18]
+            for step in steps] == [13, 17, 18]
     for step in steps:
         assert '--junitxml="$CASES_REPORT"' in step and 'python -c "$CASES_CHECK"' in step

@@ -17,7 +17,7 @@ itself, so an arm may not set them; it passes the model's router spec as `router
 sets `"routers"` itself (`null`: none). Every run has two capture-off arms, `off` (the baseline)
 and `off-again` (the same arm again), so the noise between identical arms is measured in the same
 run. Ready-made sets (`--arm-set`): `routers` (the default), `capture` (router-only and full
-capture), `update_readers` (below), `grads` (router-only, and `grads=1`, `10`, `50` with it), `token_entropy` (router-only with the routers named
+capture), `update_readers` and `opt_in` (below), `grads` (router-only, and `grads=1`, `10`, `50` with it), `token_entropy` (router-only with the routers named
 where their logits are read, `"routers": "logits"`, and `token_entropy=True` over it at 0.5%. On Granite the routers
 are `moe_dogfood.granite_routers`', the registry's own on every version it reads: on transformers 5.13 and later the
 router class with the registry's `indices=` and `logits=` (`_AutoIndices`, `_AutoLogits`), which find the ids and the
@@ -41,6 +41,36 @@ timed steps, else the process's peak resident set), the device syncs over the la
 hold (`capture`: records, skipped steps, records with `update_rms`, `update_not_read`), beside the graph breaks and
 recompiles after warm-up it gave before. Run so far on an Apple M-series CPU only (PyTorch 2.15, the toy model, 6
 rounds, Dec 14, 2026), a dry run that says nothing of a GPU; not run on a GPU.
+
+**Opt-in costs.** The set `opt_in` has the default capture judged over capture off, then `updates` (`updates=True`)
+and `probe` (an arm's `init` may say `"probe": "batch"`: the run's first batch, given to `tensorquill.init(probe=)`
+and run every `probe_every` steps, which must divide `--window`), each over the default capture and with no limit. So
+the cost of the update sizes and the cost of a probe pass are two figures, and neither is part of the default
+capture's. An arm that asked for a probe and recorded none is an error. Run on a CPU with the toy model only (Dec 25,
+2026), a dry run.
+
+**Memory.** Each arm's result holds `memory`, read by `overhead_memory.py` after the warm-up, after each window's last
+timestamp and after the timed steps, so no reading is inside a timed interval and none waits for the device: the CUDA
+allocator's counters (allocated and reserved bytes and their peaks, reset before the first window; out-of-memory
+errors and allocator retries), the pinned host allocator's counters where this PyTorch has them (2.6 does not, and
+the result then gives the reason), `VmRSS` and `VmLck` on Linux under a key and a note of their own, the transfer
+mode the arm asked for, the one the session resolved and the one it was using after `init`, after the timed steps
+and after `close()`, and the sizes of the capture's own buffers worked out from its counts beside the sizes
+allocated. Each arm but `off` then gets a memory verdict against its baseline, round by round: **not met** for an
+out-of-memory error, one allocator retry more than the baseline's, or allocated bytes that rose after every window by
+more than the baseline's own growth; **cannot tell** when a reading any of these needs is missing, when the transfer
+fell back from what the session resolved (the arm's timing verdict is then cannot tell too), or when `off-again`
+itself fails a check against `off`; else **met**. `--max-vram-delta-mib` and `--max-host-pinned-delta-mib` set a
+ceiling on the arm's peak of allocated device bytes, and of pinned host bytes, over its baseline's in the worst
+round. Neither has a default: with no ceiling the delta is reported and not judged. An arm with a limit that is not
+met fails the run (a dry run too); off a dry run, one that cannot be told leaves it not proven, and so does `off-again`
+when it is not met, which never fails the run. An arm with no limit is judged in memory for itself and does not move
+the run's status. `--memray` traces each arm's host
+heap with memray during the timed steps, in a run whose timings are not judged, and is refused where memray is not
+installed or does not run (it runs on Linux and macOS). Nothing here has been read on a GPU: on Dec 25, 2026 the
+readings and verdicts were run on an Apple M-series CPU with PyTorch 2.15.0, where every device and host counter is
+unavailable, and with planted counters. A run planned before these readings can still be resumed with `--resume`;
+its earlier rounds have none, and its memory verdict says so.
 
 **LoRA.** `--lora R` puts a `peft` adapter of rank R on a Hugging Face model (peft's default target modules for
 the model's family), so only the adapter trains; every arm, capture off included, has the same adapter, and each arm's
@@ -84,9 +114,12 @@ the planned rounds of a run that stopped; more rounds than planned need `--exten
 records that rounds were added after a look. If `off` fails in the first round the run stops there:
 the model cannot be measured in that mode on this machine (the four-arm gate's CUDA-graph failure).
 
-Exit status, as the run sheet's: 0 every judged arm met (or a dry run, or nothing judged and the
-identical arms agree), 1 an arm not met or an arm process failed, 2 bad arguments or a missing
-requirement, 3 not proven (cannot tell, or the baseline could not run).
+Exit status, as the run sheet's: 2 bad arguments or a missing requirement; 3 when the baseline could not run;
+else 1 when an arm process failed or an arm with a limit is not met in memory, a dry run too; else 0 for a dry run;
+else 1 when an arm with a limit is not met in time; else 3 (not proven) when an arm with a limit cannot be told in
+time or in memory (no memory verdict counts as cannot tell), the identical arms do not agree in time, or
+`off-again`'s memory verdict is other than met; else 0 (pass, or measured when no arm has a limit). `off-again`
+never gives 1, and an arm with no limit, which is only reported, gives neither 1 nor 3 by its verdicts.
 """
 
 from __future__ import annotations
@@ -111,6 +144,9 @@ from pathlib import Path
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+if str(HERE) not in sys.path:
+    sys.path.insert(0, str(HERE))
+import overhead_memory as om  # noqa: E402
 
 EXIT_PASS, EXIT_FAIL, EXIT_USAGE, EXIT_NOT_PROVEN = 0, 1, 2, 3
 DEFAULT_LIMIT = 0.01
@@ -124,7 +160,11 @@ CUDA_GRAPH_MODES = ("reduce-overhead", "max-autotune")
 ARM_KEYS = {"name", "init", "env", "limit", "baseline", "log_loss", "optimizer"}
 OPTIMIZERS = ("adamw", "sgd", "lion", "lion-method")
 UPDATE_READERS = ("sgd", "lion")
+PROBES = ("batch",)  # "probe": "batch" in an arm's init: the run's first batch, given to `tensorquill.init(probe=)`
 NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+# A plan written before the harness read memory has none of these settings. It is read as having asked for none,
+# so such a run can still be resumed; its earlier rounds hold no memory readings and its memory verdict says so.
+SETTINGS_SINCE_MEMORY = {"max_vram_delta_mib": None, "max_host_pinned_delta_mib": None, "memray": False}
 
 BASELINE_ARMS = (
     {"name": BASELINE, "init": None, "env": {}, "limit": None, "baseline": None, "log_loss": True},
@@ -161,6 +201,14 @@ ARM_SETS: dict[str, list[dict]] = {
          "limit": None},
         {"name": "lion-method", "init": {"updates": True}, "optimizer": "lion-method",
          "baseline": "lion-method-default", "limit": None},
+    ],
+    # The default capture judged over capture off, then each switch a user turns on, over the default capture and
+    # with no limit: the cost of `updates=True` and the cost of a probe pass are two figures, and neither is part of
+    # the default capture's.
+    "opt_in": [
+        {"name": "default", "init": {}},
+        {"name": "updates", "init": {"updates": True}, "baseline": "default", "limit": None},
+        {"name": "probe", "init": {"probe": "batch", "probe_every": FLUSH_EVERY}, "baseline": "default", "limit": None},
     ],
 }
 
@@ -207,6 +255,9 @@ def normalize_arm(spec: Any, *, default_limit: float | None) -> dict:
     readers = (init or {}).get("update_readers")
     if readers is not None and readers not in UPDATE_READERS:
         raise ArmError(f"arm {name!r}: update_readers names a reader, one of {', '.join(UPDATE_READERS)}")
+    probe = (init or {}).get("probe")
+    if probe is not None and probe not in PROBES:
+        raise ArmError(f"arm {name!r}: probe names what the probe runs, one of {', '.join(PROBES)}")
     return {"name": name, "init": None if init is None else dict(init), "env": dict(env),
             "limit": None if limit is None else float(limit), "baseline": baseline, "log_loss": log_loss,
             **({"optimizer": optimizer} if optimizer != OPTIMIZERS[0] else {})}
@@ -256,6 +307,11 @@ def check_alignment(arms: list[dict], *, warmup: int, steps: int, window: int) -
         if isinstance(every, bool) or not isinstance(every, int) or every < 1 or window % every:
             raise ArmError(f"arm {arm['name']!r}: every={every!r} must divide --window ({window}), so each "
                            "window holds the same number of flushes")
+        often = arm["init"].get("probe_every")
+        if arm["init"].get("probe") is not None and (
+                isinstance(often, bool) or not isinstance(often, int) or often < 1 or window % often):
+            raise ArmError(f"arm {arm['name']!r}: probe_every={often!r} must divide --window ({window}), so each "
+                           "window holds the same number of probe passes")
 
 
 def check_routers(arms: list[dict], *, model_has_routers: bool) -> None:
@@ -431,17 +487,36 @@ def analyze(times: dict[int, dict[str, float]], arms: list[dict], *, confidence:
     return {"arms": out, "noise": noise, "confidence": confidence, "problems": list(problems), "blockers": blockers}
 
 
-def overall(analysis: dict, *, errors: dict[str, list], dry_run: bool) -> tuple[str, int]:
-    if errors:
+def overall(analysis: dict, *, errors: dict[str, list], dry_run: bool, memory: dict[str, dict]) -> tuple[str, int]:
+    """The run's status. `memory` is `overhead_memory.judge_memory`'s. An arm's memory verdict counts where its
+    timing verdict counts. An arm with a limit that is not met in memory fails the run, a dry run too; off a dry run,
+    one that cannot be told in memory, or has no memory verdict, leaves the run not proven. The identical capture-off
+    arm never fails the run: off a dry run, its memory verdict other than met leaves the run not proven, as its
+    timing verdict other than "agrees" does. An arm with no limit (only reported, as the opt-in set's arms are) is
+    judged in memory for itself and does not move the run's status either way. `off` is the baseline and counts in
+    neither."""
+    names = [n for n, e in analysis["arms"].items() if n not in (BASELINE, TWIN) and e["verdict"] != "reported"]
+    said = [(memory.get(name) or {}).get("verdict") for name in names]
+    if errors or om.NOT_MET in said:
         return "fail", EXIT_FAIL
     if dry_run:
         return "dry_run", EXIT_PASS
-    judged = [e["verdict"] for n, e in analysis["arms"].items() if n not in (BASELINE, TWIN) and e["verdict"] != "reported"]
+    judged = [analysis["arms"][name]["verdict"] for name in names]
     if "not met" in judged:
         return "fail", EXIT_FAIL
-    if "cannot tell" in judged or analysis["arms"][TWIN]["verdict"] != "agrees":
+    if ("cannot tell" in judged or analysis["arms"][TWIN]["verdict"] != "agrees"
+            or (memory.get(TWIN) or {}).get("verdict") != om.MET or any(verdict != om.MET for verdict in said)):
         return "not_proven", EXIT_NOT_PROVEN
     return ("pass" if judged else "measured"), EXIT_PASS
+
+
+def withhold_for_transfer(analysis: dict, memory: dict[str, dict]) -> None:
+    """An arm whose transfer fell back from what its session resolved, or whose transfer mode was not read through
+    close, did not show the capture it names: a timing verdict of "met" becomes "cannot tell", with the reason."""
+    for name, entry in memory.items():
+        timing = analysis["arms"][name]
+        if entry.get("transfer_untold") and timing["verdict"] == "met":
+            timing["verdict"], timing["why"] = "cannot tell", entry["why"]
 
 
 # ---- the round layout ------------------------------------------------------------------------
@@ -824,8 +899,17 @@ def run_arm(spec: dict) -> dict[str, Any]:
         init = dict(arm["init"])
         if init.get("update_readers") is not None:
             init["update_readers"] = update_readers_for(init["update_readers"], optimizer)
+        if init.get("probe") is not None:
+            init["probe"] = {"input_ids": batches[0], "labels": batches[0], "use_cache": False}
         session = tensorquill.init(model, **init_kwargs(init, routers, sink=tensorquill.JsonlSink(sink_path),
                                                         run_id=f"{arm['name']}-r{spec['round']}"))
+    live = [getattr(session, "pinned_flush", None)]
+    planted = spec.get("memory_stand_in_for_test")
+    watch = (om.MemoryWatch(om.PlantedAllocator(planted.get(arm["name"]) or {}), "cuda") if planted is not None
+             else om.MemoryWatch(torch.cuda, device.type))
+    heap_path = out.parent / "capture" / f"{arm['name']}-r{spec['round']}.memray.bin"
+    tracker, no_heap = om.host_heap_tracker(heap_path, asked=bool(spec.get("memray")))
+    buffers: dict[str, Any] = {}
     mode = spec["compile"]
     backend = spec["backend"] or ("inductor" if device.type == "cuda" else "aot_eager")
     cuda_graphs = device.type == "cuda" and backend == "inductor" and mode in CUDA_GRAPH_MODES
@@ -866,8 +950,7 @@ def run_arm(spec: dict) -> dict[str, Any]:
                     syncs = sum("synchroniz" in str(w.message) for w in seen)
             _sync(torch, device)
             gc.collect()
-            if device.type == "cuda":
-                torch.cuda.reset_peak_memory_stats()
+            watch.begin()
             warm = counter_snapshot()
             if reader:
                 gpu.append(reader.sample("arm before timing"))
@@ -875,6 +958,8 @@ def run_arm(spec: dict) -> dict[str, Any]:
             step_ms: list[float] = []
             events: list = []
             timed = batches[warmup:]
+            if tracker is not None:
+                tracker.__enter__()
             for w in range(steps // window):
                 _sync(torch, device)
                 start = time.perf_counter()
@@ -893,15 +978,34 @@ def run_arm(spec: dict) -> dict[str, Any]:
                         step_ms.append((time.perf_counter() - begin) * 1000)
                 _sync(torch, device)
                 window_ms.append((time.perf_counter() - start) * 1000)
+                watch.after_window()
+            if tracker is not None:
+                tracker.__exit__(None, None, None)
             step_ms += [b.elapsed_time(e) for b, e in events]
             final = counter_snapshot()
             memory = peak_memory(torch, device)
+            readings = watch.end()
+            readings["supplementary_host_heap"] = (om.host_heap_reading(heap_path) if tracker is not None else
+                                                   {"available": False, "note": om.HOST_HEAP_NOTE, "reason": no_heap})
+            if session is not None:
+                live.append(session.pinned_flush)
+                buffers = {"worked_out": om.session_buffers(session, logged_scalars=int(arm["log_loss"]),
+                                                            scalar_bytes=om.LOGGED_LOSS_BYTES),
+                           "allocated": om.observed_buffers(session)}
             if reader:
                 gpu.append(reader.sample("arm after timing"))
             last = float(loss.detach())
     finally:
         if session is not None:
             session.close()
+    if session is not None:
+        live.append(session.pinned_flush)
+        readings["transfer"] = om.transfer_modes(arm["init"], getattr(session, "manifest", None), live)
+        buffers["pinned_pool"] = om.observed_pool(session)
+        readings["capture_buffers"] = {**buffers, **om.buffers_agree(buffers["worked_out"], buffers["allocated"],
+                                                                     buffers["pinned_pool"])}
+    if planted is not None:
+        readings["planted_for_test"] = True
     loaded = tensorquill.load_records(sink_path) if session is not None else None
     records = len(loaded) if loaded is not None else None
     unread = entropy_read(sink_path) if session is not None and arm["init"].get("token_entropy") else None
@@ -914,13 +1018,16 @@ def run_arm(spec: dict) -> dict[str, Any]:
         final_loss=last, loss_finite=math.isfinite(last), records=records,
         graph_breaks=final["graph_breaks"], recompiles_after_warmup=final["unique_graphs"] - warm["unique_graphs"],
         cudagraph_skips=final["cudagraph_skips"] if cuda_graphs else None, gpu_samples=gpu, ended=time.time(),
-        optimizer=arm.get("optimizer", OPTIMIZERS[0]), peak_memory=memory,
+        optimizer=arm.get("optimizer", OPTIMIZERS[0]), peak_memory=memory, memory=readings,
         syncs_in_last_warmup_window=syncs, capture=capture_counts(loaded) if loaded is not None else None,
+        probe_records=sum("probe" in record for record in loaded) if loaded is not None else None,
     )
     if not math.isfinite(last):
         result.update(state="error", error=f"the final loss is not finite ({last})")
     elif unread is not None:
         result.update(state="error", error=unread)
+    elif session is not None and arm["init"].get("probe") is not None and not result["probe_records"]:
+        result.update(state="error", error="a probe was asked for and no record carries one")
     return result
 
 
@@ -1010,7 +1117,9 @@ def _settings(args, arms: list[dict]) -> dict[str, Any]:
     return {"model": args.model, "device": args.device, "compile": args.compile, "backend": args.backend,
             "warmup": args.warmup, "steps": args.steps, "window": args.window, "batch_size": args.batch_size,
             "seq_len": args.seq_len, "seed": args.seed, "data_seed": args.data_seed, "confidence": args.confidence,
-            "limit": args.limit, "lora": args.lora, "arms": arms}
+            "limit": args.limit, "lora": args.lora, "arms": arms,
+            "max_vram_delta_mib": args.max_vram_delta_mib, "max_host_pinned_delta_mib": args.max_host_pinned_delta_mib,
+            "memray": args.memray}
 
 
 def _pct(x: float | None, signed: bool = True) -> str:
@@ -1057,6 +1166,11 @@ def table(result: dict) -> str:
     if noise["rounds_needed"]:
         lines.append("Rounds this noise needs to call an arm at half the limit met (90% power): "
                      + ", ".join(f"{float(k):.1%} limit: {v}" for k, v in noise["rounds_needed"].items()))
+    for name, entry in (result.get("memory") or {}).items():
+        ceilings = "".join(f"; {key} delta " + ("not read" if c["worst_delta_mib"] is None else f"{c['worst_delta_mib']:+.3f} MiB")
+                           + ("" if c["ceiling_mib"] is None else f" against {c['ceiling_mib']:g} MiB: {c['verdict']}")
+                           for key, c in entry["ceilings"].items())
+        lines.append(f"Memory: {name}: {entry['verdict']} ({entry['why']}){ceilings}")
     gpu = result["gpu_check"]
     lines.append(f"GPU check: {gpu['status']}" + (f" (by {gpu['method']})" if gpu["method"] else "") + "".join(f"\n  {r}" for r in gpu["reasons"]))
     for note in result.get("extended_after_a_look", []):
@@ -1088,16 +1202,21 @@ def driver_main(args) -> int:
                 raise ArmError(f"--lora goes with a Hugging Face model, not --model {args.model}")
         if args.lora < 0:
             raise ArmError(f"--lora ({args.lora}) is an adapter's rank: 0 for none, or a positive number")
+        no_memray = om.host_heap_unavailable() if args.memray else None
+        if no_memray is not None:
+            raise ArmError(f"--memray: {no_memray}")
     except (ArmError, OSError, ValueError) as error:
         print(f"overhead_harness: {error}", file=sys.stderr)
         return EXIT_USAGE
     settings = _settings(args, arms)
+    planted = None if args.memory_stand_in_for_test is None else json.loads(args.memory_stand_in_for_test)
     extended: list[dict] = []
     if args.resume:
         if not (out / "plan.json").exists():
             print(f"overhead_harness: --resume, and {out} holds no plan.json", file=sys.stderr)
             return EXIT_USAGE
         plan = json.loads((out / "plan.json").read_text())
+        plan["settings"] = {**SETTINGS_SINCE_MEMORY, **plan["settings"]}
         if plan["settings"] != json.loads(json.dumps(settings)):
             changed = sorted(k for k in settings if plan["settings"].get(k) != json.loads(json.dumps(settings[k])))
             print(f"overhead_harness: --resume with other settings than the plan's ({', '.join(changed)})", file=sys.stderr)
@@ -1168,7 +1287,8 @@ def driver_main(args) -> int:
             spec = {**{k: settings[k] for k in ("model", "compile", "backend", "warmup", "steps", "window",
                                                  "batch_size", "seq_len", "data_seed", "lora")},
                     "device": device_type, "arm": arm, "round": r, "result": str(path), "gpu_uuid": facts.get("uuid"),
-                    "fail_baseline_for_test": args.fail_baseline_for_test}
+                    "fail_baseline_for_test": args.fail_baseline_for_test, "memray": args.memray,
+                    "memory_stand_in_for_test": planted}
             spec_path.write_text(json.dumps(spec, indent=1))
             started = time.time()
             with (out / "arms" / f"{name}-r{r}.log").open("w") as log:
@@ -1215,6 +1335,10 @@ def driver_main(args) -> int:
         problems += [f"the GPU check: {reason}" for reason in gpu_check["reasons"]] or ["the GPU check failed"]
     if stopped:
         problems.append(stopped)
+    if args.memray:
+        problems.append("memray was tracing every arm, which slows it: this run's timings are not judged")
+    if planted is not None:
+        problems.append("the memory counters were planted for a test")
     times: dict[int, dict[str, float]] = {}
     errors: dict[str, list[str]] = {}
     for (name, r), res in sorted(results.items(), key=lambda item: (item[0][1], item[0][0])):
@@ -1223,23 +1347,32 @@ def driver_main(args) -> int:
         elif not (stopped and name == BASELINE):
             errors.setdefault(name, []).append(f"round {r + 1}: {res.get('error')}")
     analysis = analyze(times, arms, confidence=args.confidence, problems=problems)
+    readings: dict[int, dict[str, Any]] = {}
+    for (name, r), res in results.items():
+        if res.get("state") == "measured":
+            readings.setdefault(r, {})[name] = res.get("memory")
+    memory = om.judge_memory(readings, arms, planned_rounds=args.rounds, max_vram_delta_mib=args.max_vram_delta_mib,
+                             max_host_pinned_delta_mib=args.max_host_pinned_delta_mib)
+    withhold_for_transfer(analysis, memory)
     if stopped:
         status, code = "not_proven", EXIT_NOT_PROVEN
     else:
-        status, code = overall(analysis, errors=errors, dry_run=dry_run)
+        status, code = overall(analysis, errors=errors, dry_run=dry_run, memory=memory)
     result_doc = {
         "status": status, "code": code, "device": facts, "settings": settings, "seed": args.seed, "arms": arms,
         "orders": orders, "rounds_planned": args.rounds, "rounds_done": len(times),
-        "extended_after_a_look": extended, "gpu_check": gpu_check, "analysis": analysis, "errors": errors,
+        "extended_after_a_look": extended, "gpu_check": gpu_check, "analysis": analysis, "memory": memory, "errors": errors,
         "env_seen": {k: v for k, v in os.environ.items() if k.startswith(("TORCH", "PYTORCH", "CUDA", "TENSORQUILL", "NCCL"))},
         "rounds": {f"{name}-r{r}": {k: v for k, v in res.items() if k != "traceback"} for (name, r), res in results.items()},
     }
     _write(out, "result.json", result_doc)
     reasons = ([stopped] if stopped else []) + analysis["blockers"] + [e for errs in errors.values() for e in errs]
+    reasons += [f"memory, {name}: {entry['why']}" for name, entry in memory.items() if entry["verdict"] != om.MET]
     _write(out, "verdict.json", {
         "code": code, "status": status, "reasons": reasons, "limit": args.limit, "confidence": args.confidence,
         "gpu_check": gpu_check["status"], "noise": analysis["noise"], "extended_after_a_look": extended,
-        "arms": {name: {k: e.get(k) for k in ("baseline", "rounds", "median", "interval", "coverage", "limit", "verdict", "why")}
+        "arms": {name: {**{k: e.get(k) for k in ("baseline", "rounds", "median", "interval", "coverage", "limit", "verdict", "why")},
+                        "memory": memory[name]}
                  for name, e in analysis["arms"].items() if name != BASELINE},
     })
     text = table(result_doc)
@@ -1264,6 +1397,15 @@ def plan_main(argv: list[str]) -> int:
           f"(simulated: met in {power:.0%} of runs, counting the identical-arm rule); 90% of runs met from "
           f"{searched if searched else 'more than 5000'} rounds by simulation")
     return 0
+
+
+def mebibytes(text: str) -> float:
+    """A ceiling's size in MiB: a finite number, zero or more. Every delta would pass a comparison with NaN or
+    infinity, so argparse refuses those as it refuses a word."""
+    size = float(text)
+    if not (math.isfinite(size) and size >= 0):
+        raise ValueError(text)
+    return size
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -1294,6 +1436,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--arm-timeout", type=float, default=3600)
     parser.add_argument("--resume", action="store_true", help="finish the planned rounds of an existing --out")
     parser.add_argument("--extend", action="store_true", help="with --resume: allow more rounds than planned (recorded)")
+    parser.add_argument("--max-vram-delta-mib", type=mebibytes,
+                        help="the most an arm's peak of allocated device memory may be over its baseline's, in MiB "
+                             "(none unless given: the delta is then reported, not judged)")
+    parser.add_argument("--max-host-pinned-delta-mib", type=mebibytes,
+                        help="the most an arm's peak of pinned host memory (PyTorch's host allocator) may be over its "
+                             "baseline's, in MiB (none unless given)")
+    parser.add_argument("--memray", action="store_true",
+                        help="trace each arm's host heap with memray during the timed steps: a run of its own, whose "
+                             "timings are not judged")
+    parser.add_argument("--memory-stand-in-for-test", help=argparse.SUPPRESS)
     parser.add_argument("--worker", help=argparse.SUPPRESS)
     parser.add_argument("--probe", help=argparse.SUPPRESS)
     parser.add_argument("--fail-baseline-for-test", action="store_true", help=argparse.SUPPRESS)

@@ -459,6 +459,13 @@ jobs:
             experiments/overhead/test_overhead.py::test_options_the_script_sets_itself_and_unknown_configurations_are_refused
             experiments/overhead/test_overhead.py::test_the_toy_run_of_the_moe_configuration_runs_on_the_cpu
             experiments/overhead/test_overhead.py::test_the_toy_run_of_dense_and_lora_trains_all_weights_and_only_the_adapter
+            experiments/overhead/test_overhead.py::test_a_noisy_capture_off_twin_or_an_opt_in_arm_not_met_in_memory_does_not_fail_the_configuration[opt_in_updates_retry]
+            experiments/overhead/test_overhead.py::test_a_noisy_capture_off_twin_or_an_opt_in_arm_not_met_in_memory_does_not_fail_the_configuration[twin_peak_over_a_ceiling]
+            experiments/overhead/test_overhead.py::test_a_noisy_capture_off_twin_or_an_opt_in_arm_not_met_in_memory_does_not_fail_the_configuration[twin_retry]
+            experiments/overhead/test_overhead.py::test_dense_1b_is_smollm2_1_7b_at_4_by_1024_over_ten_rounds_and_the_callers_options_come_last
+            experiments/overhead/test_overhead.py::test_opt_in_runs_the_harnesss_opt_in_set_and_its_arms_are_reported_beside_the_default_captures
+            experiments/overhead/test_overhead.py::test_the_summary_carries_each_configurations_memory_verdict_and_never_reads_a_missing_one_as_met
+            experiments/overhead/test_overhead.py::test_the_toy_run_of_dense_1b_is_a_dry_run_that_tells_no_memory_verdict
         run: |
           python -m pytest -p ci.pytest_outcomes --outcomes="$CASES_REPORT.json" -ra --rootdir=.. -o junit_family=xunit1 --junitxml="$CASES_REPORT" ../experiments/overhead/test_overhead.py
           python -c "$CASES_CHECK"
