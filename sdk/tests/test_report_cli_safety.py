@@ -254,6 +254,62 @@ def test_a_file_name_that_leaves_no_room_for_its_scratch_name_is_refused(tree):
     assert snapshot(tree) == before
 
 
+TOO_LONG = {  # -o as given, run in the tree's root, and the sentence that refuses it
+    "out_300": ("out/" + "a" * 300, "-o out/" + "a" * 300),
+    "file_300": ("a" * 300 + ".report.json", "-o " + "a" * 300 + ".report.json"),
+    "folder_300_file": ("a" * 300 + "/x", "-o " + "a" * 300 + "/x"),
+    "folder_300_slash": ("a" * 300 + "/", "the folder " + "a" * 300 + "/"),
+    "out_250_made_262": ("out/" + "a" * 250, "out/" + "a" * 250 + ".report.json"),
+    "whole_path": ("/".join(["d" * 200] * 30), "-o " + "/".join(["d" * 200] * 30)),
+}
+
+
+@pytest.mark.parametrize("entry", ENTRY_NAMES)
+@pytest.mark.parametrize("case", sorted(TOO_LONG))
+def test_a_destination_too_long_to_examine_is_refused_without_a_traceback(tree, case, entry):
+    """A name over 255 bytes, given or made by adding `.report.json`, and a path over the system's limit as a whole
+    (30 folders of 200 letters, none of them there) cannot be looked at. Until Dec 25, 2026 each ended in a traceback
+    and exit 1; each is a refusal naming what was given and the system's reason."""
+    given, said = TOO_LONG[case]
+    before = snapshot(tree)
+    done = run([tree / "src" / "run-7.evidence.json", "-o", given], tree, entry)
+    assert done.returncode == 2, done.stderr
+    assert "Traceback" not in done.stderr
+    assert done.stderr.splitlines()[-1] == (f"tensorquill report: error: {said} could not be examined "
+                                            f"({os.strerror(errno.ENAMETOOLONG)})")
+    assert snapshot(tree) == before
+
+
+@pytest.mark.parametrize("folders_made", [False, True])
+def test_the_destination_check_refuses_a_folder_on_the_way_too_long_to_examine(tmp_path, folders_made):
+    """The check every written file goes through: the folder looked at when the caller makes none, the file itself
+    when it makes them (the evidence command)."""
+    target = tmp_path / ("a" * 300) / "x.report.json"
+    said = f"the folder {target.parent}" if not folders_made else str(target)
+    with pytest.raises(rep._Refused) as refused:
+        rep._check_destination(target, [], False, folders_made=folders_made)
+    assert str(refused.value) == f"{said} could not be examined ({os.strerror(errno.ENAMETOOLONG)})"
+    assert os.listdir(tmp_path) == []
+
+
+def test_the_destination_check_reads_a_link_that_loops_as_no_folder_and_no_link(tmp_path):
+    """As pathlib reads it on Python 3.11 and 3.12, not as a path that cannot be examined: `-o loop`, a link to itself,
+    names the prefix of `loop.report.json`, and a name under it is no link."""
+    import stat
+
+    loop = tmp_path / "loop"
+    try:
+        os.symlink("loop", loop)
+    except OSError as error:
+        pytest.skip(f"this system does not let this user make a symbolic link ({error})")
+    with pytest.raises(OSError) as raised:
+        os.stat(loop)
+    assert raised.value.errno == errno.ELOOP
+    assert rep._is_kind(loop, "loop") is False
+    assert rep._is_kind(loop / "x", "loop/x", stat.S_ISLNK, follow=False) is False
+    assert rep._targets(loop, "run-7", ("json", "md")) == [tmp_path / "loop.report.json", tmp_path / "loop.report.md"]
+
+
 # Names made from the run ID
 
 

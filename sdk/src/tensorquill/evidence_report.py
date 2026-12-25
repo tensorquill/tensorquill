@@ -109,6 +109,7 @@ import json
 import math
 import os
 import re
+import stat
 import sys
 import time
 from pathlib import Path
@@ -919,6 +920,23 @@ def _named(folder: Path, name: str) -> bool:
     return True
 
 
+def _is_kind(path: Path, said: str, kind: Callable[[int], bool] = stat.S_ISDIR, *, follow: bool = True) -> bool:
+    """Whether `path`, or the link itself when not `follow`, is of `kind` (a folder by default), read as
+    `Path.is_dir` and `Path.is_symlink` read it on Python 3.11 and 3.12: False for no file, a name on the way that
+    is not a folder, a link that loops and a path holding a NUL. Every other error, which those let through as a
+    traceback, is `_Refused` naming `said`: a name or a whole path too long, a folder on the way that cannot be
+    entered."""
+    try:
+        return kind((os.stat if follow else os.lstat)(path).st_mode)
+    except OSError as error:
+        if (error.errno in (errno.ENOENT, errno.ENOTDIR, errno.EBADF, errno.ELOOP)
+                or getattr(error, "winerror", None) in (21, 123, 1921)):
+            return False
+        raise _Refused(f"{said} could not be examined ({error.strerror})") from None
+    except ValueError:
+        return False
+
+
 def _resolved(path: Path) -> Path:
     """`path` with its links resolved; `_Refused` for a link that loops (a `RuntimeError` before Python 3.13 and an
     `OSError` from it on, or a path that still cannot be followed)."""
@@ -947,10 +965,10 @@ def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, wh
     `folders_made` says the caller makes a folder that is not there (the evidence command does), whose existing
     folders above are then the ones looked at."""
     parent = _resolved(target.parent)
-    if not folders_made and not parent.is_dir():
+    if not folders_made and not _is_kind(parent, f"the folder {target.parent}"):
         raise _Refused(f"the folder {target.parent} does not exist")
     final = parent / target.name
-    places = [final, _resolved(final)] if final.is_symlink() else [final]
+    places = [final, _resolved(final)] if _is_kind(final, str(target), stat.S_ISLNK, follow=False) else [final]
     for place in places:
         why = _protected_name(place.name, own)
         if why:
@@ -1028,7 +1046,7 @@ def _targets(output: Path | None, stem: str, formats: tuple[str, ...]) -> list[P
     of the pair, or a folder). A name of one kind given with a format of the other is refused."""
     if output is None:
         prefix = Path.cwd() / stem
-    elif output.expanduser().is_dir():
+    elif _is_kind(output.expanduser(), f"-o {output}"):
         prefix = output.expanduser() / stem
     else:
         prefix = output.expanduser()
@@ -1039,6 +1057,15 @@ def _targets(output: Path | None, stem: str, formats: tuple[str, ...]) -> list[P
                                    f"name and the format disagree")
                 prefix = prefix.with_name(prefix.name[:-len(f".report.{kind}")])
     return [prefix.with_name(f"{prefix.name}.report.{kind}") for kind in formats]
+
+
+def _a_folder(given: str, parser: argparse.ArgumentParser) -> bool:
+    """Whether `-o` `given`, which ends in a separator, names a folder; the parser's error, which ends the command,
+    when it cannot be examined."""
+    try:
+        return _is_kind(Path(given).expanduser(), f"the folder {given}")
+    except _Refused as refusal:
+        parser.error(str(refusal))
 
 
 class _Partial(Exception):
@@ -1147,7 +1174,7 @@ def _main(argv: list[str]) -> int:
     if output is not None and _protected_name(output.name):
         parser.error(f"-o {args.output} is a records, sidecar, manifest or store file "
                      f"({_protected_name(output.name)})")
-    if args.output and args.output[-1] in (os.sep, os.altsep or os.sep) and not output.expanduser().is_dir():
+    if args.output and args.output[-1] in (os.sep, os.altsep or os.sep) and not _a_folder(args.output, parser):
         parser.error(f"the folder {args.output} does not exist")
     from .sink import is_records_path
 

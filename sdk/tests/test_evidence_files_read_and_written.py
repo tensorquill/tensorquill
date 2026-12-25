@@ -5,6 +5,7 @@ file.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import threading
@@ -462,3 +463,39 @@ def test_a_looping_link_as_the_evidence_destination_is_refused(tmp_path, monkeyp
         ev.main()
     assert stopped.value.code == 2 and "could not be resolved" in capsys.readouterr().err
     assert os.path.islink(tmp_path / "self.evidence.json")
+
+
+def test_o_with_a_name_too_long_to_examine_is_refused(tmp_path, monkeypatch, capsys):
+    """Until Dec 25, 2026 a name over 255 bytes ended the command in a traceback."""
+    capture = _capture(tmp_path)
+    before = _listing(tmp_path)
+    out = tmp_path / ("e" * 300)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(out)])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1].split(": error: ", 1)[1] == (
+        f"{out} could not be examined ({os.strerror(errno.ENAMETOOLONG)})")
+    assert _listing(tmp_path) == before
+
+
+def test_a_default_name_too_long_to_examine_made_from_the_run_id_is_refused(tmp_path, monkeypatch, capsys):
+    """The all-ranks view of a records folder goes to `<run_id>.all-ranks.evidence.json` in the working folder:
+    264 bytes for a run ID of 240 letters, which a records file written by hand may hold. Until Dec 25, 2026 that
+    ended the command in a traceback."""
+    run_id = "r" * 240
+    folder = tmp_path / "records"
+    folder.mkdir()
+    (folder / f"{run_id}.rank0.jsonl").write_text("".join(
+        json.dumps({"run_id": run_id, "rank": 0, "step": s, "grad_norm": 1.0}) + "\n" for s in range(50)),
+        encoding="utf-8")
+    (tmp_path / "work").mkdir()
+    before = _listing(tmp_path)
+    monkeypatch.chdir(tmp_path / "work")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(folder), "--rank", "all"])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err.splitlines()[-1].split(": error: ", 1)[1] == (
+        f"{run_id}.all-ranks.evidence.json could not be examined ({os.strerror(errno.ENAMETOOLONG)})")
+    assert _listing(tmp_path) == before
