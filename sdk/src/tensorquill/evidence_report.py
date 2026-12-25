@@ -54,7 +54,7 @@ destination is checked before any file is made (`_check_destination`): its folde
 it looked at for the marks of a server's store (`_store_marker`), its name, and the name a link there points to,
 against the names of records, sidecar, manifest and store files (`_protected_name`, case aside), its identity against
 the files read, and its scratch file's name against 255 bytes. A name made from the run's ID goes through
-`manifest.conform_run_id`. The JSON is replaced first, then the Markdown, each through its own scratch file and
+`manifest.conform_run_id`, and ends in `.rank<N>` where the report says it covers rank N alone (`_stem`). The JSON is replaced first, then the Markdown, each through its own scratch file and
 `os.replace`: the two replacements are not one atomic act, and a failure or an interruption between them leaves the
 new JSON beside the old Markdown (the message names the file replaced). Such a pair is told by its Markdown header,
 whose snapshot_id and snapshot_sha256 are not the JSON's. A file made at a destination between its check and its
@@ -1259,19 +1259,27 @@ def _read_sources(path: Path) -> tuple[Any, Any, Path | None, list[str]]:
     return evidence, manifest if isinstance(manifest, Mapping) else None, manifest_path, changed
 
 
-def _stem(evidence: Mapping[str, Any], path: Path) -> str:
+def _stem(evidence: Mapping[str, Any], path: Path, scope: Mapping[str, Any]) -> str:
     """The name the files are given: the run's ID, or for a document without one the input's name less
-    `.evidence.json`, made safe by `manifest.conform_run_id`."""
+    `.evidence.json`, made safe by `manifest.conform_run_id`, then `.rank<N>` where the report's `scope` says it
+    covers rank N alone (`single_rank_disclaimer`, with `rank` a number). A report of every rank, or of a job of one
+    rank whose report is the run's, keeps the run's name alone. No rank is added for a rank the evidence does not
+    name: a records file that holds no record names no run either, so its report keeps the input's name. A run
+    whose ID itself ends in `.rank<N>` can share a name with rank N of the run named without that ending; the
+    second report is then refused as existing unless `--overwrite` is given."""
     run_id = evidence.get("run_id")
     if not isinstance(run_id, str) or not run_id:
         name = path.name
         run_id = name[:-len(".evidence.json")] if name.lower().endswith(".evidence.json") else path.stem
-    return _manifest._safe_run_id_component(_manifest.conform_run_id(run_id))
+    stem = _manifest._safe_run_id_component(_manifest.conform_run_id(run_id))
+    rank = _whole(scope.get("rank"))
+    return f"{stem}.rank{rank}" if scope.get("single_rank_disclaimer") and rank is not None else stem
 
 
 def _targets(output: Path | None, stem: str, formats: tuple[str, ...]) -> list[Path]:
     """The files to write: `<stem>.report.<kind>` in the working folder, or as `-o` names them (a prefix, one file
-    of the pair, or a folder). A name of one kind given with a format of the other is refused."""
+    of the pair, or a folder, in which the files take `stem`). A name of one kind given with a format of the other is
+    refused."""
     if output is None:
         prefix = Path.cwd() / stem
     elif _is_kind(output.expanduser(), f"-o {output}"):
@@ -1388,7 +1396,8 @@ def _main(argv: list[str]) -> int:
         "with --rank N; a folder of several runs is refused until --run names one), or of a run kept in a "
         "tensorquill-server store (its folder runs/<run_id>, or one rank's folder rank=<N> in it: the judge's "
         "stored reports, read without opening a part; with --recompute the parts judged here): <run_id>.report.json and its "
-        "Markdown account <run_id>.report.md, in the working folder unless -o says where. Never inside a "
+        "Markdown account <run_id>.report.md, or <run_id>.rank<N>.report.json and <run_id>.rank<N>.report.md for a "
+        "report that says it covers rank N alone, in the working folder unless -o says where. Never inside a "
         "server's store, never over a records, sidecar, manifest or store file, and never over an existing "
         "report without --overwrite. The JSON file is replaced first and the Markdown second: the two "
         "replacements are not one atomic act, so a pair whose Markdown header does not carry the JSON's "
@@ -1398,7 +1407,8 @@ def _main(argv: list[str]) -> int:
                         "folder in a server's store (runs/<run_id>, or rank=<N> in it)")
     parser.add_argument("--format", choices=tuple(_FORMATS), default="both", help="the files to write (both)")
     parser.add_argument("-o", "--output",
-                        help="a prefix (<prefix>.report.json), one of the two files, or a folder")
+                        help="a prefix (<prefix>.report.json), one of the two files, or a folder (the default "
+                        "names in it)")
     parser.add_argument("--overwrite", action="store_true", help="replace reports that already exist")
     parser.add_argument("--rank", type=int, help="with a records file of several ranks, or a folder: the rank to report")
     parser.add_argument("--run", help="with a folder of records files: the whole ID of the run to report")
@@ -1474,7 +1484,8 @@ def _main(argv: list[str]) -> int:
         sources = [args.input] + ([manifest_path] if manifest_path is not None else [])
     try:
         targets = [_check_destination(target, sources, args.overwrite)
-                   for target in _targets(output, _stem(evidence, args.input), _FORMATS[args.format])]
+                   for target in _targets(output, _stem(evidence, args.input, report["scope"]),
+                                          _FORMATS[args.format])]
     except _Refused as refusal:
         parser.error(str(refusal))
     data = {"json": (json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"),

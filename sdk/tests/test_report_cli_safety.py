@@ -23,6 +23,7 @@ from pathlib import Path
 import pytest
 
 import tensorquill
+from _report_names import names, tied
 from _store_server import needs_server
 from tensorquill import evidence_report as rep
 
@@ -131,8 +132,8 @@ def test_both_files_are_written_in_the_working_folder_by_default_and_verify(tree
     sources = snapshot(tree / "src")
     done = run([tree / "src" / "run-7.evidence.json"], tree / "out", entry)
     assert done.returncode == 0, done.stderr
-    assert sorted(os.listdir(tree / "out")) == ["run-7.report.json", "run-7.report.md"]
-    pair = [(tree / "out" / f"run-7.report.{s}").read_bytes() for s in ("json", "md")]
+    assert sorted(os.listdir(tree / "out")) == ["run-7.rank0.report.json", "run-7.rank0.report.md"]
+    pair = [(tree / "out" / f"run-7.rank0.report.{s}").read_bytes() for s in ("json", "md")]
     assert independent_check(*pair)
     assert rep._check_published(*pair) == []
     assert snapshot(tree / "src") == sources
@@ -142,14 +143,14 @@ def test_both_files_are_written_in_the_working_folder_by_default_and_verify(tree
 def test_one_format_writes_that_file_alone(tree, fmt):
     done = run([tree / "src" / "run-7.evidence.json", "--format", fmt], tree / "out")
     assert done.returncode == 0, done.stderr
-    assert os.listdir(tree / "out") == [f"run-7.report.{fmt}"]
+    assert os.listdir(tree / "out") == [f"run-7.rank0.report.{fmt}"]
 
 
 @pytest.mark.parametrize("given, names", [
     ("reports/x", ["x.report.json", "x.report.md"]),
     ("reports/y.report.json", ["y.report.json", "y.report.md"]),
     ("reports/z.report.md", ["z.report.json", "z.report.md"]),
-    ("reports", ["run-7.report.json", "run-7.report.md"]),
+    ("reports", ["run-7.rank0.report.json", "run-7.rank0.report.md"]),
 ])
 def test_an_explicit_destination_names_a_prefix_a_file_or_a_folder(tree, given, names):
     (tree / "out" / "reports").mkdir()
@@ -160,7 +161,7 @@ def test_an_explicit_destination_names_a_prefix_a_file_or_a_folder(tree, given, 
 
 @pytest.mark.parametrize("member", ["json", "md"])
 def test_one_existing_member_is_refused_without_overwrite_and_both_are_replaced_with_it(tree, member):
-    (tree / "out" / f"run-7.report.{member}").write_bytes(b"old")
+    (tree / "out" / f"run-7.rank0.report.{member}").write_bytes(b"old")
     before = snapshot(tree)
     refused = run([tree / "src" / "run-7.evidence.json"], tree / "out")
     assert refused.returncode == 2
@@ -168,7 +169,50 @@ def test_one_existing_member_is_refused_without_overwrite_and_both_are_replaced_
     assert snapshot(tree) == before
     done = run([tree / "src" / "run-7.evidence.json", "--overwrite"], tree / "out")
     assert done.returncode == 0, done.stderr
-    assert independent_check(*[(tree / "out" / f"run-7.report.{s}").read_bytes() for s in ("json", "md")])
+    assert independent_check(*[(tree / "out" / f"run-7.rank0.report.{s}").read_bytes() for s in ("json", "md")])
+
+
+EVERY_RANK = {"incident_groups": [], "rank_count": 2, "judged_ranks": [0, 1]}
+
+
+@pytest.mark.parametrize("doc, stem", [
+    ({}, "run-7.rank0"), ({"rank": 2, "watchdog": {"world_size": 4}}, "run-7.rank2"),
+    ({"run_id": "run-u", "run": {"run_id": "run-u"}, "watchdog": {}}, "run-u.rank0"),
+    ({"run_id": "run-1", "run": {"run_id": "run-1"}, "watchdog": {"world_size": 1}}, "run-1"),
+    (EVERY_RANK, "run-7"), ({"rank": None}, "run-7")],
+    ids=["two_ranks", "four_ranks", "size_unknown", "one_rank", "every_rank", "rank_unnamed"])
+@pytest.mark.parametrize("where", ["default", "folder", "prefix", "one_file"])
+def test_a_saved_evidence_report_carries_the_rank_in_its_name_where_it_says_it_covers_that_rank_alone(
+        tree, doc, stem, where):
+    """The name follows the report's own sentence, never the input's name (`e.evidence.json` names no rank). A
+    run of one rank and the evidence of every rank are reported as the run, and so is a rank the evidence does not
+    name, whose sentence says "rank unnamed". `-o` names the files as given; a folder takes the default name."""
+    (tree / "src" / "e.evidence.json").write_text(json.dumps(evidence(**doc)), encoding="utf-8")
+    out = tree / "out" / "reports"
+    out.mkdir()
+    given = {"default": [], "folder": ["-o", "reports"], "prefix": ["-o", "reports/x"],
+             "one_file": ["-o", "reports/y.report.json"]}[where]
+    done = run([tree / "src" / "e.evidence.json", *given], tree / "out")
+    assert done.returncode == 0, done.stderr
+    place = tree / "out" if where == "default" else out
+    expected = {"prefix": "x", "one_file": "y"}.get(where, stem)
+    assert names(place) == [f"{expected}.report.json", f"{expected}.report.md"]
+    assert [Path(line).name for line in done.stdout.splitlines()] == names(place)
+    if where in ("default", "folder"):
+        tied(place)
+
+
+def test_saved_evidence_of_two_ranks_and_of_every_rank_is_reported_side_by_side(tree):
+    for name, doc in (("r0", {}), ("r1", {"rank": 1}), ("all", EVERY_RANK)):
+        (tree / "src" / f"{name}.evidence.json").write_text(json.dumps(evidence(**doc)), encoding="utf-8")
+        done = run([tree / "src" / f"{name}.evidence.json"], tree / "out")
+        assert done.returncode == 0, done.stderr
+    assert tied(tree / "out") == sorted(f"run-7{rank}.report.{kind}" for rank in ("", ".rank0", ".rank1")
+                                        for kind in ("json", "md"))
+    before = snapshot(tree / "out")
+    again = run([tree / "src" / "r1.evidence.json"], tree / "out")
+    assert again.returncode == 2 and "--overwrite" in again.stderr, again.stderr
+    assert snapshot(tree / "out") == before
 
 
 # The protected-path matrix: each refusal exits 2 and leaves every byte and listing as it was
@@ -394,8 +438,8 @@ def test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder(tree, ru
     done = run([tree / "src" / "odd.evidence.json"], tree / "out")
     assert done.returncode == 0, done.stderr
     stem = _expected_stem(run_id)
-    assert sorted(os.listdir(tree / "out")) == [f"{stem}.report.json", f"{stem}.report.md"]
-    assert len(f"{stem}.report.json".encode()) <= 255
+    assert sorted(os.listdir(tree / "out")) == [f"{stem}.rank0.report.json", f"{stem}.rank0.report.md"]
+    assert len(f"{stem}.rank0.report.json".encode()) <= 255
     assert snapshot(tree / "src") == above
 
 
@@ -416,7 +460,7 @@ def test_a_missing_run_id_names_the_files_after_the_input(tree, run_id):
     (tree / "src" / "legacy:one.evidence.json").write_text(json.dumps(evidence(run_id=run_id)), encoding="utf-8")
     done = run([tree / "src" / "legacy:one.evidence.json"], tree / "out")
     assert done.returncode == 0, done.stderr
-    assert sorted(os.listdir(tree / "out")) == ["legacy-one.report.json", "legacy-one.report.md"]
+    assert sorted(os.listdir(tree / "out")) == ["legacy-one.rank0.report.json", "legacy-one.rank0.report.md"]
 
 
 # Faults during publication, simulated in the child process
@@ -424,7 +468,7 @@ def test_a_missing_run_id_names_the_files_after_the_input(tree, run_id):
 
 def _old_pair(tree):
     for suffix in ("json", "md"):
-        (tree / "out" / f"run-7.report.{suffix}").write_bytes(f"old {suffix}".encode())
+        (tree / "out" / f"run-7.rank0.report.{suffix}").write_bytes(f"old {suffix}".encode())
 
 
 INTERRUPT_SECOND_REPLACE = """
@@ -446,13 +490,13 @@ def test_an_interruption_between_the_two_replacements_leaves_json_new_markdown_o
     done = run([tree / "src" / "run-7.evidence.json", "--overwrite"], tree / "out", prelude=INTERRUPT_SECOND_REPLACE)
     plain = subprocess.run([sys.executable, "-c", "raise KeyboardInterrupt"], capture_output=True, text=True)
     assert done.returncode == plain.returncode != 0
-    assert done.stderr.index("run-7.report.json was replaced") < done.stderr.index("Traceback")
-    assert sorted(os.listdir(tree / "out")) == ["run-7.report.json", "run-7.report.md"]
-    new_json = (tree / "out" / "run-7.report.json").read_bytes()
+    assert done.stderr.index("run-7.rank0.report.json was replaced") < done.stderr.index("Traceback")
+    assert sorted(os.listdir(tree / "out")) == ["run-7.rank0.report.json", "run-7.rank0.report.md"]
+    new_json = (tree / "out" / "run-7.rank0.report.json").read_bytes()
     assert independent_check(new_json)
-    assert (tree / "out" / "run-7.report.md").read_bytes() == b"old md"
+    assert (tree / "out" / "run-7.rank0.report.md").read_bytes() == b"old md"
     assert rep._check_published(new_json, b"old md") != []
-    assert "run-7.report.json was replaced" in done.stderr
+    assert "run-7.rank0.report.json was replaced" in done.stderr
     assert json.loads(new_json)["snapshot"]["snapshot_id"] in done.stderr
 
 
@@ -483,10 +527,10 @@ def test_a_full_disk_at_the_second_file_names_the_replaced_one_and_leaves_no_scr
     _old_pair(tree)
     done = run([tree / "src" / "run-7.evidence.json", "--overwrite"], tree / "out", prelude=_disk_full_at(2))
     assert done.returncode == 1, done.stderr
-    assert sorted(os.listdir(tree / "out")) == ["run-7.report.json", "run-7.report.md"]
-    assert (tree / "out" / "run-7.report.md").read_bytes() == b"old md"
-    assert independent_check((tree / "out" / "run-7.report.json").read_bytes())
-    assert "run-7.report.json was replaced" in done.stderr
+    assert sorted(os.listdir(tree / "out")) == ["run-7.rank0.report.json", "run-7.rank0.report.md"]
+    assert (tree / "out" / "run-7.rank0.report.md").read_bytes() == b"old md"
+    assert independent_check((tree / "out" / "run-7.rank0.report.json").read_bytes())
+    assert "run-7.rank0.report.json was replaced" in done.stderr
 
 
 # A source that changes while it is read
@@ -515,12 +559,12 @@ pathlib.Path.read_bytes = read_bytes
 def test_a_source_that_changes_is_read_again_once_and_then_disclosed(tree, name, times, detected, changed):
     done = run([tree / "src" / "run-7.evidence.json"], tree / "out", prelude=_grow(name, times))
     assert done.returncode == 0, done.stderr
-    report_bytes = (tree / "out" / "run-7.report.json").read_bytes()
+    report_bytes = (tree / "out" / "run-7.rank0.report.json").read_bytes()
     snap = json.loads(report_bytes)["snapshot"]
     assert snap["concurrent_modification_detected"] is detected
     assert snap["changed_sources"] == changed
     assert str(tree) not in report_bytes.decode("utf-8")
-    assert independent_check(report_bytes, (tree / "out" / "run-7.report.md").read_bytes())
+    assert independent_check(report_bytes, (tree / "out" / "run-7.rank0.report.md").read_bytes())
     assert ("changed while it was read" in done.stderr) is detected
 
 
@@ -529,7 +573,7 @@ def test_a_source_that_changes_is_read_again_once_and_then_disclosed(tree, name,
 
 def _pair(tree):
     assert run([tree / "src" / "run-7.evidence.json"], tree / "out").returncode == 0
-    return [(tree / "out" / f"run-7.report.{s}").read_bytes() for s in ("json", "md")]
+    return [(tree / "out" / f"run-7.rank0.report.{s}").read_bytes() for s in ("json", "md")]
 
 
 def test_a_json_text_that_holds_a_key_twice_is_refused(tree):
@@ -600,7 +644,7 @@ def test_a_folder_that_only_looks_like_a_store_takes_the_report(tmp_path, plant)
     out.mkdir(exist_ok=True)
     done = run([src / "run-7.evidence.json"], out)
     assert done.returncode == 0, done.stderr
-    assert {"run-7.report.json", "run-7.report.md"} <= set(os.listdir(out))
+    assert {"run-7.rank0.report.json", "run-7.rank0.report.md"} <= set(os.listdir(out))
 
 
 @needs_server
@@ -679,7 +723,7 @@ def test_a_folder_holding_another_tools_file_of_such_a_name_takes_the_report(tre
     (tree / name).write_bytes(b"other tool")
     (tree / "out" / name).write_bytes(b"other tool")
     _report_written(tree, tree / "out")
-    assert {"run-7.report.json", "run-7.report.md"} <= set(os.listdir(tree / "out"))
+    assert {"run-7.rank0.report.json", "run-7.rank0.report.md"} <= set(os.listdir(tree / "out"))
 
 
 @pytest.mark.parametrize("name", ["rank=16", "attempt=2"])
@@ -778,7 +822,7 @@ def test_the_servers_own_layout_and_a_looping_link_are_refused(tree, case):
 
 
 def test_a_dangling_link_at_the_destination_is_an_existing_file_without_overwrite(tree):
-    _symlink(tree / "nowhere", tree / "out" / "run-7.report.json")
+    _symlink(tree / "nowhere", tree / "out" / "run-7.rank0.report.json")
     before = snapshot(tree)
     done = run([tree / "src" / "run-7.evidence.json"], tree / "out")
     assert done.returncode == 2 and "--overwrite" in done.stderr, done.stderr
@@ -818,10 +862,10 @@ def test_an_interruption_just_after_the_first_replacement_says_which_file_was_re
     _old_pair(tree)
     done = run([tree / "src" / "run-7.evidence.json", "--overwrite"], tree / "out", prelude=REPLACE_THEN_INTERRUPT)
     assert done.returncode != 0
-    assert "run-7.report.json was replaced" in done.stderr
-    assert "run-7.report.md was not" in done.stderr
-    assert (tree / "out" / "run-7.report.md").read_bytes() == b"old md"
-    assert independent_check((tree / "out" / "run-7.report.json").read_bytes())
+    assert "run-7.rank0.report.json was replaced" in done.stderr
+    assert "run-7.rank0.report.md was not" in done.stderr
+    assert (tree / "out" / "run-7.rank0.report.md").read_bytes() == b"old md"
+    assert independent_check((tree / "out" / "run-7.rank0.report.json").read_bytes())
 
 
 CHANGE_AFTER_BOTH = """
@@ -837,12 +881,12 @@ os.replace = replace
 """
 
 
-@pytest.mark.parametrize("which, name", [(0, "run-7.report.json"), (1, "run-7.report.md")])
+@pytest.mark.parametrize("which, name", [(0, "run-7.rank0.report.json"), (1, "run-7.rank0.report.md")])
 def test_a_pair_that_does_not_read_back_says_both_files_were_replaced(tree, which, name):
     done = run([tree / "src" / "run-7.evidence.json"], tree / "out", prelude=CHANGE_AFTER_BOTH.format(which=which))
     assert done.returncode == 1, done.stderr
     assert f"{name} does not read back as written" in done.stderr
-    assert "run-7.report.json and run-7.report.md were replaced" in done.stderr
+    assert "run-7.rank0.report.json and run-7.rank0.report.md were replaced" in done.stderr
     assert "was not written" not in done.stderr and "nothing was replaced" not in done.stderr
 
 

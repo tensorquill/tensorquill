@@ -21,6 +21,7 @@ from importlib.util import find_spec
 from pathlib import Path
 
 import pytest
+from _report_names import names, tied
 
 from tensorquill import evidence_records as _ev_records
 from tensorquill import evidence_report as _ev_report
@@ -180,15 +181,47 @@ def test_a_rank_file_of_one_record_is_read_as_records(tmp_path, form):
     assert report["attempts"] == [{"attempt": FIRST, "first_step": 7, "last_step": 7, "status": "active"}]
 
 
-def test_a_second_rank_s_report_does_not_replace_the_first_without_overwrite(tmp_path):
+def test_two_ranks_reports_lie_side_by_side_and_the_same_rank_again_needs_overwrite(tmp_path):
     folder = _folder(tmp_path)
     zero = _write(folder, _rollback())
     one = _write(folder, [_row(s, FIRST, float(s), rank=1) for s in range(5)], name=f"{RUN}.rank1")
     assert _cli(folder, str(zero)).returncode == 0
-    written = {name: (folder / name).read_bytes() for name in (f"{RUN}.report.json", f"{RUN}.report.md")}
     done = _cli(folder, str(one))
-    assert done.returncode == 2 and "--overwrite" in done.stderr, done.stderr
-    assert {name: (folder / name).read_bytes() for name in written} == written
+    assert done.returncode == 0, done.stderr
+    assert tied(folder) == [f"{RUN}.rank{n}.report.{kind}" for n in (0, 1) for kind in ("json", "md")]
+    written = {name: (folder / name).read_bytes() for name in names(folder)}
+    again = _cli(folder, str(one))
+    assert again.returncode == 2 and "--overwrite" in again.stderr, again.stderr
+    assert {name: (folder / name).read_bytes() for name in names(folder)} == written
+    assert _cli(folder, str(one), "--overwrite").returncode == 0
+    assert (folder / f"{RUN}.rank0.report.json").read_bytes() == written[f"{RUN}.rank0.report.json"]
+
+
+@pytest.mark.parametrize("world, ranks, reported, form, stem", [
+    (4, (2,), 2, "plain", f"{RUN}.rank2"), (None, (0,), 0, "gzip", f"{RUN}.rank0"), (1, (0,), 0, "plain", RUN),
+    (1, (0, 1), 0, "gzip", f"{RUN}.rank0")], ids=["four_ranks", "size_unknown", "one_rank", "one_rank_and_a_peer"])
+@pytest.mark.parametrize("where", ["default", "folder", "prefix", "one_file"])
+def test_a_rank_file_s_report_carries_the_rank_in_its_name_where_it_says_it_covers_that_rank_alone(
+        tmp_path, world, ranks, reported, form, stem, where):
+    """The name follows the report's own sentence, never the input's name: a job the manifest says has one rank,
+    with no other rank's file beside it, is reported as the run, from the file `rb.rank0.jsonl`. `-o` names the
+    files as given; a folder given with `-o` takes the default name."""
+    folder, out = _folder(tmp_path), tmp_path / "reports"
+    out.mkdir()
+    for n in ranks:
+        path = _write(folder, [_row(s, FIRST, float(s), rank=n) for s in range(5)], form, name=f"{RUN}.rank{n}")
+        if n == reported:
+            given = path
+    if world is not None:
+        _manifest_of(folder, world)
+    done = _cli(out, str(given), *{"default": [], "folder": ["-o", str(out)], "prefix": ["-o", str(out / "x")],
+                                   "one_file": ["-o", str(out / "y.report.md")]}[where])
+    assert done.returncode == 0, done.stderr
+    expected = {"prefix": "x", "one_file": "y"}.get(where, stem)
+    assert names(out) == [f"{expected}.report.json", f"{expected}.report.md"]
+    assert [Path(line).name for line in done.stdout.splitlines()] == names(out)
+    if where in ("default", "folder"):
+        tied(out)
 
 
 # --- One rank never speaks for its peers -----------------------------------------------------------------------

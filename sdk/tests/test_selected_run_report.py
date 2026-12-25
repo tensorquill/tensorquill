@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from _report_names import names, tied
 
 from tensorquill import manifest as _manifest
 from tensorquill import sink
@@ -213,6 +214,41 @@ def test_rank_narrows_the_report_to_one_rank_with_the_disclaimer(places):
     absent = _cli(out, str(folder), "--run", "pair", "--rank", "5", "--overwrite")
     assert absent.returncode == 2
     assert "has no records file of rank 5; its records files are of ranks 0-1" in absent.stderr
+
+
+@pytest.mark.parametrize("world, ranks, rank, stem", [
+    (4, (0, 1, 2, 3), 2, "job.rank2"), (None, (0, 1), 1, "job.rank1"), (1, (0,), 0, "job")],
+    ids=["four_ranks", "size_unknown", "one_rank"])
+@pytest.mark.parametrize("where", ["default", "folder", "prefix", "one_file"])
+def test_rank_of_a_folder_carries_the_rank_in_the_name_where_the_report_says_it_covers_that_rank_alone(
+        places, world, ranks, rank, stem, where):
+    """A job the manifest says has one rank, with no other rank's file, is reported as the run under `--rank 0`.
+    `-o` names the files as given; a folder given with `-o` takes the default name."""
+    folder, out = places
+    _plant(folder, "job", ranks, world=world)
+    given = {"default": [], "folder": ["-o", str(out)], "prefix": ["-o", str(out / "x")],
+             "one_file": ["-o", str(out / "y.report.json")]}[where]
+    done = _cli(out, str(folder), "--rank", str(rank), *given)
+    assert done.returncode == 0, done.stderr
+    expected = {"prefix": "x", "one_file": "y"}.get(where, stem)
+    assert names(out) == [f"{expected}.report.json", f"{expected}.report.md"]
+    assert [Path(line).name for line in done.stdout.splitlines()] == names(out)
+    if where in ("default", "folder"):
+        tied(out)
+
+
+def test_the_reports_of_two_ranks_and_of_every_rank_lie_side_by_side_in_one_folder(places):
+    folder, out = places
+    _plant(folder, "pair", [0, 1], world=2)
+    for args in (["--rank", "0"], ["--rank", "1"], []):
+        done = _cli(out, str(folder), *args)
+        assert done.returncode == 0, done.stderr
+    assert tied(out) == sorted(f"pair{rank}.report.{kind}" for rank in ("", ".rank0", ".rank1")
+                               for kind in ("json", "md"))
+    written = {name: (out / name).read_bytes() for name in names(out)}
+    again = _cli(out, str(folder), "--rank", "1")
+    assert again.returncode == 2 and "--overwrite" in again.stderr, again.stderr
+    assert {name: (out / name).read_bytes() for name in names(out)} == written
 
 
 # --- Ranks, attempts, places, collisions ---------------------------------------------------------------------------

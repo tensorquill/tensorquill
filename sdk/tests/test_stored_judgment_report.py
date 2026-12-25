@@ -26,6 +26,7 @@ from tensorquill import judge as judge_module
 from tensorquill.evidence_rank import RankJudge
 
 from _judge_harness import JUDGE_REVISION, WITHOUT_BATCHES
+from _report_names import names, tied
 
 A1, A2 = 1_766_600_000_000, 1_766_603_600_000
 NOW = "2026-12-25T14:00:00Z"
@@ -816,10 +817,51 @@ def test_the_command_reports_one_rank_s_folder_of_a_store(tmp_path):
     (tmp_path / "out").mkdir()
     done = command([folder / "rank=1", "-o", tmp_path / "out"], tmp_path)
     assert done.returncode == 0, done.stderr
-    report, text = written(tmp_path / "out", folder.name)
+    report, text = written(tmp_path / "out", f"{folder.name}.rank1")
     assert [r["rank"] for r in report["progress"]["ranks"]] == [1] and report["scope"]["rank"] == 1
     assert [r["rank"] for r in report["scope"]["rank_states"]] == [1]
     assert "- **Single rank:** `This report covers rank 1 alone" in text
+
+
+@pytest.mark.parametrize("case, rank, world", [("thresholds_changed", 1, 2), ("current", 0, 1), ("current", 0, None)],
+                         ids=["two_ranks", "one_rank", "size_unknown"])
+@pytest.mark.parametrize("where", ["default", "folder", "prefix", "one_file"])
+def test_a_rank_s_folder_of_a_store_carries_the_rank_in_the_report_s_name(tmp_path, case, rank, world, where):
+    """A rank's folder is always reported as that rank alone, also in a job of one rank, and named so. `-o` names
+    the files as given; a folder given with `-o` takes the default name."""
+    folder = make_case(tmp_path, case)
+    if world is None:
+        for name in ("run.json", "watchdog.json"):
+            document = json.loads((folder / name).read_text(encoding="utf-8"))
+            del document["world_size"]
+            (folder / name).write_text(json.dumps(document), encoding="utf-8")
+    out = tmp_path / "out"
+    out.mkdir()
+    given = {"default": [], "folder": ["-o", out], "prefix": ["-o", out / "x"],
+             "one_file": ["-o", out / "y.report.md"]}[where]
+    done = command([folder / f"rank={rank}", *given], out)
+    assert done.returncode == 0, done.stderr
+    expected = {"prefix": "x", "one_file": "y"}.get(where, f"{folder.name}.rank{rank}")
+    assert names(out) == [f"{expected}.report.json", f"{expected}.report.md"]
+    assert [Path(line).name for line in done.stdout.splitlines()] == names(out)
+    if where in ("default", "folder"):
+        tied(out)
+
+
+def test_two_ranks_folders_and_the_run_s_folder_are_reported_side_by_side(tmp_path):
+    folder = make_case(tmp_path, "thresholds_changed")
+    out = tmp_path / "out"
+    out.mkdir()
+    for given in (folder / "rank=0", folder / "rank=1", folder):
+        done = command([given], out)
+        assert done.returncode == 0, done.stderr
+    assert tied(out) == sorted(f"{folder.name}{rank}.report.{kind}" for rank in ("", ".rank0", ".rank1")
+                               for kind in ("json", "md"))
+    before = checksums(out)
+    again = command([folder / "rank=1"], out)
+    assert again.returncode == 2 and "--overwrite" in again.stderr, again.stderr
+    assert checksums(out) == before
+    assert command([folder / "rank=1", "--overwrite"], out).returncode == 0
 
 
 def test_the_command_recomputes_a_store_and_leaves_it_as_it_was(tmp_path):
