@@ -114,7 +114,9 @@ def _nulled(value):
 
 
 def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[str]:
-    """Where what the server shows of one rank differs from `build_evidence` on its file."""
+    """Where what the server shows of one rank differs from `build_evidence` on its file, read once the run's status
+    is on the store (`Served.wait_for_status`): both readers are given that status."""
+    served.wait_for_status(run)
     folder = served.store / "runs" / run / f"rank={rank}"
     status = ev.read_watchdog(served.store / "runs" / run / "watchdog.json")
     look = ev.read_server_report(folder)

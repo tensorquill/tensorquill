@@ -209,6 +209,16 @@ class Served:
                 f"no {what} within {timeout:g} s{f' ({said()})' if said else ''}\n{self.said()}"
             time.sleep(0.1)
 
+    def wait_for_status(self, run: str, timeout: float = 90.0) -> None:
+        """Waits until the run's status (`runs/<run>/watchdog.json`) can be read, and fails with a sentence that says it
+        did not come within `timeout` seconds. The server writes a run's status at its own pass, when it takes the
+        judge's cross-rank object (which the judge sends after the ranks' reports) and at a Flight stream's clean end,
+        so a rank's report can be current while the run has no status yet. A store read then says `job_stalled` and
+        `rank_silent` are unavailable (no progress status) and gives that as a reason of the run state, where a
+        records file read with no status says they are not configured."""
+        self.wait_for(lambda: ev.read_watchdog(self.store / "runs" / run / "watchdog.json") is not None,
+                      f"status of the run {run} (runs/{run}/watchdog.json)", timeout)
+
     def part_reads(self) -> list[dict]:
         if not self.reads.exists():
             return []
