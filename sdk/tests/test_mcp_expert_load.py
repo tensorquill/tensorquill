@@ -38,6 +38,9 @@ from test_mcp_wire_fixture import WIRE, CAPTURE, differences
 
 RUN = "el"
 TOOL = "get_expert_load"
+# The sentence the ninth tool added to the instructions after this tool's.
+RUN_SUMMARY_SENTENCE = (" get_run_summary gives the run's report at a glance, with its incidents as list_incidents lists"
+                        " them.")
 CAP = mcp_protocol.MAX_ANSWER_BYTES
 MARGINS = [256, 512]
 DISAGREES = ("`{name}` does not agree with `cursor`: a cursor goes on with the list it was given for."
@@ -109,12 +112,12 @@ def _same(shown: dict, held: dict) -> None:
 # --- the registration and no other answer changed ------------------------------------------------------------------
 
 
-def test_the_tool_is_listed_last_after_the_seven_as_they_were_within_2400_bytes():
+def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
     tools = list(mcp_server.TOOLS)
-    assert [tool["name"] for tool in tools][-1] == TOOL and len(tools) == 8
+    assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 9
     first = json.dumps(tools[:7], sort_keys=True).encode()
     assert hashlib.sha256(first).hexdigest() == "0194a93605b136707ef1f6cea07d01136013fec3c007aebf31b43858131a5aa3"
-    entry = tools[-1]
+    entry = tools[7]
     schema = entry["inputSchema"]
     assert list(schema["properties"]) == ["rank", "all_ranks", "router", "limit", "cursor"]
     assert [schema["properties"][k]["type"] for k in schema["properties"]] == [
@@ -128,7 +131,8 @@ def test_the_tool_is_listed_last_after_the_seven_as_they_were_within_2400_bytes(
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
     """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
     name every tool, may differ: every other reply hashes as it did, the instructions are the earlier ones and one
-    sentence, and `call_tool` still gives each reply; the tool's own requests come after them."""
+    sentence (and the ninth tool's after it), and `call_tool` still gives each reply; the tool's own requests come after
+    them, and the ninth tool's after those."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
     kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
@@ -140,16 +144,16 @@ def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_jo
     before, added = words[:1287], words[1287:]
     assert hashlib.sha256(before.encode()).hexdigest() == "51142604536f11c19c286e0f1455cd561cfe714a68b3ab169b0eeb8828d9ccce"
     assert added == (" Each MoE router's expert load over the recorded steps is given by get_expert_load, a page of whole"
-                     " routers at a call: a description, never a finding.")
+                     " routers at a call: a description, never a finding." + RUN_SUMMARY_SENTENCE)
     source = mcp_server.Source(CAPTURE)
     for request in WIRE["requests"][:19]:
         if request["method"] == "tools/call" and request["id"] != 10:
             assert not differences(replies[request["id"]], mcp_server.call_tool(source, request["id"], request["params"]))
     assert replies[10]["error"]["message"] == (
         "Unknown tool: 'pause_run'. The tools are: list_incidents, get_incident, get_series, get_all_ranks_status,"
-        " list_runs, compare_runs, get_step_context, get_expert_load.")
+        " list_runs, compare_runs, get_step_context, get_expert_load, get_run_summary.")
     added = [request["params"]["name"] for request in WIRE["requests"][19:]]
-    assert added and set(added) == {TOOL}
+    assert added[:4] == [TOOL] * 4 and set(added[4:]) == {"get_run_summary"}
 
 
 def test_no_other_tool_carries_the_block_on_a_run_with_routers(tmp_path):

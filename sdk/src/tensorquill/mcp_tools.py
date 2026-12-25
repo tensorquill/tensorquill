@@ -24,6 +24,7 @@ from .mcp_status import get_all_ranks_status
 from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, compare_runs
 from .mcp_context import TOP_K_DEFAULT, TOP_K_MOST, get_step_context
 from .mcp_expert_load import get_expert_load
+from .mcp_summary import get_run_summary
 
 
 _NOT_NEWER_WORDS = (
@@ -552,9 +553,39 @@ TOOLS: tuple[dict[str, Any], ...] = (
         },
         "annotations": {"title": "Get the expert load", **_READ_ONLY},
     },
+    {
+        "name": "get_run_summary",
+        "title": "Get the run summary",
+        "description": (
+            "The run's report as `tensorquill report` writes it for the same path, given as a projection: `snapshot`"
+            " names that sealed report (id, SHA-256, `generated_at_utc`, the time it is as of), not this reply; a records"
+            " file's or saved evidence's is kept while their folder's files keep device, inode, size and modification"
+            " time. Values are the report's own (scope, progress, provenance, coverage, next checks) but"
+            " `incident_count`, `by_class` and `key_count`; `projection` says what is shortened or left out. The configuration's value is left out unless `include_config` is true:"
+            " `key_count` is the keys the report's value holds, beside its `omitted`; credentials, signed URLs and"
+            " private paths are never shown."
+            " Incidents are listed briefly in list_incidents' priority order with its ids, each with"
+            " `guidance_available` and its `get_incident` call."
+            " `incidents_continuation.next_call` is the list_incidents call that goes on from the first not shown."
+            " With `rank` or a rank's folder, an incident of the run as a whole is under `run_incidents_apart`. When"
+            " `incidents_sequence.matches_list_incidents` is false, the continuation starts the list again: an"
+            " incident may come again, and every one the list holds is reached. An empty list is not a clean run."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rank": {"type": "integer", "minimum": 0,
+                         "description": "Report this one rank (default: the whole run; a file of several ranks needs it)."},
+                "include_config": {"type": "boolean",
+                                   "description": "Give the configuration's values (default false: its counts)."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"title": "Get the run summary", **_READ_ONLY},
+    },
 )
 _HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "list_incidents": list_incidents, "get_incident": get_incident, "get_series": get_series,
     "get_all_ranks_status": get_all_ranks_status, "list_runs": list_runs, "compare_runs": compare_runs,
-    "get_step_context": get_step_context, "get_expert_load": get_expert_load,
+    "get_step_context": get_step_context, "get_expert_load": get_expert_load, "get_run_summary": get_run_summary,
 }

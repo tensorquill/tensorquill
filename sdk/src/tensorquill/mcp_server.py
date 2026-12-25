@@ -4,7 +4,7 @@
 
 `PATH` is an `evidence.json`, a `.jsonl` capture from `tensorquill.init`, or a run folder in a
 `tensorquill-server` store (`runs/<run_id>`). The server speaks the Model Context Protocol
-over stdio and offers eight tools:
+over stdio and offers nine tools:
 
     list_incidents         what the detectors found, with the run state and what was not checked
     get_incident           one incident in full
@@ -15,8 +15,9 @@ over stdio and offers eight tools:
     compare_runs           two or more of those runs: setup, what was checked, incidents
     get_step_context       one rank's records at one step of one attempt, against the step before it
     get_expert_load        each MoE router's expert load over the recorded steps, a page of whole routers
+    get_run_summary        the run's report as `tensorquill report` writes it, its incidents as the list lists them
 
-The first four, get_step_context and get_expert_load answer about the run at `PATH`. list_runs and compare_runs read
+The first four and the last three answer about the run at `PATH`. list_runs and compare_runs read
 the folder that run is kept in (`--runs` names another): the folder of a capture or evidence file, or the `runs/` folder
 of the store for a run folder. They take run IDs and names found there and never a path, so a
 tool argument cannot point the server at another part of the disk.
@@ -238,6 +239,9 @@ from .mcp_context import (  # noqa: F401
 from .mcp_expert_load import (  # noqa: F401
     get_expert_load,
 )
+from .mcp_summary import (  # noqa: F401
+    get_run_summary,
+)
 from .mcp_protocol import (  # noqa: F401
     MAX_ANSWER_BYTES,
     PARSE_ERROR,
@@ -286,6 +290,7 @@ INSTRUCTIONS = (
     " against the step before it."
     " Each MoE router's expert load over the recorded steps is given by get_expert_load, a page of whole routers at a"
     " call: a description, never a finding."
+    " get_run_summary gives the run's report at a glance, with its incidents as list_incidents lists them."
 )
 
 
@@ -562,7 +567,7 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(
         prog=None if Path(sys.argv[0]).name.startswith("tensorquill-mcp") else "python -m tensorquill.mcp_server",
         description="A read-only MCP server (stdio) over one run's TensorQuill evidence, and the runs kept beside it: "
-        "eight tools, no write action. Needs the mcp package (pip install 'tensorquill[mcp]').",
+        "nine tools, no write action. Needs the mcp package (pip install 'tensorquill[mcp]').",
     )
     parser.add_argument(
         "path", type=Path,

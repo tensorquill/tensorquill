@@ -9,7 +9,7 @@ argument. `ssh` itself is not run.
 
 What these tests hold:
 
-- all eight tools answer through that pipe on a store the real server wrote, its reports written by
+- all nine tools answer through that pipe on a store the real server wrote, its reports written by
   the judge beside it (two runs, one with two ranks and a gradient spike), and the server ends
   when the client closes its input;
 - text the remote shell prints on standard output before the server starts (a `.bashrc` that
@@ -192,6 +192,12 @@ def test_all_six_tools_answer_through_a_plain_pipe_on_a_real_store(remote, store
 
     load = client.call("get_expert_load", rank=1)
     assert load["rank"]["rank"] == 1 and load["expert_load"] == {"routers": {}} and load["pagination"]["total"] == 0
+
+    summary = client.call("get_run_summary", rank=1)
+    assert summary["scope"]["run_id"] == RUN and summary["snapshot"]["snapshot_id"].startswith("tqrep-")
+    assert [entry["id"] for entry in summary["incidents"]] == [
+        entry["id"] for entry in client.call("list_incidents", rank=1, order="priority")["incidents"]]
+    assert spike["id"] in [entry["id"] for entry in summary["incidents"]]
 
     # The client closing its side (SSH ends the remote command's input) ends the server cleanly.
     assert client.close() == 0

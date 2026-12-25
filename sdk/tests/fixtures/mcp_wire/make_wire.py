@@ -75,6 +75,9 @@ REQUESTS = [
     call("get_expert_load", all_ranks=True),  # one rank's capture has no all-ranks view
     call("get_expert_load", rank=0, all_ranks=False, limit=1, layer=3),  # an argument the tool does not take
     call("get_expert_load", all_ranks="yes"),  # an argument of the wrong type
+    call("get_run_summary", rank=1),  # a rank the capture does not hold
+    call("get_run_summary", include_config="yes"),  # an argument of the wrong type
+    call("get_run_summary", layer=3),  # an argument the tool does not take
 ]
 
 

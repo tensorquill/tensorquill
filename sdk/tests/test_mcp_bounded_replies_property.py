@@ -100,6 +100,8 @@ CALLS = st.one_of(
         "limit": st.integers(0, 5), "cursor": st.one_of(st.none(), TEXT)})),
     st.tuples(st.just("get_step_context"), st.fixed_dictionaries({"step": st.integers(0, 400)}, optional={
         "top_k": st.integers(0, 40), "rank": st.integers(0, 3)})),
+    st.tuples(st.just("get_run_summary"), st.fixed_dictionaries({}, optional={
+        "rank": st.integers(-1, 3), "include_config": st.one_of(st.booleans(), TEXT)})),
 )
 IDS = st.one_of(st.integers(0, 9), st.sampled_from(["x" * 5000, "\U0001F680" * 3000, "x" * 40_000]))
 MARGINS = st.sampled_from([0, 256, 512])
@@ -143,7 +145,7 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
         assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:300]
         answer = json.loads(reply["result"]["content"][0]["text"])
         assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == ATTEMPTS - 16
-    if call[0] == "get_expert_load" and not reply["result"]["isError"]:
+    if call[0] in ("get_expert_load", "get_run_summary") and not reply["result"]["isError"]:
         assert "truncated" not in json.loads(reply["result"]["content"][0]["text"])
     if call[0] == "get_step_context" and not reply["result"]["isError"]:
         answer = json.loads(reply["result"]["content"][0]["text"])

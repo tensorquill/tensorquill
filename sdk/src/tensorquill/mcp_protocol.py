@@ -32,6 +32,7 @@ from .mcp_incidents import list_incidents
 from .mcp_tools import TOOLS, _HANDLERS
 from .mcp_context import get_step_context
 from .mcp_expert_load import get_expert_load
+from .mcp_summary import get_run_summary
 
 
 MAX_ANSWER_BYTES = 50_000
@@ -345,7 +346,8 @@ def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin
     2026-07-28 revision), and so is an error. What a run recorded as a signed URL, a credential or a private path is
     not shown (`_safe`). `list_incidents` is handed the fitter itself, so that the page it returns and the `pagination`
     beside it are those of the answer as cut (`fit`'s `turn`); `get_expert_load` is handed the measure of an answer
-    as it is sent, cleaned, so that it cuts its page between routers only. An error's words are cleaned before they are cut: a
+    as it is sent, cleaned, so that it cuts its page between routers only, and `get_run_summary` the measure and the
+    cleaning, so that it cuts in its own order what it measures as sent. An error's words are cleaned before they are cut: a
     failure inside a tool shows 1,000 characters of them, read from the first `_ERROR_READ` without the word that
     limit may have split. While it answers, this thread can only read (`_refuse_changes`)."""
     if not _GUARD:
@@ -409,6 +411,9 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
             return _tool_reply(request_id, _text(fitted(handler(
                 source, arguments, lambda answer: fits(_private(_strict(answer), _own_paths(source), names)),
                 lambda text: _safe(text, _own_paths(source), names)))), False)
+        if handler is get_run_summary:
+            return _tool_reply(request_id, _text(fitted(handler(
+                source, arguments, fits, lambda answer: _private(_strict(answer), _own_paths(source), names)))), False)
         answer = (handler(source, arguments, fits, lambda text: _safe(text, _own_paths(source), names))
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)

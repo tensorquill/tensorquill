@@ -170,6 +170,8 @@ def every_call(tmp_path):
         yield source, "list_runs", {"project": PRIVATE}
         yield source, "compare_runs", {"runs": ["legacy", "other"]}
         yield source, "compare_runs", {"runs": [SIGNED, PRIVATE]}
+        yield source, "get_run_summary", {}
+        yield source, "get_run_summary", {"include_config": True, "rank": 0}
 
 
 # --- The incidents ----------------------------------------------------------------------------

@@ -22,7 +22,7 @@ Most agent hosts take an entry like this one:
 {"mcpServers": {"tensorquill": {"command": "python", "args": ["-m", "tensorquill.mcp_server", "PATH"]}}}
 ```
 
-The server has eight tools and all eight only read. Six answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series`, `get_all_ranks_status`, `get_step_context` and `get_expert_load`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes.
+The server has nine tools and all nine only read. Seven answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series`, `get_all_ranks_status`, `get_step_context`, `get_expert_load` and `get_run_summary`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes.
 
 The server does not send this page. It sends its tools' descriptions and a short paragraph of its own, so put this page in the agent's instructions yourself.
 
@@ -149,6 +149,10 @@ Compare when a person asks for it, or when the run you are explaining has a part
 4. **Say which ranks were read.** Every rank of each run is compared, unless `rank` was given; each run's `read_from` says which (`rank` for one, `judged_ranks` for all). When `incidents.other_ranks_not_compared` lists ranks, say that incidents on those ranks were not compared: they had no current report, and are unknown, not clean.
 
 A difference in `setup` beside a difference in `incidents` is a lead, not a cause. Say that the runs differ in both, and leave the conclusion to the series and to a person.
+
+## The run at a glance
+
+Call `get_run_summary` for the run's report as `tensorquill report` writes it: scope, progress and how far each rank was judged, provenance, attempts, coverage, next checks and the incidents in brief. It is as of `snapshot.generated_at_utc`; a later call can give a later snapshot. Its incidents are `list_incidents`' own, in priority order and with the same ids: go on with `incidents_continuation.next_call`, and read one in full with its `get_incident` call. When `incidents_sequence.matches_list_incidents` is false, the continuation starts the list again: an incident may be read twice, and every incident the list holds is reached. With `rank`, or on one rank's folder, an incident of the whole run is under `run_incidents_apart`, never among the rank's; on the whole run it is listed with its id. A summary of one rank says nothing of the other ranks: read `scope.single_rank_disclaimer`, and `get_all_ranks_status` for the others. An empty list is not a clean run: read `coverage`.
 
 ## Reading one step
 

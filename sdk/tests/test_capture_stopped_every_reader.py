@@ -178,6 +178,9 @@ def test_every_reader_says_the_same_of_a_stopped_rank(tmp_path, monkeypatch, cap
     assert [item["rank"] for item in status["per_rank"] if item["judged"]] == [0]
     one = mcp_server.list_incidents(mcp_server.Source(run), {"rank": 1})
     assert one["rank"]["note"].startswith(STOPPED_WORDS) and one["incident_count"] == want["incidents"]
+    summary = mcp_server.get_run_summary(mcp_server.Source(run), {})
+    assert summary["progress"]["run_state"]["state"] == want["state"] and summary["incident_count"] == want["incidents"]
+    assert STOPPED_WORDS in json.dumps(summary["progress"])
 
 
 def test_a_healthy_run_of_two_ranks_reads_as_before(tmp_path, monkeypatch, capsys):
