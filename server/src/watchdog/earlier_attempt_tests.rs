@@ -955,3 +955,61 @@ fn a_heartbeat_only_retry_does_not_leave_extra_ranks_owing_steps_after_a_resize(
         }
     }
 }
+
+/// Two ranks of a killed job of four are started again and say their job's size before any step of theirs is stored, as a
+/// scalar row logged before training does. The server is started again twice before that step, and hears a beat of each
+/// old rank after each start, as it does from the beat files a records folder still holds. The two alone are judged
+/// throughout, with no step and no incident, and their close finishes the run.
+#[test]
+fn a_size_said_before_the_first_step_outlives_two_restarts() {
+    let t0 = Instant::now();
+    let mut dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..2 {
+        let attempt = 200 + i64::from(rank);
+        claimed(&dog, rank, attempt, 9_000 + i64::from(rank), at(t0, 11));
+        dog.batch(&key(rank), attempt, None, Some(2), at(t0, 11));
+    }
+    let said = status(&dog, at(t0, 12));
+    assert_eq!(
+        (&said["world_size"], &read(&said)[2]),
+        (&json!(2), &json!([0, 1])),
+        "{said}"
+    );
+    for start in [13, 16] {
+        let again = Watchdog::new(config());
+        assert_eq!(
+            again.restore(RUN, &status(&dog, at(t0, start - 1)), at(t0, start)),
+            Ok(true)
+        );
+        for rank in 0..4 {
+            again.load_order(&key(rank), dog.order(&key(rank)), at(t0, start));
+        }
+        for rank in 2..4 {
+            assert!(again.attempt_seen(&key(rank), 100, at(t0, start)));
+            again.heartbeat(&key(rank), "train", 15.0, Some(20), None, at(t0, start));
+        }
+        let said = status(&again, at(t0, start + 1));
+        assert_eq!(
+            (&said["world_size"], &read(&said)[2]),
+            (&json!(2), &json!([0, 1])),
+            "{said}"
+        );
+        let steps: Vec<&Value> = said["ranks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|rank| &rank["last_step"])
+            .collect();
+        assert_eq!(json!(steps), json!([null, null]));
+        assert_eq!((&said["missing_ranks"], &said["incidents"]), (&json!([]), &json!([])));
+        dog = again;
+    }
+    for rank in 0..2 {
+        dog.stream_opened(&key(rank), at(t0, 20));
+        dog.batch(&key(rank), 200 + i64::from(rank), Some(39), Some(2), at(t0, 20));
+        dog.stream_closed(&key(rank), closed(), at(t0, 21));
+    }
+    let done = status(&dog, at(t0, 2000));
+    assert_eq!(read(&done), json!(["finished", 2, [0, 1], []]));
+    assert_eq!(done["incidents"], json!([]));
+}

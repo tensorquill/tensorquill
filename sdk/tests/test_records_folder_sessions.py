@@ -783,3 +783,262 @@ def test_only_readable_rows_of_this_rank_can_place_a_prefix_before_a_known_sessi
     read(lines("r", range(500), attempt=300), discarded + scalar + lines("r", [9], attempt=200))
     assert (order(store, "r"), owner(store, "r")) == ([300, 100, 200], (200, 9))
     assert rank_of(store, "r")["dropped_rows"] == 1
+
+
+# --- A job of four started again under its run ID, with the server started again in between ---------------------------
+
+QUICK = "--silent-seconds 2 --critical-seconds 4 --silent-factor 0".split()
+
+
+class JobOfFour:
+    """A records folder that holds a killed job of four ranks, 20 steps each, and what the store's status says of the run."""
+
+    def __init__(self, tmp_path):
+        self.folder, self.store, self.state = tmp_path / "rec", tmp_path / "store", tmp_path / "state"
+        self.folder.mkdir()
+        self.first = int(time.time() * 1000)
+        self.manifest(4)
+        for rank in range(4):
+            self.add(rank, lines("job", range(20), rank=rank, attempt=self.first + rank))
+
+    def manifest(self, world):
+        (self.folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p", "world_size": world}))
+
+    def path(self, rank):
+        return self.folder / f"job.rank{rank}.jsonl"
+
+    def add(self, rank, text):
+        with self.path(rank).open("a") as out:
+            out.write(text)
+
+    def scalar(self, rank, attempt):
+        """A scalar logged with an explicit step before the attempt's first training step."""
+        self.add(rank, json.dumps({"schema_version": 2, "record": "scalars", "run_id": "job", "rank": rank, "attempt": attempt, "seq": 0,
+                                   "step": 0, "ts": 1.0, "scalars": {"eval/loss": 1.0}}) + "\n")
+
+    def close(self, rank, attempt):
+        end_marker(self.folder, "job", self.path(rank).stat().st_size, attempt=attempt, rank=rank)
+
+    def serve(self, *flags, folder=True):
+        return Server(self.store, self.state, *QUICK, *flags, records=self.folder if folder else None)
+
+    def send(self, server, ranks=None):
+        """`python -m tensorquill send` of the folder, or of a copy that holds the files of `ranks` alone."""
+        sent = self.folder
+        if ranks is not None:
+            sent = self.folder.parent / f"sent-{time.time_ns()}"
+            sent.mkdir()
+            for name in ["job.run.json", *(f"job.rank{rank}.{end}" for rank in ranks for end in ("jsonl", "end.json"))]:
+                (sent / name).write_bytes((self.folder / name).read_bytes())
+        done = subprocess.run([sys.executable, "-m", "tensorquill", "send", str(sent), "--endpoint", server.endpoint],
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0, done.stdout + done.stderr
+
+    def said(self):
+        """(summary, world size, [(rank, attempt, last step, state)], [(incident kind, the ranks it names)])."""
+        found = status(self.store, "job")
+        return (found["summary"], found["world_size"],
+                [(entry["rank"], entry["attempt"], entry["last_step"], entry["state"]) for entry in found["ranks"]],
+                [(incident["kind"], [entry["rank"] for entry in incident["ranks"]]) for incident in found["incidents"]])
+
+    def members(self):
+        """(world size, [(rank, attempt, last step)])."""
+        _, world, ranks, _ = self.said()
+        return world, [entry[:3] for entry in ranks]
+
+    def steps(self):
+        return [len(stored(self.store, "job", rank)) for rank in range(4)]
+
+    def old(self):
+        return 4, [(rank, self.first + rank, 19) for rank in range(4)]
+
+
+@pytest.mark.parametrize("ending", ["train", "die"])
+def test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts(tmp_path, ending):
+    """Four ranks are killed. Two start again under the run ID and log a scalar before their first training step, and the
+    server is started again twice before that step. The status names the two alone throughout, with no step and no
+    incident, and the old pair's beat files, read again at each start, bring no rank back. `train`: the two train and
+    close, and the run is finished. `die`: they stop beating before any step, and the run is stalled for the two alone:
+    a scalar row is no training step."""
+    job, interval = JobOfFour(tmp_path), 15 if ending == "train" else 1
+    for rank in range(4):
+        beat(job.folder, "job", attempt=job.first + rank, rank=rank, interval=interval)
+    with job.serve("--start-seconds", "60") as server:
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        job.manifest(2)
+        for rank in range(2):
+            beat(job.folder, "job", attempt=second + rank, n=2, rank=rank, interval=interval)
+            job.scalar(rank, second + rank)
+        waiting = ("active", 2, [(0, second, None, "starting"), (1, second + 1, None, "starting")], [])
+        assert until(lambda: records(server)["bytes_stored"] == sum(job.path(rank).stat().st_size for rank in range(4)))
+        assert until(lambda: job.said() == waiting), job.said()
+        stop(server)
+    for last in (False, True):
+        with job.serve("--start-seconds", "60") as server:
+            assert until(lambda: records(server)["caught_up"] == 4)
+            for rank in range(2):
+                beat(job.folder, "job", attempt=second + rank, n=3 + last, rank=rank, interval=interval)
+            assert until(lambda: job.said() == waiting), job.said()
+            assert job.steps() == [20] * 4
+            if not last:
+                stop(server)
+                continue
+            if ending == "die":
+                assert until(lambda: job.said()[0] == "stalled", 40), job.said()
+                assert job.said() == ("stalled", 2, [(0, second, None, "lost"), (1, second + 1, None, "lost")], [("job_stalled", [0, 1])])
+                assert job.steps() == [20] * 4
+                return
+            for rank in range(2):
+                job.add(rank, lines("job", range(20, 40), rank=rank, attempt=second + rank))
+            assert until(lambda: job.members() == (2, [(0, second, 39), (1, second + 1, 39)])), job.said()
+            for rank in range(2):
+                job.close(rank, second + rank)
+            done = ("finished", 2, [(0, second, 39, "finished"), (1, second + 1, 39, "finished")], [])
+            assert until(lambda: job.said() == done), job.said()
+            assert job.steps() == [40, 40, 20, 20]
+            stop(server)
+    assert job.said() == done
+    with job.serve("--start-seconds", "60") as server:
+        assert until(lambda: records(server)["caught_up"] == 4)
+        time.sleep(1)
+        assert job.said() == done
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["no_restart", "restart"])
+def test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them(tmp_path, restart):
+    """Four ranks are killed and started again: each beats under a new attempt and dies before its first step. Two ranks
+    are then started again, train and close, with the server started again in between or not. The four are judged while
+    they are the newest job; the two finish the run, and the old pair owes it nothing."""
+    job = JobOfFour(tmp_path)
+    for rank in range(4):
+        beat(job.folder, "job", attempt=job.first + rank, rank=rank, interval=1)
+    server = job.serve("--start-seconds", "4")
+    try:
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        for rank in range(4):
+            beat(job.folder, "job", attempt=second + rank, n=2, rank=rank, interval=1)
+        assert until(lambda: job.members() == (4, [(rank, second + rank, None) for rank in range(4)])), job.said()
+        if restart:
+            stop(server)
+            server = job.serve("--start-seconds", "4")
+            assert until(lambda: records(server)["caught_up"] == 4)
+            assert job.members() == (4, [(rank, second + rank, None) for rank in range(4)])
+        third = int(time.time() * 1000)
+        job.manifest(2)
+        for rank in range(2):
+            beat(job.folder, "job", attempt=third + rank, n=3, rank=rank, interval=1)
+        # A session beats before it writes its first row.
+        assert until(lambda: job.members()[1][:2] == [(0, third, None), (1, third + 1, None)]), job.said()
+        for rank in range(2):
+            job.add(rank, lines("job", range(20, 40), rank=rank, attempt=third + rank))
+        assert until(lambda: job.members() == (2, [(0, third, 39), (1, third + 1, 39)])), job.said()
+        for rank in range(2):
+            job.close(rank, third + rank)
+        done = ("finished", 2, [(0, third, 39, "finished"), (1, third + 1, 39, "finished")], [])
+        assert until(lambda: job.said() == done), job.said()
+        time.sleep(3)  # past --silent-seconds: a rank still owed a step would be called lost by now
+        assert job.said() == done
+        assert job.steps() == [40, 40, 20, 20]
+    finally:
+        server.__exit__()
+
+
+def test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts(tmp_path):
+    """The same four ranks killed and two started again with a scalar before their first step, sent with
+    `python -m tensorquill send` to a server that is started again twice before that step. A sender that has ended
+    leaves no stream, so the two may read lost between sends: what is held is who is judged, that no step is counted
+    and that no incident names the old pair, then the finished run."""
+    job = JobOfFour(tmp_path)
+
+    def others_named():
+        return [kind for kind, named in job.said()[3] if set(named) - {0, 1}]
+
+    with job.serve("--start-seconds", "60", folder=False) as server:
+        job.send(server)
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        job.manifest(2)
+        for rank in range(2):
+            job.scalar(rank, second + rank)
+        job.send(server)
+        waiting = (2, [(0, second, None), (1, second + 1, None)])
+        assert until(lambda: job.members() == waiting), job.said()
+        stop(server)
+    for last in (False, True):
+        with job.serve("--start-seconds", "60", folder=False) as server:
+            job.send(server)
+            time.sleep(1)
+            assert job.members() == waiting
+            assert others_named() == []
+            assert job.steps() == [20] * 4
+            if not last:
+                stop(server)
+                continue
+            for rank in range(2):
+                job.add(rank, lines("job", range(20, 40), rank=rank, attempt=second + rank))
+                job.close(rank, second + rank)
+            job.send(server)
+            done = ("finished", 2, [(0, second, 39, "finished"), (1, second + 1, 39, "finished")], [])
+            assert until(lambda: job.said() == done), job.said()
+            assert job.steps() == [40, 40, 20, 20]
+            stop(server)
+    assert job.said() == done
+
+
+def beat_only_then_two_sent(tmp_path, restart, ranks):
+    """The four killed ranks are started again as the SDK's heartbeat alone, each naming a new attempt, with no stream
+    and no batch, and die. Two ranks then train and close, sent with `python -m tensorquill send`, with the server
+    started again in between or not. `ranks`: whose files that last send holds, every file of the folder when None."""
+    from tensorquill import flight
+
+    job = JobOfFour(tmp_path)
+    server = job.serve("--start-seconds", "4", folder=False)
+    beats = []
+    try:
+        job.send(server)
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        for rank in range(4):
+            made = flight.Heartbeat(server.endpoint, "job", rank, interval=1.0, stack_seconds=None)
+            made.attempt = second + rank
+            beats.append(made)
+        assert until(lambda: all(made.sent for made in beats))
+        assert until(lambda: job.members() == (4, [(rank, second + rank, None) for rank in range(4)])), job.said()
+        while beats:
+            beats.pop().close()
+        if restart:
+            stop(server)
+            server = job.serve("--start-seconds", "4", folder=False)
+            assert until(lambda: status(job.store, "job")["server_running"])
+            assert job.members() == (4, [(rank, second + rank, None) for rank in range(4)])
+        third = int(time.time() * 1000)
+        job.manifest(2)
+        for rank in range(2):
+            made = flight.Heartbeat(server.endpoint, "job", rank, interval=1.0, stack_seconds=None)
+            made.attempt = third + rank
+            beats.append(made)
+        # A session's heartbeat names its attempt before its stream opens.
+        assert until(lambda: job.members()[1][:2] == [(0, third, None), (1, third + 1, None)]), job.said()
+        for rank in range(2):
+            job.add(rank, lines("job", range(20, 40), rank=rank, attempt=third + rank))
+            job.close(rank, third + rank)
+        job.send(server, ranks=ranks)
+        while beats:
+            beats.pop().close()
+        done = ("finished", 2, [(0, third, 39, "finished"), (1, third + 1, 39, "finished")], [])
+        assert until(lambda: job.said() == done), job.said()
+        time.sleep(3)  # past --silent-seconds, as above
+        assert job.said() == done
+        assert job.steps() == [40, 40, 20, 20]
+    finally:
+        for made in beats:
+            made.close()
+        server.__exit__()
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["no_restart", "restart"])
+def test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them(tmp_path, restart):
+    """This sends the two ranks' files and not the whole folder: the old pair's files are not sent again."""
+    beat_only_then_two_sent(tmp_path, restart, ranks=(0, 1))
