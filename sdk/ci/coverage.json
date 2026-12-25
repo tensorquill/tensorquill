@@ -16955,7 +16955,15 @@
       "tests/test_single_run_report.py::test_the_guidance_inside_the_report_passes_the_sanitizer",
       "tests/test_single_run_report.py::test_the_seal_is_the_same_under_any_key_order_and_after_re_rendering_and_no_number_is_left_non_finite",
       "tests/test_traincheck_names_listed_once.py::test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_line_do[one_summary]",
-      "tests/test_traincheck_names_listed_once.py::test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_line_do[two_summaries]"
+      "tests/test_traincheck_names_listed_once.py::test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_line_do[two_summaries]",
+      "tests/test_traincheck_names_listed_once.py::test_a_count_with_no_names_listed_says_at_least_the_count_more_for_several_summaries[one_summary_as_before]",
+      "tests/test_traincheck_names_listed_once.py::test_a_count_with_no_names_listed_says_at_least_the_count_more_for_several_summaries[two_summaries]",
+      "tests/test_traincheck_names_listed_once.py::test_a_name_listed_in_two_traces_is_given_from_its_first_step_in_either_to_its_last",
+      "tests/test_traincheck_names_listed_once.py::test_a_name_whose_later_violation_was_not_kept_is_given_with_the_steps_kept_and_the_line_says_so",
+      "tests/test_traincheck_names_listed_once.py::test_four_traces_whose_kept_entries_name_three_invariants_say_at_least_one_more",
+      "tests/test_traincheck_names_listed_once.py::test_two_traces_that_list_the_same_five_names_list_each_name_once_and_at_least_the_rest",
+      "tests/test_traincheck_names_listed_once.py::test_two_traces_that_list_the_same_four_names_list_each_once_and_at_least_the_rest",
+      "tests/test_traincheck_names_listed_once.py::test_two_traces_with_different_names_list_each_and_at_least_the_rest"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

@@ -34,6 +34,7 @@ from . import evidence_replica as _ev_replica
 from . import evidence_whole as _ev_whole
 from . import evidence_all_ranks as _ev_all_ranks
 from . import evidence_rank as _ev_rank
+from . import invariants as _invariants
 
 
 def stopped_stacks_line(found: Mapping[str, Any] | None) -> str | None:
@@ -707,21 +708,38 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
     if kind in ("job_stalled", "rank_silent"):
         return _describe_stream(incident)
     if kind == "traincheck_violation":
-        shown = incident["violations"][:3]
-        names = "; ".join(
-            f"{v['display_name']}" + (f" (steps {v['first_step']}-{v['last_step']})" if v.get("first_step") is not None else "")
-            for v in shown
-        )
-        more = incident["distinct_invariants_violated"] - len(shown)
         files = incident.get("source")
-        several = isinstance(files, list) and len(files) > 1
+        several = _invariants._from_several(incident)
+        if several:
+            named: dict[str, list[Mapping[str, Any]]] = {}
+            for v in incident["violations"]:
+                named.setdefault(v["display_name"], []).append(v)
+            parts = []
+            for name, listed in list(named.items())[:3]:
+                firsts = [v["first_step"] for v in listed if v.get("first_step") is not None]
+                lasts = [v["last_step"] for v in listed if v.get("last_step") is not None]
+                parts.append(name + (f" (steps {min(firsts)}-{max(lasts, default=None)})" if firsts else ""))
+            names = "; ".join(parts)
+            more = incident["distinct_invariants_violated"] - len(parts)
+            tail = f"; and at least {more} more" if more > 0 else ""
+            if not _invariants._lists_every_violation(incident):
+                tail += (". The steps given are those of the violations the incident keeps; a violation it does not keep"
+                         " may be earlier or later")
+        else:
+            shown = incident["violations"][:3]
+            names = "; ".join(
+                f"{v['display_name']}" + (f" (steps {v['first_step']}-{v['last_step']})" if v.get("first_step") is not None else "")
+                for v in shown
+            )
+            more = incident["distinct_invariants_violated"] - len(shown)
+            tail = f"; and {more} more" if more > 0 else ""
         return (
             (f"TrainCheck's summaries of {len(files)} traces list at least " if several else "TrainCheck reports ")
             + f"{incident['distinct_invariants_violated']} violated invariant"
             f"{'s' if incident['distinct_invariants_violated'] != 1 else ''}"
             f"{' (an invariant named in several traces is counted once)' if several else ''}"
             f", the first at its step {incident['step']}: "
-            f"{names}{f'; and {more} more' if more > 0 else ''}. TrainCheck counts its own iterations, which match"
+            f"{names}{tail}. TrainCheck counts its own iterations, which match"
             " TensorQuill's steps only without gradient accumulation"
         )
     if kind in ("collective_hang", "collective_desync"):
