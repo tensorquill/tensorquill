@@ -138,6 +138,32 @@
      "limit": "ten"
     }
    }
+  },
+  {
+   "jsonrpc": "2.0",
+   "id": 14,
+   "method": "tools/call",
+   "params": {
+    "name": "get_series",
+    "arguments": {
+     "name": "loss",
+     "start": 30,
+     "end": 50,
+     "attempt": 1
+    }
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "id": 15,
+   "method": "tools/call",
+   "params": {
+    "name": "get_series",
+    "arguments": {
+     "name": "loss",
+     "attempt": 99
+    }
+   }
   }
  ],
  "replies": [
@@ -258,7 +284,7 @@
        "readOnlyHint": true,
        "title": "Get a series"
       },
-      "description": "The recorded values of one layer (module: mean, std, abs_max, zero_frac), parameter (grad_norm, update_rms, weight_norm), MoE router (diversity, largest share and expert, experts with no tokens; `expert` adds that expert's share; token_entropy, token_entropy_share, max_abs_logit and z_loss where the capture recorded the router's token entropy and logit statistics, which routing_entropy_collapse judges), logged scalar (such as the loss, grad_norm, lr or microbatches, how many microbatches each update covered), captured batch data metric (kind='data': input_tokens, pad_tokens, non_pad_tokens, loss_tokens, loss_frac, counted_loss_frac, min_loss_tokens, max_loss_tokens, min_loss_frac, max_loss_frac and zero_loss_batches), or, from the probe, its language-model head (kind head: norm, mean, log_z, gap, gap_relative, positions) or an attention module (kind attention: entropy_share, the mean of its heads' finite shares; max_logit; heads; the rows counted) over a step range. A name that is also a layer's is the layer unless kind says otherwise, and the answer's `also` says so. At most `max_points` points come back (default 200): a longer range is thinned to every nth recorded step, with the stride reported, and `over_range` gives the minimum, maximum (with their steps) and median over every recorded step in the range, so a one-step spike is not lost. Narrow `start` and `end` to see each step. Numbers have six significant digits; a NaN or Inf is the string \"nan\", \"inf\" or \"-inf\". An integer too large for a float is shown as recorded and counted in `over_range` as `too_large_for_a_float`, out of its minimum, maximum and median. A router's series from compact evidence that left steps out says under `compact` which steps it covers. A rank's records that hold more than one run ID are refused with the IDs, as list_incidents refuses them: a series is of one run. A router's series carries `moe_source` and `moe_source_words` where the capture said how it read the routing: \"the dispatched assignments\" only when `point` is dispatched. A sharded parameter's own values on a rank are its slice's; `whole` gives the whole parameter's from the ranks of a run folder in a store or of a folder of records files every rank writes to, per replica group, and names each step where a rank's slice was missing and why, with no value made from fewer ranks.",
+      "description": "The recorded values of one layer (module: mean, std, abs_max, zero_frac), parameter (grad_norm, update_rms, weight_norm), MoE router (diversity, largest share and expert, experts with no tokens; `expert` adds that expert's share; token_entropy, token_entropy_share, max_abs_logit and z_loss where the capture recorded the router's token entropy and logit statistics, which routing_entropy_collapse judges), logged scalar (such as the loss, grad_norm, lr or microbatches, how many microbatches each update covered), captured batch data metric (kind='data': input_tokens, pad_tokens, non_pad_tokens, loss_tokens, loss_frac, counted_loss_frac, min_loss_tokens, max_loss_tokens, min_loss_frac, max_loss_frac and zero_loss_batches), or, from the probe, its language-model head (kind head: norm, mean, log_z, gap, gap_relative, positions) or an attention module (kind attention: entropy_share, the mean of its heads' finite shares; max_logit; heads; the rows counted) over a step range. A name that is also a layer's is the layer unless kind says otherwise, and the answer's `also` says so. At most `max_points` points come back (default 200): a longer range is thinned to every nth recorded step, with the stride reported, and `over_range` gives the minimum, maximum (with their steps) and median over every recorded step in the range, so a one-step spike is not lost. Narrow `start` and `end` to see each step. Numbers have six significant digits; a NaN or Inf is the string \"nan\", \"inf\" or \"-inf\". An integer too large for a float is shown as recorded and counted in `over_range` as `too_large_for_a_float`, out of its minimum, maximum and median. A router's series from compact evidence that left steps out says under `compact` which steps it covers. A rank's records that hold more than one run ID are refused with the IDs, as list_incidents refuses them: a series is of one run. A router's series carries `moe_source` and `moe_source_words` where the capture said how it read the routing: \"the dispatched assignments\" only when `point` is dispatched. A sharded parameter's own values on a rank are its slice's; `whole` gives the whole parameter's from the ranks of a run folder in a store or of a folder of records files every rank writes to, per replica group, and names each step where a rank's slice was missing and why, with no value made from fewer ranks. Without `attempt` a series is the run as it stands, which leaves out what an earlier attempt wrote from the step a job was started again from; pass `attempt` with an attempt's number (an incident's `batch.attempt` gives it, where the incident has a `batch`) for that attempt's own rows, those a later attempt rolled back included, with at most 16 of the rank's attempts listed in order, the oldest and the newest among them.",
       "inputSchema": {
        "properties": {
         "name": {
@@ -309,6 +335,11 @@
         "whole": {
          "type": "boolean",
          "description": "For a sharded parameter, or grad_norm for the whole model's total, of a run folder in a store or a folder of records files every rank writes to: the whole values combined from every rank's slices, with each rank's own and the steps where one was not made, and why."
+        },
+        "attempt": {
+         "type": "integer",
+         "minimum": 0,
+         "description": "One attempt of the rank, by its number: only the rows that attempt wrote, also those a later attempt rolled back, with the rank's attempts in order under `attempts`. An attempt the rank does not have is refused. Default: the run as it stands."
         }
        },
        "required": [
@@ -518,7 +549,7 @@
    "result": {
     "content": [
      {
-      "text": "get_series takes no argument named 'layer'. It takes: name, kind, stat, expert, start, end, max_points, rank, whole.",
+      "text": "get_series takes no argument named 'layer'. It takes: name, kind, stat, expert, start, end, max_points, rank, whole, attempt.",
       "type": "text"
      }
     ],
@@ -545,6 +576,32 @@
     "content": [
      {
       "text": "`limit` must be a whole number, not 'ten'.",
+      "type": "text"
+     }
+    ],
+    "isError": true
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "id": 14,
+   "result": {
+    "content": [
+     {
+      "text": "{\"name\":\"loss\",\"kind\":\"scalar\",\"records\":\"<FIXTURE>/wire.rank0.jsonl\",\"rank\":0,\"recorded\":{\"first_step\":0,\"last_step\":79,\"steps\":80},\"range\":{\"start\":30,\"end\":50,\"steps\":21},\"stride\":1,\"points\":21,\"steps\":[30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50],\"values\":{\"value\":[2.08367,2.02871,1.96024,1.91048,1.90282,1.94086,2.00672,2.06942,2.09946,2.08273,2.02709,1.95871,1.90974,1.90323,1.94223,2.0084,2.07062,2.09962,2.08178,2.02547,1.95718]},\"over_range\":{\"value\":{\"recorded\":21,\"min\":1.90282,\"min_step\":34,\"max\":2.09962,\"max_step\":47,\"median\":2.0084,\"first\":2.08367,\"last\":1.95718}},\"attempt\":1,\"attempts\":[{\"attempt\":1,\"first_step\":0,\"last_step\":79,\"status\":\"active\"}],\"attempt_order\":\"first_seen\",\"attempt_note\":\"This series is attempt 1's own rows as written, every one read here, in step order; no row of another attempt is in it.\"}",
+      "type": "text"
+     }
+    ],
+    "isError": false
+   }
+  },
+  {
+   "jsonrpc": "2.0",
+   "id": 15,
+   "result": {
+    "content": [
+     {
+      "text": "rank 0 has no attempt 99 in <FIXTURE>/wire.rank0.jsonl. Its attempts, in the order they were written in, are 1 (active). No other attempt is read in its place.",
       "type": "text"
      }
     ],

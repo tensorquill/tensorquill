@@ -106,7 +106,7 @@ def test_call_tool_answers_each_call_of_the_fixture_as_written():
     """In process: the same function the server calls for `tools/call`, with the same request id."""
     source = mcp_server.Source(CAPTURE)
     calls = [(request, reply) for request, reply in zip(WIRE["requests"], WIRE["replies"]) if request["method"] == "tools/call"]
-    assert len(calls) == 11
+    assert len(calls) == 13
     for request, reply in calls:
         assert not differences(reply, mcp_server.call_tool(source, request["id"], request["params"])), request
 

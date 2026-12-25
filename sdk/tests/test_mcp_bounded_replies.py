@@ -779,3 +779,48 @@ def test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name(tm
     for name in ("path", "file", "folder", "records", "runs_folder", "bogus", ""):
         reply, answer = ask(source, tool, {name: str(tmp_path)})
         assert answer is None and f"{tool} takes no argument named {name!r}" in reply["result"]["content"][0]["text"]
+
+
+def _attempts_written(folder: Path) -> tuple[Path, list[int]]:
+    """40 attempts of one rank, each resumed 5 steps before the last one wrote (steps 10 * i to 10 * i + 14), the last
+    of them also writing steps 400 to 899 twice each: 500 steps written again in one attempt."""
+    numbers = [1_767_000_000_000 + 7 * i for i in range(40)]
+    rows = []
+    for i, attempt in enumerate(numbers):
+        steps = range(10 * i, 10 * i + 15) if i < 39 else range(390, 900)
+        for step in steps:
+            for _ in range(2 if i == 39 and step >= 400 else 1):
+                rows.append({"schema_version": 1, "run_id": "r", "rank": 0, "attempt": attempt, "step": step,
+                             "scalars": {"loss": float(i)}})
+    path = folder / "many.rank0.jsonl"
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path, numbers
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_one_attempt_of_forty_with_500_steps_written_again_and_an_absent_one_hold_to_the_cap(tmp_path, margin):
+    path, numbers = _attempts_written(tmp_path)
+    source = mcp_server.Source(path)
+    for request_id in (1, "x" * 5000, ROCKET * 3000, "x" * 40_000):
+        for attempt in (numbers[-1], numbers[20]):
+            reply, answer = ask(source, "get_series", {"name": "loss", "attempt": attempt, "max_points": 1000},
+                                request_id, margin)
+            assert wire(reply, margin) <= CAP and answer["attempt"] == attempt
+            assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == 24
+            assert attempt in [span["attempt"] for span in answer["attempts"]]
+            assert answer["points"] == len(answer["steps"]) == len(answer["values"]["value"])
+        assert (f"`attempts` lists 16 of the rank's 40 attempts; the others lie 13 between attempts {numbers[6]} and"
+                f" {numbers[20]} and 11 between attempts {numbers[20]} and {numbers[32]}.") in answer["attempt_note"]
+        assert answer["attempts"][:7] == [{"attempt": numbers[i], "first_step": 10 * i, "last_step": 10 * i + 14,
+                                          "status": "superseded_from_step", "superseded_from_step": 10 * i + 10,
+                                          "superseded_rows": 5} for i in range(7)]
+        reply, answer = ask(source, "get_series", {"name": "loss", "attempt": numbers[-1], "start": 400, "end": 899},
+                            request_id, margin)
+        assert wire(reply, margin) <= CAP
+        assert answer["occurrences"] == [{"step": step, "points": 2} for step in range(400, 420)]
+        assert answer["occurrences_omitted"] == 480
+        reply, answer = ask(source, "get_series", {"name": "loss", "attempt": 99}, request_id, margin)
+        text = reply["result"]["content"][0]["text"]
+        assert answer is None and wire(reply, margin) <= CAP and text.startswith("rank 0 has no attempt 99")
+        assert (f"{numbers[7]} (superseded from step 80), then 24 not listed, {numbers[32]} (superseded from step 330),"
+                in text) and text.endswith(f"{numbers[-1]} (active). No other attempt is read in its place.")

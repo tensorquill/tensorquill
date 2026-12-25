@@ -518,6 +518,128 @@ def _by_rank(rows: list[tuple[int, Mapping[str, Any]]], column: str) -> dict[str
             for rank in ranks}
 
 
+ATTEMPTS_LISTED = 16
+OCCURRENCES_LISTED = 20
+
+
+def _listed_attempts(spans: list[dict[str, Any]], attempt: int) -> tuple[list[int], int]:
+    """The places in `spans` of at most `ATTEMPTS_LISTED` of a rank's attempts, in their order, the oldest and the
+    newest kept and `attempt` always among them, and how many were left out."""
+    if len(spans) <= ATTEMPTS_LISTED:
+        return list(range(len(spans))), 0
+    keep = set(range(ATTEMPTS_LISTED // 2 - 1)) | set(range(len(spans) - ATTEMPTS_LISTED // 2, len(spans)))
+    keep.add(next(i for i, span in enumerate(spans) if span["attempt"] == attempt))
+    if len(keep) < ATTEMPTS_LISTED:
+        keep.add(ATTEMPTS_LISTED // 2 - 1)
+    return sorted(keep), len(spans) - len(keep)
+
+
+def _gaps(spans: list[dict[str, Any]], places: list[int]) -> list[tuple[int, Any, Any]]:
+    """Each run of attempts left out of a list: how many, and the listed attempts before and after it."""
+    return [(after - before - 1, spans[before]["attempt"], spans[after]["attempt"])
+            for before, after in zip(places, places[1:]) if after - before > 1]
+
+
+def _gaps_said(gaps: list[tuple[int, Any, Any]]) -> str:
+    return " and ".join(f"{n} between attempts {before} and {after}" for n, before, after in gaps)
+
+
+def _attempts_said(spans: list[dict[str, Any]]) -> str:
+    places, _ = _listed_attempts(spans, spans[-1]["attempt"])
+    said = []
+    for at, place in enumerate(places):
+        if at and place - places[at - 1] > 1:
+            said.append(f"then {place - places[at - 1] - 1} not listed")
+        span = spans[place]
+        said.append(f"{span['attempt']} ("
+                    + ("active" if span["status"] == "active" else f"superseded from step {span['superseded_from_step']}")
+                    + ")")
+    return ", ".join(said)
+
+
+def _one_attempt(source: Source, held: tuple[Any, ...], attempt: int) -> tuple[tuple[Any, ...], dict[str, Any]]:
+    """The records `get_series` reads for `attempt=`: that attempt's own training rows, every one read before the
+    rollbacks were resolved, in step order with a step's rows in the order written, its scalar-only rows in the order
+    logged (`seq`), and the names every attempt of the rank carries; with what the reply says of it. An attempt the
+    rank does not have is refused with the attempts it has, and nothing is read in its place."""
+    origin = held[2]
+    history = source.attempt_history(held[0])
+    span = next((span for span in history["spans"] if span["attempt"] == attempt), None)
+    if span is None:
+        raise ToolError(f"rank {origin['rank']} has no attempt {attempt} in {origin['records']}. Its attempts, in the"
+                        f" order {_order_said(history['order'])}, are {_attempts_said(history['spans'])}. No other"
+                        " attempt is read in its place.")
+    training = sorted(history["training"].get(attempt, []), key=lambda r: int(r["step"]))
+    scalar_only = sorted(history["scalar_only"].get(attempt, []), key=lambda r: int(r["seq"]))
+    return (training, history["names"], origin, scalar_only), {"span": span, "history": history}
+
+
+def _in_logged_order(training: list[dict[str, Any]], scalar_only: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """One attempt's training rows and scalar-only rows as one list in step order: at a step, its training rows in the
+    order written, then its scalar-only rows in the order logged, so every row of a logged scalar is a point."""
+    return sorted([*training, *scalar_only], key=lambda r: (int(r["step"]), 0 if r.get("seq") is None else 1))
+
+
+def _order_said(order: str) -> str:
+    return {"first_seen": "they were written in", "numeric_then_first_seen": "the store recorded, the older by number",
+            "numeric": "of their numbers"}.get(order, order)
+
+
+def _attempt_keys(chosen: Mapping[str, Any], attempt: int, kind: str, inside: list[tuple[int, dict[str, Any]]],
+                  origin: Mapping[str, Any]) -> dict[str, Any]:
+    """What a reply for `attempt=` adds: the attempt asked, the rank's attempts in order (`_listed_attempts`), how
+    that order was set, the steps of the range at which this series has more than one point, and the words for all
+    of it. The points counted are this reply's range before any thinning.
+
+    The attempt asked is echoed so that a follow-up call built from a reply that named an attempt names the same
+    attempt: a later change that hands back calls from a series (a lookup of the exact steps a thinned series left
+    out, say) copies `attempt` into each of them, and never lets one fall back to the run as it stands."""
+    history, span = chosen["history"], chosen["span"]
+    spans = history["spans"]
+    places, left = _listed_attempts(spans, attempt)
+    store = history["order"] != "first_seen" or Path(str(origin.get("records"))).is_dir()
+    points: dict[int, int] = {}
+    for step, _ in inside:
+        points[step] = points.get(step, 0) + 1
+    repeated = [{"step": step, "points": n} for step, n in points.items() if n > 1]
+    words = (f"This series is attempt {attempt}'s own rows as {'stored' if store else 'written'}, every one read here,"
+             " in step order; no row of another attempt is in it.")
+    if span["status"] != "active":
+        cut = span["superseded_from_step"]
+        later = sum(1 for step, _ in inside if step >= cut)
+        words += (f" A later attempt resumed from step {cut}: {later} of the {len(inside)} points of this series in"
+                  f" the range lie from step {cut} on and are history that training rolled back, which a reply without"
+                  " `attempt` does not give.")
+    if repeated:
+        words += (" Where this attempt has more than one point of this series at a step (`occurrences`), they are its"
+                  " rows in the order written, a logged value's in the order logged.")
+    if left:
+        words += (f" `attempts` lists {len(places)} of the rank's {len(spans)} attempts; the others lie"
+                  f" {_gaps_said(_gaps(spans, places))}.")
+    if store:
+        words += (" The store keeps an attempt's training row only when its step is above the last it kept for that"
+                  " attempt, so a training step written again is not stored and cannot be read here; a logged value"
+                  " is kept by its sequence number.")
+    if history["order"] == "numeric":
+        words += (" The store has no readable record of the order its attempts arrived in, so they are ordered by"
+                  " number, a start time on the training host's clock, which need not be the order they ran in.")
+    elif history["order"] == "numeric_then_first_seen":
+        words += " Attempts stored before the store recorded their order are ordered by number."
+    if kind == "router":
+        words += (" A router's overloaded and dead flags are the detectors', judged on the run as it stands, and are"
+                  " not given for one attempt.")
+    out: dict[str, Any] = {"attempt": attempt, "attempts": [dict(spans[place]) for place in places]}
+    if left:
+        out["attempts_omitted"] = left
+    out["attempt_order"] = history["order"]
+    if repeated:
+        out["occurrences"] = repeated[:OCCURRENCES_LISTED]
+        if len(repeated) > OCCURRENCES_LISTED:
+            out["occurrences_omitted"] = len(repeated) - OCCURRENCES_LISTED
+    out["attempt_note"] = words
+    return out
+
+
 def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dict[str, Any]], bool] = lambda _: True) -> dict[str, Any]:
     """One series over a step range, as the tool answers it. A reply that `fits` refuses is shown again with
     twice the stride until it fits or holds one point; what does not depend on the stride (the range's summary
@@ -547,13 +669,23 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
     whole = arguments.get("whole", False)
     if not isinstance(whole, bool):
         raise ToolError("`whole` must be true or false.")
+    attempt = _integer(arguments, "attempt", minimum=0)
+    if whole and attempt is not None:
+        raise ToolError("`attempt` is not taken with `whole`: whole values are combined from every rank's records as"
+                        " the run stands. Leave out one of them.")
     if whole:
         return _whole_series(source, name, kind, stat, start, end, max_points, fits)
 
-    held = source.rank_records(rank)
+    held = source.rank_records(rank) if attempt is None else source.rank_records(rank, history=True)
     index = _index_of(source, held)
+    chosen: dict[str, Any] | None = None
+    if held is not None and attempt is not None:
+        held, chosen = _one_attempt(source, held, attempt)
     refusals: dict[str, dict[str, Any]] = {}
-    if held is not None and (kind or "router") == "router" and name in held[1]["router"]:
+    if chosen is not None and (kind or "router") == "router" and name in held[1]["router"]:
+        refusing, refusals = routers_refused(held[0])
+        held = (refusing, *held[1:])
+    elif held is not None and (kind or "router") == "router" and name in held[1]["router"]:
         refused_here = index.refused if index is not None else None
         if refused_here is None:
             refused_here = routers_refused(held[0])
@@ -573,6 +705,12 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
                 "this all-ranks evidence file has no step records, and its run folder is not on this machine:"
                 " start the server on the run folder (runs/<run_id>), or with --records, to read series."
             )
+        if attempt is not None:
+            raise ToolError(
+                f"`attempt` reads one attempt's step records, and the evidence file {source.path} has none beside it:"
+                " its samples are of the run as it stands, so none is given in their place. Start the server on the"
+                " .jsonl capture or the run folder, or with --records, to read an attempt."
+            )
         evidence, names, origin = opened["evidence"], _sample_names(opened["evidence"]), {"records": None}
         omits = _compact._omits(evidence) is not None
         what = (
@@ -591,7 +729,7 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
     else:
         records, names, origin, scalar_only = held
         what = f"rank {origin['rank']}'s step records"
-        if (kind or "router") == "router" and name in names["router"]:
+        if chosen is None and (kind or "router") == "router" and name in names["router"]:
             path_kind, path, _ = source.locate()
             if path_kind == "capture":
                 evidence = source.capture_evidence(path, origin["rank"])
@@ -644,12 +782,15 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
         series = _kept_series(index, (kind, name, expert, "samples"), (judged.get("samples"),), from_samples, expert)
     else:
         def from_records() -> list[tuple[int, dict[str, Any]]]:
+            if chosen is not None and kind == "scalar":
+                return _rows(kind, name, _in_logged_order(records, scalar_only), expert)
             made = _rows(kind, name, records if held is not None else (), expert)
             if kind == "scalar" and held is not None and scalar_only:
                 made = _merged_scalar_rows(name, made, records, scalar_only)
             return made
 
-        series = _kept_series(index, (kind, name, expert, "records"), (), from_records, expert)
+        series = _kept_series(index, (kind, name, expert, "records") + ((attempt,) if chosen is not None else ()), (),
+                              from_records, expert)
         if window is not None and kind == "router":
             plain, flags = series, window
 
@@ -666,6 +807,13 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
                 f" {_compact.describe(window)}."
             )
     rows = series.rows
+    if not rows and chosen is not None:
+        span = chosen["span"]
+        wrote = ("it wrote no training row" if span["first_step"] is None else
+                 f"its training rows run from step {span['first_step']} to step {span['last_step']}")
+        raise ToolError(f"attempt {attempt} of rank {origin['rank']} holds no value of the {_word(kind)} {name!r}:"
+                        f" {wrote}. No other attempt is read in its place; leave out `attempt` for the run as it"
+                        " stands.")
     if not rows:
         refused = _router_refused(name, refusals, evidence) if kind == "router" else None
         raise ToolError(f"no step carries values for the {_word(kind)} {name!r} yet."
@@ -700,12 +848,12 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
         tail["experts_are_numbered_from"] = 1
         if (refused := _router_refused(name, refusals, evidence)) is not None:
             tail["refused"] = refused
-        facts = index.routers.get(name) if index is not None else None
+        facts = index.routers.get(name) if index is not None and chosen is None else None
         if facts is None:
             facts = (next((r["moe_source"] for r in (records if held is not None else ())
                            if isinstance(r.get("moe_source"), Mapping) and name in r["moe_source"]), None),
                      _entropy_scoring(records if held is not None else (), name))
-            if index is not None:
+            if index is not None and chosen is None:
                 index.routers[name] = facts
         said, scoring = facts
         tail.update(_routing(said if said is not None else (evidence or {}).get("moe_source"), [name]))
@@ -714,6 +862,8 @@ def get_series(source: Source, arguments: Mapping[str, Any], fits: Callable[[dic
         flagged = [step for step, point in inside if point.get("overloaded") or point.get("dead")]
         if flagged:
             tail["first_flagged_step"] = flagged[0]
+    if chosen is not None:
+        tail.update(_attempt_keys(chosen, attempt, kind, inside, origin))
     if compact_note is not None:
         tail["compact"] = compact_note
     if other_note is not None:

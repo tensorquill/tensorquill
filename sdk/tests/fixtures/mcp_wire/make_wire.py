@@ -65,6 +65,8 @@ REQUESTS = [
     call("get_series", name="loss", layer=3),  # an unknown argument
     call("get_series", name="loss", max_points="many"),  # an argument of the wrong type
     call("list_incidents", limit="ten"),  # the same, on another tool
+    call("get_series", name="loss", start=30, end=50, attempt=1),  # one attempt's own rows
+    call("get_series", name="loss", attempt=99),  # an attempt the capture does not have
 ]
 
 

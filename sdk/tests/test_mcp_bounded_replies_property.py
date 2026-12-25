@@ -2,7 +2,9 @@
 labels, URLs, paths, text outside ASCII, quotes and NUL): three properties, one for each thing held, so that a fault
 in one is not reported by another.
 
-- the whole reply line of any call fits `MAX_ANSWER_BYTES` with its newline and margin, and an error is short;
+- the whole reply line of any call fits `MAX_ANSWER_BYTES` with its newline and margin, and an error is short; a
+  series of one attempt is asked of a records file of 600 attempts, and one the file has of a name it holds is given,
+  not refused, with 16 of the attempts listed and the count of the others;
 - the incidents a list shows in the evidence's order are the first ones of the evidence, each with its own id, with
   the exact count of those left out, none leaves while more than eight checks not made are listed, and the evidence
   read is unchanged;
@@ -48,6 +50,31 @@ def stored(draw):
             "not_checked": [{"check": "replica_drift", "reason": draw(TEXT)} for _ in range(draw(st.integers(0, 30)))]}
 
 
+FIRST = 1_767_000_000_000
+# Logged under each of these names: a series of every one exists in each attempt but the last, at every step it wrote.
+SERIES_NAMES = ["loss", "w" * 300 + " " + SIGNED, PRIVATE + " \U0001F680" * 40, "é" * 50 + ' "\\']
+ATTEMPTS = 600
+
+
+def records(attempts):
+    """A rank's records file of `attempts` attempts, each resumed one step before the last one wrote, so every one but
+    the newest is rolled back from a step; the newest writes 300 steps twice and logs each name twice at its first."""
+    lines = []
+    for i in range(attempts):
+        newest = i == attempts - 1
+        for step in range(i, i + 2) if not newest else range(i, i + 300):
+            for _ in range(2 if newest else 1):
+                lines.append({"schema_version": 1, "run_id": "r", "rank": 0, "attempt": FIRST + i, "step": step,
+                              "scalars": {name: float(i) for name in SERIES_NAMES}})
+    for seq in (1, 2):
+        lines.append({"schema_version": 2, "record": "scalars", "run_id": "r", "rank": 0, "attempt": FIRST + attempts - 1,
+                      "step": attempts - 1, "seq": seq, "ts": 0.0, "scalars": {name: float(seq) for name in SERIES_NAMES}})
+    return "".join(json.dumps(line) + "\n" for line in lines)
+
+
+ONE_ATTEMPT = st.tuples(st.just("get_series"), st.fixed_dictionaries(
+    {"name": st.sampled_from(SERIES_NAMES), "attempt": st.sampled_from([FIRST, FIRST + 1, FIRST + 300, FIRST + 598, FIRST + 599, 7])},
+    optional={"kind": st.sampled_from(["scalar", "layer"]), "max_points": st.integers(1, 1000), "start": st.integers(0, 3)}))
 CALLS = st.one_of(
     st.tuples(st.just("list_incidents"), st.fixed_dictionaries({}, optional={
         "limit": st.integers(-1, 250), "rank": st.integers(0, 3), "offset": st.integers(-1, 60),
@@ -57,6 +84,7 @@ CALLS = st.one_of(
     st.tuples(st.just("get_incident"), st.fixed_dictionaries({"id": st.one_of(TEXT, st.integers(0, 400).map(lambda i: f"non_finite@{i}"))})),
     st.tuples(st.just("get_series"), st.fixed_dictionaries({"name": TEXT}, optional={"kind": st.sampled_from(["layer", "scalar", "nope"]),
                                                                                     "max_points": st.integers(0, 2000)})),
+    *[ONE_ATTEMPT] * 4,
     st.tuples(st.just("get_all_ranks_status"), st.fixed_dictionaries({}, optional={"rank": st.integers(0, 3)})),
     st.tuples(st.just("list_runs"), st.fixed_dictionaries({}, optional={"project": TEXT, "limit": st.integers(0, 300)})),
     st.tuples(st.just("compare_runs"), st.fixed_dictionaries({"runs": st.lists(TEXT, max_size=9)})),
@@ -68,11 +96,15 @@ MARGINS = st.sampled_from([0, 256, 512])
 
 def answered(document, call, request_id=1, margin=0):
     """The reply to `call` on `document` written as an evidence file, asked twice, and whether the second call found
-    what the server keeps of the file as the first left it."""
+    what the server keeps of the file as the first left it. A call that names an attempt is asked of a records file of
+    `ATTEMPTS` attempts (`records`) instead."""
     name, arguments = call
     with tempfile.TemporaryDirectory() as folder:
         path = Path(folder) / "g.evidence.json"
         path.write_text(json.dumps(document), encoding="utf-8")
+        if isinstance(arguments, dict) and "attempt" in arguments:
+            path = Path(folder) / "r.rank0.jsonl"
+            path.write_text(records(ATTEMPTS), encoding="utf-8")
         source = mcp_server.Source(path)
         reply = mcp_server.call_tool(source, request_id, {"name": name, "arguments": arguments}, margin)
         held = copy.deepcopy(source._kept)
@@ -88,6 +120,12 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
     assert len(line) + 1 + margin <= CAP
     if reply["result"]["isError"]:
         assert len(reply["result"]["content"][0]["text"]) <= 4000
+    attempt = call[1].get("attempt") if isinstance(call[1], dict) else None
+    if isinstance(attempt, int) and FIRST <= attempt < FIRST + ATTEMPTS - 1 and call[1].get("kind", "scalar") == "scalar" \
+            and call[1].get("start", 0) <= attempt - FIRST + 1:
+        assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:300]
+        answer = json.loads(reply["result"]["content"][0]["text"])
+        assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == ATTEMPTS - 16
 
 
 @SAME

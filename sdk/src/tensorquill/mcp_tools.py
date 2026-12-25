@@ -263,6 +263,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " `whole` gives the whole parameter's from the ranks of a run folder in a store or of a folder of records"
             " files every rank writes to, per replica group, and names each step where a rank's slice was missing and"
             " why, with no value made from fewer ranks."
+            " Without `attempt` a series is the run as it stands, which leaves out what an earlier attempt wrote from"
+            " the step a job was started again from; pass `attempt` with an attempt's number (an incident's"
+            " `batch.attempt` gives it, where the incident has a `batch`) for that attempt's own rows, those a later"
+            " attempt rolled back included, with at most 16 of the rank's attempts listed in order, the oldest and the"
+            " newest among them."
         ),
         "inputSchema": {
             "type": "object",
@@ -284,6 +289,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
                                          " folder in a store or a folder of records files every rank writes to: the"
                                          " whole values combined from every rank's slices,"
                                          " with each rank's own and the steps where one was not made, and why."},
+                "attempt": {"type": "integer", "minimum": 0,
+                            "description": "One attempt of the rank, by its number: only the rows that attempt wrote,"
+                                           " also those a later attempt rolled back, with the rank's attempts in"
+                                           " order under `attempts`. An attempt the rank does not have is refused."
+                                           " Default: the run as it stands."},
             },
             "required": ["name"],
             "additionalProperties": False,
