@@ -273,8 +273,12 @@ def _expected_stem(run_id):
     return "-" if cleaned in ("", ".", "..") else cleaned
 
 
-@pytest.mark.parametrize("run_id", ["../../escape", "a/b\\c:d", "..", ".", "tab\there", "\u00e9" * 150])
+@pytest.mark.parametrize("run_id", ["../../escape", "a/b\\c:d", "..", ".", "tab\there", "\u00e9" * 150,
+                                    pytest.param("r" * 300, id="300_letters")])
 def test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder(tree, run_id):
+    """The two long IDs name a manifest whose name is too long: 150 two-byte letters make 309 bytes with the suffix,
+    over the 255 bytes Linux allows, and 159 characters, within the 255 macOS allows; 300 letters are over both. Such
+    a run is read as having no manifest, and the report is made."""
     (tree / "src" / "odd.evidence.json").write_text(json.dumps(evidence(run_id=run_id)), encoding="utf-8")
     above = snapshot(tree / "src")
     done = run([tree / "src" / "odd.evidence.json"], tree / "out")
@@ -283,6 +287,18 @@ def test_an_unsafe_run_id_becomes_a_safe_name_in_the_destination_folder(tree, ru
     assert sorted(os.listdir(tree / "out")) == [f"{stem}.report.json", f"{stem}.report.md"]
     assert len(f"{stem}.report.json".encode()) <= 255
     assert snapshot(tree / "src") == above
+
+
+def test_a_manifest_path_too_long_as_a_whole_is_an_error_and_not_a_missing_manifest(tmp_path):
+    """A path over the system's limit for a whole path is refused with the same error as a name that is too long.
+    Its last name is short here, so a manifest may be there, and the stamp raises where it would say there is no
+    file."""
+    deep = Path("/", *["d" * 200] * 30, "run.run.json")
+    with pytest.raises(OSError) as raised:
+        rep._stamp(deep)
+    assert raised.value.errno == errno.ENAMETOOLONG
+    assert rep._stamp(tmp_path / ("r" * 300 + ".run.json")) is None
+    assert rep._stamp(tmp_path / "absent.run.json") is None and rep._stamp(None) is None
 
 
 @pytest.mark.parametrize("run_id", [None, "", 7])

@@ -77,6 +77,7 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import hashlib
 import json
 import math
@@ -689,9 +690,19 @@ def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, wh
 
 
 def _stamp(path: Path | None) -> tuple[int, int, int, int] | None:
+    """The device, inode, size and modification time of the file at `path`, or None: for no path, for no file, and
+    for the error "File name too long" when the last name is over 255 bytes, which is Linux's answer for a name it
+    cannot hold (macOS allows 255 characters and answers that there is no such file while the name is within them).
+    The same error with a last name within 255 bytes means the path is too long as a whole: it is raised like every
+    other error, since a file may be there. Not told apart: a last name over 255 bytes on a file system that holds
+    it, under a path too long as a whole, reads as no file."""
     try:
         found = os.stat(path) if path is not None else None
     except FileNotFoundError:
+        return None
+    except OSError as error:
+        if error.errno != errno.ENAMETOOLONG or len(os.fsencode(path.name)) <= _NAME_MAX:
+            raise
         return None
     return None if found is None else (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
 
