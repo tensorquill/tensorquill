@@ -79,7 +79,21 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 fn has_credential(value: &str) -> bool {
     // Leave the value for the next match, as in --set=clientSecret=...
     static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w.-]+)(?:\\*['"])?\s*([:=])\s*"#).unwrap());
+    // A signature of a signed query, also with no scheme before it (`host/blob?sv=...&sig=...`): `sig`, `Signature`,
+    // `X-Amz-Signature` or `X-Goog-Signature` in any case, directly after a `?` or `&` that follows a character other
+    // than an ASCII space, with `=` and a value. The same words outside a query (`signature: x`, `sig=0.5`) and a
+    // query a space parts from what it follows are kept.
+    static QUERY_KEY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[?&]([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]").unwrap());
     TOKEN.is_match(value)
+        || QUERY_KEY.captures_iter(value).any(|m| {
+            let start = m.get(0).unwrap().start();
+            start > 0
+                && !value[..start].ends_with([' ', '\t', '\n', '\r', '\x0b', '\x0c'])
+                && matches!(
+                    m[1].to_ascii_lowercase().as_str(),
+                    "sig" | "signature" | "x-amz-signature" | "x-goog-signature"
+                )
+        })
         || ASSIGNMENT.captures_iter(value).any(|m| {
             let assignment = m.get(0).unwrap();
             let host_port = &m[2] == ":" && value[..assignment.start()].ends_with("://");
@@ -167,11 +181,14 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     static LOCAL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"{BOUNDARY}(?:{ABSOLUTE_PATH}|//)|(?:^|[\\/])\.\.[\\/]")).unwrap());
     static PATH_LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(":{ABSOLUTE_PATH}")).unwrap());
-    // `/Users/`, `/mnt/` or `/Volumes/` after any character, and a path that begins with `/` at a boundary and
-    // runs through `/home/`, `/root/` or `/private/` before the next boundary. Looked for outside a URL.
+    // `/Users/`, `/mnt/` or `/Volumes/` after any character, and a path that begins with `/` at a boundary or
+    // directly after a colon (not the `//` of a URL) and runs through `/home/`, `/root/` or `/private/` before the
+    // next boundary (`key:/gpfs/home/alice/x`, also `git@host:/org/private/repo.git`, which cannot be told from
+    // it). Looked for outside a URL. The SDK's copy tries only the first such colon between two boundaries, which
+    // gives the same answer and keeps its search linear.
     static GLUED: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(&format!(
-            r#"/(?:Users|mnt|Volumes)/|{BOUNDARY}/[^\s="'`<>|“”‘’(\[{{,;]*/(?:home|root|private)/"#
+            r#"/(?:Users|mnt|Volumes)/|(?:{BOUNDARY}/|:/[^/\s="'`<>|“”‘’(\[{{,;])[^\s="'`<>|“”‘’(\[{{,;]*/(?:home|root|private)/"#
         ))
         .unwrap()
     });
@@ -560,6 +577,13 @@ mod tests {
             "/srv/private/alice/x",
             "saved to www/Users/alice/secret-project/ckpt.pt",
             "s3://bucket/train www/Users/alice/secret-project/ckpt.pt",
+            "key:/gpfs/home/alice/x",
+            "rsync host:/gpfs/home/alice/x .",
+            "-v cache:/work/root/.cache",
+            "see:/lustre/home/bob",
+            "copied key:/gpfs/home/alice/x at step 3",
+            "key:/gpfs:x/home/alice",
+            "git@host:/org/private/repo.git",
         ] {
             assert_eq!(clean(value), PATH, "{value}");
         }
@@ -581,6 +605,15 @@ mod tests {
             "outputs/data/run1",
             "train/opt/lr",
             "eval/tmp/loss",
+            "https://github.com/org/private/x",
+            "s3://bucket/home/train",
+            "abc://bucket/home/x",
+            "hf://datasets/org/private/x",
+            "https://h/gpfs/home/a",
+            "localhost:8080/home/index",
+            "at 12:30 the eval/home/loss rose",
+            "ratio 1:2/home",
+            "git@github.com:org/private/repo.git",
         ] {
             assert_eq!(clean(value), value);
         }
@@ -673,6 +706,36 @@ mod tests {
             ] {
                 assert_eq!(clean(&value), CREDENTIAL, "{value}");
             }
+        }
+    }
+
+    #[test]
+    fn a_signature_in_a_query_with_no_scheme_is_replaced_and_a_signature_outside_a_query_is_kept() {
+        for value in [
+            "acct.blob.core.windows.net/c/blob.pt?sv=2022-11-02&se=2026-12-31T00%3A00%3A00Z&sr=b&sp=r&sig=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYg%3D%3D",
+            "bucket.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeefdeadbeef",
+            "storage.googleapis.com/bucket/obj?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=0a1b2c3d",
+            "name?Signature=abcdef0123456789&Expires=1700000000&Key-Pair-Id=APKAEXAMPLE",
+            "name?X-Amz-Signature=deadbeefdeadbeefdeadbeefdeadbeef",
+            "see name?X-Amz-Signature=deadbeef here",
+            "ckpt?sig=abc123",
+            "ckpt?SIG=abc123",
+            "obj?x-goog-signature=0a1b2c3d",
+        ] {
+            assert_eq!(clean(value), CREDENTIAL, "{value}");
+        }
+        for value in [
+            "signature: abcdef",
+            "sig=0.5",
+            "noise sig=0.1",
+            "run?key=value",
+            "what?",
+            "is it ok?yes=no",
+            "loss?lr=0.1",
+            "ckpt?sig=",
+            "ckpt?signatures=abc",
+        ] {
+            assert_eq!(clean(value), value);
         }
     }
 

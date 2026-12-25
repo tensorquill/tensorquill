@@ -322,8 +322,12 @@ _ABSOLUTE_PATH = (
 _PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
 _PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
 _PATH = re.compile(_PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + r"|//)|(?:^|[\\/])\.\.[\\/]")
+# A path after a colon is looked for from the first such colon between two boundaries, which reaches every home
+# folder a later colon reaches and keeps the search linear.
 _GLUED_PATH = re.compile(
-    "/(?:Users|mnt|Volumes)/|" + _PATH_BOUNDARY + r"""/[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/""")
+    "/(?:Users|mnt|Volumes)/|" + _PATH_BOUNDARY
+    + r"""(?:/|(?:[^\s="'([{,;`<>|“”‘’:]|:(?!/[^/\s="'([{,;`<>|“”‘’]))*"""
+    + r""":/[^/\s="'([{,;`<>|“”‘’])[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/""")
 
 
 def sanitize_url(url: str) -> str:
@@ -392,14 +396,25 @@ def sanitize_text(text: str) -> str:
     - `../` at the start of the text or after a slash;
     - anywhere, after any character: `/Users/`, `/mnt/` or `/Volumes/` (`www/Users/alice/x`), which are no
       everyday name of a folder or of a group of metrics;
-    - a path that begins with `/` at a path boundary and runs through `/home/`, `/root/` or `/private/` before
-      the next boundary (`/gpfs/home/alice/x`, `--out=/work/root/x`).
+    - a path that begins with `/` at a path boundary or directly after a colon and runs through `/home/`,
+      `/root/` or `/private/` before the next boundary (`/gpfs/home/alice/x`, `--out=/work/root/x`,
+      `key:/gpfs/home/alice/x`, `host:/gpfs/home/alice/x`). The `//` of a URL begins no such path, and a remote
+      address that puts a path behind its colon (`git@host:/org/private/repo.git`) cannot be told from a host's
+      private path and is replaced too.
 
     Every other root after a word is kept, since it is an everyday name of a folder in a relative path and of a
     group of metrics (`outputs/data/run1`, `train/opt/lr`, `eval/private/accuracy`, `run_7/home/alice/x`), also
-    where it begins a private path (`www/data/alice/x`). The words "the file: x" (a colon, a space and one word
-    with no slash) are no `file:` URI; `file:x`, `file: /x`, `file: a/b` and `file://x` are, and are replaced as a
-    private path."""
+    where it begins a private path (`www/data/alice/x`). For the same reason a path through a home folder is kept
+    after any character but a path boundary or a colon (`-I/gpfs/home/alice/include`, `x-/gpfs/home/a/b`). The
+    words "the file: x" (a colon, a space and one word with no slash) are no `file:` URI; `file:x`, `file: /x`,
+    `file: a/b` and `file://x` are, and are replaced as a private path.
+
+    A text that holds a credential is replaced whole. Besides a key of a known shape and an assignment to a secret
+    name, that is a signature of a signed query, also with no scheme before it (`host/blob?sv=...&sig=...`,
+    `name?X-Amz-Signature=...`): `sig`, `Signature`, `X-Amz-Signature` or `X-Goog-Signature`, in any case of letters,
+    directly after a `?` or `&` that follows a character other than an ASCII space, with `=` and a value. The same
+    words outside a query are kept, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`), and so is a
+    query that a space parts from what it follows."""
     return _metadata_text(text, None)
 
 
@@ -555,12 +570,17 @@ def _secret_key(key: str) -> bool:
 
 
 _ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)(?:\\*["'])?\s*([:=])\s*(?=\S)""")
+_QUERY_KEY = re.compile(r"[?&]([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]")
+_SIGNATURE_KEYS = ("sig", "signature", "x-amz-signature", "x-goog-signature")
 
 
 def _has_credential(text: str) -> bool:
     # Treat an inline assignment like the same key in a config dictionary.
     if _CREDENTIAL_TOKEN.search(text):
         return True
+    for match in _QUERY_KEY.finditer(text):
+        if match.start() and text[match.start() - 1] not in " \t\n\r\v\f" and match[1].lower() in _SIGNATURE_KEYS:
+            return True
     for match in _ASSIGNMENT.finditer(text):
         if match[2] == ":" and text.endswith("://", 0, match.start()):
             continue  # A host followed by its port.

@@ -61,6 +61,74 @@ def test_a_remote_path_and_a_relative_path_are_kept(text):
     assert manifest.sanitize_text(text) == text
 
 
+@pytest.mark.parametrize("text", [
+    "key:/gpfs/home/alice/x",
+    "rsync host:/gpfs/home/alice/x .",
+    "-v cache:/work/root/.cache",
+    "see:/lustre/home/bob",
+    "copied key:/gpfs/home/alice/x at step 3",
+    "key:/gpfs:x/home/alice",
+    "git@host:/org/private/repo.git",
+])
+def test_a_path_through_a_home_folder_directly_after_a_colon_is_replaced(text):
+    assert manifest.sanitize_text(text) == PRIVATE_PATH
+    assert manifest.find_manifest({"name": text})["name"] == PRIVATE_PATH
+
+
+@pytest.mark.parametrize("text", [
+    "https://github.com/org/private/x",
+    "s3://bucket/home/train",
+    "abc://bucket/home/x",
+    "hf://datasets/org/private/x",
+    "https://h/gpfs/home/a",
+    "localhost:8080/home/index",
+    "at 12:30 the eval/home/loss rose",
+    "ratio 1:2/home",
+    "git@github.com:org/private/repo.git",
+])
+def test_a_remote_address_a_port_or_a_time_before_a_home_folder_is_kept(text):
+    assert manifest.sanitize_text(text) == text
+
+
+@pytest.mark.parametrize("text", [
+    "acct.blob.core.windows.net/c/blob.pt?sv=2022-11-02&se=2026-12-31T00%3A00%3A00Z&sr=b&sp=r"
+    "&sig=Zm9vYmFyYmF6cXV4Zm9vYmFyYmF6cXV4Zm9vYmFyYg%3D%3D",
+    "bucket.s3.amazonaws.com/k?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=deadbeefdeadbeef",
+    "storage.googleapis.com/bucket/obj?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Signature=0a1b2c3d",
+    "name?Signature=abcdef0123456789&Expires=1700000000&Key-Pair-Id=APKAEXAMPLE",
+    "name?X-Amz-Signature=deadbeefdeadbeefdeadbeefdeadbeef",
+    "see name?X-Amz-Signature=deadbeef here",
+    "ckpt?sig=abc123",
+    "ckpt?SIG=abc123",
+    "obj?x-goog-signature=0a1b2c3d",
+])
+def test_a_signature_in_a_query_with_no_scheme_is_replaced(text):
+    assert manifest.sanitize_text(text) == "<redacted:credential>"
+    counts = {}
+    assert manifest._metadata_text(text, counts) == "<redacted:credential>"
+    assert counts == {"redacted_credential": 1}
+
+
+@pytest.mark.parametrize("text", [
+    "signature: abcdef",
+    "sig=0.5",
+    "noise sig=0.1",
+    "run?key=value",
+    "what?",
+    "is it ok?yes=no",
+    "loss?lr=0.1",
+    "ckpt?sig=",
+    "ckpt?signatures=abc",
+])
+def test_a_signature_named_outside_a_query_and_a_plain_query_are_kept(text):
+    assert manifest.sanitize_text(text) == text
+
+
+def test_a_config_key_named_signature_is_kept():
+    config = {"signature": "abcdef", "sig": 0.5}
+    assert manifest.find_manifest({"config": config})["config"] == config
+
+
 @pytest.mark.parametrize("text", ["the file: x", "loaded the file: x at step 3", "the file : x"])
 def test_the_words_the_file_are_no_file_uri(text):
     assert manifest.sanitize_text(text) == text
