@@ -584,17 +584,42 @@ def _replies(path: Path, calls: list[tuple[str, dict[str, Any]]]) -> list[str]:
                        separators=(",", ":"), ensure_ascii=True) for name, arguments in calls]
 
 
+def _summary_names_the_block_and_holds_none_of_it(one: str, other: str) -> None:
+    """The run summary is the report's projection, and the report says whether the file holds the block. On the file
+    with the block the summary names it once, as left out with the `get_expert_load` call that gives it, and holds
+    nothing else of it; on the file without, it lists `expert_load` among what the saved evidence does not hold. But
+    for that and the identity of the sealed report, which is another report, the two answers are equal."""
+    with_block, bare = (json.loads(json.loads(reply)["result"]["content"][0]["text"]) for reply in (one, other))
+    named = [entry for entry in with_block["projection"]["left_out"] if entry["path"].endswith("expert_load")]
+    assert [entry["call"]["tool"] for entry in named] == ["get_expert_load"], named
+    assert set(named[0]) == {"path", "count", "reason", "call"} and set(named[0]["call"]) == {"tool", "arguments"}, named
+    with_block["projection"]["left_out"].remove(named[0])
+    assert "expert_load" not in json.dumps(with_block)
+    assert not [entry for entry in bare["projection"]["left_out"] if "expert_load" in json.dumps(entry)]
+    bare["learning_and_numerics"]["not_in_saved_evidence"].remove("expert_load")
+    for answer in (with_block, bare):
+        for key in ("generated_at_utc", "snapshot_id", "snapshot_sha256"):
+            answer["snapshot"].pop(key)
+    assert with_block == bare
+
+
 def _same_answers(path: Path, document: dict[str, Any], calls: list[tuple[str, dict[str, Any]]]) -> None:
     """Each call answers on `document` what it answers on the same file with the block taken out here, byte for byte,
-    and no answer holds the key."""
+    and no answer holds the key. The run summary, where it answers, is the one call that speaks of the block."""
     path.write_text(json.dumps(document), encoding="utf-8")
     assert not {"expert_load", "expert_load_by_rank"} & set(mcp_server.Source(path).open(None)["evidence"])
     with_block = _replies(path, calls)
     bare = {key: value for key, value in document.items() if key not in ("expert_load", "expert_load_by_rank")}
     path.write_text(json.dumps(bare), encoding="utf-8")
+    summaries = 0
     for call, one, other in zip(calls, with_block, _replies(path, calls), strict=True):
+        if call[0] == "get_run_summary" and not json.loads(one)["result"]["isError"]:
+            _summary_names_the_block_and_holds_none_of_it(one, other)
+            summaries += 1
+            continue
         assert "expert_load" not in one, call
         assert one == other, call
+    assert summaries, "no run summary answered"
 
 
 @pytest.mark.parametrize("ranks", [1, 4])
