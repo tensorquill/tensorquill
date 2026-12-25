@@ -8,7 +8,8 @@ folder in a store, an all-ranks evidence file or a folder of records files every
 rank's own block, `evidence_all_ranks._rank_blocks`). `mcp_source.Source.open` and `records_folder_view` take the
 block out of what they hand every other tool; this one alone asks them to keep it.
 
-Imports: the standard library and, of the package, `evidence_status`, `mcp_source` and `mcp_render`. It must not
+Imports: the standard library and, of the package, `evidence_status`, `mcp_source`, `mcp_render` and `mcp_series`
+(whose `get_series` is asked whether it answers the call a router given without its lists names). It must not
 import `mcp_server`, `mcp_tools` or `mcp_protocol`, which import it.
 """
 
@@ -22,6 +23,7 @@ from typing import Any, Callable, Mapping
 from . import evidence_status as _ev_status
 from .mcp_source import ToolError, Source, _integer, records_folder_view
 from .mcp_render import _rank_counts, _rank_entry
+from .mcp_series import get_series
 
 
 BLOCK = ("expert_load", "expert_load_by_rank")
@@ -36,8 +38,13 @@ NO_ROUTER = "No router's counts are in what was read, so the block holds no rout
 NOT_CURRENT = ("this rank's report is not current, so nothing is said about its expert load; an empty block here does"
                " not mean it has none (get_all_ranks_status with rank= gives its last report)")
 LISTS_OMITTED = ("A router's entry is too large for one reply with its per-expert lists, so they are left out of it"
-                 " (`counts_omitted`, and `left_out_omitted` where it had them); `experts` is how many experts it has,"
-                 " and `series_call` reads one expert's share over the steps (change `expert`, numbered from 1).")
+                 " (`counts_omitted`, and `left_out_omitted` where it had them); `experts` is how many experts it has."
+                 " Where the entry has `series_call`, that call reads one expert's share over the steps (change"
+                 " `expert`, numbered from 1); the entry's `series_note`, where it has one, says whose share the call"
+                 " reads or why there is no call.")
+NO_SERIES = ("get_series does not answer this call on this source, so no series call is given: one expert's share over"
+             " the steps is read with get_series from the rank's own records file or from the run's folder in a store.")
+POOLED_SERIES = "`series_call` reads rank {rank}'s share of one expert alone, not the share pooled over the ranks."
 NAME_CHANGED = ("A router's name held text that is not shown, so it is shown changed in this reply: `router` with the"
                 " name shown does not find it, and its `series_call` does not reach it; read its entry by paging"
                 " without `router`.")
@@ -73,15 +80,36 @@ def _read_cursor(text: Any) -> dict[str, Any]:
     return bound
 
 
-def _without_lists(entry: Mapping[str, Any], call: dict[str, Any]) -> dict[str, Any]:
-    """`entry` with its per-expert lists left out, each in its place, and the call that reads one expert."""
+def _answered(source: Source, arguments: dict[str, Any]) -> bool:
+    """Whether `get_series` answers `arguments` on `source` as written and reaches that router's expert. It is asked
+    the call itself: a folder of records files, an all-ranks evidence file and an evidence file with no records beside
+    it hold no step records it reads, and a store's need pyarrow."""
+    try:
+        found = get_series(source, arguments)
+    except Exception:  # noqa: BLE001  a call that fails in any way is not one to name
+        return False
+    return (found.get("name"), found.get("kind")) == (arguments["name"], "router") and "expert_share" in (
+        found.get("values") or {})
+
+
+def _without_lists(source: Source, entry: Mapping[str, Any], name: str, rank: int | None,
+                   pooled: bool) -> dict[str, Any]:
+    """`entry` with its per-expert lists left out, each in its place, and `series_call`, the get_series call that
+    reads one expert of the router `name` on `rank`, only where `get_series` answers it (`_answered`). `series_note`
+    says, for a pooled router, which rank's share the call reads, and where no call is given, why."""
     out: dict[str, Any] = {}
     for key, value in entry.items():
         if key in _LISTS and isinstance(value, list):
             out[f"{key}_omitted"] = True
         else:
             out[key] = value
-    out["series_call"] = call
+    arguments = {"name": name, "kind": "router", "expert": 1, **({"rank": rank} if rank is not None else {})}
+    if _answered(source, arguments):
+        out["series_call"] = {"tool": "get_series", "arguments": arguments}
+        if pooled:
+            out["series_note"] = POOLED_SERIES.format(rank=rank)
+    else:
+        out["series_note"] = NO_SERIES
     return out
 
 
@@ -131,7 +159,8 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
     `sent` says whether an answer fits a reply as it is sent (made strict, cleaned of what a run recorded as private,
     the whole line with its newline and margin against the cap): the page is the longest run of whole routers from
     `offset`, at most `limit`, that it accepts, never fewer than one. A router that does not fit even alone is given
-    without its per-expert lists (`_without_lists`). What still does not fit is left to the cut every reply has.
+    without its per-expert lists, with the get_series call that reads one expert only where that call is answered
+    (`_without_lists`). What still does not fit is left to the cut every reply has.
     `shown_as` is how a router's name is shown; where it shows one otherwise, `note` says so.
 
     A cursor carries the selection (`rank`, `all_ranks`), the offset, and the number and a digest of the routers of
@@ -193,9 +222,7 @@ def get_expert_load(source: Source, arguments: Mapping[str, Any],
             name = page[0]
             first = entries[name]
             at = series_rank if series_rank is not None else (first.get("ranks") or [None])[0]
-            call = {"tool": "get_series", "arguments": {"name": name, "kind": "router", "expert": 1,
-                                                       **({"rank": at} if at is not None else {})}}
-            entries[name] = _without_lists(first, call)
+            entries[name] = _without_lists(source, first, name, at, all_ranks)
         answer = {**head, "expert_load": {"routers": entries}, "pagination": pagination(len(page))}
         notes = [NO_ROUTER] if not routers else []
         if shed:

@@ -533,7 +533,8 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " or with `all_ranks` (run folder only) the routers pooled over every rank, each with its reason where it"
             " is not pooled. `expert_load.routers` holds whole routers only, in the block's order: while"
             " `pagination.next_call` is not null, call it as given for the next page. A router too large for a reply"
-            " is given without its per-expert lists (`counts_omitted`), with `series_call` for one expert."
+            " is given without its per-expert lists (`counts_omitted`), with `series_call` for one expert where"
+            " get_series answers it (`series_note` says)."
             " `snapshot_changed_since_cursor` true means the block changed since the page before. `note` says when the"
             " block is empty, a rank's report is not current or a name is shown changed."
         ),

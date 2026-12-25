@@ -17976,7 +17976,22 @@
       "tests/test_capture_stopped_every_reader.py::test_the_line_that_names_the_run_and_its_files_holds_no_control_byte",
       "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[bell]",
       "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[escape]",
-      "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[right-to-left-override]"
+      "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[right-to-left-override]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[all-ranks file]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[compact]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[evidence]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[folder of records files]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[records file]",
+      "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[store]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[all-ranks file-arguments5-False-1]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[all-ranks file-arguments6-False-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[compact alone-arguments4-False-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[compact beside its records-arguments2-True-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[evidence alone-arguments3-True-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[evidence beside its records-arguments1-True-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[folder of records files-arguments7-False-1]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[folder of records files-arguments8-False-0]",
+      "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[records file-arguments0-True-0]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -18826,7 +18841,8 @@
       "tests/test_mcp_step_context.py::test_a_resume_that_loads_a_save_names_it_alike_from_a_store_the_server_wrote",
       "tests/test_mcp_step_context.py::test_a_store_the_server_wrote_gives_the_file_s_facts_where_it_keeps_them_and_no_second_write",
       "tests/test_mcp_step_context.py::test_over_stdio_a_store_the_server_wrote_and_the_records_give_the_same_step",
-      "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one"
+      "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
+      "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled"
     ]
   },
   "exceptions": [
@@ -19612,7 +19628,8 @@
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
         "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
         "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed",
-        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one"
+        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
+        "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled"
       ]
     },
     {
@@ -21843,7 +21860,8 @@
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
         "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
         "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed",
-        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one"
+        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
+        "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled"
       ]
     },
     {
@@ -23473,7 +23491,8 @@
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
         "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
         "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed",
-        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one"
+        "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
+        "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled"
       ]
     },
     {

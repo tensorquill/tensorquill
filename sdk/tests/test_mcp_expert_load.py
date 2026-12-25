@@ -479,3 +479,170 @@ def test_refusals_in_the_words_the_other_tools_use(tmp_path):
         " Leave out `all_ranks` for this rank's routers.")
     assert _refused(source, router="/etc/passwd") == (
         "no router named '/etc/passwd' in this block, which holds 2: get_expert_load without `router` lists them.")
+
+
+# --- the series call of a router given without its lists, run on every kind of source ----------------------------
+
+BIG = 123_456_789
+NO_SERIES = ("get_series does not answer this call on this source, so no series call is given: one expert's share over"
+             " the steps is read with get_series from the rank's own records file or from the run's folder in a store.")
+
+
+def _big(rank: int) -> list[dict]:
+    """One router of 5,000 experts with sums of nine digits over two steps: too large for a reply with its lists."""
+    return [_row(step, {"moe.router": [BIG + e + rank for e in range(5000)]}, rank=rank) for step in range(2)]
+
+
+def _kind(tmp_path: Path, kind: str) -> mcp_server.Source:
+    """A source of one kind holding `_big`'s router: ranks 0 and 1 where the kind holds several."""
+    if kind == "records file":
+        return mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", _big(0)))
+    if kind in ("evidence beside its records", "compact beside its records", "evidence alone", "compact alone"):
+        rows = _big(0)
+        document = ev.build_evidence(rows)
+        if kind.startswith("compact"):
+            document = compact.compact_evidence(document)
+        if kind.endswith("its records"):
+            _write(tmp_path / f"{RUN}.rank0.jsonl", rows)
+        ending = ".evidence.compact.json" if kind.startswith("compact") else ".evidence.json"
+        path = tmp_path / f"{RUN}.rank0{ending}"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return mcp_server.Source(path)
+    folder = tmp_path / "records"
+    for rank in (0, 1):
+        _write(folder / f"{RUN}.rank{rank}.jsonl", _big(rank))
+    if kind == "folder of records files":
+        return mcp_server.Source(folder)
+    assert kind == "all-ranks file"
+    path = tmp_path / "all.evidence.json"
+    path.write_text(json.dumps(all_ranks_evidence(folder)), encoding="utf-8")
+    return mcp_server.Source(path)
+
+
+def _series_row(source, arguments: dict, named: bool, rank: int) -> None:
+    """The router given without its lists names a call only where get_series answers it and reaches the router's
+    expert, and the call is run here; where none is named, the sentence says so, and the call it would have named is
+    run and refused. A pooled router's call says whose share it reads."""
+    answer, _ = _answer(source, **arguments)
+    entry = answer["expert_load"]["routers"]["moe.router"]
+    assert entry["counts_omitted"] is True and entry["experts"] == 5000
+    would = {"name": "moe.router", "kind": "router", "expert": 5000, "rank": rank}
+    if named:
+        assert entry["series_call"] == {"tool": "get_series", "arguments": {**would, "expert": 1}}
+        if arguments.get("all_ranks"):
+            assert entry["series_note"] == (f"`series_call` reads rank {rank}'s share of one expert alone, not the share"
+                                            " pooled over the ranks.")
+        else:
+            assert "series_note" not in entry
+        reply = mcp_protocol.call_tool(source, 8, {"name": "get_series", "arguments": would})
+        found = json.loads(reply["result"]["content"][0]["text"])
+        assert reply["result"]["isError"] is False and (found["name"], found["kind"]) == ("moe.router", "router")
+        # expert 5000 of rank r holds BIG + 4999 + r of the step's 5000 * (BIG + r) + (0 + ... + 4999) assignments
+        assert found["values"]["expert_share"] == pytest.approx(
+            [(BIG + 4999 + rank) / (5000 * (BIG + rank) + 4999 * 5000 // 2)] * 2, rel=1e-5)
+    else:
+        assert "series_call" not in entry and entry["series_note"] == NO_SERIES
+        reply = mcp_protocol.call_tool(source, 8, {"name": "get_series", "arguments": would})
+        assert reply["result"]["isError"] is True, reply["result"]["content"][0]["text"][:300]
+    assert "`series_note`" in answer["note"]
+
+
+@pytest.mark.parametrize(("kind", "arguments", "named", "rank"), [
+    ("records file", {}, True, 0),
+    ("evidence beside its records", {}, True, 0),
+    ("compact beside its records", {}, True, 0),
+    ("evidence alone", {}, True, 0),
+    ("compact alone", {}, False, 0),
+    ("all-ranks file", {"rank": 1}, False, 1),
+    ("all-ranks file", {"all_ranks": True}, False, 0),
+    ("folder of records files", {"rank": 1}, False, 1),
+    ("folder of records files", {"all_ranks": True}, False, 0),
+])
+def test_the_series_call_is_named_only_where_get_series_answers_it(tmp_path, kind, arguments, named, rank):
+    _series_row(_kind(tmp_path, kind), arguments, named, rank)
+
+
+def _real_store(tmp_path: Path, rows: dict[int, list[dict]]) -> Path:
+    """`rows` of each rank sent to the real server with its judge beside it, every rank's report current."""
+    pytest.importorskip("pyarrow.flight")
+    from tensorquill.flight import send_file
+    from test_flight_e2e import BINARY
+    from _judge_harness import start_server
+
+    if BINARY is None:
+        pytest.skip("tensorquill-server is not built")
+    root = tmp_path / "store"
+    server = start_server(root, "--flush-steps", "50", "--flush-seconds", "0.2")
+    try:
+        for rank, written in rows.items():
+            path = _write(tmp_path / "sent" / f"{RUN}.rank{rank}.jsonl", written)
+            assert send_file(path, server.endpoint, RUN, rank, timeout=60.0)
+        deadline = time.monotonic() + 60
+        reports = lambda: [ev.read_server_report(root / "runs" / RUN / f"rank={k}") for k in rows]  # noqa: E731
+        while any(look["state"] != "current" for look in reports()):
+            assert time.monotonic() < deadline, [look["reason"] for look in reports()]
+            time.sleep(0.05)
+        assert server.terminate() == 0
+    finally:
+        if server.process.poll() is None:
+            server.kill()
+    return root / "runs" / RUN
+
+
+def test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled(tmp_path):
+    source = mcp_server.Source(_real_store(tmp_path, {0: _big(0), 1: _big(1)}))
+    _series_row(source, {"rank": 1}, True, 1)
+    _series_row(source, {"all_ranks": True}, True, 0)
+
+
+# --- an older tool before and after, on one source -----------------------------------------------------------------
+
+
+def _small(tmp_path: Path, kind: str) -> tuple[mcp_server.Source, list[tuple[str, dict]]]:
+    """A source of one kind with three routers of four experts, and the older tools' calls that answer on it."""
+    rows = {rank: _rows(3, 4, steps=4, rank=rank) for rank in (0, 1)}
+    if kind == "records file":
+        return mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows[0])), [
+            ("list_incidents", {}), ("get_series", {"name": _router(0), "kind": "router"})]
+    if kind in ("evidence", "compact"):
+        document = ev.build_evidence(rows[0])
+        document = compact.compact_evidence(document) if kind == "compact" else document
+        path = tmp_path / f"w.evidence{'.compact' if kind == 'compact' else ''}.json"
+        path.write_text(json.dumps(document), encoding="utf-8")
+        return mcp_server.Source(path), [("list_incidents", {}), ("get_incident", {"id": "nothing@1"})]
+    if kind == "store":
+        return mcp_server.Source(_fake_store(tmp_path, behind=False)), [
+            ("list_incidents", {}), ("get_all_ranks_status", {"rank": 1})]
+    folder = tmp_path / "records"
+    for rank in (0, 1):
+        _write(folder / f"{RUN}.rank{rank}.jsonl", rows[rank])
+    if kind == "folder of records files":
+        return mcp_server.Source(folder), [("get_all_ranks_status", {})]
+    path = tmp_path / "all.evidence.json"
+    path.write_text(json.dumps(all_ranks_evidence(folder)), encoding="utf-8")
+    return mcp_server.Source(path), [("list_incidents", {}), ("get_all_ranks_status", {})]
+
+
+@pytest.mark.parametrize("kind", ["records file", "evidence", "compact", "all-ranks file", "folder of records files",
+                                  "store"])
+def test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are(tmp_path, kind):
+    """On ONE source: the older tools, the expert load, the older tools again; then on another source of the same
+    files the other way round. The older tools' replies are the same bytes in every place and never hold the block;
+    the expert load's are the same bytes in every place and hold every router."""
+    def asked(source, calls) -> list[bytes]:
+        return [mcp_protocol._line(mcp_protocol.call_tool(source, 1, {"name": name, "arguments": arguments}))
+                for name, arguments in calls]
+
+    source, older = _small(tmp_path, kind)
+    load = [(TOOL, {}), (TOOL, {"all_ranks": True})] if kind not in ("records file", "evidence", "compact") else [
+        (TOOL, {})]
+    first = [asked(source, older), asked(source, load), asked(source, older)]
+    again = mcp_server.Source(source.path)
+    second = [asked(again, load), asked(again, older), asked(again, load)]
+    assert first[0] == first[2] == second[1]
+    assert first[1] == second[0] == second[2]
+    for line in first[0]:
+        assert b"expert_load" not in line and b"max_vio" not in line and b"min_over_median" not in line
+    for line in first[1]:
+        answer = json.loads(json.loads(line)["result"]["content"][0]["text"])
+        assert set(answer["expert_load"]["routers"]) == {_router(i) for i in range(2 if kind == "store" else 3)}, line[:300]

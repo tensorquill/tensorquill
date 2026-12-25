@@ -4238,7 +4238,22 @@
     "tests/test_capture_stopped_every_reader.py::test_the_line_that_names_the_run_and_its_files_holds_no_control_byte",
     "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[bell]",
     "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[escape]",
-    "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[right-to-left-override]"
+    "tests/test_capture_stopped_every_reader.py::test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name[right-to-left-override]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[all-ranks file]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[compact]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[evidence]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[folder of records files]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[records file]",
+    "tests/test_mcp_expert_load.py::test_an_older_tool_called_before_and_after_on_one_source_leaves_both_answers_as_they_are[store]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[all-ranks file-arguments5-False-1]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[all-ranks file-arguments6-False-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[compact alone-arguments4-False-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[compact beside its records-arguments2-True-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[evidence alone-arguments3-True-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[evidence beside its records-arguments1-True-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[folder of records files-arguments7-False-1]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[folder of records files-arguments8-False-0]",
+    "tests/test_mcp_expert_load.py::test_the_series_call_is_named_only_where_get_series_answers_it[records file-arguments0-True-0]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
