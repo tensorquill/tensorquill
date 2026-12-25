@@ -227,10 +227,14 @@ class _RepeatedSteps:
                 earlier |= steps[attempt]
         self.shared, self.stale = shared, False
 
-    def result(self) -> dict[str, Any] | None:
+    def steps(self) -> set[int]:
+        """Every step `result` reports as written more than once, not only the first 20 it lists."""
         if self.stale:
             self._work_out()
-        repeated = sorted(self.twice | self.shared)
+        return self.twice | self.shared
+
+    def result(self) -> dict[str, Any] | None:
+        repeated = sorted(self.steps())
         if not repeated:
             return None
         return {"kind": "repeated_steps", "step": repeated[0], "repeated": len(repeated),

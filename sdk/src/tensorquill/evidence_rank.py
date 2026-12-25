@@ -422,6 +422,7 @@ class RankJudge:
         self.routers_read = _ev_moe._RoutersRead()
         self.negative = _ev_moe._NegativeCounts()
         self.moe_source = _ev_moe._MoeSource()
+        self.expert_load = _ev_moe._ExpertLoad(self._router_sizes)
         self.slice_words = _ev_whole.SliceWords()
         self.skipped = _ev_steps._SkippedUpdates()
         self.microbatches = _ev_steps._Microbatches()
@@ -696,6 +697,7 @@ class RankJudge:
         self.routers_read.feed(records)
         self.entropy.feed(records)
         self.moe_source.feed(records)
+        self.expert_load.feed(records)
         self.slice_words.feed(records)
         self.skipped.feed(records)
         self.microbatches.feed(records)
@@ -943,7 +945,8 @@ class RankJudge:
                                "last": dict(self.non_finite.last_loss)} if self.non_finite.last_loss is not None else None),
             "superseded": self.superseded.late,
             "resume_config": self.resume_config.block(),
-            "measurements": self.measurements.blocks(),
+            "measurements": {**self.measurements.blocks(), **({"expert_load": load} if (
+                load := self.expert_load.block(self.repeated.steps())) else {})},
             "steps_judged": bool(self.count),
             "attempt": next(reversed(self.step_attempts), None),
         }

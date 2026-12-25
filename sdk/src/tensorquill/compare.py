@@ -98,6 +98,7 @@ from .jsontext import loads as _json_loads
 from .identity import MalformedRecordError
 from .evidence_rank import judged_rank, rank_conflict
 from . import evidence_kinds as _ev_kinds
+from . import evidence_moe as _ev_moe
 from . import evidence_provenance as _ev_provenance
 from .sink import is_records_path
 
@@ -369,6 +370,9 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
         said = (f"the run manifest says world size {over:,}, more than the {MAX_EXPECTED_RANKS:,} ranks this reader "
                 f"lists: {beyond:,} rank{'s' if beyond != 1 else ''} beside the {len(ranks)} read {'are' if beyond != 1 else 'is'}"
                 " not judged")
+        if isinstance(combined.get("expert_load"), Mapping):
+            combined["expert_load"] = _ev_moe._group_load(
+                {n: per_rank[n].get("expert_load") for n in combined["judged_ranks"]}, ranks, over)
         state = combined.get("run_state") or {}
         combined["run_state"] = {
             **state, "state": max((state.get("state") or "unknown", "unknown"), key=RUN_STATES.index),

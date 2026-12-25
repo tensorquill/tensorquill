@@ -176,6 +176,20 @@ def test_moe_source_reaches_a_reader_of_an_actual_server_report(tmp_path):
     assert ev.moe_source_words(evidence) == ev.moe_source_words({"moe_source": source}) != {}
 
 
+@needs_server
+def test_expert_load_reaches_a_reader_of_an_actual_server_report(tmp_path):
+    """The report's `expert_load` through the real intake: stored as the judge wrote it, and read back from the store
+    as `build_evidence` gives it on the records stored. Twelve steps of [0, 2, 2, 4] at top-2: [0, 24, 24, 48]."""
+    records = [_row(i, moe={"r": [0, 2, 2, 4]}, moe_top_k={"r": 2}, moe_unassigned={"r": 1}) for i in range(12)]
+    report, stored, folder = _live(tmp_path, records)
+    assert len(stored) == 12
+    entry = report["expert_load"]["routers"]["r"]
+    assert entry["counts"] == [0, 24, 24, 48] and entry["unassigned"] == 12 and entry["complete"] is True
+    assert entry["max_vio"] == 1.0 and entry["min_over_median"] == 0.0
+    evidence = ev._report_evidence(folder, ev.read_server_report(folder), ev.read_watchdog(folder.parent / "watchdog.json"))
+    assert evidence["expert_load"] == report["expert_load"] == ev.build_evidence(stored)["expert_load"]
+
+
 LATE = [step for step in range(60) if step % 5 == 2]  # sent three places after their own
 
 
@@ -183,14 +197,16 @@ def _out_of_order() -> list[dict]:
     """60 distinct steps in one part. Each has a gradient norm and an update size, and every second
     step a weight check and an attention probe, all rising gently with the step. Every fifth row is
     sent three places late, and carries values far from its neighbours' (a gradient norm of a
-    million, an update a billion times smaller, a weight norm of a billion, a logit of a million):
+    million, an update a billion times smaller, a weight norm of a billion, a logit of a million, a
+    router that sent a million assignments to one expert):
     whoever reads those rows, or reads the rows in another order, gives other blocks."""
     rows = []
     for step in range(60):
         late = step in LATE
         level = 1.0 + 0.05 * step
         row = _row(step, grad_norm=1e6 if late else level,
-                   update_rms={"w": 1e-3 * level, "v": 1e-12 if late else 1e-3 / level})
+                   update_rms={"w": 1e-3 * level, "v": 1e-12 if late else 1e-3 / level},
+                   moe={"r": [10**6, 0, 0, 0] if late else [2, 2, 3, 1 + step % 3]}, moe_top_k={"r": 1})
         if step % 2 == 0:
             row["weight_norms"] = {"w": 1e9 if late else 5.0 + 0.01 * step, "v": 2.0 + 0.5 * step}
             row["probe"] = {"attention": {"attn.0": {"entropy_share": [0.5, 0.5], "max_logit": [1e6 if late else 4.0 * 1.05 ** step, 1.0]},
@@ -261,14 +277,15 @@ def _reference():
 
 
 def _workload(run: str, attempt: int, steps: range, scale: float) -> list[dict]:
-    """A run that holds every block: a total norm on every step, update sizes, and a weight check
-    and a probe of two attention modules every ten steps. `scale` changes every value."""
+    """A run that holds every block: a total norm, update sizes and a router's counts on every step, and a weight
+    check and a probe of two attention modules every ten steps. `scale` changes every value."""
     out = []
     for step in steps:
         wobble = 1.0 + (step * 37 % 21) / 100
         record = {"schema_version": 1, "run_id": run, "rank": 0, "attempt": attempt, "step": step, "ts": float(step),
                   "grad_norm": scale * (1.0 + step / 50) * wobble,
-                  "update_rms": {"w": scale * 1e-3 * wobble, "v": scale * 1e-3 / (1.0 + step / 40)}}
+                  "update_rms": {"w": scale * 1e-3 * wobble, "v": scale * 1e-3 / (1.0 + step / 40)},
+                  "moe": {"r": [int(4 * scale), 1 + step % 3, 2, 3]}, "moe_top_k": {"r": 1}, "moe_unassigned": {"r": 0}}
         if step % 10 == 0:
             record["weight_norms"] = {"w": scale * (5.0 + step / 10), "v": 3.0 + step % 30}
             record["probe"] = {"attention": {"a.0": {"entropy_share": [0.5], "max_logit": [scale * (2.0 + step / 20)]},
@@ -289,7 +306,7 @@ def _exact_kind(a: Any, b: Any) -> bool:
 
 
 def test_the_blocks_of_a_resumed_run_are_the_reference_functions_on_the_records_judged():
-    """A run to step 119, then a second attempt from step 80 with other values: the four blocks are
+    """A run to step 119, then a second attempt from step 80 with other values: the blocks are
     those of the page's reference functions on the resolved run (the first attempt's steps 0 to 79,
     then the second's), numbers to one part in 1e12, and the trend is not the first attempt's."""
     run = "ad10-resume"

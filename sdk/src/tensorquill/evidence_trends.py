@@ -45,7 +45,7 @@ def weight_norm_trends(records: list[dict[str, Any]]) -> dict[str, Any] | None:
 
 TREND_MIN_POINTS = 6
 MEASUREMENTS_LISTED = 10
-MEASUREMENT_BLOCKS = ("gradient_trend", "attention_trends", "update_trends", "weight_jumps")
+MEASUREMENT_BLOCKS = ("gradient_trend", "attention_trends", "update_trends", "weight_jumps", "expert_load")
 
 
 def robust_trend(steps: list[int], values: list[float]) -> dict[str, Any] | None:
@@ -331,8 +331,8 @@ class _Measurements:
             overflow[4] = step
 
     def blocks(self) -> dict[str, dict[str, Any]]:
-        """The four measurements of one rank's records (`MEASUREMENT_BLOCKS`), each only where the records hold
-        what it reads."""
+        """The first four of `MEASUREMENT_BLOCKS`, measured on one rank's records, each only where the records hold
+        what it reads. The fifth, `expert_load`, is `evidence_moe._ExpertLoad`'s, which `RankJudge` adds."""
         found = {"gradient_trend": self.gradient_trend(), "attention_trends": self.attention_trends(),
                  "update_trends": self.update_trends(), "weight_jumps": self.weight_jumps()}
         return {name: block for name, block in found.items() if block is not None}

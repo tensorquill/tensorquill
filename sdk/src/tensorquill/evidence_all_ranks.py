@@ -29,6 +29,7 @@ from . import evidence_records as _ev_records
 from . import evidence_gradients as _ev_gradients
 from . import evidence_activations as _ev_activations
 from . import evidence_trends as _ev_trends
+from . import evidence_moe as _ev_moe
 from . import evidence_weights as _ev_weights
 from . import evidence_liveness as _ev_liveness
 from . import evidence_thresholds as _ev_thresholds
@@ -818,6 +819,9 @@ def combine_rank_evidence(
         **({"checkpoint_tensors_by_rank": blocks} if (blocks := _ev_checks._checkpoint_tensors_by_rank(
             {n: per_rank[n].get("checkpoint_tensors") for n in judged})) else {}),
         **_rank_blocks({n: per_rank[n] for n in judged}),
+        **({"expert_load": group} if (group := _ev_moe._group_load(
+            {n: per_rank[n].get("expert_load") for n in judged}, set(counted) | set(unknown),
+            (status or {}).get("world_size"))) else {}),
         **({"not_checked_by_rank": unchecked} if (unchecked := _not_checked_by_rank(
             {n: per_rank[n].get("not_checked") for n in counted})) else {}),
         **({"watchdog": {**{k: status[k] for k in (
@@ -1115,7 +1119,8 @@ def _skipped_updates_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
 
 #: The blocks of one rank's evidence or report that say how its observations were made, or what
 #: they measured, carried into the all-ranks view as `<block>_by_rank` (WAVE_AF_CONTRACT.md,
-#: section 2, EV-04): each rank's are its own, so they are not added up or merged.
+#: section 2, EV-04): each rank's are its own, so they are not added up or merged. `expert_load` has a group entry
+#: of its own beside, the ranks' counts pooled where they are comparable (`_ev_moe._group_load`).
 RANK_BLOCKS = ("moe_source", *_ev_trends.MEASUREMENT_BLOCKS, "microbatches", "training_loss", "loss_weighting",
                "batch_plan")
 
@@ -1407,6 +1412,8 @@ def _all_ranks_evidence(
         **({"checkpoint_tensors_by_rank": blocks} if (blocks := _ev_checks._checkpoint_tensors_by_rank(
             {n: looks[n]["report"].get("checkpoint_tensors") for n in judged})) else {}),
         **_rank_blocks({n: looks[n]["report"] for n in judged}),
+        **({"expert_load": group} if (group := _ev_moe._group_load(
+            {n: looks[n]["report"].get("expert_load") for n in judged}, looks, (status or {}).get("world_size"))) else {}),
         "ranks": entries,
         **({"not_checked": not_checked} if not_checked else {}),
         **({"flight_recorder": recorder_summary} if recorder_summary else {}),

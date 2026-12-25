@@ -1116,3 +1116,229 @@ class _RouterStarts:
     def starting(self) -> list[dict[str, Any]]:
         return [{"router": first.get("router", f"layer-{first['layer']:02}"), "samples": count}
                 for first, count, leading, _, _, _ in self._in_order() if leading == count < MOE_START_GRACE]
+
+
+def _median_count(counts: list[int]) -> float:
+    ordered = sorted(counts)
+    middle = len(ordered) // 2
+    return float(ordered[middle]) if len(ordered) % 2 else (ordered[middle - 1] + ordered[middle]) / 2
+
+
+def _load_ratios(counts: list[int]) -> dict[str, Any]:
+    """The expert load of one population of counts (`expert_load`): `experts`, `assignments` (their sum), `max_vio`,
+    (maximum minus mean) over mean, and `min_over_median`, the smallest count over the median count, each worked out
+    on its own. A ratio whose denominator is 0 is not given, and `not_computed` names it with `zero_total` or
+    `zero_median`; the other ratio stands where its own denominator is not 0."""
+    experts, total = len(counts), sum(counts)
+    found: dict[str, Any] = {"experts": experts, "assignments": total}
+    missing: dict[str, str] = {}
+    if experts and total > 0:
+        mean = total / experts
+        found["max_vio"] = (max(counts) - mean) / mean
+    else:
+        missing["max_vio"] = "zero_total"
+    median = _median_count(counts) if counts else 0.0
+    if median > 0:
+        found["min_over_median"] = min(counts) / median
+    else:
+        missing["min_over_median"] = "zero_median"
+    if missing:
+        found["not_computed"] = missing
+    return found
+
+
+def _load_counts(value: Any) -> list[int] | None:
+    """A router's per-expert numbers as `expert_load` sums them: a nonempty list of whole numbers of 0 or more, else
+    None (a router with none at that step)."""
+    counts = _ev_common._router_counts(value)
+    return list(counts) if counts and all(c >= 0 for c in counts) else None
+
+
+class _LoadWindow:
+    __slots__ = ("counts", "first", "last", "steps", "without", "top_k", "sizes", "unassigned", "unassigned_steps",
+                 "left_out", "left_out_steps")
+
+    def __init__(self) -> None:
+        self.counts: list[int] | None = None
+        self.first: int | None = None
+        self.last: int | None = None
+        self.steps = self.without = self.unassigned = self.unassigned_steps = self.left_out_steps = 0
+        self.top_k: set[Any] = set()
+        self.sizes: set[int] = set()
+        self.left_out: list[int] | None = None
+
+
+class _ExpertLoad:
+    """`expert_load`: each router's expert load over one rank's recorded steps, descriptive only (no incident, no
+    threshold, no `not_checked` entry, so the run's state does not change with it). Unlike `expert_load_table`, which
+    compares one step of one layer with an earlier step from the samples, this pools the router's counts over every
+    recorded step of the rank before any ratio.
+
+    The population is the router's recorded counts (`moe`), which are assignments: a token sent to `top_k` experts is
+    counted once for each, so `assignments` is not a number of tokens, and none is given. `window` names the first and
+    last step of the records read, the steps with counts (`steps`) and those without (`steps_without_counts`: the
+    record held no counts for the router, as when the capture refused it or left it out); `complete` is true only
+    when every step held counts, every step gave one `top_k`, the router kept its size, and no step in the window was
+    written more than once (`repeated_steps` names such steps). It speaks of the steps recorded: a step with no record
+    between the first and the last (records lost before a resume, or a loop that numbers its own steps, which
+    `Session.step(step=n)` takes without asking that they follow one another) is not seen, and only `steps` below
+    `last_step - first_step + 1` shows it. `counts` is the sum per expert. `max_vio` and
+    `min_over_median` are `_load_ratios` of that sum, not given where the size or `top_k` changed in the window or
+    `top_k` was not recorded on every step (`not_computed`: `experts_differ`, `top_k_differs`, and `not_recorded` or
+    `partial` for `top_k` recorded on no step or on some). Where the size changed, `counts` sums the steps of the
+    first size alone.
+
+    `unassigned` sums `moe_unassigned` (expert ids below 0: no assignment, not counted) and `left_out` sums
+    `moe_left_out` per expert (routing-map entries whose paired weight is exactly 0, not counted). Neither is a
+    capacity drop. Each is given only when every step with counts recorded it, an explicit 0 included; else it is null,
+    with `not_recorded` (no step recorded it: the check did not apply), `partial` (some did) or `experts_differ` (every
+    step did, but the router changed its size, so `counts` is not the whole window), and `unassigned_steps` and
+    `left_out_steps` count the steps that recorded it. An id at or above the router's experts refuses the router at
+    capture, so it has no counts and no entry here.
+
+    Fed the records that count in step order, any number of times, as `RankJudge` feeds its states."""
+
+    def __init__(self, router_sizes: Mapping[str, int]) -> None:
+        self.routers = {str(name): _LoadWindow() for name in router_sizes}
+
+    def feed(self, records: Iterable[Mapping[str, Any]]) -> "_ExpertLoad":
+        for record in records:
+            if record.get("seq") is not None:
+                continue
+            step = int(record["step"])
+            moe, top, unassigned, left_out = (
+                found if isinstance(found := record.get(key), Mapping) else {}
+                for key in ("moe", "moe_top_k", "moe_unassigned", "moe_left_out"))
+            for name, window in self.routers.items():
+                window.first = step if window.first is None else window.first
+                window.last = step
+                counts = _load_counts(moe.get(name))
+                if counts is None:
+                    window.without += 1
+                    continue
+                window.steps += 1
+                window.sizes.add(len(counts))
+                k = top.get(name)
+                window.top_k.add(k if isinstance(k, int) and not isinstance(k, bool) and k >= 1 else None)
+                if window.counts is None:
+                    window.counts = [0] * len(counts)
+                same = len(window.counts) == len(counts)
+                if same:
+                    window.counts = [a + b for a, b in zip(window.counts, counts)]
+                missed = unassigned.get(name)
+                if isinstance(missed, int) and not isinstance(missed, bool) and missed >= 0:
+                    window.unassigned += missed if same else 0
+                    window.unassigned_steps += 1
+                out = _load_counts(left_out.get(name))
+                if out is not None and len(out) == len(counts):
+                    if same:
+                        window.left_out = [a + b for a, b in zip(window.left_out or [0] * len(out), out)]
+                    window.left_out_steps += 1
+        return self
+
+    def block(self, repeated: Iterable[int] = ()) -> dict[str, Any] | None:
+        """The block, or None when no router held counts. `repeated` are the rank's steps written more than once
+        (`_RepeatedSteps.steps`): a window that holds one is not complete."""
+        written_again = sorted(repeated)
+        routers: dict[str, Any] = {}
+        for name, window in self.routers.items():
+            if window.counts is None:
+                continue
+            found = _load_ratios(window.counts)
+            missing = found.pop("not_computed", {})
+            one_top_k = len(window.top_k) == 1 and None not in window.top_k
+            one_size = len(window.sizes) == 1
+            if not (one_top_k and one_size):
+                found.pop("max_vio", None)
+                found.pop("min_over_median", None)
+                recorded = window.top_k - {None}
+                missing["max_vio"] = missing["min_over_median"] = (
+                    "experts_differ" if not one_size else "top_k_differs" if len(recorded) > 1
+                    else "partial" if recorded else "not_recorded")
+            again = any(window.first <= step <= window.last for step in written_again)
+            entry: dict[str, Any] = {
+                "router": name,
+                "window": {"first_step": window.first, "last_step": window.last, "steps": window.steps,
+                           "steps_without_counts": window.without},
+                "complete": window.without == 0 and one_top_k and one_size and not again,
+                "top_k": next(iter(window.top_k)) if one_top_k else None,
+                "counts": list(window.counts),
+                **found,
+            }
+            for key, total, steps in (("unassigned", window.unassigned, window.unassigned_steps),
+                                      ("left_out", window.left_out, window.left_out_steps)):
+                whole = steps == window.steps and one_size
+                entry[key] = (list(total) if isinstance(total, list) else total) if whole else None
+                entry[f"{key}_steps"] = steps
+                if not whole:
+                    missing[key] = "not_recorded" if steps == 0 else "partial" if steps != window.steps else "experts_differ"
+            if missing:
+                entry["not_computed"] = missing
+            routers[name] = entry
+        return {"routers": routers} if routers else None
+
+
+MISSING_RANKS_LISTED = 16
+
+
+def _group_load(by_rank: Mapping[int, Any], ranks: Iterable[int], world: Any = None) -> dict[str, Any] | None:
+    """The all-ranks view's `expert_load`: for each router some rank's block holds, the ranks' counts summed per
+    expert before `_load_ratios`, only when every rank of `ranks` gives a complete window (`_ExpertLoad`) with the
+    same first step, last step and number of steps (the steps between are not compared), experts and `top_k`. Else
+    no counts and no ratio, and `not_computed` says why (`group`: `rank_missing`, `rank_incomplete`,
+    `experts_differ`, `top_k_differs`, `windows_differ`); each rank's own entry stays as it is, in
+    `expert_load_by_rank`. A rank ratio is never averaged. `unassigned` and `left_out` are summed only when every rank
+    gave them, else null with `rank_missing_counter` (`not_recorded` when no rank gave them). None when no rank has a
+    block.
+
+    `world`, the world size a status or manifest gives, counts the ranks `ranks` leaves out (above the ranks a reader
+    lists): while any is left out, no router is pooled (`rank_missing`). `missing_ranks` lists the first
+    `MISSING_RANKS_LISTED` ranks missing, in order, and `missing_ranks_total`, only when the list is cut, counts them
+    all. A pooled entry has no `missing_ranks`, `unassigned_steps` or `left_out_steps`; one not pooled has no `window`,
+    `complete`, `top_k`, `counts` or ratio."""
+    ranks = sorted(ranks)
+    known = set(ranks)
+    beyond = max(world - len(ranks), 0) if isinstance(world, int) and not isinstance(world, bool) else 0
+    unlisted: list[int] = []
+    for number in range(world if beyond else 0):
+        if len(unlisted) == MISSING_RANKS_LISTED:
+            break
+        if number not in known:
+            unlisted.append(number)
+    entries_of = {rank: (block.get("routers") if isinstance(block := by_rank.get(rank), Mapping) else None) or {}
+                  for rank in ranks}
+    names = list(dict.fromkeys(name for rank in ranks for name in entries_of[rank]))
+    routers: dict[str, Any] = {}
+    for name in names:
+        held = {rank: entry for rank in ranks if isinstance(entry := entries_of[rank].get(name), Mapping)}
+        missing_ranks = [rank for rank in ranks if rank not in held]
+        got = list(held.values())
+        why = ("rank_missing" if missing_ranks or beyond
+               else "rank_incomplete" if not all(e.get("complete") is True for e in got)
+               else "experts_differ" if len({e.get("experts") for e in got}) != 1
+               else "top_k_differs" if len({e.get("top_k") for e in got}) != 1
+               else "windows_differ" if len({repr(e.get("window")) for e in got}) != 1
+               else None)
+        entry: dict[str, Any] = {"router": name, "ranks": sorted(held)}
+        if why is not None:
+            missing = sorted({*missing_ranks, *unlisted})
+            total = len(missing_ranks) + beyond
+            routers[name] = {**entry, "missing_ranks": missing[:MISSING_RANKS_LISTED],
+                             **({"missing_ranks_total": total} if total > MISSING_RANKS_LISTED else {}),
+                             "not_computed": {"group": why}}
+            continue
+        found = _load_ratios([sum(column) for column in zip(*(e["counts"] for e in got))])
+        missing = found.pop("not_computed", {})
+        entry.update({"window": dict(got[0]["window"]), "complete": True, "top_k": got[0]["top_k"],
+                      "counts": [sum(column) for column in zip(*(e["counts"] for e in got))], **found})
+        for key in ("unassigned", "left_out"):
+            values = [e.get(key) for e in got]
+            if any(value is None for value in values):
+                entry[key] = None
+                missing[key] = "not_recorded" if all(value is None for value in values) else "rank_missing_counter"
+            else:
+                entry[key] = sum(values) if key == "unassigned" else [sum(column) for column in zip(*values)]
+        if missing:
+            entry["not_computed"] = missing
+        routers[name] = entry
+    return {"routers": routers} if routers else None

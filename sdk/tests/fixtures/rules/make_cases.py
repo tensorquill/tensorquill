@@ -339,6 +339,47 @@ def weight_jumps(records):
             "largest": sorted(best.values(), key=lambda p: (-p["ratio"], p["name"]))[:LISTED]}
 
 
+def expert_load(records):
+    """`expert_load` of records in step order, one row a step, each router's counts summed per expert before the
+    ratios: MaxVio is (maximum minus mean) over mean, and minimum over median is worked out on its own."""
+    rows = sorted(records, key=lambda r: r["step"])
+    names = list(dict.fromkeys(name for r in rows for name in r.get("moe") or {}))
+    routers = {}
+    for name in names:
+        held = [r for r in rows if isinstance((r.get("moe") or {}).get(name), list)]
+        counts = [sum(column) for column in zip(*(r["moe"][name] for r in held))]
+        top_k = {(r.get("moe_top_k") or {}).get(name) for r in held}
+        total, experts = sum(counts), len(counts)
+        middle = sorted(counts)[experts // 2 - 1: experts // 2 + 1] if experts % 2 == 0 else [sorted(counts)[experts // 2]]
+        mid = sum(middle) / len(middle)
+        entry = {"router": name,
+                 "window": {"first_step": rows[0]["step"], "last_step": rows[-1]["step"], "steps": len(held),
+                            "steps_without_counts": len(rows) - len(held)},
+                 "complete": len(held) == len(rows) and len(top_k) == 1, "top_k": next(iter(top_k)),
+                 "counts": counts, "experts": experts, "assignments": total}
+        missing = {}
+        if total > 0:
+            entry["max_vio"] = (max(counts) - total / experts) / (total / experts)
+        else:
+            missing["max_vio"] = "zero_total"
+        if mid > 0:
+            entry["min_over_median"] = min(counts) / mid
+        else:
+            missing["min_over_median"] = "zero_median"
+        for key in ("unassigned", "left_out"):
+            given = [(r.get(f"moe_{key}") or {}).get(name) for r in held]
+            known = [g for g in given if g is not None]
+            entry[key] = (sum(known) if key == "unassigned" else [sum(c) for c in zip(*known)]) \
+                if len(known) == len(held) else None
+            entry[f"{key}_steps"] = len(known)
+            if len(known) != len(held):
+                missing[key] = "partial" if known else "not_recorded"
+        if missing:
+            entry["not_computed"] = missing
+        routers[name] = entry
+    return {"routers": routers} if routers else None
+
+
 def probe(step, logits):
     return {"step": step, "probe": {"attention": {m: {"entropy_share": [0.5, 0.5], "max_logit": [v, v / 2]} for m, v in logits.items()}}}
 

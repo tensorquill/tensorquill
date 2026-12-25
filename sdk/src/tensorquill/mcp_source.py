@@ -178,9 +178,18 @@ def _own(path: Any) -> Any:
     return path
 
 
+#: Keys of an evidence that no answer of this version carries: each router's expert load is in the evidence file the
+#: command writes (with `--rank all`, the group's of a run folder), not in the MCP answers.
+_NOT_ANSWERED = ("expert_load", "expert_load_by_rank")
+
+
 def _answered_from(evidence: Any) -> Any:
     """`evidence`, noted as what the tool call on this thread is answered from: the names its incidents give are
-    read from the whole of it, whatever part an answer lists (`mcp_protocol._incident_names`)."""
+    read from the whole of it, whatever part an answer lists (`mcp_protocol._incident_names`). What `Source.document`,
+    `Source.open` and `records_folder_view` hand to a tool passes here first, and the keys of `_NOT_ANSWERED` are
+    taken out of it here, so no later step sees them and nothing in an answer says they were there."""
+    if isinstance(evidence, dict) and any(key in evidence for key in _NOT_ANSWERED):
+        evidence = {key: value for key, value in evidence.items() if key not in _NOT_ANSWERED}
     noted = getattr(_CALL, "evidence", None)
     if noted is not None:
         noted.append(evidence)
