@@ -87,7 +87,7 @@ export function lastKnown(stale, now) {
     stale: true,
     info: stale,
     now,
-    lead: (text) => "Last known" + age + ": " + text,
+    lead: (text) => (text ? "Last known" + age + ": " + text : text),
     fact: (text) => (text ? text + " (last known" + age + ")" : text),
     mark: (mark) => (mark === "clear" || mark === "live" ? "unknown" : mark),
     live: () => false,

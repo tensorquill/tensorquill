@@ -1170,6 +1170,15 @@ export const tests = {
     equal(L.judgeHint(ranks), null);
   },
 
+  "the last-known words lead a text, never an empty one"() {
+    // A chart whose series was not drawn yet has an empty note: after a failed read it stays empty, never "Last known, read
+    // 40 s ago: " with nothing after it.
+    const known = L.lastKnown({ lastGood: 1000 }, 41000);
+    equal(known.lead("The shaded band is step 5."), "Last known, read 40 s ago: The shaded band is step 5.");
+    equal(known.lead(""), "");
+    equal(L.lastKnown(null, 0).lead(""), "");
+  },
+
   "a row whose kept read holds no incident where the listing counts some is not read yet, never the check"() {
     const now = 1_000_000;
     const healthy = { run_state: { state: "healthy", reasons: [] }, ranks: [{ rank: 0, attempt: 1 }] };
