@@ -713,9 +713,14 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
             for v in shown
         )
         more = incident["distinct_invariants_violated"] - len(shown)
+        files = incident.get("source")
+        several = isinstance(files, list) and len(files) > 1
         return (
-            f"TrainCheck reports {incident['distinct_invariants_violated']} violated invariant"
-            f"{'s' if incident['distinct_invariants_violated'] != 1 else ''}, the first at its step {incident['step']}: "
+            (f"TrainCheck's summaries of {len(files)} traces list at least " if several else "TrainCheck reports ")
+            + f"{incident['distinct_invariants_violated']} violated invariant"
+            f"{'s' if incident['distinct_invariants_violated'] != 1 else ''}"
+            f"{' (an invariant named in several traces is counted once)' if several else ''}"
+            f", the first at its step {incident['step']}: "
             f"{names}{f'; and {more} more' if more > 0 else ''}. TrainCheck counts its own iterations, which match"
             " TensorQuill's steps only without gradient accumulation"
         )

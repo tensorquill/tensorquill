@@ -16693,7 +16693,17 @@
       "tests/test_guidance_cli.py::test_the_report_is_called_behind_only_where_the_document_s_freshness_block_says_steps_are_not_judged",
       "tests/test_guidance_cli.py::test_verified_different_and_verified_identical_batches_are_told_apart[False]",
       "tests/test_guidance_cli.py::test_verified_different_and_verified_identical_batches_are_told_apart[True]",
-      "tests/test_guidance_cli.py::test_watching_with_guidance_leaves_the_evidence_the_records_and_what_a_trigger_is_handed_as_without_it"
+      "tests/test_guidance_cli.py::test_watching_with_guidance_leaves_the_evidence_the_records_and_what_a_trigger_is_handed_as_without_it",
+      "tests/test_reader_counts_and_check_states.py::test_a_summary_that_agrees_with_itself_reads_as_before",
+      "tests/test_reader_counts_and_check_states.py::test_a_summary_whose_count_and_list_disagree_is_neither_a_clean_check_nor_a_finding[a_count_of_one_with_no_violation_listed]",
+      "tests/test_reader_counts_and_check_states.py::test_a_summary_whose_count_and_list_disagree_is_neither_a_clean_check_nor_a_finding[a_count_of_three_with_two_listed]",
+      "tests/test_reader_counts_and_check_states.py::test_a_summary_whose_count_and_list_disagree_is_neither_a_clean_check_nor_a_finding[a_count_of_zero_with_one_violation_listed]",
+      "tests/test_reader_counts_and_check_states.py::test_one_contradicting_summary_in_a_results_folder_refuses_the_folder_as_any_malformed_one_does",
+      "tests/test_reader_counts_and_check_states.py::test_one_summarys_sentences_read_word_for_word_as_before",
+      "tests/test_reader_counts_and_check_states.py::test_over_several_traces_a_name_counts_as_often_as_one_trace_lists_it",
+      "tests/test_reader_counts_and_check_states.py::test_two_failed_results_of_one_name_are_two_violated_invariants_as_traincheck_counts_them",
+      "tests/test_reader_counts_and_check_states.py::test_two_summaries_that_list_one_name_once_each_read_at_least_one",
+      "tests/test_reader_counts_and_check_states.py::test_two_summaries_where_one_lists_a_name_twice_read_at_least_two"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

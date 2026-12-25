@@ -699,7 +699,11 @@ def _traincheck_violation(look: "_guide._Look", microbatch: Mapping[str, Any]) -
                        *([("the reader's note", "note")] if own_count else []))
     for index, _ in listed[:_guide._LIST_LIMIT]:
         facts += _each(look, "violations", index, _VIOLATION_LABELS)
-    summary = look.say("TrainCheck's results at {source} report {count} violated invariant(s); the first listed is"
+    several = isinstance(incident.get("source"), list) and len(incident["source"]) > 1
+    summary = look.say("TrainCheck's summaries at {source} list at least {count} violated invariant(s) (an invariant"
+                       " named in several traces is counted once); the first listed is {name} ({relation}), {times}"
+                       " time(s)" if several else
+                       "TrainCheck's results at {source} report {count} violated invariant(s); the first listed is"
                        " {name} ({relation}), {times} time(s)", source=incident.get("source"),
                        count=violated, name=first.get("display_name"),
                        relation=first.get("relation_type"), times=first.get("occurrences"))

@@ -43,14 +43,24 @@ def read_traincheck(source: str | Path) -> dict[str, Any]:
     """Merge the TrainCheck summaries at `source`: one `violations_summary.json`, or a
     results directory holding one or more (`traincheck-check` writes one per trace).
 
-    An invariant is counted once by its whole name, though the name shown is cut to `LABEL`
-    characters. The first violation step is the earliest of every summary's
+    `distinct_invariants_violated` is, for one summary, TrainCheck's own count: each violation
+    it lists is one failed result, one invariant, so two listed under one name are two (its
+    names are not unique). For several summaries it is the fewest invariants that explain the
+    files: a summary names no invariant otherwise, so an invariant is known by its whole name
+    alone, though the name shown is cut to `LABEL` characters, and a name counts as many times
+    as the most any one summary lists it. The same invariant violated in two traces is then
+    counted once, and two invariants of one name violated in different traces only are counted
+    as one; the incident's sentences say "at least" there.
+
+    The first violation step is the earliest of every summary's
     `first_violation_step` and every violation's own `first_step` (lane V5, Nov 19, 2026: with
     the summary's null, the incident was dated at the fallback step though a violation had one).
 
     Raises `FileNotFoundError` when there is none and `ValueError` when a file is not
-    in the format above (a boolean is not taken for a number). A violation's step or count
-    that is not an integer is read as unknown (None).
+    in the format above (a boolean is not taken for a number), also when its
+    `distinct_invariants_violated` is not the number of violations it lists: TrainCheck writes
+    both from one list, so neither is read over the other. A violation's step or count that is
+    not an integer is read as unknown (None).
     """
     path = Path(source)
     if path.is_dir():
@@ -62,7 +72,7 @@ def read_traincheck(source: str | Path) -> dict[str, Any]:
     else:
         raise FileNotFoundError(f"{path} does not exist")
     violations: list[dict[str, Any]] = []
-    names: set[str] = set()
+    counted: dict[str, int] = {}
     firsts: list[int] = []
     for file in files:
         try:
@@ -76,13 +86,16 @@ def read_traincheck(source: str | Path) -> dict[str, Any]:
             or (document.get("first_violation_step") is not None and _step(document["first_violation_step"]) is None)
         ):
             raise ValueError(f"{file} is not a TrainCheck violations summary")
+        if document["distinct_invariants_violated"] != len(document["violations"]):
+            raise ValueError(f"{file} is not a TrainCheck violations summary")
         if document.get("first_violation_step") is not None:
             firsts.append(document["first_violation_step"])
+        listed: dict[str, int] = {}
         for entry in document["violations"]:
             if not isinstance(entry, dict) or "display_name" not in entry:
                 raise ValueError(f"{file} has a violation without a display_name")
             name = str(entry["display_name"])
-            names.add(name)
+            listed[name] = listed.get(name, 0) + 1
             first = _step(entry.get("first_step"))
             if first is not None:
                 firsts.append(first)
@@ -95,10 +108,12 @@ def read_traincheck(source: str | Path) -> dict[str, Any]:
                     "occurrences": _step(entry.get("occurrences")),
                 }
             )
+        for name, times in listed.items():
+            counted[name] = max(counted.get(name, 0), times)
     violations.sort(key=lambda v: (v["first_step"] is None, v["first_step"] if v["first_step"] is not None else 0))
     return {
         "files": [str(f) for f in files],
-        "distinct_invariants_violated": len(names),
+        "distinct_invariants_violated": sum(counted.values()),
         "first_violation_step": min(firsts) if firsts else None,
         "violations": violations,
     }
