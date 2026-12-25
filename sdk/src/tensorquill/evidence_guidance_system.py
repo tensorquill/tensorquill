@@ -694,12 +694,13 @@ def _traincheck_violation(look: "_guide._Look", microbatch: Mapping[str, Any]) -
                            " violation.", note=incident.get("note"))
     own_count = counted.startswith("The reader's note")
     violated = incident.get(_VIOLATED)
-    facts = look.facts(("distinct invariants violated, over every file read", _VIOLATED),
+    several = _invariants._from_several(incident)
+    facts = look.facts(("distinct invariants violated, over every file read" + (", at least" if several else ""),
+                        _VIOLATED),
                        ("files the summary was read from", "source"),
                        *([("the reader's note", "note")] if own_count else []))
     for index, _ in listed[:_guide._LIST_LIMIT]:
         facts += _each(look, "violations", index, _VIOLATION_LABELS)
-    several = isinstance(incident.get("source"), list) and len(incident["source"]) > 1
     summary = look.say("TrainCheck's summaries at {source} list at least {count} violated invariant(s) (an invariant"
                        " named in several traces is counted once); the first listed is {name} ({relation}), {times}"
                        " time(s)" if several else

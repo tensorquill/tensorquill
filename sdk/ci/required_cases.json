@@ -3220,7 +3220,9 @@
     "tests/test_single_run_report.py::test_signed_urls_and_private_paths_are_scrubbed_before_sealing",
     "tests/test_single_run_report.py::test_the_document_each_writer_gives_makes_a_report_that_says_its_figure",
     "tests/test_single_run_report.py::test_the_guidance_inside_the_report_passes_the_sanitizer",
-    "tests/test_single_run_report.py::test_the_seal_is_the_same_under_any_key_order_and_after_re_rendering_and_no_number_is_left_non_finite"
+    "tests/test_single_run_report.py::test_the_seal_is_the_same_under_any_key_order_and_after_re_rendering_and_no_number_is_left_non_finite",
+    "tests/test_traincheck_names_listed_once.py::test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_line_do[one_summary]",
+    "tests/test_traincheck_names_listed_once.py::test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_line_do[two_summaries]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

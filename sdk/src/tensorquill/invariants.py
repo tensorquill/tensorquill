@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from .jsontext import loads as _json_loads
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping
 
 SUMMARY_NAME = "violations_summary.json"
 SHOWN = 10
@@ -136,3 +136,18 @@ def traincheck_incident(summary: dict[str, Any], *, step: int) -> dict[str, Any]
         "source": summary["files"],
         "note": "step is TrainCheck's own iteration count",
     }
+
+
+def _from_several(incident: Mapping[str, Any]) -> bool:
+    """Whether the incident was read from more than one summary (its `source` names several files). Its
+    `distinct_invariants_violated` is then the fewest invariants that explain the files, and every sentence that
+    gives it says "at least": the incident summary's line, the guidance's summary and the guidance's fact."""
+    files = incident.get("source")
+    return isinstance(files, list) and len(files) > 1
+
+
+def _lists_every_violation(incident: Mapping[str, Any]) -> bool:
+    """Whether the incident's `violations` hold every violation its summaries list: fewer than `SHOWN`, so the list
+    was not cut, and none fewer than its count, which no summary this reader takes can give."""
+    listed = incident.get("violations")
+    return isinstance(listed, list) and len(listed) < SHOWN and incident["distinct_invariants_violated"] <= len(listed)
