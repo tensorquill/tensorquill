@@ -3136,7 +3136,11 @@
     "tests/test_summary_lines_sanitized.py::test_the_run_state_line_cleans_its_reasons_and_keeps_a_clean_one_as_it_was",
     "tests/test_summary_lines_sanitized.py::test_two_keys_that_become_the_same_mark_keep_both_entries",
     "tests/test_summary_lines_sanitized.py::test_two_private_frames_stay_two_places_and_one_frame_stays_one_place",
-    "tests/test_summary_lines_sanitized.py::test_watching_prints_the_layer_s_private_path_as_the_mark"
+    "tests/test_summary_lines_sanitized.py::test_watching_prints_the_layer_s_private_path_as_the_mark",
+    "tests/test_unsloth_recipe.py::test_a_failed_fit_is_refused_with_how_it_ended_and_its_whole_log",
+    "tests/test_unsloth_recipe.py::test_stand_in_a_break_that_takes_nothing_out_is_refused",
+    "tests/test_unsloth_recipe.py::test_the_driver_refuses_a_break_while_unsloth_is_told_to_keep_its_fused_kernels",
+    "tests/test_unsloth_recipe.py::test_the_driver_stops_naming_unsloth_when_it_is_missing"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

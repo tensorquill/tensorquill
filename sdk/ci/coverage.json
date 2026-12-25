@@ -13633,7 +13633,25 @@
       "tests/test_batch_plan_capture.py::test_lightning_hands_the_plan_on_and_counts_alone_are_known",
       "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
       "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
-      "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
+      "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault",
+      "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[alone]",
+      "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
+      "tests/test_unsloth_recipe.py::test_stand_in_a_block_missing_from_some_records_is_refused_with_its_steps",
+      "tests/test_unsloth_recipe.py::test_stand_in_a_frozen_weight_that_changed_is_refused_by_name",
+      "tests/test_unsloth_recipe.py::test_stand_in_a_microbatch_too_few_or_too_many_is_refused",
+      "tests/test_unsloth_recipe.py::test_stand_in_a_module_listed_unread_that_should_be_read_and_the_reverse_are_refused",
+      "tests/test_unsloth_recipe.py::test_stand_in_an_adapter_that_did_not_move_is_refused_by_name",
+      "tests/test_unsloth_recipe.py::test_stand_in_backward_outside_the_accelerator_is_reported_and_refused",
+      "tests/test_unsloth_recipe.py::test_stand_in_controls_off_and_on_agree_and_a_changed_update_or_gradient_is_refused",
+      "tests/test_unsloth_recipe.py::test_stand_in_each_fit_holds_one_set_of_gradients_for_each_update",
+      "tests/test_unsloth_recipe.py::test_stand_in_fits_that_made_different_numbers_of_updates_are_refused_with_both_counts",
+      "tests/test_unsloth_recipe.py::test_stand_in_label_and_bindings_without_the_runs_establish_nothing",
+      "tests/test_unsloth_recipe.py::test_stand_in_missing_block_hook_is_reported_and_refused_and_the_bypassed_head_is_expected",
+      "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
+      "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
+      "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
+      "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused",
+      "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -16849,7 +16867,11 @@
       "tests/test_summary_lines_sanitized.py::test_the_run_state_line_cleans_its_reasons_and_keeps_a_clean_one_as_it_was",
       "tests/test_summary_lines_sanitized.py::test_two_keys_that_become_the_same_mark_keep_both_entries",
       "tests/test_summary_lines_sanitized.py::test_two_private_frames_stay_two_places_and_one_frame_stays_one_place",
-      "tests/test_summary_lines_sanitized.py::test_watching_prints_the_layer_s_private_path_as_the_mark"
+      "tests/test_summary_lines_sanitized.py::test_watching_prints_the_layer_s_private_path_as_the_mark",
+      "tests/test_unsloth_recipe.py::test_a_failed_fit_is_refused_with_how_it_ended_and_its_whole_log",
+      "tests/test_unsloth_recipe.py::test_stand_in_a_break_that_takes_nothing_out_is_refused",
+      "tests/test_unsloth_recipe.py::test_the_driver_refuses_a_break_while_unsloth_is_told_to_keep_its_fused_kernels",
+      "tests/test_unsloth_recipe.py::test_the_driver_stops_naming_unsloth_when_it_is_missing"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17782,7 +17804,22 @@
         "tests/test_framework_integrations_real.py::test_accelerate_watch_close_stops_the_loader_timing_it_started",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.accelerator]",
         "tests/test_review_h1_final_faults.py::test_an_accelerate_load_inside_an_attempt_does_not_say_adam_keeps_no_step_counter",
-        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step"
+        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_block_missing_from_some_records_is_refused_with_its_steps",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_frozen_weight_that_changed_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_microbatch_too_few_or_too_many_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_module_listed_unread_that_should_be_read_and_the_reverse_are_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_an_adapter_that_did_not_move_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_backward_outside_the_accelerator_is_reported_and_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_controls_off_and_on_agree_and_a_changed_update_or_gradient_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_each_fit_holds_one_set_of_gradients_for_each_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_fits_that_made_different_numbers_of_updates_are_refused_with_both_counts",
+        "tests/test_unsloth_recipe.py::test_stand_in_label_and_bindings_without_the_runs_establish_nothing",
+        "tests/test_unsloth_recipe.py::test_stand_in_missing_block_hook_is_reported_and_refused_and_the_bypassed_head_is_expected",
+        "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
+        "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
       ]
     },
     {
@@ -18161,7 +18198,11 @@
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
-        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[alone]",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
+        "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
+        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin"
       ]
     },
     {
@@ -20001,7 +20042,22 @@
         "tests/test_framework_integrations_real.py::test_accelerate_watch_close_stops_the_loader_timing_it_started",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.accelerator]",
         "tests/test_review_h1_final_faults.py::test_an_accelerate_load_inside_an_attempt_does_not_say_adam_keeps_no_step_counter",
-        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step"
+        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_block_missing_from_some_records_is_refused_with_its_steps",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_frozen_weight_that_changed_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_microbatch_too_few_or_too_many_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_module_listed_unread_that_should_be_read_and_the_reverse_are_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_an_adapter_that_did_not_move_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_backward_outside_the_accelerator_is_reported_and_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_controls_off_and_on_agree_and_a_changed_update_or_gradient_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_each_fit_holds_one_set_of_gradients_for_each_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_fits_that_made_different_numbers_of_updates_are_refused_with_both_counts",
+        "tests/test_unsloth_recipe.py::test_stand_in_label_and_bindings_without_the_runs_establish_nothing",
+        "tests/test_unsloth_recipe.py::test_stand_in_missing_block_hook_is_reported_and_refused_and_the_bypassed_head_is_expected",
+        "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
+        "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
       ]
     },
     {
@@ -20342,7 +20398,11 @@
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
-        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[alone]",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
+        "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
+        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin"
       ]
     },
     {
@@ -21916,7 +21976,8 @@
       "reason": "could not import 'datasets': No module named 'datasets'",
       "ids": [
         "tests/test_framework_harnesses.py::test_dataset_readers_follow_trainer_and_plain_loader",
-        "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream"
+        "tests/test_framework_harnesses.py::test_trainer_watches_a_hugging_face_stream",
+        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin"
       ]
     },
     {
@@ -23437,7 +23498,22 @@
         "tests/test_framework_integrations_real.py::test_accelerate_watch_close_stops_the_loader_timing_it_started",
         "tests/test_import_without_torch.py::test_no_order_of_importing_the_moved_modules_is_circular[integrations.accelerator]",
         "tests/test_review_h1_final_faults.py::test_an_accelerate_load_inside_an_attempt_does_not_say_adam_keeps_no_step_counter",
-        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step"
+        "tests/test_scalar_log_late.py::test_accelerate_reports_the_contribution_when_backward_ends_and_flushes_the_step",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_block_missing_from_some_records_is_refused_with_its_steps",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_frozen_weight_that_changed_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_microbatch_too_few_or_too_many_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_a_module_listed_unread_that_should_be_read_and_the_reverse_are_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_an_adapter_that_did_not_move_is_refused_by_name",
+        "tests/test_unsloth_recipe.py::test_stand_in_backward_outside_the_accelerator_is_reported_and_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_controls_off_and_on_agree_and_a_changed_update_or_gradient_is_refused",
+        "tests/test_unsloth_recipe.py::test_stand_in_each_fit_holds_one_set_of_gradients_for_each_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_fits_that_made_different_numbers_of_updates_are_refused_with_both_counts",
+        "tests/test_unsloth_recipe.py::test_stand_in_label_and_bindings_without_the_runs_establish_nothing",
+        "tests/test_unsloth_recipe.py::test_stand_in_missing_block_hook_is_reported_and_refused_and_the_bypassed_head_is_expected",
+        "tests/test_unsloth_recipe.py::test_stand_in_non_finite_loss_is_read_at_the_backward_of_its_update",
+        "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
+        "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
+        "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused"
       ]
     },
     {
@@ -23695,7 +23771,11 @@
         "tests/test_token_entropy_sigmoid.py::test_routers_auto_records_a_tiny_deepseek_v3s_entropy_over_its_normalised_sigmoid_scores",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[False]",
         "tests/test_batch_plan_capture.py::test_a_real_trainer_run_gives_rows_passes_and_ends[True]",
-        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault"
+        "tests/test_batch_plan_capture.py::test_a_trainer_s_streaming_workers_end_on_short_batches_without_a_fault",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[alone]",
+        "tests/test_import_without_torch.py::test_the_trainer_callback_neither_loads_nor_patches_unsloth[planted]",
+        "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
+        "tests/test_unsloth_recipe.py::test_the_driver_saves_the_recipe_model_and_its_widened_twin"
       ]
     },
     {

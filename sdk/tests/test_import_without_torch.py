@@ -36,7 +36,8 @@ READERS = ("evidence", "evidence_guidance", "evidence_guidance_common", "evidenc
            "evidence_provenance_replica", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
             "pynvml", "mcp", "pytest", "olmo_core", "torchtitan", "axolotl", "llamafactory", "torchao",
-            "transformer_engine", "deepspeed", "liger_kernel", "cut_cross_entropy", "triton", "trl")
+            "transformer_engine", "deepspeed", "liger_kernel", "cut_cross_entropy", "triton", "trl",
+            "unsloth", "unsloth_zoo")
 # Every optional package reads as not installed, and each attempt to import one is kept, a swallowed one too.
 BLOCK_OPTIONAL = f"""
 import sys
@@ -161,7 +162,7 @@ def test_an_optional_import_tried_at_load_is_reported_when_the_package_is_absent
     names are written out here, so one dropped from OPTIONAL goes unreported and fails."""
     names = ("accelerate axolotl cut_cross_entropy deepspeed liger_kernel lightning llamafactory mcp numpy olmo_core "
              "pyarrow pynvml pytest pytorch_lightning torch torchao torchtitan transformer_engine transformers triton "
-             "trl").split()
+             "trl unsloth unsloth_zoo").split()
     package = tmp_path / "tensorquill"
     package.mkdir()
     (package / "__init__.py").write_text(
@@ -502,3 +503,55 @@ assert "torchtitan" not in sys.modules
                 assert node in inside, (path, node.lineno)
                 found.add(path.relative_to(package).as_posix())
     assert found == {"integrations/torchtitan.py"}
+
+
+UNSLOTH_LIKE = """
+from transformers import Trainer
+from transformers.models.llama import modeling_llama
+def _fast_inner_training_loop(self, *args, **kwargs):
+    raise AssertionError("not run")
+Trainer._inner_training_loop = _fast_inner_training_loop
+modeling_llama.LlamaAttention.forward = lambda self, *args, **kwargs: None
+"""
+
+
+@pytest.mark.parametrize("planted", [pytest.param("", id="alone"), pytest.param("import unsloth\n", id="planted")])
+def test_the_trainer_callback_neither_loads_nor_patches_unsloth(tmp_path, planted):
+    """The callback's module and a callback made from it leave Unsloth unimported and untried, and the Trainer and
+    Llama methods Unsloth replaces as they were. A stand-in `unsloth` that replaces two of them, as Unsloth does, is
+    found first, so the planted import shows that both are seen."""
+    for name in ("transformers", "accelerate"):  # what the callback's module imports
+        if importlib.util.find_spec(name) is None:
+            pytest.importorskip(name, reason=f"could not import '{name}': No module named '{name}'")
+    (tmp_path / "unsloth").mkdir()
+    (tmp_path / "unsloth" / "__init__.py").write_text(UNSLOTH_LIKE)
+    done = _run(tmp_path, f"""
+import json, sys
+attempted = []
+class Seen:
+    def find_spec(self, name, path=None, target=None):
+        if name.split(".")[0] in ("unsloth", "unsloth_zoo"):
+            attempted.append(name)
+        return None
+sys.meta_path.insert(0, Seen())
+sys.path.insert(0, {str(tmp_path)!r})
+from transformers import Trainer
+from transformers.models.llama import modeling_llama
+def names():
+    return [Trainer._inner_training_loop.__qualname__, Trainer.training_step.__qualname__,
+            modeling_llama.LlamaAttention.forward.__qualname__, modeling_llama.LlamaDecoderLayer.forward.__qualname__,
+            modeling_llama.LlamaModel.forward.__qualname__, modeling_llama.LlamaForCausalLM.forward.__qualname__]
+before = names()
+import tensorquill
+from tensorquill.integrations.huggingface import TensorQuillCallback
+{planted}TensorQuillCallback(run_id="unsloth-guard").close()
+loaded = sorted(m for m in sys.modules if m.split(".")[0] in ("unsloth", "unsloth_zoo"))
+print(json.dumps(dict(attempted=attempted, loaded=loaded, before=before, after=names())))
+""")
+    assert done.returncode == 0, done.stdout + done.stderr
+    seen = json.loads(done.stdout.strip().splitlines()[-1])
+    if planted:
+        assert seen["attempted"] and seen["loaded"] == ["unsloth"] and seen["after"] != seen["before"], seen
+        return
+    assert seen["attempted"] == [] and seen["loaded"] == [], seen
+    assert seen["after"] == seen["before"], seen
