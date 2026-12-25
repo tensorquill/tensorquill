@@ -214,13 +214,19 @@ def test_every_public_call_on_a_closed_session_returns_at_once_and_queues_nothin
 
     with warnings.catch_warnings(record=True) as said:
         warnings.simplefilter("always")
+        _every_public_call(session, model, tmp_path)  # on the thread that closed the session: nothing is said
+        assert [w for w in said if "TensorQuill" in str(w.message)] == []
         worker = threading.Thread(target=calls, daemon=True)
         worker.start()
         worker.join(DEADLINE)
     assert not worker.is_alive(), "a call on a closed session blocked"
     assert failed == []
     assert session._queue.qsize() == 0 and sink.records == written
-    assert [w for w in said if "TensorQuill" in str(w.message)] == []  # nothing said on the caller's thread
+    # From another thread, the one thing said, once however often the calls are made, is that a save handed over after
+    # close() is not on the records; the first, `checkpoint`, follows the newest step written.
+    assert [str(w.message) for w in said if "TensorQuill" in str(w.message)] == [
+        f"TensorQuill: a checkpoint save after step {written[-1]['step']} was handed over from another thread after "
+        "close() began, so it is not on the records."]
 
 
 def test_a_closed_session_does_not_raise_under_warnings_as_errors(caplog):
