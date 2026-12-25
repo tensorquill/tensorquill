@@ -150,12 +150,8 @@ async function readRun(run) {
   ]);
   const incidents = mergeIncidents(listed && Array.isArray(listed.incidents) ? listed.incidents : [], status,
     (summary.ranks || []).map((rank) => ({ ...rank.report, rank: rank.rank })));
-  let first = 0;
-  try {
-    first = firstStored(await firstRows(id, summary.ranks, incidents), []);
-  } catch (error) {
-    first = 0;
-  }
+  // A first row that cannot be read fails the run's read, as on the run's own page: its first step is never made up.
+  const first = firstStored(await firstRows(id, summary.ranks, incidents), []);
   const ranks = joinRanks(summary.ranks, status);
   const kept = {
     stepsChanged: stepsChanged(summary, status, ranks, run),

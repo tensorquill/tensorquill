@@ -1004,6 +1004,19 @@ export const tests = {
     equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
+  "a run whose first stored step cannot be read is a run that could not be read on the runs page, never one drawn from step 0": onOpenPage(async (page) => {
+    // Every read of the run answers but the one of its first stored row, which the run's own page needs too.
+    let refused = true;
+    page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "first-refused", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }
+      : refused && path.startsWith("./v1/runs/first-refused/ranks/0/rows") ? BUSY : runAnswers("first-refused", { state: "finished" })(path));
+    const { main, text } = await page.open({ view: "runs" });
+    equal(text(".headline"), "No run is known to need a look, but of 1 run 1 could not be read now.");
+    check(main.textContent.includes("rows?page_size=1 answered 503"), "the row does not say which read failed: " + main.textContent);
+    refused = false;
+    await atFixedClock(Date.now() + 5000, () => page.until(() => text(".headline") === "No run needs a look. 1 run, 0 live.",
+      () => "the row is read again once its first row answers; the open page still says " + JSON.stringify(text(".headline"))));
+  }),
+
   "a run whose reads go on failing is read again after 5 s, then after 10, 20 and 30 s, and at once when the runs page is opened anew": onOpenPage(async (page) => {
     let busy = true;
     const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [{ run_id: "busy-long", state: "finished", last_step: 9, ranks: 1, status_written_ms: 1, incidents: {} }] }

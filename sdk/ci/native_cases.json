@@ -1912,6 +1912,7 @@
     "an open page gives a finished run up when nothing more of the judge has come for ten minutes",
     "a run that starts appears on the runs page that says a run appears here",
     "a run whose reads failed is read again on the runs page, though every run is over",
+    "a run whose first stored step cannot be read is a run that could not be read on the runs page, never one drawn from step 0",
     "a run whose reads go on failing is read again after 5 s, then after 10, 20 and 30 s, and at once when the runs page is opened anew",
     "a run last read before the others keeps its own age when the server stops answering",
     "more runs and more ranks can be asked for again after a read of them failed",
