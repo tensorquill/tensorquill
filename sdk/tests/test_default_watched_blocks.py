@@ -501,3 +501,230 @@ def test_blocks_found_inside_a_dict_of_lists_are_recorded():
     session.close()
     assert session.layer_names == names
     assert [list(r["layers"]) for r in _steps(sink.records)] == [names, names]
+
+
+# ==== A layer that carries its helpers as submodules ==============================
+# A module that holds parameters of its own and carries helpers that hold none (an activation, a dropout, a
+# quantizer that keeps no learned value) was not a leaf: it had submodules, so neither the default's fallback
+# nor `layers="all"` watched it, and nothing said so. Such a module is now watched, and a model that is itself
+# one is watched under its class name. A module whose submodules hold parameters is still not watched: its
+# submodules that hold them are, whatever they output.
+
+
+class Gated(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.weight = nn.Parameter(torch.randn(8, 8) / 8)
+        self.act, self.drop = nn.GELU(), nn.Dropout(0.0)
+
+    def forward(self, x):
+        return self.drop(self.act(x @ self.weight))
+
+
+class WithGated(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.gated, self.out = Gated(), nn.Linear(8, 2)
+
+    def forward(self, x):
+        return self.out(self.gated(x))
+
+
+@pytest.mark.parametrize("layers", ["blocks", "all"])
+def test_a_layer_whose_helpers_hold_no_parameters_is_watched_and_recorded(layers):
+    torch.manual_seed(0)
+    model, sink = WithGated(), tensorquill.MemorySink()
+    session = tensorquill.init(model, sink=sink, every=1, layers=layers, heartbeat_seconds=None, auto_step=False)
+    model(torch.randn(4, 8)).sum().backward()
+    session.step()
+    session.close()
+    assert session.layer_names == ["gated", "out"]
+    assert [sorted(r["layers"]) for r in _steps(sink.records)] == [["gated", "out"]]
+
+
+@pytest.mark.parametrize("layers", ["blocks", "all"])
+def test_a_model_that_is_one_such_layer_is_watched_under_its_class_name(layers):
+    session = tensorquill.init(Gated(), sink=tensorquill.MemorySink(), every=1, layers=layers, heartbeat_seconds=None)
+    session.close()
+    assert session.layer_names == ["Gated"]
+
+
+class Scaled(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        self.scale = nn.Parameter(torch.ones(8))
+        self.inner = nn.Linear(8, 8)
+
+    def forward(self, x):
+        return self.inner(x) * self.scale
+
+
+@pytest.mark.parametrize("layers", ["blocks", "all"])
+def test_a_layer_whose_submodules_hold_parameters_is_not_watched_but_those_submodules_are(layers):
+    model = nn.Sequential(Scaled(), nn.Linear(8, 2))
+    session = tensorquill.init(model, sink=tensorquill.MemorySink(), every=1, layers=layers, heartbeat_seconds=None)
+    session.close()
+    assert session.layer_names == ["0.inner", "1"]
+
+
+class _Symmetric(nn.Module):
+    def forward(self, w):
+        return (w + w.T) / 2
+
+
+class _LowRank(nn.Module):
+    """A parametrization that holds parameters of its own: a low-rank update of the weight."""
+
+    def __init__(self, rows: int, cols: int) -> None:
+        super().__init__()
+        self.a, self.b = nn.Parameter(torch.zeros(rows, 1)), nn.Parameter(torch.ones(1, cols))
+
+    def forward(self, w):
+        return w + self.a @ self.b
+
+
+def _parametrized(kind: str) -> nn.Module:
+    from torch.nn.utils import parametrizations, parametrize
+
+    if kind == "weight norm":
+        return parametrizations.weight_norm(nn.Linear(8, 8))
+    if kind == "weight norm, no bias":
+        return parametrizations.weight_norm(nn.Linear(8, 8, bias=False))
+    if kind == "spectral norm":
+        return parametrizations.spectral_norm(nn.Conv1d(8, 8, 1))
+    if kind == "orthogonal":
+        return parametrizations.orthogonal(nn.Linear(8, 8))
+    if kind == "symmetric":
+        layer = nn.Linear(8, 8)
+        parametrize.register_parametrization(layer, "weight", _Symmetric())
+        return layer
+    layer = nn.Linear(8, 8)
+    parametrize.register_parametrization(layer, "weight", _LowRank(8, 8))
+    return layer
+
+
+class _Channels(nn.Module):
+    """A convolution's input as (batch, channels, length) around a linear head."""
+
+    def __init__(self, first: nn.Module) -> None:
+        super().__init__()
+        self.first, self.head = first, nn.Linear(8, 2)
+
+    def forward(self, x):
+        y = self.first(x.unsqueeze(-1)).squeeze(-1) if isinstance(self.first, nn.Conv1d) else self.first(x)
+        return self.head(torch.relu(y))
+
+
+PARAMETRIZED = ["weight norm", "weight norm, no bias", "spectral norm", "orthogonal", "symmetric", "low rank"]
+
+
+def _watched(model: nn.Module, layers=None) -> list[str]:
+    session = tensorquill.init(model, sink=tensorquill.MemorySink(), every=1, layers=layers, heartbeat_seconds=None)
+    session.close()
+    return session.layer_names
+
+
+def _nested(names: list[str]) -> list[tuple[str, str]]:
+    return [(a, b) for a in names for b in names if a != b and b.startswith(a + ".")]
+
+
+@pytest.mark.parametrize("layers", ["blocks", "all"])
+@pytest.mark.parametrize("kind", PARAMETRIZED)
+def test_a_parametrized_layer_is_watched_as_the_layer_it_is(kind, layers):
+    torch.manual_seed(0)
+    names = _watched(_Channels(_parametrized(kind)), layers)
+    assert names == ["first", "head"]
+    assert len(set(names)) == len(names) and _nested(names) == []
+
+
+@pytest.mark.parametrize("kind", PARAMETRIZED)
+def test_nothing_inside_a_parametrizations_container_is_ever_watched(kind):
+    torch.manual_seed(0)
+    model = _Channels(_parametrized(kind))
+    inside = [n for n, _ in model.named_modules() if ".parametrizations" in f".{n}"]
+    assert inside and not set(inside) & set(_watched(model, "all"))
+    alone = _parametrized(kind)
+    assert _watched(alone, "all") == [alone._get_name()] == [f"Parametrized{type(alone).__bases__[0].__name__}"]
+
+
+def test_a_model_of_parametrized_layers_alone_records_each_layers_output(tmp_path):
+    from torch.nn.utils import parametrizations
+
+    from tensorquill import evidence
+
+    torch.manual_seed(0)
+    model = nn.Sequential(parametrizations.weight_norm(nn.Linear(8, 8, bias=False)), nn.ReLU(),
+                          parametrizations.weight_norm(nn.Linear(8, 2, bias=False)))
+    session = tensorquill.init(model, run_id="parametrized", capture="full", every=1, heartbeat_seconds=None,
+                               auto_step=False, sink=tensorquill.JsonlSink(tmp_path / "p.jsonl"))
+    for _ in range(6):
+        model(torch.zeros(4, 8)).sum().backward()
+        session.step()
+    session.close()
+    assert session.layer_names == ["0", "2"]
+    records = tensorquill.load_records(tmp_path / "p.jsonl")
+    assert len(records) == 6 and all(sorted(r["layers"]) == ["0", "2"] for r in records)
+    for name in ("0", "2"):
+        assert all(r["layers"][name]["abs_max"] == 0.0 and r["layers"][name]["zero_frac"] == 1.0 for r in records)
+        assert float(getattr(model, name).weight.abs().max()) > 0
+    checks = evidence.build_evidence(str(tmp_path / "p.jsonl"))["kind_checks"]
+    assert [checks[k]["value"] for k in ("activation_spike", "dead_activations", "activation_drift")] == [
+        "checked"] * 3
+
+
+class _ParametrizedBlock(nn.Module):
+    def __init__(self) -> None:
+        super().__init__()
+        from torch.nn.utils import parametrizations
+
+        self.fc, self.out = parametrizations.weight_norm(nn.Linear(8, 8)), nn.Linear(8, 8)
+
+    def forward(self, x):
+        return self.out(torch.relu(self.fc(x)))
+
+
+def test_parametrized_layers_inside_repeated_blocks_leave_the_blocks_watched():
+    torch.manual_seed(0)
+
+    class Stack(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.blocks = nn.ModuleList([_ParametrizedBlock() for _ in range(2)])
+
+        def forward(self, x):
+            for block in self.blocks:
+                x = block(x)
+            return x
+
+    assert _watched(Stack()) == ["blocks.0", "blocks.1"]
+    names = _watched(Stack(), "all")
+    assert names == ["blocks.0.fc", "blocks.0.out", "blocks.1.fc", "blocks.1.out"] and _nested(names) == []
+
+
+def test_the_old_weight_norm_with_its_own_parameters_is_watched_as_before():
+    torch.manual_seed(0)
+    old = nn.utils.weight_norm(nn.Linear(8, 8))
+    assert sorted(n for n, _ in old.named_parameters(recurse=False)) == ["bias", "weight_g", "weight_v"]
+    assert _watched(_Channels(old)) == ["first", "head"]
+
+
+def test_a_parametrized_layer_given_by_name_is_watched():
+    torch.manual_seed(0)
+    assert _watched(_Channels(_parametrized("symmetric")), ["first", "head"]) == ["first", "head"]
+
+
+def test_a_list_of_blocks_whose_layers_carry_helpers_is_still_watched_block_by_block():
+    class Block(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.gated, self.out = Gated(), nn.Linear(8, 8)
+
+    class Stack(nn.Module):
+        def __init__(self) -> None:
+            super().__init__()
+            self.blocks = nn.ModuleList([Block() for _ in range(2)])
+            self.head = Gated()
+
+    session = tensorquill.init(Stack(), sink=tensorquill.MemorySink(), every=1, heartbeat_seconds=None)
+    session.close()
+    assert session.layer_names == ["blocks.0", "blocks.1"]

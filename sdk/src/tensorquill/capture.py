@@ -7144,11 +7144,23 @@ def init(
         layers: which modules' outputs to summarize. In full capture, `"blocks"`: each repeated
             block, such as each transformer layer (the items of an outermost `ModuleList` or the
             values of an outermost `ModuleDict`, in the order they were registered, chosen at `init`:
-            a container changed later is not seen), or every leaf module with parameters if
-            the model has no repeated blocks. `"all"`: every leaf module with parameters,
-            which costs several times more. Under both, a model that is itself one leaf module
-            (an `nn.Linear` alone) is summarized under its class name (`"Linear"`). Or module
-            names, or a `(name, module) -> bool` filter; `()` for none.
+            a container changed later is not seen), or, if the model has no repeated blocks, every
+            module that holds parameters of its own while none of its submodules holds any (a leaf
+            module with parameters, or a layer that carries an activation, a dropout or a quantizer
+            holding no parameter). `"all"`: every such module, which costs several times more. A
+            layer parametrized through `torch.nn.utils.parametrize` (weight norm, spectral norm, an
+            orthogonal weight, a parametrization of one's own) counts the parameters under its
+            `parametrizations` as its own and is now selected as the plain layer would be; before,
+            it was not. Nothing inside `parametrizations` is selected. A module whose other
+            submodules hold parameters is not one: those submodules are summarized instead,
+            whatever they output (a weight quantizer holding a learned scale outputs the quantized
+            weight); give the layer's name to summarize its output. Under both, a model that is
+            itself one such module (an `nn.Linear` alone) is summarized under its class name
+            (`"Linear"`; `"ParametrizedLinear"` when parametrized). A model wrapped by the first
+            `FullyShardedDataParallel` without `use_orig_params` keeps each wrapped unit's
+            parameters on that unit, so under `"all"` and the fallback its innermost wrapped units
+            are selected; before, a unit with submodules was not. Or module names, or a
+            `(name, module) -> bool` filter; `()` for none.
         routers: MoE router module names mapped to their expert count or a `Router`. Or `"auto"`
             for a registered class matched exactly by its module and qualified name. Each entry
             specifies where to read the counts and how to interpret the router's output.

@@ -31,6 +31,7 @@ from typing import Any, Callable, Sequence
 
 import torch
 from torch import nn
+from torch.nn.utils import parametrize
 
 
 STATS = ("mean", "std", "abs_max", "zero_frac")
@@ -386,12 +387,26 @@ def _mark_static(buf: torch.Tensor) -> None:
         pass
 
 
+def _holds_parameters_alone(module: nn.Module) -> bool:
+    """Whether `module` holds parameters of its own while none of its submodules holds any: a leaf module with
+    parameters, or a layer that carries helpers holding no parameter (an activation, a dropout, a quantizer that
+    keeps no learned value). A module parametrized through `torch.nn.utils.parametrize` (weight norm, spectral norm,
+    an orthogonal weight, a parametrization of the user's own) counts the parameters under its `parametrizations`
+    container as its own, and that container is not one of its submodules here, so it is judged as the plain layer
+    would be. A module whose other submodules hold parameters is not one; those submodules are judged instead,
+    whatever they output (a weight quantizer holding a learned scale outputs the quantized weight)."""
+    container = module.parametrizations if parametrize.is_parametrized(module) else None
+    own = any(True for _ in module.parameters(recurse=False)) or (
+        container is not None and any(True for _ in container.parameters()))
+    return own and not any(True for child in module.children() if child is not container for _ in child.parameters())
+
+
 def _leaf_layers(named: list[tuple[str, nn.Module]]) -> list[tuple[str, nn.Module]]:
-    return [
-        (name, module)
-        for name, module in named
-        if not any(module.children()) and any(True for _ in module.parameters(recurse=False))
-    ]
+    """The modules of `named` that hold parameters alone (`_holds_parameters_alone`), leaving out everything inside
+    a `parametrizations` container (each `ParametrizationList` torch registers and what it holds)."""
+    inside = {id(m) for _, module in named if isinstance(module, parametrize.ParametrizationList)
+              for m in module.modules()}
+    return [(name, module) for name, module in named if id(module) not in inside and _holds_parameters_alone(module)]
 
 
 def _block_layers(model: nn.Module) -> list[tuple[str, nn.Module]]:
@@ -446,10 +461,11 @@ def _block_layers(model: nn.Module) -> list[tuple[str, nn.Module]]:
 
 
 def _root_leaf(model: nn.Module) -> list[tuple[str, nn.Module]]:
-    """A model that is itself one leaf module with parameters (an `nn.Linear` alone), named by its
-    class (`_get_name()`, as sagemaker-debugger names the root module), since `named_modules` names
-    it `""`. Empty for any other model: one with children has its leaves observed instead."""
-    if not any(model.children()) and any(True for _ in model.parameters(recurse=False)):
+    """A model that itself holds parameters while none of its submodules holds any (an `nn.Linear` alone,
+    `_holds_parameters_alone`), named by its class (`_get_name()`, as sagemaker-debugger names the root
+    module), since `named_modules` names it `""`. Empty for any other model: one whose submodules hold
+    parameters has those observed instead."""
+    if _holds_parameters_alone(model):
         return [(model._get_name(), model)]
     return []
 
