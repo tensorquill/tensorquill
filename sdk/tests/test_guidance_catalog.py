@@ -362,8 +362,12 @@ def test_repeated_steps_guidance_names_both_conditions_and_a_rollback_raises_non
     assert "begins above the run's first step resumed from a checkpoint" in basis
     assert twice["timing"]["interval_note"].endswith("the incident does not say which of the two conditions was met.")
     assert (twice["timing"]["first_affected_step"], twice["timing"]["lag_kind"]) == (5, "immediate")
-    assert twice["location"]["attempt_known"] is False and twice["location"]["microbatch"]["status"] == "not_applicable"
+    assert twice["location"]["attempt_known"] is True and twice["location"]["attempt"] == incident["attempt"]
+    assert twice["location"]["microbatch"]["status"] == "not_applicable"
     assert measured(twice)["attempts of the repeated steps"]["status"] == "unavailable"
+    assert measured(twice)["attempts of the repeated steps"]["note"].startswith(
+        "The incident names the attempt that first wrote its lowest repeated step again (attempt), not the attempts of"
+        " its other repeated steps")
 
     again, _ = one(cases.VARIANTS["repeated_steps restarted numbering"](), "repeated_steps")
     assert facts(again) == {"step": 0, "repeated": 4, "steps": [0, 1, 2, 3]}

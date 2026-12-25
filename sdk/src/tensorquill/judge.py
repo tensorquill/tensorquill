@@ -23,9 +23,8 @@ with a lone surrogate has U+FFFD in its place, and an integer too large for a do
 The report a judge sends also gives a rank incident whose kind names no attempt an `attempt` (`_with_attempts`): the
 attempt that the change it lists at its own step names (the resume kinds list such changes), and otherwise the attempt
 whose records hold its step, so that a reader can tell a finding of a rolled-back attempt from the one written again at
-the same step. `repeated_steps`, judged on the rows of every attempt, is given none, as are an incident without a
-whole step and one placed by its step before the first step judged. Readers of the evidence leave the key out too
-(`evidence_common._without_added_attempt`).
+the same step. An incident without a whole step and one placed by its step before the first step judged are given
+none. Readers of the evidence leave the key out too (`evidence_common._without_added_attempt`).
 
 This module imports only the standard library and the package's core at its top; pyarrow is imported where
 a part is read, and `serve` says which extra to install when it is missing.
@@ -112,7 +111,7 @@ BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set 
 PROTOCOL = 8
 # Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
 # from a report that lost them later. A change in judgment must advance both marks together.
-_JUDGE_REVISION = 5
+_JUDGE_REVISION = 7
 _WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
@@ -754,12 +753,11 @@ def _with_attempts(report: dict[str, Any], starts: Iterable[tuple[int, Any]]) ->
     step wrote the row: such an incident is given the attempt whose records hold its step. `starts` gives the first
     step judged of each attempt, in step order, as the judge met them; after a rollback the later attempt holds every
     step from its first on, and an incident before the first start is left without one. A rule that reads the rows of
-    every attempt (the four resume kinds, `repeated_steps`) can raise its incident about a row a later attempt rolled
-    back, so its step does not say which attempt wrote that row. An incident that lists `changes` is given the attempt
-    that the first of them at the incident's own step names, as the judge numbers attempts (one that is not a whole
-    number is 0); one with no change there, or whose change there names none, is placed by its step. `repeated_steps`
-    lists no change and is left without an attempt: an attempt rolled back from below its step may have written that
-    step twice, and one rolled back whole has no start at all."""
+    every attempt (the four resume kinds) can raise its incident about a row a later attempt rolled back, so its step
+    does not say which attempt wrote that row. An incident that lists `changes` is given the attempt that the first of
+    them at the incident's own step names, as the judge numbers attempts (one that is not a whole number is 0); one with
+    no change there, or whose change there names none, is placed by its step. `repeated_steps`, which reads the rows of
+    every attempt too, names its own attempt (`_ATTEMPT_KINDS`)."""
     starts = list(starts)
     firsts = [step for step, _ in starts]
     for incident in report.get("incidents") or ():
@@ -771,7 +769,7 @@ def _with_attempts(report: dict[str, Any], starts: Iterable[tuple[int, Any]]) ->
             changes, list) else None
         if own is not None and "attempt" in own:
             incident["attempt"] = _ev_records._whole_attempt(own["attempt"]) or 0
-        elif incident.get("kind") != "repeated_steps" and (at := bisect.bisect_right(firsts, step)) > 0:
+        elif (at := bisect.bisect_right(firsts, step)) > 0:
             incident["attempt"] = starts[at - 1][1]
     return report
 

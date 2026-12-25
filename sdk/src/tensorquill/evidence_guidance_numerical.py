@@ -418,8 +418,9 @@ def _repeated_steps(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[s
                      look.measured("evidence.resume_position", status="missing",
                                    note="The document carries no recorded resume position."),
                      look.measured("attempts of the repeated steps", status="unavailable",
-                                   note="The incident does not say which attempts wrote the repeated steps, nor which"
-                                        " of its two conditions was met; the step records do.")],
+                                   note="The incident names the attempt that first wrote its lowest repeated step again"
+                                        " (attempt), not the attempts of its other repeated steps, nor which of its two"
+                                        " conditions was met; the step records do.")],
         "entities": _guide._entities(look),
         "timing": _guide._timing(step, step, "immediate",
                                  "Reported as soon as a step number is written again (records needed: 1) under either of two"

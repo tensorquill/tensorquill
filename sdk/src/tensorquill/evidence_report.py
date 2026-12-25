@@ -77,8 +77,9 @@ A rank's records file (`tensorquill report <run_id>.rank<N>.jsonl[.gz]`, `_rank_
 decided by its name first: a path named as records (`sink.is_records_path`) is read as records, never as an evidence
 document, whatever it holds. It is read as the evidence verb reads it, by one `RankJudge` with the default thresholds,
 and each incident is given its attempt by the judge's own rule (`judge._with_attempts`) before any guidance is made
-of it: the attempt that the change it lists at its own step names, where it lists one that names an attempt; none for
-`repeated_steps`; otherwise the attempt whose records hold its step after the rollbacks. The attempts (`attempts`) are laid out from every record written, before the
+of it: the attempt that the change it lists at its own step names, where it lists one that names an attempt; for
+`repeated_steps` the attempt that first wrote its step again, as the incident names it; otherwise the attempt whose
+records hold its step after the rollbacks. The attempts (`attempts`) are laid out from every record written, before the
 rollbacks are resolved and before the scalar-only records are set apart, with `resolve_attempts`' cutoffs: an attempt a
 later one replaced reads `superseded_from_step` and `superseded_rows`, the training rows it wrote at or after that step
 (rows, not steps: a step written twice there counts twice; the evidence's own `superseded_rows`, which this report
@@ -364,7 +365,7 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any]) -> t
     written (retained history: every attempt, scalar-only records in their place); the attempts, the training rows of
     each step and the scalar-only records laid out from that whole stream; then the training records judged by one
     `RankJudge`, each incident given its attempt by the judge's own rule (`judge._with_attempts`: the attempt that the
-    change it lists at its own step names, none for `repeated_steps`, otherwise the attempt whose records hold its
+    change it lists at its own step names, for `repeated_steps` the one the incident names, otherwise the attempt whose records hold its
     step) before any guidance is made of it, and the evidence built as `build_evidence` builds it.
     The rank's stored place is the judge's: the newest attempt and the last training step that counts after the
     rollbacks, which a scalar-only record never moves."""
@@ -530,7 +531,7 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                    if rank_file is not None and step is not None and entry["attempt"] is not None else None)
         if written:
             entry["occurrences"] = written
-            if written > 1:
+            if written > 1 and kind != "repeated_steps":
                 entry["occurrences_note"] = (f"Step {step} was written {written} times in attempt {entry['attempt']};"
                                              " this finding is of one of those writes, and which one is not said.")
         entries.append(entry)

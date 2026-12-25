@@ -570,12 +570,16 @@ def _doubled_then_rolled_back() -> list[dict]:
     return rows
 
 
-def test_an_incident_of_a_rolled_back_stretch_names_no_attempt_and_one_below_it_names_its_writer(tmp_path):
+def test_a_step_doubled_in_a_rolled_back_stretch_names_the_attempt_that_wrote_it_twice_and_no_note(tmp_path):
+    """The repeated step names the attempt that wrote it twice, which a later attempt rolled back, and carries its rows
+    as any incident with an attempt does; the note that the finding is of one of those writes is untrue of a repeated
+    step, whose finding is those writes, and is left out for it."""
     report = _report(_write(_folder(tmp_path), _doubled_then_rolled_back()))
     found = {i["kind"]: i for i in report["incidents"]}
     repeated, nan = found["repeated_steps"], found["non_finite"]
-    assert (repeated["step"], repeated["attempt"]) == (7, None) and "occurrences" not in repeated
-    assert (repeated["guidance"]["location"]["attempt"], repeated["guidance"]["location"]["attempt_known"]) == (None, False)
+    assert (repeated["step"], repeated["attempt"], repeated["occurrences"]) == (7, 1, 2)
+    assert "occurrences_note" not in repeated
+    assert (repeated["guidance"]["location"]["attempt"], repeated["guidance"]["location"]["attempt_known"]) == (1, True)
     assert (nan["step"], nan["attempt"], nan["occurrences"]) == (3, 1, 1)
     assert (nan["guidance"]["location"]["attempt"], nan["guidance"]["location"]["attempt_known"]) == (1, True)
 

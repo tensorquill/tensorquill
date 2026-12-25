@@ -167,14 +167,33 @@ class _RepeatedSteps:
     again restarted the numbering, and the steps it shares with earlier attempts are reported. So is
     a step written twice within one attempt.
 
+    The incident names, as `attempt`, one attempt that wrote its own step (the lowest repeated step)
+    again, by the order the rows were written, never by a clock. Each attempt that wrote the step
+    again is placed: one that wrote it twice itself, by its second row of the step; one that started
+    the numbering again (its lowest step at or below the first attempt's) and holds the step, which
+    an attempt that appeared before it holds too, then or later, by its own first row. The first
+    placed is named. Where each attempt's rows were written one after another, as one process writes
+    a rank's rows and as the sink writes a file, that is the attempt that first wrote the step again.
+    Where rows of attempts lie between each other (two writers on one file, a file made by hand), it
+    is still the first placed, so a first row can come before the row by which another attempt wrote
+    the step again: A writing 0 to 4, then B 0 to 4, then a late row of A at 0, names B, whose first
+    row came before A's second row of 0; A writing 5 to 9, then B 2 and 3, then a late row of A at 2,
+    names B, which started the numbering again at a step A holds by that late row, its only row of 2.
+    A server's store can name another attempt than the local file of the same run, since its intake
+    refuses a second row of a step within one attempt (A writing 0 twice, then B starting again at 0:
+    the file names A, the store B). The attempts of the other repeated steps are not named. The
+    attempt is the record's own, as every reader numbers it (a record without one is attempt 0).
+
     The state, fed every attempt's records in the order they were written.
 
     Kept per step: how often each (rank, attempt, step) was written, and each attempt's steps. The
     steps a restarted numbering repeats are kept up to date as rows come; when an attempt appears or
     the first step of an attempt moves earlier (which can change which attempts restarted the
-    numbering), they are worked out again from the steps kept at the next `result`."""
+    numbering), they are worked out again from the steps kept at the next `result`. And at most two
+    places among the rows written for each rank and attempt: that of its first row, and the step and
+    place of the second row of the lowest step it wrote twice."""
 
-    __slots__ = ("seen", "twice", "attempts", "lowest", "shared", "stale")
+    __slots__ = ("seen", "twice", "attempts", "lowest", "shared", "stale", "written", "began", "again")
 
     def __init__(self) -> None:
         self.seen: dict[tuple[Any, Any, int], int] = {}
@@ -183,6 +202,9 @@ class _RepeatedSteps:
         self.lowest: dict[tuple[Any, Any], int] = {}
         self.shared: set[int] = set()
         self.stale = False
+        self.written = 0
+        self.began: dict[tuple[Any, Any], int] = {}
+        self.again: dict[tuple[Any, Any], tuple[int, int]] = {}
 
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "_RepeatedSteps":
         seen, attempts, lowest = self.seen, self.attempts, self.lowest
@@ -191,17 +213,23 @@ class _RepeatedSteps:
             key = (rank, attempt, step)
             count = seen.get(key, 0) + 1
             seen[key] = count
+            place, self.written = self.written, self.written + 1
+            pair = (rank, attempt)
             if count > 1:
+                held = self.again.get(pair)
+                if count == 2 and (held is None or step < held[0]):
+                    self.again[pair] = (step, place)
                 self.twice.add(step)
                 continue
             steps = attempts.setdefault(rank, {})
             if attempt not in steps:
                 steps[attempt] = set()
+                self.began[pair] = place
                 self.stale = True
-            if step < lowest.get((rank, attempt), step + 1):
-                if (rank, attempt) in lowest:
+            if step < lowest.get(pair, step + 1):
+                if pair in lowest:
                     self.stale = True
-                lowest[(rank, attempt)] = step
+                lowest[pair] = step
             steps[attempt].add(step)
             if self.stale:
                 continue
@@ -233,12 +261,28 @@ class _RepeatedSteps:
             self._work_out()
         return self.twice | self.shared
 
+    def _writer(self, step: int) -> Any:
+        """The attempt that first wrote `step` again, as the class docstring says."""
+        found: tuple[int, Any] | None = None
+        for rank, steps in self.attempts.items():
+            order = list(steps)
+            start = self.lowest[(rank, order[0])]
+            held = False
+            for n, attempt in enumerate(order):
+                mine, twice = step in steps[attempt], self.again.get((rank, attempt))
+                place = (self.began[(rank, attempt)] if n and mine and held and self.lowest[(rank, attempt)] <= start
+                         else twice[1] if twice is not None and twice[0] == step else None)
+                if place is not None and (found is None or place < found[0]):
+                    found = (place, attempt)
+                held = held or mine
+        return None if found is None else found[1]
+
     def result(self) -> dict[str, Any] | None:
         repeated = sorted(self.steps())
         if not repeated:
             return None
-        return {"kind": "repeated_steps", "step": repeated[0], "repeated": len(repeated),
-                "steps": repeated[:20]}
+        return {"kind": "repeated_steps", "step": repeated[0], "attempt": self._writer(repeated[0]),
+                "repeated": len(repeated), "steps": repeated[:20]}
 
 RESUME_LR_TOLERANCE = 1e-6
 

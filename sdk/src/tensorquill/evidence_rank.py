@@ -121,7 +121,8 @@ class RankJudge:
       known only when the evidence is built;
     - the total gradient norm of each step, and each attention module's largest logit at each probe
       (`_TrendSeries`, the points of `robust_trend`), with the two thirds of each kept sorted;
-    - for each attempt, its steps and how often each was written (`_RepeatedSteps`);
+    - for each attempt, its steps and how often each was written, and at most two places among
+      the rows written (`_RepeatedSteps`);
     - the run's history as the resume rules read it: each step's learning rate, batch hash and loss
       scale, and the checkpoint saves (`_ResumeLr`, `data_checks.ResumeState`);
     - each attention probe's step (`_AttentionAnomalies`), and each replica observation or gathered
