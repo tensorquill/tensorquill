@@ -17797,7 +17797,79 @@
       "tests/test_mcp_whole_series_groups.py::test_the_run_level_entries_are_cut_after_every_step_entry",
       "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[256]",
       "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[512]",
-      "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[None]"
+      "tests/test_mcp_whole_series_groups.py::test_two_replicas_are_each_thinned_on_their_own_with_their_extrema_and_aligned_ranks[None]",
+      "tests/test_stored_judgment_report.py::test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is[earlier_attempt_by_status]",
+      "tests/test_stored_judgment_report.py::test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is[judged_behind]",
+      "tests/test_stored_judgment_report.py::test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is[thresholds_changed]",
+      "tests/test_stored_judgment_report.py::test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is[two_whys]",
+      "tests/test_stored_judgment_report.py::test_a_judgment_not_current_is_said_behind_the_records_only_when_it_is[unreadable_order]",
+      "tests/test_stored_judgment_report.py::test_a_place_of_another_type_is_never_the_same_place",
+      "tests/test_stored_judgment_report.py::test_a_rank_folder_is_reported_as_that_rank_alone",
+      "tests/test_stored_judgment_report.py::test_a_rank_s_folder_keeps_the_status_s_reasons_about_another_rank",
+      "tests/test_stored_judgment_report.py::test_a_rank_s_folder_lists_the_status_s_own_incident_about_another_rank_by_both_readings",
+      "tests/test_stored_judgment_report.py::test_a_rank_s_folder_reads_another_rank_s_folder_for_its_thresholds_alone",
+      "tests/test_stored_judgment_report.py::test_a_rank_s_folder_reports_that_rank_alone_by_both_readings",
+      "tests/test_stored_judgment_report.py::test_a_rank_the_store_holds_is_not_missing_and_a_judgment_behind_is_not_no_step",
+      "tests/test_stored_judgment_report.py::test_a_repeated_step_and_a_resume_kind_keep_their_own_attempts_from_a_store",
+      "tests/test_stored_judgment_report.py::test_a_report_an_older_server_wrote_is_not_judged",
+      "tests/test_stored_judgment_report.py::test_a_report_of_an_older_judge_is_read_as_it_is_and_its_revision_said[absent]",
+      "tests/test_stored_judgment_report.py::test_a_report_of_an_older_judge_is_read_as_it_is_and_its_revision_said[one]",
+      "tests/test_stored_judgment_report.py::test_a_report_of_an_older_judge_is_read_as_it_is_and_its_revision_said[this]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[current]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[earlier_attempt_by_status]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[equal_step_two_attempts]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[judged_behind]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[missing_report]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[no_order_file]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[stopped_rank]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[thresholds_changed]",
+      "tests/test_stored_judgment_report.py::test_a_store_case_reads_as_planted[unreadable_order]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[manifest]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[order]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[part]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[rank_folder]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[report]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_during_both_readings_is_said[status]",
+      "tests/test_stored_judgment_report.py::test_a_store_changed_once_is_read_again_and_not_said",
+      "tests/test_stored_judgment_report.py::test_a_store_report_is_sealed_once_and_its_provenance_is_a_store_s",
+      "tests/test_stored_judgment_report.py::test_a_store_root_and_a_folder_of_no_store_are_refused",
+      "tests/test_stored_judgment_report.py::test_a_stored_text_other_than_the_one_the_reader_read_is_not_used",
+      "tests/test_stored_judgment_report.py::test_an_incident_keeps_the_attempt_its_stored_report_gave_it",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[default-loop]",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[default-mixed]",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[default-status_alone]",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[recompute-loop]",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[recompute-mixed]",
+      "tests/test_stored_judgment_report.py::test_freshness_is_never_current_while_a_rank_has_nothing_stored[recompute-status_alone]",
+      "tests/test_stored_judgment_report.py::test_recompute_compares_every_incident_of_every_attempt_through_the_stored_place",
+      "tests/test_stored_judgment_report.py::test_recompute_judges_every_rank_from_its_parts_and_compares_on_common_steps",
+      "tests/test_stored_judgment_report.py::test_recompute_says_a_stored_report_judged_under_other_thresholds",
+      "tests/test_stored_judgment_report.py::test_recompute_says_no_step_is_unjudged_of_the_steps_it_judged",
+      "tests/test_stored_judgment_report.py::test_recompute_without_pyarrow_is_refused_before_anything_is_read",
+      "tests/test_stored_judgment_report.py::test_the_command_recomputes_a_store_and_leaves_it_as_it_was",
+      "tests/test_stored_judgment_report.py::test_the_command_refuses_with_the_folder_as_it_was_typed_and_writes_nothing",
+      "tests/test_stored_judgment_report.py::test_the_command_reports_a_run_of_a_store_without_pyarrow_and_leaves_the_store_as_it_was[console]",
+      "tests/test_stored_judgment_report.py::test_the_command_reports_a_run_of_a_store_without_pyarrow_and_leaves_the_store_as_it_was[module]",
+      "tests/test_stored_judgment_report.py::test_the_command_reports_one_rank_s_folder_of_a_store",
+      "tests/test_stored_judgment_report.py::test_the_default_path_opens_no_part",
+      "tests/test_stored_judgment_report.py::test_the_equal_step_of_another_attempt_keeps_the_earlier_finding_as_that_attempt_s",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[current]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[equal_step_other_attempt]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[missing]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[nothing_stored]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[order_unreadable]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[order_unreadable_behind]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[other_attempt_ahead]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[records_newer]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[status_earlier_attempt]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[stopped_at_its_place]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[thresholds]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[unreadable]",
+      "tests/test_stored_judgment_report.py::test_the_freshness_of_one_rank[unusable]",
+      "tests/test_stored_judgment_report.py::test_the_limitations_of_stored_reports_are_named",
+      "tests/test_stored_judgment_report.py::test_the_status_time_is_said_only_when_it_is_a_time[1000000000000000000000000000000-None]",
+      "tests/test_stored_judgment_report.py::test_the_status_time_is_said_only_when_it_is_a_time[1766670000000-2025-12-25T13:40:00Z]",
+      "tests/test_stored_judgment_report.py::test_the_status_time_is_said_only_when_it_is_a_time[soon-None]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -18642,7 +18714,8 @@
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
       "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]",
       "tests/test_mcp_attempt_series.py::test_a_store_the_server_wrote_keeps_its_order_of_arrival_and_not_a_step_written_again",
-      "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
+      "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
+      "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed"
     ]
   },
   "exceptions": [
@@ -19426,7 +19499,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
-        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
+        "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed"
       ]
     },
     {
@@ -21652,7 +21726,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
-        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
+        "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed"
       ]
     },
     {
@@ -23277,7 +23352,8 @@
         "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
         "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
         "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back",
-        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder"
+        "tests/test_mcp_whole_series_groups.py::test_a_whole_series_over_a_store_the_server_wrote_on_the_line_and_from_its_records_folder",
+        "tests/test_stored_judgment_report.py::test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_changed"
       ]
     },
     {

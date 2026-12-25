@@ -323,6 +323,9 @@ def _refuse_another_shape(evidence: Any) -> None:
 _UNASSOCIATED = "unassociated_no_verified_checkpoint_match"
 _RECORDS_SOURCE = "rank_file"
 _FOLDER_SOURCE = "records_folder"
+_STORE_SOURCE = "server_store_reports"
+_RECOMPUTED_SOURCE = "server_store_recomputed"
+_NOT_STORED = "not_in_stored_reports"
 _RANKS_APART = "The ranks are not at one place; each rank's stored and judged place is under progress.ranks."
 _NOT_RECORDED = "not_recorded"
 _NO_TRAINING_ROW = "The file holds no training row, so no step was judged."
@@ -498,11 +501,15 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
              changed_sources: tuple[str, ...] = (), concurrent_modification_detected: bool = False,
              sanitize: Callable[[str], str] | None = None,
              rank_file: Mapping[str, Any] | None = None,
-             records_folder: Mapping[str, Any] | None = None) -> dict[str, Any]:
+             records_folder: Mapping[str, Any] | None = None,
+             store: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The sealed report of one saved evidence document, as of `generated_at_utc` (`YYYY-MM-DDTHH:MM:SSZ`, given by
     the caller, so that the same inputs give the same bytes). Nothing given is changed. `rank_file` and
     `records_folder` are what the report of one rank's file and of a run of a records folder read beside the
-    evidence (`_rank_file_read`, `evidence_report_runs._folder_report`)."""
+    evidence (`_rank_file_read`, `evidence_report_runs._folder_report`). `store` is what the report of a run in a
+    server's store reads beside the evidence (`evidence_report_store._document`): each rank's freshness and the
+    run's, the attempts the parts' names give, the checks and limits of stored reports; given with `records_folder`,
+    the store's parts were judged here (`--recompute`)."""
     if not isinstance(generated_at_utc, str) or not _UTC.fullmatch(generated_at_utc):
         raise ValueError("generated_at_utc must be a UTC time written YYYY-MM-DDTHH:MM:SSZ")
     _refuse_another_shape(evidence)
@@ -550,6 +557,10 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
         ranks["ranks_missing"] = list(records_folder["ranks_missing"])
         for stop in progress["capture_stopped"]:
             stop["detail"] = stop["detail"] or records_folder["stop_details"].get(stop["rank"])
+    if store is not None:
+        progress.update(store["progress"])
+        if records_folder is None:
+            limits = [x for x in limits if x["field"] not in ("freshness", "stored_place.attempt")]
     if (left_out := _lines_left_out(evidence)) is not None:
         progress["lines_left_out"] = left_out
     read = evidence.get("read_from")
@@ -602,12 +613,14 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
             if (entry["class"] if entry["class"] in _CLASS_ORDER else None) == group and entry["guidance"]:
                 checks.append({"group": group or "other", "action": entry["guidance"]["next_check"]["action"],
                                "reason": None, "incident": entry["index"]})
+    if store is not None:
+        checks = [*store["checks"], *checks]
     sections: dict[str, Any] = {}
     for section, keys in _CARRIED.items():
         absent = [key for key in keys if key not in evidence]
         sections[section] = {"carried": {key: evidence[key] for key in keys if key in evidence}}
         if rank_file is None and records_folder is None:
-            sections[section][_NOT_IN_EVIDENCE] = absent
+            sections[section][_NOT_IN_EVIDENCE if store is None else _NOT_STORED] = absent
         else:
             sections[section][_NOT_JUDGED] = [key for key in absent if key not in _FROM_ELSEWHERE]
             if section == "performance_and_system":
@@ -625,6 +638,8 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
         limits += [{"section": "learning_and_numerics", "field": field, "reason": "not_given_for_a_folder",
                     "detail": "A folder's report gives no newest probe of the run or of a rank; the report of one"
                               " rank (--rank N) gives that rank's."} for field in ("last_probe", "last_probe_rolled_back")]
+    elif store is not None:
+        sections["checkpoints_and_evaluations"]["evaluations"] = None
     else:
         sections["checkpoints_and_evaluations"]["evaluations"] = None
         limits.append({"section": "checkpoints_and_evaluations", "field": "evaluations", "reason": _NOT_IN_EVIDENCE,
@@ -632,16 +647,21 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                                  " shown or attached to a checkpoint."})
         limits.append({"section": "attempts", "field": "attempts", "reason": _NOT_IN_EVIDENCE,
                        "detail": "The saved evidence holds no attempt timeline; it is read from the rank's records."})
-    unsaid = []
-    if progress["freshness"]["current"] is False:
+    if store is not None:
+        limits += [dict(x) for x in store["limitations"]]
+    unsaid = list(store["unsaid"]) if store is not None else []
+    if progress["freshness"]["current"] is False and (store is None or records_folder is not None):
         unsaid.append("steps after the judged step are unjudged")
     if progress["capture_stopped"]:
         unsaid.append("capture stopped")
+    attempts = (store["attempts"] if store is not None and "attempts" in store else
+                (rank_file or records_folder or {}).get("attempts"))
     body = {
         "artifact_kind": _KIND,
         "report_schema_version": _VERSION,
         "snapshot": {"generated_at_utc": generated_at_utc,
-                     "source_kind": (_FOLDER_SOURCE if records_folder is not None else
+                     "source_kind": (store["source_kind"] if store is not None else
+                                     _FOLDER_SOURCE if records_folder is not None else
                                      _SOURCE_KIND if rank_file is None else _RECORDS_SOURCE),
                      "run_closed_at_snapshot": (None if not isinstance(evidence.get("run_end"), Mapping) else
                                                 evidence["run_end"].get("state") == "closed"),
@@ -661,28 +681,32 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                      and all(isinstance(e, Mapping) and isinstance(e.get("detection"), Mapping)
                              for e in evidence["ranks"]) and evidence["ranks"] else {}),
                   **({"file_name_disagreements": records_folder["file_name_disagreements"]}
-                     if records_folder is not None and records_folder["file_name_disagreements"] else {})},
+                     if records_folder is not None and records_folder["file_name_disagreements"] else {}),
+                  **(store["scope"] if store is not None else {})},
         "progress": progress,
-        "provenance": (_ev_provenance.provenance_summary(manifest, source_kind="local", evidence=dict(evidence),
+        "provenance": (_ev_provenance.provenance_summary(manifest, evidence=dict(evidence), **store["provenance"])
+                       if store is not None else
+                       _ev_provenance.provenance_summary(manifest, source_kind="local", evidence=dict(evidence),
                                                          **records_folder["provenance"])
                        if records_folder is not None else
                        _ev_provenance.provenance_summary(manifest, (), source_kind="evidence", evidence=dict(evidence))
                        if rank_file is None else _ev_provenance.provenance_summary(
                            manifest, rank_file["records"], source_kind="local", evidence=dict(evidence))),
-        **({"attempts": [dict(a) for a in (rank_file or records_folder)["attempts"]]}
-           if rank_file is not None or records_folder is not None else {}),
+        **({"attempts": [dict(a) for a in attempts]} if attempts is not None else {}),
         "coverage": buckets,
         "incidents": entries,
         "incidents_note": (f"{len(entries)} incident(s) were judged "
-                           + ("from the ranks' records" if records_folder is not None else
+                           + (store["judged_in"] if store is not None else
+                              "from the ranks' records" if records_folder is not None else
                               "in the saved evidence" if rank_file is None else "from the rank's records")
-                           + (f"; {', '.join(unsaid)}" if unsaid else "")
+                           + (f"; {('; ' if store is not None else ', ').join(unsaid)}" if unsaid else "")
                            + ". An empty or short list does not mean the run is clean beyond what was judged."),
         "co_occurring_steps": list(co_steps.values()),
         **sections,
         "next_checks": [{"priority": n, **check} for n, check in enumerate(checks, 1)],
         "evidence_pointers": pointers,
         "source_limitations": limits,
+        **({"recompute": store["recompute"]} if store is not None and "recompute" in store else {}),
     }
     guidance_held = [entry.pop("guidance") for entry in body["incidents"]]
     report = _plain(body, sanitize)
@@ -828,11 +852,16 @@ def _markdown(report: Mapping[str, Any]) -> str:
     out = ["# TensorQuill single-run report", "", _header(report), "", _HEADINGS[0], ""]
     out.append(f"- **Run:** {_md(scope['run_id'])} · **Project:** {_md(scope['project'])} · **Name:** "
                f"{_md(scope['name'])}")
-    source = ("saved evidence document" if snapshot["source_kind"] not in (_RECORDS_SOURCE, _FOLDER_SOURCE) else
-              "one rank's records file, judged here by the Python detectors with the default thresholds"
+    store = snapshot["source_kind"] in (_STORE_SOURCE, _RECOMPUTED_SOURCE)
+    source = ("saved evidence document" if snapshot["source_kind"] not in (_RECORDS_SOURCE, _FOLDER_SOURCE) and not store
+              else "one rank's records file, judged here by the Python detectors with the default thresholds"
               if snapshot["source_kind"] == _RECORDS_SOURCE else
               f"a folder of records files, every rank of run {_md(scope['run_id'])} judged here by the Python"
-              " detectors with the default thresholds")
+              " detectors with the default thresholds" if snapshot["source_kind"] == _FOLDER_SOURCE else
+              f"the judge's reports in a tensorquill-server store, run {_md(scope['run_id'])}, as the server stored"
+              " them; no detector ran here and no part was opened" if snapshot["source_kind"] == _STORE_SOURCE else
+              f"the parts of run {_md(scope['run_id'])} in a tensorquill-server store, every rank judged here by the"
+              " Python detectors with the default thresholds and compared with its stored report")
     out.append(f"- **Source:** {source} · **Run closed cleanly at snapshot:** "
                + {True: "Yes", False: "No"}.get(snapshot["run_closed_at_snapshot"], "Not known"))
     if scope.get("writers"):
@@ -843,15 +872,22 @@ def _markdown(report: Mapping[str, Any]) -> str:
     if fresh["stated"]:
         judged = ("no step judged" if fresh["judged_to_step"] is None
                   else f"judged through step {_md(fresh['judged_to_step'])}")
-        unjudged_ranks = [r["rank"] for r in progress.get("ranks") or () if r["stored_place"]["step"] is None
-                          and r.get("why", "").startswith("The rank's records were not judged")]
+        unjudged_ranks = [] if store else [
+            r["rank"] for r in progress.get("ranks") or () if r["stored_place"]["step"] is None
+            and r.get("why", "").startswith("The rank's records were not judged")]
         reach = (f"the records of rank{'s' if len(unjudged_ranks) > 1 else ''} {_md(unjudged_ranks)} were not judged,"
                  " so how far the run's records reach is not counted" if unjudged_ranks
                  else "records reach no training step" if fresh["records_to_step"] is None
                  else f"records reach step {_md(fresh['records_to_step'])}")
         unjudged = "none counted" if fresh["unjudged_steps"] is None else _md(fresh["unjudged_steps"])
+        if snapshot["source_kind"] == _STORE_SOURCE and len(progress["ranks"]) != 1:
+            judged, reach = (f"ranks not current: {_md(scope['ranks_stale_or_unjudged'])}",
+                             "each rank's stored and judged place is on its line below")
         out.append(f"- **Freshness:** {'Current' if fresh['current'] is True else 'Not current'} ({_md(fresh['why'])}) · "
-                   f"{judged} · {reach} · unjudged steps {unjudged}")
+                   f"{judged} · {reach} · unjudged steps {unjudged}"
+                   + ("" if "status_written_at_utc" not in fresh else
+                      f" · the run's status written at {_md(fresh['status_written_at_utc'])}"
+                      if fresh["status_written_at_utc"] is not None else " · the run's status gives no time"))
     else:
         out.append("- **Freshness:** not stated by the saved evidence; it covers what it read when it was judged,"
                    " and later records are not covered.")
@@ -862,6 +898,9 @@ def _markdown(report: Mapping[str, Any]) -> str:
     places = {place["rank"]: place for place in progress.get("ranks") or ()}
     for said in scope.get("rank_states") or ():
         place = places.get(said["rank"])
+        if place is not None and "report_state" in place:
+            out += _store_rank_lines(said, place)
+            continue
         out.append(f"- **Rank** {_md(said['rank'])}: {_md(said['state'])}"
                    + (f" · {_md(said['reason'])}" if said["reason"] else "")
                    + (f" · stored and judged through attempt {_md(place['stored_place']['attempt'])}, step "
@@ -877,6 +916,14 @@ def _markdown(report: Mapping[str, Any]) -> str:
                    f"{_md(entry['recorded_ranks'])}")
     if scope.get("rank_files"):
         out.append(f"- **Records files of the rank:** {', '.join(_md(name) for name in scope['rank_files'])}")
+    for compared in report.get("recompute") or ():
+        through = compared["compared_through"]
+        out.append(f"- **Compared with the stored report:** rank {_md(compared['rank'])}, "
+                   + (f"through attempt {_md(through['attempt'])}, step {_md(through['step'])}: " if through else
+                      "which has no stored report to compare with: ")
+                   + f"{_md(len(compared['same']))} in both · only stored: {_incident_words(compared['only_stored'])}"
+                   f" · only judged here: {_incident_words(compared['only_recomputed'])} · thresholds match: "
+                   + {True: "yes", False: "no"}.get(compared["thresholds_match"], "not known"))
     if progress.get("lines_left_out"):
         out.append(f"- {_md(_ev_records_words(progress['lines_left_out']))}")
     if progress.get("unfinished_lines_left_out"):
@@ -911,7 +958,8 @@ def _markdown(report: Mapping[str, Any]) -> str:
                    + f"{_md(span['attempt'])}: "
                    + ("no training step" if span["first_step"] is None
                       else f"steps {_md(span['first_step'])} to {_md(span['last_step'])}")
-                   + (f" · superseded from step {_md(span['superseded_from_step'])}, "
+                   + ("" if "status" not in span else
+                      f" · superseded from step {_md(span['superseded_from_step'])}, "
                       f"{_md(span['superseded_rows'])} rows rolled back" if span["status"] != "active" else " · active")
                    + (f" · resume source {_md(span['resume_source'])}" if "resume_source" in span else "")
                    + (f" · resumed from the save after step {_md(span['resumed_from_saved_after_step'])}"
@@ -942,6 +990,8 @@ def _markdown(report: Mapping[str, Any]) -> str:
             out += ["  " + line for line in _tree(value)]
         if block.get(_NOT_IN_EVIDENCE):
             out.append(f"- **Not in the saved evidence:** {_md(block[_NOT_IN_EVIDENCE])}")
+        if block.get(_NOT_STORED):
+            out.append(f"- **Not in the stored reports:** {_md(block[_NOT_STORED])}")
         if block.get(_NOT_JUDGED):
             out.append(f"- **Not in the evidence judged from the rank's records:** {_md(block[_NOT_JUDGED])}")
         if block.get(_NOT_FROM_RECORDS):
@@ -967,6 +1017,40 @@ def _markdown(report: Mapping[str, Any]) -> str:
     out += [f"- {_md(limit['section'])} {_md(limit['field'])}: {_md(limit['detail'])}"
             for limit in report["source_limitations"]]
     return "\n".join(out) + "\n"
+
+
+def _incident_words(incidents: list[Mapping[str, Any]]) -> str:
+    return "; ".join(f"{_md(i['kind'])} at step {_md(i['step'])} of attempt {_md(i['attempt'])}"
+                     for i in incidents) or "none"
+
+
+def _store_rank_lines(said: Mapping[str, Any], place: Mapping[str, Any]) -> list[str]:
+    """The Markdown lines of one rank of a store's report: its state, its freshness and places, and what its stored
+    report last held when it is not current."""
+    stored, judged = place["stored_place"], place["judged_place"]
+
+    def at(where: Mapping[str, Any]) -> str:
+        return f"attempt {_md(where['attempt'])}, step {_md(where['step'])}"
+
+    words = ["current" if place["current"] else
+             f"not current ({_md(place['why'])})" if place["why"] is not None else "not current"]
+    if place["current"]:
+        words.append(f"stored and judged through {at(judged)}")
+    else:
+        words.append(f"stored through {at(stored)}" if stored is not None else "nothing stored")
+        words.append(f"judged through {at(judged)}" if judged is not None else "not judged")
+        if place["unjudged_steps"] is not None:
+            words.append(f"unjudged steps {_md(place['unjudged_steps'])}")
+    if place.get("order_unreadable"):
+        words.append("its order of attempts could not be read")
+    out = [f"- **Rank** {_md(said['rank'])}: {_md(said['state'])}" + (f" · {_md(said['reason'])}" if said["reason"]
+                                                                       else "") + "".join(f" · {w}" for w in words)]
+    known = place.get("last_known")
+    if known is not None:
+        out.append(f"  - **Last known:** judged through attempt {_md(known['attempt'])}, step "
+                   f"{_md(known['through_step'])}; report written at {_md(known['report_written_at_utc'])}; its"
+                   f" incidents: {_incident_words(known['incidents'])}")
+    return out
 
 
 
@@ -1295,15 +1379,18 @@ def _main(argv: list[str]) -> int:
         prog="tensorquill report",
         description="Write a sealed single-run report of a saved evidence file, of one rank's records file "
         "(.jsonl or .jsonl.gz, judged here by the Python detectors with the default thresholds; a name with "
-        "either ending is always read as records), or of a run of a folder of records files (every rank, or one "
-        "with --rank N; a folder of several runs is refused until --run names one): <run_id>.report.json and its "
+        "either ending is always read as records), of a run of a folder of records files (every rank, or one "
+        "with --rank N; a folder of several runs is refused until --run names one), or of a run kept in a "
+        "tensorquill-server store (its folder runs/<run_id>, or one rank's folder rank=<N> in it: the judge's "
+        "stored reports, read without opening a part; with --recompute the parts judged here): <run_id>.report.json and its "
         "Markdown account <run_id>.report.md, in the working folder unless -o says where. Never inside a "
         "server's store, never over a records, sidecar, manifest or store file, and never over an existing "
         "report without --overwrite. The JSON file is replaced first and the Markdown second: the two "
         "replacements are not one atomic act, so a pair whose Markdown header does not carry the JSON's "
         "snapshot_id and snapshot_sha256 is not one report.")
-    parser.add_argument("input", type=Path, help="a saved evidence file, as `tensorquill <records>` writes it, "
-                        "one rank's records file from tensorquill.init, or the folder that holds them")
+    parser.add_argument("input", help="a saved evidence file, as `tensorquill <records>` writes it, "
+                        "one rank's records file from tensorquill.init, the folder that holds them, or a run's "
+                        "folder in a server's store (runs/<run_id>, or rank=<N> in it)")
     parser.add_argument("--format", choices=tuple(_FORMATS), default="both", help="the files to write (both)")
     parser.add_argument("-o", "--output",
                         help="a prefix (<prefix>.report.json), one of the two files, or a folder")
@@ -1313,7 +1400,11 @@ def _main(argv: list[str]) -> int:
     parser.add_argument("--flight-recorder", type=Path, help="with a records file: PyTorch Flight Recorder dumps")
     parser.add_argument("--flight-recorder-prefix", help="with --flight-recorder: the common start of the dumps' names")
     parser.add_argument("--traincheck", type=Path, help="with a records file: TrainCheck's violations summary")
+    parser.add_argument("--recompute", action="store_true", help="with a run's folder in a server's store: judge "
+                        "every rank's stored parts here with the default thresholds (needs pyarrow) and compare "
+                        "with its stored report")
     args = parser.parse_args(argv)
+    typed, args.input = args.input, Path(args.input)
     output = None if args.output is None else Path(args.output)
     if output is not None and _protected_name(output.name):
         parser.error(f"-o {args.output} is a records, sidecar, manifest or store file "
@@ -1323,12 +1414,34 @@ def _main(argv: list[str]) -> int:
     from .sink import is_records_path
 
     now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    from . import evidence_report_store as _store_report
+
+    try:
+        in_store = (_store_report._store_target(args.input, typed) is not None
+                    or _store_report._store_root(args.input, typed))
+    except _Refused as error:
+        parser.error(str(error))
+    if args.recompute and not in_store:
+        parser.error("--recompute is read with a run's folder or a rank's folder in a server's store alone")
+    for name in ("run", *_RECORDS_ONLY) if in_store else ():
+        if getattr(args, name) is not None:
+            parser.error(f"--{name.replace('_', '-')} is read with records files alone; {typed} is a folder in a "
+                         "server's store (a rank's folder in it, rank=<N>, reports that rank alone)")
     if args.run is not None and not args.input.is_dir():
         parser.error("--run is read with a folder of records files alone")
     from . import evidence_report_runs as _runs_report
 
-    folder = _runs_report._from_folder(args, parser, now) if args.input.is_dir() else None
-    if folder is not None:
+    folder = _runs_report._from_folder(args, parser, now) if args.input.is_dir() and not in_store else None
+    if in_store:
+        try:
+            report, changed = _store_report._store_document(args.input, generated_at_utc=now,
+                                                            recompute=args.recompute, said=typed)
+        except _Refused as error:
+            parser.error(str(error))
+        except (OSError, ValueError) as error:
+            parser.error(f"{typed} cannot be read as a folder of a server's store: {error}")
+        evidence, sources = {"run_id": report["scope"]["run_id"]}, [args.input]
+    elif folder is not None:
         report, changed, evidence, sources = folder
     elif is_records_path(args.input):
         try:
