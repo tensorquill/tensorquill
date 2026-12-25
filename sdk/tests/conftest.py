@@ -3,6 +3,7 @@ import gc
 import hashlib
 import json
 import os
+import sys
 import warnings
 from pathlib import Path
 
@@ -110,7 +111,18 @@ name_built_server()
 
 STATE_HOME_ENV = "XDG_STATE_HOME"
 CACHE_HOME_ENV = "XDG_CACHE_HOME"
+BROWSERS_ENV = "PLAYWRIGHT_BROWSERS_PATH"
 _PROXY_ENVS = ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY")
+
+
+def browsers_folder_before(environ, platform, home):
+    """The folder Playwright keeps its browsers in before the session's cache folder replaces the user's, or None
+    where nothing needs saying: `PLAYWRIGHT_BROWSERS_PATH` already names one, or the platform does not look under
+    the cache folder. Only Linux does (`$XDG_CACHE_HOME/ms-playwright`, else `~/.cache/ms-playwright`); on macOS
+    and Windows the browsers are in folders this session does not move."""
+    if environ.get(BROWSERS_ENV) or not platform.startswith("linux"):
+        return None
+    return str(Path(environ.get(CACHE_HOME_ENV) or Path(home) / ".cache") / "ms-playwright")
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -119,11 +131,16 @@ def _state_home_of_the_session(tmp_path_factory):
     a server a test starts without `--catalog` keeps its catalog under `$XDG_STATE_HOME/tensorquill`, and one
     started with `--records` and no `--store` its default store under `$XDG_CACHE_HOME/tensorquill/stores` (on
     macOS too); without this they would be the user's own. Also clears ambient proxy variables so loopback test
-    servers are never routed through an external proxy (explicit proxy tests set them via monkeypatch). Set before
-    any test runs, restored after."""
-    before = {name: os.environ.get(name) for name in (STATE_HOME_ENV, CACHE_HOME_ENV, *_PROXY_ENVS)}
+    servers are never routed through an external proxy (explicit proxy tests set them via monkeypatch). On Linux
+    Playwright looks for its browsers under the cache folder, so the folder they were in before is named in
+    `PLAYWRIGHT_BROWSERS_PATH` (`browsers_folder_before`): without that the page's browser tests do not find the
+    browser that was installed. Set before any test runs, restored after."""
+    before = {name: os.environ.get(name) for name in (STATE_HOME_ENV, CACHE_HOME_ENV, BROWSERS_ENV, *_PROXY_ENVS)}
+    browsers = browsers_folder_before(os.environ, sys.platform, Path.home())
     os.environ[STATE_HOME_ENV] = str(tmp_path_factory.mktemp("state-home"))
     os.environ[CACHE_HOME_ENV] = str(tmp_path_factory.mktemp("cache-home"))
+    if browsers is not None:
+        os.environ[BROWSERS_ENV] = browsers
     for name in _PROXY_ENVS:
         os.environ.pop(name, None)
     yield

@@ -17063,7 +17063,10 @@
       "tests/test_guidance_protocol8_roundtrip.py::test_the_reduced_mark_on_a_report_that_holds_its_batch_is_made_again_once",
       "tests/test_report_incident_attempt.py::test_a_cross_rank_object_stored_before_the_guidance_is_made_again_once",
       "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[complete report before the guidance]",
-      "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[report without batches before the guidance]"
+      "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[report without batches before the guidance]",
+      "tests/test_session_browsers_folder.py::test_a_folder_already_named_and_a_platform_that_does_not_look_under_the_cache_folder_are_left_alone",
+      "tests/test_session_browsers_folder.py::test_on_linux_the_browsers_folder_is_the_one_under_the_cache_folder_the_user_had",
+      "tests/test_session_browsers_folder.py::test_the_session_never_sends_playwright_to_its_own_empty_cache_folder"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
