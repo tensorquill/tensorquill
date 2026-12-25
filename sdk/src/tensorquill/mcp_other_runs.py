@@ -16,7 +16,7 @@ from typing import Any, Mapping
 from . import compare as _compare
 from . import runs_listing as _runs_listing
 from .identity import MalformedRecordError
-from .mcp_source import ToolError, Source, _integer
+from .mcp_source import ToolError, Source, _integer, _own
 from .mcp_render import _dropped_shown
 
 
@@ -49,6 +49,9 @@ def list_runs(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]:
         raise ToolError(f"the runs at {folder} cannot be listed ({error}).") from None
     projects: dict[str, int] = {}
     for row in rows:
+        _own(row.get("path"))  # the run's own file or folder and its evidence file, which a row names
+        if isinstance(row.get("evidence"), Mapping):
+            _own(row["evidence"].get("path"))
         projects[row["project"]] = projects.get(row["project"], 0) + 1
     if project is not None:
         if project not in projects:
@@ -78,9 +81,13 @@ def compare_runs(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
         result = _compare.compare_runs(*wanted, source=folder, project=project, rank=rank, paths=False,
                                        read_parts=False)
     except MalformedRecordError as error:
+        _own((error.where or "").rpartition(", line ")[0] or None)  # the file the reader could not take, named below
         raise ToolError(str(error)) from None
     except (ValueError, OSError, RuntimeError) as error:
         raise ToolError(f"{error} (the runs are looked up at {folder}; list_runs shows them)") from None
+    for run in result["runs"]:
+        if isinstance(run.get("read_from"), Mapping):
+            _own(run["read_from"].get("path"))  # the file or folder the run was read from, which the answer names
     result["runs"] = [{**run, **{key: _dropped_shown(run[key]) for key in _BOUNDED_ROW_KEYS if key in run}}
                       for run in result["runs"]]
     return result

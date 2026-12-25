@@ -324,6 +324,11 @@ def test_the_protocol_version_is_the_clients_when_known_and_this_servers_otherwi
 def test_the_module_can_only_read():
     """Nothing in the module's text writes a file, starts a process or opens a connection."""
     text = "\n".join(path.read_text(encoding="utf-8") for path in sorted(Path(mcp_server.__file__).parent.glob("mcp_*.py")))
+    # The one place such words stand is the table of what a tool call is refused, which names them to refuse them.
+    start = text.index("_CHANGES = (")
+    table = text[start:text.index(")\n", start) + 2]
+    assert "os.remove" in table and text.count(table) == 1
+    text = text.replace(table, "")
     for word in ("subprocess", "socket", "urllib", "http", "write_text", "write_bytes", "write_evidence",
                  "os.replace", "os.remove", "os.system", "unlink", "rmtree", "mkdir", "Popen", "watch(",
                  "flight_recorder=str", "open("):

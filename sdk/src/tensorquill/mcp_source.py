@@ -12,6 +12,7 @@ another `mcp_*` module: every other module of the server imports this one.
 from __future__ import annotations
 
 import os
+import threading
 from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping
@@ -165,6 +166,28 @@ def all_ranks_look(folder: str | Path) -> dict[str, Any]:
     return all_ranks_evidence(folder)
 
 
+_CALL = threading.local()
+
+
+def _own(path: Any) -> Any:
+    """`path`, noted as one the server itself reads or names while it answers the tool call on this thread, so that
+    the answer and an error show it as it is (`mcp_protocol._own_paths`). Outside a call nothing is noted."""
+    noted = getattr(_CALL, "paths", None)
+    if noted is not None and path is not None:
+        noted.add(str(path))
+    return path
+
+
+def _answered_from(evidence: Any) -> Any:
+    """`evidence`, noted as what the tool call on this thread is answered from: the names its incidents give are
+    read from the whole of it, whatever part an answer lists (`mcp_protocol._incident_names`)."""
+    noted = getattr(_CALL, "evidence", None)
+    if noted is not None:
+        noted.append(evidence)
+    return evidence
+
+
+
 class Source:
     """The path the server was started on. Every call looks at it again; what was read is kept
     only while the file's size and time of change stay the same."""
@@ -196,7 +219,8 @@ class Source:
                 " or the server was started on the wrong path."
             )
         if path.is_dir():
-            return ("store", *_run_folder(path))
+            folder, rank = _run_folder(path)
+            return "store", _own(folder), rank
         return ("capture" if is_records_path(path) else "evidence"), path, None
 
     def runs_folder(self) -> Path:
@@ -211,6 +235,7 @@ class Source:
                 folder = Path(os.path.abspath(_run_folder(path)[0])).parent
             else:
                 folder = path.parent
+        _own(folder)
         if not folder.is_dir():
             raise ToolError(f"{folder} is not a folder: there are no runs to list. Start the server with --runs FOLDER "
                             "to name the folder of local files or the store the runs are kept in.")
@@ -237,7 +262,7 @@ class Source:
             _ev_status._mark_unjudged_loss(found)
             return found
 
-        return self._keep(("document", path), _stamp(path), read)
+        return _answered_from(self._keep(("document", path), _stamp(path), read))
 
     def capture(self, path: Path) -> tuple[list[dict[str, Any]], int]:
         """Every record of a `.jsonl` capture, all ranks and attempts, and the lines left out, as
@@ -315,6 +340,7 @@ class Source:
                 where, default_rank = _run_folder(where)
             if default_rank is None:
                 default_rank = _judged_rank(document)
+            _own(where)
         if kind == "capture":
             every, _ = self.capture(where)
             stamp: Any = self._capture_stamp(where)
@@ -450,7 +476,7 @@ class Source:
             source["path"] = str(where)
             shape = "all_ranks"
         source["run_id"] = evidence.get("run_id")
-        return {"shape": shape, "evidence": evidence, "source": source, "default_rank": own_rank}
+        return {"shape": shape, "evidence": _answered_from(evidence), "source": source, "default_rank": own_rank}
 
 
 def records_folder_view(where: Path) -> dict[str, Any] | None:
@@ -459,9 +485,9 @@ def records_folder_view(where: Path) -> dict[str, Any] | None:
     folder."""
     if _ev_all_ranks._records_run(where) is None:
         return None
-    evidence = all_ranks_evidence(where)
+    evidence = _answered_from(all_ranks_evidence(where))
     return {"shape": "all_ranks", "evidence": evidence, "default_rank": None,
-            "source": {"path": str(where), "kind": "records_folder", "run_id": evidence.get("run_id")}}
+            "source": {"path": str(_own(where)), "kind": "records_folder", "run_id": evidence.get("run_id")}}
 
 
 def _judged_rank(document: Mapping[str, Any]) -> int | None:

@@ -7,8 +7,8 @@ with the envelope of the revision in use. What is still ours, and held here thro
 - a tool's answer is cut by `fit` to a line measured as the hand-written server wrote it, escaping every
   character outside ASCII (six or twelve bytes each), which is never shorter than the SDK's line on a handshake
   revision; on the 2026-07-28 revision the SDK adds `resultType` and its `_meta` server stamp, and nothing else;
-- a tool's error is cut by `call_tool` to 4,000 characters, and a failure inside a tool to 1,000, so either fits
-  with a long id;
+- a tool's error is cut by `call_tool` to 4,000 characters, and a failure inside a tool to 1,000, and then further,
+  from the end, until its line fits as `fit` measures one, so either fits with a long id;
 - an unknown tool's message, which repeats the name asked for, is cut to 4,000 characters as well.
 
 What the SDK now owns, and these tests do not hold: a reply whose id alone is too long for the cap, an unknown
@@ -57,7 +57,11 @@ def _ask(client: Client, request_id, method: str, params: dict) -> tuple[dict, b
 def test_a_tools_error_naming_a_long_name_outside_ascii_fits_with_a_long_id(server):
     server.initialize()
     reply, _ = _ask(server, "x" * 5000, "tools/call", {"name": "get_series", "arguments": {"kind": "scalar", "name": ROCKET * 4500}})
-    assert reply["result"]["isError"] is True and len(reply["result"]["content"][0]["text"]) == 4000
+    text = reply["result"]["content"][0]["text"]
+    assert reply["result"]["isError"] is True and text.endswith(ROCKET) and len(text) < 4000
+    # Cut to the last character that fits: a line with every character outside ASCII escaped, each rocket twelve bytes.
+    escaped = len(json.dumps(reply, separators=(",", ":"), ensure_ascii=True)) + 1
+    assert mcp_server.MAX_ANSWER_BYTES - 12 < escaped <= mcp_server.MAX_ANSWER_BYTES
 
 
 def test_an_unknown_tool_with_a_long_name_is_a_protocol_error_that_fits(server):

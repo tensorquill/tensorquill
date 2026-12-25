@@ -21,9 +21,11 @@ tool argument cannot point the server at another part of the disk.
 
 It reads the path again at every call, so it follows a run that is still going. It writes no
 file, starts no process and opens no connection, and nothing in it can pause, stop or change a
-run. An answer is at most `MAX_ANSWER_BYTES` long: a series is thinned to `DEFAULT_POINTS`
-points with the stride reported, and anything else that is too long is cut, with a note of
-where.
+run: while a tool call is answered, an audit hook refuses any of that on the answering thread, and
+the hook stays in the server's process. An answer is at most `MAX_ANSWER_BYTES` long: a series is
+thinned to `DEFAULT_POINTS` points with the stride reported, and anything else that is too long is
+cut, with a note of where, the incidents last. What a run recorded as a signed URL, a credential or
+a private path is not shown.
 
 The protocol is the MCP Python SDK's, since Dec 4, 2026: its low-level `Server` over stdio, from the
 `mcp` extra (`pip install 'tensorquill[mcp]'`), imported only when the server starts. One process
@@ -240,9 +242,17 @@ from .mcp_protocol import (  # noqa: F401
     _text,
     _KEEP,
     _KEEP_LOOSE,
+    _held,
     _largest,
     fit,
+    _refuse_changes,
     call_tool,
+    _cut_to_fit,
+    _tool_error,
+    _own_paths,
+    _safe,
+    _private,
+    _private_words,
     _error,
     handle_line,
 )

@@ -16312,7 +16312,52 @@
       "tests/test_guidance_model_routing.py::test_router_guidance_counts_assignments_and_not_tokens",
       "tests/test_guidance_model_routing.py::test_stalled_and_frozen_weight_guidance_keep_the_rules_of_their_checks",
       "tests/test_guidance_model_routing.py::test_the_overload_summary_names_only_the_rule_the_incident_s_own_sample_gives",
-      "tests/test_ci_workflow.py::test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins"
+      "tests/test_ci_workflow.py::test_the_lint_step_installs_the_ruff_that_the_dev_extra_pins",
+      "tests/test_mcp_bounded_replies.py::test_a_credential_in_a_sentence_is_withheld_also_where_the_run_names_such_modules",
+      "tests/test_mcp_bounded_replies.py::test_a_cut_answer_leaves_the_evidence_it_was_read_from_unchanged",
+      "tests/test_mcp_bounded_replies.py::test_a_file_a_run_recorded_that_sits_in_the_runs_folder_is_cleaned",
+      "tests/test_mcp_bounded_replies.py::test_a_file_named_token_beside_the_start_path_does_not_make_a_credential_a_place",
+      "tests/test_mcp_bounded_replies.py::test_a_key_across_the_cut_of_an_error_text_is_not_shown",
+      "tests/test_mcp_bounded_replies.py::test_a_module_first_imported_inside_a_call_loads_and_its_cache_file_is_not_written",
+      "tests/test_mcp_bounded_replies.py::test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps_its_other_words",
+      "tests/test_mcp_bounded_replies.py::test_a_relative_start_path_exempts_no_absolute_path_that_begins_with_its_name",
+      "tests/test_mcp_bounded_replies.py::test_a_run_folder_gives_the_names_of_the_incidents_it_does_not_list[get_all_ranks_status]",
+      "tests/test_mcp_bounded_replies.py::test_a_run_folder_gives_the_names_of_the_incidents_it_does_not_list[list_incidents-limit-1]",
+      "tests/test_mcp_bounded_replies.py::test_a_run_folder_gives_the_names_of_the_incidents_it_does_not_list[list_incidents]",
+      "tests/test_mcp_bounded_replies.py::test_a_sentence_that_names_a_module_a_router_or_a_scalar_before_a_colon_comes_back_as_composed",
+      "tests/test_mcp_bounded_replies.py::test_a_source_in_a_broad_folder_shows_its_own_files_and_cleans_what_a_run_recorded_under_it",
+      "tests/test_mcp_bounded_replies.py::test_a_tool_call_writes_no_file_starts_no_process_and_opens_no_connection",
+      "tests/test_mcp_bounded_replies.py::test_an_answer_that_cannot_be_shortened_is_one_short_error",
+      "tests/test_mcp_bounded_replies.py::test_an_own_path_is_exempt_only_as_a_whole_path",
+      "tests/test_mcp_bounded_replies.py::test_every_reply_line_with_its_newline_and_margin_holds_to_the_cap[256]",
+      "tests/test_mcp_bounded_replies.py::test_every_reply_line_with_its_newline_and_margin_holds_to_the_cap[512]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[compare_runs]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[get_all_ranks_status]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[get_incident]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[get_series]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[list_incidents]",
+      "tests/test_mcp_bounded_replies.py::test_every_tool_refuses_a_path_argument_and_any_argument_it_does_not_name[list_runs]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_beside_128_rank_summaries_keep_every_incident_and_the_limits_that_fit[get_all_ranks_status-256]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_beside_128_rank_summaries_keep_every_incident_and_the_limits_that_fit[get_all_ranks_status-512]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_beside_128_rank_summaries_keep_every_incident_and_the_limits_that_fit[list_incidents-256]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_beside_128_rank_summaries_keep_every_incident_and_the_limits_that_fit[list_incidents-512]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_naming_two_hundred_hostile_layers_are_all_listed_within_the_line[256]",
+      "tests/test_mcp_bounded_replies.py::test_forty_seven_incidents_naming_two_hundred_hostile_layers_are_all_listed_within_the_line[512]",
+      "tests/test_mcp_bounded_replies.py::test_importing_the_package_adds_no_audit_hook_and_the_first_tool_call_adds_the_one",
+      "tests/test_mcp_bounded_replies.py::test_incidents_that_cannot_all_fit_leave_from_the_end_with_their_count[256]",
+      "tests/test_mcp_bounded_replies.py::test_incidents_that_cannot_all_fit_leave_from_the_end_with_their_count[512]",
+      "tests/test_mcp_bounded_replies.py::test_no_tool_and_no_error_shows_a_signed_url_a_key_or_a_private_path",
+      "tests/test_mcp_bounded_replies.py::test_one_ranks_own_lists_follow_the_order_and_count_what_was_left_out[judged-256]",
+      "tests/test_mcp_bounded_replies.py::test_one_ranks_own_lists_follow_the_order_and_count_what_was_left_out[judged-512]",
+      "tests/test_mcp_bounded_replies.py::test_one_ranks_own_lists_follow_the_order_and_count_what_was_left_out[stale-256]",
+      "tests/test_mcp_bounded_replies.py::test_one_ranks_own_lists_follow_the_order_and_count_what_was_left_out[stale-512]",
+      "tests/test_mcp_bounded_replies.py::test_the_guard_holds_the_thread_answering_a_call_and_nothing_else",
+      "tests/test_mcp_bounded_replies.py::test_the_run_folders_a_comparison_was_read_from_are_shown_whole",
+      "tests/test_mcp_bounded_replies.py::test_the_servers_own_paths_are_shown_and_a_path_in_a_folder_above_them_is_not",
+      "tests/test_mcp_bounded_replies.py::test_what_is_cut_follows_the_order_from_least_to_most_important",
+      "tests/test_mcp_bounded_replies_property.py::test_any_list_of_incidents_is_the_first_ones_whole_with_the_count_left_out_and_leaves_the_evidence_alone",
+      "tests/test_mcp_bounded_replies_property.py::test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap",
+      "tests/test_mcp_bounded_replies_property.py::test_no_generated_reply_shows_what_the_sanitizer_recognizes"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17116,7 +17161,10 @@
       "tests/test_extreme_finite_values_worker.py::test_the_worker_judges_a_rank_through_such_update_sizes_and_the_rank_beside_it_as_before",
       "tests/test_status_older_than_report.py::test_a_job_started_again_beside_the_status_written_before_it",
       "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_of_one_record_as_unavailable_and_checked_once_its_second_is_stored",
-      "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked"
+      "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked",
+      "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
+      "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
+      "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
     ]
   },
   "exceptions": [
@@ -17374,7 +17422,10 @@
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[a server on its own]",
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[a status that says its server had stopped]",
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[an older server with --no-detect]",
-        "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]"
+        "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]",
+        "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
       ]
     },
     {
@@ -19575,7 +19626,10 @@
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[a server on its own]",
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[a status that says its server had stopped]",
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[an older server with --no-detect]",
-        "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]"
+        "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]",
+        "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
       ]
     },
     {
