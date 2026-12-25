@@ -1965,6 +1965,7 @@
     "a report that changed between reads cannot clear the list until it matches the summary",
     "the first look at ranks agrees with the run's active expiry even when the clocks disagree",
     "a batch plan says each category's numbers and calls no attempted update applied",
+    "a batch plan count that is only the least there can have been is said as at least",
     "a batch plan that waits is never clear, and a fired one still names what was not compared",
     "every category of one rank is listed, and an older server that lists one of them disputes nothing",
     "the comparison across ranks settles the units of a job's plan, or says why not"

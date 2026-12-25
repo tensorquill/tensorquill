@@ -3,10 +3,12 @@ readers of one records file once its run ends."""
 import copy
 import json
 import random
+from pathlib import Path
 
 import pytest
 
 import tensorquill as tq
+from _guidance_data_cases import total_records
 from tensorquill import _batch_plan as bp
 from tensorquill import evidence_batch as eb
 from tensorquill import evidence_rank, mcp_source
@@ -832,3 +834,101 @@ def test_input_counts_includes_the_newest_planned_update():
     for n in (1, 2, 5):
         records = rows(FLUSH, *[[note()]] * n)
         assert input_counts(records)["batch_plan"] == tq.build_evidence(records)["kind_checks"][KIND]["records"] == n
+
+
+# --- a total that is only the least there can have been --------------------------------------------
+
+
+def least_counts():
+    """Records under a plan of three updates, one microbatch each, whose count past the plan is only the least there can
+    have been, each beside the records of a run whose count is exact and whose document is otherwise the same (None
+    where there is no such run)."""
+    count = total_records
+    return {
+        # Steps 0, 2, 3 and 4: step 1 has no record, so step 4 holds at least the fifth update. From 1, the fourth.
+        "passed over": ([record for record in count(steps=5, start=0) if record["step"] != 1], count(steps=4, start=1)),
+        # A first attempt that says it does not know its count; the second gives 4 from step 8.
+        "later count": (count(steps=4, completed=0, known=False) + count(steps=3, completed=4, start=8, attempt=2),
+                        count(steps=4) + count(steps=3, completed=4, start=8, attempt=2)),
+        # The same first attempt; the second gives 4 at step 4, which is taken: nothing is left unjudged after it.
+        "later count taken": (
+            count(steps=4, completed=0, known=False) + count(steps=3, completed=4, known=True, start=4, attempt=2),
+            count(steps=4) + count(steps=3, completed=4, known=True, start=4, attempt=2)),
+        # Five records of such an attempt; the second says nothing and goes on at the next step.
+        "goes on": (count(steps=5, completed=0, known=False) + count(steps=3, start=5, attempt=2), None),
+        # The second gives 0 at step 5, fewer than the five records before it: not taken, the records' count shown.
+        "refused": (
+            count(steps=5, completed=0, known=False) + count(steps=3, completed=0, known=True, start=5, attempt=2),
+            count(steps=5) + count(steps=3, start=5, attempt=2)),
+    }
+
+
+def bounds(evidence):
+    """Each batch-plan incident's category, attempt, step, observed and `lower_bound`, None where it is left out."""
+    return [(i["category"], i["attempt"], i["step"], i["observed"], i.get("lower_bound")) for i in evidence["incidents"]
+            if i["kind"] == KIND]
+
+
+def least_and_exact(name):
+    """The incidents of a shape and of its exact twin, whose document is the shape's but for `lower_bound`."""
+    least, exact = least_counts()[name]
+    found = tq.build_evidence(copy.deepcopy(least))
+    if exact is None:
+        return bounds(found), None
+    twin = tq.build_evidence(copy.deepcopy(exact))
+    stripped = copy.deepcopy(found)
+    for incident in stripped["incidents"]:
+        incident.pop("lower_bound", None)
+    assert stripped == twin and not any("lower_bound" in incident for incident in twin["incidents"])
+    return bounds(found), bounds(twin)
+
+
+def test_a_total_past_a_step_number_without_a_record_is_a_lower_bound():
+    least, exact = least_and_exact("passed over")
+    assert least == [("total_updates", 1, 4, 4, True)] and exact == [("total_updates", 1, 4, 4, None)]
+
+
+def test_a_later_attempt_does_not_clear_an_earlier_lower_bound():
+    # The count the second attempt was given is its own, so its restored count is exact and carries no key.
+    for name, start in (("later count", 8), ("later count taken", 4)):
+        least, exact = least_and_exact(name)
+        assert least == [("total_updates", 1, 3, 4, True), ("plan_inconsistent", 2, start, 4, None)], name
+        assert exact == [("total_updates", 1, 3, 4, None), ("plan_inconsistent", 2, start, 4, None)], name
+    least, _ = least_and_exact("goes on")
+    assert least == [("total_updates", 1, 3, 4, True), ("plan_inconsistent", 2, 5, 5, True)]
+
+
+def test_a_count_refused_below_the_records_keeps_the_lower_bound():
+    least, exact = least_and_exact("refused")
+    assert least == [("total_updates", 1, 3, 4, True), ("plan_inconsistent", 2, 5, 5, True)]
+    assert exact == [("total_updates", 1, 3, 4, None), ("plan_inconsistent", 2, 5, 5, None)]
+
+
+def test_an_exact_total_carries_no_lower_bound():
+    rules = json.loads((Path(__file__).parent / "fixtures" / "rules" / "cases.json").read_text())["cases"]
+    case = rules["batch_plan_one_update_too_many"]
+    exact = [case["records"], total_records(start=1), total_records(completed=0, known=True, start=0),
+             total_records(steps=6) + total_records(steps=3, start=6, attempt=2),
+             total_records(steps=6) + total_records(steps=3, completed=6, known=True, start=6, attempt=2),
+             total_records(completed=10, known=True, start=10, plan=11)]
+    found = [bounds(tq.build_evidence(copy.deepcopy(records))) for records in exact]
+    assert all(found) and not any(hit[4] is not None for hits_ in found for hit in hits_)
+    assert judged(copy.deepcopy(case["records"]))["incidents"] == [case["expected"]["incident"]]
+    # A total that falls short is judged only where every step number has a record and the count was taken.
+    short = total_records(steps=2, start=0)
+    found = eb.BatchPlan().feed(short).result(closed(short))
+    assert [(i["category"], i["observed"], "lower_bound" in i) for i in found["incidents"]] == [
+        ("total_updates", 2, False)]
+
+
+def test_the_judge_fed_one_record_at_a_time_gives_the_lower_bound_of_the_whole_read():
+    for name, shapes in least_counts().items():
+        for records in filter(None, shapes):
+            judge = evidence_rank.RankJudge()
+            for upto in range(1, len(records) + 1):
+                if judge.feed(copy.deepcopy(records[upto - 1:upto])) == "start_over":
+                    judge = evidence_rank.RankJudge()
+                    judge.feed_all(lambda: [copy.deepcopy(records[:upto])])
+                assert judge.evidence() == tq.build_evidence(copy.deepcopy(records[:upto])), (name, upto)
+            assert bounds(judge.evidence()) == bounds(tq.build_evidence(copy.deepcopy(records))), name
+            assert any(hit[4] for hit in bounds(judge.evidence())) is (records is shapes[0]), name

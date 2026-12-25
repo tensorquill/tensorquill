@@ -255,6 +255,7 @@ These are healthy causes, or causes outside what TensorQuill sees, that look lik
 - **`unavailable`** means it can no longer be compared. The `not_checked` entry with that `category` gives the reason, and the run is `degraded`. Say that it was not compared, and why.
 - One category may have fired while another is pending or unavailable: report both.
 - `updates` counts **attempted** updates. Read `applied`, `skipped`, `partly_skipped` and `unknown` before saying what became of them, and never call an attempted update applied.
+- `lower_bound: true` on a `total_updates` or `plan_inconsistent` incident means its `observed` is only the least there can have been: a step number before it has no record (`total_updates` only), or the count before the session was not taken. Say "at least N", never N, and for `total_updates` name no step as the first past the plan: the total may have been passed at an earlier update.
 
 **Gradients that were not read.** A `not_checked` entry with `check` set to `gradients` names parameters whose gradient could not be read. The run is `degraded`, and each kind reads by what it is judged from:
 

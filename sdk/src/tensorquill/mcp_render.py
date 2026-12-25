@@ -167,7 +167,8 @@ def _brief(entry: Mapping[str, Any], rank: int | None = None) -> dict[str, Any]:
     if incident.get("kind") == "loss_weighting_mismatch":
         out.update({key: incident[key] for key in ("objective", "observed", "expected", "tolerance") if key in incident})
     if incident.get("kind") == "batch_plan_mismatch":
-        out.update({key: incident[key] for key in ("category", "planned", "observed", "unit", "reason") if key in incident})
+        out.update({key: incident[key] for key in ("category", "planned", "observed", "lower_bound", "unit", "reason")
+                    if key in incident})
     if "training_loss" in incident:
         out["training_loss"] = incident["training_loss"]
         if "step_skipped" in incident:

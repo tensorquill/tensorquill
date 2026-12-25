@@ -1113,10 +1113,11 @@ def _batch_plan_text(incident: Mapping[str, Any]) -> str:
     planned, observed, unit = incident.get("planned"), incident.get("observed"), incident.get("unit")
     where = "across the job" if isinstance(incident.get("ranks"), list) else f"on rank {incident.get('rank')}"
     numbers = type(planned) is int and type(observed) is int
+    least = "at least " if incident.get("lower_bound") is True else ""
     if category == "total_updates" and numbers:
-        text = f"Batch plan, total updates, at step {step} {where}: {observed} attempted updates, {planned} planned"
+        text = f"Batch plan, total updates, at step {step} {where}: {least}{observed} attempted updates, {planned} planned"
     elif category == "plan_inconsistent" and numbers:
-        text = (f"Batch plan contradicted at step {step} {where}: {observed} attempted updates before the session,"
+        text = (f"Batch plan contradicted at step {step} {where}: {least}{observed} attempted updates before the session,"
                 f" {planned} planned in all")
     elif category == "plan_inconsistent":
         text = f"Batch plan contradicted at step {step} {where}"

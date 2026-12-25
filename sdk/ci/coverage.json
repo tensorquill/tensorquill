@@ -16801,7 +16801,16 @@
       "tests/test_reader_counts_and_check_states.py::test_two_summaries_where_one_lists_a_name_twice_read_at_least_two",
       "tests/test_reader_counts_and_check_states.py::test_a_memory_comparison_without_every_judged_rank_reads_not_configured_beside_its_incident",
       "tests/test_reader_counts_and_check_states.py::test_the_memory_comparison_without_an_incident_or_with_an_unreadable_rank_reads_as_before",
-      "tests/test_reader_counts_and_check_states.py::test_the_folder_view_carries_a_stopped_ranks_gaps_as_the_store_view_does"
+      "tests/test_reader_counts_and_check_states.py::test_the_folder_view_carries_a_stopped_ranks_gaps_as_the_store_view_does",
+      "tests/test_batch_plan_rank.py::test_a_count_refused_below_the_records_keeps_the_lower_bound",
+      "tests/test_batch_plan_rank.py::test_a_later_attempt_does_not_clear_an_earlier_lower_bound",
+      "tests/test_batch_plan_rank.py::test_a_total_past_a_step_number_without_a_record_is_a_lower_bound",
+      "tests/test_batch_plan_rank.py::test_an_exact_total_carries_no_lower_bound",
+      "tests/test_batch_plan_rank.py::test_the_judge_fed_one_record_at_a_time_gives_the_lower_bound_of_the_whole_read",
+      "tests/test_batch_plan_words.py::test_a_count_that_is_only_the_least_there_can_have_been_is_said_as_at_least",
+      "tests/test_batch_plan_words.py::test_the_mcp_list_copies_lower_bound_and_the_summary_says_at_least",
+      "tests/test_guidance_data_resume.py::test_a_restored_count_that_is_only_the_least_is_said_as_at_least",
+      "tests/test_guidance_data_resume.py::test_a_total_marked_as_a_lower_bound_is_said_as_at_least_and_names_no_first_step"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

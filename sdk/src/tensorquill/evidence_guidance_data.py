@@ -513,17 +513,18 @@ def _plan_measured(look: "_guide._Look", category: Any, notes: list[str]) -> lis
 def _lower_bounds(look: "_guide._Look", block: Mapping[str, Any] | None, observed: int | None) -> list[str]:
     """Why a total above the plan is only the least there can have been; none where the count is borne out.
 
-    The count is borne out where two things hold. The incident's `observed` is not below its step number, so no step
-    number before it was passed over without a record. And the block's `updates.attempted` equals the detector's own
-    count, `categories.total_updates.compared`, in a block that speaks for the incident: one session's (its
-    `before_session` and `recorded` add up to `attempted`), or one in which every update counted has a record
-    (`recorded` equals `attempted`), as where a later attempt went on from the incident's. The block names no attempt
-    and describes the newest, so a block that is neither says nothing of an earlier attempt's count.
-
-    Limit: once a later attempt's count is taken, the document no longer carries that an earlier attempt's count was
-    not judged (its session said that it did not know it, or gave one that was not taken), and it is then the same
-    document, field for field, as that of a run whose first attempt counted from its first step. Both read as exact."""
+    The incident says so itself with `lower_bound`, written where it is made. Without the key, as in a report from a
+    judge that did not write it, the count is borne out where two things hold. The incident's `observed` is not below
+    its step number, so no step number before it was passed over without a record. And the block's `updates.attempted`
+    equals the detector's own count, `categories.total_updates.compared`, in a block that speaks for the incident: one
+    session's (its `before_session` and `recorded` add up to `attempted`), or one in which every update counted has a
+    record (`recorded` equals `attempted`), as where a later attempt went on from the incident's. The block names no
+    attempt and describes the newest, so a block that is neither says nothing of an earlier attempt's count."""
     found = []
+    if look.incident.get("lower_bound") is True:
+        found.append("lower_bound is true on the incident: a step number before it has no record, or its attempt's"
+                     " count before the session was not judged, so observed is the least number of updates there can"
+                     " have been, a lower bound.")
     if look.step is not None and observed is not None and observed < look.step:
         found.append(look.say("observed ({observed}) is below what step {step} gives: step numbers before it have no"
                               " record, and each of them can only add to the count, so observed is the least number"
@@ -691,6 +692,8 @@ def _batch_plan(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
                   "Where the count before the session was not taken, observed is a lower bound and not the number of"
                   " updates."]
         inspect += ["evidence.batch_plan.updates", "evidence.run_end"]
+        if incident.get("lower_bound") is True:
+            inspect.insert(4, "lower_bound")
     else:
         if across:
             summary = where + look.say(" the ranks declare different plans, which differ in {keys}: {reason}."
@@ -709,15 +712,20 @@ def _batch_plan(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[str
                               " categories.", ranks=incident.get("ranks"), keys=incident.get("keys"))
             inspect = ["category", "ranks", "keys", "plans", "launch", "evidence.batch_plan"]
         else:
+            least = incident.get("lower_bound") is True
             summary = look.say("The session that begins at step {step} of attempt {attempt} was restored with"
+                               + (" at least" if least else "") +
                                " {observed} updates already completed where the plan has {planned} in all.", step=step,
                                attempt=incident.get("attempt"), observed=incident.get("observed"),
                                planned=incident.get("planned"))
             timing = _guide._timing(step, step, "immediate",
                                     "Judged at the first record of a session whose count of completed updates was"
-                                    " taken: a count above the plan's total contradicts the plan before any update"
-                                    " of the session.",
+                                    + (" not taken: the least there can have been, above the plan's total," if least
+                                       else " taken: a count above the plan's total") +
+                                    " contradicts the plan before any update of the session.",
                                     look.say("Step {step} is the first record of the restored session.", step=step))
+            if least:
+                inspect.insert(4, "lower_bound")
             limit = ("The count of completed updates a session was started with against the plan's total, on one rank."
                      " It says nothing of the microbatches, rows or examples that were trained on.")
             action = look.say("Compare the count of completed updates given to the session at step {step} with the"

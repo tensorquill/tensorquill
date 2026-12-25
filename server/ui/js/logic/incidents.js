@@ -91,13 +91,14 @@ function planSentence(incident) {
   const where = " at step " + formatStep(incident.step) + (typeof incident.rank === "number" ? " on rank " + incident.rank : " across the job");
   const reason = typeof incident.reason === "string" && incident.reason ? " (" + incident.reason + ")" : "";
   const counted = Number.isFinite(incident.planned) && Number.isFinite(incident.observed);
+  const least = incident.lower_bound === true ? "at least " : "";
   if (incident.category === "plan_inconsistent") {
-    return "Batch plan contradicted" + where + (counted ? ": " + formatStep(incident.observed) + " attempted updates before the session, " +
+    return "Batch plan contradicted" + where + (counted ? ": " + least + formatStep(incident.observed) + " attempted updates before the session, " +
       formatStep(incident.planned) + " planned in all" : "") + reason;
   }
   if (!counted) return kindWords(PLAN_KIND) + where + reason;
   if (incident.category === "total_updates") {
-    return "Batch plan, total updates," + where + ": " + formatStep(incident.observed) + " attempted updates, " + formatStep(incident.planned) + " planned" + reason;
+    return "Batch plan, total updates," + where + ": " + least + formatStep(incident.observed) + " attempted updates, " + formatStep(incident.planned) + " planned" + reason;
   }
   return "Batch plan, " + incident.category + "," + where + ": " + formatStep(incident.observed) + " " + incident.unit + " in the update, " +
     formatStep(incident.planned) + " planned" + reason;

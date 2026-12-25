@@ -416,7 +416,9 @@ class BatchPlan:
         that was passed over they do not, and a lower count given to the session stands, with a hole. 0 does not: a
         session told nothing has it too. A number below the start that nothing explains leaves the count unknown. A
         session that says whether it knows its count is read by `_told`, and so is one that says nothing of it and goes
-        on from an attempt whose count is not judged."""
+        on from an attempt whose count is not judged. An incident whose count is only the least there can have been
+        says so (`lower_bound`) where it is made, so no later attempt changes it: a count not judged, and for the total
+        also one past a step number without a record."""
         missing = None
         if self.first is None:
             self.first = step
@@ -453,10 +455,12 @@ class BatchPlan:
         updates =self.held["plan"].get("updates") if self.held is not None else None
         if updates is not None and self.steps == 1 and self.sure and self.done > updates:
             self._hit("plan_inconsistent", step, "more updates were already completed before the session than the plan "
-                      "has in all", updates, self.done, unit="updates")
+                      "has in all", updates, self.done, unit="updates",
+                      **({"lower_bound": True} if self.unsure is not None else {}))
         if updates is not None and self.sure and self.attempted() > updates:
             self._hit("total_updates", step, "more updates were attempted than the plan has", updates, self.attempted(),
-                      unit="updates")
+                      unit="updates",
+                      **({"lower_bound": True} if self.unsure is not None or self.hole is not None else {}))
 
     def _told(self, step: int, completed: int | None, known: bool | None) -> tuple[int, int] | None:
         """The updates before an attempt whose session gave their count (`known`), or said that it does not know it; None

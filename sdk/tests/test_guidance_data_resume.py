@@ -35,6 +35,9 @@ NEWEST = (
     "The batch_plan block is the newest attempt's: it counts {attempted} updates attempted, {before} of them before its"
     " session, against {recorded} recorded. It does not show whether the count of the incident's own attempt was whole,"
     " so observed is said as the least number of updates there can have been, a lower bound.")
+KEY_NOTE = (
+    "lower_bound is true on the incident: a step number before it has no record, or its attempt's count before the"
+    " session was not judged, so observed is the least number of updates there can have been, a lower bound.")
 LOWER_BOUND_NOTE = (
     "Step {step} is the record at which the count the detector made passed the plan's total. That count is the least"
     " there can have been, so the total may have been passed at an earlier update, and no step is named as the first"
@@ -461,7 +464,7 @@ def test_excess_shortfall_and_lower_bound_are_three_different_statements():
                                 "applied": 5, "skipped": 0, "partly_skipped": 0, "unknown": 0}
     assert "before_session is null: the count of updates before the session was not taken" in updates["note"]
     # The session's fourth record is step 13, whose number gives 13 or 14 updates: numbers were passed over too.
-    assert bound["incomplete_evidence_notes"] == [PASSED_OVER.format(observed=planned + 1, step=13), NO_COUNT]
+    assert bound["incomplete_evidence_notes"] == [KEY_NOTE, PASSED_OVER.format(observed=planned + 1, step=13), NO_COUNT]
     # The session's fourth record: four updates at least, whatever came before step 10.
     assert (incident["step"], incident["observed"]) == (13, planned + 1)
     assert bound["observed"]["summary"] == (
@@ -476,7 +479,7 @@ def test_excess_shortfall_and_lower_bound_are_three_different_statements():
     # 20 given to a session from step 2: the fourth record is step 5, and the detector's own count of five records
     # stands against the 25 the block adds up.
     assert told["incomplete_evidence_notes"] == [
-        PASSED_OVER.format(observed=planned + 1, step=5), NOT_TAKEN.format(before=20, attempted=25, compared=5)]
+        KEY_NOTE, PASSED_OVER.format(observed=planned + 1, step=5), NOT_TAKEN.format(before=20, attempted=25, compared=5)]
     assert when(told) == (None, 5, None, "immediate") and "at least 4 updates had been attempted" in (
         told["observed"]["summary"])
 
@@ -489,7 +492,7 @@ def test_excess_shortfall_and_lower_bound_are_three_different_statements():
     assert again["observed"]["summary"] == (
         f"At step {planned} of attempt 1, at least {planned + 1} updates had been attempted where the plan has"
         f" {planned} in all. 2 update(s) are counted as affected.")
-    assert again["incomplete_evidence_notes"] == [NOT_TAKEN.format(before=2, attempted=7, compared=5)]
+    assert again["incomplete_evidence_notes"] == [KEY_NOTE, NOT_TAKEN.format(before=2, attempted=7, compared=5)]
     assert when(again) == (None, planned, None, "immediate")
     assert again["timing"]["interval_note"] == LOWER_BOUND_NOTE.format(step=planned)
     assert "first update past the plan's total" in excess["timing"]["interval_note"]
@@ -883,13 +886,14 @@ def test_a_total_above_the_plan_is_exact_only_where_the_incident_and_the_block_b
     guidance, incident, notes = total("batch plan passed in records that begin at step 10")
     assert measured(guidance)["evidence.batch_plan.updates"]["value"]["before_session"] == 0
     assert guidance["observed"]["summary"] == at_least(13, planned + 1, planned, 2)
-    assert notes == [PASSED_OVER.format(observed=planned + 1, step=13)]
+    assert notes == [KEY_NOTE, PASSED_OVER.format(observed=planned + 1, step=13)]
     assert when(guidance) == (None, 13, None, "immediate")
     assert guidance["timing"]["interval_note"] == LOWER_BOUND_NOTE.format(step=13)
     # Steps 0, 1, 5, 6, 7 and 8: the fourth record is step 6.
     guidance, incident, notes = total("batch plan passed after step numbers without a record")
     assert guidance["observed"]["summary"] == at_least(6, planned + 1, planned, 3)
-    assert notes == [PASSED_OVER.format(observed=planned + 1, step=6)] and when(guidance) == (None, 6, None, "immediate")
+    assert notes == [KEY_NOTE, PASSED_OVER.format(observed=planned + 1, step=6)]
+    assert when(guidance) == (None, 6, None, "immediate")
 
     # Ten given and taken, the session from step 10 under a plan of eleven: step 11 holds the twelfth update.
     guidance, incident, notes = total("batch plan passed in a resumed session whose count was taken")
@@ -919,10 +923,50 @@ def test_a_total_above_the_plan_is_exact_only_where_the_incident_and_the_block_b
         assert (incident["attempt"], incident["step"], incident["observed"]) == (1, planned, planned + 1)
         assert (updates["before_session"], updates["attempted"], updates["recorded"]) == (None, None, 7)
         assert guidance["observed"]["summary"] == at_least(planned, planned + 1, planned, 4)
-        assert notes == [NO_COUNT] and when(guidance) == (None, planned, None, "immediate")
+        assert notes == [KEY_NOTE, NO_COUNT] and when(guidance) == (None, planned, None, "immediate")
     # The second attempt gives 7 at step 7, which is taken: ten updates in all against the eight that have a record.
     guidance, incident, notes = total("batch plan count not taken, then an attempt whose larger count is taken")
     assert (incident["attempt"], incident["step"], incident["observed"]) == (1, planned, planned + 1)
     assert guidance["observed"]["summary"] == at_least(planned, planned + 1, planned, 5)
-    assert notes == [NEWEST.format(attempted=10, before=7, recorded=8)]
+    assert notes == [KEY_NOTE, NEWEST.format(attempted=10, before=7, recorded=8)]
     assert when(guidance) == (None, planned, None, "immediate")
+
+
+def test_a_total_marked_as_a_lower_bound_is_said_as_at_least_and_names_no_first_step():
+    """Two runs whose document, but for the incident's `lower_bound`, is that of a run whose count is exact: the block
+    bears the count out, and only the key says that it is the least there can have been."""
+    planned, count = cases.UPDATES_PLANNED, cases.total_records
+    # Steps 0, 2, 3 and 4: step 1 has no record. A first attempt that does not know its count, then one that gives 4.
+    for records, step, affected in (
+            ([record for record in count(steps=5, start=0) if record["step"] != 1], planned + 1, 1),
+            (count(steps=4, completed=0, known=False) + count(steps=3, completed=4, start=8, attempt=2), planned, 4)):
+        guidance, incident = one(build_evidence(records), PLAN, "total_updates")
+        assert (incident["step"], incident["observed"], incident["lower_bound"]) == (step, planned + 1, True)
+        assert guidance["observed"]["summary"] == at_least(step, planned + 1, planned, affected)
+        assert guidance["incomplete_evidence_notes"] == [KEY_NOTE] and when(guidance) == (None, step, None, "immediate")
+        assert guidance["timing"]["interval_note"] == LOWER_BOUND_NOTE.format(step=step)
+        assert "lower_bound" in guidance["next_check"]["inspect"]
+        # A report from a judge that wrote no such key: its block says nothing either, so it reads as exact.
+        evidence = build_evidence(records)
+        for found in evidence["incidents"]:
+            found.pop("lower_bound", None)
+        older, _ = one(evidence, PLAN, "total_updates")
+        assert older["observed"]["summary"] == exact(step, planned + 1, planned, affected)
+        assert "lower_bound" not in older["next_check"]["inspect"]
+
+
+def test_a_restored_count_that_is_only_the_least_is_said_as_at_least():
+    count = cases.total_records
+    # Five records of an attempt that does not know its count; the next gives 0 at step 5, or nothing: not taken.
+    for second in (count(steps=3, completed=0, known=True, start=5, attempt=2), count(steps=3, start=5, attempt=2)):
+        guidance, incident = one(build_evidence(count(steps=5, completed=0, known=False) + second), PLAN,
+                                 "plan_inconsistent")
+        assert (incident["attempt"], incident["step"], incident["observed"], incident["lower_bound"]) == (2, 5, 5, True)
+        assert guidance["observed"]["summary"] == (
+            f"The session that begins at step 5 of attempt 2 was restored with at least 5 updates already completed"
+            f" where the plan has {cases.UPDATES_PLANNED} in all.")
+        assert when(guidance) == (5, 5, None, "immediate") and "lower_bound" in guidance["next_check"]["inspect"]
+        assert "was taken" not in guidance["timing"]["lag_basis"] and "not taken" in guidance["timing"]["lag_basis"]
+    restored, _ = case("COMPLETE", PLAN + " plan_inconsistent")
+    assert "count of completed updates was taken" in restored["timing"]["lag_basis"]
+    assert "lower_bound" not in restored["next_check"]["inspect"]

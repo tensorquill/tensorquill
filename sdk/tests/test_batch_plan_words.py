@@ -14,6 +14,7 @@ from tensorquill import mcp_server
 from tensorquill.compare import summary_text
 from tensorquill.evidence import incident_summary, write_evidence
 from tensorquill.evidence_summary import _describe
+from tensorquill.judge import incident_sentence
 from tensorquill.runs_listing import list_runs
 from tensorquill.sink import write_end_marker
 from tensorquill.trigger import Trigger
@@ -45,6 +46,32 @@ def test_each_category_is_said_with_its_numbers_and_an_attempted_update_is_never
     assert "9 attempted updates before the session, 4 planned in all" in _describe(past)
     summary = incident_summary(evidence)
     assert "5 attempted updates of 4 planned; of the 5 recorded, 4 applied, 1 skipped, 0 partly skipped, 0 not known" in summary
+
+
+def test_a_count_that_is_only_the_least_there_can_have_been_is_said_as_at_least():
+    total = {"kind": KIND, "category": "total_updates", "step": 4, "rank": 0, "planned": 4, "observed": 5, "unit": "updates",
+             "reason": "r"}
+    past = {**total, "category": "plan_inconsistent", "step": 9, "observed": 9}
+    for incident, words in ((total, "at step 4 on rank 0: {}5 attempted updates, 4 planned"),
+                            (past, "at step 9 on rank 0: {}9 attempted updates before the session, 4 planned in all")):
+        assert words.format("") in _describe(incident) and "at least" not in _describe(incident)
+        least = {**incident, "lower_bound": True}
+        assert words.format("at least ") in _describe(least)
+        assert incident_sentence(least) == _describe(least)
+
+
+def test_the_mcp_list_copies_lower_bound_and_the_summary_says_at_least(tmp_path):
+    exact = records(*[(2, 8)] * 5)
+    least = [record for record in records(*[(2, 8)] * 6) if record["step"] != 1]  # step 1 has no record
+    for held, step, said in ((exact, 4, "at step 4 on rank 0: 5 attempted updates, 4 planned"),
+                             (least, 5, "at step 5 on rank 0: at least 5 attempted updates, 4 planned")):
+        path = tmp_path / f"{step}.jsonl"
+        path.write_text("".join(json.dumps(record) + "\n" for record in held))
+        brief = next(i for i in mcp_server.list_incidents(mcp_server.Source(path), {})["incidents"]
+                     if i.get("category") == "total_updates")
+        assert (brief["step"], brief["observed"], brief.get("lower_bound")) == (step, 5, True if held is least else None)
+        assert ("lower_bound" in brief) is (held is least)
+        assert said in incident_summary(tq.build_evidence(held))
 
 
 def test_a_pending_category_says_what_it_waits_for_and_is_not_counted_as_settled(tmp_path):

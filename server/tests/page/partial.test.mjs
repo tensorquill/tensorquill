@@ -147,6 +147,18 @@ export const tests = {
     }
     check(L.incidentSentence({ ...hit, reason: "<b>x</b>" }).includes("<b>x</b>"), "a run's text stays text");
   },
+  "a batch plan count that is only the least there can have been is said as at least"() {
+    const hit = { kind: "batch_plan_mismatch", rank: 1, attempt: 7, step: 4, planned: 3, observed: 4, unit: "updates", reason: "r" };
+    const said = [[{ ...hit, category: "total_updates" }, "4 attempted updates, 3 planned"],
+      [{ ...hit, category: "plan_inconsistent" }, "4 attempted updates before the session, 3 planned in all"]];
+    for (const [incident, words] of said) {
+      equal(L.incidentSentence({ ...incident, lower_bound: true }).includes(": at least " + words), true);
+      for (const exact of [incident, { ...incident, lower_bound: false }, { ...incident, lower_bound: "true" }]) {
+        const sentence = L.incidentSentence(exact);
+        check(sentence.includes(": " + words) && !sentence.includes("at least"), "exact: " + sentence);
+      }
+    }
+  },
   "a batch plan that waits is never clear, and a fired one still names what was not compared"() {
     const kind = "batch_plan_mismatch";
     const states = { grouping: "matched", units: "matched", total_updates: "pending", plan_inconsistent: "matched" };

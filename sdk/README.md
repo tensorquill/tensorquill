@@ -435,6 +435,8 @@ Batches you fetched and did not train are in no record. Without a plan, `p.data`
 
 One update too many is reported when it happens. Too few is reported only once the run is known to have ended cleanly at its last recorded step. An exception, a stopped capture, an implicit close at interpreter exit or an end that names a different last step leaves the total unavailable, even if the recorded count equals the target. An observed overrun still stands. Records read without their end marker leave it pending.
 
+A `total_updates` incident whose count is only the least there can have been (a step number before it has no record, or the count before the session was not taken), and a `plan_inconsistent` one whose restored count was not taken, carry `lower_bound: true` and are said as "at least" that many; the key is left out where the count is exact.
+
 `batch_plan.updates` keeps `attempted` apart from what became of the recorded ones: `applied` only where the record says the update was not skipped, then `skipped`, `partly_skipped` and `unknown`. A plan that matches says the attempts were as planned, not that every update was applied.
 
 **What each integration observes.** Examples are never inferred, and no integration can see what your own `training_step` does with its batch.
