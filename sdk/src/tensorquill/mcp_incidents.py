@@ -1,6 +1,7 @@
 """The MCP server's incident tools: `list_incidents` (what the detectors found, with the run state and what was not
-checked) and `get_incident` (one incident in full, by its list id or its lookup id, with the context of its samples
-and where to look next).
+checked, one page of the list at a call, with the order of the list and the cursor that goes on with it) and
+`get_incident` (one incident in full, by its list id or its lookup id, with the context of its samples and where to
+look next).
 
 Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorquill.mcp_server` still gives every name
 defined here.
@@ -11,7 +12,10 @@ Imports: the standard library and, of the package, `compact`, `evidence_common`,
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+import base64
+import hashlib
+import json
+from typing import Any, Callable, Mapping
 
 from . import evidence_common as _ev_common
 from . import evidence_status as _ev_status
@@ -64,12 +68,120 @@ CLASS_MEANINGS = {
 
 
 
-def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]:
+ORDERS = ("default", "priority")
+CLASS_PRIORITY = ("invariant", "anomaly", "observation")
+_BOUND = ("offset", "order", "rank", "incident_class", "total", "digest")
+_NOT_A_CURSOR = ("`cursor` is not a cursor list_incidents gave: pass `pagination.next_cursor` exactly as it was returned,"
+                 " or leave `cursor` out to start the list again.")
+
+
+def _word(arguments: Mapping[str, Any], name: str, allowed: tuple[str, ...]) -> str | None:
+    value = arguments.get(name)
+    if value is not None and (not isinstance(value, str) or value not in allowed):
+        raise ToolError(f"`{name}` must be one of: {', '.join(allowed)}.")
+    return value
+
+
+def _cursor(offset: int, order: str, rank: int | None, incident_class: str | None, total: int, digest: str) -> str:
+    """Where a list goes on, as one word of letters and digits: the selection (`rank`, `incident_class`), the order,
+    the offset, and the length and the digest of the whole sequence the page was cut from. It is the base64 of JSON
+    that holds digits, lowercase letters and JSON's own marks alone, which gives no `-`, `_` or `=`. It holds no text
+    of the run: the digest is a SHA-256."""
+    bound = {"v": 1, "offset": offset, "order": order, "rank": rank, "incident_class": incident_class, "total": total,
+             "digest": digest}
+    text = json.dumps(bound, separators=(",", ":"), sort_keys=True)
+    return base64.urlsafe_b64encode(text.encode("ascii")).rstrip(b"=").decode("ascii")
+
+
+def _read_cursor(text: Any) -> dict[str, Any]:
+    """What `_cursor` bound, read from the very text it gave. Any other value is refused with one sentence that
+    repeats nothing of it: a text `_cursor` would not give for what it decodes to, one of more than 512 characters,
+    one with a key more or less, a number where a word belongs."""
+    def whole(value: Any) -> bool:
+        return type(value) is int and value >= 0
+
+    try:
+        if not isinstance(text, str) or not 0 < len(text) <= 512 or not text.isascii() or not text.isalnum():
+            raise ValueError
+        bound = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)))
+        if not (isinstance(bound, dict) and set(bound) == {"v", *_BOUND} and type(bound["v"]) is int and bound["v"] == 1
+                and whole(bound["offset"]) and whole(bound["total"]) and bound["order"] in ORDERS
+                and (bound["rank"] is None or whole(bound["rank"]))
+                and (bound["incident_class"] is None or bound["incident_class"] in CLASS_MEANINGS)
+                and isinstance(bound["digest"], str) and _cursor(*(bound[key] for key in _BOUND)) == text):
+            raise ValueError
+    except (ValueError, TypeError, RecursionError):
+        raise ToolError(_NOT_A_CURSOR) from None
+    return bound
+
+
+def _priority(entry: Mapping[str, Any], place: int) -> tuple[Any, ...]:
+    """Where an entry stands in the order `priority`: by its class (invariant, anomaly, observation, then any
+    other), its step (an incident with no step after those with one), its kind, the lowest rank that shows it (an
+    incident of the run as a whole first) and `place`, its place in the evidence's own list, which is what numbers
+    its id."""
+    incident = entry["incident"]
+    found, step = _class_of(incident), incident.get("step")
+    stepped = isinstance(step, int) and not isinstance(step, bool)
+    ranks = (entry["group"].get("ranks") or ()) if "group" in entry else (entry.get("rank"),)
+    numbers = [rank for rank in ranks if isinstance(rank, int) and not isinstance(rank, bool)]
+    return (CLASS_PRIORITY.index(found) if found in CLASS_PRIORITY else len(CLASS_PRIORITY), not stepped,
+            step if stepped else 0, str(incident.get("kind")), min(numbers) if numbers else -1, place)
+
+
+def _who(entry: Mapping[str, Any]) -> Any:
+    """The ranks that show an entry, as the digest of a sequence reads them: an id alone does not tell one rank's
+    incident from the same kind at the same step on another rank."""
+    if "group" in entry:
+        return _ranges(entry["group"].get("ranks") or [])
+    return "run" if entry.get("run_level") else entry.get("rank")
+
+
+def list_incidents(source: Source, arguments: Mapping[str, Any],
+                   fitted: Callable[[dict[str, Any], Callable[[int], dict[str, Any]]], dict[str, Any]] | None = None) -> dict[str, Any]:
+    """One page of the list of incidents, with the run state and what was not checked.
+
+    The list is every incident of the run, or of `rank`, and of `incident_class` alone when one is named, in one
+    order that is fixed over the whole of it before a page is cut: `default`, the evidence's own, or `priority`
+    (`_priority`). The page is `limit` incidents from `offset`, and is never put in another order afterwards.
+    `pagination` says where the page stands and counts by what is returned, never by `limit`: `next_offset` is
+    `offset` and `returned` together, and `next_cursor` and `next_call` go on from there, all three null on the
+    last page. `incident_count` and `by_class` stay those of the run or the rank, and `incidents_omitted` counts
+    every incident of them that this answer does not list.
+
+    `fitted` is the reply's fitter (`mcp_protocol`): given the answer and how its `pagination` reads when only the
+    first so many of the page are returned, it gives the answer as it is sent, cleaned and cut to the reply line.
+    So the page that is returned is the longest start of the page asked for that fits, at least one incident, and
+    `pagination` is of that. Without `fitted` the page is all that `limit` asks for.
+
+    With no `order`, no `cursor` and no `offset` above 0, the order is `default` unless the fitter had to leave
+    incidents of the page out: then the page is cut again from the order `priority`, so that what is shown first
+    matters most, and `pagination.order` says so. An incident that cannot be shown even alone (its id, kind, class
+    and step are never cut) is the fitter's error, with the offset to go on from after it.
+
+    A cursor carries the selection, the order, the offset, and the length and a digest of the whole sequence
+    (`_cursor`); an argument beside it that names another selection, order or offset is refused. When the sequence
+    read now is not the one the cursor was given for, `snapshot_changed_since_cursor` is true and `previous_total`
+    is the length it had; the page is cut from the sequence as it is now, which can be empty. The digest is of each
+    entry's id and the ranks that show it, in order: a change of an incident's numbers alone is not a change of
+    the sequence."""
     rank = _integer(arguments, "rank", minimum=0)
     limit = _integer(arguments, "limit", minimum=1, maximum=MAX_INCIDENTS) or DEFAULT_INCIDENTS
+    offset = _integer(arguments, "offset", minimum=0)
+    order = _word(arguments, "order", ORDERS)
+    wanted = _word(arguments, "incident_class", tuple(CLASS_MEANINGS))
+    held = _read_cursor(arguments["cursor"]) if arguments.get("cursor") is not None else None
+    if held is not None:
+        for name, given in (("rank", rank), ("offset", offset), ("order", order), ("incident_class", wanted)):
+            if given is not None and given != held[name]:
+                raise ToolError(f"`{name}` does not agree with `cursor`: a cursor goes on with the list it was given for."
+                                " Pass it with `limit` alone, or leave it out to start another list.")
+        rank, offset, order, wanted = held["rank"], held["offset"], held["order"], held["incident_class"]
+    asked_rank, choose, offset = rank, order is None and held is None and not offset, offset or 0
     opened = source.open(rank)
     evidence = opened["evidence"]
     entries = _entries(opened)
+    place = {id(entry): number for number, entry in enumerate(entries)}
     answer: dict[str, Any] = {"source": opened["source"]}
     if opened["shape"] == "all_ranks":
         rank = rank if rank is not None else opened["default_rank"]
@@ -111,9 +223,7 @@ def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, An
             kinds.append(entry["incident"].get("kind"))
     answer["incident_count"] = len(entries)
     answer["by_class"] = by_class
-    answer["incidents"] = [_brief(entry, rank) for entry in entries[:limit]]
-    if len(entries) > limit:
-        answer["incidents_omitted"] = len(entries) - limit
+    answer["incidents"], answer["incidents_omitted"], answer["pagination"] = [], 0, {}
     answer["not_checked"] = _not_checked(opened)
     _kinds(opened, answer)
     if isinstance(evidence.get("detection"), dict):
@@ -132,7 +242,51 @@ def list_incidents(source: Source, arguments: Mapping[str, Any]) -> dict[str, An
     summary = _summary(evidence, rank)
     if summary:
         answer["summary"] = summary
-    return answer
+    chosen = [entry for entry in entries if wanted is None or _class_of(entry["incident"]) == wanted]
+
+    def page(named: str) -> tuple[dict[str, Any], Callable[[int], dict[str, Any]]]:
+        """The answer with the page cut from the whole sequence in the order `named`, and how its `pagination` reads
+        when the first `count` incidents of the page are returned."""
+        sequence = sorted(chosen, key=lambda entry: _priority(entry, place[id(entry)])) if named == "priority" else chosen
+        total = len(sequence)
+        digest = hashlib.sha256(json.dumps([[entry["id"], _who(entry)] for entry in sequence]).encode("ascii")).hexdigest()
+
+        def pagination(count: int) -> dict[str, Any]:
+            end = offset + count
+            more = end < total
+            cursor = _cursor(end, named, asked_rank, wanted, total, digest) if more else None
+            block: dict[str, Any] = {
+                "order": named, "offset": offset, "limit_requested": limit, "returned": count, "total": total,
+                "remaining": max(0, total - end), "has_more": more, "next_offset": end if more else None, "next_cursor": cursor,
+                "next_call": {"tool": "list_incidents", "arguments": {"cursor": cursor, "limit": limit}} if more else None,
+            }
+            if held is not None:
+                block["snapshot_changed_since_cursor"] = held["total"] != total or held["digest"] != digest
+                if block["snapshot_changed_since_cursor"]:
+                    block["previous_total"] = held["total"]
+            return block
+
+        made = dict(answer)
+        made["incidents"] = [_brief(entry, rank) for entry in sequence[offset:offset + limit]]
+        made["incidents_omitted"] = len(entries) - len(made["incidents"])
+        if not made["incidents_omitted"]:
+            del made["incidents_omitted"]
+        made["pagination"] = pagination(len(made["incidents"]))
+        return made, pagination
+
+    named = order or "default"
+    made, pagination = page(named)
+    if fitted is None:
+        return made
+    try:
+        shown = fitted(made, pagination)
+        if choose and shown["pagination"]["returned"] < len(made["incidents"]):
+            named = "priority"
+            shown = fitted(*page(named))
+    except ToolError as error:
+        raise ToolError(f"{error} The incident at offset {offset} of this list cannot be listed whole: list_incidents with"
+                        f" offset {offset + 1}, order {named} and the same rank and incident_class goes on after it.") from None
+    return shown
 
 
 def _sample_context(evidence: Mapping[str, Any], incident: Mapping[str, Any]) -> dict[str, Any] | None:

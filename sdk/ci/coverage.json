@@ -16523,7 +16523,38 @@
       "tests/test_guidance_distributed_system.py::test_ranks_without_a_dump_are_kept_apart_from_ranks_that_did_not_enter",
       "tests/test_guidance_distributed_system.py::test_silence_thresholds_are_the_status_s_and_never_a_default",
       "tests/test_guidance_distributed_system.py::test_text_from_a_run_reaches_these_forms_only_through_the_sanitizer",
-      "tests/test_guidance_distributed_system.py::test_the_proof_words_follow_kind_support_for_every_kind"
+      "tests/test_guidance_distributed_system.py::test_the_proof_words_follow_kind_support_for_every_kind",
+      "tests/test_mcp_bounded_replies.py::test_incidents_that_cannot_all_fit_with_no_order_asked_for_are_listed_by_priority[256]",
+      "tests/test_mcp_bounded_replies.py::test_incidents_that_cannot_all_fit_with_no_order_asked_for_are_listed_by_priority[512]",
+      "tests/test_mcp_incident_continuation.py::test_a_capture_and_a_run_folder_are_walked_as_an_evidence_file_is",
+      "tests/test_mcp_incident_continuation.py::test_a_cursor_past_the_end_of_a_list_that_shrank_is_an_empty_page_that_says_so",
+      "tests/test_mcp_incident_continuation.py::test_a_cursor_that_was_not_given_is_refused_without_being_repeated",
+      "tests/test_mcp_incident_continuation.py::test_a_page_with_more_to_follow_holds_as_many_incidents_as_the_line_can[256]",
+      "tests/test_mcp_incident_continuation.py::test_a_page_with_more_to_follow_holds_as_many_incidents_as_the_line_can[512]",
+      "tests/test_mcp_incident_continuation.py::test_an_argument_that_disagrees_with_the_cursor_is_refused_and_one_that_agrees_is_not",
+      "tests/test_mcp_incident_continuation.py::test_an_empty_selection_is_one_page_with_nothing_to_follow",
+      "tests/test_mcp_incident_continuation.py::test_an_incident_added_between_two_pages_is_reported_with_the_length_before",
+      "tests/test_mcp_incident_continuation.py::test_an_incident_replaced_by_another_between_two_pages_is_reported_though_the_length_is_the_same",
+      "tests/test_mcp_incident_continuation.py::test_an_incident_too_long_for_a_line_is_an_error_that_names_the_offset_to_go_on_from[256]",
+      "tests/test_mcp_incident_continuation.py::test_an_incident_too_long_for_a_line_is_an_error_that_names_the_offset_to_go_on_from[512]",
+      "tests/test_mcp_incident_continuation.py::test_each_id_a_page_gives_is_the_incident_get_incident_returns",
+      "tests/test_mcp_incident_continuation.py::test_forty_seven_incidents_beside_128_rank_summaries_are_one_page_in_the_order_written[256]",
+      "tests/test_mcp_incident_continuation.py::test_forty_seven_incidents_beside_128_rank_summaries_are_one_page_in_the_order_written[512]",
+      "tests/test_mcp_incident_continuation.py::test_one_ranks_incidents_are_walked_with_the_rank_kept_by_the_cursor[256]",
+      "tests/test_mcp_incident_continuation.py::test_one_ranks_incidents_are_walked_with_the_rank_kept_by_the_cursor[512]",
+      "tests/test_mcp_incident_continuation.py::test_the_default_order_is_kept_when_it_is_asked_for_and_when_the_page_fits",
+      "tests/test_mcp_incident_continuation.py::test_the_last_page_is_partial_and_ends_the_walk",
+      "tests/test_mcp_incident_continuation.py::test_the_observations_alone_are_walked_to_their_end[256]",
+      "tests/test_mcp_incident_continuation.py::test_the_observations_alone_are_walked_to_their_end[512]",
+      "tests/test_mcp_incident_continuation.py::test_the_reference_walk_of_6016_incidents_is_55_pages_with_every_incident_once_by_priority[256]",
+      "tests/test_mcp_incident_continuation.py::test_the_reference_walk_of_6016_incidents_is_55_pages_with_every_incident_once_by_priority[512]",
+      "tests/test_mcp_incident_continuation.py::test_the_servers_own_lines_carry_the_walk_of_the_6016_to_its_end",
+      "tests/test_mcp_incident_continuation.py::test_the_walk_over_the_47_forms_of_12_long_names_on_128_ranks_returns_all_6016_once_by_priority[256]",
+      "tests/test_mcp_incident_continuation.py::test_the_walk_over_the_47_forms_of_12_long_names_on_128_ranks_returns_all_6016_once_by_priority[512]",
+      "tests/test_mcp_incident_continuation.py::test_what_says_how_to_go_on_passes_the_cleaning_of_replies_unchanged",
+      "tests/test_mcp_incident_continuation_property.py::test_a_change_between_two_calls_is_reported_exactly_when_the_sequence_changed",
+      "tests/test_mcp_incident_continuation_property.py::test_a_text_that_is_not_a_cursor_the_server_gave_is_refused",
+      "tests/test_mcp_incident_continuation_property.py::test_following_next_call_to_the_end_returns_every_incident_of_the_selection_once"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17591,7 +17622,8 @@
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]",
         "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
-        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
+        "tests/test_mcp_incident_continuation.py::test_the_servers_own_lines_carry_the_walk_of_the_6016_to_its_end"
       ]
     },
     {
@@ -19791,7 +19823,8 @@
         "tests/test_missing_report_words.py::test_the_mcp_server_s_all_ranks_status[under serve, not reported yet]",
         "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
         "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
-        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
+        "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
+        "tests/test_mcp_incident_continuation.py::test_the_servers_own_lines_carry_the_walk_of_the_6016_to_its_end"
       ]
     },
     {

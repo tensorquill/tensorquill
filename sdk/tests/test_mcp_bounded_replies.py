@@ -150,6 +150,9 @@ def every_call(tmp_path):
     for source in (rank, storm, legacy, leaky, absent):
         yield source, "list_incidents", {}
         yield source, "list_incidents", {"limit": 200}
+        yield source, "list_incidents", {"limit": 200, "order": "priority", "offset": 3, "incident_class": "invariant"}
+        yield source, "list_incidents", {"cursor": SIGNED}
+        yield source, "list_incidents", {"cursor": hostile(1, 6000), "order": PRIVATE}
         yield source, "get_incident", {"id": "non_finite@100"}
         yield source, "get_incident", {"id": "non_finite@7"}
         yield source, "get_incident", {"id": hostile(1, 6000)}
@@ -204,10 +207,11 @@ def test_forty_seven_incidents_beside_128_rank_summaries_keep_every_incident_and
 
 @pytest.mark.parametrize("margin", MARGINS)
 def test_incidents_that_cannot_all_fit_leave_from_the_end_with_their_count(tmp_path, margin):
-    """3,000 incidents and a limit of 200: those shown are the first ones, whole, and the count left out is exact. What
-    was not checked is down to its eight entries before one incident leaves."""
+    """3,000 incidents and a limit of 200, in the evidence's order, which is asked for: those shown are the first
+    ones, whole, and the count left out is exact. What was not checked is down to its eight entries before one
+    incident leaves."""
     path = rank_evidence(tmp_path, incidents=3000, layers=12, name="many")
-    _, answer = ask(mcp_server.Source(path), "list_incidents", {"limit": 200}, margin=margin)
+    _, answer = ask(mcp_server.Source(path), "list_incidents", {"limit": 200, "order": "default"}, margin=margin)
     shown = [(i["id"], i["kind"], i["step"]) for i in answer["incidents"]]
     assert 1 <= len(shown) < 200
     assert shown == expected(3000)[:len(shown)]
@@ -215,6 +219,21 @@ def test_incidents_that_cannot_all_fit_leave_from_the_end_with_their_count(tmp_p
     assert f"incidents: {len(shown)} of 200 items shown" in answer["truncated"]
     assert answer["not_checked"] == [{"check": "replica_drift", "reason": hostile(900 + j)} for j in range(8)]
     assert "not_checked: 8 of 20 items shown" in answer["truncated"]
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_incidents_that_cannot_all_fit_with_no_order_asked_for_are_listed_by_priority(tmp_path, margin):
+    """The same 3,000 with no order given: since they do not fit, those shown are the first by priority over all
+    3,000, which here is every invariant by its step (the gradient spikes, observations, come after them all), and
+    the answer says the order is `priority`. The count left out is exact."""
+    path = rank_evidence(tmp_path, incidents=3000, layers=12, name="many")
+    _, answer = ask(mcp_server.Source(path), "list_incidents", {"limit": 200}, margin=margin)
+    shown = [(i["id"], i["kind"], i["step"]) for i in answer["incidents"]]
+    assert 1 <= len(shown) < 200
+    assert shown == [one for one in expected(3000) if one[1] != "grad_spike"][:len(shown)]
+    assert answer["pagination"]["order"] == "priority" and answer["pagination"]["returned"] == len(shown)
+    assert answer["incident_count"] == 3000 and answer["incidents_omitted"] == 3000 - len(shown)
+    assert f"incidents: {len(shown)} of 200 items shown" in answer["truncated"]
 
 
 def _ladder_payload() -> dict:

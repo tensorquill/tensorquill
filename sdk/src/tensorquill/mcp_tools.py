@@ -18,7 +18,7 @@ from .evidence_common import NO_PEER_WORDS
 from .evidence_kinds import SERVER_KINDS
 from .mcp_source import SERIES_KINDS
 from .mcp_render import PER_RANK_ROWS
-from .mcp_incidents import DEFAULT_INCIDENTS, MAX_INCIDENTS, list_incidents, get_incident
+from .mcp_incidents import CLASS_MEANINGS, DEFAULT_INCIDENTS, MAX_INCIDENTS, ORDERS, list_incidents, get_incident
 from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
 from .mcp_status import get_all_ranks_status
 from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, compare_runs
@@ -167,6 +167,12 @@ TOOLS: tuple[dict[str, Any], ...] = (
             " no `kinds` (a file from an older version, or a run folder with `kinds_not_stated`, which gives the"
             " reason), what was checked is not stated: do not infer it. A not_checked entry or an unknown rank"
             " means that part was not judged."
+            " `pagination` says where this page stands in the whole list (`offset`, `returned`, `total`, `remaining`):"
+            " while `has_more` is true, call `next_call` as given for the next page, until it is null. A page can hold"
+            " fewer than `limit`. When the incidents asked for do not fit one answer and no `order` was given, the list"
+            " is in `priority` order, and `pagination.order` says so. `snapshot_changed_since_cursor` true means the"
+            " list changed since the page before (`previous_total` is the length it had): the pages read so far may"
+            " then miss or repeat an incident, so start the list again for a complete one."
             " For a run folder the incidents are grouped across ranks, and `rank` keeps one rank's; `kinds` is"
             " then the whole run's, read as get_all_ranks_status describes; `rank.dropped_rows`, only when the server"
             " dropped rows of that rank (for a null key or a schema version it does not support), counts them (an"
@@ -189,6 +195,15 @@ TOOLS: tuple[dict[str, Any], ...] = (
                 "rank": _RANK,
                 "limit": {"type": "integer", "minimum": 1, "maximum": MAX_INCIDENTS,
                           "description": f"Most incidents to list (default {DEFAULT_INCIDENTS})."},
+                "offset": {"type": "integer", "minimum": 0,
+                           "description": "How many incidents of the list to pass over first (default 0)."},
+                "cursor": {"type": "string",
+                           "description": "`pagination.next_cursor` of the answer before, exactly as given: goes on with that list."},
+                "order": {"type": "string", "enum": list(ORDERS),
+                          "description": "`default`, the evidence's own order, or `priority`: by class (invariant, anomaly,"
+                                         " observation, then any other), then step, kind, rank and id."},
+                "incident_class": {"type": "string", "enum": list(CLASS_MEANINGS),
+                                   "description": "List the incidents of this class only."},
             },
             "additionalProperties": False,
         },

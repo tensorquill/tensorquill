@@ -8,7 +8,7 @@ Divided out of `mcp_server.py` on Dec 6, 2026, moved without a change: `tensorqu
 defined here.
 
 Imports: the standard library and, of the package, `evidence_common`, `manifest`, `jsontext`, `mcp_source`,
-`mcp_series` and `mcp_tools`. It must not import `mcp_server`, which imports it.
+`mcp_series`, `mcp_incidents` and `mcp_tools`. It must not import `mcp_server`, which imports it.
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from . import manifest as _manifest
 from .jsontext import loads as _json_loads
 from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
+from .mcp_incidents import list_incidents
 from .mcp_tools import TOOLS, _HANDLERS
 
 
@@ -68,7 +69,7 @@ _KEEP_LOOSE = {"entries": 1, "characters": 64, "items": 4}
 
 
 _IDENTITY = ("id", "kind", "class", "step")
-_HELD_AT_TOP = ("id", "look_next", "truncated")
+_HELD_AT_TOP = ("id", "look_next", "truncated", "pagination")
 _PER_RANK_KEPT = 16
 _NOT_CHECKED_KEPT = 8
 _NAMES_KEPT = 3
@@ -79,8 +80,8 @@ def _held(payload: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]], li
     """What the general rule of `fit` may not cut in `payload`: its lists of incidents and its lists of what was not
     checked, each with its path and the map it is in (`fit` shortens them itself, last and from the end), the maps
     whose entries are never dropped, and the values never cut: an incident's id, kind, class and step, the calls of
-    `look_next` and the notes of what was cut. The lists are the answer's own, those of one rank's entry (`rank=`)
-    and those of that rank's last report."""
+    `look_next`, the `pagination` of a list of incidents and the notes of what was cut. The lists are the answer's
+    own, those of one rank's entry (`rank=`) and those of that rank's last report."""
     incidents: list[tuple[str, dict[str, Any]]] = []
     limits: list[tuple[str, dict[str, Any]]] = []
     rank = payload.get("rank")
@@ -131,7 +132,8 @@ def _largest(value: Any, path: str, found: list[tuple[int, str, Any, Any]], pare
     return size
 
 
-def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
+        turn: Callable[[int], dict[str, Any]] | None = None) -> dict[str, Any]:
     """`payload`, cut until `fits` accepts it, and `truncated` says what is shown of each part cut. The original is
     not changed. What goes first is what matters least, in this order, and the cutting stops as soon as the answer
     fits:
@@ -150,9 +152,13 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict
     Steps 6 to 8 take the answer's own lists and, for one rank's entry (`rank=`), that rank's lists and those of its
     last report, the larger list first in steps 7 and 8; each note gives its own list's total.
 
-    An incident's id, kind, class and step, the calls of `look_next` and the entries kept of what was not checked are
-    never cut. When all of that is not enough, smaller maps and shorter strings outside them are cut too
-    (`_largest`'s `loose`), and a `ToolError` is raised when nothing is left to cut."""
+    `turn`, for an answer that is one page of a list (`list_incidents`), gives the answer's `pagination` for a page
+    of so many incidents: in step 8, each length tried for the answer's own list is measured with the `pagination` of
+    that length in place, so the page kept is the longest that fits together with what says how to go on from it.
+
+    An incident's id, kind, class and step, the calls of `look_next`, an answer's `pagination` and the entries kept of
+    what was not checked are never cut. When all of that is not enough, smaller maps and shorter strings outside them
+    are cut too (`_largest`'s `loose`), and a `ToolError` is raised when nothing is left to cut."""
     if fits(payload):
         return payload
     payload = copy.deepcopy(payload)
@@ -233,6 +239,8 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict
             if key == "incidents" or f"{key}_omitted" in parent:
                 parent[f"{key}_omitted"] = before + len(items) - count
             cut[path] = (count, len(items), "items")
+            if turn is not None and parent is payload and key == "incidents":
+                payload["pagination"] = turn(count)
             return fits(noted())
 
         low, high = least, len(items) - 1
@@ -334,9 +342,10 @@ def call_tool(source: Source, request_id: Any, params: Mapping[str, Any], margin
     unknown tool is a protocol error, as the specification has it. The answer is cut to fit a reply line of
     `MAX_ANSWER_BYTES` less `margin`, the bytes the transport adds to this envelope (the SDK's on the
     2026-07-28 revision), and so is an error. What a run recorded as a signed URL, a credential or a private path is
-    not shown (`_safe`). An error's words are cleaned before they are cut: a failure inside a tool shows 1,000
-    characters of them, read from the first `_ERROR_READ` without the word that limit may have split. While it
-    answers, this thread can only read (`_refuse_changes`)."""
+    not shown (`_safe`). `list_incidents` is handed the fitter itself, so that the page it returns and the `pagination`
+    beside it are those of the answer as cut (`fit`'s `turn`). An error's words are cleaned before they are cut: a
+    failure inside a tool shows 1,000 characters of them, read from the first `_ERROR_READ` without the word that
+    limit may have split. While it answers, this thread can only read (`_refuse_changes`)."""
     if not _GUARD:
         sys.addaudithook(_refuse_changes)
         _GUARD.append(True)
@@ -382,9 +391,18 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
         if unknown:
             raise ToolError(f"{name} takes no argument named {', '.join(map(repr, unknown))}. It takes: {', '.join(allowed) or 'none'}.")
         handler = _HANDLERS[name]
+
+        def fitted(answer: dict[str, Any], turn: Callable[[int], dict[str, Any]] | None = None) -> dict[str, Any]:
+            """`answer` as it is sent: strict, cleaned, then cut to fit. What `turn` gives is cleaned the same way."""
+            made.append(answer)
+            own = _own_paths(source)
+            return fit(_private(_strict(answer), own, names), fits,
+                       None if turn is None else lambda count: _private(_strict(turn(count)), own, names))
+
+        if handler is list_incidents:
+            return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
         answer = handler(source, arguments, fits) if handler is get_series else handler(source, arguments)
-        made.append(answer)
-        return _tool_reply(request_id, _text(fit(_private(_strict(answer), _own_paths(source), names), fits)), False)
+        return _tool_reply(request_id, _text(fitted(answer)), False)
     except ToolError as error:
         return _tool_error(request_id, _private_words(name, str(error), _own_paths(source), names), margin)
     except (Exception, SystemExit) as error:

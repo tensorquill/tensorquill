@@ -3,8 +3,9 @@ labels, URLs, paths, text outside ASCII, quotes and NUL): three properties, one 
 in one is not reported by another.
 
 - the whole reply line of any call fits `MAX_ANSWER_BYTES` with its newline and margin, and an error is short;
-- the incidents a list shows are the first ones of the evidence, each with its own id, with the exact count of
-  those left out, none leaves while more than eight checks not made are listed, and the evidence read is unchanged;
+- the incidents a list shows in the evidence's order are the first ones of the evidence, each with its own id, with
+  the exact count of those left out, none leaves while more than eight checks not made are listed, and the evidence
+  read is unchanged;
 - nothing the shared sanitizer recognizes as a signed URL, a key or a private path is shown.
 
 Hypothesis runs them derandomized, with no example database, so every run draws the same cases.
@@ -48,7 +49,11 @@ def stored(draw):
 
 
 CALLS = st.one_of(
-    st.tuples(st.just("list_incidents"), st.fixed_dictionaries({}, optional={"limit": st.integers(-1, 250), "rank": st.integers(0, 3)})),
+    st.tuples(st.just("list_incidents"), st.fixed_dictionaries({}, optional={
+        "limit": st.integers(-1, 250), "rank": st.integers(0, 3), "offset": st.integers(-1, 60),
+        "cursor": st.one_of(st.none(), st.none(), st.none(), TEXT),
+        "order": st.one_of(*[st.sampled_from(["default", "priority"])] * 3, TEXT),
+        "incident_class": st.one_of(*[st.sampled_from(["invariant", "observation", "unclassified"])] * 3, TEXT)})),
     st.tuples(st.just("get_incident"), st.fixed_dictionaries({"id": st.one_of(TEXT, st.integers(0, 400).map(lambda i: f"non_finite@{i}"))})),
     st.tuples(st.just("get_series"), st.fixed_dictionaries({"name": TEXT}, optional={"kind": st.sampled_from(["layer", "scalar", "nope"]),
                                                                                     "max_points": st.integers(0, 2000)})),
@@ -88,7 +93,8 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
 @SAME
 @given(document=stored(), limit=st.sampled_from([None, 1, 50, 200]), margin=MARGINS)
 def test_any_list_of_incidents_is_the_first_ones_whole_with_the_count_left_out_and_leaves_the_evidence_alone(document, limit, margin):
-    reply, unchanged = answered(document, ("list_incidents", {} if limit is None else {"limit": limit}), margin=margin)
+    arguments = {"order": "default", **({} if limit is None else {"limit": limit})}
+    reply, unchanged = answered(document, ("list_incidents", arguments), margin=margin)
     assert unchanged and reply["result"]["isError"] is False
     answer = json.loads(reply["result"]["content"][0]["text"])
     written = [(f"{i['kind']}@{i['step']}", i["kind"], i["step"]) for i in document["incidents"]]
