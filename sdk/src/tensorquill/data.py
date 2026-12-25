@@ -1657,10 +1657,35 @@ class WatchedLoader:
 
 
 
-def _number(value: Any) -> float | int | None:
+_on_device = threading.local()
+
+
+class _keeping_device_numbers:
+    """While `Session.checkpoint` describes a checkpoint on this thread, `_number` keeps a one-element tensor on a
+    device as a clone there (no host read, so no wait for the device), for the flush to read with the step's other
+    device values (`capture_transfer._checkpoints_settle`). Elsewhere, `load_manifest` and `checkpoint_manifest` among
+    them, such a tensor is not read."""
+
+    def __enter__(self) -> None:
+        self.before = getattr(_on_device, "keep", False)
+        _on_device.keep = True
+
+    def __exit__(self, *exc: Any) -> None:
+        _on_device.keep = self.before
+
+
+def _number(value: Any) -> float | int | torch.Tensor | None:
+    """A checkpoint's number: a one-element tensor read on the CPU only. One on another device is kept as a clone on
+    its device inside `_keeping_device_numbers`, unless it is on `meta`, which holds no value, or its value could be no
+    number (a boolean or a complex); otherwise it is not read."""
     if isinstance(value, torch.Tensor):
-        if value.device.type != "cpu" or value.numel() != 1:
+        if value.numel() != 1:
             return None
+        if value.device.type != "cpu":
+            dtype = value.dtype
+            kept = (getattr(_on_device, "keep", False) and value.device.type != "meta"
+                    and dtype is not torch.bool and not dtype.is_complex)
+            return value.detach().clone() if kept else None
         value = value.item()
     if isinstance(value, bool) or not isinstance(value, numbers.Real):
         return None
@@ -2015,7 +2040,8 @@ def _state_manifest(state, plan):
 
     def visit(key: str, value: Any, depth: int, *, counter: bool = False) -> None:
         if key.lower() in _COUNTER_KEYS:
-            count = _int_or_none(_number(value) if isinstance(value, torch.Tensor) else value)
+            number = _number(value) if isinstance(value, torch.Tensor) else value
+            count = number if isinstance(number, torch.Tensor) else _int_or_none(number)
             if count is not None:
                 counters[key] = count
                 return

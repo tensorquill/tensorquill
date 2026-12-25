@@ -158,7 +158,8 @@ def test_a_complete_load_inside_an_attempt_raises_nothing_and_the_kind_reads_che
     assert evidence["incidents"] == [] and evidence["run_state"]["state"] == "degraded"
     [listed] = evidence["not_checked"]
     assert listed["check"] == "resume_state" and listed["reason"].endswith(
-        "whether the optimizer was loaded (it keeps state and no step counter)")
+        "whether the optimizer was loaded (it keeps state, and the checkpoint's manifest gives no step counter for"
+        " it)")
     # The comparison was made, and the evidence says so, as for a complete load at an attempt's start.
     [entry] = evidence["checkpoint_tensors"]["entries"]
     assert entry["state"] == "compared" and entry["step"] == 20 and "missing" not in entry

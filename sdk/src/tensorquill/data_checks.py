@@ -803,7 +803,8 @@ def _optimizer_findings(manifest: Mapping[str, Any], record: Mapping[str, Any], 
     A pair: it started empty (`empty`); its step counter is back at 1 or less (`step_reset`: where the checkpoint's own
     counter is past 1, else where `reset_at()` says the run is past its first steps, as a counter written as 0 says
     nothing); its step counter after the step is neither the checkpoint's nor one more (`not_loaded`). An optimizer that
-    keeps state and no step counter (SGD with momentum, LBFGS) cannot be shown loaded or not: `unjudged`. One with no
+    keeps state and whose manifest gives no step counter (SGD with momentum and LBFGS keep none; one on `meta` holds no
+    value to read) cannot be shown loaded or not: `unjudged`. One with no
     state and no counter (SGD without momentum) holds nothing a load could lose. A live snapshot left unpaired is judged
     alone for `empty`; where several optimizers paired none (two of one shape, a GAN's), their step counters are compared
     as sorted lists, each live one the checkpoint's or one more."""
@@ -837,7 +838,8 @@ def _optimizer_findings(manifest: Mapping[str, Any], record: Mapping[str, Any], 
             if (found := _not_loaded(step_after, step)) is not None:
                 findings.append({**found, **named})
         elif step is None and (_int(ours.get("entries")) or 0) > 0:
-            unjudged.append("whether the optimizer was loaded (it keeps state and no step counter)")
+            unjudged.append("whether the optimizer was loaded (it keeps state, and the checkpoint's manifest gives no step"
+                            " counter for it)")
     for snapshot in live:
         if id(snapshot) not in paired:
             before, after = _int(snapshot.get("entries_before")), _int(snapshot.get("entries_after"))

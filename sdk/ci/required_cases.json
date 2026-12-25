@@ -3097,7 +3097,10 @@
     "tests/test_batch_plan_words.py::test_a_count_that_is_only_the_least_there_can_have_been_is_said_as_at_least",
     "tests/test_batch_plan_words.py::test_the_mcp_list_copies_lower_bound_and_the_summary_says_at_least",
     "tests/test_guidance_data_resume.py::test_a_restored_count_that_is_only_the_least_is_said_as_at_least",
-    "tests/test_guidance_data_resume.py::test_a_total_marked_as_a_lower_bound_is_said_as_at_least_and_names_no_first_step"
+    "tests/test_guidance_data_resume.py::test_a_total_marked_as_a_lower_bound_is_said_as_at_least_and_names_no_first_step",
+    "tests/test_checkpoint_load_table_faults.py::test_a_checkpoints_counters_on_a_device_are_kept_at_the_call_and_read_at_the_flush",
+    "tests/test_checkpoint_load_table_faults.py::test_a_step_counter_that_holds_no_value_is_said_unread_not_absent",
+    "tests/test_checkpoint_load_table_faults.py::test_the_gather_and_settle_carry_a_checkpoints_numbers_kept_on_a_device"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

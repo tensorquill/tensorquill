@@ -51,6 +51,7 @@ from .data import (
     _clean_dataset_reference,
     _dataset_mapping,
     _identity,
+    _keeping_device_numbers,
     batch_reference,
     batch_token_stats,
     checkpoint_manifest,
@@ -3517,7 +3518,9 @@ class Session:
 
         The manifest names the components found (model, optimizer, scheduler, scaler, rng,
         data position) with cheap identities: counts, the optimizer's step, the scheduler's
-        `last_epoch`, the loss scale. A save names the last step taken at the start of the call
+        `last_epoch`, the loss scale. Such a number held on a device (the step counter of a fused Adam, or of state
+        loaded with `map_location` to the device) is copied there by the call, which reads nothing on the host, and
+        read at the flush with the step's other device values. A save names the last step taken at the start of the call
         (`after_step`, null before the first step). A load goes on the next step. The detectors
         then say what a resume did not restore, for a load inside an attempt too, compared at the
         step it resumes at (`data_checks.ResumeState._loaded_inside`).
@@ -3546,9 +3549,10 @@ class Session:
         waiting = self._load_waiting
         after_step = self._checkpoint_step()
         try:
-            manifest = (load_manifest(state, self._model, model_state=model_state,
-                                      checkpoint_readers=readers) if event == "load"
-                        else checkpoint_manifest(state, checkpoint_readers=readers))
+            with _keeping_device_numbers():
+                manifest = (load_manifest(state, self._model, model_state=model_state,
+                                          checkpoint_readers=readers) if event == "load"
+                            else checkpoint_manifest(state, checkpoint_readers=readers))
         except Exception:  # noqa: BLE001  nothing in the manifest may stop the training (lane H1, round 5)
             return
         try:

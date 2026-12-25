@@ -7,11 +7,14 @@ does, with its reason on the row. Each row's record set also holds the prefix ru
 from __future__ import annotations
 
 import copy
+import io
 import time
+import warnings
 
 import pytest
 import torch
 from torch import nn
+from torch.utils._python_dispatch import TorchDispatchMode
 
 import tensorquill
 from tensorquill import evidence as ev
@@ -345,6 +348,163 @@ def test_the_pinned_paths_gather_and_settle_carry_every_optimizers_step_counter(
     assert [type(s["step_after"]) for s in settled["optimizers"][:2]] == [float, float]  # a number, not a tensor
 
 
+class _OnADevice(torch.Tensor):
+    """A CPU tensor that says it is on a CUDA device: it stands for a checkpoint's counter on a device where there is
+    none (CI). Its value is still read on the host, without a device to wait for."""
+
+    @property
+    def device(self):
+        return torch.device("cuda")
+
+    def __deepcopy__(self, memo):  # a device tensor's deep copy is a clone on its device (the readers' layout makes one)
+        return self.clone()
+
+
+def _tensors_in(value) -> int:
+    if isinstance(value, torch.Tensor):
+        return 1
+    items = value.values() if isinstance(value, dict) else value if isinstance(value, (list, tuple)) else ()
+    return sum(_tensors_in(item) for item in items)
+
+
+class _HostReads(TorchDispatchMode):
+    """Counts the reads of a tensor's value on the host (`.item()`, `bool()`, `float()`) and its copies from a device
+    to the host: on a GPU each waits for the device."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.count = 0
+
+    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+        if func is torch.ops.aten._local_scalar_dense.default:
+            self.count += 1
+        elif func in (torch.ops.aten._to_copy.default, torch.ops.aten.copy_.default):
+            source = args[1] if func is torch.ops.aten.copy_.default else args[0]
+            target = args[0].device if func is torch.ops.aten.copy_.default else (kwargs or {}).get("device")
+            if isinstance(source, torch.Tensor) and source.device.type != "cpu" and target is not None and (
+                    torch.device(target).type == "cpu"):
+                self.count += 1
+        return func(*args, **(kwargs or {}))
+
+
+def test_a_checkpoints_counters_on_a_device_are_kept_at_the_call_and_read_at_the_flush():
+    """The GAN of the device test above on the CPU, the checkpoint's step counters and its `global_step` standing for
+    ones on a device: `checkpoint()` reads none of them on the host (no `.item()`, which on a GPU waits for the device,
+    also under `-W error`), and the record holds each as a number, read where the flush reads the step's other device
+    values, so the critic's optimizer never loaded is named. Until Dec 25, 2026 a counter that was not on the CPU was
+    left out of the record, and the load read `not_checked`."""
+    torch.manual_seed(0)
+    generator, critic = nn.Linear(4, 4), nn.Linear(4, 1)
+    model, sink = nn.ModuleDict({"g": generator, "d": critic}), MemorySink()
+    session = tensorquill.init(model, run_id="h1-stand-in", sink=sink, heartbeat_seconds=None)
+    lead = torch.optim.Adam(generator.parameters(), 1e-3)
+    second = torch.optim.Adam(critic.parameters(), 1e-3)
+    kept: dict = {}
+    reads = _HostReads()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for step in range(30):
+            if step == 20:
+                state = copy.deepcopy(kept)
+                for name in ("g", "d"):
+                    for entry in state[name]["state"].values():
+                        entry["step"] = entry["step"].as_subclass(_OnADevice)
+                state["global_step"] = torch.tensor(10).as_subclass(_OnADevice)
+                with reads:
+                    session.checkpoint(state, event="load", model_state=state["model"])
+                kept = session._pending_checkpoint["load"]["counters"]["global_step"]  # as it stays on a device
+                assert type(kept) is _OnADevice and kept is not state["global_step"]
+                model.load_state_dict(state["model"])
+                lead.load_state_dict(state["g"])  # its step is the loaded tensor, stepped in place; the critic's is never loaded
+            x = torch.randn(8, 4)
+            second.zero_grad()
+            critic(generator(x).detach()).mean().backward()
+            second.step()
+            lead.zero_grad()
+            (-critic(generator(x))).mean().backward()
+            lead.step()
+            if step == 9:
+                kept = copy.deepcopy({"model": model.state_dict(), "g": lead.state_dict(), "d": second.state_dict()})
+        session.close()
+    assert reads.count == 0
+    [row] = [r for r in sink.records if r["step"] == 20]
+    load = row["checkpoint"]["load"]
+    assert _tensors_in(row["checkpoint"]) == 0
+    assert [o["step"] for o in load["optimizers"]] == [10.0, 10.0] and load["components"]["optimizer"]["step"] == 10.0
+    assert load["counters"] == {"global_step": 10} and type(load["counters"]["global_step"]) is int
+    assert reading(ev.build_evidence(sink.records)) == "incident: resume_incomplete optimizer/not_loaded"
+
+
+def test_the_gather_and_settle_carry_a_checkpoints_numbers_kept_on_a_device():
+    """`checkpoint()` keeps a checkpoint's number that is on a device as a one-element tensor in its place (a
+    component's, each optimizer's, a counter); the flush adds it to the block's moves (`_checkpoints_gather`, on the
+    training thread) and writes its number (`_checkpoints_settle`, on the writer on the pinned path), on copies, so the
+    training thread's notes keep their tensors. A counter is a whole number. Run on the CPU, which stands for the
+    device here: the plan is the same."""
+    from tensorquill.capture import _checkpoints_gather, _checkpoints_settle, _Moves
+
+    step = torch.tensor(10.0)
+    load = {"components": {"optimizer": {"entries": 2, "step": step, "keys": ["g", "d"]},
+                           "scheduler": {"last_epoch": torch.tensor(3)}},
+            "optimizers": [{"step": step, "key": "g"}, {"step": torch.tensor(9.0), "key": "d"}],
+            "counters": {"global_step": torch.tensor(10.0), "epoch": 2}}
+    save = {"components": {"optimizer": {"step": torch.tensor(30.0)}}, "after_step": 29}
+    earlier = {"counters": {"step": torch.tensor(7)}, "after_step": 6}
+    row = {"load": load, "save": save, "more_saves": [earlier],
+           "optimizer": {"entries_before": 2, "step_after": torch.tensor(11.0)}}
+    moves = _Moves()
+    gathered = _checkpoints_gather([None, row], moves)
+    assert all(isinstance(t, torch.Tensor) for t in (load["optimizers"][1]["step"], load["counters"]["global_step"],
+                                                       save["components"]["optimizer"]["step"],
+                                                       earlier["counters"]["step"], row["optimizer"]["step_after"]))
+    [none, settled] = _checkpoints_settle(gathered, [t.clone() for t in moves.parts])
+    assert none is None and settled["optimizer"]["step_after"] == 11.0 and _tensors_in(settled) == 0
+    assert settled["load"] == {"components": {"optimizer": {"entries": 2, "step": 10.0, "keys": ["g", "d"]},
+                                              "scheduler": {"last_epoch": 3}},
+                               "optimizers": [{"step": 10.0, "key": "g"}, {"step": 9.0, "key": "d"}],
+                               "counters": {"global_step": 10, "epoch": 2}}
+    assert type(settled["load"]["counters"]["global_step"]) is int
+    assert settled["save"] == {"components": {"optimizer": {"step": 30.0}}, "after_step": 29}
+    assert settled["more_saves"] == [{"counters": {"step": 7}, "after_step": 6}]
+
+
+@pytest.mark.skipif(_DEVICE is None, reason="needs a CUDA or MPS device where a fused Adam steps")
+@pytest.mark.parametrize("restored,expected", [(False, "incident: resume_incomplete optimizer/not_loaded"),
+                                               (True, "clean")], ids=["not_restored", "restored"])
+def test_a_resume_whose_state_was_loaded_to_the_device_is_judged_by_its_step_counter(restored, expected):
+    """A plain Adam on the device, its state saved after step 9 and loaded at step 20 with `map_location` to the device,
+    as a job on a GPU resumes: the checkpoint's step counter is on the device. `checkpoint()` makes no host read or copy
+    of it, and its number is read at the flush, so an optimizer left as it was is named and one restored is not. Run
+    on the MPS device of an Apple M1 Pro, Dec 25, 2026."""
+    torch.manual_seed(0)
+    model, sink = nn.Linear(4, 1).to(_DEVICE), MemorySink()
+    session = tensorquill.init(model, run_id="h1-map-location", sink=sink, heartbeat_seconds=None)
+    optimizer = torch.optim.Adam(model.parameters(), 1e-3)
+    saved, reads = io.BytesIO(), _HostReads()
+    for step in range(30):
+        if step == 20:
+            saved.seek(0)
+            state = torch.load(saved, map_location=_DEVICE)
+            assert state["optimizer"]["state"][0]["step"].device.type == _DEVICE
+            with reads:
+                session.checkpoint(state, event="load", model_state=state["model"])
+            kept = session._pending_checkpoint["load"]["components"]["optimizer"]["step"]  # on its device until the flush
+            assert kept.device.type == _DEVICE and kept is not state["optimizer"]["state"][0]["step"]
+            model.load_state_dict(state["model"])
+            if restored:
+                optimizer.load_state_dict(state["optimizer"])
+        optimizer.zero_grad()
+        model(torch.randn(8, 4, device=_DEVICE)).mean().backward()
+        optimizer.step()
+        if step == 9:
+            torch.save({"model": model.state_dict(), "optimizer": optimizer.state_dict()}, saved)
+    session.close()
+    assert reads.count == 0
+    [row] = [r for r in sink.records if r["step"] == 20]
+    assert row["checkpoint"]["load"]["components"]["optimizer"]["step"] == 10.0
+    assert reading(ev.build_evidence(sink.records)) == expected
+
+
 @pytest.mark.parametrize("name,make,expected", ROWS, ids=[r[0] for r in ROWS])
 def test_the_rows_hold_the_prefix_rule_at_every_cut(name, make, expected):
     records = make()
@@ -361,3 +521,30 @@ def test_the_rows_hold_the_prefix_rule_at_every_cut(name, make, expected):
     # A second piece that resumes below the first's top starts the judge over (its records are then judged from the
     # store again); every row has cuts where it does not, and those are compared whole.
     assert compared > 0, (name, len(records))
+
+
+def test_a_step_counter_that_holds_no_value_is_said_unread_not_absent():
+    """An Adam whose checkpoint's step counter is on `meta`, which holds no value: the counter is not read (no device
+    is waited for, none is faked), so whether the optimizer was loaded is listed, and the reason says the checkpoint's
+    manifest gives no step counter, not that the optimizer keeps none (it keeps one)."""
+    torch.manual_seed(0)
+    model, sink = nn.Linear(4, 1), MemorySink()
+    session = tensorquill.init(model, run_id="h1-meta", sink=sink, heartbeat_seconds=None)
+    optimizer = torch.optim.Adam(model.parameters(), 1e-3)
+    kept: dict = {}
+    for step in range(30):
+        if step == 20:
+            state = copy.deepcopy(kept)
+            state["optimizer"]["state"][0]["step"] = torch.empty((), device="meta")
+            session.checkpoint(state, event="load", model_state=state["model"])
+            model.load_state_dict(state["model"])
+        optimizer.zero_grad()
+        model(torch.randn(8, 4)).mean().backward()
+        optimizer.step()
+        if step == 9:
+            kept = copy.deepcopy({"model": model.state_dict(), "optimizer": optimizer.state_dict()})
+    session.close()
+    reasons = [n["reason"] for n in ev.build_evidence(sink.records)["not_checked"] if n["check"] == "resume_state"]
+    assert any(r.endswith("whether the optimizer was loaded (it keeps state, and the checkpoint's manifest gives no step"
+                          " counter for it)") for r in reasons), reasons
+    assert not any("(it keeps state and no step counter)" in r for r in reasons), reasons

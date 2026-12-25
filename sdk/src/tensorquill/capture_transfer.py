@@ -287,40 +287,93 @@ def _scalars_settle(gathered: tuple[list[dict[str, Any]], list[Any]], values: li
     return rows
 
 
-def _checkpoints_gather(rows: list[dict[str, Any] | None], moves: _Moves) -> tuple[list[dict[str, Any] | None], list[tuple[int, Any, int]]]:
-    """A resumed optimizer's `step` tensor added to `moves`, on a copy of its row (the training thread
-    may still change the row of a held step)."""
+_Plan = list[tuple[dict[str, Any], Any, int, bool]]
+
+
+def _kept_in(held: Any, moves: _Moves, plan: _Plan, whole: bool) -> Any:
+    """A dict of a checkpoint note copied, with each one-element tensor in it added to `moves`; `held` itself where it
+    holds none. A tensor on `meta` holds no value and is left as it is."""
+    if not isinstance(held, dict) or not any(isinstance(v, torch.Tensor) and v.numel() == 1 and v.device.type != "meta"
+                                             for v in held.values()):
+        return held
+    held = dict(held)
+    for key, value in held.items():
+        if isinstance(value, torch.Tensor) and value.numel() == 1 and value.device.type != "meta":
+            plan.append((held, key, moves.add(value.detach().reshape(1)), whole))
+    return held
+
+
+def _note_numbers(note: Any, moves: _Moves, plan: _Plan) -> Any:
+    """A checkpoint note (a row's `load`, `save` or one of its `more_saves`) with each number `Session.checkpoint` kept
+    on its device (`data._keeping_device_numbers`: in a component, in an entry of `optimizers`, in `counters`) added to
+    `moves`, on copies of the dicts that hold one; the note itself where it holds none. A counter settles as a whole
+    number."""
+    if not isinstance(note, dict):
+        return note
+    before, out = len(plan), dict(note)
+    components, each = note.get("components"), note.get("optimizers")
+    if isinstance(components, dict):
+        out["components"] = {kind: _kept_in(identity, moves, plan, False) for kind, identity in components.items()}
+    if isinstance(each, list):
+        out["optimizers"] = [_kept_in(entry, moves, plan, False) for entry in each]
+    if isinstance(note.get("counters"), dict):
+        out["counters"] = _kept_in(note["counters"], moves, plan, True)
+    return out if len(plan) > before else note
+
+
+def _checkpoints_gather(rows: list[dict[str, Any] | None], moves: _Moves) -> tuple[list[dict[str, Any] | None], _Plan]:
+    """A resumed optimizer's `step` tensor, and each number a checkpoint note kept on its device (`_note_numbers`),
+    added to `moves`, on a copy of its row (the training thread may still change the row of a held step)."""
     out: list[dict[str, Any] | None] = []
-    plan: list[tuple[int, Any, int]] = []
+    plan: _Plan = []
     for row in rows:
         snapshot = row.get("optimizer") if row else None
         if snapshot is not None and isinstance(snapshot.get("step_after"), torch.Tensor):
             value = snapshot["step_after"]
             row = {**row, "optimizer": {**snapshot}}
             if value.numel() == 1:
-                plan.append((len(out), "optimizer", moves.add(value.detach().reshape(1))))
+                plan.append((row["optimizer"], "step_after", moves.add(value.detach().reshape(1)), False))
             else:
                 row["optimizer"]["step_after"] = None
         each = row.get("optimizers") if row else None
         if isinstance(each, list) and any(isinstance(s, dict) and isinstance(s.get("step_after"), torch.Tensor)
                                           for s in each):
             row = {**row, "optimizers": [dict(s) if isinstance(s, dict) else s for s in each]}
-            for j, snapshot in enumerate(row["optimizers"]):
+            for snapshot in row["optimizers"]:
                 value = snapshot.get("step_after") if isinstance(snapshot, dict) else None
                 if isinstance(value, torch.Tensor):
                     if value.numel() == 1:
-                        plan.append((len(out), ("optimizers", j), moves.add(value.detach().reshape(1))))
+                        plan.append((snapshot, "step_after", moves.add(value.detach().reshape(1)), False))
                     else:
                         snapshot["step_after"] = None
+        for name in ("load", "save"):
+            note = row.get(name) if row else None
+            kept = _note_numbers(note, moves, plan)
+            if kept is not note:
+                row = {**row, name: kept}  # type: ignore[dict-item]
+        more = row.get("more_saves") if row else None
+        if isinstance(more, list):
+            kept_saves = [_note_numbers(note, moves, plan) for note in more]
+            if any(a is not b for a, b in zip(kept_saves, more)):
+                row = {**row, "more_saves": kept_saves}  # type: ignore[dict-item]
         out.append(row)
     return out, plan
 
 
-def _checkpoints_settle(gathered: tuple[list[dict[str, Any] | None], list[tuple[int, Any, int]]], values: list[torch.Tensor]) -> list[dict[str, Any] | None]:
+def _checkpoints_settle(gathered: tuple[list[dict[str, Any] | None], _Plan], values: list[torch.Tensor]) -> list[dict[str, Any] | None]:
+    """Each planned tensor's number written in its place; a counter's as a whole number, left out where it is none."""
     rows, plan = gathered
-    for i, where, index in plan:
-        snapshot = rows[i]["optimizer"] if where == "optimizer" else rows[i]["optimizers"][where[1]]  # type: ignore[index]
-        snapshot["step_after"] = values[index].reshape(()).item()
+    for held, key, index, whole in plan:
+        number = values[index].reshape(()).item()
+        if whole:
+            try:
+                number = None if isinstance(number, bool) else int(number)
+            except (OverflowError, TypeError, ValueError):
+                number = None
+            if number is None:
+                del held[key]
+                continue
+        held[key] = number
     return rows
 
 

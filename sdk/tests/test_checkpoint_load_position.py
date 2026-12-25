@@ -177,7 +177,8 @@ def test_an_optimizer_with_state_and_no_step_counter_is_listed():
     evidence = ev.build_evidence(_load_at_20(sgdm, lr=None, snapshot={"entries_before": 2, "entries_after": 2,
                                                                          "step_after": None}))
     assert evidence["incidents"] == [] and _listed(evidence) == ["resume_state"]
-    assert "whether the optimizer was loaded (it keeps state and no step counter)" in evidence["not_checked"][0]["reason"]
+    assert ("whether the optimizer was loaded (it keeps state, and the checkpoint's manifest gives no step counter for"
+            " it)") in evidence["not_checked"][0]["reason"]
 
 
 def _two(steps, live):
@@ -246,7 +247,8 @@ def test_an_unplaced_load_with_no_step_counter_beside_recorded_saves_says_why():
     for entry in evidence["not_checked"]:
         assert entry["reason"].endswith(
             "the checkpoint's manifest gives no optimizer step counter and no global_step, so no recorded save is"
-            " shown to be the one loaded") or entry["reason"].endswith("(it keeps state and no step counter)"), entry
+            " shown to be the one loaded") or entry["reason"].endswith(
+                "(it keeps state, and the checkpoint's manifest gives no step counter for it)"), entry
     twice = ev.build_evidence(_load_at_20(SCHEDULED, save=SCHEDULED, saves=(9, 14), lr=ROLLED_BACK))
     assert {e["reason"].split("not compared: ")[1] for e in twice["not_checked"]} == {
         "2 recorded saves give the facts it repeats, so which one was loaded is not known"}
