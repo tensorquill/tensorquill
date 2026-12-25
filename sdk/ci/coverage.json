@@ -17608,7 +17608,23 @@
       "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked",
       "tests/test_mcp_bounded_replies.py::test_the_server_lists_all_47_incidents_of_the_128_rank_case_on_its_own_lines",
       "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[2026-07-28]",
-      "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]"
+      "tests/test_mcp_bounded_replies.py::test_the_servers_own_lines_hold_to_the_cap_on_the_failure_cases[handshake]",
+      "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[no_restart]",
+      "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[restart]",
+      "tests/test_records_folder_sessions.py::test_processes_of_one_that_log_a_scalar_and_die_before_their_first_step_are_a_stall",
+      "tests/test_records_folder_sessions.py::test_processes_of_one_that_send_a_scalar_and_close_stay_in_the_finished_run",
+      "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[no_restart]",
+      "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[restart]",
+      "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[manifest_without_size]",
+      "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[named_old]",
+      "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[send_file]",
+      "tests/test_records_folder_sessions.py::test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts",
+      "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+      "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+      "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+      "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+      "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
+      "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]"
     ]
   },
   "exceptions": [
@@ -19710,7 +19726,23 @@
         "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]",
         "tests/test_extreme_finite_values_worker.py::test_the_worker_judges_a_rank_through_such_update_sizes_and_the_rank_beside_it_as_before",
         "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_of_one_record_as_unavailable_and_checked_once_its_second_is_stored",
-        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked"
+        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_log_a_scalar_and_die_before_their_first_step_are_a_stall",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_send_a_scalar_and_close_stay_in_the_finished_run",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[no_restart]",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[restart]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[manifest_without_size]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[named_old]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[send_file]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]"
       ]
     },
     {
@@ -21676,7 +21708,23 @@
         "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]",
         "tests/test_extreme_finite_values_worker.py::test_the_worker_judges_a_rank_through_such_update_sizes_and_the_rank_beside_it_as_before",
         "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_of_one_record_as_unavailable_and_checked_once_its_second_is_stored",
-        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked"
+        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_log_a_scalar_and_die_before_their_first_step_are_a_stall",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_send_a_scalar_and_close_stay_in_the_finished_run",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[no_restart]",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[restart]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[manifest_without_size]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[named_old]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[send_file]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]"
       ]
     },
     {
@@ -23104,7 +23152,23 @@
         "tests/test_records_folder_sessions.py::test_an_append_uses_the_sessions_in_the_replacement_file[folder-current]",
         "tests/test_extreme_finite_values_worker.py::test_the_worker_judges_a_rank_through_such_update_sizes_and_the_rank_beside_it_as_before",
         "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_of_one_record_as_unavailable_and_checked_once_its_second_is_stored",
-        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked"
+        "tests/test_update_spike_record_count.py::test_the_server_shows_a_rank_whose_rule_compared_no_pair_as_unavailable_and_the_rank_beside_it_as_checked",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_log_a_scalar_and_die_before_their_first_step_are_a_stall",
+        "tests/test_records_folder_sessions.py::test_processes_of_one_that_send_a_scalar_and_close_stay_in_the_finished_run",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[no_restart]",
+        "tests/test_records_folder_sessions.py::test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat[restart]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[manifest_without_size]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[named_old]",
+        "tests/test_records_folder_sessions.py::test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished[send_file]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
+        "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
+        "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]"
       ]
     },
     {

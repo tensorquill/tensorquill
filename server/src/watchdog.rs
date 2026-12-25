@@ -1370,9 +1370,9 @@ impl Watchdog {
     /// and the start of the next is one call, for the later attempt: one gap, as any batch.
     ///
     /// `world_size` is what the batch says of its sender's job, and is the rank's when the sender owns the rank (none
-    /// from a sender that names another attempt, `Ingest::accept`). Rows of an earlier attempt whose sender names none
-    /// can come as the owner's, with no `new_last` (`Taken::attempt`), so a batch with none says the size only while no
-    /// batch of the owner has said one. A size that covers the rank is not taken back by one that does not: a session's
+    /// from a sender that names another attempt, `Ingest::accept`). Rows of an earlier attempt can come as the owner's,
+    /// with no `new_last` (`Taken::attempt`), only beside rows of the owner or from a sender that names it (others are
+    /// not told, `Taken::of_owner`), so a batch with none says the size only while no batch of the owner has said one. A size that covers the rank is not taken back by one that does not: a session's
     /// world size stands while it lasts, and its last rows, read once the job was started again with fewer ranks, come
     /// with the size the newer job's run manifest names.
     pub fn batch(&self, key: &Key, attempt: i64, new_last: Option<i64>, world_size: Option<i32>, now: Instant) {

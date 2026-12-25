@@ -1038,10 +1038,11 @@ def test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_
     assert job.said() == done
 
 
-def beat_only_then_two_sent(tmp_path, restart, ranks):
+def beat_only_then_two_sent(tmp_path, restart, ranks, after=None):
     """The four killed ranks are started again as the SDK's heartbeat alone, each naming a new attempt, with no stream
     and no batch, and die. Two ranks then train and close, sent with `python -m tensorquill send`, with the server
-    started again in between or not. `ranks`: whose files that last send holds, every file of the folder when None."""
+    started again in between or not. `ranks`: whose files that last send holds, every file of the folder when None.
+    `after(job, server, done)` runs once the run is finished, with the server still up."""
     from tensorquill import flight
 
     job = JobOfFour(tmp_path)
@@ -1083,6 +1084,8 @@ def beat_only_then_two_sent(tmp_path, restart, ranks):
         time.sleep(3)  # past --silent-seconds, as above
         assert job.said() == done
         assert job.steps() == [40, 40, 20, 20]
+        if after:
+            after(job, server, done)
     finally:
         for made in beats:
             made.close()
@@ -1093,3 +1096,106 @@ def beat_only_then_two_sent(tmp_path, restart, ranks):
 def test_the_send_route_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them(tmp_path, restart):
     """This sends the two ranks' files and not the whole folder: the old pair's files are not sent again."""
     beat_only_then_two_sent(tmp_path, restart, ranks=(0, 1))
+
+
+@pytest.mark.parametrize("restart", [False, True], ids=["no_restart", "restart"])
+def test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them(tmp_path, restart):
+    """The same, with the whole folder sent: the old pair's files go again, with the run manifest of the job of two, and
+    the old pair owes that job nothing."""
+    beat_only_then_two_sent(tmp_path, restart, ranks=None)
+
+
+@pytest.mark.parametrize("how", ["send_file", "named_old", "manifest_without_size"])
+def test_the_old_pairs_files_sent_again_leave_the_finished_job_of_two_finished(tmp_path, how):
+    """Once the job of two is finished, the old pair's files are sent again, twice: by a sender as `flight.send_file`
+    makes it (no attempt, no world size), by a sender that names the old attempt, or as the whole folder whose run
+    manifest names no world size. Rows of an attempt that no longer owns the rank say nothing of its owner, which only
+    beat: the run stays finished with ranks 0 and 1, and the store holds no more steps."""
+    from tensorquill.flight_sender import FlightSender
+
+    def again(job, server, done):
+        for round_ in range(2):
+            if how == "manifest_without_size":
+                (job.folder / "job.run.json").write_text(json.dumps({"manifest_version": 1, "run_id": "job", "project": "p"}))
+                job.send(server)
+            else:
+                for rank in (2, 3):
+                    sender = FlightSender(job.path(rank), server.endpoint, "job", rank, **({"world_size": 2} if how == "named_old" else {}))
+                    sender.offset_path = job.folder.parent / f"offset-{rank}-{round_}"
+                    if how == "named_old":
+                        sender.attempt = job.first + rank
+                    assert sender.close(30)
+            time.sleep(6)  # past --critical-seconds after the old pair's beats
+            assert job.said() == done, round_
+            assert job.steps() == [40, 40, 20, 20]
+
+    beat_only_then_two_sent(tmp_path, False, ranks=(0, 1), after=again)
+
+
+def test_processes_of_one_that_log_a_scalar_and_die_before_their_first_step_are_a_stall(tmp_path):
+    """Four ranks are killed and started again as processes of one. Ranks 1 to 3 beat, log a scalar before their first
+    step and die; rank 0, started again last, trains and closes. A process's own rows with no step make it a member that
+    says its size: the three are judged, and the run is stalled for them."""
+    job = JobOfFour(tmp_path)
+    for rank in range(4):
+        beat(job.folder, "job", attempt=job.first + rank, rank=rank, interval=1)
+    with job.serve("--start-seconds", "60"):
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        job.manifest(1)
+        for rank in (1, 2, 3):
+            beat(job.folder, "job", attempt=second + rank, n=2, rank=rank, interval=1)
+            job.scalar(rank, second + rank)
+        assert until(lambda: job.members()[1][1:] == [(rank, second + rank, None) for rank in (1, 2, 3)]), job.said()
+        beat(job.folder, "job", attempt=second, n=2, rank=0, interval=1)
+        job.add(0, lines("job", range(20, 40), rank=0, attempt=second))
+        job.close(0, second)
+        assert until(lambda: job.said()[0] == "stalled", 60), job.said()
+        summary, world, ranks, incidents = job.said()
+        assert (summary, world, [entry[:3] for entry in ranks], incidents) == (
+            "stalled", 1, [(0, second, 39), *((rank, second + rank, None) for rank in (1, 2, 3))], [("job_stalled", [1, 2, 3])])
+        assert job.steps() == [40, 20, 20, 20]
+
+
+def test_processes_of_one_that_send_a_scalar_and_close_stay_in_the_finished_run(tmp_path):
+    """The same processes of one on the send route: each has its own sender, which names its attempt and says a world of
+    one. Ranks 1 to 3 send a scalar before their first step and close; rank 0 trains and closes. Each process's own rows
+    make it a member, so the finished run names all four, also once their beats are stale."""
+    from tensorquill import flight
+    from tensorquill.flight_sender import FlightSender
+
+    job = JobOfFour(tmp_path)
+    beats = []
+    with job.serve("--start-seconds", "60", folder=False) as server:
+        try:
+            job.send(server)
+            assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+            second = int(time.time() * 1000)
+            new = tmp_path / "new"
+            new.mkdir()
+            for rank in range(4):
+                made = flight.Heartbeat(server.endpoint, "job", rank, interval=1.0, stack_seconds=None)
+                made.attempt = second + rank
+                beats.append(made)
+            assert until(lambda: all(made.sent for made in beats))
+            for rank in range(4):
+                path = new / f"job.rank{rank}.jsonl"
+                if rank:
+                    path.write_text(json.dumps({"schema_version": 2, "record": "scalars", "run_id": "job", "rank": rank,
+                                                "attempt": second + rank, "seq": 0, "step": 0, "ts": 1.0, "scalars": {"eval/loss": 1.0}}) + "\n")
+                else:
+                    path.write_text(lines("job", range(20, 40), rank=0, attempt=second))
+                sender = FlightSender(path, server.endpoint, "job", rank, world_size=1, sends_end=not rank)
+                sender.offset_path = tmp_path / f"offset-{rank}"
+                sender.attempt = second + rank
+                end = None if rank else {"state": "closed", "outcome": "closed", "attempt": second}
+                assert sender.close(30, end=end)
+            while beats:
+                beats.pop().close()
+            done = ("finished", 1, [(0, second, 39, "finished"), *((rank, second + rank, None, "finished") for rank in (1, 2, 3))], [])
+            assert until(lambda: job.said() == done), job.said()
+            time.sleep(6)  # past the beats' stale window
+            assert job.said() == done
+        finally:
+            for made in beats:
+                made.close()

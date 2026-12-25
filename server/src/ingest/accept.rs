@@ -285,6 +285,7 @@ impl Ingest {
         ));
         buffer.proofs.reconcile_unacknowledged(&self.used);
         let attempt = taken.attempt(owner, buffer.attempt);
+        let of_owner = taken.of_owner(sender, owner);
         let Taken {
             progressed,
             superseded,
@@ -304,6 +305,7 @@ impl Ingest {
             attempt,
             step: progressed.map(|(_, step)| step),
             world_size,
+            of_owner,
         };
         match (let_go, kept) {
             (false, _) | (true, true) => self.told(key, Comeback::Attempt(news.attempt), || self.tell(key, &news)),
@@ -384,7 +386,8 @@ impl Ingest {
     }
 
     /// Tells the watchdog what a batch of the rank was (`accept`): rows dropped, rows of an attempt that
-    /// does not own the rank, rows not newer of each kind, and the batch itself with its progress.
+    /// does not own the rank, rows not newer of each kind, and the batch itself with its progress, unless it is no news
+    /// of the owner (`Taken::of_owner`).
     fn tell(&self, key: &Key, news: &BatchNews) {
         let now = Instant::now();
         if !news.dropped.is_empty() {
@@ -393,7 +396,9 @@ impl Ingest {
         self.watchdog.superseded(key, news.superseded, now);
         self.watchdog.not_newer(key, news.not_newer, now);
         self.watchdog.scalars_not_newer(key, news.scalars_not_newer, now);
-        self.watchdog.batch(key, news.attempt, news.step, news.world_size, now);
+        if news.of_owner {
+            self.watchdog.batch(key, news.attempt, news.step, news.world_size, now);
+        }
     }
 
     /// Takes a batch's pieces into the rank's buffer, its step rows' pieces and then its scalar-only
@@ -414,6 +419,7 @@ impl Ingest {
     ) -> Result<(), Status> {
         // A whole batch moves out of the iterator. If it remains, this run borrows its buffers.
         while let Some((attempt, batch)) = pieces.next() {
+            taken.saw(owner, attempt);
             let mut kept = None;
             let judged = self
                 .accept_attempt(
@@ -439,6 +445,7 @@ impl Ingest {
             taken.not_newer += judged?;
         }
         while let Some((attempt, batch)) = scalar_pieces.next() {
+            taken.saw(owner, attempt);
             let mut kept = false;
             let judged = self
                 .accept_scalars(

@@ -1042,3 +1042,45 @@ fn ranks_that_beat_beside_a_world_of_one_are_judged_until_their_beats_are_stale(
     assert_eq!(read(&done), json!(["finished", 1, [0], []]));
     assert_eq!(done["incidents"], json!([]));
 }
+
+/// A killed job of four is started again as four processes that share no process group: each claims an attempt of its own
+/// and beats, ranks 1 to 3 send a scalar row before their first step, saying a world of one, and die; rank 0, seen last,
+/// trains under a world of one and closes. A process's own rows with no step make it a member that says its size, so
+/// ranks 1 to 3 are judged, and once they are critical the run is stalled for them.
+#[test]
+fn processes_of_one_that_log_a_scalar_and_die_before_a_step_are_a_stall() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..4 {
+        let seen = if rank == 0 { 9_010 } else { 9_000 + i64::from(rank) };
+        claimed(&dog, rank, 200 + i64::from(rank), seen, at(t0, 11));
+        dog.heartbeat(&key(rank), "train", 1.0, None, None, at(t0, 11));
+    }
+    for rank in 1..4 {
+        dog.stream_opened(&key(rank), at(t0, 12));
+        dog.batch(&key(rank), 200 + i64::from(rank), None, Some(1), at(t0, 12));
+        dog.stream_ended(&key(rank), false, at(t0, 13));
+    }
+    dog.stream_opened(&key(0), at(t0, 14));
+    dog.batch(&key(0), 200, Some(9), Some(1), at(t0, 14));
+    dog.stream_closed(&key(0), closed(), at(t0, 15));
+    let done = status(&dog, at(t0, 2000));
+    assert_eq!(read(&done), json!(["stalled", 1, [0, 1, 2, 3], []]));
+    let named: Vec<Value> = done["incidents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|incident| {
+            json!([
+                incident["kind"],
+                incident["ranks"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|rank| &rank["rank"])
+                    .collect::<Vec<_>>()
+            ])
+        })
+        .collect();
+    assert_eq!(json!(named), json!([["job_stalled", [1, 2, 3]]]), "{done}");
+}

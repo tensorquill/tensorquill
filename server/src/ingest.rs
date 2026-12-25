@@ -702,9 +702,30 @@ struct Taken {
     /// row of it is progress (scalar-only rows), so that it brings a run let go of back as news of that
     /// attempt, never of attempt 0.
     kept_attempt: Option<i64>,
+    /// Whether a piece of the batch, kept or not, held rows of the owner attempt (every attempt is the owner's while
+    /// the rank has none), and whether one held rows of another attempt.
+    owner_rows: bool,
+    other_rows: bool,
 }
 
 impl Taken {
+    /// Whether the batch is news of the owner: it held rows of the owner attempt, or, holding no row of another, its
+    /// sender names the owner (or the rank has none yet). Rows of an earlier attempt, and a batch with no row whose sender
+    /// names another attempt or none (a store question, rows the store already holds), sent under the run ID once a
+    /// newer attempt owns the rank, are stored and counted as before but say nothing of the owner: they neither make it
+    /// a member of a job nor give it a size (`Ingest::tell`). The owner's own rows do, a scalar row with no step too.
+    fn of_owner(&self, sender: Option<i64>, owner: Option<i64>) -> bool {
+        self.owner_rows || !self.other_rows && (owner.is_none() || sender == owner)
+    }
+
+    fn saw(&mut self, owner: Option<i64>, attempt: i64) {
+        if owner.is_none_or(|owner| owner == attempt) {
+            self.owner_rows = true;
+        } else {
+            self.other_rows = true;
+        }
+    }
+
     /// The attempt the batch is told for: the owner attempt's progress, else the owner, else the attempt of
     /// the rows it kept, else the buffered attempt. The owner of a rank the watchdog does not hold (its first batch, or
     /// one of a run let go of) is the newest attempt of its order, the batch's own placed: `come_back` compares it with
@@ -730,6 +751,8 @@ struct BatchNews {
     attempt: i64,
     step: Option<i64>,
     world_size: Option<i32>,
+    /// `Taken::of_owner`.
+    of_owner: bool,
 }
 
 /// What brings a run this server let go of back (`Ingest::come_back`), for whether it is a resume.
