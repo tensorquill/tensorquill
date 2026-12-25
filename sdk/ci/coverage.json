@@ -13084,7 +13084,8 @@
       "tests/test_cpu_controls_check.py::test_dumps_in_the_format_pytorch_2_6_writes_are_read_the_same[planted]",
       "tests/test_cpu_controls_check.py::test_the_command_line_the_report_and_the_mcp_tools_say_cpu_only_for_the_two_kinds_read_from_files",
       "tests/test_cpu_controls_check.py::test_the_desync_control_is_checked_from_all_four_dumps_and_reports_nothing",
-      "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[collective_desync]"
+      "tests/test_cpu_controls_check.py::test_the_script_exits_0_with_a_pass_line_for_the_kind[collective_desync]",
+      "tests/test_guidance_distributed_system.py::test_the_hand_written_analysis_is_what_pytorch_s_analyzer_gives_for_the_dumps"
     ],
     "extras": [
       "tests/test_accelerator.py::test_a_disabled_session_is_watched_without_touching_accelerate",
@@ -16480,7 +16481,49 @@
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_run_behind_hf_or_sk_is_kept[sk-learn]",
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_token_with_a_separator_behind_hf_is_replaced[hf_Ab-CdEfGhIjKlMnOpQrStUvWxYz012345]",
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_token_with_a_separator_behind_hf_is_replaced[hf_oauth_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd]",
-      "tests/test_sanitizer_paths_names_and_queries.py::test_a_token_with_a_separator_behind_hf_is_replaced[hf_oauth__refresh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789]"
+      "tests/test_sanitizer_paths_names_and_queries.py::test_a_token_with_a_separator_behind_hf_is_replaced[hf_oauth__refresh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789]",
+      "tests/test_guidance_distributed_system.py::test_a_hardware_form_asserts_no_hardware_fault",
+      "tests/test_guidance_distributed_system.py::test_a_key_that_names_no_rank_is_left_out_and_never_raises",
+      "tests/test_guidance_distributed_system.py::test_a_parameter_that_is_not_listed_is_not_called_equal",
+      "tests/test_guidance_distributed_system.py::test_a_replica_drift_of_one_rank_names_no_group_and_one_from_observations_names_launch_and_group",
+      "tests/test_guidance_distributed_system.py::test_a_stall_before_any_stored_step_does_not_call_the_default_a_stored_step",
+      "tests/test_guidance_distributed_system.py::test_a_stall_names_no_episode_and_no_rank_at_fault",
+      "tests/test_guidance_distributed_system.py::test_a_stall_s_step_is_called_what_its_own_entries_show_it_to_be",
+      "tests/test_guidance_distributed_system.py::test_a_stall_with_no_stopped_rank_gives_its_step_as_a_connected_rank_s",
+      "tests/test_guidance_distributed_system.py::test_a_stalled_job_s_step_held_by_a_rank_that_is_not_stopped_is_called_that_rank_s",
+      "tests/test_guidance_distributed_system.py::test_a_stopped_rank_without_a_stored_step_is_not_given_a_peer_s_step",
+      "tests/test_guidance_distributed_system.py::test_a_stuck_collective_is_an_external_report_dated_by_no_step_of_its_own",
+      "tests/test_guidance_distributed_system.py::test_a_traincheck_fallback_step_is_not_called_traincheck_s_count",
+      "tests/test_guidance_distributed_system.py::test_a_traincheck_step_is_called_its_own_count_and_a_fallback_step_is_said",
+      "tests/test_guidance_distributed_system.py::test_an_empty_xid_list_is_not_called_no_xid_when_it_could_not_be_read",
+      "tests/test_guidance_distributed_system.py::test_an_external_report_or_a_status_in_a_combined_document_is_called_no_rank_s",
+      "tests/test_guidance_distributed_system.py::test_an_old_status_and_a_rank_without_a_stack_are_said",
+      "tests/test_guidance_distributed_system.py::test_each_of_the_four_assessments_gets_its_own_sentence_and_the_label_as_written",
+      "tests/test_guidance_distributed_system.py::test_each_of_the_thirteen_forms_has_a_complete_and_an_incomplete_case_from_the_real_code",
+      "tests/test_guidance_distributed_system.py::test_each_rank_s_quiet_time_and_stack_are_its_own",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[allocator_retries]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[collective_desync]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[collective_hang]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[gpu_throttled]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[hardware_errors]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[input_starvation]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[job_stalled]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[memory_growth]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[memory_imbalance]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[memory_pressure]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[rank_silent]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[replica_drift]",
+      "tests/test_guidance_distributed_system.py::test_fields_of_the_wrong_type_never_raise_in_a_distributed_or_system_form[traincheck_violation]",
+      "tests/test_guidance_distributed_system.py::test_input_starvation_names_its_rule_and_the_window_its_baseline_is_of",
+      "tests/test_guidance_distributed_system.py::test_many_stopped_ranks_give_a_bounded_guidance",
+      "tests/test_guidance_distributed_system.py::test_memory_forms_show_the_readings_of_their_own_rank_and_fill_in_no_unread_one",
+      "tests/test_guidance_distributed_system.py::test_memory_imbalance_names_the_compared_ranks_and_the_ranks_left_out",
+      "tests/test_guidance_distributed_system.py::test_memory_imbalance_shows_the_high_rank_s_own_peak_before_the_cut",
+      "tests/test_guidance_distributed_system.py::test_missing_lost_stopped_and_capture_stopped_ranks_are_four_sets",
+      "tests/test_guidance_distributed_system.py::test_ranks_without_a_dump_are_kept_apart_from_ranks_that_did_not_enter",
+      "tests/test_guidance_distributed_system.py::test_silence_thresholds_are_the_status_s_and_never_a_default",
+      "tests/test_guidance_distributed_system.py::test_text_from_a_run_reaches_these_forms_only_through_the_sanitizer",
+      "tests/test_guidance_distributed_system.py::test_the_proof_words_follow_kind_support_for_every_kind"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -24285,6 +24328,14 @@
         "tests/test_batch_plan_judge.py::test_a_judge_restarted_before_the_end_does_not_leave_the_rank_pending",
         "tests/test_batch_plan_judge.py::test_a_rank_that_ends_after_its_last_part_was_judged_is_reported_again",
         "tests/test_batch_plan_judge.py::test_two_ranks_of_a_job_are_compared_and_a_peer_that_ends_short_is_missing"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "call skipped",
+      "reason": "PyTorch's Flight Recorder analyzer is in PyTorch 2.10 or later",
+      "ids": [
+        "tests/test_guidance_distributed_system.py::test_the_hand_written_analysis_is_what_pytorch_s_analyzer_gives_for_the_dumps"
       ]
     }
   ]

@@ -16,7 +16,9 @@ This module holds the catalog (`_FORMS`, `_HYPOTHESES`), the fallback for a kind
 and each family of kinds has its own module: `evidence_guidance_numerical` holds the six numerical forms,
 `evidence_guidance_model` the nine of activations, attention and weights, `evidence_guidance_routing` the three of
 routers, `evidence_guidance_data` the twelve of data, packed sequences, reply endings and the batch plan (one for each
-category of `batch_plan_mismatch`, keyed by it) and `evidence_guidance_resume` the four of a resume.
+category of `batch_plan_mismatch`, keyed by it), `evidence_guidance_resume` the four of a resume,
+`evidence_guidance_distributed` the three of replicas and collectives and `evidence_guidance_system` the ten of memory,
+the device, the input wait, a stall the server reports and another tool's report.
 
 A family enters the catalog by being named in `_FAMILIES`: its module gives, for every kind it explains, a form in
 `_FORMS` and at least one hypothesis in `_HYPOTHESES` under the same `(kind, category)` key, and it imports
@@ -24,8 +26,8 @@ A family enters the catalog by being named in `_FAMILIES`: its module gives, for
 tables differ or that holds a key of another family, and the catalog's tests refuse a form without a complete and an
 incomplete case among their fixtures.
 
-The catalog is not complete, so every name of these modules is private and no reader, command or report uses them
-yet: a built-in kind without a form reads None from `_read_guidance`.
+Every built-in kind has a form. Every name of these modules is private and no reader, command or report uses them
+yet; a built-in kind without a form would read None from `_read_guidance`.
 
 Imports the standard library, `evidence_kinds`, `evidence_guidance_common` and the family modules. `evidence.py` does
 not import it.
@@ -37,10 +39,12 @@ from typing import Any, Callable, Mapping, Sequence
 
 from . import evidence_guidance_common as _guide
 from . import evidence_guidance_data as _guide_data
+from . import evidence_guidance_distributed as _guide_distributed
 from . import evidence_guidance_model as _guide_model
 from . import evidence_guidance_numerical as _guide_numerical
 from . import evidence_guidance_resume as _guide_resume
 from . import evidence_guidance_routing as _guide_routing
+from . import evidence_guidance_system as _guide_system
 from . import evidence_kinds as _ev_kinds
 
 
@@ -64,7 +68,8 @@ _UNKNOWN_OWN = ("kind", "class", "sentence", "step", "rank", "attempt", "batch",
 
 _CLASSES = frozenset(_ev_kinds.INCIDENT_CLASSES.values())
 
-_FAMILIES = (_guide_data, _guide_model, _guide_numerical, _guide_resume, _guide_routing)
+_FAMILIES = (_guide_data, _guide_distributed, _guide_model, _guide_numerical, _guide_resume, _guide_routing,
+             _guide_system)
 
 
 def _catalog() -> tuple[dict[Any, Any], dict[Any, Any]]:

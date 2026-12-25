@@ -26,6 +26,7 @@ from tensorquill.evidence_summary import incident_line
 import _guidance_cases as cases
 import _guidance_data_cases as data_cases
 import _guidance_model_cases as model_cases
+import _guidance_system_cases as system_cases
 from test_evidence_all_ranks_attempt_without_steps import NAN, _per_rank, _status
 from _guidance_cases import contract_problems, marked, wording_problems
 
@@ -65,7 +66,7 @@ def measured(guidance):
     return {entry["name"]: entry for entry in guidance["supporting_measurements"]}
 
 
-CASE_MODULES = (cases, data_cases, model_cases)
+CASE_MODULES = (cases, data_cases, model_cases, system_cases)
 
 
 def gathered(table):
@@ -429,7 +430,12 @@ def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_expla
     assert bare["observed"]["summary"] == "Incident of unrecognized kind 'later_kind' recorded at step 4."
     assert contract_problems(bare) == []
     without = [kind for kind in evidence_kinds.INCIDENT_CLASSES if kind not in {held for held, _ in guide._FORMS}]
-    assert without and guide._incident_guidance({"kind": without[0], "step": 4}, {}, sanitize=str) is None
+    assert without == []
+    # A built-in kind without a form reads None: today a batch-plan incident of a category this version has no form
+    # for, or of one that is not text.
+    for category in ("later_category", 5, ["order"]):
+        assert guide._incident_guidance({"kind": "batch_plan_mismatch", "category": category, "step": 4}, {},
+                                        sanitize=str) is None
 
 
 def test_the_wording_gate_refuses_a_cause_a_confidence_and_an_example_called_bad():
@@ -573,7 +579,8 @@ def test_ranks_whose_numbers_differ_and_fields_of_the_wrong_type_are_said_and_ne
 
     odd = {"step": "x", "parameters": 5, "score_note": [], "trigger": "parameter", "sustained": "3", "steps": "all",
            "repeated": None, "ranks": 7, "training_loss": "nan", "layers": {"a": 1}, "gradients": None, "batch": [1],
-           "scalars": [2], "reason": 9, "grad_scale": "low", "attempts": [1], "lr": {}, "flat_history": "yes"}
+           "scalars": [2], "reason": 9, "grad_scale": "low", "attempts": [1], "lr": {}, "flat_history": "yes",
+           "peak_allocated": dict.fromkeys(["9" * 5000, "-1", " 3", "\u0663", "\u00b2", "", "07"], 1)}
     named = {"check": [], "kinds": [kind for kind, _ in guide._FORMS], "reason": {}, "parameters": 4, "step": "x", "records": -1}
     document = {"rank": "0", "kind_checks": [1], "not_checked": [named, {"check": 2, "kinds": 3}, 5],
                 "unknown_ranks": 3, "capture_stopped_ranks": "all", "run_end": 1, "thresholds": {"update_window": "wide"},
@@ -629,8 +636,9 @@ def test_a_rank_s_not_checked_entries_reach_its_guidance_in_both_all_ranks_views
         for view, document in all_ranks_views(evidence).items():
             assert gaps(of_kind(document, kind)) == on_its_rank, (group, kind, view)
     # 13 of the numerical, model and routing cases, and one of each of the twelve incomplete data, batch-plan and
-    # resume cases that list a check (a stall, a repeated order and a total of updates list none).
-    assert listed == 13 + 12
+    # resume cases that list a check (a stall, a repeated order and a total of updates list none), and the two system
+    # cases with a reading that could not be taken (the memory of the last records, the Xid events).
+    assert listed == 13 + 12 + 2
     assert gaps(one(cases.INCOMPLETE["non_finite"](), "non_finite")[0]) == (
         [{"check": "training_loss", "reason": "no identified training loss", "records": 5, "first_step": 5, "parameters": [],
           "ranks": []}],
@@ -741,6 +749,11 @@ def test_an_all_ranks_document_shows_a_rank_its_own_blocks_and_calls_the_run_s_r
                     held = measured(found)[name]
                     assert (held["status"], held["value"]) == ("missing", None), (group, kind, view)
                     assert held["note"].startswith("An all-ranks document carries no resume_config block")
+                elif name in ("evidence.memory", "evidence.watchdog", "evidence.flight_recorder", "evidence.traincheck"):
+                    # Nor a rank's latest memory reading, a status or another tool's report.
+                    held = measured(found)[name]
+                    assert (held["status"], held["value"]) == ("missing", None), (group, kind, view)
+                    assert held["note"].startswith(f"An all-ranks document carries no {name.partition('.')[2]} block")
                 elif name.startswith("evidence."):
                     assert measured(found)[name] == entry, (group, kind, view, name)
                     shown += entry["status"] == "present"
@@ -867,8 +880,8 @@ def test_guidance_is_private_and_imports_without_torch():
     names = [path.stem for path in modules]
     families = [name for name in names if name not in ("evidence_guidance", "evidence_guidance_common")]
     assert names[:2] == ["evidence_guidance", "evidence_guidance_common"] and families == [
-        "evidence_guidance_data", "evidence_guidance_model", "evidence_guidance_numerical", "evidence_guidance_resume",
-        "evidence_guidance_routing"]
+        "evidence_guidance_data", "evidence_guidance_distributed", "evidence_guidance_model",
+        "evidence_guidance_numerical", "evidence_guidance_resume", "evidence_guidance_routing", "evidence_guidance_system"]
     assert [family.__name__.rpartition(".")[2] for family in guide._FAMILIES] == families
     imported = {path.stem: set(re.findall(r"^from \. import (evidence_guidance\w*)", path.read_text(), re.M))
                 for path in modules}

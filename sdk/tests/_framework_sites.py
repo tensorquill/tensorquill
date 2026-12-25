@@ -882,6 +882,15 @@ ALLOWED = [
     ('Keep hardware metadata unavailable when the runtime has not loaded.', [
         ('manifest.py', 'hardware_block', 'torch = sys.modules.get("torch")', 1),
     ]),
+    ('Name the fields of a judged incident that guidance shows as facts; no dump, summary file or library object is read.', [
+        ('evidence_guidance_distributed.py', '_NUMBER', '_NUMBER = "collective_seq_id"', 1),
+        ('evidence_guidance_distributed.py', '_BUFFER', '_BUFFER = "buffer_start"', 1),
+    ]),
+    ('Read a field of a judged incident, a plain object the reader made, to say it in a guidance sentence; no dump, summary file or library object is read.', [
+        ('evidence_guidance_distributed.py', '_collective', 'dumped = _guide._wholes(incident.get(_DUMPED))', 1),
+        ('evidence_guidance_distributed.py', '_collective', 'number = incident.get(_NUMBER)', 1),
+        ('evidence_guidance_system.py', '_traincheck_violation', 'violated = incident.get(_VIOLATED)', 1),
+    ]),
 ]
 
 CONVENTIONS = [

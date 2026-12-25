@@ -63,7 +63,9 @@ class _Look:
 
     `across` is the ranks of an incident judged across ranks and None for one rank's incident: the incident's own
     `ranks`, or, for a kind judged across ranks whose incident lists none, the ranks its form sets here before it
-    reads a block. The blocks, the `not_checked` entries and the location all follow it."""
+    reads a block. The blocks, the `not_checked` entries and the location all follow it. `scope` is the location's
+    scope where such an incident is not a comparison of ranks: `run_liveness` for what a server says of the streams
+    it receives, `external` for another tool's report; its form sets it, and None leaves `cross_rank`."""
 
     def __init__(self, incident: Mapping[str, Any], evidence: Mapping[str, Any], sanitize: Callable[[str], str], *,
                  rank: int | None, ranks: Sequence[int], freshness: str, numbers_differ: bool = False,
@@ -75,6 +77,7 @@ class _Look:
         self.all_ranks = isinstance(evidence.get("incident_groups"), list)
         self.across = _wholes(incident["ranks"]) if isinstance(incident.get("ranks"), list) else None
         self.step = _whole(incident.get("step"))
+        self.scope: str | None = None
 
     def text(self, value: Any) -> str:
         text = _ev_common.one_line(str(self.sanitize(value if isinstance(value, str) else str(value))))
@@ -281,7 +284,10 @@ def _shared_notes(look: _Look, known: bool, microbatch: Mapping[str, Any], cover
         notes.append((look.say("Not checked on rank(s) {ranks} (", ranks=ranks) if ranks else "Not checked (")
                      + look.say("{check})", check=entry.get("check")) + counted + since
                      + look.say(": {reason}", reason=entry.get("reason")))
-    if len(look.ranks) > 1:
+    if len(look.ranks) > 1 and look.scope in ("external", "run_liveness"):
+        notes.append(look.say("The evidence of ranks {ranks} each carries this ", ranks=look.ranks)
+                     + ("report." if look.scope == "external" else "reading of the server's status."))
+    elif len(look.ranks) > 1:
         notes.append(look.say("Ranks {ranks} show this incident; the values and the batch shown are rank {rank}'s",
                               ranks=look.ranks, rank=rank)
                      + (", and the other ranks' numbers differ." if look.numbers_differ else "."))
@@ -345,6 +351,23 @@ def _update_window(look: _Look) -> int:
 
 
 
+def _proof_words(look: _Look) -> list[str]:
+    """The words `kind_support` has for how far the incident's rule has been tried, for a rule not yet tried on a
+    planted failure and for one tried on CPU only; none for a rule tried on a GPU, whose tier the coverage gives."""
+    tier = _kind_support._incident_proven(look.incident)
+    return [_kind_support.PROVEN_WORDS[tier]] if tier in ("untested", "cpu") else []
+
+
+
+def _no_block(look: _Look, name: str, alone: str) -> dict[str, Any]:
+    """The measurement of the block `name` where the document holds none for this incident: an all-ranks document
+    carries no such block, and in one rank's evidence `alone` says what is absent."""
+    return look.measured(f"evidence.{name}", status="missing", note=(
+        f"An all-ranks document carries no {name} block, so the incident's own fields are all it shows of it."
+        if look.all_ranks else alone))
+
+
+
 def _entities(look: _Look, **named: Any) -> dict[str, Any]:
     empty = {"category": None, "layers": [], "modules": [], "parameters": [], "routers": [], "experts": [],
              "replica_group": []}
@@ -376,10 +399,10 @@ _NO_ATTEMPT = ("The incident names no attempt, so this guidance does not scope i
 
 def _location(look: _Look, microbatch: Mapping[str, Any], entities: Mapping[str, Any]) -> dict[str, Any]:
     if look.across is not None:
-        ranks, scope, rank = look.across, "cross_rank", None
+        ranks, scope, rank = look.across, look.scope or "cross_rank", None
     else:
         ranks, rank = look.ranks, look.rank
         scope = "rank" if rank is not None else "unknown"
-    attempt = None if scope == "cross_rank" else look.attempt()
+    attempt = None if look.across is not None else look.attempt()
     return {"scope": scope, "rank": rank, "ranks": ranks, "attempt": attempt, "attempt_known": attempt is not None,
             "step": look.step, "microbatch": dict(microbatch), "entities": dict(entities)}
