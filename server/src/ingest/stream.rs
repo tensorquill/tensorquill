@@ -561,16 +561,18 @@ impl Ingest {
                 return Ok(());
             }
             cached.confirmed = cached.pending.or(cached.confirmed);
-            std::borrow::Cow::Owned(next)
+            next
         } else {
-            match crate::manifest::restart::first(&clean) {
-                Some(own) => std::borrow::Cow::Owned(own),
-                None => clean,
-            }
+            // What the server adds to a run's first manifest can take it past the limit.
+            let Some(own) = crate::manifest::restart::first_stored(&clean) else {
+                crate::say_err!("tensorquill-server: the run manifest of {run_id} is too large; not stored");
+                return Ok(());
+            };
+            own
         };
         // The store's copy is live beside the batch's metadata until the write ends, so the quota holds it too.
         let copy = Reservation::take(&self.used, clean.len());
-        let text = Bytes::from(clean.into_owned());
+        let text = Bytes::from(clean);
         let digest = sha256(&text);
         cached.pending = Some(digest);
         // The local store can finish a blocking rename even after its waiter is cancelled.

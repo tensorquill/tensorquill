@@ -238,3 +238,33 @@ def test_another_rank_s_settings_file_carries_no_identity(tmp_path):
     written = json.loads(mf.rank_settings_path(records, "r", 1).read_text())
     assert written[KEY]["starts"] == 3
     assert "origin" not in json.dumps(written)
+
+
+def test_init_sends_the_manifest_it_wrote_when_the_file_cannot_be_read_back(toy_moe, tmp_path, monkeypatch):
+    """`init` hands its sender the document it wrote to the run folder, with the folder's token and number,
+    also when the file cannot be read again after the write. A block sent without the pair would be counted
+    by its reading, and the folder's next number would count that start again."""
+    import torch
+
+    import tensorquill
+    from tensorquill import flight
+
+    handed = []
+
+    def attach(sink, *args, manifest=None, **more):
+        handed.append(manifest)
+        return sink
+
+    real = mf.read_manifest
+    monkeypatch.setattr(flight, "attach", attach)
+    # Once the file is there, it cannot be read.
+    monkeypatch.setattr(mf, "read_manifest", lambda path: None if path.exists() else real(path))
+    records = tmp_path / "r.rank0.jsonl"
+    optimizer = torch.optim.SGD(toy_moe.parameters(), lr=0.01)
+    with tensorquill.init(toy_moe, run_id="r", routers={"router": 4}, every=1, sink=tensorquill.JsonlSink(records)):
+        optimizer.zero_grad()
+        toy_moe(torch.randn(16, 8)).sum().backward()
+        optimizer.step()
+    written = json.loads((tmp_path / "r.run.json").read_text())
+    assert TOKEN.fullmatch(written[KEY]["origin"]) and written[KEY]["origin_start"] == 1
+    assert handed == [written]

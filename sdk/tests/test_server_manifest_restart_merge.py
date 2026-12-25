@@ -60,6 +60,32 @@ def test_two_rank_zero_starts_from_separate_folders_keep_the_first_setup(toy_moe
     assert json.dumps(result, sort_keys=True) == json.dumps(json.loads(together.read_bytes()), sort_keys=True)
 
 
+def test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back(toy_moe, tmp_path, monkeypatch):
+    """Two starts of one run folder against the server. At the first, the manifest file cannot be read
+    again once it is written. The sender still gets the document that was written, with the folder's token,
+    so the store counts the folder by its number: two starts, and no reading counted."""
+    store = tmp_path / "store"
+    saved = store / "runs/twice/run.json"
+    server = real_server(store)
+    try:
+        real = manifest.read_manifest
+        with monkeypatch.context() as patch:
+            patch.setattr(manifest, "read_manifest", lambda path: None if path.exists() else real(path))
+            streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "twice")
+        local = json.loads((tmp_path / "local/twice.run.json").read_bytes())
+        assert local["numerical_settings"]["origin_start"] == 1
+        assert json.loads(saved.read_bytes()) == local
+        streamed(toy_moe, tmp_path, monkeypatch, server.endpoint, "twice", start_step=10)
+        local = json.loads((tmp_path / "local/twice.run.json").read_bytes())
+        assert local["numerical_settings"]["origin_start"] == 2
+    finally:
+        assert server.terminate() == 0
+    document = json.loads(saved.read_bytes())
+    block = document["numerical_settings"]
+    assert sum(group["starts"] for group in [*block.get("earlier_starts", []), block]) == 2
+    assert "unidentified_read_at_utc" not in document
+
+
 def _server(store):
     """The binary alone on `store`, each row written as it arrives."""
     pytest.importorskip("pyarrow.flight")
@@ -102,8 +128,9 @@ def _groups(document):
              for group in shown], block.get("earlier_starts_left_out", 0))
 
 
-def _deliver(server, store, folder, run_id, attempt, document, replay=False):
-    """One live sender's row with its manifest. Returns what identifies the stored file and its bytes."""
+def _deliver(server, store, folder, run_id, attempt, document, replay=False, absent=False):
+    """One live sender's row with its manifest. Returns what identifies the stored file and its bytes; with
+    `absent`, the row is stored and the store holds no manifest of the run."""
     from tensorquill.flight import FlightSender
 
     folder.mkdir(parents=True)
@@ -117,6 +144,9 @@ def _deliver(server, store, folder, run_id, attempt, document, replay=False):
     assert sender.acked_offset == rows.stat().st_size
     assert sender.verdicts["replayed" if replay else "stored"] == 1
     saved = store / "runs" / run_id / "run.json"
+    if absent:
+        assert not saved.exists()
+        return None
     return saved.stat().st_ino, saved.stat().st_mtime_ns, saved.read_bytes()
 
 
@@ -290,8 +320,7 @@ def test_identified_folders_that_left_groups_out_are_counted_once(tmp_path):
         assert server.terminate() == 0
 
 
-@pytest.mark.parametrize("identified", [True])
-def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tmp_path, identified):
+def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tmp_path):
     """One folder whose first two groups do not fit together under the byte budget shows the second alone
     behind a count, then as its only earlier group beside that count. That is one group left out, on
     whichever side of the group shown, so the store is the folder's own history after every start,
@@ -304,7 +333,7 @@ def test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself(tm
     server = _server(store)
     try:
         for index, (value, keys, cold) in enumerate(history):
-            document = _folder_manifest(folder, run_id, [(value, index + 1)], keys, identified)
+            document = _folder_manifest(folder, run_id, [(value, index + 1)], keys, identified=True)
             if cold:
                 assert server.terminate() == 0
                 server = _server(store)
@@ -402,7 +431,7 @@ def test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_c
     """Folder A's last manifest arrives again after folder B's newer one, from a sender the server has not
     seen and after a server restart. A sender builds a start's manifest once, so the repeat brings no newer
     fact: the store keeps B's name and config, nothing is added to `earlier_attempts`, and `run.json` is not
-    written again. Before, the repeat's name, config and machine were stored over B's."""
+    written again."""
     store, run_id = tmp_path / "store", "repeat"
     facts = {"a": {"name": "a", "config": {"lr": 0.1}, "world_size": 1, "python_version": "3.11.1"},
              "b": {"name": "b", "config": {"lr": 0.2}, "world_size": 2, "python_version": "3.12.3"}}
@@ -425,6 +454,45 @@ def test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_c
     try:
         assert _deliver(server, store, tmp_path / "rows-4", run_id, 244, a) == stored
         assert _deliver(server, store, tmp_path / "rows-5", run_id, 803, b) == stored
+    finally:
+        assert server.terminate() == 0
+
+
+@pytest.mark.parametrize("pair", [False, True])
+def test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored(tmp_path, monkeypatch, pair):
+    """A manifest written by hand of exactly 65,536 bytes, the server's limit (this SDK sends at most
+    60,000): settings without the pair, to which the server adds the reading it counts, or with a pair below
+    the block's own account, to which it adds the folder's row. The stored form would pass the limit, so the
+    manifest is refused as one over the limit is: its row is stored and no `run.json` is written. A smaller
+    manifest of the run that comes later is stored as the run's first, and the next start is counted."""
+    from tensorquill import flight_sender
+
+    def size(document):
+        return len(json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode())
+
+    def sized(document, wanted):
+        document = {**document, "config": {"pad": ""}}
+        document["config"] = {"pad": "p" * (wanted - size(document))}
+        assert size(document) == wanted
+        return document
+
+    def start(second, value, **more):
+        return {"run_id": "full", "created_at": "2026-01-01T00:00:00Z", "numerical_settings": {
+            "read_at": "init", "read_at_utc": f"2026-01-01T00:00:{second:02d}Z", "starts": 1,
+            "settings": {"mode.0": {"value": value}}, **more}}
+
+    monkeypatch.setattr(flight_sender, "manifest_to_send", lambda document: (document, None))
+    first = start(1, "X", **({"starts": 2, "origin": "ab" * 16, "origin_start": 1} if pair else {}))
+    store = tmp_path / "store"
+    server = _server(store)
+    try:
+        _deliver(server, store, tmp_path / "rows-0", "full", 100, sized(first, 65_536), absent=True)
+        stored = _deliver(server, store, tmp_path / "rows-1", "full", 101, sized(first, 65_536 - 200))
+        document = json.loads(stored[2])
+        assert size(document) <= 65_536 and _groups(document) == ([("X", 1, 2 if pair else 1)], 0)
+        assert ("origin_starts" in document, "unidentified_read_at_utc" in document) == (pair, not pair)
+        later = json.loads(_deliver(server, store, tmp_path / "rows-2", "full", 102, start(9, "Y"))[2])
+        assert _groups(later) == ([("X", 1, 2 if pair else 1), ("Y", 9, 1)], 0)
     finally:
         assert server.terminate() == 0
 

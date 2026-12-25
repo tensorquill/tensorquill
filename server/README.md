@@ -58,8 +58,10 @@ arrives in a manifest is dropped, and no size limit removes it. The count of sta
 every folder of the run has had its own token since its first recorded start and the run has at
 most 16 folders. A manifest at or below the number counted for its token changes nothing in
 `run.json`, whatever else it says, so a copy of a folder that shares its token is counted only
-above that number. A number below the starts its own block shows changes nothing either; as a
-run's first manifest it is stored, and its folder is counted as far as the block shows. A manifest
+above that number. A number below the starts its own block shows, plus one for each group the
+block left out, changes nothing either; as a run's first manifest it is stored, and its folder is
+counted as far as the block shows. A manifest without a settings block changes neither the stored
+settings nor anything counted. A manifest
 without the two keys and one of a seventeenth folder are counted by the time their settings were
 read: the server keeps the newest such reading it has counted in `unidentified_read_at_utc`, which
 only it writes, settings read later than that add one start, and settings read at that time or

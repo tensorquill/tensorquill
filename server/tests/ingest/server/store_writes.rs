@@ -931,7 +931,10 @@ async fn a_legacy_manifest_is_scrubbed_without_rounding_seeds_or_changing_identi
     let exact = r#"{"run_id":"run-a", "omissions_and_redactions":{
         "counts":{"redacted_credential":18446744073709551615,"setup_fields_omitted":1},
         "sample_paths":["config.0"],"additional_paths_omitted":18446744073709551615}}"#;
-    for (start, manifest, expected) in [(20, stale, corrected.as_str()), (25, exact, exact)] {
+    // In a store that holds no settings of the run: a manifest without settings leaves stored ones as they are.
+    let dir = tempfile::tempdir().unwrap();
+    let server = start(dir.path(), manual(), None).await;
+    for (start, manifest, expected) in [(0, stale, corrected.as_str()), (5, exact, exact)] {
         let end = start + 5;
         let rows = proved(&batch(0, start..end), start, end);
         let metadata = v3_metadata(RUN, 0, start, end, 5).to_string();
@@ -1143,7 +1146,8 @@ async fn overlapping_starts_preserve_each_change_once() {
         again(&restarted).await;
         drop(restarted);
         let server = start_on(store.clone(), manual(), None).await;
-        // A later attempt may be sent by an older SDK. Its missing settings are not the previous ones.
+        // A later attempt may send no settings. The stored ones and their counts stay as they are.
+        let counted = json_in(&store, path).await["numerical_settings"].clone();
         let legacy = json!({"name":"legacy"});
         let mut put = open_attempts(&server).await;
         put.send_with_metadata(attempt_batch(&[(5, 0)]), message(5, &legacy))
@@ -1153,8 +1157,65 @@ async fn overlapping_starts_preserve_each_change_once() {
         assert_eq!(old_client["name"], "legacy");
         assert_eq!(old_client["created_at"], expected["created_at"]);
         assert_eq!(old_client["earlier_attempts"][3]["hardware"]["device_count"], 4);
-        assert_eq!(old_client["numerical_settings"]["earlier_starts"][2]["starts"], 3);
-        assert!(old_client["numerical_settings"].get("settings").is_none());
+        assert_eq!(
+            (&old_client["numerical_settings"], counted["starts"].as_u64()),
+            (&counted, Some(3))
+        );
+    }
+}
+
+/// A manifest write that fails may have reached the store or not. The same start's manifest
+/// delivered again, by its sender or by another, is counted once in both cases.
+#[tokio::test]
+async fn a_start_whose_manifest_write_failed_is_counted_once_when_it_arrives_again() {
+    use serde_json::json;
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let setup = |second: u8| {
+        json!({"run_id":RUN, "numerical_settings":{"starts":1, "read_at_utc":format!("2026-01-01T00:00:0{second}Z"),
+            "settings":{"mode":{"value":1}}}})
+    };
+    let stored = |starts: u64, second: u8| {
+        let mut document = setup(0);
+        document["numerical_settings"]["starts"] = json!(starts);
+        document["unidentified_read_at_utc"] = json!(format!("2026-01-01T00:00:0{second}Z"));
+        document
+    };
+    for (landed, next, writes) in [(true, 17, 2), (true, 43, 2), (false, 17, 3), (false, 43, 3)] {
+        let store = TestStore::new();
+        let config = IngestConfig {
+            flush_steps: 1,
+            ..manual()
+        };
+        let server = start_on(store.clone(), config, None).await;
+        let send = async |sender, second| {
+            let mut put = open_attempts(&server).await;
+            let meta = json!({"run_id":RUN, "rank":0, "end_byte_offset":1, "sender_attempt":sender,
+                "run_manifest":setup(second)});
+            put.send_with_metadata(attempt_batch(&[(sender, 0)]), meta.to_string())
+                .await;
+            assert_eq!(put.ack().await, Ok(1));
+            put
+        };
+        send(91, 0).await.finish().await;
+        // Arm the failure only after the second attempt's row has been acknowledged.
+        store.knobs.hold_manifests.store(true, SeqCst);
+        let second = send(17, 1).await;
+        store.knobs.commit_failed_puts.store(landed, SeqCst);
+        store.knobs.fail_puts.store(1, SeqCst);
+        store.knobs.hold_manifests.store(false, SeqCst);
+        second.finish().await;
+        assert_eq!(store.knobs.fail_puts.load(SeqCst), 0);
+        let held = if landed { stored(2, 1) } else { stored(1, 0) };
+        assert_eq!(json_in(&store, "runs/run-a/run.json").await, held);
+
+        for _ in 0..2 {
+            send(next, 1).await.finish().await;
+            assert_eq!(json_in(&store, "runs/run-a/run.json").await, stored(2, 1));
+            let log = store.knobs.writes.lock().unwrap();
+            assert_eq!(log.iter().filter(|e| *e == "begin runs/run-a/run.json").count(), writes);
+            assert_eq!(server.ingest.buffered_bytes(), 0);
+        }
     }
 }
 

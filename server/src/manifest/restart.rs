@@ -262,7 +262,7 @@ fn reading(raw: &RawValue) -> Option<(DateTime<FixedOffset>, Box<RawValue>)> {
 /// counted. Where the pair is well formed and its number is below the block's own account, no
 /// reading is counted: the folder is recorded as counted up to that account, so a later number of
 /// its token adds only what lies above the starts this block shows. None when nothing is to change.
-pub(crate) fn first(text: &str) -> Option<String> {
+fn first(text: &str) -> Option<String> {
     let mut fields: Fields = serde_json::from_str(text).ok()?;
     let mut changed = fields.remove("origin_starts").is_some() | fields.remove(READING_KEY).is_some();
     if identified(&fields).is_none() {
@@ -281,6 +281,18 @@ pub(crate) fn first(text: &str) -> Option<String> {
         }
     }
     changed.then(|| serde_json::to_string(&Object(&fields)).ok()).flatten()
+}
+
+/// The text under which a run's first manifest is stored: `text` itself, or with what `first`
+/// changes. None when that text would pass the limits every stored manifest is held to, which
+/// what the server adds can bring about: such a manifest is not stored at all, since one stored
+/// without the server's own members would be counted again when it arrives a second time.
+pub(crate) fn first_stored(text: &str) -> Option<String> {
+    let Some(own) = first(text) else {
+        return Some(text.to_owned());
+    };
+    let compact = serde_json::from_str::<serde_json::Value>(&own).ok()?.to_string().len();
+    (own.len() <= MANIFEST_MAX_BYTES * 4 && compact <= MANIFEST_MAX_BYTES && fits(&own)).then_some(own)
 }
 
 fn same(a: &Fields, b: &Fields) -> bool {
@@ -658,10 +670,16 @@ enum Delivery {
 /// store can show fewer starts than happened and never shows more. While the store holds no
 /// settings, a block is stored as it arrived.
 ///
-/// `named` says whether the delivery names the attempt that sent it. A manifest with no setup and
-/// no attempt facts from one that does not is no start: it replaces the stored facts, and what the
-/// server has counted stays. Any other manifest without settings is a start whose settings were
-/// not read: the stored current group becomes an earlier one, and none is shown as current.
+/// A manifest without a settings block never changes the stored block, what it counts, the newest
+/// reading counted or the table of counted folders, and the same manifest again changes no byte.
+/// Its other facts are merged.
+///
+/// `named` says whether the delivery names the attempt that sent it. It is read in two places and
+/// never for a count. A manifest with no settings, no `created_at` and no attempt facts from a
+/// delivery that names no attempt replaces the stored facts other than the settings, where any
+/// other manifest is merged with them as a start's. And settings that arrive at a store that holds
+/// a manifest without any are marked `earlier_starts_not_recorded` when the delivery names its
+/// attempt or the stored manifest has a `created_at`.
 pub(crate) fn merge(run_id: &str, previous: &[u8], incoming: &str, named: bool) -> Option<String> {
     let previous = std::str::from_utf8(previous).ok()?;
     if previous == incoming {
@@ -740,14 +758,22 @@ pub(crate) fn merge(run_id: &str, previous: &[u8], incoming: &str, named: bool) 
         }
         Some(())
     };
+    // A manifest without settings leaves the stored ones, and what is counted, as they are.
+    if sent_settings.is_none() {
+        if let Some(kept) = old.get("numerical_settings") {
+            new.insert("numerical_settings".into(), kept.clone());
+        }
+    }
     // A metadata-only update with no attempt or setup is not a restart.
-    if !named && !new.contains_key("created_at") && !new.contains_key("numerical_settings") && attempt(&new).is_empty()
-    {
-        if !arrived && folders.is_empty() && newest.is_none() {
+    if !named && !new.contains_key("created_at") && sent_settings.is_none() && attempt(&new).is_empty() {
+        if !arrived && folders.is_empty() && newest.is_none() && earlier.is_none() {
             return Some(incoming.to_owned());
         }
-        record(&mut new, &folders, true)?;
+        record(&mut new, &folders, tabled)?;
         let text = serde_json::to_string(&Object(&new)).ok()?;
+        if equivalent(&text, previous) {
+            return Some(previous.to_owned());
+        }
         return fits(&text).then_some(text);
     }
     if creation(&old).is_some_and(|first| creation(&new).is_none_or(|current| first < current)) {
@@ -791,9 +817,7 @@ pub(crate) fn merge(run_id: &str, previous: &[u8], incoming: &str, named: bool) 
         }
         attempts.trim();
     }
-    // A sender without settings can still carry forward the previous observations as history.
-    let settled = sent_settings.is_some();
-    let mut latest = sent_settings.or_else(|| earlier.as_ref().map(|_| Fields::new()));
+    let mut latest = sent_settings;
     let mut starts = History::read(latest.as_ref().unwrap_or(&Fields::new()), "earlier_starts");
     if let Some(latest) = &mut latest {
         if let Some(earlier) = earlier {
@@ -815,9 +839,7 @@ pub(crate) fn merge(run_id: &str, previous: &[u8], incoming: &str, named: bool) 
                     starts.append(recent, before, latest, fresh, number)
                 }
                 // The one start that wrote the manifest. Its list of earlier starts is not read.
-                Delivery::Later if settled => starts.append(History::read(&Fields::new(), ""), before, latest, 1, 1),
-                Delivery::Later if before.is_empty() => {}
-                Delivery::Later => starts.entries.push(before),
+                Delivery::Later => starts.append(History::read(&Fields::new(), ""), before, latest, 1, 1),
             }
             if gap
                 || earlier
@@ -1511,6 +1533,121 @@ mod tests {
     }
 
     #[test]
+    fn a_number_below_its_own_account_at_a_store_without_settings_records_its_folder_to_that_account() {
+        let row = |tag: u8, start: u64| json!({"origin":format!("{tag:032x}"),"origin_start":start,"history":"0123456789abcdef"});
+        let store = |rows: Vec<Value>| json!({"run_id":"run-a","name":"held","origin_starts":rows}).to_string();
+        let rows = |text: &str| -> Vec<(String, u64)> {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let rows = value["origin_starts"].as_array().unwrap().iter();
+            rows.map(|row| {
+                (
+                    row["origin"].as_str().unwrap().to_owned(),
+                    row["origin_start"].as_u64().unwrap(),
+                )
+            })
+            .collect()
+        };
+        // Folder 1 shows two starts under the number 1: its account is 2.
+        let short = written(1, &[("W", 0, 1), ("X", 1, 1)], 0);
+        let token = format!("{:032x}", 1);
+        // The stored manifest holds no settings. The block is stored as it arrived, without the pair
+        // and with no reading counted, and the folder's record is the higher of its own and the account.
+        for (recorded, expected) in [(1, 2), (5, 5)] {
+            let merged = merge("run-a", store(vec![row(1, recorded)]).as_bytes(), &short, true).unwrap();
+            assert_eq!(shown(&merged), (vec![group("W", 0, 1), group("X", 1, 1)], 0));
+            assert_eq!(rows(&merged), vec![(token.clone(), expected)]);
+            assert!(
+                newest(&merged).is_null()
+                    && !merged.contains(r#""origin":"00000000000000000000000000000001","origin_start":1"#)
+            );
+        }
+        // A folder with no record gets one.
+        let merged = merge("run-a", store(vec![row(2, 4)]).as_bytes(), &short, true).unwrap();
+        assert_eq!(rows(&merged), vec![(format!("{:032x}", 2), 4), (token, 2)]);
+        // With no room for its record, nothing is stored.
+        let full = store((2..=17).map(|tag| row(tag, 1)).collect());
+        assert_eq!(merge("run-a", full.as_bytes(), &short, true).unwrap(), full);
+    }
+
+    #[test]
+    fn a_manifest_without_settings_changes_no_settings_count_reading_or_table() {
+        // The stored settings block, the newest reading counted and the table of counted folders.
+        let kept = |text: &str| {
+            let value: Value = serde_json::from_str(text).unwrap();
+            let members = ["numerical_settings", "unidentified_read_at_utc", "origin_starts"];
+            members.map(|member| value[member].clone())
+        };
+        let name = |text: &str| serde_json::from_str::<Value>(text).unwrap()["name"].clone();
+        // With a fact of its attempt, and with none.
+        let facts = r#"{"run_id":"run-a","name":"renamed","world_size":2}"#;
+        let bare = r#"{"run_id":"run-a","name":"renamed"}"#;
+        for (document, named) in [(facts, true), (facts, false), (bare, true), (bare, false)] {
+            // After the settings of one start: its other facts are stored, and it again changes no byte.
+            let mut store = None;
+            let first = deliver(&mut store, &streamed("X", 1));
+            let after = merge("run-a", first.as_bytes(), document, named).unwrap();
+            assert_eq!(
+                (kept(&after), name(&after)),
+                (kept(&first), json!("renamed")),
+                "{named} {document}"
+            );
+            assert_eq!(merge("run-a", after.as_bytes(), document, named).unwrap(), after);
+            // After a newer start: that start's manifest again, and the first one late, change no byte.
+            let second = merge("run-a", after.as_bytes(), &streamed("Y", 2), true).unwrap();
+            assert_eq!(
+                (shown(&second), newest(&second)),
+                ((vec![group("X", 1, 1), group("Y", 2, 1)], 0), at(2))
+            );
+            let after = merge("run-a", second.as_bytes(), document, named).unwrap();
+            assert_eq!((kept(&after), name(&after)), (kept(&second), json!("renamed")));
+            for late in [streamed("Y", 2), streamed("X", 1), document.to_owned()] {
+                assert_eq!(merge("run-a", after.as_bytes(), &late, named).unwrap(), after);
+            }
+            // The table of two counted folders stays, and so does the pair in one folder's own block.
+            let mut store = None;
+            let own = deliver(&mut store, &Folder::new(1, 8).start("X", 1));
+            let after = merge("run-a", own.as_bytes(), document, named).unwrap();
+            assert_eq!(kept(&after), kept(&own));
+            assert_eq!(merge("run-a", after.as_bytes(), document, named).unwrap(), after);
+            let both = deliver(&mut store, &Folder::new(2, 8).start("X", 2));
+            assert!(kept(&both)[2].is_array());
+            let after = merge("run-a", both.as_bytes(), document, named).unwrap();
+            assert_eq!(kept(&after), kept(&both));
+            assert_eq!(merge("run-a", after.as_bytes(), document, named).unwrap(), after);
+        }
+        // Settings that arrive at a store that holds none are the run's first settings.
+        let stored = merge("run-a", bare.as_bytes(), &streamed("X", 3), true).unwrap();
+        assert_eq!((shown(&stored), newest(&stored)), ((vec![group("X", 3, 1)], 0), at(3)));
+    }
+
+    #[test]
+    fn a_first_manifest_whose_stored_form_would_pass_the_limit_is_refused() {
+        // The document with its config padded to `size` compact bytes.
+        let sized = |document: &str, size: usize| {
+            let mut value: Value = serde_json::from_str(document).unwrap();
+            value["config"] = json!({"pad": ""});
+            let pad = size - value.to_string().len();
+            value["config"]["pad"] = json!("p".repeat(pad));
+            assert_eq!(value.to_string().len(), size);
+            value.to_string()
+        };
+        // The reading the server keeps, or the row of a folder counted to its account, is the
+        // server's own addition. Where the manifest has no room for it, nothing is to be stored.
+        for document in [streamed("X", 1), written(1, &[("W", 0, 1), ("X", 1, 1)], 0)] {
+            for short_by in [0, 20] {
+                assert!(super::first_stored(&sized(&document, 65_536 - short_by)).is_none());
+            }
+            let stored = super::first_stored(&sized(&document, 65_536 - 200)).unwrap();
+            let value: Value = serde_json::from_str(&stored).unwrap();
+            assert!(value.to_string().len() <= 65_536 && super::fits(&stored));
+            assert!(value["unidentified_read_at_utc"].is_string() ^ value["origin_starts"].is_array());
+        }
+        // A folder's own manifest gets nothing added and is stored as it arrived, also at the limit.
+        let own = sized(&Folder::new(1, 8).start("X", 1), 65_536);
+        assert_eq!(super::first_stored(&own).as_deref(), Some(own.as_str()));
+    }
+
+    #[test]
     fn a_number_already_counted_that_arrives_with_another_history_changes_nothing() {
         let mut folder = Folder::new(1, 8);
         folder.start("X", 1);
@@ -1581,7 +1718,7 @@ mod tests {
         }
         assert!(super::first(&own).is_none());
         // A manifest with no setup from a delivery that names no attempt is no start: it replaces
-        // the stored facts, and the folders counted and the reading stay.
+        // the stored facts, and the settings, the folders counted and the reading stay.
         let mut store = None;
         deliver(&mut store, &own);
         let held = deliver(&mut store, &streamed("Y", 2));
@@ -1597,12 +1734,14 @@ mod tests {
             serde_json::from_str(&merged).unwrap(),
         );
         assert_eq!(after["name"], "renamed");
-        for key in ["origin_starts", "unidentified_read_at_utc"] {
+        for key in ["numerical_settings", "origin_starts", "unidentified_read_at_utc"] {
             assert!(!before[key].is_null() && before[key] == after[key], "{key}");
         }
-        // While the store holds no settings, a block is stored as it arrived, and the reading stays.
-        let again = merge("run-a", merged.as_bytes(), &streamed("Y", 1), true).unwrap();
-        assert_eq!((shown(&again), newest(&again)), ((vec![group("Y", 1, 1)], 0), at(2)));
+        // So settings read at or before that reading still change nothing.
+        assert_eq!(
+            merge("run-a", merged.as_bytes(), &streamed("Y", 1), true).unwrap(),
+            merged
+        );
     }
 
     #[test]

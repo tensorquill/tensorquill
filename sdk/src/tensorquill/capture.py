@@ -7613,8 +7613,7 @@ def init(
             if run_manifest and records_file is not None and run.run_id:
                 manifest_file = _manifest.local_manifest_path(records_file, run.run_id)
                 undo.append(_restore_file(manifest_file))
-                if _manifest.write_manifest(manifest_file, run_manifest):
-                    run_manifest = _manifest.read_manifest(manifest_file) or run_manifest
+                run_manifest = _manifest._write_manifest(manifest_file, run_manifest) or run_manifest
         from .flight import attach
 
         given = sink

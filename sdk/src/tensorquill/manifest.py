@@ -1942,14 +1942,22 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
     written is warned about and the run goes on without one. A scratch file that the failed
     write or rename left (`.<name>.<pid>.tmp`) is removed (lane Z6, L23), and a removal that
     fails is let be; the manifest already there is left as it was."""
+    return _write_manifest(path, manifest, stacklevel=5) is not None
+
+
+def _write_manifest(path: str | Path, manifest: Mapping[str, Any], stacklevel: int = 4) -> dict[str, Any] | None:
+    """What `write_manifest` does, giving the document as the file now holds it, with the folder's
+    start identity and its earlier starts, or None when nothing was written. The document is read
+    from the very text that is written, as `read_manifest` would give it, and before the rename,
+    so the file is not read a second time and a text that cannot be read back replaces nothing."""
     path = Path(path)
     scratch: Path | None = None
     try:
         earlier = read_manifest(path)
         document = _safe_manifest(manifest)
         if document is None:
-            _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=4)
-            return False
+            _say("TensorQuill could not write the run manifest because it could not be read.", stacklevel=stacklevel)
+            return None
         _mark_start(earlier, document)
         if earlier and earlier.get("run_id") == document.get("run_id"):
             document = _restart(_bound_setup(earlier), document)
@@ -1957,12 +1965,16 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         scratch = process_scratch_path(path)
         document, _ = _fit_manifest(document)
         if document is None:
-            _say("TensorQuill could not fit the run manifest and left it out.", stacklevel=4)
-            return False
-        scratch.write_text(json.dumps(document, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+            _say("TensorQuill could not fit the run manifest and left it out.", stacklevel=stacklevel)
+            return None
+        text = json.dumps(document, ensure_ascii=False, separators=(",", ":"))
+        written = _safe_manifest(_json_loads(text))
+        if written is None:
+            raise ValueError("the manifest text does not read back")
+        scratch.write_text(text, encoding="utf-8")
         keep_private(scratch)
         os.replace(scratch, path)
-        return True
+        return written
     except Exception:  # noqa: BLE001  nothing here may stop a run
         if scratch is not None:
             try:
@@ -1972,9 +1984,9 @@ def write_manifest(path: str | Path, manifest: Mapping[str, Any]) -> bool:
         _say(
             "tensorquill could not write the run manifest; the run goes on, and is listed "
             f"under {DEFAULT_PROJECT!r} with its run ID as its name.",
-            stacklevel=4,
+            stacklevel=stacklevel,
         )
-        return False
+        return None
 
 
 def run_id_of_file(path: str | Path) -> str | None:

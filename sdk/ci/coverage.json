@@ -12879,7 +12879,8 @@
       "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair8]",
       "tests/test_manifest_start_identity.py::test_settings_of_the_run_without_a_well_formed_pair_never_get_one[pair9]",
       "tests/test_manifest_start_identity.py::test_starts_before_settings_over_the_limit_stay_counted_as_left_out",
-      "tests/test_manifest_start_identity.py::test_the_pair_is_outside_the_size_limit_of_the_settings_block"
+      "tests/test_manifest_start_identity.py::test_the_pair_is_outside_the_size_limit_of_the_settings_block",
+      "tests/test_manifest_start_identity.py::test_init_sends_the_manifest_it_wrote_when_the_file_cannot_be_read_back"
     ],
     "cpu-3.11-2.6 extras server": [
       "tests/test_resume_config.py::test_a_sidecar_that_cannot_be_trusted_is_unavailable[\\x80\\x04\\x95\\x1f\\x00\\x00\\x00\\x00\\x00\\x00\\x00}\\x94\\x8c\\x06fields\\x94}\\x94\\x8c\\ngrad_accum\\x94K\\x02ss.-corrupt]"
@@ -18027,12 +18028,15 @@
         "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
-        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
         "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_first_counted_below_its_own_account_is_never_counted_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_changes_no_byte",
-        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read"
+        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
+        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
       ]
     },
     {
@@ -20186,12 +20190,15 @@
         "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
-        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
         "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_first_counted_below_its_own_account_is_never_counted_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_changes_no_byte",
-        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read"
+        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
+        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
       ]
     },
     {
@@ -21768,12 +21775,15 @@
         "tests/test_server_manifest_restart_merge.py::test_two_identified_folders_show_exactly_the_starts_that_happened",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_the_server_reads_itself_is_counted_as_the_folder_it_is",
         "tests/test_server_manifest_restart_merge.py::test_identified_folders_that_left_groups_out_are_counted_once",
-        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself[True]",
         "tests/test_cpu_controls_check.py::test_the_planted_inputs_read_through_a_real_server_give_the_same_three_incidents_as_cpu_only",
         "tests/test_server_manifest_restart_merge.py::test_a_token_younger_than_the_history_beside_it_counts_no_start_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_folder_first_counted_below_its_own_account_is_never_counted_twice",
         "tests/test_server_manifest_restart_merge.py::test_a_repeat_of_one_folders_last_manifest_after_another_folders_newer_one_changes_no_byte",
-        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read"
+        "tests/test_server_manifest_restart_merge.py::test_starts_that_keep_no_run_folder_are_counted_once_by_the_time_their_settings_were_read",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[False]",
+        "tests/test_server_manifest_restart_merge.py::test_a_first_manifest_with_no_room_for_what_the_server_adds_is_not_stored[True]",
+        "tests/test_server_manifest_restart_merge.py::test_one_folder_that_left_a_group_out_is_shown_as_the_folder_shows_itself",
+        "tests/test_server_manifest_restart_merge.py::test_two_starts_of_one_folder_are_two_when_the_first_manifest_cannot_be_read_back"
       ]
     },
     {
