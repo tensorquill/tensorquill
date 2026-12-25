@@ -747,20 +747,25 @@ def _handed_saves_run(tmp_path, *, held_until=None):
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         steps = _checkpointing_run(tmp_path / "records", calls, steps=40, every=4)
-    handed.put(41)
-    handed.put(None)
-    thread.join(10)
+        handed.put(41)
+        handed.put(None)
+        thread.join(10)
     return steps, [str(w.message) for w in caught if "TensorQuill" in str(w.message)], errors
+
+
+def _refused(step):
+    return (f"TensorQuill: a checkpoint save after step {step} was handed over from another thread after close() "
+            "began, so it is not on the records.")
 
 
 def test_saves_handed_over_from_another_thread_land_on_the_step_they_followed_and_none_is_lost(tmp_path):
     """The save thread of `_handed_saves_run`, as fast as the machine lets it be. Every save before `close()` is on
     a record, on the step it followed while that step is in memory, else on a later one, always with its own
-    `after_step`; none is written twice, nothing raises, nothing is said, and the one after `close()` is dropped.
-    Promised whatever the threads' timing: each save handed over before `close()` is on exactly one record, as its
-    `save` or under `more_saves`, so the test reads both."""
+    `after_step`; none is written twice and nothing raises. The one after `close()` is on no record, and the one
+    sentence said says so. Promised whatever the threads' timing: each save handed over before `close()` is on
+    exactly one record, as its `save` or under `more_saves`, so the test reads both."""
     steps, said, errors = _handed_saves_run(tmp_path)
-    assert errors == [] and said == []
+    assert errors == [] and said == [_refused(41)]
     assert [r["step"] for r in steps] == list(range(1, 41))
     saves = [(r["step"], save) for r in steps for save in [r.get("checkpoint", {}).get("save"),
                                                            *r.get("checkpoint", {}).get("more_saves", [])] if save]
@@ -774,9 +779,10 @@ def test_saves_handed_over_only_after_the_last_update_are_all_on_its_record_none
     """The save thread hands nothing over until the training thread has ended update 40, the last, and then every
     save before `close()`: no step a save followed but 40 is in memory, and the one record in memory carries the
     save after 40, so the others, which find no record free, go on it under `more_saves`, oldest first, each with its
-    own `after_step` and folder, at `close()`. Nothing is lost or said."""
+    own `after_step` and folder, at `close()`. Nothing is lost; the one sentence said is of the save handed over after
+    `close()`, which is on no record."""
     steps, said, errors = _handed_saves_run(tmp_path, held_until=40)
-    assert errors == [] and said == []
+    assert errors == [] and said == [_refused(41)]
     assert [r["step"] for r in steps] == list(range(1, 41))
     assert [r["step"] for r in steps if "checkpoint" in r] == [40]
     checkpoint = steps[-1]["checkpoint"]
@@ -852,8 +858,8 @@ def test_a_save_on_its_own_step_takes_that_row_from_an_earlier_save_which_goes_o
 def test_a_save_handed_over_around_a_stop_or_close_raises_nothing_and_is_not_written_after_it(tmp_path, how):
     """A save thread hands over a save after update 2; capture then stops (or the session closes) and the thread hands
     over another. Nothing raises on either thread and a stopped session goes on taking its steps. A stopped session
-    writes neither save (its steps in memory are not written); a closed one writes the first on update 2's record,
-    and drops the second."""
+    writes neither save (its steps in memory are not written) and says nothing more of them; a closed one writes the
+    first on update 2's record, and refuses the second, which it says once."""
     import threading
 
     errors = []
@@ -875,10 +881,12 @@ def test_a_save_handed_over_around_a_stop_or_close_raises_nothing_and_is_not_wri
             session.stop(RuntimeError("planted")) if how == "stopped" else session.close()
             hand(session, 3)
 
-    with warnings.catch_warnings(record=True):
+    with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         steps = _checkpointing_run(tmp_path / "records", calls, every=6)
     assert errors == []
+    assert [str(w.message) for w in caught if "from another thread" in str(w.message)] == (
+        [] if how == "stopped" else [_refused(3)])
     assert [r["step"] for r in steps] == ([] if how == "stopped" else [1, 2])
     saves = [(r["step"], r["checkpoint"]["save"]["after_step"]) for r in steps if "checkpoint" in r]
     assert saves == ([] if how == "stopped" else [(2, 2)])
@@ -1011,7 +1019,8 @@ def test_saves_handed_over_from_another_thread_under_python_w_error_lose_nothing
     fell behind, so the test reads both), and the save after 40 on update 40's; the one after 39, which finds no
     record free, is on update 40's too, under `more_saves`, placed there by the `flush()` that follows. One more save
     handed over after that flush finds no step in memory at `close()`: it is left out with the one warning, which
-    `-W error` turns into a line on stderr, and `close()` still writes the end file."""
+    `-W error` turns into a line on stderr, and `close()` still writes the end file. The save handed over after
+    `close()` is refused, said once on stderr too."""
     import os
     import subprocess
     import sys
@@ -1035,4 +1044,5 @@ def test_saves_handed_over_from_another_thread_under_python_w_error_lose_nothing
     assert rows[-1]["checkpoint"]["save"]["after_step"] == 40
     assert 39 in [save["after_step"] for save in rows[-1]["checkpoint"]["more_saves"]]
     assert "after steps 41" in done.stderr and done.stderr.count("were left out of the records") == 1
+    assert done.stderr.count(_refused(42)) == 1 and done.stderr.count("from another thread") == 1
     assert json.loads((tmp_path / "saves.rank0.end.json").read_text())["outcome"] == "closed"

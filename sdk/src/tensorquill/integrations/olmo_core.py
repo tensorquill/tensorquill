@@ -12,6 +12,7 @@ import inspect
 import re
 import sys
 import threading
+import time
 from numbers import Integral
 from typing import Any, Callable, ClassVar, NamedTuple, Sequence
 
@@ -46,6 +47,7 @@ _SET_BY_THE_CALLBACK = {"auto_step": ("False", "the callback ends each update it
          "mirror_scalars": ("False", "the callback forwards OLMo-core's metrics on the steps they belong to, and the "
                                      "mirror would record W&B's copy of them again on the step in progress")}
 _TOTAL_NORM = "optim/total grad norm"
+_REPORT_SECONDS = 10.0
 _REDUCED_UNMARKED = (_TOTAL_NORM, "optim/step skipped", "train/CE loss", "train/PPL")
 
 
@@ -240,6 +242,7 @@ class TensorQuillCallback(Callback):
         self._split: tuple[int, list[int] | None] | None = None
         self._raised_at: int | None = None
         self._undo: list[Callable[[], None]] = []
+        self._reports: list[tuple[int, threading.Event]] = []
         self._skipped: set[int] = set()
         self._skipped_before: int | None = None
         self._attempted: Any = None
@@ -343,6 +346,7 @@ class TensorQuillCallback(Callback):
         if self.loss_name is not None:
             self._observe_backward_inputs(module)
         self._put(module, "train_batch", self._leaving_out_the_dry_run(module.train_batch))
+        self._watch_async_saves()
 
         self._dry_run = self.session.not_a_step()
 
@@ -742,8 +746,50 @@ class TensorQuillCallback(Callback):
     def close(self) -> None:
         self._close("close", lambda: self.session.close())
 
+    def _watch_async_saves(self) -> None:
+        """Put a pass-through on the trainer's `save_checkpoint_async` that adds one done callback to the future it
+        returns, after the trainer's own, which reports the save to every callback (`post_checkpoint_saved`, on the
+        save's thread): when ours runs, the save has been handed to the session. `_close` waits for those not run
+        yet. A call that returns no future, or raises, is passed through as it is, and nothing is waited for. A save
+        completed before the call returned runs ours at once, while the trainer's report may still be under way on the
+        save's thread: one that reaches the session after `close()` began is not recorded, and the session says so."""
+        trainer = self.trainer
+        save = getattr(trainer, "save_checkpoint_async", None)
+        if not callable(save):
+            return
+
+        @functools.wraps(save)
+        def save_checkpoint_async(*args: Any, **kwargs: Any) -> Any:
+            given = save(*args, **kwargs)
+            try:
+                step, reported = trainer.global_step, threading.Event()
+                given[1].add_done_callback(lambda _: reported.set())
+            except Exception:  # noqa: BLE001  no future: nothing to wait for
+                return given
+            self._reports = [report for report in self._reports if not report[1].is_set()] + [(step, reported)]
+            return given
+
+        self._put(trainer, "save_checkpoint_async", save_checkpoint_async)
+
+    def _await_reports(self, outstanding: list[tuple[int, threading.Event]]) -> None:
+        """Wait at the end of the fit for OLMo-core to report the asynchronous saves in `outstanding`, which it does on
+        the save's thread and nothing in OLMo-core 2.6.0 waits for, under one bound for all of them
+        (`_REPORT_SECONDS`): each reported in time is on the records. When the bound passes first, say so once, by the
+        first not reported."""
+        deadline = time.monotonic() + _REPORT_SECONDS
+        for step, reported in outstanding:
+            if not reported.wait(max(0.0, deadline - time.monotonic())):
+                warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training for "
+                            f"OLMo-core to report its asynchronous checkpoint save of step {step}; it is not on the "
+                            "records.", stacklevel=4)
+                return
+
     def _close(self, where: str, call: Callable[[], Any]) -> None:
         if self.session is not None:
+            outstanding = [report for report in self._reports if not report[1].is_set()]
+            self._reports = []
+            if outstanding:
+                self._guarded("waiting for its asynchronous saves", lambda: self._await_reports(outstanding))
             if self._restore_forward is not None:
                 restore, self._restore_forward = self._restore_forward, None
                 self._guarded("restoring model_forward", restore)

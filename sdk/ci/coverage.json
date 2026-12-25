@@ -17118,7 +17118,21 @@
       "tests/test_expert_load.py::test_the_series_of_a_top_2_router_counts_assignments",
       "tests/test_expert_load.py::test_top_k_above_one_names_assignments_not_tokens",
       "tests/test_expert_load.py::test_unequal_rank_traffic_is_pooled_not_averaged",
-      "tests/test_nf4_lora.py::test_the_driver_holds_capture_to_its_own_hook_code_where_the_model_breaks_by_itself"
+      "tests/test_nf4_lora.py::test_the_driver_holds_capture_to_its_own_hook_code_where_the_model_breaks_by_itself",
+      "tests/test_olmo_core_async_save_reports.py::test_a_report_that_misses_the_callbacks_bound_is_said_and_refused_when_it_comes",
+      "tests/test_olmo_core_async_save_reports.py::test_a_run_with_no_async_save_never_enters_the_callbacks_wait_and_writes_the_records_it_wrote_before",
+      "tests/test_olmo_core_async_save_reports.py::test_a_save_checkpoint_async_that_gives_no_future_or_raises_is_passed_through_and_never_waited_for[no-future]",
+      "tests/test_olmo_core_async_save_reports.py::test_a_save_checkpoint_async_that_gives_no_future_or_raises_is_passed_through_and_never_waited_for[raises]",
+      "tests/test_olmo_core_async_save_reports.py::test_the_callback_waits_for_the_report_of_an_async_save_of_the_last_update_and_it_is_on_that_record",
+      "tests/test_olmo_core_async_save_reports.py::test_under_python_w_error_both_sentences_are_logged_and_nothing_raises_on_either_thread",
+      "tests/test_saves_handed_over_after_close.py::test_a_late_save_taken_in_by_close_before_it_is_taken_back_is_recorded_once_and_not_said",
+      "tests/test_saves_handed_over_after_close.py::test_a_late_save_takes_itself_back_and_never_an_equal_one_handed_over_in_time[equal]",
+      "tests/test_saves_handed_over_after_close.py::test_a_late_save_takes_itself_back_and_never_an_equal_one_handed_over_in_time[raises-when-compared]",
+      "tests/test_saves_handed_over_after_close.py::test_a_save_handed_over_after_close_is_refused_and_said_once_a_session_and_its_own_thread_says_nothing[checkpoint]",
+      "tests/test_saves_handed_over_after_close.py::test_a_save_handed_over_after_close_is_refused_and_said_once_a_session_and_its_own_thread_says_nothing[checkpoint_files]",
+      "tests/test_saves_handed_over_after_close.py::test_a_save_handed_over_after_close_is_refused_and_said_once_a_session_and_its_own_thread_says_nothing[checkpoint_manifest]",
+      "tests/test_saves_handed_over_after_close.py::test_a_save_in_flight_when_close_runs_is_said_once_and_on_no_record_and_nothing_is_left_queued",
+      "tests/test_saves_handed_over_after_close.py::test_two_saves_refused_at_the_same_moment_are_said_once"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

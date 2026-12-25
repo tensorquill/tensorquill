@@ -1206,7 +1206,9 @@ class Session:
         self._pending_worker_save = False
         self._load_waiting: tuple[int | None] | None = None
         self._ring_checkpoint: list[dict[str, Any] | None] = []
-        self._handed_checkpoints: collections.deque[dict[str, Any]] = collections.deque()
+        self._handed_checkpoints: collections.deque[list[dict[str, Any]]] = collections.deque()
+        self._late_save_said = False
+        self._late_save_lock = threading.Lock()
         self._deferred_saves: list[dict[str, Any]] = []
         self._snapshot_due = start_step > 0
         self._snapshot_before: int | None = None
@@ -3542,9 +3544,13 @@ class Session:
         the state was saved to), at a load the sidecar beside `path` is read and the saved configuration recorded
         beside this one, for the judge to compare; `resume_allowed=` names fields changed on purpose
         (`resume_config.py`). Without `resume_config=` nothing of this runs and no file is touched.
+
+        A save handed over from another thread once `close()` has begun is not recorded, and said, as with
+        `checkpoint_files`; a call after `close()` on the session's own thread does nothing and says nothing.
         """
         readers = self._checkpoint_readers
         if self._closed_call("checkpoint()"):
+            self._refuse_late_save(event, self._checkpoint_step())
             return
         waiting = self._load_waiting
         after_step = self._checkpoint_step()
@@ -3610,12 +3616,16 @@ class Session:
         earlier step completing after the last update); one with no step in memory at `close()` is left out, said
         once. A save from a thread other than the one that made the session is
         handed to that thread, which records it at its next step end, `flush()` or `close()`, as having followed the
-        step given, or the newest committed when the call was made. One made after `close()` is dropped. For a load,
+        step given, or the newest committed when the call was made. One handed over once `close()` has begun, also
+        one already inside this call when `close()` runs, is not recorded: the first is said in a warning naming the
+        step it followed, once a session, which under `python -W error` is logged instead of raised, on either
+        thread. A call after `close()` on the session's own thread does nothing and says nothing. For a load,
         `after_step=` names the step the loaded checkpoint was saved after (the step OLMo-core's folder name holds),
         written on the load as `saved_after_step`; the load is still on the first step after it. Run on macOS with
         Python 3.12 and PyTorch 2.15.0, Dec 17, 2026."""
         readers = self._checkpoint_readers
         if self._closed_call("checkpoint_files()"):
+            self._refuse_late_save(event, self._checkpoint_step() if after_step is None else after_step)
             return
         waiting = self._load_waiting
         saved_at = self._checkpoint_step() if after_step is None else after_step
@@ -3660,13 +3670,16 @@ class Session:
         is written is written with it. A load goes on the first step after the call, as with
         `checkpoint(state, event="load")`; record it from the training thread. A save from another thread is
         handed to the training thread, which records it at its next step end, `flush()` or `close()`, as one from
-        `checkpoint_files` is. The note is recorded as given: unlike `checkpoint`, nothing is read from the live
+        `checkpoint_files` is, and one handed over once `close()` has begun is not recorded, and said, as there. The
+        note is recorded as given: unlike `checkpoint`, nothing is read from the live
         model or optimizers, so the record has no `state_id` or `shares_live`. A value the writer cannot encode is
         not checked here; capture then stops with one warning, as for any record it cannot write.
 
         Raises `TypeError` for anything that is not a dict and `ValueError` for an `event` other than
-        `"save"` or `"load"`; on a closed session, or one whose capture stopped, it does nothing."""
+        `"save"` or `"load"`; on a closed session, or one whose capture stopped, it does nothing, and says nothing
+        but of a save handed over from another thread."""
         if self._closed_call("checkpoint_manifest()"):
+            self._refuse_late_save(event, self._checkpoint_step())
             return
         if not isinstance(manifest, dict):
             raise TypeError("checkpoint_manifest() takes the dict tensorquill.load_manifest or "
@@ -3729,12 +3742,38 @@ class Session:
             else:
                 manifest.pop("after_load", None)
             if threading.get_ident() != self._data_thread:
-                self._handed_checkpoints.append(manifest)
+                held = [manifest]  # taken out by `list.pop`, by close() or by this call, never by comparing manifests
+                self._handed_checkpoints.append(held)
+                if self._closed:  # `close()` sets this before it takes the hand-overs in
+                    try:
+                        held.pop()
+                    except IndexError:  # taken in by `close()`
+                        return
+                    try:
+                        self._handed_checkpoints.remove(held)  # an emptied list equals only another emptied one
+                    except Exception:  # noqa: BLE001  one left behind is passed over by `_place_handed`
+                        pass
+                    self._refuse_late_save(event, after_step)
                 return
         self._place_handed(later=True)
         self._place_manifest(manifest, event, explicit, located)
         if self._deferred_saves:
             self._place_deferred()
+
+    def _refuse_late_save(self, event: str, after_step: int | None) -> None:
+        """Say that a save handed over from another thread once `close()` has begun is not on the records: once a
+        session, naming the step it followed (the step before the session's first, for one taken before it), through
+        `_warn`, which logs it instead under `python -W error`. Nothing is said of a load, of a call on the session's
+        own thread, or after capture stopped, whose one warning was given then."""
+        if event != "save" or not self._closed or self._stopped or threading.get_ident() == self._data_thread:
+            return
+        with self._late_save_lock:
+            said, self._late_save_said = self._late_save_said, True
+        if said:
+            return
+        step = self._next_step - 1 if after_step is None else after_step
+        _warn(f"TensorQuill: a checkpoint save after step {step} was handed over from another thread after close() "
+              "began, so it is not on the records.", stacklevel=3)
 
     def _place_handed(self, later: bool = False) -> None:
         """A handed save already names the step it followed, even when that is None. With `later`, let the
@@ -3742,9 +3781,13 @@ class Session:
         handed = self._handed_checkpoints
         while handed:
             try:
-                manifest = handed.popleft()
+                held = handed.popleft()
             except IndexError:
                 break
+            try:
+                manifest = held.pop()
+            except IndexError:  # taken back by its own call, made after `close()` began
+                continue
             if manifest["after_step"] is None and not self._steps_committed:
                 self._add_save(self._pending_checkpoint, manifest)
                 self._pending_worker_save = True
@@ -5837,10 +5880,11 @@ class Session:
         """Whether the session is closed, so the public call `what` must do nothing. A closed
         session's writer thread has stopped: a step or flush queued for it would fill the writer's
         bounded queue and then wait for good (`_put`). So every public entry point returns at once
-        on a closed session: no raise, nothing queued, and no warning, since a warning on the
-        caller's thread is an exception under `python -W error`. `what` names the call for a
-        reader of this code; nothing is said. A session whose capture stopped (`_stop`) is the same
-        state for these calls: its one warning was given when it stopped."""
+        on a closed session: no raise, nothing queued, and no warning, but for a checkpoint save
+        handed over from another thread, which its caller says once (`_refuse_late_save`, through
+        `_warn`, which logs instead of raising under `python -W error`). `what` names the call for a
+        reader of this code. A session whose capture stopped (`_stop`) is the same state for these
+        calls: its one warning was given when it stopped."""
         return self._closed or self._stopped or self._step_account.ring_timeout is not None
 
     def _unwatch_mirror(self) -> None:
