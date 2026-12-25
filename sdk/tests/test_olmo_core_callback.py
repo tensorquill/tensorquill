@@ -334,20 +334,24 @@ def test_a_clean_end_writes_the_end_file(tmp_path, out):
 
 @pytest.mark.parametrize("save", ["before-the-error", "after-the-close"])
 @pytest.mark.parametrize("call, recorded", [(1, 0), (2, 0), (6, 4)], ids=["dry-run", "first-step", "fifth-step"])
-def test_an_error_in_training_closes_the_session_with_the_outcome_on_the_record(tmp_path, out, call, recorded, save):
+def test_an_error_in_training_closes_the_session_with_the_outcome_on_the_record(tmp_path, out, monkeypatch, call,
+                                                                               recorded, save):
     """OLMo-core saves step 0 before training, asynchronously on one process, and reports the save to the callbacks
     from the thread that completes it, so whether that comes before the error depends on the machine (on Linux in CI
     the save of a fit failing at its first step has come after). Each row makes the order certain.
     `before-the-error`: the failing call waits until the save is reported. A fit that fails in its dry run or at its
     first step then has no step in memory to carry the save: it is left out, said once, as a save is that no step
     follows (the kept decision of saves placed on a step's record); failing at the fifth, it is on a record.
-    `after-the-close`: the save completes only once the fit has raised and the session is closed; the closed session
-    records nothing of it and says nothing, whatever step the error came at."""
+    `after-the-close`: the save completes only once the fit has raised. The callback, closing on the error, waits for
+    OLMo-core's report of it up to its bound (set to 0.2 s here), says that it waited and that the save is not on the
+    records, and closes the session; the report that comes after is refused by the closed session, which says so too.
+    The save is on no record, whatever step the error came at."""
     trainer = _build(_configs(tmp_path))
     trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
     spy, release = _SaveReported(), threading.Event()
     trainer.add_callback("reported", spy)
     if save == "after-the-close":
+        monkeypatch.setattr("tensorquill.integrations.olmo_core._REPORT_SECONDS", 0.2)
         _held(trainer, release)
         _raise_at(trainer, call)
     else:
@@ -359,9 +363,16 @@ def test_an_error_in_training_closes_the_session_with_the_outcome_on_the_record(
         release.set()
         assert spy.reported.wait(30)
     said = [str(w.message) for w in caught if "TensorQuill" in str(w.message)]
-    assert said == ([
-        "TensorQuill: checkpoint saves recorded after the last step (after steps 0) were left out of the "
-        "records: no step in memory to carry them"] if save == "before-the-error" and not recorded else [])
+    if save == "after-the-close":
+        assert said == [
+            "TensorQuill's OLMo-core callback waited 0.2 s at the end of training for OLMo-core to report its "
+            "asynchronous checkpoint save of step 0; it is not on the records.",
+            "TensorQuill: a checkpoint save after step 0 was handed over from another thread after close() began, so "
+            "it is not on the records."]
+    else:
+        assert said == ([
+            "TensorQuill: checkpoint saves recorded after the last step (after steps 0) were left out of the "
+            "records: no step in memory to carry them"] if not recorded else [])
     assert len(_records(out)) == recorded
     saves = [r["checkpoint"]["save"]["after_step"] for r in _records(out) if "save" in r.get("checkpoint", {})]
     assert saves == ([0] if save == "before-the-error" and recorded else [])

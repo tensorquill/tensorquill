@@ -340,7 +340,7 @@ def test_an_asynchronous_save_that_completes_after_the_last_update_is_on_the_las
 
 
 class _HeldReport(Callback):
-    """Holds OLMo-core's report of the asynchronous save of update `step`, which OLMo-core makes on the save's thread
+    """Holds OLMo-core's report of the asynchronous save of update `at`, which OLMo-core makes on the save's thread
     to each callback in turn (`post_checkpoint_saved`), here before TensorQuill's callback, until
     TensorQuill's callback waits for it at the end of the fit. `held` keeps whether that wait came. Its priority puts
     it before TensorQuill's callback (100), which OLMo-core calls in order of priority. Each checkpoint write is held,
@@ -349,8 +349,8 @@ class _HeldReport(Callback):
 
     priority = 101
 
-    def __init__(self, step) -> None:
-        self.step, self.waiting, self.held, self.writes = step, threading.Event(), [], []
+    def __init__(self, at) -> None:
+        self.at, self.waiting, self.held, self.writes = at, threading.Event(), [], []
 
     def pre_train(self) -> None:
         ours = self.trainer.callbacks["tensorquill"]
@@ -382,7 +382,7 @@ class _HeldReport(Callback):
         checkpointer.save_async = held
 
     def post_checkpoint_saved(self, path) -> None:
-        if str(path).rstrip("/").endswith(f"step{self.step}"):
+        if str(path).rstrip("/").endswith(f"step{self.at}"):
             self.held.append(self.waiting.wait(60))
 
 
@@ -401,11 +401,11 @@ class _LetsWritesEnd(Callback):
 
 
 class _RaisesAt(Callback):
-    def __init__(self, step) -> None:
-        self.step = step
+    def __init__(self, at) -> None:
+        self.at = at
 
     def pre_step(self, batch) -> None:
-        if self.trainer.global_step >= self.step:
+        if self.trainer.global_step >= self.at:
             raise RuntimeError("planted")
 
 
