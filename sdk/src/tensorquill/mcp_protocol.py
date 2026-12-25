@@ -485,9 +485,14 @@ def _safe(text: str, own: tuple[str, ...], names: Callable[[], frozenset[str]] |
     """`text` as the shared sanitizer of run labels leaves it (`manifest.sanitize_text`), the server's own paths
     apart: one of `own` where it stands as a whole path, never as the beginning of a longer path and never after a
     slash or a character of a name. The sanitizer reads one field: it replaces the whole of a field that holds a
-    private path, and it reads the words "the file: ..." as one. So a text with no space in it, and a text that
+    private path. So a text with no space in it, and a text that
     begins as a path or a URL whatever spaces it holds, is given to it whole. In any other sentence only the words
-    that hold a slash are given to it, each on its own, and the rest of the sentence is kept; a sentence in which it
+    that hold a slash are given to it, each on its own, and the other words are kept, up to the first word it
+    replaces as a private path: a path may hold spaces and where it ends cannot be told, so that word and every
+    word after it, to the end of the text, become the one mark. That is a limit: what a sentence says after a
+    private path is lost with it, also when the path held no space. A word that is a query (it begins `?` or `&`
+    and holds `name=value`) is left out with the space before it, as the sanitizer leaves out the query of a URL:
+    a space may part a signed query from its URL. A sentence in which it
     finds a credential is replaced whole. There, a name the run's own evidence gives (`names`, `_incident_names`)
     that stands before a colon or an equals sign is a place and no assignment of a credential, and the shape of a
     key is still looked for in every word."""
@@ -501,10 +506,17 @@ def _safe(text: str, own: tuple[str, ...], names: Callable[[], frozenset[str]] |
     if not any(character.isspace() for character in text) or _ONE_FIELD.match(text):
         safe = _manifest.sanitize_text(text)
     else:
-        safe = "".join(_manifest.sanitize_text(word) if "/" in word or "\\" in word else word
-                       for word in re.split(r"(\s+)", text))
+        words = re.split(r"(\s+)", text)
+        clean = [_manifest.sanitize_text(word) if "/" in word or "\\" in word else word for word in words]
+        safe = "".join(clean)
         if _manifest._has_credential(safe) and _manifest._has_credential(_without_locations(safe, names)):
             safe = _manifest._CREDENTIAL
+        else:
+            for at, word in enumerate(clean):
+                if word == _manifest._PRIVATE_PATH != words[at]:
+                    safe = "".join(clean[:at + 1])
+                    break
+            safe = re.sub(r"(?:^|\s+)[?&][^\s=]+=\S*", "", safe)
     for mark, path in held.items():
         safe = safe.replace(mark, path)
     return safe

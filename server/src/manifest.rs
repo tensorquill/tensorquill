@@ -66,7 +66,7 @@ fn secret(key: &str) -> bool {
 
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[A-Za-z0-9_-]{17,}|(?:AKIA|ASIA)[A-Z0-9]{16}",
+        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:AKIA|ASIA)[A-Z0-9]{16}",
         r"|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
         r"|(?:^|[^a-zA-Z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         r"|(?i:\b(?:Bearer|Basic)\s+\S+)"
@@ -74,10 +74,30 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
+/// After `hf_` or `sk-` that follows no letter or digit, the run of key characters (letters, digits, `_` and `-`)
+/// is a key when it holds 17 or more of them, unless it is a name of two or more plain words: each word up to 20
+/// lowercase letters and then up to two digits, the words joined by one `_` or `-`. A key holds no dot, so what
+/// follows a dot does not decide. Every place a run begins is looked at, also inside another run.
+fn key(value: &str) -> bool {
+    static START: LazyLock<Regex> = LazyLock::new(|| Regex::new("hf_|sk-").unwrap());
+    static PLAIN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("^[a-z]{1,20}[0-9]{0,2}(?:[_-][a-z]{1,20}[0-9]{0,2})+$").unwrap());
+    START.find_iter(value).any(|start| {
+        let rest = &value[start.end()..];
+        let run = &rest[..rest
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
+            .unwrap_or(rest.len())];
+        !value[..start.start()].ends_with(|c: char| c.is_ascii_alphanumeric())
+            && run.len() >= 17
+            && !PLAIN.is_match(run)
+    })
+}
+
 fn has_credential(value: &str) -> bool {
     // Leave the value for the next match, as in --set=clientSecret=...
     static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w.-]+)(?:\\*['"])?\s*([:=])\s*"#).unwrap());
     TOKEN.is_match(value)
+        || key(value)
         || ASSIGNMENT.captures_iter(value).any(|m| {
             let assignment = m.get(0).unwrap();
             let host_port = &m[2] == ":" && value[..assignment.start()].ends_with("://");
@@ -165,6 +185,11 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     static LOCAL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"{BOUNDARY}(?:{ABSOLUTE_PATH}|//)|(?:^|[\\/])\.\.[\\/]")).unwrap());
     static PATH_LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(":{ABSOLUTE_PATH}")).unwrap());
+    // One of these roots with a further part, directly after a letter, a digit or an underscore, outside a URL.
+    static GLUED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\w/(?:Users|home|root|mnt|Volumes|private)/").unwrap());
+    // The words "the file: x" are no URI: a colon, a space and one word with no slash in it.
+    static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+[^\s/\\]+(?:\s|$)").unwrap());
     // Never probe authorities for broken schemes. A host and port can look like one (http://s3:9000).
     let mut urls = URI.find_iter(value);
     let mut end = 0;
@@ -172,7 +197,9 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     loop {
         let current = urls.next();
         let gap = value[end..current.map_or(value.len(), |m| m.start())].trim();
-        if FILE.is_match(gap)
+        if FILE
+            .find_iter(gap)
+            .any(|m| !(m.as_str().ends_with(':') && ONE_WORD.is_match(&gap[m.end()..])))
             || current.is_some_and(|m| m.as_str().split_once(':').unwrap().0.eq_ignore_ascii_case("file"))
         {
             return (PATH.into(), "redacted_private_path");
@@ -218,7 +245,7 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
         }
         clean
     });
-    if private_path || LOCAL.is_match(&clean) {
+    if private_path || LOCAL.is_match(&clean) || GLUED.is_match(&URI.replace_all(&clean, " ")) {
         (PATH.into(), "redacted_private_path")
     } else if has_credential(&clean) {
         (CREDENTIAL.into(), "redacted_credential")
@@ -521,4 +548,132 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
         _ => out.push_str(raw),
     }
     Some(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{text, CREDENTIAL, PATH};
+
+    fn clean(value: &str) -> String {
+        text(value).0.into_owned()
+    }
+
+    #[test]
+    fn a_private_path_glued_to_a_word_is_replaced_and_a_remote_or_relative_path_is_kept() {
+        for value in [
+            "www/Users/alice/secret-project/ckpt.pt",
+            "ckpt_7/home/alice/run/ckpt.pt",
+            "run7/mnt/disk/secret/ckpt.pt",
+            "saved to www/Users/alice/secret-project/ckpt.pt",
+            "s3://bucket/train www/Users/alice/secret-project/ckpt.pt",
+        ] {
+            assert_eq!(clean(value), PATH, "{value}");
+        }
+        for value in [
+            "https://bucket.example/Users/alice/train",
+            "s3://bucket/data/train",
+            "--data gs://bucket/home/train --epochs 2",
+            "org/home",
+            "outputs/data/run1",
+            "train/opt/lr",
+            "eval/tmp/loss",
+        ] {
+            assert_eq!(clean(value), value);
+        }
+    }
+
+    #[test]
+    fn the_words_the_file_are_no_file_uri_and_a_file_uri_is_still_replaced() {
+        for value in ["the file: x", "loaded the file: x at step 3", "the file : x"] {
+            assert_eq!(clean(value), value);
+        }
+        for value in [
+            "file:///Users/alice/x",
+            "file:/home/u/x",
+            "file:x",
+            "a file:x",
+            "file ://x",
+            "file //x",
+            "the file: /etc/passwd",
+            "the file: etc/passwd",
+            "the file: ./x",
+            "the file:",
+            "the file: s3://bucket/x",
+            "see file:///etc/passwd now",
+        ] {
+            assert_eq!(clean(value), PATH, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_name_of_plain_words_that_begins_like_a_key_is_kept() {
+        for value in [
+            "hf_vision_text_dual_encoder.vision_model",
+            "sk-learn-baseline-accuracy-top1",
+            "hf_resnet50_backbone_features.conv1",
+            "sk-learn_random_forest-depth12.fold3",
+            "hf_vision_text_dual_encoder.layers.0.attention",
+            "hf_vision_text_dual_encoder.vision_model.encoder.layers.11.self_attn.k_proj",
+            "The gradient norm of hf_vision_text_dual_encoder.vision_model rose at step 3.",
+            "risk_sk-learn-baseline-accuracy-top1",
+        ] {
+            assert_eq!(clean(value), value);
+        }
+    }
+
+    #[test]
+    fn a_run_that_is_not_all_plain_words_is_still_a_key() {
+        for value in [
+            "hf_Vision_text_dual_encoder_model",
+            "sk-learn-baseline-accuracy-top1234",
+            "hf_vision_text_dual_encoder_2d_model",
+            "sk-learn-baseline-accuracy--top1",
+            "hf_vision_text_dual_encoder_",
+            "hf_Vision_text_dual_encoder.layers.0",
+            "hf_abcdefghijklmnopqrstuvwxyz.layers.0",
+            "sk-0123456789abcdef0123456789abcdef.x",
+            "sk-abcdefghijklmnopq",
+            "hf_abcdefghijklmnopqrstuvwxyz",
+            "sk-0123456789abcdef0123456789abcdef",
+            "sk-abcdefabcdefabcdefabcdefabcdefab",
+            "sk-or-v1-0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d",
+            "sk-learn-sk-abcdefghijklmnopq",
+        ] {
+            assert_eq!(clean(value), CREDENTIAL, "{value}");
+        }
+    }
+
+    /// 10,000 keys of each shape, drawn with a fixed seed: alone, as a word of a sentence, and with the parts of
+    /// a module's name after it.
+    #[test]
+    fn every_real_key_shape_is_still_replaced() {
+        const LETTERS_AND_DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+        const WITH_SEPARATORS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
+        let shapes: [(&str, &[u8], u64, u64); 5] = [
+            ("sk-", LETTERS_AND_DIGITS, 48, 48),
+            ("sk-proj-", WITH_SEPARATORS, 100, 160),
+            ("sk-ant-api03-", WITH_SEPARATORS, 93, 93),
+            ("hf_", LETTERS_AND_DIGITS, 34, 34),
+            ("sk-", b"0123456789abcdef", 32, 32),
+        ];
+        let mut state = 20_261_224_u64;
+        let mut draw = move || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for (prefix, alphabet, shortest, longest) in shapes {
+            for _ in 0..10_000 {
+                let length = shortest + draw() % (longest - shortest + 1);
+                let mut key = String::from(prefix);
+                for _ in 0..length {
+                    key.push(char::from(alphabet[(draw() % alphabet.len() as u64) as usize]));
+                }
+                assert_eq!(clean(&key), CREDENTIAL, "{key}");
+                assert_eq!(clean(&format!("the key is {key}.")), CREDENTIAL, "{key}");
+                assert_eq!(clean(&format!("{key}.layers.0")), CREDENTIAL, "{key}");
+            }
+        }
+    }
 }

@@ -306,7 +306,8 @@ def fit_run_id(run_id: Any, source: str) -> Any:
 
 _URI = re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]{0,15}://[^\s]*")
 # A host such as s3:9000 or file:443 inside a valid URL isn't a second scheme.
-_FILE_URI = re.compile(r"\bfile\s*(?::|//)", re.I)
+# The words "the file: x" are no URI: a colon, a space and one word with no slash in it.
+_FILE_URI = re.compile(r"\bfile\s*(?://|:(?!\s+[^\s/\\]+(?:\s|$)))", re.I)
 _NETWORK_SCHEME = r"(?:https?|s3a?|gs|gcs|az|abfss?|ftps?|wss?)"
 _MALFORMED_SCHEME = re.compile(r"\b" + _NETWORK_SCHEME + r"\s*(?://|:)", re.I)
 _BAD_URI = "<redacted:unparseable_uri>"
@@ -321,6 +322,7 @@ _ABSOLUTE_PATH = (
 _PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
 _PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
 _PATH = re.compile(_PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + r"|//)|(?:^|[\\/])\.\.[\\/]")
+_GLUED_PATH = re.compile(r"\w/(?:Users|home|root|mnt|Volumes|private)/")
 
 
 def sanitize_url(url: str) -> str:
@@ -376,7 +378,17 @@ def sanitize_url(url: str) -> str:
 
 
 def sanitize_text(text: str) -> str:
-    """Remove recognized private metadata from text, including embedded URLs."""
+    """Remove recognized private metadata from text, including embedded URLs.
+
+    A text that holds a private path is replaced whole. A private path begins at one of the private roots
+    (`/Users`, `/home`, `/data` and the like), a drive letter, `~/` or `//`, at the start of the text or after a
+    space, a quote, a bracket or one of `=,;|`; or it is `/Users`, `/home`, `/root`, `/mnt`, `/Volumes` or
+    `/private` with a further part, directly after a letter, a digit or an underscore (`www/Users/alice/x`),
+    outside a remote URL, whose path is kept. The other roots are everyday names of a folder in a relative path
+    and of a group of metrics (`outputs/data/run1`, `train/opt/lr`): directly after a word they are kept, also
+    where they begin a private path (`www/data/alice/x`). The words "the file: x" (a colon, a space and one word
+    with no slash) are no `file:` URI; `file:x`, `file: /x`, `file: a/b` and `file://x` are, and are replaced as a
+    private path."""
     return _metadata_text(text, None)
 
 
@@ -430,7 +442,7 @@ def _metadata_text(text: str, counts: dict[str, int] | None) -> str:
     if text.isalnum() and not any(prefix in text for prefix in ("AKIA", "ASIA", "AIza")):
         return text
     safe, marker = _urls_in_text(text) if ":" in text or "//" in text else (text, None)
-    if _PATH.search(safe):
+    if _PATH.search(safe) or _GLUED_PATH.search(_URI.sub(" ", safe)):
         safe = _PRIVATE_PATH
     elif _has_credential(safe):
         safe = _CREDENTIAL

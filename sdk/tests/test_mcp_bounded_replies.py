@@ -380,8 +380,8 @@ def test_no_tool_and_no_error_shows_a_signed_url_a_key_or_a_private_path(tmp_pat
 
 def test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps_its_other_words(tmp_path):
     """A value that begins as a path is one field, whatever spaces it holds: nothing of it is left. In a sentence the
-    word that holds the path is replaced and the sentence stays. Limit: a path with a space in it, inside a
-    sentence, loses its first part alone."""
+    word that holds the path is replaced and the sentence stays up to it: where a path with a space in it ends
+    cannot be told, so the words after it go with it."""
     source = mcp_server.Source(legacy_evidence(tmp_path))
     _, answer = ask(source, "get_incident", {"id": "non_finite@7"})
     assert answer["incident"]["layers"] == ["https://bucket.s3.amazonaws.com/private/train-00001.parquet", "<redacted:private_path>",
@@ -390,11 +390,10 @@ def test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps
     assert "Documents" not in json.dumps([answer["incident"], answer["where"], answer["look_next"]])
     reply, _ = ask(source, "get_series", {"name": PRIVATE})
     text = reply["result"]["content"][0]["text"]
-    assert "is named <redacted:private_path> in the evidence file" in text and text.endswith("a router is named, not numbered.")
+    assert text == "no layer, parameter, router or scalar is named <redacted:private_path>"
     _, listed = ask(source, "list_incidents", {})
-    # The sanitizer reads a URL up to the next space and drops its query, the closing bracket with it.
-    assert listed["not_checked"] == [{"check": "grad_spike", "reason": "could not read <redacted:private_path> "
-                                      "(https://bucket.s3.amazonaws.com/private/train-00001.parquet"}]
+    # The words after the private path, a URL among them, go with it.
+    assert listed["not_checked"] == [{"check": "grad_spike", "reason": "could not read <redacted:private_path>"}]
 
 
 def test_the_servers_own_paths_are_shown_and_a_path_in_a_folder_above_them_is_not(tmp_path):
@@ -424,9 +423,9 @@ def test_an_own_path_is_exempt_only_as_a_whole_path():
     from tensorquill.mcp_protocol import _safe
 
     assert _safe("/data/alice/secret/ckpt.pt", ("data",)) == "<redacted:private_path>"
-    assert _safe("loaded /data/alice/secret/ckpt.pt at step 3", ("data",)) == "loaded <redacted:private_path> at step 3"
+    assert _safe("loaded /data/alice/secret/ckpt.pt at step 3", ("data",)) == "loaded <redacted:private_path>"
     assert _safe("/Users/alice/secret-project/ckpt.pt", ("/Users/alice",)) == "<redacted:private_path>"
-    assert _safe("read /Users/alice/run.jsonl.bak today", ("/Users/alice/run.jsonl",)) == "read <redacted:private_path> today"
+    assert _safe("read /Users/alice/run.jsonl.bak today", ("/Users/alice/run.jsonl",)) == "read <redacted:private_path>"
     assert _safe("/Users/alice/run.jsonl does not exist.", ("/Users/alice/run.jsonl",)) == "/Users/alice/run.jsonl does not exist."
     assert _safe("the folder '/Users/alice', which holds 2 runs", ("/Users/alice",)) == "the folder '/Users/alice', which holds 2 runs"
     assert _safe("/Users/alice", ("/Users/alice",)) == "/Users/alice"
@@ -458,7 +457,7 @@ def test_a_relative_start_path_exempts_no_absolute_path_that_begins_with_its_nam
     source = mcp_server.Source("data/leaky.evidence.json")
     _, answer = ask(source, "get_incident", {"id": "non_finite@7"})
     assert answer["source"]["path"].endswith("data/leaky.evidence.json") and "redacted" not in answer["source"]["path"]
-    assert answer["incident"]["layers"][-2:] == ["<redacted:private_path>", "loaded <redacted:private_path> at step 3"]
+    assert answer["incident"]["layers"][-2:] == ["<redacted:private_path>", "loaded <redacted:private_path>"]
 
     def gone(path):
         raise FileNotFoundError("the working folder is gone")
@@ -587,7 +586,7 @@ def test_a_file_a_run_recorded_that_sits_in_the_runs_folder_is_cleaned(tmp_path)
     (tmp_path / "leaky.jsonl").write_text((tmp_path / "legacy.jsonl").read_text().replace('"legacy"', '"leaky"'))
     source = mcp_server.Source(path)
     _, answer = ask(source, "get_incident", {"id": "non_finite@7"})
-    assert answer["incident"]["layers"][-2:] == ["<redacted:private_path>", "saved to <redacted:private_path> at step 3"]
+    assert answer["incident"]["layers"][-2:] == ["<redacted:private_path>", "saved to <redacted:private_path>"]
     assert answer["source"]["path"] == str(path)
     _, series = ask(source, "get_series", {"name": "loss"})
     assert str(tmp_path / "leaky.jsonl") in json.dumps(series)
