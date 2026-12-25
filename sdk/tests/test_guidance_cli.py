@@ -346,8 +346,28 @@ private_values = st.one_of(
 )
 
 
+NAMED_PRIVATE = (
+    ("https://bucket.example.com/a/b?X-Amz-Signature=SECRET0123456789abcdef&X-Amz-Expires=60", ""),
+    ("password=SECRET0123456789abcdef", ""),
+    ("/Users/SECRETperson/project/train.jsonl", ""),
+    ("password=SECRET0123456789abcdef", "/home/SECRETperson/x"),
+    ("blocks.0\u202eab", ""),
+    ("ab\ud800", ""),
+    ("ab" * 150, ""),
+)
+
+
 @pytest.mark.parametrize("where", FIELDS)
 def test_generated_private_values_in_every_field_stay_out_and_every_line_is_one_line(where):
+    """The seven rows of `NAMED_PRIVATE` go through the same checks first, and what they reach is asked exactly: five
+    values the sanitizer replaces, four of them with a planted secret that it keeps out; two that are not printable,
+    one of them a lone surrogate; one over the limit of 200; and five short enough to reach the sanitizer through a
+    reference, which shows at most 127 characters and no surrogate. Of the drawn values only a floor is asked, where
+    most of them qualify. How many drawn values reach a case is no fixed number: Hypothesis takes constants from the
+    modules the process has loaded, so `derandomize` gives the same values only to processes that loaded the same
+    modules. Measured on Dec 25, 2026 with Hypothesis 6.178.0, for the reference field: a run of this file alone drew
+    30 values short enough to be shown, a run that had collected the whole suite drew 23, and a run with every module
+    of the package loaded first drew 41."""
     reached = Counter()
 
     @PROPERTY
@@ -380,9 +400,12 @@ def test_generated_private_values_in_every_field_stay_out_and_every_line_is_one_
         reached["over the limit"] += len(raw) > 200
         reached["secret kept out"] += "SECRET" in raw and "SECRET" not in clean
 
+    for value, tail in NAMED_PRIVATE:
+        run.hypothesis.inner_test(value=value, tail=tail)
+    assert +reached == Counter({"redacted": 5, "kept": 2, "secret planted": 4, "secret kept out": 4, "not printable": 2,
+                                "over the limit": 1, "reached the sanitizer": 5 if where == "reference" else 7}), reached
     run()
-    assert reached["redacted"] >= 15 and reached["secret kept out"] >= 15 and reached["not printable"] >= 5, reached
-    assert reached["over the limit"] >= 5 and reached["reached the sanitizer"] >= 30, reached
+    assert reached["redacted"] >= 5 + 15 and reached["secret kept out"] >= 4 + 15, reached
 
 
 json_values = st.recursive(st.one_of(st.none(), st.booleans(), st.integers(), st.floats(), st.text(max_size=20)),
