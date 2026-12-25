@@ -78,7 +78,7 @@ def _non_finite(look: _guide._Look, microbatch: Mapping[str, Any]) -> dict[str, 
                             ("loss contributions in the update", "training_loss.contributions"),
                             ("update skipped", "step_skipped")),
         "measured": measured,
-        "entities": _guide._entities(look, layers=layers, parameters=[n for n in gradients if not str(n).startswith("<")]),
+        "entities": _guide._entities(look, layers=layers, parameters=[n for n in gradients if not _guide._brief(n).startswith("<")]),
         "timing": _guide._timing(step, step, "immediate",
                                  "The rule reads each step record once (records needed: 1) and reports the first recorded step"
                                  " with a layer output, a gradient norm or an identified training loss that is not finite.",

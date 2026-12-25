@@ -5,14 +5,17 @@ what the case plants and from those limits.
 """
 
 import copy
+import json
 import time
 
 import _guidance_cases as cases
 from _guidance_cases import contract_problems, marked, wording_problems
 
 from tensorquill import build_evidence
+from tensorquill import evidence as ev
 from tensorquill import evidence_guidance as guide
 from tensorquill import evidence_guidance_common as guide_common
+from tensorquill import judge
 from tensorquill.evidence_all_ranks import combine_rank_evidence
 
 
@@ -20,6 +23,10 @@ def of_kind(evidence, kind, sanitize=str):
     found = [g for g in guide._read_guidance(evidence, sanitize=sanitize) if g is not None and g["kind"] == kind]
     assert len(found) == 1, [g["kind"] for g in found]
     return found[0]
+
+
+def measured(guidance):
+    return {entry["name"]: entry for entry in guidance["supporting_measurements"]}
 
 
 def nested(depth):
@@ -106,3 +113,49 @@ def test_a_not_checked_entry_nested_far_too_deep_is_read_without_raising():
     alone = build_evidence(cases.twice_records())
     alone["not_checked"] = [{"check": nested(100_000), "reason": "a check named by no string"}]
     assert of_kind(alone, "repeated_steps")["coverage_limits"]["not_checked_reasons"] == []
+
+
+def _nan_loss_records():
+    """Ten steps of one attempt, each with an identified training loss; the one at step 7 is NaN."""
+    return [cases.row(s, grad_norm=1.0, training_loss=cases.loss("nan" if s == 7 else 2.0)) for s in range(10)]
+
+
+def _read_from_store(tmp_path, report):
+    rank = tmp_path / "store" / "runs" / report["run_id"] / "rank=0"
+    (rank / "attempt=1").mkdir(parents=True)
+    (rank / "attempt=1" / "part-00000000-00000009.parquet").write_bytes(b"")
+    (rank / "incidents.json").write_text(json.dumps(report))
+    status = {"schema_version": 1, "run_id": report["run_id"], "summary": "active", "server_running": True,
+              "refresh_seconds": 30.0, "written_at_ms": int(time.time() * 1000), "world_size": 1, "missing_ranks": [],
+              "incidents": [], "ranks": [{"rank": 0, "attempt": 1, "last_step": 9, "state": "active"}]}
+    return ev._report_evidence(rank, ev.read_server_report(rank), status)
+
+
+NO_LOSS = "No record of this rank identified a training loss."
+
+
+def test_a_store_report_carries_the_training_loss_block_exactly_where_a_record_identified_one(tmp_path):
+    without = [cases.row(s, grad_norm=1.0) for s in range(9)] + [cases.row(9, grad_norm=float("nan"))]
+    report = judge.report_from_evidence(build_evidence(without), attempt=1, last_step=9, steps=10)
+    assert "training_loss" not in report
+    read = _read_from_store(tmp_path / "without", report)
+    assert read["detection"]["source"] == "server" and "training_loss" not in read
+    found = of_kind(read, "non_finite", sanitize=marked)
+    assert measured(found)["evidence.training_loss"]["note"] == NO_LOSS
+    assert contract_problems(found) == [] and wording_problems(found) == []
+
+    report = judge.report_from_evidence(build_evidence(_nan_loss_records()), attempt=1, last_step=9, steps=10)
+    read = _read_from_store(tmp_path / "with", report)
+    assert (read["training_loss"]["known"], read["training_loss"]["missing"]) == (10, 0)
+    found = of_kind(read, "non_finite")
+    assert measured(found)["evidence.training_loss"]["value"]["known"] == 10
+    assert NO_LOSS not in json.dumps(found)
+
+
+def test_a_gradients_entry_of_any_depth_width_or_type_is_shown_cut_and_raises_nothing():
+    for planted, shown in ((nested(100_000), CUT), (list(range(1_000_000)), "[0, 1, 2, 3, 4, 5, 6, 7, 8, 9, …]"),
+                           (12345, "12345"), ({"name": nested(100_000)}, CUT)):
+        evidence = cases.COMPLETE["non_finite"]()
+        next(hit for hit in evidence["incidents"] if hit["kind"] == "non_finite")["gradients"] = [planted, "<total>"]
+        found = of_kind(evidence, "non_finite")
+        assert found["location"]["entities"]["parameters"] == [shown], shown
