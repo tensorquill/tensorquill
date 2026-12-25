@@ -9,15 +9,10 @@ import re
 
 
 # Credential formats are recognized by their text alone, regardless of the active tracker.
-# After `hf_` or `sk-`, the run of key characters (letters, digits, `_` and `-`) is no key when it is a name of
-# two or more plain words: each word up to 20 lowercase letters and then up to two digits, the words joined by
-# one `_` or `-`. A key holds no dot, so what follows a dot does not decide. Any other run of 17 characters or
-# more is a key: one unbroken word, a capital, a digit that begins or stands inside a word, a longer word or
-# number, two separators together.
-_PLAIN_WORD = "[a-z]{1,20}[0-9]{0,2}"
-_PLAIN_NAME = _PLAIN_WORD + "(?:[_-]" + _PLAIN_WORD + ")+(?![a-zA-Z0-9_-])"
+# A token of the `hf_` maker is `hf_` and letters and digits with no separator, so `hf_` begins a key only with
+# 17 or more of them unbroken directly behind it; `sk-` begins one with 17 or more letters, digits, `_` and `-`.
 _CREDENTIAL_TOKEN = re.compile(
-    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)(?!" + _PLAIN_NAME + r")[a-zA-Z0-9_-]{17,}"
+    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|hf_[a-zA-Z0-9]{17,}|sk-[a-zA-Z0-9_-]{17,}"
     r"|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}"
     r"|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
     r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|(?i:\b(?:Bearer|Basic)\s+\S+)"

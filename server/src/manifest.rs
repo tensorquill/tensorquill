@@ -64,9 +64,12 @@ fn secret(key: &str) -> bool {
     false
 }
 
+// A token of the `hf_` maker is `hf_` and letters and digits with no separator, so `hf_` begins a key only with 17
+// or more of them unbroken directly behind it; `sk-` begins one with 17 or more letters, digits, `_` and `-`.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:AKIA|ASIA)[A-Z0-9]{16}",
+        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|hf_[A-Za-z0-9]{17,}|sk-[A-Za-z0-9_-]{17,}",
+        r"|(?:AKIA|ASIA)[A-Z0-9]{16}",
         r"|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
         r"|(?:^|[^a-zA-Z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         r"|(?i:\b(?:Bearer|Basic)\s+\S+)"
@@ -74,30 +77,10 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     .unwrap()
 });
 
-/// After `hf_` or `sk-` that follows no letter or digit, the run of key characters (letters, digits, `_` and `-`)
-/// is a key when it holds 17 or more of them, unless it is a name of two or more plain words: each word up to 20
-/// lowercase letters and then up to two digits, the words joined by one `_` or `-`. A key holds no dot, so what
-/// follows a dot does not decide. Every place a run begins is looked at, also inside another run.
-fn key(value: &str) -> bool {
-    static START: LazyLock<Regex> = LazyLock::new(|| Regex::new("hf_|sk-").unwrap());
-    static PLAIN: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new("^[a-z]{1,20}[0-9]{0,2}(?:[_-][a-z]{1,20}[0-9]{0,2})+$").unwrap());
-    START.find_iter(value).any(|start| {
-        let rest = &value[start.end()..];
-        let run = &rest[..rest
-            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '_' || c == '-'))
-            .unwrap_or(rest.len())];
-        !value[..start.start()].ends_with(|c: char| c.is_ascii_alphanumeric())
-            && run.len() >= 17
-            && !PLAIN.is_match(run)
-    })
-}
-
 fn has_credential(value: &str) -> bool {
     // Leave the value for the next match, as in --set=clientSecret=...
     static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w.-]+)(?:\\*['"])?\s*([:=])\s*"#).unwrap());
     TOKEN.is_match(value)
-        || key(value)
         || ASSIGNMENT.captures_iter(value).any(|m| {
             let assignment = m.get(0).unwrap();
             let host_port = &m[2] == ":" && value[..assignment.start()].ends_with("://");
@@ -185,9 +168,14 @@ fn text(value: &str) -> (Cow<'_, str>, &'static str) {
     static LOCAL: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(&format!(r"{BOUNDARY}(?:{ABSOLUTE_PATH}|//)|(?:^|[\\/])\.\.[\\/]")).unwrap());
     static PATH_LIST: LazyLock<Regex> = LazyLock::new(|| Regex::new(&format!(":{ABSOLUTE_PATH}")).unwrap());
-    // One of these roots with a further part, directly after a letter, a digit or an underscore, outside a URL.
-    static GLUED: LazyLock<Regex> =
-        LazyLock::new(|| Regex::new(r"\w/(?:Users|home|root|mnt|Volumes|private)/").unwrap());
+    // `/Users/`, `/mnt/` or `/Volumes/` after any character, and a path that begins with `/` at a boundary and
+    // runs through `/home/`, `/root/` or `/private/` before the next boundary. Looked for outside a URL.
+    static GLUED: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(&format!(
+            r#"/(?:Users|mnt|Volumes)/|{BOUNDARY}/[^\s="'`<>|“”‘’(\[{{,;]*/(?:home|root|private)/"#
+        ))
+        .unwrap()
+    });
     // The words "the file: x" are no URI: a colon, a space and one word with no slash in it.
     static ONE_WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"^\s+[^\s/\\]+(?:\s|$)").unwrap());
     // Never probe authorities for broken schemes. A host and port can look like one (http://s3:9000).
@@ -552,18 +540,25 @@ fn write(raw: &str, field: &str, out: &mut String, depth: u8, counts: &mut Count
 
 #[cfg(test)]
 mod tests {
-    use super::{text, CREDENTIAL, PATH};
+    use super::{sanitize, text, CREDENTIAL, PATH};
 
     fn clean(value: &str) -> String {
         text(value).0.into_owned()
     }
 
     #[test]
-    fn a_private_path_glued_to_a_word_is_replaced_and_a_remote_or_relative_path_is_kept() {
+    fn a_private_path_after_any_character_or_through_a_home_folder_is_replaced_and_a_relative_path_is_kept() {
         for value in [
             "www/Users/alice/secret-project/ckpt.pt",
-            "ckpt_7/home/alice/run/ckpt.pt",
             "run7/mnt/disk/secret/ckpt.pt",
+            "nas1/Volumes/Data/x",
+            "cafe\u{301}/Users/alice/x",
+            "x-/Users/a/b",
+            "/c/Users/alice",
+            "/gpfs/home/alice/x",
+            "/export/home/alice",
+            "--out=/work/root/.cache/x",
+            "/srv/private/alice/x",
             "saved to www/Users/alice/secret-project/ckpt.pt",
             "s3://bucket/train www/Users/alice/secret-project/ckpt.pt",
         ] {
@@ -574,6 +569,16 @@ mod tests {
             "s3://bucket/data/train",
             "--data gs://bucket/home/train --epochs 2",
             "org/home",
+            "org/home/x",
+            "eval/private/accuracy",
+            "lb/private/auc",
+            "tree/root/split_gain",
+            "val/home/loss",
+            "datasets/private/train.jsonl",
+            "configs/private/base.yaml",
+            "the scalar eval/private/accuracy fell at step 40",
+            "run_7/home/alice/x",
+            "github.com/home/alice/x",
             "outputs/data/run1",
             "train/opt/lr",
             "eval/tmp/loss",
@@ -606,41 +611,51 @@ mod tests {
     }
 
     #[test]
-    fn a_name_of_plain_words_that_begins_like_a_key_is_kept() {
+    fn a_name_with_a_separator_behind_hf_is_no_key() {
         for value in [
             "hf_vision_text_dual_encoder.vision_model",
-            "sk-learn-baseline-accuracy-top1",
-            "hf_resnet50_backbone_features.conv1",
-            "sk-learn_random_forest-depth12.fold3",
-            "hf_vision_text_dual_encoder.layers.0.attention",
-            "hf_vision_text_dual_encoder.vision_model.encoder.layers.11.self_attn.k_proj",
+            "hf_hub_download_timeout",
+            "hf_wav2vec2_large_960h_lv60",
+            "hf_llama3_8b_instruct_lora",
+            "hf_roberta_large_mnli_3epochs",
+            "hf_model_v2_checkpoint_1000",
+            "hf_ViT_base_patch16_224",
             "The gradient norm of hf_vision_text_dual_encoder.vision_model rose at step 3.",
-            "risk_sk-learn-baseline-accuracy-top1",
         ] {
             assert_eq!(clean(value), value);
         }
     }
 
     #[test]
-    fn a_run_that_is_not_all_plain_words_is_still_a_key() {
-        for value in [
-            "hf_Vision_text_dual_encoder_model",
-            "sk-learn-baseline-accuracy-top1234",
-            "hf_vision_text_dual_encoder_2d_model",
-            "sk-learn-baseline-accuracy--top1",
-            "hf_vision_text_dual_encoder_",
-            "hf_Vision_text_dual_encoder.layers.0",
-            "hf_abcdefghijklmnopqrstuvwxyz.layers.0",
-            "sk-0123456789abcdef0123456789abcdef.x",
-            "sk-abcdefghijklmnopq",
-            "hf_abcdefghijklmnopqrstuvwxyz",
-            "sk-0123456789abcdef0123456789abcdef",
-            "sk-abcdefabcdefabcdefabcdefabcdefab",
-            "sk-or-v1-0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d",
-            "sk-learn-sk-abcdefghijklmnopq",
+    fn a_key_of_plain_words_is_replaced_in_a_field_and_in_a_sentence() {
+        for key in [
+            "sk-my-local-vllm-key",
+            "sk-litellm-master-key",
+            "sk-learn-baseline-accuracy-top1",
+            "hf_distilbertbaseuncasedfinetuned",
         ] {
-            assert_eq!(clean(value), CREDENTIAL, "{value}");
+            for value in [
+                key.to_string(),
+                format!("--api-key {key}"),
+                format!("the server was started with {key} at step 3"),
+            ] {
+                assert_eq!(clean(&value), CREDENTIAL, "{value}");
+            }
         }
+    }
+
+    /// The table both copies read: every row of the shared fixture comes out of the server's copy as the SDK
+    /// gives it.
+    #[test]
+    fn the_shared_fixture_reads_as_the_sdk_reads_it() {
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../sdk/tests/fixtures/manifest_privacy.json")).unwrap();
+        let input = fixture["input"].to_string();
+        let read = sanitize(&input).unwrap();
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&read).unwrap(),
+            fixture["expected"]
+        );
     }
 
     /// 10,000 keys of each shape, drawn with a fixed seed: alone, as a word of a sentence, and with the parts of

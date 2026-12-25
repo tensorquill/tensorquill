@@ -516,7 +516,7 @@ def _safe(text: str, own: tuple[str, ...], names: Callable[[], frozenset[str]] |
                 if word == _manifest._PRIVATE_PATH != words[at]:
                     safe = "".join(clean[:at + 1])
                     break
-            safe = re.sub(r"(?:^|\s+)[?&][^\s=]+=\S*", "", safe)
+            safe = re.sub(r"(?:^|(?<!\s)\s+)[?&][^\s=]+=\S*", "", safe)
     for mark, path in held.items():
         safe = safe.replace(mark, path)
     return safe

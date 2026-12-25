@@ -322,7 +322,8 @@ _ABSOLUTE_PATH = (
 _PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
 _PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
 _PATH = re.compile(_PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + r"|//)|(?:^|[\\/])\.\.[\\/]")
-_GLUED_PATH = re.compile(r"\w/(?:Users|home|root|mnt|Volumes|private)/")
+_GLUED_PATH = re.compile(
+    "/(?:Users|mnt|Volumes)/|" + _PATH_BOUNDARY + r"""/[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/""")
 
 
 def sanitize_url(url: str) -> str:
@@ -380,13 +381,23 @@ def sanitize_url(url: str) -> str:
 def sanitize_text(text: str) -> str:
     """Remove recognized private metadata from text, including embedded URLs.
 
-    A text that holds a private path is replaced whole. A private path begins at one of the private roots
-    (`/Users`, `/home`, `/data` and the like), a drive letter, `~/` or `//`, at the start of the text or after a
-    space, a quote, a bracket or one of `=,;|`; or it is `/Users`, `/home`, `/root`, `/mnt`, `/Volumes` or
-    `/private` with a further part, directly after a letter, a digit or an underscore (`www/Users/alice/x`),
-    outside a remote URL, whose path is kept. The other roots are everyday names of a folder in a relative path
-    and of a group of metrics (`outputs/data/run1`, `train/opt/lr`): directly after a word they are kept, also
-    where they begin a private path (`www/data/alice/x`). The words "the file: x" (a colon, a space and one word
+    A text that holds a private path is replaced whole. The path of a remote URL is kept. A path boundary is
+    the start of the text, a space, a quote (`"`, `'`, a backtick or a curly quote), an opening bracket (`(`,
+    `[`, `{`) or one of `= , ; < > |`. A private path is any of:
+
+    - at a path boundary: one of the private roots (`/Users`, `/home`, `/root`, `/mnt`, `/Volumes`, `/scratch`,
+      `/workspace`, `/data`, `/tmp`, `/var`, `/private`, `/opt`, alone or with more after it), a drive letter
+      with a slash (`C:/`, `C:\\`), two backslashes, `~/` or `//`; a private root, a drive letter, two backslashes
+      or `~/` directly after a colon counts too;
+    - `../` at the start of the text or after a slash;
+    - anywhere, after any character: `/Users/`, `/mnt/` or `/Volumes/` (`www/Users/alice/x`), which are no
+      everyday name of a folder or of a group of metrics;
+    - a path that begins with `/` at a path boundary and runs through `/home/`, `/root/` or `/private/` before
+      the next boundary (`/gpfs/home/alice/x`, `--out=/work/root/x`).
+
+    Every other root after a word is kept, since it is an everyday name of a folder in a relative path and of a
+    group of metrics (`outputs/data/run1`, `train/opt/lr`, `eval/private/accuracy`, `run_7/home/alice/x`), also
+    where it begins a private path (`www/data/alice/x`). The words "the file: x" (a colon, a space and one word
     with no slash) are no `file:` URI; `file:x`, `file: /x`, `file: a/b` and `file://x` are, and are replaced as a
     private path."""
     return _metadata_text(text, None)
