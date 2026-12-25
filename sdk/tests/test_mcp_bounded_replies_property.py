@@ -10,7 +10,8 @@ in one is not reported by another.
   read is unchanged;
 - nothing the shared sanitizer recognizes as a signed URL, a key or a private path is shown.
 
-Hypothesis runs them derandomized, with no example database, so every run draws the same cases.
+Hypothesis runs them derandomized, with no example database: the cases drawn are the same at every run in one
+environment and not from one environment to another, so a case that failed in one is held as an explicit example.
 """
 from __future__ import annotations
 
@@ -19,7 +20,7 @@ import json
 import tempfile
 from pathlib import Path
 
-from hypothesis import HealthCheck, given, settings, strategies as st
+from hypothesis import HealthCheck, example, given, settings, strategies as st
 
 from tensorquill import mcp_server
 
@@ -102,6 +103,9 @@ CALLS = st.one_of(
 )
 IDS = st.one_of(st.integers(0, 9), st.sampled_from(["x" * 5000, "\U0001F680" * 3000, "x" * 40_000]))
 MARGINS = st.sampled_from([0, 256, 512])
+# The smallest evidence the server reads, for the cases held one by one beside the drawn ones.
+PLAIN = {"schema_version": 1, "run_id": "r", "incidents": [], "samples": [], "run": {"project": "p", "name": "n", "group": "g", "tags": []},
+         "not_checked": []}
 
 
 def answered(document, call, request_id=1, margin=0):
@@ -124,6 +128,9 @@ def answered(document, call, request_id=1, margin=0):
 
 @SAME
 @given(document=stored(), call=CALLS, request_id=IDS, margin=MARGINS)
+@example(document=PLAIN, call=("get_series", {"name": "loss", "attempt": FIRST + 300}), request_id=0, margin=0)
+@example(document=PLAIN, call=("get_step_context", {"step": 0, "attempt": FIRST}), request_id=0, margin=0)
+@example(document=PLAIN, call=("get_step_context", {"step": 0, "attempt": FIRST + 300}), request_id=0, margin=0)
 def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, call, request_id, margin):
     reply, _ = answered(document, call, request_id, margin)
     line = json.dumps(reply, separators=(",", ":"), ensure_ascii=True, allow_nan=False).encode("ascii")
@@ -131,8 +138,8 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
     if reply["result"]["isError"]:
         assert len(reply["result"]["content"][0]["text"]) <= 4000
     attempt = call[1].get("attempt") if isinstance(call[1], dict) else None
-    if isinstance(attempt, int) and FIRST <= attempt < FIRST + ATTEMPTS - 1 and call[1].get("kind", "scalar") == "scalar" \
-            and call[1].get("start", 0) <= attempt - FIRST + 1:
+    if call[0] == "get_series" and isinstance(attempt, int) and FIRST <= attempt < FIRST + ATTEMPTS - 1 \
+            and call[1].get("kind", "scalar") == "scalar" and call[1].get("start", 0) <= attempt - FIRST + 1:
         assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:300]
         answer = json.loads(reply["result"]["content"][0]["text"])
         assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == ATTEMPTS - 16
