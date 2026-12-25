@@ -42,23 +42,56 @@ parser alone would pass where GitHub makes a link: no test here calls GitHub's r
 measurement. The tests hold the rule itself (every value is one code span that holds it exactly, and the text outside
 the spans does not change with the values), and through the parser they show no link, image, HTML or heading.
 
+Publication, `tensorquill report <saved evidence>` (`_main`). The evidence and its run's manifest beside it
+(`<run_id>.run.json`) are each stamped (device, inode, size, modification time in nanoseconds) before and after both
+are read; when a stamp changed they are read once more, and when one changes again the report says so
+(`concurrent_modification_detected`) and names the files (`changed_sources`, their names without folders). Every
+destination is checked before any file is made (`_check_destination`): its folder resolved and every folder above
+it looked at for the marks of a server's store (`_store_marker`), its name, and the name a link there points to,
+against the names of records, sidecar, manifest and store files (`_protected_name`, case aside), its identity against
+the files read, and its scratch file's name against 255 bytes. A name made from the run's ID goes through
+`manifest.conform_run_id`. The JSON is replaced first, then the Markdown, each through its own scratch file and
+`os.replace`: the two replacements are not one atomic act, and a failure or an interruption between them leaves the
+new JSON beside the old Markdown (the message names the file replaced). Such a pair is told by its Markdown header,
+whose snapshot_id and snapshot_sha256 are not the JSON's. A file made at a destination between its check and its
+replacement is replaced, `--overwrite` or not. After both are written the pair is read back (`_check_published`), and
+one that does not read back as written is a failed write.
+
+`_check_published` is the one reading of a published report from its text: strict UTF-8 JSON in which no object holds
+a key twice (a reader that keeps the first of two and one that keeps the last would read two reports), then `_verify`.
+CRLF line ends in the Markdown are read as LF, and that is safe: the renderer writes no carriage return of its own,
+and one in the run's text reaches the Markdown escaped by `one_line`, so a carriage return in a Markdown file can only
+come from a change of its line ends. Every other changed byte is a difference.
+
+What the publication does depends on the system in three places, read in the code and not run here (macOS only):
+names are compared without regard to case, which is right on the usual disks of macOS and Windows and refuses a little
+more than needed on Linux; a symbolic link is followed by `Path.resolve` on every system, and the tests that make one
+skip by name where the user may not make links (Windows without the privilege); `os.replace` over a file another
+process holds open fails on Windows and is then a failed write (exit 1).
+
 Every name is private. Imports the standard library and the SDK's own modules that import no optional package; never
 torch.
 """
 
 from __future__ import annotations
 
+import argparse
 import copy
 import hashlib
 import json
 import math
+import os
 import re
+import sys
+import time
+from pathlib import Path
 from typing import Any, Callable, Mapping
 
 from . import evidence_common as _ev_common
 from . import evidence_guidance as _guide
 from . import evidence_guidance_text as _guide_text
 from . import evidence_provenance as _ev_provenance
+from . import jsontext as _jsontext
 from . import manifest as _manifest
 
 _KIND = "tensorquill.single_run_report"
@@ -514,3 +547,334 @@ def _markdown(report: Mapping[str, Any]) -> str:
     out += [f"- {_md(limit['section'])} {_md(limit['field'])}: {_md(limit['detail'])}"
             for limit in report["source_limitations"]]
     return "\n".join(out) + "\n"
+
+
+
+# Publication: `tensorquill report <saved evidence>`
+
+_PROTECTED_SUFFIXES = (".jsonl", ".jsonl.gz", ".parquet", ".run.json", ".settings.json", ".end.json", ".stop.json",
+                       ".beat.json", ".offset", ".evidence.json", ".evidence.compact.json", ".rrd")
+_PROTECTED_NAMES = ("run.json", "watchdog.json", "incidents.json", "attempts.json", "store.json")
+_CATALOG = re.compile(r"catalog-[0-9a-f]{32}-v[0-9]+\.sqlite3(-wal|-shm|-journal|\.lock)?", re.IGNORECASE)
+_RANK = re.compile(r"rank=[0-9]+", re.IGNORECASE)
+_ATTEMPT = re.compile(r"attempt=[0-9]+", re.IGNORECASE)
+_NAME_MAX = 255
+_FORMATS = {"both": ("json", "md"), "json": ("json",), "md": ("md",)}
+
+
+class _Refused(Exception):
+    pass
+
+
+def _protected_name(name: str, own: tuple[str, ...] = ()) -> str | None:
+    """Why a file named `name` is a records, sidecar, manifest or store file never written over, or None; `own` holds
+    the suffixes of the files the caller itself writes. Compared without regard to case."""
+    low = name.lower()
+    for suffix in _PROTECTED_SUFFIXES:
+        if low.endswith(suffix) and not low.endswith(own):
+            return f"its name ends in {suffix}"
+    if low in _PROTECTED_NAMES:
+        return f"it is named {low}"
+    if _CATALOG.fullmatch(name):
+        return "it is named as a server's catalog"
+    return None
+
+
+def _store_marker(folder: Path) -> str | None:
+    """What marks `folder` as a folder of a server's store, or None. The marks are the server's own files in its own
+    nesting: a root (`store.json` with `last-start.json` or `ingest.lock` beside it), a run folder (in a folder named
+    `runs`, holding `watchdog.json` or a `rank=<N>` entry), a rank folder (named `rank=<N>`, holding an
+    `attempt=<N>` entry), an attempt folder (named `attempt=<N>` in a folder named `rank=<N>`), or a folder holding a
+    catalog of the server's name (`catalog-<store id>-v<N>.sqlite3` and its companions). A name alone marks nothing.
+    Names are compared without regard to case and an entry is matched by its name alone: nothing is followed. A
+    folder that cannot be listed is asked by name for the fixed names alone; `_Refused` when even that fails."""
+    if _ATTEMPT.fullmatch(folder.name) and _RANK.fullmatch(folder.parent.name):
+        return f"{folder} is an attempt folder"
+    in_runs = folder.parent.name.lower() == "runs"
+    try:
+        with os.scandir(folder) as entries:
+            names = {entry.name.lower() for entry in entries}
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    except OSError:
+        names = {name for name in ("store.json", "last-start.json", "ingest.lock") + ("watchdog.json",) * in_runs
+                 if _named(folder, name)}
+    for name in names:
+        if _CATALOG.fullmatch(name):
+            return f"{folder} holds {name}"
+    if "store.json" in names and ("last-start.json" in names or "ingest.lock" in names):
+        return f"{folder} holds store.json"
+    if in_runs:
+        for name in names:
+            if name == "watchdog.json" or _RANK.fullmatch(name):
+                return f"{folder} holds {name}"
+    if _RANK.fullmatch(folder.name):
+        for name in names:
+            if _ATTEMPT.fullmatch(name):
+                return f"{folder} holds {name}"
+    return None
+
+
+def _named(folder: Path, name: str) -> bool:
+    """Whether `folder` holds an entry `name`, asked by name; `_Refused` when the question itself fails."""
+    try:
+        os.lstat(folder / name)
+    except (FileNotFoundError, NotADirectoryError):
+        return False
+    except OSError as error:
+        raise _Refused(f"the folder {folder} could not be examined ({error.strerror})") from None
+    return True
+
+
+def _resolved(path: Path) -> Path:
+    """`path` with its links resolved; `_Refused` for a link that loops (a `RuntimeError` before Python 3.13 and an
+    `OSError` from it on, or a path that still cannot be followed)."""
+    try:
+        found = path.resolve()
+        if os.path.islink(found):
+            os.stat(found)
+    except FileNotFoundError:
+        pass
+    except (RuntimeError, OSError) as error:
+        raise _Refused(f"{path} could not be resolved ({error})") from None
+    return found
+
+
+def _same_file(a: Path, b: Path) -> bool:
+    try:
+        return os.path.samefile(a, b)
+    except OSError:
+        return False
+
+
+def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, what: str = "report",
+                       own: tuple[str, ...] = ()) -> Path:
+    """The path `target` is written at, its folder resolved, after every check; `_Refused` says why not. `what` is
+    the word of the refusal inside a store, `own` the suffixes of the caller's own files (`_protected_name`)."""
+    parent = _resolved(target.parent)
+    if not parent.is_dir():
+        raise _Refused(f"the folder {target.parent} does not exist")
+    final = parent / target.name
+    places = [final, _resolved(final)] if final.is_symlink() else [final]
+    for place in places:
+        why = _protected_name(place.name, own)
+        if why:
+            raise _Refused(f"{place} is a records, sidecar, manifest or store file ({why})")
+        for folder in (place.parent, *place.parent.parents):
+            marker = _store_marker(folder)
+            if marker:
+                raise _Refused(f"Refusing to write {what} inside a TensorQuill server store ({marker}); "
+                               f"pass -o <path-outside-store>.")
+        for source in sources:
+            if place == source.resolve() or _same_file(place, source):
+                raise _Refused(f"{place} is the file {source.name} that is read")
+    scratch = _manifest.token_scratch_path(final)
+    if len(os.fsencode(scratch.name)) > _NAME_MAX:
+        raise _Refused(f"the name {final.name} leaves no room within {_NAME_MAX} bytes for the scratch file "
+                       f"written before it")
+    if os.path.lexists(final) and not overwrite:
+        raise _Refused(f"{final} exists; pass --overwrite to replace it")
+    return final
+
+
+def _stamp(path: Path | None) -> tuple[int, int, int, int] | None:
+    try:
+        found = os.stat(path) if path is not None else None
+    except FileNotFoundError:
+        return None
+    return None if found is None else (found.st_dev, found.st_ino, found.st_size, found.st_mtime_ns)
+
+
+def _read_sources(path: Path) -> tuple[Any, Any, Path | None, list[str]]:
+    """The evidence at `path` and its run's manifest (`<run_id>.run.json` beside it, None when there is none), each
+    stamped before and after both are read, read once more when a stamp changed; the names of the files that changed
+    during the second reading too (an empty list when nothing did)."""
+    changed: list[str] = []
+    for _ in range(2):
+        before = _stamp(path)
+        evidence = _jsontext.loads(path.read_bytes())
+        run_id = evidence.get("run_id") if isinstance(evidence, Mapping) else None
+        try:
+            manifest_path = _manifest.local_manifest_path(path, run_id) if isinstance(run_id, str) else None
+        except ValueError:
+            manifest_path = None
+        manifest_before = _stamp(manifest_path)
+        manifest = (_jsontext.loads(manifest_path.read_bytes())
+                    if manifest_path is not None and manifest_before is not None else None)
+        changed = [p.name for p, b in ((path, before), (manifest_path, manifest_before))
+                   if p is not None and _stamp(p) != b]
+        if not changed:
+            break
+    return evidence, manifest if isinstance(manifest, Mapping) else None, manifest_path, changed
+
+
+def _stem(evidence: Mapping[str, Any], path: Path) -> str:
+    """The name the files are given: the run's ID, or for a document without one the input's name less
+    `.evidence.json`, made safe by `manifest.conform_run_id`."""
+    run_id = evidence.get("run_id")
+    if not isinstance(run_id, str) or not run_id:
+        name = path.name
+        run_id = name[:-len(".evidence.json")] if name.lower().endswith(".evidence.json") else path.stem
+    return _manifest._safe_run_id_component(_manifest.conform_run_id(run_id))
+
+
+def _targets(output: Path | None, stem: str, formats: tuple[str, ...]) -> list[Path]:
+    """The files to write: `<stem>.report.<kind>` in the working folder, or as `-o` names them (a prefix, one file
+    of the pair, or a folder). A name of one kind given with a format of the other is refused."""
+    if output is None:
+        prefix = Path.cwd() / stem
+    elif output.expanduser().is_dir():
+        prefix = output.expanduser() / stem
+    else:
+        prefix = output.expanduser()
+        for kind in ("json", "md"):
+            if prefix.name.lower().endswith(f".report.{kind}"):
+                if kind not in formats:
+                    raise _Refused(f"-o {output} names a .report.{kind} file and --format is {formats[0]}: the "
+                                   f"name and the format disagree")
+                prefix = prefix.with_name(prefix.name[:-len(f".report.{kind}")])
+    return [prefix.with_name(f"{prefix.name}.report.{kind}") for kind in formats]
+
+
+class _Partial(Exception):
+    """A publication that did not finish: `done` names the files replaced, `failed` the file the error is about, and
+    `error` is what stopped the writing (a `BaseException`) or, when every file was replaced, why one does not read
+    back as written (a `str`)."""
+
+    def __init__(self, done: list[Path], failed: Path, error: BaseException | str):
+        super().__init__(done, failed, error)
+        self.done, self.failed, self.error = done, failed, error
+
+
+def _publish(items: list[tuple[Path, bytes]]) -> None:
+    """Each file through its own scratch file beside it and `os.replace`, in the order given, then each read back.
+    A scratch file is removed on any failure or interruption. Raises `_Partial` naming the files replaced; a file
+    whose scratch file is gone after a whole write was replaced, also when the interruption came just after."""
+    done: list[Path] = []
+    for target, data in items:
+        scratch = _manifest.token_scratch_path(target)
+        written = False
+        try:
+            with open(scratch, "xb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+            written = True
+            os.replace(scratch, target)
+            done.append(target)
+        except BaseException as error:
+            if written and not os.path.lexists(scratch) and target not in done:
+                done.append(target)
+            try:
+                scratch.unlink()
+            except OSError:
+                pass
+            raise _Partial(done, target, error) from error
+    read = {target: _read_back(target) for target, _ in items}
+    by_kind = {target.name.rsplit(".", 1)[1]: read[target] for target, _ in items}
+    problems = (_check_published(by_kind["json"], by_kind.get("md"))
+                if "json" in by_kind and None not in by_kind.values() else [])
+    for n, (target, data) in enumerate(items):
+        if read[target] != data or (problems and n == len(items) - 1):
+            raise _Partial(done, target, "does not read back as written" + (f": {problems[0]}" if problems else ""))
+
+
+def _read_back(path: Path) -> bytes | None:
+    try:
+        return path.read_bytes()
+    except OSError:
+        return None
+
+
+def _no_repeats(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    found: dict[str, Any] = {}
+    for key, value in pairs:
+        if key in found:
+            raise ValueError(f"the key {key!r} appears twice in one object")
+        found[key] = value
+    return found
+
+
+def _no_constant(name: str) -> Any:
+    raise ValueError(f"{name} is not a strict JSON value")
+
+
+def _check_published(json_bytes: bytes, md_bytes: bytes | None = None) -> list[str]:
+    """What does not hold of a published report read from its text (see the module's docstring): an empty list when
+    the JSON is strict UTF-8 JSON with no key twice in any object and `_verify` finds nothing, with the Markdown when
+    it is given."""
+    try:
+        report = json.loads(json_bytes.decode("utf-8"), object_pairs_hook=_no_repeats, parse_constant=_no_constant)
+        markdown = None if md_bytes is None else md_bytes.decode("utf-8").replace("\r\n", "\n")
+    except (UnicodeDecodeError, ValueError, RecursionError) as error:
+        return [f"the report's text cannot be read as strict JSON and UTF-8: {error}"]
+    if not isinstance(report, dict):
+        return ["the report's JSON is not an object"]
+    return _verify(report, markdown)
+
+
+def _main(argv: list[str]) -> int:
+    """`tensorquill report` and `python -m tensorquill report`. Exit 0: written; 2: refused, nothing written;
+    1: a write failed (the message names what, if anything, was replaced). Ctrl-C ends it as Python ends every
+    one-shot verb of the package, after the message."""
+    parser = argparse.ArgumentParser(
+        prog="tensorquill report",
+        description="Write a sealed single-run report of a saved evidence file: <run_id>.report.json and its "
+        "Markdown account <run_id>.report.md, in the working folder unless -o says where. Never inside a "
+        "server's store, never over a records, sidecar, manifest or store file, and never over an existing "
+        "report without --overwrite. The JSON file is replaced first and the Markdown second: the two "
+        "replacements are not one atomic act, so a pair whose Markdown header does not carry the JSON's "
+        "snapshot_id and snapshot_sha256 is not one report.")
+    parser.add_argument("input", type=Path, help="a saved evidence file, as `tensorquill <records>` writes it")
+    parser.add_argument("--format", choices=tuple(_FORMATS), default="both", help="the files to write (both)")
+    parser.add_argument("-o", "--output",
+                        help="a prefix (<prefix>.report.json), one of the two files, or a folder")
+    parser.add_argument("--overwrite", action="store_true", help="replace reports that already exist")
+    args = parser.parse_args(argv)
+    output = None if args.output is None else Path(args.output)
+    if output is not None and _protected_name(output.name):
+        parser.error(f"-o {args.output} is a records, sidecar, manifest or store file "
+                     f"({_protected_name(output.name)})")
+    if args.output and args.output[-1] in (os.sep, os.altsep or os.sep) and not output.expanduser().is_dir():
+        parser.error(f"the folder {args.output} does not exist")
+    try:
+        evidence, manifest, manifest_path, changed = _read_sources(args.input)
+        report = _summary(evidence, generated_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                          manifest=manifest, changed_sources=tuple(changed),
+                          concurrent_modification_detected=bool(changed))
+    except (OSError, ValueError, AttributeError) as error:
+        parser.error(f"{args.input} cannot be read as a saved evidence file: {error}")
+    sources = [args.input] + ([manifest_path] if manifest_path is not None else [])
+    try:
+        targets = [_check_destination(target, sources, args.overwrite)
+                   for target in _targets(output, _stem(evidence, args.input), _FORMATS[args.format])]
+    except _Refused as refusal:
+        parser.error(str(refusal))
+    data = {"json": (json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8"),
+            "md": _markdown(report).encode("utf-8")}
+    if changed:
+        names = ", ".join(_ev_common.one_line(_manifest.sanitize_text(name)) for name in changed)
+        print(f"tensorquill report: warning: {names} changed while it was read, twice; the report "
+              "says so (concurrent_modification_detected).", file=sys.stderr)
+    try:
+        _publish([(target, data[target.name.rsplit(".", 1)[1]]) for target in targets])
+    except _Partial as partial:
+        replaced = " and ".join(p.name for p in partial.done)
+        were = "was" if len(partial.done) == 1 else "were"
+        if isinstance(partial.error, str):
+            said = f"{partial.failed.name} {partial.error}; {replaced} {were} replaced"
+        else:
+            missing = " and ".join(p.name for p in targets if p not in partial.done)
+            said = (f"{replaced} {were} replaced, then the command was stopped ({type(partial.error).__name__})"
+                    if not missing else f"{missing} {'was' if len(targets) - len(partial.done) == 1 else 'were'} not written "
+                    f"({type(partial.error).__name__}: {partial.error}); "
+                    + (f"{replaced} {were} replaced and holds snapshot {report['snapshot']['snapshot_id']}; the "
+                       f"pair does not match until the command is run again" if partial.done else
+                       "nothing was replaced"))
+        print(f"tensorquill report: error: {said}.", file=sys.stderr, flush=True)
+        if isinstance(partial.error, BaseException) and not isinstance(partial.error, Exception):
+            raise partial.error from None
+        return 1
+    for target in targets:
+        print(target)
+    return 0

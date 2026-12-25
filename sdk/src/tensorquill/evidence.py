@@ -411,14 +411,21 @@ def _main() -> None:
 
         _note_shadowed("send")
         raise SystemExit(send_main(sys.argv[2:]))
+    if len(sys.argv) > 1 and sys.argv[1] == "report":
+        from . import evidence_report as _ev_report
+        from .runs import _note_shadowed
+
+        _note_shadowed("report")
+        raise SystemExit(_ev_report._main(sys.argv[2:]))
     parser = argparse.ArgumentParser(
         description=__doc__,
-        epilog="Four verbs take the place of the path: `python -m tensorquill runs <folder or store>` lists the "
+        epilog="Five verbs take the place of the path: `python -m tensorquill runs <folder or store>` lists the "
         "runs there by project, `python -m tensorquill compare A B` compares runs given by ID or name, "
         "`python -m tensorquill serve <server flags>` starts tensorquill-server with the Python detectors judging "
-        "its store, and `python -m tensorquill send [<records file or folder> ...] --endpoint URL` sends a run's "
-        "records files to a server after the run (each has its own --help). A file or folder named `runs`, "
-        "`compare`, `serve` or `send` is read as ./runs, ./compare, ./serve or ./send.",
+        "its store, `python -m tensorquill send [<records file or folder> ...] --endpoint URL` sends a run's "
+        "records files to a server after the run, and `python -m tensorquill report <evidence file>` writes a "
+        "sealed single-run report of a saved evidence file (each has its own --help). A file or folder named "
+        "`runs`, `compare`, `serve`, `send` or `report` is read as ./runs, ./compare, ./serve, ./send or ./report.",
     )
     parser.add_argument(
         "input",
