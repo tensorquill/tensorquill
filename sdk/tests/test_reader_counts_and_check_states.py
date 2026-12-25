@@ -3,6 +3,10 @@
 - The count a TrainCheck summary gives, and the sentences that say it. The summaries are written as its
   `build_violations_summary` writes them (the count and the list both come from its one list of failed results, one
   result for each invariant checked), or contradict that on purpose.
+- The memory comparison when a judged rank has no reading and the others differ: `not_configured`, since the run's
+  `checked` means checked on every judged rank, beside the incident found among the ranks with readings.
+
+The stores are written by hand: no part is read, so none needs `pyarrow` or the server binary.
 """
 
 from __future__ import annotations
@@ -13,10 +17,14 @@ from pathlib import Path
 import pytest
 
 import tensorquill
+import tensorquill.evidence as ev
 from tensorquill import evidence_guidance as guide
+from tensorquill.evidence_all_ranks import combine_rank_evidence
+from tensorquill.evidence_status import _report_evidence, read_status_once
 from tensorquill.invariants import read_traincheck, traincheck_incident
 
 from _guidance_cases import contract_problems, marked, wording_problems
+from test_kind_checks import CUDA, hand_store, steps, three_ways
 
 RECORDS = [{"run_id": "r", "step": s, "grad_norm": 1.0} for s in range(9)]
 NOT_A_SUMMARY = "is not a TrainCheck violations summary"
@@ -177,3 +185,58 @@ def test_over_several_traces_a_name_counts_as_often_as_one_trace_lists_it(tmp_pa
     merged = read_traincheck(folder)
     assert merged["distinct_invariants_violated"] == 3 and merged["first_violation_step"] == 4
     assert len(merged["violations"]) == 4 and len(merged["files"]) == 2
+
+
+# The memory comparison: ranks 0 and 1 peak at 3 GiB, rank 2 at 12 GiB, rank 3 has no reading. The median of the
+# three readings is 3 GiB: rank 2 is over 1.25 times it and over 1 GiB above it.
+GIB = 1 << 30
+HIGH = {"system": {"cuda": {"allocated": GIB, "reserved": 2 * GIB, "peak_allocated": 12 * GIB, "total": 16 * GIB}}}
+MEMORY_NEEDS = "system.cuda (system=True) on every judged rank, and at least two ranks"
+NO_CUDA = {"check": "cuda", "kinds": ["memory_growth", "memory_pressure", "allocator_retries"], "reason": "no CUDA"}
+NOT_EVERY_RANK = {"value": "not_configured", "enough_history": False, "needs": MEMORY_NEEDS,
+                  "ranks": {"checked": [0, 1, 2], "not_configured": [3]}}
+
+
+def _memory_store(tmp_path: Path, *, planted: bool, rank_3_unavailable: bool = False) -> Path:
+    return hand_store(tmp_path, {0: steps(60, **CUDA), 1: steps(60, **CUDA), 2: steps(60, **(HIGH if planted else CUDA)),
+                                 3: steps(60)},
+                      not_checked={3: [NO_CUDA]} if rank_3_unavailable else None)
+
+
+def _folder_view(folder: Path) -> dict:
+    """The all-ranks view made from one evidence per rank, as `compare` makes it from a store's current reports."""
+    status = read_status_once(folder / "watchdog.json")
+    per_rank, memory = {}, {}
+    for rank_folder in sorted(folder.glob("rank=*")):
+        look, number = ev.read_server_report(rank_folder), int(rank_folder.name.split("=")[1])
+        per_rank[number] = {**_report_evidence(rank_folder, look, status), "last_step": look["report"].get("last_step")}
+        memory[number] = look["report"].get("memory")
+    return combine_rank_evidence(per_rank, status=status, status_expected=True, memory=memory)
+
+
+def test_a_memory_comparison_without_every_judged_rank_reads_not_configured_beside_its_incident(tmp_path):
+    """The run's `checked` means checked on every judged rank: rank 3 brought no reading, so the run's value stays
+    `not_configured`, the ranks' states name rank 3 and the others, and the incident names the three ranks it compared
+    and no other."""
+    folder = _memory_store(tmp_path, planted=True)
+    evidence, _, status = three_ways(folder, tmp_path)
+    assert status["kinds"]["differs_by_rank"]["memory_imbalance"] == {"checked": "0-2", "not_configured": "3"}
+    for view in (evidence, _folder_view(folder)):
+        assert view["kind_checks"]["memory_imbalance"] == NOT_EVERY_RANK
+        [incident] = view["run_incidents"]
+        assert {key: incident[key] for key in ("kind", "step", "ranks", "median_peak_allocated", "peak_allocated")} == {
+            "kind": "memory_imbalance", "step": 59, "ranks": [2], "median_peak_allocated": float(3 * GIB),
+            "peak_allocated": {"0": 3 * GIB, "1": 3 * GIB, "2": 12 * GIB}}
+
+
+def test_the_memory_comparison_without_an_incident_or_with_an_unreadable_rank_reads_as_before(tmp_path):
+    control = _memory_store(tmp_path / "control", planted=False)
+    for evidence in (ev.all_ranks_evidence(control), _folder_view(control)):
+        assert evidence["run_incidents"] == []
+        assert evidence["kind_checks"]["memory_imbalance"] == NOT_EVERY_RANK
+    broken = _memory_store(tmp_path / "broken", planted=True, rank_3_unavailable=True)
+    for evidence in (ev.all_ranks_evidence(broken), _folder_view(broken)):
+        assert [(i["kind"], i["ranks"]) for i in evidence["run_incidents"]] == [("memory_imbalance", [2])]
+        check = evidence["kind_checks"]["memory_imbalance"]
+        assert (check["value"], check["reason"], check["ranks"]) == (
+            "unavailable", "no CUDA", {"checked": [0, 1, 2], "unavailable": [3]})
