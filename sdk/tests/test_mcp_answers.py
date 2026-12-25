@@ -266,19 +266,20 @@ def test_cli15_look_next_names_the_rank_the_incidents_numbers_are_from(store):  
     source = mcp_server.Source(store)
     found = mcp_server.get_incident(source, {"id": "grad_spike@40"})
     assert found["ranks"]["numbers_are_from_rank"] == 0
-    assert all(call["arguments"].get("rank") == 0 for call in found["look_next"])  # main: no rank
+    # The parts made by hand are empty, so the follow-up gives no call; its target names the rank.
+    assert found["look_next_target"]["rank"] == 0 and "look_next" not in found  # main: no rank
     # Asked for rank 1, which shows the incident: its own series.
     asked = mcp_server.get_incident(source, {"id": "grad_spike@40", "rank": 1})
-    assert all(call["arguments"].get("rank") == 1 for call in asked["look_next"])
+    assert asked["look_next_target"]["rank"] == 1
     # Rank 1 alone has the non-finite layer, and its numbers are rank 1's.
     alone = mcp_server.get_incident(source, {"id": "non_finite@55"})
-    assert all(call["arguments"].get("rank") == 1 for call in alone["look_next"])
+    assert alone["look_next_target"]["rank"] == 1
 
 
 def test_cli15_a_server_started_on_a_rank_folder_answers_get_incident_for_that_rank(store):  # noqa: F811
     found = mcp_server.get_incident(mcp_server.Source(store / "rank=1"), {"id": "grad_spike@40"})
     assert "rank 0's, not rank 1's" in found["ranks"]["note"]  # main: no note, as if no rank were asked
-    assert all(call["arguments"].get("rank") == 1 for call in found["look_next"])
+    assert found["look_next_target"]["rank"] == 1
 
 
 def test_cli15_on_a_capture_of_two_ranks_look_next_reads_the_rank_asked_for(tmp_path):

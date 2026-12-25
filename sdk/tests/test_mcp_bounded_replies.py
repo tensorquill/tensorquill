@@ -408,7 +408,10 @@ def test_a_private_path_with_a_space_in_it_is_cleaned_whole_and_a_sentence_keeps
     assert answer["incident"]["layers"] == ["https://bucket.s3.amazonaws.com/private/train-00001.parquet", "<redacted:private_path>",
                                            "<redacted:private_path>", ORDER]
     assert answer["where"]["layers"] == answer["incident"]["layers"]
-    assert "Documents" not in json.dumps([answer["incident"], answer["where"], answer["look_next"]])
+    # Saved evidence with no records beside it gives no follow-up call; the guidance and the target show no path.
+    assert "look_next" not in answer
+    assert "Documents" not in json.dumps([answer["incident"], answer["where"], answer["guidance"],
+                                          answer["look_next_target"]])
     reply, _ = ask(source, "get_series", {"name": PRIVATE})
     text = reply["result"]["content"][0]["text"]
     assert text == "no layer, parameter, router or scalar is named <redacted:private_path>"

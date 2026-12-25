@@ -33,6 +33,7 @@ from .mcp_render import (
     _kind_check_keys,
     _carry_blocks,
     _is_number,
+    _freshness,
 )
 from .mcp_incidents import DEFAULT_INCIDENTS
 
@@ -54,6 +55,11 @@ def get_all_ranks_status(source: Source, arguments: Mapping[str, Any]) -> dict[s
     answer: dict[str, Any] = {"source": opened["source"]}
     state = evidence.get("run_state")
     answer["run_state"] = state if isinstance(state, dict) else None
+    freshness, fresh_rows = _freshness(opened)
+    by_rank = {row["rank"]: row for row in fresh_rows or ()}
+    if fresh_rows is not None:
+        freshness["ranks_not_current"] = sum(1 for row in fresh_rows if row["current"] is not True)
+    answer["freshness"] = freshness
     answer["ranks"] = _rank_counts(evidence)
     by_state = evidence.get("ranks_by_state") if isinstance(evidence.get("ranks_by_state"), dict) else {}
     rows = {e.get("rank"): e for e in evidence.get("ranks") or () if isinstance(e, dict) and _is_number(e.get("rank"))}
@@ -85,6 +91,8 @@ def get_all_ranks_status(source: Source, arguments: Mapping[str, Any]) -> dict[s
         answer["rows_not_newer"] = _dropped_shown(not_newer)
     if rank is not None:
         answer["rank"] = _rank_entry(evidence, rank)
+        if rank in by_rank:
+            answer["rank"] = {**answer["rank"], "freshness": by_rank[rank]}
         mine = _rank_dropped(dropped, rank)
         if mine is not None:
             answer["rank"] = {**answer["rank"], "dropped_rows": mine}
@@ -110,7 +118,8 @@ def get_all_ranks_status(source: Source, arguments: Mapping[str, Any]) -> dict[s
                 else {}),
              **({"rows_not_newer": late["rows"],
                  **({"late_steps_confirmed": late["late_steps_confirmed"]} if "late_steps_confirmed" in late else {})}
-                if (late := _rank_dropped(not_newer, number)) is not None else {})}
+                if (late := _rank_dropped(not_newer, number)) is not None else {}),
+             **({"freshness": by_rank[number]} if number in by_rank else {})}
             for number, entry in sorted(rows.items(), key=lambda item: item[0] if isinstance(item[0], int) else -1)
         ]
     else:

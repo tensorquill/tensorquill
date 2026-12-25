@@ -400,6 +400,7 @@ def without_guidance(report):
     return {**report, "incidents": [{k: v for k, v in i.items() if k != "guidance"} for i in report["incidents"]]}
 
 def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
+    from tensorquill import evidence_guidance_common as _guide_common
     from tensorquill import judge, mcp_protocol
 
     r = four()
@@ -411,6 +412,11 @@ def test_large_references_leave_explicit_coverage_on_the_wire(tmp_path):
         result = json.loads(reply["result"]["content"][0]["text"])
         b = (result["incident"] if args else result["incidents"][0])["batch"]
         assert "references_limited" in b["incomplete"] and result["truncated"]
+        # The incident's guidance names the update's batch where it was found, as the report does, with each
+        # reference bounded as the guidance bounds every value it shows; nothing else carries one.
+        shown = result.pop("guidance", {}).get("location", {}).get("microbatch", {}).get("references", [])
+        assert len(shown) == (4 if args else 0)
+        assert all(len(ref["ref"]["ids"]) == _guide_common._LIST_LIMIT for ref in shown)
         assert "a" * 40 not in json.dumps(result)
         assert any(".batch.references" in note for note in result["truncated"])
         assert b["batch_hash"] == "v2:f68fa927b529f60f"

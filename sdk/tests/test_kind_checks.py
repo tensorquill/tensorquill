@@ -868,7 +868,11 @@ def three_ways(folder: Path, tmp_path: Path, **options) -> tuple[dict, str, dict
     status = mcp_server.get_all_ranks_status(mcp_server.Source(out), {})
     if not options:  # the tool on the folder makes its own look, with no options
         from_folder = mcp_server.get_all_ranks_status(mcp_server.Source(folder), {})
-        assert {k: v for k, v in status.items() if k != "source"} == {k: v for k, v in from_folder.items() if k != "source"}
+        # Only the folder says how far each rank's stored report reaches (`freshness`, and each rank's row).
+        for row in from_folder.get("per_rank") or ():
+            row.pop("freshness")
+        assert {k: v for k, v in status.items() if k not in ("source", "freshness")} == {
+            k: v for k, v in from_folder.items() if k not in ("source", "freshness")}
     assert status.get("summary") == ev.incident_summary(ours)
     return ours, ev.incident_summary(ours), status
 

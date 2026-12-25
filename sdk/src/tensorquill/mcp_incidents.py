@@ -13,6 +13,7 @@ Imports: the standard library and, of the package, `compact`, `evidence_common`,
 from __future__ import annotations
 
 import base64
+import copy
 import hashlib
 import json
 from typing import Any, Callable, Mapping
@@ -49,11 +50,16 @@ from .mcp_render import (
     _carry_blocks,
     _strict_number,
 )
-from .mcp_lookup import _parse_lookup, _looked_up, _NotIdentifiable, _delivery_id_hint
+from .mcp_lookup import _parse_lookup, _looked_up, _NotIdentifiable, _delivery_id_hint, _STALL_KINDS
+from .mcp_render import _freshness, _not_current_first
 
 
 DEFAULT_INCIDENTS = 50
 MAX_INCIDENTS = 200
+#: The most ranks' rows `list_incidents` gives in `freshness`, which rides every page.
+FRESHNESS_ROWS = 16
+#: How many steps on either side of an incident's step its follow-up reads.
+FOLLOW_STEPS = 20
 
 
 TOP_EXPERTS = 8
@@ -216,6 +222,16 @@ def list_incidents(source: Source, arguments: Mapping[str, Any],
     answer["run_state"] = state if isinstance(state, dict) else None
     if not isinstance(state, dict):
         answer["run_state_note"] = "this evidence file carries no run_state (it was written by an older version)"
+    freshness, rows = _freshness(opened)
+    if rows is not None:
+        if rank is not None:
+            freshness["ranks"] = [row for row in rows if row["rank"] == rank]
+        else:
+            freshness["ranks"] = _not_current_first(rows)[:FRESHNESS_ROWS]
+            if len(rows) > FRESHNESS_ROWS:
+                freshness["ranks_omitted"] = len(rows) - FRESHNESS_ROWS
+        freshness["ranks_not_current"] = sum(1 for row in rows if row["current"] is not True)
+    answer["freshness"] = freshness
     by_class: dict[str, list[Any]] = {}
     for entry in entries:
         kinds = by_class.setdefault(_class_of(entry["incident"]), [])
@@ -379,7 +395,196 @@ def _look_next(incident: Mapping[str, Any], rank: int | None = None) -> list[dic
     return calls
 
 
-def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]:
+def _window(step: int, first: int | None, last: int | None) -> dict[str, Any]:
+    """`FOLLOW_STEPS` steps on either side of `step`, cut at the attempt's first and last recorded step when they are
+    known and at step 0; each flag says that end of the attempt cut the window."""
+    low, high = step - FOLLOW_STEPS, step + FOLLOW_STEPS
+    return {"start": max(low if first is None else max(low, first), 0),
+            "end": high if last is None else min(high, last),
+            "cut_at_attempt_start": first is not None and low < first,
+            "cut_at_attempt_end": last is not None and high > last}
+
+
+def _follow_up(source: Source, entry: Mapping[str, Any], rank: int | None,
+               all_ranks: bool = False) -> tuple[list[dict[str, Any]], dict[str, Any] | None]:
+    """The calls that follow `entry`'s incident into its evidence, and where they read (`look_next_target`), or None
+    for an incident with no step of one rank.
+
+    A stall, and an incident of the run as a whole, is followed by `get_all_ranks_status` alone, on a source that has
+    an all-ranks status. Any other incident with a step is read on `rank` (the default rank when None), in the attempt
+    it names for that rank (`mcp_context._named_attempt`: a group's batch of that rank, else its own attempt, else its
+    batch's), else the attempt the run as it stands holds the step from. The target is `verified` only when the rank's
+    own rows (`Source.rank_records(..., history=True)`) show that attempt wrote one training row at the step; the
+    window is then cut at that attempt's first and last recorded step, also when the attempt wrote the step more than
+    once, which the reason says, since which writing holds the incident's row is not known. The calls are `get_step_context` at the step, only
+    when verified, then the `get_series` calls `_look_next` gives, each with the window, the rank and the attempt. When
+    the rows cannot be read at all (saved evidence with none beside it, a store without pyarrow, a rank with no
+    records) the reason says so and only a router's series the saved evidence holds samples of is given, as before:
+    every call given is one its tool accepts."""
+    from . import mcp_context as _context
+
+    incident = entry["incident"]
+    if entry.get("run_level") or incident.get("kind") in _STALL_KINDS:
+        return ([{"tool": "get_all_ranks_status", "arguments": {}}] if all_ranks else []), None
+    step = incident.get("step")
+    series = _look_next(incident, rank)
+    if type(step) is not int:
+        return series, None
+    named = _context._named_attempt(entry, rank) if rank is not None else (
+        incident.get("attempt") if type(incident.get("attempt")) is int else
+        (incident.get("batch") or {}).get("attempt") if type((incident.get("batch") or {}).get("attempt")) is int
+        else None)
+    history, reason, picked = None, None, rank
+    held = _context._held(source)
+    if held is None:
+        reason = f"the evidence file {source.path} has no records beside it"
+    elif rank is not None and rank not in held[2]:
+        reason = f"rank {rank} has no records in {held[1]}"
+    else:
+        try:
+            records = source.rank_records(rank, history=True)
+        except ToolError as error:
+            reason = str(error)
+        else:
+            if records is None:
+                reason = f"{source.path} has no records beside it"
+            else:
+                history = source.attempt_history(records[0])
+                picked = records[2]["rank"]
+    target: dict[str, Any] = {"rank": picked, "attempt": named, "step": step, "verified": False}
+    if history is None:
+        target.update(reason=reason, window=_window(step, None, None))
+        samples = {s.get("router") for s in _samples_of(source)}
+        return [call for call in series if call["arguments"].get("kind") == "router"
+                and call["arguments"].get("name") in samples], target
+    spans, rows = history["spans"], history["training"]
+
+    def written(attempt: Any) -> int:
+        return sum(1 for row in rows.get(attempt, ()) if int(row["step"]) == step)
+
+    if named is None:
+        standing = [span["attempt"] for span in spans if written(span["attempt"]) and not (
+            span.get("superseded_from_step") is not None and step >= span["superseded_from_step"])]
+        named = target["attempt"] = standing[-1] if standing else None
+    span = next((span for span in spans if span["attempt"] == named), None)
+    count = written(named) if span is not None else 0
+    if not count:
+        target["reason"] = (f"no attempt of rank {picked} holds step {step} in the run as it stands" if named is None
+                            else f"rank {picked} has no attempt {named}" if span is None
+                            else f"attempt {named} of rank {picked} wrote no training row at step {step}")
+        target["window"] = _window(step, None, None)
+    else:
+        target.update(verified=count == 1, occurrences_at_step=count, window=_window(step, span["first_step"],
+                                                                                       span["last_step"]))
+        if count > 1:
+            target["reason"] = (f"attempt {named} of rank {picked} wrote step {step} {count} times, and which writing"
+                                " holds the incident's row is not known: get_step_context with occurrence= reads each")
+        if span.get("superseded_from_step") is not None and step >= span["superseded_from_step"]:
+            target["rolled_back"] = True
+    calls = []
+    if target["verified"]:
+        calls.append({"tool": "get_step_context", "arguments": {"step": step, "rank": picked, "attempt": named}})
+    for call in series if span is not None else ():
+        arguments = {**call["arguments"], "start": target["window"]["start"], "end": target["window"]["end"]}
+        if named is not None:
+            arguments["attempt"] = named
+        calls.append({"tool": call["tool"], "arguments": arguments})
+    return calls, target
+
+
+def _samples_of(source: Source) -> list[Mapping[str, Any]]:
+    """The samples saved evidence holds, which a router's series reads without records; none for any other source."""
+    kind, where, _ = source.locate()
+    if kind != "evidence":
+        return []
+    return [s for s in source.document(where).get("samples") or () if isinstance(s, Mapping)]
+
+
+def _guidance(source: Source, opened: Mapping[str, Any], entry: Mapping[str, Any],
+              rank: int | None) -> tuple[dict[str, Any] | None, str | None]:
+    """The incident's guidance as `tensorquill report` gives it for the same source and the same reading, and a note
+    when no guidance can be given for that reading. The reading is the run, or the rank the answer is given for
+    (`rank`, a rank's lookup id or a store's rank folder as the path) when that rank shows the incident. The report is
+    the one `get_run_summary` reads and keeps (`mcp_summary._sealed`: a store's run or rank folder, a records file,
+    saved evidence), so the two tools build it once between them while no file of the folder changes, and a store's is
+    read once at each call. Saved evidence of every rank is reported whole, never for one rank, so an answer given for
+    one rank there has no guidance and says why. (A folder of records files is not read by this tool.) The report's incident is the one of the same kind at
+    the same step, the same number of times over among those of the reading. The guidance, the incident, the target
+    and the calls of one answer thus speak of one row."""
+    from . import mcp_summary as _summary_tool
+
+    kind, where, _ = source.locate()
+    group = entry.get("group")
+    narrowed = rank if group is not None and rank in (group.get("ranks") or ()) else None
+    if kind == "evidence" and opened["shape"] == "all_ranks" and rank is not None:
+        return None, (f"Saved evidence of every rank is reported whole, never for one rank, so no guidance is given"
+                      f" for rank {rank} here; get_incident with this id and no `rank` gives the guidance of the"
+                      " ranks that show it.")
+    if kind == "store":
+        made = lambda: _summary_tool._sealed(Source(where), narrowed)  # noqa: E731
+    else:
+        chosen = rank if rank is not None or kind != "capture" or "ranks_here" not in opened["source"] else (
+            opened["source"].get("rank"))
+        made = lambda: _summary_tool._sealed(source, chosen)  # noqa: E731
+    reading = [e for e in _entries(opened)
+               if narrowed is None or narrowed in ((e.get("group") or {}).get("ranks") or ())]
+    place = next((i for i, e in enumerate(reading) if e["id"] == entry["id"]), None)
+    if place is None:
+        return None, None
+    key = (entry["incident"].get("kind"), entry["incident"].get("step"))
+    times = sum(1 for e in reading[:place] if (e["incident"].get("kind"), e["incident"].get("step")) == key)
+    try:
+        report = made()
+    except Exception:  # noqa: BLE001  an answer without guidance rather than no answer
+        return None, None
+    found = [e["guidance"] for e in report.get("incidents") or () if (e.get("kind"), e.get("step")) == key]
+    return (copy.deepcopy(found[times]) if times < len(found) else None), None
+
+
+#: What an incident's guidance loses first, in this order, when the answer does not fit.
+_GUIDANCE_CUT = ("supporting_measurements", "hypotheses.items", "incomplete_evidence_notes")
+
+
+def _shed(source: Source, answer: dict[str, Any], fits: Callable[[dict[str, Any]], bool]) -> dict[str, Any]:
+    """A copy of `answer` whose guidance is cut until `fits` holds for it AS IT IS SENT (`mcp_context._as_sent`), in
+    stages: the supporting measurements from the end, then the hypotheses' items (their disclaimer stays), then the
+    notes on incomplete evidence, each stage keeping as much as fits (`mcp_context._least_cut`) and saying in
+    `truncated` how much it kept. The copy is deep, so nothing the source keeps is changed. What is left is cut by the
+    general rule of every reply (`mcp_protocol.fit`), which never cuts the guidance's other parts or the calls."""
+    from . import mcp_context as _context
+
+    if not isinstance(answer.get("guidance"), dict):
+        return answer
+    answer = copy.deepcopy(answer)
+    guidance = answer["guidance"]
+    notes: list[str] = []
+    answer["truncated"] = notes
+
+    def sent_fits() -> bool:
+        return fits(_context._as_sent(source, answer))
+
+    for path in _GUIDANCE_CUT:
+        parent, key = (guidance.get("hypotheses"), "items") if path == "hypotheses.items" else (guidance, path)
+        whole = parent.get(key) if isinstance(parent, dict) else None
+        if not isinstance(whole, list) or not whole or sent_fits():
+            continue
+        note = len(notes)
+
+        def keep(index: int, parent: dict = parent, key: str = key, whole: list = whole, path: str = path,
+                 note: int = note) -> None:
+            parent[key] = whole[:len(whole) - index]
+            del notes[note:]
+            if index:
+                notes.append(f"guidance.{path}: {len(whole) - index} of {len(whole)} items shown")
+
+        _context._least_cut(len(whole) + 1, keep, sent_fits)
+    if not notes:
+        del answer["truncated"]
+    return answer
+
+
+def get_incident(source: Source, arguments: Mapping[str, Any],
+                 fits: Callable[[dict[str, Any]], bool] = lambda _: True) -> dict[str, Any]:
     wanted = arguments.get("id")
     if not isinstance(wanted, str) or not wanted:
         raise ToolError("`id` is required: the id of an incident, as list_incidents gives it (for example grad_spike@310),"
@@ -480,7 +685,14 @@ def get_incident(source: Source, arguments: Mapping[str, Any]) -> dict[str, Any]
         sample = _sample_context(opened["evidence"], incident)
         if sample is not None:
             answer["sample"] = sample
-    calls = _look_next(incident, series_rank)
+    guidance, unsaid = _guidance(source, opened, entry, rank)
+    if guidance is not None:
+        answer["guidance"] = guidance
+    elif unsaid is not None:
+        answer["guidance_note"] = unsaid
+    calls, target = _follow_up(source, entry, series_rank, opened["shape"] == "all_ranks")
+    if target is not None:
+        answer["look_next_target"] = target
     if calls:
         answer["look_next"] = calls
-    return answer
+    return _shed(source, answer, fits)

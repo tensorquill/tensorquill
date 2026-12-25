@@ -431,7 +431,8 @@ def _flag(arguments: Mapping[str, Any], name: str) -> bool:
 
 def _not_judged(source: Source, rank: int, step: int) -> str | None:
     """The sentence for a step the incidents this answer read do not reach: a store's rank whose judged report stops
-    below the step or that has none, or saved evidence, which does not say through which step it judged; None for
+    below the step, that has none, or whose report is not current (the run's view gives none of its incidents), or
+    saved evidence, which does not say through which step it judged; None for
     evidence built from the records this answer read."""
     opened = source.open(rank)
     tail = " so this step's incidents are not known, and the empty list is not a finding that the step is clean."
@@ -443,6 +444,9 @@ def _not_judged(source: Source, rank: int, step: int) -> str | None:
         if step > through:
             return (f"No judged report of rank {rank} reaches step {step}: its report was judged through step {through},"
                     + tail)
+        if detection.get("judged") is not True:
+            return (f"Rank {rank}'s stored report is not current ({detection.get('state')}): none of its incidents is"
+                    " given as the run's," + tail)
         return None
     if source.locate()[0] == "evidence":
         return (f"The incidents here are those of the saved evidence {source.path}, which does not say through which"

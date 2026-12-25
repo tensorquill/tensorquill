@@ -28,7 +28,7 @@ from . import manifest as _manifest
 from .jsontext import loads as _json_loads
 from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
-from .mcp_incidents import list_incidents
+from .mcp_incidents import get_incident, list_incidents
 from .mcp_tools import TOOLS, _HANDLERS
 from .mcp_context import get_step_context
 from .mcp_expert_load import get_expert_load
@@ -71,7 +71,11 @@ _KEEP_LOOSE = {"entries": 1, "characters": 64, "items": 4}
 
 
 _IDENTITY = ("id", "kind", "class", "step")
-_HELD_AT_TOP = ("id", "look_next", "truncated", "pagination")
+_HELD_AT_TOP = ("id", "look_next", "look_next_target", "truncated", "pagination")
+#: The parts of an incident's guidance never cut: what it is, what was observed, where, when, the limits of the
+#: evidence, the next check and what cannot be concluded. The rest is cut by `get_incident` first.
+_GUIDANCE_HELD = ("guidance_version", "kind", "category", "class", "guidance_status", "observed", "location", "timing",
+                  "coverage_limits", "next_check", "cannot_conclude")
 _PER_RANK_KEPT = 16
 _NOT_CHECKED_KEPT = 8
 _NAMES_KEPT = 3
@@ -99,6 +103,10 @@ def _held(payload: dict[str, Any]) -> tuple[list[tuple[str, dict[str, Any]]], li
     if isinstance(incident, dict):
         whole.add(id(incident))
         fixed |= {(id(incident), key) for key in _IDENTITY}
+    guidance = payload.get("guidance")
+    if isinstance(guidance, dict):
+        whole.add(id(guidance))
+        fixed |= {(id(guidance), key) for key in _GUIDANCE_HELD}
     return incidents, limits, whole, fixed
 
 
@@ -160,14 +168,18 @@ def fit(payload: dict[str, Any], fits: Callable[[dict[str, Any]], bool],
 
     An incident's id, kind, class and step, the calls of `look_next`, an answer's `pagination` and the entries kept of
     what was not checked are never cut. When all of that is not enough, smaller maps and shorter strings outside them
-    are cut too (`_largest`'s `loose`), and a `ToolError` is raised when nothing is left to cut."""
+    are cut too (`_largest`'s `loose`), and a `ToolError` is raised when nothing is left to cut. `look_next_target` and
+    the parts of an incident's guidance `_GUIDANCE_HELD` names are never cut either, and the notes of what the tool cut
+    itself (`truncated` as given) come first in `truncated`."""
     if fits(payload):
         return payload
     payload = copy.deepcopy(payload)
     cut: dict[str, tuple[int, int, str]] = {}
+    before = list(payload.get("truncated") or ())
 
     def noted() -> dict[str, Any]:
-        return {**payload, "truncated": [f"{path}: {shown} of {total} {unit} shown" for path, (shown, total, unit) in cut.items()]}
+        return {**payload, "truncated": before + [f"{path}: {shown} of {total} {unit} shown"
+                                                  for path, (shown, total, unit) in cut.items()]}
 
     entries = [("incident", payload.get("incident"))]
     rank = payload.get("rank")
@@ -405,7 +417,7 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
 
         if handler is list_incidents:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
-        if handler is get_step_context:
+        if handler is get_step_context or handler is get_incident:
             return _tool_reply(request_id, _text(fitted(handler(source, arguments, fits))), False)
         if handler is get_expert_load:
             return _tool_reply(request_id, _text(fitted(handler(

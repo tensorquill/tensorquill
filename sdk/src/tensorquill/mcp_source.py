@@ -161,10 +161,23 @@ def _complete_lines(path: Path) -> tuple[list[dict[str, Any]], int]:
 
 
 def all_ranks_look(folder: str | Path) -> dict[str, Any]:
-    """One look at every rank of a run folder: the evidence the all-ranks watcher
-    (`python -m tensorquill <run folder> --rank all`) writes, returned and not written
-    (`evidence.all_ranks_evidence`). No part is opened and no detector runs."""
-    return all_ranks_evidence(folder)
+    """One look at every rank of a run folder: the all-ranks view (`store_look`'s `view`)."""
+    return store_look(folder)["view"]
+
+
+def store_look(folder: str | Path) -> dict[str, Any]:
+    """One look at every rank of a run folder, as `tensorquill report` reads it. For a run folder in a server's store,
+    `evidence_report_store._store_look`: each rank's stored report, order of attempts and newest part, with the
+    report's two rules applied (when the current ranks' reports were judged under different thresholds none of them
+    is current; a rank whose `attempts.json` cannot be read is not current), and the view built from that, so a rank
+    that is not current gives no finding as the run's in any tool; `unreadable`, `disagree` and `status` beside it are
+    what each rank's freshness is read from. For a folder of records files every rank writes to, the view
+    `all_ranks_evidence` gives, alone. No part is opened and no detector runs."""
+    if _ev_all_ranks._records_run(Path(folder)) is not None:
+        return {"view": all_ranks_evidence(folder)}
+    from . import evidence_report_store as _ev_store
+
+    return _ev_store._store_look(_ev_all_ranks._all_ranks_source(folder))
 
 
 _CALL = threading.local()
@@ -513,11 +526,15 @@ class Source:
                     f"{where} holds no rank=<n> folder and no watchdog.json: it is not a run folder in a"
                     " tensorquill-server store (runs/<run_id>), or nothing has been stored for the run yet."
                 )
-            evidence = all_ranks_look(where)
+            look = store_look(where)
+            evidence = look["view"]
             source["path"] = str(where)
             shape = "all_ranks"
         source["run_id"] = evidence.get("run_id")
-        return {"shape": shape, "evidence": _answered_from(evidence, keep), "source": source, "default_rank": own_rank}
+        opened = {"shape": shape, "evidence": _answered_from(evidence, keep), "source": source, "default_rank": own_rank}
+        if kind == "store" and "unreadable" in look:
+            opened["store"] = {key: look[key] for key in ("unreadable", "disagree", "status")}
+        return opened
 
 
 def records_folder_view(where: Path, keep: tuple[str, ...] = ()) -> dict[str, Any] | None:

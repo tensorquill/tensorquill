@@ -503,3 +503,41 @@ def _finite(value: Any) -> int | float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or _too_large(value) or not math.isfinite(value):
         return None
     return value
+
+
+#: The keys of a row of the report's `progress.ranks` that the tools leave out: the look's state and reason are the
+#: answer's own, and the report's revision, time and last known incidents are not.
+_ROW_LEFT_OUT = ("report_state", "report_reason")
+
+
+def _freshness(opened: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[str, Any]] | None]:
+    """How far the judgment of what `opened` holds reaches, as `tensorquill report` says it of the same source: the
+    run's block (the report's `progress.freshness`), and for a run folder in a store each rank's row (a row of the
+    report's `progress.ranks` without the look's state and reason, which the answer gives beside it), from the one
+    look `Source.open` read (`mcp_source.store_look`); None for any other source, which has no rows. A store's rows
+    are `evidence_report_store._freshness_rows` and its block `_run_freshness`; saved evidence's block is
+    `evidence_report._progress`, which says when the evidence does not tell how far its records reach (`stated`
+    false); a capture is judged here from every record read, so its block is current through its last training step,
+    as the report of a records file has it."""
+    from . import evidence_report as _ev_report
+    from . import evidence_report_store as _ev_store
+
+    evidence, store = opened["evidence"], opened.get("store")
+    if store is not None:
+        keep = sorted(e["rank"] for e in evidence.get("ranks") or () if isinstance(e, Mapping))
+        rows = _ev_store._freshness_rows(evidence, store["unreadable"], store["disagree"], keep)
+        return (_ev_store._run_freshness(rows, store["status"]),
+                [{key: value for key, value in row.items() if key not in _ROW_LEFT_OUT} for row in rows])
+    if opened["source"].get("kind") == "capture":
+        last = (opened["source"].get("steps") or {}).get("last")
+        if type(last) is int:
+            return {"stated": True, "current": True, "why": None, "judged_to_step": last, "records_to_step": last,
+                    "unjudged_steps": 0}, None
+        return {"stated": True, "current": False, "why": _ev_report._NO_TRAINING_ROW, "judged_to_step": None,
+                "records_to_step": None, "unjudged_steps": None}, None
+    return dict(_ev_report._progress(evidence)[0]["freshness"]), None
+
+
+def _not_current_first(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """`rows` with the ranks that are not current first, then the others, each part by rank."""
+    return sorted(rows, key=lambda row: (row["current"] is True, row["rank"]))

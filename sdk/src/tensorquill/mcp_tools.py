@@ -184,6 +184,11 @@ TOOLS: tuple[dict[str, Any], ...] = (
             + _NOT_NEWER_WORDS.format(where="rank.rows_not_newer", whose="that rank") +
             " For a local .jsonl file, `run_end` says whether its session closed it: any state but `closed` means not"
             " known to have finished (still running, killed or never closed look the same)."
+            " `freshness` gives how far the judgment reaches, as `tensorquill report` says it: for a run folder in a"
+            " store each rank's row, `current` only when its report was judged through its newest stored attempt and"
+            " step under the thresholds of the other current ranks, else `why` (those not current first, at most 16,"
+            " `ranks_omitted` the rest). Steps stored past `judged_place` are not judged, and nothing is said of them."
+            " get_incident gives an incident's full guidance."
             " `writers`, only when another process wrote the same run ID and rank at once in a file of its own beside"
             " it (`<run_id>.rank<N>.<pid>.jsonl`), names those files: this file is one of the rank's writers, not the"
             " rank's whole, whatever its run state says."
@@ -228,6 +233,15 @@ TOOLS: tuple[dict[str, Any], ...] = (
             + " By its kind it also carries the measurement that bears on it (`gradient_trend` for grad_spike,"
             " `update_trends` and `weight_jumps` for update_spike, `attention_trends` for the attention kinds): a"
             " description, never a finding."
+            " `guidance` is the incident's full guidance: what was observed, where (rank, attempt, step), when, the"
+            " limits of the evidence, hypotheses (never causes), one next check and what cannot be concluded. `look_next` starts with get_step_context at the incident's step when the attempt wrote it once,"
+            " then reads 20 steps on either side, each call with the incident's rank and attempt; `look_next_target`"
+            " says whether the step was found in the rank's records (`verified`, with `reason` when not), how many rows"
+            " the attempt wrote there, and whether the window was cut at the attempt's first or last step. A long reply"
+            " loses the guidance's supporting measurements, then its hypotheses, then its notes (`truncated` says so)"
+            " before anything else. The guidance is from the report get_run_summary gives: the first call of either on"
+            " a records file builds it once (about a minute for 200 MB) and later calls reuse it until a file changes."
+            " With `rank` on evidence of every rank there is no guidance; `guidance_note` says why."
         ),
         "inputSchema": {
             "type": "object",
@@ -350,6 +364,7 @@ TOOLS: tuple[dict[str, Any], ...] = (
                                       " `per_rank[].rows_not_newer` and `per_rank[].late_steps_confirmed`, and in the"
                                       " `rank` entry)") +
             " `rank` gives one rank's entry in full. On one rank's capture or evidence file this is an error that says so."
+            " `freshness` is as list_incidents describes it, with each rank's row in its entry."
             " Each judged rank's skipped updates and checkpoint tensors, as list_incidents describes them for one rank:"
             + _BY_RANK_WORDS + " " + _SKIPS_WORDS.replace("`skipped_updates`", "A rank's `skipped_updates`", 1)
             + _TENSORS_WORDS.replace(" `checkpoint_tensors`", " A rank's `checkpoint_tensors`", 1) + _KIND_KEYS_WORDS

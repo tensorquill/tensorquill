@@ -23,8 +23,7 @@ which rank the report and the list are of (the `rank` asked, else a store's rank
 run) and which list holds the run's own incidents (the store's run folder, also from a rank's folder). Of one rank, an
 incident of the run as a whole that the report holds and the rank's list does not is given apart
 (`run_incidents_apart`), paired with the run's own list, each with the get_incident call that finds it. When the
-report and the list do not pair otherwise (ranks judged under other thresholds, a source changed between the
-readings), the reply says so and the continuation starts the list as it is then from its beginning: an incident
+report and the list do not pair otherwise (the source changed between the two readings), the reply says so and the continuation starts the list as it is then from its beginning: an incident
 listed here may come again there, and every incident that list holds is reached. An incident of the run as a whole
 still has the list's id and its lookup there: apart for one rank, among the incidents listed for the whole run.
 
@@ -76,8 +75,8 @@ _RECORDS_FOLDER = (
     " server's store."
 )
 _FALLBACK = (
-    "The report and list_incidents do not list the same incidents (the source changed between the two readings, or"
-    " they read it by different rules), so this goes on from the start of the list as it is now: an incident listed"
+    "The report and list_incidents do not list the same incidents (the source changed between the two readings),"
+    " so this goes on from the start of the list as it is now: an incident listed"
     " here may come again there, and every incident the list holds is reached from there. An incident of the run as"
     " a whole has its id: listed here for the whole run, under `run_incidents_apart` for one rank."
 )

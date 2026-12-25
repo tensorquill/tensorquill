@@ -604,13 +604,18 @@ def test_a_fat_incident_and_a_long_list_are_cut_with_a_note_of_where(start, tmp_
     assert found["where"] == {"parameters": names[:12], "parameters_count": 5_000}
     kept = found["incident"]["parameters"]
     assert kept == names[:len(kept)] and 0 < len(kept) < 5_000 and found["incident"]["stalled"] == 5_000
-    assert found["truncated"] == [f"incident.parameters: {len(kept)} of 5000 items shown"]
+    assert found["truncated"][-1] == f"incident.parameters: {len(kept)} of 5000 items shown"
+    assert [note.split(":")[0] for note in found["truncated"][:-1]] == [
+        "guidance.supporting_measurements", "guidance.hypotheses.items", "guidance.incomplete_evidence_notes"]
     # A map of small maps, as replica drift lists its parameters, is cut the same way.
     drifted = client.call("get_incident", id="replica_drift@20")
     spreads = drifted["incident"]["parameters"]
     assert 100 < len(spreads) < 2_000 and list(spreads) == names[:len(spreads)]
     assert spreads[names[0]] == {"norm_spread": 0.25, "sum_spread": 0.5, "projection_spread": 0.125}
-    assert drifted["truncated"] == [f"incident.parameters: {len(spreads)} of 2000 entries shown"]
+    assert drifted["truncated"][-1] == f"incident.parameters: {len(spreads)} of 2000 entries shown"
+    assert [note.split(":")[0] for note in drifted["truncated"][:-1]] == [
+        "guidance.supporting_measurements", "guidance.hypotheses.items", "guidance.incomplete_evidence_notes"][
+        :len(drifted["truncated"]) - 1]
     assert drifted["where"] == {"parameters": names[:12], "parameters_count": 2_000}
     listed = client.call("list_incidents")
     assert listed["incident_count"] == 3_002 and listed["incidents_omitted"] == 2_952
@@ -698,7 +703,9 @@ def test_the_all_ranks_status_of_a_two_rank_run_folder(start, store):
     assert "rank 0's, not rank 1's" in client.call("get_incident", id="grad_spike@40", rank=1)["ranks"]["note"]
     assert "rank 0 is not among the ranks" in client.call("get_incident", id="non_finite@55", rank=0)["ranks"]["note"]
     # The follow-up call names the rank the numbers are from (CLI-15, lane V5, Nov 19, 2026).
-    assert found["incident"]["grad_norm"] == 9.0 and found["look_next"][0]["arguments"] == {"name": "blocks.1.weight", "kind": "parameter", "rank": 0}
+    # The parts made by hand are empty, so no call is given that their tools would refuse.
+    assert found["incident"]["grad_norm"] == 9.0 and found["look_next_target"]["rank"] == 0
+    assert found["look_next_target"]["verified"] is False and "look_next" not in found
     # The parts made by hand are empty: the error says the parts or pyarrow, and the server goes on.
     assert re.search("stored parts|pyarrow", client.error("get_series", name="blocks.1.weight", rank=1))
     assert client.request("ping")["result"] == {}
@@ -779,6 +786,10 @@ def test_the_one_look_is_the_evidence_the_all_ranks_watcher_writes(store, start,
     for tool, arguments in (("get_all_ranks_status", {}), ("list_incidents", {}), ("get_incident", {"id": "non_finite@55"})):
         a, b = from_file.call(tool, **arguments), from_store.call(tool, **arguments)
         assert a.pop("source")["kind"] == "all_ranks_evidence" and b.pop("source")["kind"] == "store"
+        # Only a store says how far each rank's stored report reaches (`freshness`, each rank's row).
+        a.pop("freshness", None), b.pop("freshness", None)
+        for row in b.get("per_rank") or ():
+            row.pop("freshness")
         assert a == b
 
 
@@ -1257,8 +1268,9 @@ def test_a_routing_entropy_collapse_reads_through_the_tools_with_the_routers_sha
     listed = mcp_server.list_incidents(source, {})
     assert [(i["id"], i["where"]) for i in listed["incidents"]] == [("routing_entropy_collapse@10", {"router": "r"})]
     answer = mcp_server.get_incident(source, {"id": "routing_entropy_collapse@10"})
-    assert answer["look_next"][0]["arguments"] == {"name": "r", "kind": "router", "stat": "token_entropy_share",
-                                                   "rank": 0}
+    assert answer["look_next"][0] == {"tool": "get_step_context", "arguments": {"step": 10, "rank": 0, "attempt": 1}}
+    assert answer["look_next"][1]["arguments"] == {"name": "r", "kind": "router", "stat": "token_entropy_share",
+                                                   "rank": 0, "start": 0, "end": 14, "attempt": 1}
     assert [s["at"] for s in answer["scores"]] == ["incident", "routers: r"]
     series = mcp_server.get_series(source, {"name": "r", "stat": "token_entropy_share"})
     assert series["values"]["token_entropy_share"] == pytest.approx([0.8] * 10 + [0.3] * 5, rel=1e-5)

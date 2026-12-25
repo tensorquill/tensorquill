@@ -974,7 +974,9 @@ def test_a_store_the_server_wrote_gives_the_file_s_facts_where_it_keeps_them_and
     assert (judged["incidents_at_step"], judged["incidents_note"]) == ([], (
         "No judged report of rank 0 reaches step 12480: its report was judged through step 12470, so this step's"
         " incidents are not known, and the empty list is not a finding that the step is clean."))
-    assert "incidents_note" not in _context(mcp_server.Source(run), step=12470)
+    assert _context(mcp_server.Source(run), step=12470)["incidents_note"] == (
+        "Rank 0's stored report is not current (behind): none of its incidents is given as the run's, so this step's"
+        " incidents are not known, and the empty list is not a finding that the step is clean.")
     assert _context(stored, step=12480, attempt=FIRST)["location"]["rolled_back"] is True
     assert _refused(stored, step=12480, occurrence=2) == (
         f"attempt {SECOND} of rank 0 holds 1 training row at step 12480, so it has no occurrence 2: occurrences are"

@@ -13656,7 +13656,8 @@
       "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
       "tests/test_nf4_lora.py::test_the_plain_loop_and_the_accelerate_integration_observe_the_stand_in_base_alike",
       "tests/test_rank_file_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_report_sections",
-      "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections"
+      "tests/test_selected_run_report.py::test_the_plain_loop_and_the_trainer_twin_give_the_same_folder_report_sections",
+      "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -18121,7 +18122,6 @@
       "tests/test_mcp_run_summary.py::test_a_store_is_read_at_every_call",
       "tests/test_mcp_run_summary.py::test_compact_entries_carry_guidance_available_and_the_lists_own_ids",
       "tests/test_mcp_run_summary.py::test_every_fallback_still_gives_the_run_s_incident_apart_with_its_lookup[changed between the readings]",
-      "tests/test_mcp_run_summary.py::test_every_fallback_still_gives_the_run_s_incident_apart_with_its_lookup[other thresholds]",
       "tests/test_mcp_run_summary.py::test_every_part_the_reply_carries_is_the_json_the_command_writes[compact]",
       "tests/test_mcp_run_summary.py::test_every_part_the_reply_carries_is_the_json_the_command_writes[evidence]",
       "tests/test_mcp_run_summary.py::test_every_part_the_reply_carries_is_the_json_the_command_writes[rank_folder]",
@@ -18130,7 +18130,6 @@
       "tests/test_mcp_run_summary.py::test_every_part_the_reply_carries_is_the_json_the_command_writes[store_rank]",
       "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[hand]",
       "tests/test_mcp_run_summary.py::test_one_rank_of_two_carries_the_single_rank_sentence",
-      "tests/test_mcp_run_summary.py::test_ranks_judged_under_other_thresholds_go_on_from_the_lists_start",
       "tests/test_mcp_run_summary.py::test_several_ranks_without_rank_and_rank_on_evidence_of_every_rank_are_refused_naming_rank",
       "tests/test_mcp_run_summary.py::test_the_configuration_is_counted_unless_asked_and_never_shows_a_secret",
       "tests/test_mcp_run_summary.py::test_the_configuration_s_counts_are_the_keys_the_report_holds_and_its_own_omitted[10,005 keys]",
@@ -18182,7 +18181,50 @@
       "tests/test_selected_run_report.py::test_each_incident_of_a_folder_of_two_ranks_carries_its_proven_tier_and_the_judge_s_sentence",
       "tests/test_single_run_report.py::test_an_incident_s_own_proven_and_sentence_are_kept_and_the_others_are_made_from_its_cleaned_names",
       "tests/test_single_run_report.py::test_an_incident_whose_sentence_cannot_be_made_says_so_in_the_markdown",
-      "tests/test_single_run_report.py::test_each_incident_of_saved_evidence_carries_its_proven_tier_and_the_judge_s_sentence"
+      "tests/test_single_run_report.py::test_each_incident_of_saved_evidence_carries_its_proven_tier_and_the_judge_s_sentence",
+      "tests/test_mcp_incident_followup.py::test_a_list_id_and_its_lookup_id_give_the_same_guidance_target_and_calls",
+      "tests/test_mcp_incident_followup.py::test_a_long_reply_loses_the_guidance_s_detail_first_and_keeps_the_seven_whole[256]",
+      "tests/test_mcp_incident_followup.py::test_a_long_reply_loses_the_guidance_s_detail_first_and_keeps_the_seven_whole[512]",
+      "tests/test_mcp_incident_followup.py::test_a_member_of_a_group_is_followed_on_its_own_attempt",
+      "tests/test_mcp_incident_followup.py::test_a_missing_peer_is_a_rank_not_current_and_the_run_is_not_said_current",
+      "tests/test_mcp_incident_followup.py::test_a_records_folder_is_refused_and_its_rank_s_file_gives_that_rank_s_report",
+      "tests/test_mcp_incident_followup.py::test_a_signed_source_label_reaches_neither_the_guidance_nor_the_reply",
+      "tests/test_mcp_incident_followup.py::test_a_stall_of_the_run_has_the_all_ranks_status_as_its_one_call",
+      "tests/test_mcp_incident_followup.py::test_a_step_its_attempt_wrote_twice_is_not_verified_and_says_why",
+      "tests/test_mcp_incident_followup.py::test_a_store_is_read_once_with_the_report_s_rules_by_every_tool[thresholds_changed]",
+      "tests/test_mcp_incident_followup.py::test_a_store_is_read_once_with_the_report_s_rules_by_every_tool[unreadable_order]",
+      "tests/test_mcp_incident_followup.py::test_a_window_at_an_attempt_s_first_step_is_cut_there_and_reads_none_of_another_attempt",
+      "tests/test_mcp_incident_followup.py::test_a_window_near_step_0_is_cut_at_0_without_saying_an_attempt_cut_it",
+      "tests/test_mcp_incident_followup.py::test_an_attempt_that_did_not_write_the_step_is_not_verified_and_gets_no_step_context",
+      "tests/test_mcp_incident_followup.py::test_an_incident_of_the_rolled_back_attempt_at_an_equal_step_is_followed_to_its_own_row",
+      "tests/test_mcp_incident_followup.py::test_an_old_stall_keeps_its_answer_with_no_guidance_and_no_calls",
+      "tests/test_mcp_incident_followup.py::test_an_unjudged_suffix_is_never_said_clean",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[current]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[earlier_attempt_by_status]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[equal_step_two_attempts]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[judged_behind]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[missing_report]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[no_order_file]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[stopped_rank]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[thresholds_changed]",
+      "tests/test_mcp_incident_followup.py::test_each_rank_s_freshness_is_the_report_s_own_in_both_tools[unreadable_order]",
+      "tests/test_mcp_incident_followup.py::test_each_stage_fits_the_reply_as_sent_and_works_on_its_own_copy",
+      "tests/test_mcp_incident_followup.py::test_every_guidance_of_a_records_file_and_of_saved_evidence_is_the_report_s",
+      "tests/test_mcp_incident_followup.py::test_freshness_of_saved_evidence_and_of_a_capture_is_the_report_s",
+      "tests/test_mcp_incident_followup.py::test_saved_evidence_of_every_rank_read_for_one_rank_gives_no_guidance_and_says_why",
+      "tests/test_mcp_incident_followup.py::test_saved_evidence_with_no_records_beside_it_gives_only_calls_its_tools_accept",
+      "tests/test_mcp_incident_followup.py::test_the_continuation_carries_the_freshness_block_on_every_page_and_every_id_once[256]",
+      "tests/test_mcp_incident_followup.py::test_the_continuation_carries_the_freshness_block_on_every_page_and_every_id_once[512]",
+      "tests/test_mcp_incident_followup.py::test_the_cut_changes_nothing_kept_and_the_same_call_gives_the_same_bytes",
+      "tests/test_mcp_incident_followup.py::test_the_detector_s_own_incident_is_followed_to_the_attempt_that_holds_its_step",
+      "tests/test_mcp_incident_followup.py::test_the_general_rule_never_cuts_what_the_guidance_holds",
+      "tests/test_mcp_incident_followup.py::test_the_list_s_entries_hold_no_guidance_and_no_new_key",
+      "tests/test_mcp_incident_followup.py::test_the_report_is_built_once_for_both_tools_whichever_asks_first[get_incident]",
+      "tests/test_mcp_incident_followup.py::test_the_report_is_built_once_for_both_tools_whichever_asks_first[get_run_summary]",
+      "tests/test_mcp_incident_followup.py::test_twenty_ranks_list_those_not_current_first_and_at_most_sixteen_rows",
+      "tests/test_mcp_incident_followup.py::test_two_incidents_of_one_kind_at_one_step_each_follow_their_own_names",
+      "tests/test_mcp_incident_followup.py::test_two_incidents_of_one_kind_at_one_step_each_get_their_own_entry_s_guidance",
+      "tests/test_mcp_run_summary.py::test_ranks_judged_under_other_thresholds_are_one_sequence_and_named_by_both_tools"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -19039,7 +19081,14 @@
       "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]",
       "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]",
       "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
-      "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident"
+      "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident",
+      "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[0]",
+      "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[None]",
+      "tests/test_mcp_incident_followup.py::test_every_guidance_of_a_judged_store_is_the_report_s_for_the_run_and_for_each_rank",
+      "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[folder]",
+      "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
+      "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
+      "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote"
     ]
   },
   "exceptions": [
@@ -19057,7 +19106,8 @@
       "reason": "Lightning is not installed",
       "ids": [
         "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
-        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
+        "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike"
       ]
     },
     {
@@ -21256,7 +21306,14 @@
         "tests/test_mcp_step_context.py::test_a_store_the_server_wrote_gives_the_file_s_facts_where_it_keeps_them_and_no_second_write",
         "tests/test_mcp_step_context.py::test_over_stdio_a_store_the_server_wrote_and_the_records_give_the_same_step",
         "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[rank=1]",
-        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]"
+        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[0]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[None]",
+        "tests/test_mcp_incident_followup.py::test_every_guidance_of_a_judged_store_is_the_report_s_for_the_run_and_for_each_rank",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[folder]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
+        "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote"
       ]
     },
     {
@@ -21341,7 +21398,8 @@
       "reason": "Lightning is not installed",
       "ids": [
         "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
-        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
+        "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike"
       ]
     },
     {
@@ -23297,7 +23355,14 @@
         "tests/test_mcp_step_context.py::test_a_store_the_server_wrote_gives_the_file_s_facts_where_it_keeps_them_and_no_second_write",
         "tests/test_mcp_step_context.py::test_over_stdio_a_store_the_server_wrote_and_the_records_give_the_same_step",
         "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[rank=1]",
-        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]"
+        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[0]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[None]",
+        "tests/test_mcp_incident_followup.py::test_every_guidance_of_a_judged_store_is_the_report_s_for_the_run_and_for_each_rank",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[folder]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
+        "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote"
       ]
     },
     {
@@ -24777,7 +24842,14 @@
         "tests/test_mcp_step_context.py::test_a_store_the_server_wrote_gives_the_file_s_facts_where_it_keeps_them_and_no_second_write",
         "tests/test_mcp_step_context.py::test_over_stdio_a_store_the_server_wrote_and_the_records_give_the_same_step",
         "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[rank=1]",
-        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]"
+        "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[0]",
+        "tests/test_mcp_incident_followup.py::test_a_kind_with_no_batch_keeps_the_attempt_its_stored_report_gives_it[None]",
+        "tests/test_mcp_incident_followup.py::test_every_guidance_of_a_judged_store_is_the_report_s_for_the_run_and_for_each_rank",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[folder]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[lookup]",
+        "tests/test_mcp_incident_followup.py::test_one_rank_s_answer_carries_that_rank_s_guidance_and_its_own_batch[rank]",
+        "tests/test_mcp_incident_followup.py::test_the_calls_reach_their_rows_on_a_store_the_real_server_wrote"
       ]
     },
     {
@@ -24876,7 +24948,8 @@
       "reason": "Lightning is not installed",
       "ids": [
         "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
-        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report",
+        "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike"
       ]
     },
     {

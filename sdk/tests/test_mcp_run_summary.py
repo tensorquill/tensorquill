@@ -345,18 +345,31 @@ def test_a_rank_s_prefix_cut_goes_on_in_the_list_and_never_holds_the_runs_incide
     assert [e["id"] for e in page["incidents"]] == ["non_finite@40"] and page["pagination"]["has_more"] is False
 
 
-def test_ranks_judged_under_other_thresholds_go_on_from_the_lists_start(tmp_path, monkeypatch):
+def test_ranks_judged_under_other_thresholds_are_one_sequence_and_named_by_both_tools(tmp_path, monkeypatch):
+    """A store whose ranks were judged under other thresholds is read by the report's rules in both tools: no rank is
+    current, the summary and the list are one sequence, and each says of those ranks what the report says."""
     no_pyarrow(monkeypatch)
-    run = status_store(tmp_path, incident_of_the_run=False, thresholds={"overload_threshold": 7.5})
+    run = status_store(tmp_path, thresholds={"overload_threshold": 7.5})
     source = mcp_server.Source(run)
     reply = sent(source)
-    total = listed(source)["incident_count"]
-    assert reply["incidents_sequence"] == {"matches_list_incidents": False, "listed_now": total}
-    go = reply["incidents_continuation"]
-    assert go["offset"] == 0 and go["cursor"] is None
-    page = listed(source, **go["next_call"]["arguments"])
-    assert len({e["id"] for e in page["incidents"]}) == total
-    assert "may come again" in reply["incidents_continuation"]["note"] and "every incident the list holds is reached" in reply["incidents_continuation"]["note"]
+    page = listed(source)
+    assert reply["incidents_sequence"] == {"matches_list_incidents": True, "listed_now": page["incident_count"]}
+    assert [e["id"] for e in reply["incidents"]] == [e["id"] for e in page["incidents"]] == ["job_stalled"]
+    first = mcp_summary.get_run_summary(source, {}, lambda payload: not payload["incidents"])
+    go = first["incidents_continuation"]
+    assert go["offset"] == 0 and listed(source, **go["next_call"]["arguments"])["incidents"][0]["id"] == "job_stalled"
+    report = cli_json(monkeypatch, tmp_path, run)
+    said = report["progress"]["ranks"]
+    assert [(r["rank"], r["why"], r["report_state"]) for r in said] == [(0, "thresholds_changed", "other_thresholds"),
+                                                                        (1, "thresholds_changed", "other_thresholds")]
+    assert "different thresholds" in said[0]["report_reason"]
+    assert [{k: v for k, v in r.items() if k not in ("judge_revision", "report_written_at_utc", "last_known")}
+            for r in reply["progress"]["ranks"]] == [
+        {k: v for k, v in r.items() if k not in ("judge_revision", "report_written_at_utc", "last_known")} for r in said]
+    assert all(f"rank {n} is not current (thresholds_changed)" in reply["incidents_note"] for n in (0, 1))
+    left = ("report_state", "report_reason", "judge_revision", "report_written_at_utc", "last_known")
+    assert page["freshness"]["ranks"] == [{k: v for k, v in r.items() if k not in left} for r in said]
+    assert page["freshness"]["ranks_not_current"] == 2 and page["ranks"]["unknown"] == {"count": 2, "ranks": "0-1"}
 
 
 # --- acceptance 3 and the failure cases ----------------------------------------------------------------------------
@@ -781,18 +794,17 @@ def test_a_rank_s_own_folder_gives_what_the_run_folder_with_rank_gives(tmp_path,
     assert len(seen) == len(set(seen)) and len(seen) + 1 == mine["incident_count"]
 
 
-@pytest.mark.parametrize("fallback", ["other thresholds", "changed between the readings"])
+@pytest.mark.parametrize("fallback", ["changed between the readings"])
 def test_every_fallback_still_gives_the_run_s_incident_apart_with_its_lookup(tmp_path, monkeypatch, fallback):
     no_pyarrow(monkeypatch)
-    run = status_store(tmp_path, thresholds={"overload_threshold": 7.5} if fallback == "other thresholds" else None)
+    run = status_store(tmp_path)
     source = mcp_server.Source(run)
-    if fallback == "changed between the readings":
-        real = mcp_summary._sequence
+    real = mcp_summary._sequence
 
-        def changed(source, rank):
-            entries, pagination, _ = real(source, rank)
-            return entries, pagination, rank is not None
-        monkeypatch.setattr(mcp_summary, "_sequence", changed)
+    def changed(source, rank):
+        entries, pagination, _ = real(source, rank)
+        return entries, pagination, rank is not None
+    monkeypatch.setattr(mcp_summary, "_sequence", changed)
     reply = mcp_summary.get_run_summary(source, {"rank": 1}, lambda payload: len(payload["incidents"]) <= 1)
     assert reply["incidents_sequence"]["matches_list_incidents"] is False
     apart = reply["run_incidents_apart"]
@@ -879,9 +891,25 @@ def test_every_part_the_reply_carries_is_the_json_the_command_writes(tmp_path, m
 
 def test_the_whole_run_in_a_fallback_lists_the_run_s_incident_with_its_id(tmp_path, monkeypatch):
     no_pyarrow(monkeypatch)
-    source = mcp_server.Source(status_store(tmp_path, thresholds={"overload_threshold": 7.5}))
+    source = mcp_server.Source(status_store(tmp_path))
+    real = mcp_summary._sequence
+
+    def changed(source, rank):
+        entries, pagination, _ = real(source, rank)
+        return entries, pagination, True
+    monkeypatch.setattr(mcp_summary, "_sequence", changed)
     reply = sent(source)
     assert reply["incidents_sequence"]["matches_list_incidents"] is False and reply["run_incidents_apart"] is None
     [stall] = [e for e in reply["incidents"] if e["kind"] == "job_stalled"]
     assert stall["get_incident"] == {"id": stall["id"]} and detail(source, **stall["get_incident"])["kind"] == "job_stalled"
     assert reply["incidents_returned"] + reply["incidents_omitted"] == reply["incident_count"]
+    go = reply["incidents_continuation"]
+    assert go["offset"] == 0 and go["cursor"] is None and go["remaining"] == reply["incidents_sequence"]["listed_now"]
+    assert "may come again" in go["note"] and "every incident the list holds is reached" in go["note"]
+    page = listed(source, **go["next_call"]["arguments"])
+    walked = [e["id"] for e in page["incidents"]]
+    while page["pagination"]["has_more"]:
+        page = listed(source, cursor=page["pagination"]["next_cursor"])
+        walked += [e["id"] for e in page["incidents"]]
+    whole = listed(source, order="priority", limit=200)
+    assert walked == [e["id"] for e in whole["incidents"]] and len(walked) == whole["incident_count"] > 1

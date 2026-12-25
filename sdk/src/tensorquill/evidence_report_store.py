@@ -136,6 +136,47 @@ def _rank_freshness(state: str, judged: Mapping[str, Any] | None, stored: Mappin
     return out
 
 
+def _freshness_rows(view: Mapping[str, Any], unreadable: Any, disagree: bool, keep: list[int]) -> list[dict[str, Any]]:
+    """Each rank of `keep` that the view holds, with its freshness (`_rank_freshness`, from its look's state and its
+    judged and stored places), its look's state and reason and its order of attempts: the start of a row of the
+    report's `progress.ranks`, and the row the MCP server's tools give (`mcp_render._freshness`)."""
+    entries = {e["rank"]: e for e in view["ranks"]}
+    rows = []
+    for n in keep:
+        entry = entries.get(n)
+        if entry is None:
+            continue
+        d = entry["detection"]
+        judged = ({"attempt": d.get("report_attempt"), "step": d.get("report_last_step")}
+                  if "report_attempt" in d else None)
+        stored = ({"attempt": d.get("stored_attempt"), "step": d.get("stored_last_step")}
+                  if "stored_attempt" in d else None)
+        fresh = _rank_freshness(d["state"], judged, stored, order_unreadable=n in unreadable,
+                                thresholds_match=(not disagree) if judged is not None else None)
+        rows.append({"rank": n, **fresh, "report_state": d["state"], "report_reason": d.get("reason"),
+                     **({"attempt_order": d["attempt_order"]} if d.get("attempt_order") else {})})
+    return rows
+
+
+def _run_freshness(ranks: list[Mapping[str, Any]], status: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The run's freshness from its ranks' rows (`_freshness_rows`): current only when there is a rank and every rank
+    is current; otherwise the first of thresholds_changed, earlier_attempt, nothing_judged and records_newer that a
+    rank reads. With one rank, the steps it was judged and stored through and its unjudged steps."""
+    stale = [r["rank"] for r in ranks if not r["current"]]
+    run_why = None if ranks and not stale else next(
+        (w for w in ("thresholds_changed", "earlier_attempt", "nothing_judged", "records_newer")
+         if any(r["why"] == w for r in ranks)), "nothing_judged")
+    written = _ev_status.status_time_ms((status or {}).get("written_at_ms"))
+    freshness = {"stated": True, "current": run_why is None, "why": run_why,
+                 "status_written_at_utc": _utc(written / 1000) if written is not None else None,
+                 "unjudged_steps": None if run_why else 0, "judged_to_step": None, "records_to_step": None}
+    if len(ranks) == 1:
+        freshness.update(judged_to_step=(ranks[0]["judged_place"] or {}).get("step"),
+                         records_to_step=(ranks[0]["stored_place"] or {}).get("step"),
+                         unjudged_steps=ranks[0]["unjudged_steps"])
+    return freshness
+
+
 def _utc(seconds: float) -> str:
     return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(seconds))
 
@@ -168,12 +209,14 @@ def _stored_text(folder: Path, revision: Any) -> dict[str, Any] | None:
     return {"report": report, "written_at_utc": _utc(mtime)} if isinstance(report, dict) else None
 
 
-def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[str, Any]:
-    """One reading of the store: the looks of the all-ranks view with the report's two rules applied, the view built
-    from them, each rank's stored text, and with `recompute` each rank judged from its parts. With `rank` (one rank's
-    folder) the view is built from that rank's folder alone, and the texts and the judging are of that rank alone; the
-    view still reads the run's status whole, so its reasons and its own incidents stay whichever rank they name, and
-    the rule of thresholds still compares every current rank of the run."""
+def _store_look(run: Path, rank: int | None = None) -> dict[str, Any]:
+    """One look at a run folder of a store with the report's two rules applied: the run's status, each rank's folder
+    and look (`looks`, as read; `adjusted`, with the rules), the ranks whose `attempts.json` is there but cannot be
+    read (`unreadable`), whether the current ranks' reports were judged under different thresholds (`disagree`), and
+    the all-ranks view built from the adjusted looks. With `rank` (one rank's folder) the view is built from that
+    rank's folder alone; the status is still read whole and the rule of thresholds still compares every current rank of
+    the run. No part and no stored text is read, and nothing is judged: this is the reading of the report's default
+    path and of the MCP server's tools alike (`mcp_source.all_ranks_look`)."""
     status = _ev_status.read_status_once(_ev_all_ranks._all_ranks_status_file(run, None))
     folders, looks, _ = _ev_all_ranks._look_at_ranks(run, status, {}, {}, _ev_status.REPORT_GRACE_SECONDS)
     unreadable = {n for n, look in looks.items() if n in folders and look.get("stored_order") is None
@@ -197,9 +240,19 @@ def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[st
         adjusted = {n: look for n, look in adjusted.items() if n == rank}
     other = {"traincheck": None, "flight_recorder": None, "flight_recorder_prefix": None}
     view = _ev_all_ranks._all_ranks_whole(run, folders, adjusted, status, _ev_status._status_age(status), other)
+    return {"view": view, "status": status, "looks": looks, "adjusted": adjusted, "unreadable": unreadable,
+            "disagree": disagree, "folders": folders}
+
+
+def _one_reading(run: Path, recompute: bool, rank: int | None = None) -> dict[str, Any]:
+    """One reading of the store: the look of `_store_look` (the view built from the looks with the report's two
+    rules applied), each rank's stored text, and with `recompute` each rank judged from its parts. With `rank` (one
+    rank's folder) the texts and the judging are of that rank alone."""
+    look = _store_look(run, rank)
+    looks, folders = look["looks"], look["folders"]
     texts = {n: _stored_text(folders[n], looks[n].get("revision")) for n in looks if n in folders}
-    reading = {"view": view, "status": status, "looks": adjusted, "texts": texts, "unreadable": unreadable,
-               "disagree": disagree, "folders": folders}
+    reading = {"view": look["view"], "status": look["status"], "looks": look["adjusted"], "texts": texts,
+               "unreadable": look["unreadable"], "disagree": look["disagree"], "folders": folders}
     if recompute:
         reading["recomputed"] = {n: _recompute_rank(n, folders[n]) for n in sorted(folders)}
     return reading
@@ -314,33 +367,22 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     manifest = _manifest.find_manifest(run)
     entries = {e["rank"]: e for e in view["ranks"]}
     keep = sorted(entries) if rank is None else [rank]
-    ranks = []
-    for n in keep:
-        entry = entries.get(n)
-        if entry is None:
-            continue
-        d = entry["detection"]
-        judged = ({"attempt": d.get("report_attempt"), "step": d.get("report_last_step")}
-                  if "report_attempt" in d else None)
-        stored = ({"attempt": d.get("stored_attempt"), "step": d.get("stored_last_step")}
-                  if "stored_attempt" in d else None)
+    ranks = _freshness_rows(view, reading["unreadable"], reading["disagree"], keep)
+    for item in ranks:
+        n, fresh = item["rank"], item
+        d = entries[n]["detection"]
+        judged = {"attempt": d.get("report_attempt"), "step": d.get("report_last_step")} if "report_attempt" in d else None
         text = texts.get(n)
-        has_report = judged is not None
-        fresh = _rank_freshness(d["state"], judged, stored, order_unreadable=n in reading["unreadable"],
-                                thresholds_match=(not reading["disagree"]) if has_report else None)
         report = (text or {}).get("report") or {}
         revision = report.get("judge_revision")
-        item = {"rank": n, **fresh, "report_state": d["state"], "report_reason": d.get("reason"),
-                **({"attempt_order": d["attempt_order"]} if d.get("attempt_order") else {}),
-                "judge_revision": revision if _ev_records._whole_attempt(revision) is not None else None,
-                "report_written_at_utc": (text or {}).get("written_at_utc")}
+        item.update({"judge_revision": revision if _ev_records._whole_attempt(revision) is not None else None,
+                     "report_written_at_utc": (text or {}).get("written_at_utc")})
         if not fresh["current"] and fresh["judged_place"] is not None:
             item["last_known"] = {"attempt": judged["attempt"], "through_step": judged["step"],
                                   "report_written_at_utc": (text or {}).get("written_at_utc"),
                                   "incidents": [{"kind": i.get("kind"), "step": i.get("step"),
                                                  "attempt": i.get("attempt"), "class": i.get("class")}
                                                 for i in report.get("incidents") or () if isinstance(i, Mapping)]}
-        ranks.append(item)
     stale = [r["rank"] for r in ranks if not r["current"]]
     scope: dict[str, Any] = {"ranks_stale_or_unjudged": stale}
     if rank is not None:
@@ -382,14 +424,7 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     evidence.pop("freshness", None)
     evidence["run_state"] = _behind_not_unjudged(evidence.get("run_state"), ranks)
     scope["ranks_missing"] = [r["rank"] for r in ranks if r["report_state"] == "nothing_stored"]
-    run_why = None if ranks and not stale else next(
-        (w for w in ("thresholds_changed", "earlier_attempt", "nothing_judged", "records_newer")
-         if any(r["why"] == w for r in ranks)), "nothing_judged")
-    status = reading["status"] or {}
-    written = _ev_status.status_time_ms(status.get("written_at_ms"))
-    freshness = {"stated": True, "current": run_why is None, "why": run_why,
-                 "status_written_at_utc": _utc(written / 1000) if written is not None else None,
-                 "unjudged_steps": None if run_why else 0, "judged_to_step": None, "records_to_step": None}
+    freshness = _run_freshness(ranks, reading["status"])
     nowhere = {"attempt": None, "step": None}
     progress = {"freshness": freshness, "ranks": ranks, "stored_place": dict(nowhere), "judged_place": dict(nowhere),
                 "compute_at_risk": {"available": False, "label": "at risk", "reason": (
@@ -398,8 +433,6 @@ def _document(run: Path, rank: int | None, reading: Mapping[str, Any], generated
     if len(ranks) == 1:
         progress["stored_place"] = dict(ranks[0]["stored_place"] or nowhere)
         progress["judged_place"] = dict(ranks[0]["judged_place"] or nowhere)
-        freshness.update(judged_to_step=progress["judged_place"]["step"],
-                         records_to_step=progress["stored_place"]["step"], unjudged_steps=ranks[0]["unjudged_steps"])
     store = {"source_kind": _ev_report._STORE_SOURCE, "progress": progress, "scope": scope,
              "attempts": _attempts_of(reading, keep), "checks": _next_checks(ranks), "limitations": _limitations(),
              "unsaid": _unjudged(ranks), "judged_in": "in the server's stored reports of the current ranks",

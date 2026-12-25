@@ -113,10 +113,15 @@ def _same(shown: dict, held: dict) -> None:
 
 
 def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
+    """The seven tools before it are as they were: whole, but for the descriptions of list_incidents, get_incident and
+    get_all_ranks_status, which have since said their `freshness`, `guidance` and follow-up calls."""
     tools = list(mcp_server.TOOLS)
     assert [tool["name"] for tool in tools][7] == TOOL and len(tools) == 9
-    first = json.dumps(tools[:7], sort_keys=True).encode()
-    assert hashlib.sha256(first).hexdigest() == "0194a93605b136707ef1f6cea07d01136013fec3c007aebf31b43858131a5aa3"
+    described = ("list_incidents", "get_incident", "get_all_ranks_status")
+    first = json.dumps([tool for tool in tools[:7] if tool["name"] not in described], sort_keys=True).encode()
+    assert hashlib.sha256(first).hexdigest() == "841507bfb4f16671e21859800fb5c5b228b28f0b1e60e1f5fe90a852fd53a503"
+    bare = json.dumps([{k: v for k, v in tool.items() if k != "description"} for tool in tools[:7]], sort_keys=True)
+    assert hashlib.sha256(bare.encode()).hexdigest() == "4c90d9b42e094c37b657dfe9ae1d12ff5741408e3124da6f5d67deaaeb5a2152"
     entry = tools[7]
     schema = entry["inputSchema"]
     assert list(schema["properties"]) == ["rank", "all_ranks", "router", "limit", "cursor"]
@@ -130,13 +135,19 @@ def test_the_tool_is_listed_after_the_seven_as_they_were_within_2400_bytes():
 
 def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
     """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
-    name every tool, may differ: every other reply hashes as it did, the instructions are the earlier ones and one
-    sentence (and the ninth tool's after it), and `call_tool` still gives each reply; the tool's own requests come after
-    them, and the ninth tool's after those."""
+    name every tool, may differ: every other reply hashes as it did, but for the keys list_incidents and get_incident
+    have since given (requests 3 and 4: `freshness`; `guidance`, `look_next_target` and `look_next`), the
+    instructions are the earlier ones and one sentence (and the ninth tool's after it), and `call_tool` still gives
+    each reply; the tool's own requests come after them, and the ninth tool's after those."""
     replies = {reply["id"]: reply for reply in WIRE["replies"]}
-    kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 10)]
+    kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 3, 4, 10)]
     held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
-    assert held == "ad3c7c34c1eef7713c6d0a4a423ab13d51161c373f2adb58cc8934eb279e8513"
+    assert held == "4b54681fd876f5a782abb7f44ff69110da24a2530ab129885eb735c4dadc342b"
+    added = ("freshness", "guidance", "look_next_target", "look_next")
+    bare = [{k: v for k, v in json.loads(replies[n]["result"]["content"][0]["text"]).items() if k not in added}
+            for n in (3, 4)]
+    assert hashlib.sha256(json.dumps(bare, sort_keys=True).encode()).hexdigest() == (
+        "090a0137eefa64ed62215ff231c8588597a5d6b5304c0d61f91cc7ac76759691")
     hello = json.loads(json.dumps(replies[1]))
     words = hello["result"].pop("instructions")
     assert hashlib.sha256(json.dumps(hello, sort_keys=True).encode()).hexdigest() == (
