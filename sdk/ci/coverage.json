@@ -13651,7 +13651,8 @@
       "tests/test_unsloth_recipe.py::test_stand_in_optimized_path_is_shown_by_what_ran_in_every_microbatch",
       "tests/test_unsloth_recipe.py::test_stand_in_trace_whose_patch_was_taken_out_is_rejected_though_its_losses_agree",
       "tests/test_unsloth_recipe.py::test_stand_in_updates_numbered_with_a_repeat_or_a_gap_are_refused",
-      "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth"
+      "tests/test_unsloth_recipe.py::test_the_driver_refuses_when_the_callback_module_was_imported_before_unsloth",
+      "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
     ],
     "extras server": [
       "tests/test_trl_sft_lora.py::test_tensorquill_import_without_sft_packages",
@@ -16873,7 +16874,85 @@
       "tests/test_unsloth_recipe.py::test_the_driver_refuses_a_break_while_unsloth_is_told_to_keep_its_fused_kernels",
       "tests/test_unsloth_recipe.py::test_the_driver_stops_naming_unsloth_when_it_is_missing",
       "tests/test_provenance.py::test_comparing_runs_opened_from_evidence_files_does_not_call_their_datasets_not_configured",
-      "tests/test_provenance.py::test_setup_from_saved_evidence_says_its_step_facts_are_not_in_it_not_that_they_were_not_configured"
+      "tests/test_provenance.py::test_setup_from_saved_evidence_says_its_step_facts_are_not_in_it_not_that_they_were_not_configured",
+      "tests/test_single_run_report.py::test_a_changed_number_or_identifier_in_the_markdown_fails_verification",
+      "tests/test_single_run_report.py::test_a_lower_bound_is_carried_unchanged_and_the_report_prints_no_count_of_its_own",
+      "tests/test_single_run_report.py::test_a_part_of_another_shape_than_the_writer_gives_is_refused_by_name",
+      "tests/test_single_run_report.py::test_a_report_verifies_and_both_identifiers_are_outside_the_hashed_bytes",
+      "tests/test_single_run_report.py::test_a_stale_saved_judgment_claims_nothing_after_the_judged_step",
+      "tests/test_single_run_report.py::test_an_all_ranks_document_names_each_stopped_rank_and_the_ranks_it_covers",
+      "tests/test_single_run_report.py::test_an_all_ranks_document_reports_each_group_at_its_own_rank",
+      "tests/test_single_run_report.py::test_an_example_of_each_shape_verifies_by_the_rule_alone[False]",
+      "tests/test_single_run_report.py::test_an_example_of_each_shape_verifies_by_the_rule_alone[True]",
+      "tests/test_single_run_report.py::test_an_incident_of_an_unknown_class_is_ranked_after_the_observations",
+      "tests/test_single_run_report.py::test_an_unknown_kind_gets_the_fallback_and_its_class_as_recorded",
+      "tests/test_single_run_report.py::test_any_text_becomes_one_code_span_that_holds_it_exactly",
+      "tests/test_single_run_report.py::test_completed_stopped_and_stale_evidence_from_records",
+      "tests/test_single_run_report.py::test_compute_at_risk_is_never_made_up",
+      "tests/test_single_run_report.py::test_coverage_buckets_keep_required_pending_and_optional_apart",
+      "tests/test_single_run_report.py::test_each_check_not_made_is_one_entry_in_every_golden_document",
+      "tests/test_single_run_report.py::test_each_stopped_rank_is_a_next_check_to_recover_first_and_is_named_in_section_3",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[at-decimal]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[at-named]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[autolink]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[backtick-first]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[backtick-last]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[backticks]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[bidi]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[control]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[dot-decimal]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[email]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[emphasis]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[entity]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[heading]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[image]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[javascript-link]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[line-break]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[mailto]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[script]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[spaces]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[table-row]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[table-rule]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[web-link]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[web]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[www]",
+      "tests/test_single_run_report.py::test_every_value_of_the_run_is_inside_a_code_span_and_nothing_of_it_outside[xmpp]",
+      "tests/test_single_run_report.py::test_freshness_that_does_not_say_current_is_never_shown_as_current",
+      "tests/test_single_run_report.py::test_markdown_header_numbers_and_headings_agree_with_the_json",
+      "tests/test_single_run_report.py::test_missing_and_stopped_ranks_are_left_out_where_the_source_does_not_give_them",
+      "tests/test_single_run_report.py::test_missing_raw_history_is_named_and_never_read_as_not_configured_or_zero",
+      "tests/test_single_run_report.py::test_next_checks_recover_coverage_then_invariants_anomalies_and_observations",
+      "tests/test_single_run_report.py::test_one_changed_json_value_fails_verification",
+      "tests/test_single_run_report.py::test_rendering_reads_no_file_and_judges_nothing",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[at-decimal]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[at-named]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[autolink]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[backtick-first]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[backtick-last]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[backticks]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[bidi]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[control]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[dot-decimal]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[email]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[emphasis]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[entity]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[heading]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[image]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[javascript-link]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[line-break]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[mailto]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[script]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[spaces]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[table-row]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[table-rule]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[web-link]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[web]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[www]",
+      "tests/test_single_run_report.py::test_run_text_makes_no_link_image_html_heading_or_cell_with_linkify_on[xmpp]",
+      "tests/test_single_run_report.py::test_signed_urls_and_private_paths_are_scrubbed_before_sealing",
+      "tests/test_single_run_report.py::test_the_document_each_writer_gives_makes_a_report_that_says_its_figure",
+      "tests/test_single_run_report.py::test_the_guidance_inside_the_report_passes_the_sanitizer",
+      "tests/test_single_run_report.py::test_the_seal_is_the_same_under_any_key_order_and_after_re_rendering_and_no_number_is_left_non_finite"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -17696,7 +17775,8 @@
       "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[no_restart]",
       "tests/test_records_folder_sessions.py::test_the_whole_folder_sent_leaves_out_four_ranks_that_only_beat_again_when_two_train_after_them[restart]",
       "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[die]",
-      "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]"
+      "tests/test_records_folder_sessions.py::test_two_ranks_that_log_scalars_before_training_keep_a_job_of_four_theirs_through_two_restarts[train]",
+      "tests/test_single_run_report.py::test_the_store_read_through_the_server_makes_a_report_that_says_its_figure"
     ]
   },
   "exceptions": [
@@ -17713,7 +17793,8 @@
       "status": "call skipped",
       "reason": "Lightning is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
       ]
     },
     {
@@ -19959,7 +20040,8 @@
       "status": "call skipped",
       "reason": "Lightning is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
       ]
     },
     {
@@ -23423,7 +23505,8 @@
       "status": "call skipped",
       "reason": "Lightning is not installed",
       "ids": [
-        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop"
+        "tests/test_integration_twins.py::test_lightning_records_match_the_plain_loop",
+        "tests/test_single_run_report.py::test_the_plain_loop_and_its_lightning_twin_give_the_same_report"
       ]
     },
     {
@@ -24818,6 +24901,30 @@
       "reason": "PyTorch's Flight Recorder analyzer is in PyTorch 2.10 or later",
       "ids": [
         "tests/test_guidance_distributed_system.py::test_the_hand_written_analysis_is_what_pytorch_s_analyzer_gives_for_the_dumps"
+      ]
+    },
+    {
+      "cell": "cpu-3.11-2.6",
+      "status": "call skipped",
+      "reason": "needs the tensorquill-server binary and pyarrow",
+      "ids": [
+        "tests/test_single_run_report.py::test_the_store_read_through_the_server_makes_a_report_that_says_its_figure"
+      ]
+    },
+    {
+      "cell": "cpu-3.14-2.15",
+      "status": "call skipped",
+      "reason": "needs the tensorquill-server binary and pyarrow",
+      "ids": [
+        "tests/test_single_run_report.py::test_the_store_read_through_the_server_makes_a_report_that_says_its_figure"
+      ]
+    },
+    {
+      "cell": "extras",
+      "status": "call skipped",
+      "reason": "needs the tensorquill-server binary and pyarrow",
+      "ids": [
+        "tests/test_single_run_report.py::test_the_store_read_through_the_server_makes_a_report_that_says_its_figure"
       ]
     }
   ]

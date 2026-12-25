@@ -24,7 +24,7 @@ from pathlib import Path
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import mcp_server
+from tensorquill import evidence_report, mcp_server
 
 NAN = {"kind": "non_finite", "step": 5, "layers": ["a"], "grads": []}
 STOPPED_WORDS = "rank 1's capture stopped while training went on (sink_error, after committing step 7)"
@@ -112,6 +112,10 @@ def test_every_reader_says_the_same_of_a_stopped_rank(tmp_path, monkeypatch, cap
     _counts(view["judged_ranks"], view["unknown_ranks"], view["clean_ranks"])
     assert view["capture_stopped_ranks"] == [1] and view["rank_count"] == 2
     _stop(view["capture_stopped"])
+    # The single-run report of that evidence file.
+    report = evidence_report._summary(view, generated_at_utc="2026-12-23T19:15:00Z")
+    _stop({s["rank"]: {"reason": s["reason"], "step": s["step"]} for s in report["progress"]["capture_stopped"]})
+    assert (report["scope"]["ranks_stopped"], report["scope"]["ranks_covered"]) == ([1], [0, 1])
     assert [(g["kind"], g["ranks"]) for g in view["incident_groups"]] == ([("non_finite", [1])] if variant == "X" else [])
     assert "1 of 2 ranks are judged from tensorquill-server's current reports" in text and "1 is unknown" in text
     assert STOPPED_WORDS in text and "every rank's report" not in text and "is current" not in text, text

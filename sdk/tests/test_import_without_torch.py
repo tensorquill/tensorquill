@@ -33,7 +33,7 @@ FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "ca
 READERS = ("evidence", "evidence_guidance", "evidence_guidance_common", "evidence_guidance_data",
            "evidence_guidance_distributed", "evidence_guidance_model", "evidence_guidance_numerical",
            "evidence_guidance_resume", "evidence_guidance_routing", "evidence_guidance_system", "evidence_provenance",
-           "evidence_provenance_replica", "judge", "mcp_server", "runs", "compare")
+           "evidence_provenance_replica", "evidence_report", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
             "pynvml", "mcp", "pytest", "olmo_core", "torchtitan", "axolotl", "llamafactory", "torchao",
             "transformer_engine", "deepspeed", "liger_kernel", "cut_cross_entropy", "triton", "trl",
