@@ -652,3 +652,22 @@ def test_each_stopped_rank_is_a_next_check_to_recover_first_and_is_named_in_sect
         assert codes(line) == [str(len(report["coverage"]["degraded_required_checks"])),
                                json.dumps([rank for rank, _, _ in stops])]
         assert rep._verify(report, markdown) == []
+
+
+@pytest.mark.parametrize("step", [None, "50", True])
+def test_a_stop_whose_step_is_not_given_says_the_step_is_not_known(step):
+    stop = {"state": "capture_stopped", "reason": "sink_error", **({} if step is None else {"step": step})}
+    checks = report_of(evidence(rank=1, run_end=stop))["next_checks"]
+    assert checks[0]["action"] == "Recover the capture of rank 1, stopped at a step the saved evidence does not give"
+
+
+@pytest.mark.parametrize("step, said", [(None, None), ("7", None), (True, None), (7, 7)])
+def test_the_progress_line_and_the_next_check_agree_on_whether_a_stop_step_is_known(step, said):
+    stop = {"state": "capture_stopped", "reason": "sink_error", **({} if step is None else {"step": step})}
+    report = report_of(evidence(rank=1, run_end=stop))
+    line = next(t for t in rep._markdown(report).split("\n") if t.startswith("- **Capture stopped:**"))
+    if said is None:
+        assert "at a step the saved evidence does not give" in line and "at step" not in line
+        assert report["next_checks"][0]["action"].endswith("stopped at a step the saved evidence does not give")
+    else:
+        assert "at step `7`" in line and report["next_checks"][0]["action"].endswith("stopped at step 7")

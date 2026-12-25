@@ -176,6 +176,13 @@ def _whole(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
+def _stopped_at(stop: Mapping[str, Any], show: Callable[[Any], str] = str) -> str:
+    """Where a rank's capture stopped, for every sentence that says it: `step <N>` when the saved evidence gives the
+    step as an integer (`show` writes it), else a step the saved evidence does not give."""
+    step = _whole(stop.get("step"))
+    return "a step the saved evidence does not give" if step is None else f"step {show(step)}"
+
+
 def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
     """The three coverage buckets: required checks that could not be made, checks still waiting for history, and
     optional measurements not configured. Nothing is put in a bucket the evidence does not name. A check that could
@@ -333,8 +340,9 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                     "rank": value["rank"], "attempt": value["attempt"], "step": value["step"], "incidents": [],
                     "batch_comparison": value["batch_comparison"], "note": measured["note"]})["incidents"].append(index)
     buckets = _check_buckets(evidence)
-    checks = [{"group": "coverage_recovery", "action": f"Recover the capture of rank {stop['rank']}, stopped at step"
-               f" {stop['step']}", "reason": stop["reason"], "incident": None} for stop in progress["capture_stopped"]]
+    checks = [{"group": "coverage_recovery", "action": f"Recover the capture of rank {stop['rank']}, stopped at "
+               + _stopped_at(stop),
+               "reason": stop["reason"], "incident": None} for stop in progress["capture_stopped"]]
     checks += [{"group": "coverage_recovery", "action": f"Recover the check {item['check']}", "reason": item.get("reason"),
                 "incident": None} for item in buckets["degraded_required_checks"]]
     for group in (*_CLASS_ORDER, None):
@@ -491,7 +499,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
     if scope["single_rank_disclaimer"]:
         out.append(f"- **Single rank:** {_md(scope['single_rank_disclaimer'])}")
     for stop in progress["capture_stopped"]:
-        out.append(f"- **Capture stopped:** rank {_md(stop['rank'])} at step {_md(stop['step'])} ({_md(stop['reason'])})")
+        out.append(f"- **Capture stopped:** rank {_md(stop['rank'])} at {_stopped_at(stop, _md)} ({_md(stop['reason'])})")
     figure = risk.get("hours") if risk.get("hours") is not None else risk.get("rank_hours")
     if not risk["available"]:
         out.append(f"- **Compute at risk:** unavailable; {_md(risk['reason'])}")
