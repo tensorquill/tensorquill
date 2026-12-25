@@ -1071,10 +1071,32 @@ def _read_stop_notice(records: Path) -> dict[str, Any] | None:
         at = ("its step not readable from the stop notice"
               + (f"; the file's last stored step is {last}" if last is not None else ""))
     found["detail"] = (f"capture stopped while training went on ({reason}, {at}): {records.name} holds the steps before "
-                       "the stop, and the run is not known to have finished")
+                       "the stop, and the run is not known to have finished" if size else
+                       f"capture stopped while training went on ({reason}, {at}): {records.name} holds no record, so "
+                       "nothing that session recorded can be read")
     if document.get("attempt") is not None:
         found["attempt"] = document["attempt"]
     return found
+
+
+def stop_notice_names(records_file: str | Path) -> tuple[str, int, int] | None:
+    """The run ID, rank and attempt the stop notice beside `records_file` names, when the file holds no byte and the
+    notice is one TensorQuill wrote for it (`_read_stop_notice`): the stop of a session that recorded nothing, which
+    only its notice places in a run and rank, never the file's name. A file so placed whose name names a rank (a
+    second process's `<run_id>.rank<N>.<pid>.jsonl`) is still another writer of the rank (`rank_collision`). None
+    otherwise, also for a notice that names no run ID, rank or attempt. Never raises."""
+    records = Path(records_file)
+    try:
+        if records.stat().st_size or _read_stop_notice(records) is None:
+            return None
+        document = _json_loads(stop_notice_path(records).read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001  no notice that places the file: it is read as before
+        return None
+    run_id, rank, attempt = (document.get(key) for key in ("run_id", "rank", "attempt"))
+    if (not isinstance(run_id, str) or not run_id or not isinstance(rank, int) or isinstance(rank, bool) or rank < 0
+            or not isinstance(attempt, int) or isinstance(attempt, bool)):
+        return None
+    return run_id, rank, attempt
 
 
 def _remove_scratch(scratch: Path | None) -> None:

@@ -916,3 +916,271 @@ def test_a_stop_notice_beside_an_older_file_of_a_rank_reads_as_it_does_in_one_fi
                         report["progress"]["capture_stopped"], report["progress"]["run_state"]["state"])
     assert said["one-file"][0] == [] and said["one-file"][2] == []
     assert said["again.jsonl"] == said["resumed.jsonl"] == said["one-file"]
+
+
+def _rank_in_several_files(folder: Path, further: str, case: str) -> None:
+    """Run `j` of one rank, with a learning rate on every row: its first session wrote `j.rank0.jsonl` (steps 0..5),
+    the job started again wrote `further` (steps 6..8, a newer attempt), and run `k` (one rank, closed) stands beside
+    it. `newest`: a stop notice (queue_full, after step 8) beside `further`. `older`: the first session's stop notice
+    (queue_full, after step 5) beside `j.rank0.jsonl`, and `further` closed. `empty`: `further` holds no record and a
+    stop notice of a newer session that recorded none (queue_full, no step) stands beside it, `j.rank0.jsonl` closed.
+    `empty-older`: the same with the notice of a session older than every recorded one."""
+    from tensorquill import manifest, sink
+
+    def rows(run: str, attempt: int, steps) -> list[dict]:
+        return [{"schema_version": 1, "run_id": run, "rank": 0, "attempt": attempt, "step": s, "ts": 1.7e9 + s,
+                 "microbatches": 1, "grad_norm": 1.0, "step_skipped": False, "lr": [0.001]} for s in steps]
+
+    def write(path: Path, records: list[dict]) -> None:
+        writer = sink.JsonlSink(path)
+        writer.write(records)
+        writer.close()
+
+    first, later = 1_700_000_000_000, 1_800_000_000_000
+    write(folder / "j.rank0.jsonl", rows("j", first, range(6)))
+    if case in ("empty", "empty-older"):
+        (folder / further).write_bytes(b"")
+        sink.write_end_marker(folder / "j.rank0.jsonl", run_id="j", rank=0, attempt=first, last_step=5)
+        assert sink.write_stop_notice(folder / further, run_id="j", rank=0, reason="queue_full", step=None,
+                                      attempt=later if case == "empty" else 1_650_000_000_000)
+    else:
+        write(folder / further, rows("j", later, range(6, 9)))
+    if case == "newest":
+        assert sink.write_stop_notice(folder / further, run_id="j", rank=0, attempt=later, reason="queue_full", step=8)
+    if case == "older":
+        assert sink.write_stop_notice(folder / "j.rank0.jsonl", run_id="j", rank=0, attempt=first, reason="queue_full",
+                                      step=5)
+        sink.write_end_marker(folder / further, run_id="j", rank=0, attempt=later, last_step=8)
+    manifest.write_manifest(folder / "j.run.json", {"run_id": "j", "world_size": 1})
+    write(folder / "k.rank0.jsonl", rows("k", 1_600_000_000_000, range(6)))
+    sink.write_end_marker(folder / "k.rank0.jsonl", run_id="k", rank=0, attempt=1_600_000_000_000, last_step=5)
+    manifest.write_manifest(folder / "k.run.json", {"run_id": "k", "world_size": 1})
+
+
+@pytest.mark.parametrize("further", ["again.jsonl", "later.jsonl"], ids=["sorts-before", "sorts-after"])
+@pytest.mark.parametrize("case", ["newest", "older", "empty", "empty-older"])
+def test_every_reader_of_a_folder_reads_a_rank_in_several_files_alike(tmp_path, monkeypatch, capsys, further, case):
+    """A rank whose sessions wrote several files reads alike in every reader of the folder, whichever name sorts
+    first: the evidence command for that rank and for every rank, the report of the folder, of its `--rank 0` and of
+    the saved evidence, compare, the watch of every rank and the MCP server's status of every rank. `newest`: every
+    reader names the stop of the newest session and reads the run unknown. `older`: a later session of the rank
+    recorded after the first session's stop, which no reader names, as when both sessions write one file. `empty`:
+    the stop notice of a newer session that recorded nothing is placed by the run, rank and attempt it holds, and
+    every reader names it, with the sentence that the file holds no record. `empty-older`: the notice of an older
+    session beside a file with no record says nothing of the rank's ending. Each further file's name names no rank:
+    a file named as a second process writes it is another writer (the collision rows below)."""
+    from tensorquill import evidence_watch, mcp_protocol
+    from tensorquill.mcp_source import Source
+
+    folder, out = tmp_path / "out", tmp_path / "reports"
+    folder.mkdir()
+    out.mkdir()
+    _rank_in_several_files(folder, further, case)
+    said: dict[str, tuple] = {}
+    _command(monkeypatch, capsys, str(folder), "--rank", "0", "-o", str(out / "rank0.json"))
+    one = json.loads((out / "rank0.json").read_text())
+    end = one.get("run_end") or {}
+    said["evidence of rank 0"] = (one["run_state"]["state"], [(0, end.get("reason"), end.get("step"))]
+                                  if end.get("state") == "capture_stopped" else [])
+    _command(monkeypatch, capsys, str(folder), "--rank", "all", "-o", str(out / "all.json"))
+    every = json.loads((out / "all.json").read_text())
+    stops = every.get("capture_stopped") or {}
+    said["evidence of every rank"] = (every["run_state"]["state"],
+                                      [(int(n), s.get("reason"), s.get("step")) for n, s in stops.items()])
+    for name, args in (("folder", [str(folder), "--run", "j"]), ("rank 0", [str(folder), "--run", "j", "--rank", "0"]),
+                       ("saved", [str(out / "all.json")])):
+        assert evidence_report._main([*args, "-o", str(out / name)]) == 0
+        report = json.loads((out / f"{name}.report.json").read_text())
+        said[f"report of {name}"] = (report["progress"]["run_state"]["state"],
+                                     [(s["rank"], s["reason"], s["step"]) for s in report["progress"]["capture_stopped"]])
+        markdown = (out / f"{name}.report.md").read_text(encoding="utf-8")
+        assert ("- **Capture stopped:** rank `0`" in markdown) == bool(said[f"report of {name}"][1]), name
+    _command(monkeypatch, capsys, "compare", "j", "k", "--source", str(folder), "-o", str(out / "compare.json"))
+    compared = next(r for r in json.loads((out / "compare.json").read_text())["runs"] if r["run_id"] == "j")
+    said["compare"] = (compared["run_state"], [(int(n), s.get("reason"), s.get("step")) for n, s in
+                                               (compared["read_from"].get("capture_stopped") or {}).items()])
+    evidence_watch.watch_all_ranks(folder, out / "watch.json", interval=0, polls=1)
+    watched = json.loads((out / "watch.json").read_text())
+    said["watch of every rank"] = (watched["run_state"]["state"], [(int(n), s.get("reason"), s.get("step")) for n, s in
+                                                                   (watched.get("capture_stopped") or {}).items()])
+    reply = mcp_protocol.call_tool(Source(folder), 1, {"name": "get_all_ranks_status", "arguments": {}})
+    status = json.loads(reply["result"]["content"][0]["text"])
+    said["MCP status of every rank"] = (status["run_state"]["state"], [
+        (int(n), s.get("reason"), s.get("step"))
+        for n, s in ((status["ranks"].get("capture_stopped") or {}).get("stops") or {}).items()])
+    want = {"newest": ("unknown", [(0, "queue_full", 8)]), "older": ("healthy", []),
+            "empty": ("unknown", [(0, "queue_full", None)]), "empty-older": ("healthy", [])}[case]
+    assert said == {reader: want for reader in said}
+    if case == "empty":
+        assert "holds no record, so nothing that session recorded can be read" in json.dumps(one)
+
+
+def test_a_newest_file_that_cannot_be_read_leaves_the_ending_of_a_rank_not_known(tmp_path, monkeypatch):
+    """The report of one rank of a folder whose newest file cannot be read: the first session's end marker does not
+    say the run closed ("Not known"), and the file is named as a source limitation, as in the report of the folder.
+    The run's state is left as the records read give it."""
+    import builtins
+    import io
+
+    folder, out = tmp_path / "out", tmp_path / "reports"
+    folder.mkdir()
+    out.mkdir()
+    _rank_in_several_files(folder, "zz.jsonl", "older")
+    (folder / "j.rank0.stop.json").unlink()
+    from tensorquill import sink
+
+    sink.write_end_marker(folder / "j.rank0.jsonl", run_id="j", rank=0, attempt=1_700_000_000_000, last_step=5)
+    real = builtins.open
+
+    def refuse(file, *args, **kwargs):
+        if Path(str(file)).name == "zz.jsonl":
+            raise PermissionError(13, "Permission denied", str(file))
+        return real(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", refuse)
+    monkeypatch.setattr(io, "open", refuse)
+    assert evidence_report._main([str(folder), "--run", "j", "--rank", "0", "-o", str(out / "rank0")]) == 0
+    report = json.loads((out / "rank0.report.json").read_text())
+    assert report["snapshot"]["run_closed_at_snapshot"] is None
+    assert [x for x in report["source_limitations"] if x["reason"] == "not_read"] == [
+        {"section": "scope", "field": "rank_files", "reason": "not_read",
+         "detail": "its file zz.jsonl could not be read just now (PermissionError: Permission denied), so the run its"
+                   " records hold is not known and none of them is in this report"}]
+    assert "Run closed cleanly at snapshot:** Not known" in (out / "rank0.report.md").read_text(encoding="utf-8")
+
+
+@pytest.mark.parametrize("further", ["j.rank0.4242.jsonl", "j.rank1.jsonl"], ids=["second-process", "other-rank-name"])
+@pytest.mark.parametrize("case", ["newest", "older", "empty"])
+def test_a_rank_written_by_another_writer_is_held_out_by_every_reader(tmp_path, monkeypatch, capsys, further, case):
+    """A further file of the rank whose name names a rank (a second process's `j.rank0.4242.jsonl`, or a file named
+    for another rank that holds rank 0's records, or none beside a stop notice that names rank 0) is another writer:
+    the report of the folder holds rank 0 out as `rank_collision` and names no stop, and the readers of rank 0 alone
+    refuse it (status 2, nothing written) with the reason that report gives for the rank. For a second process's
+    file the other readers of every rank hold the rank out too, name no stop and never say the run closed, and
+    compare refuses the run. A file named for another rank is held out by the report of the folder alone, whose
+    listing reads each file's records; the evidence of every rank, the watch, the MCP server and compare list the
+    files by their names and read it as that rank's file, so only the report's rows are held for it here."""
+    from tensorquill import evidence_watch, mcp_protocol
+    from tensorquill.mcp_source import Source
+
+    folder, out = tmp_path / "out", tmp_path / "reports"
+    folder.mkdir()
+    out.mkdir()
+    _rank_in_several_files(folder, further, case)
+    assert evidence_report._main([str(folder), "--run", "j", "-o", str(out / "folder")]) == 0
+    report = json.loads((out / "folder.report.json").read_text())
+    assert report["progress"]["capture_stopped"] == [] and "rank_collision" in json.dumps(report["scope"])
+    refusal = next(state["reason"] for state in report["scope"]["rank_states"] if state["rank"] == 0)
+    assert f"(j.rank0.jsonl, {further})" in refusal
+    for args in ([str(folder), "--rank", "0", "-o", str(out / "rank0.json")],
+                 [str(folder), "-o", str(out / "plain.json")]):
+        with pytest.raises(SystemExit) as stopped:
+            _command(monkeypatch, capsys, *args)
+        assert stopped.value.code == 2
+        said = capsys.readouterr().err
+        assert refusal in said and "To read one process's records, give its file alone" in said, said
+    assert not (out / "rank0.json").exists() and not (out / "plain.json").exists()
+    with pytest.raises(SystemExit) as stopped:
+        evidence_report._main([str(folder), "--run", "j", "--rank", "0", "-o", str(out / "r0")])
+    assert stopped.value.code == 2 and refusal in capsys.readouterr().err
+    assert not list(out.glob("r0*"))
+    if further == "j.rank1.jsonl":
+        return
+    _command(monkeypatch, capsys, str(folder), "--rank", "all", "-o", str(out / "all.json"))
+    every = json.loads((out / "all.json").read_text())
+    assert [(e["rank"], e["detection"]["state"]) for e in every["ranks"]] == [(0, "rank_collision")]
+    for name, args in (("folder", [str(folder), "--run", "j", "--overwrite"]), ("saved", [str(out / "all.json")])):
+        assert evidence_report._main([*args, "-o", str(out / name)]) == 0
+        report = json.loads((out / f"{name}.report.json").read_text())
+        assert report["progress"]["capture_stopped"] == [] and report["snapshot"]["run_closed_at_snapshot"] is not True
+        assert "rank_collision" in json.dumps(report["scope"]), name
+        assert "Run closed cleanly at snapshot:** Yes" not in (out / f"{name}.report.md").read_text(encoding="utf-8")
+    evidence_watch.watch_all_ranks(folder, out / "watch.json", interval=0, polls=1)
+    watched = json.loads((out / "watch.json").read_text())
+    reply = mcp_protocol.call_tool(Source(folder), 1, {"name": "get_all_ranks_status", "arguments": {}})
+    status = json.loads(reply["result"]["content"][0]["text"])
+    for view in (every, watched):
+        assert not view.get("capture_stopped") and view["run_state"]["state"] == "unknown"
+    assert not (status["ranks"].get("capture_stopped") or {}).get("stops") and status["run_state"]["state"] == "unknown"
+    with pytest.raises(SystemExit) as stopped:
+        _command(monkeypatch, capsys, "compare", "j", "k", "--source", str(folder))
+    assert stopped.value.code
+
+
+def test_a_further_file_that_cannot_be_read_ends_the_evidence_command_without_a_traceback(tmp_path, monkeypatch,
+                                                                                          capsys):
+    """A rank's own file closed and a further file written last that cannot be read (its mode taken away): the
+    evidence command for one rank of the folder ends with status 2 and the sentence the other readers give for a
+    file that could not be read just now, never a traceback."""
+    import os
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("a run as root reads a file whatever its mode")
+    from tensorquill import compare
+
+    folder = tmp_path / "out"
+    folder.mkdir()
+    _rank_in_several_files(folder, "zz.jsonl", "older")
+    unread = folder / "zz.jsonl"
+    os.chmod(unread, 0)
+    try:
+        with pytest.raises(SystemExit) as stopped:
+            _command(monkeypatch, capsys, str(folder), "--rank", "0", "-o", str(tmp_path / "rank0.json"))
+        said = capsys.readouterr().err
+    finally:
+        os.chmod(unread, 0o600)
+    assert stopped.value.code == 2 and "Traceback" not in said
+    assert compare.not_read_just_now("zz.jsonl", PermissionError(13, "Permission denied", str(unread))) in said, said
+
+
+@pytest.mark.parametrize("raw", ["\u202e", "\x1b", "\x07"], ids=["right-to-left-override", "escape", "bell"])
+def test_the_refusal_of_a_file_that_cannot_be_read_prints_no_raw_character_of_its_name(tmp_path, monkeypatch, capsys,
+                                                                                       raw):
+    """The sentence the evidence command ends with for a records file that cannot be read names the file through
+    the sanitizer: a right-to-left override, which a run ID may hold, and an ESC or a BEL in a file named by hand
+    never reach the terminal, whether the file is given alone, by its folder or by its folder and its rank."""
+    import os
+
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("a run as root reads a file whatever its mode")
+    from tensorquill import sink
+
+    folder = tmp_path / "out"
+    folder.mkdir()
+    run = f"a{raw}b"
+    unread = folder / f"{run}.rank0.jsonl"
+    writer = sink.JsonlSink(unread)
+    writer.write([{"schema_version": 1, "run_id": run, "rank": 0, "attempt": 1, "step": s, "ts": 1.7e9 + s,
+                   "microbatches": 1, "grad_norm": 1.0, "step_skipped": False} for s in range(3)])
+    writer.close()
+    os.chmod(unread, 0)
+    try:
+        for arguments in ([str(unread)], [str(folder)], [str(folder), "--rank", "0"]):
+            with pytest.raises(SystemExit) as stopped:
+                _command(monkeypatch, capsys, *arguments)
+            printed = capsys.readouterr()
+            assert stopped.value.code == 2 and "Traceback" not in printed.err, (arguments, printed.err)
+            assert "could not be read just now" in printed.err, (arguments, printed.err)
+            assert raw not in printed.err and raw not in printed.out, (arguments, printed.err)
+    finally:
+        os.chmod(unread, 0o600)
+
+
+def test_the_line_that_names_the_run_and_its_files_holds_no_control_byte(tmp_path, monkeypatch, capsys):
+    """The evidence command's line that names the run it reads and every file of the rank goes through the
+    sanitizer: a run ID and a file name holding ESC, BEL, CR and LF are printed without those bytes."""
+    from tensorquill import sink
+
+    folder = tmp_path / "out"
+    folder.mkdir()
+    run = "r\x1b[31m\x07\r\nx"
+    rows = [{"schema_version": 1, "run_id": run, "rank": 0, "attempt": a, "step": s, "ts": 1.7e9 + s, "microbatches": 1,
+             "grad_norm": 1.0, "step_skipped": False} for a, steps in ((1, range(3)), (2, range(3, 5))) for s in steps]
+    for name, part in (("a.jsonl", rows[:3]), ("b\x1b[2J\x07\r\n.jsonl", rows[3:])):
+        writer = sink.JsonlSink(folder / name)
+        writer.write(part)
+        writer.close()
+    printed = _command(monkeypatch, capsys, str(folder), "--rank", "0", "-o", str(tmp_path / "rank0.json"))
+    line = next(text for text in printed.split("\n") if text.startswith("reading run "))
+    assert not any(byte in line for byte in ("\x1b", "\x07", "\r")), repr(line)
+    assert "b.jsonl" not in line and ".jsonl" in line

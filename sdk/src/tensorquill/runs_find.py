@@ -29,6 +29,7 @@ from .sink import (
     other_form,
     records_file_parts,
     records_stem,
+    stop_notice_names,
     writers_of,
 )
 from .runs_scan import _first_record, _tail_from, _scan_file, _last_record, _record_of
@@ -109,6 +110,8 @@ def _local_runs(folder: Path, files: Iterable[Path] | None = None) -> list[dict[
         run_id = _manifest.run_id_of_file(path)
         if run_id is None:
             first = _first_record(path)
+            if first is None and (noticed := stop_notice_names(path)) is not None:
+                first = {"run_id": noticed[0], "rank": noticed[1]}
             run_id = str(first["run_id"]) if first and first.get("run_id") else records_stem(path)
         found = entry(run_id)
         rank = _rank_of_file(path, first)

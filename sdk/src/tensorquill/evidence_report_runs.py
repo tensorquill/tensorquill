@@ -61,6 +61,40 @@ def _records_files(folder: Path) -> list[Path]:
             and not (is_gzip_records(path) and (twin := other_form(path)) is not None and twin.is_file())]
 
 
+def _misnamed_said(rank: int, names: list[str]) -> str:
+    """Why a rank whose records are also in a file named for another run or rank is held out (`rank_collision`)."""
+    return (f"rank {rank}'s records are in {'two' if len(names) == 2 else len(names)} files ({', '.join(names)}): a"
+            " file's name names another run or rank than the records it holds, so they are refused and not combined,"
+            " and the rank is not judged")
+
+
+def collision_refused(run: Mapping[str, Any], rank: int) -> str | None:
+    """Why the readers of one rank of a folder refuse `rank` of `run` (`_folder_runs`), when another writer also wrote
+    it (a second process's `<run_id>.rank<N>.<pid>.jsonl`, or a file named for another run or rank that holds its
+    records): the all-ranks reading's own reason (`evidence_all_ranks.collision_said`), which holds such a rank out
+    and judges it from none of its files, and how one process's records can be read. None for any other rank."""
+    from . import evidence_all_ranks as _ev_all_ranks
+
+    others = (run.get("other_writers") or {}).get(rank)
+    if not others:
+        return None
+    if misnamed := (run.get("misnamed") or {}).get(rank):
+        said = _misnamed_said(rank, [_said(name) for name in misnamed])
+    else:
+        files = run.get("files") or {}
+        said = _ev_all_ranks.collision_said(rank, ", ".join(
+            _said(p.name) for p in ([Path(files[rank])] if rank in files else []) + [Path(p) for p in others]))
+    return f"{said}. To read one process's records, give its file alone"
+
+
+def _unread_limits(unknown: list[tuple[str, str]], field: str) -> list[dict[str, Any]]:
+    """The source limitations of the files of a folder that could not be read and whose run is not known (`_folder_runs`):
+    each may hold any run's records, so none of them is in the report."""
+    return [{"section": "scope", "field": field, "reason": "not_read",
+             "detail": f"its file {name} could not be read just now ({why}), so the run its records hold is not known and"
+                       " none of them is in this report"} for name, why in unknown]
+
+
 def _unread_reason(error: OSError) -> str:
     """Why a file could not be read, without its path."""
     return f"{type(error).__name__}: {error.strerror or 'not readable'}"
@@ -96,6 +130,7 @@ def _folder_runs(folder: Path) -> tuple[list[dict[str, Any]], list[tuple[str, st
     `folder` is not a folder of records files (`runs.records_folder_runs`) and holds no records file it cannot read.
     A file that cannot be read is a file of the run and rank its name names when the folder's records hold that run,
     so the all-ranks reading reads it and says it was not read; otherwise its run is not known."""
+    from . import sink as _sink
     from .runs_find import records_folder_runs
     from .sink import records_file_parts
 
@@ -111,6 +146,8 @@ def _folder_runs(folder: Path) -> tuple[list[dict[str, Any]], list[tuple[str, st
         if path in unreadable:
             continue
         by_rank, attempts = scanned[path]
+        if not by_rank and (noticed := _sink.stop_notice_names(path)) is not None:
+            held.setdefault(noticed[0], {}).setdefault(noticed[1], []).append(path)
         for rank, ids in sorted(by_rank.items()):
             for run_id in ids:
                 held.setdefault(run_id, {}).setdefault(rank, []).append(path)
@@ -338,9 +375,7 @@ def _folder_report(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]
             said["reason"] = f"its file {name} could not be read just now ({why})"
         names = (run.get("misnamed") or {}).get(said["rank"])
         if said["state"] == "rank_collision" and names:
-            said["reason"] = (f"rank {said['rank']}'s records are in {'two' if len(names) == 2 else len(names)} files"
-                              f" ({', '.join(names)}): a file's name names another run or rank than the records it"
-                              " holds, so they are refused and not combined, and the rank is not judged")
+            said["reason"] = _misnamed_said(said["rank"], names)
     world = (run.get("manifest") or {}).get("world_size")
     if isinstance(world, int) and not isinstance(world, bool):
         named = {said["rank"] for said in states}
@@ -369,9 +404,7 @@ def _folder_report(folder: Path, run: dict[str, Any], runs: list[dict[str, Any]]
         "rank_states": states,
         "file_name_disagreements": run.get("file_name_disagreements") or [],
         "ranks_missing": sorted(said["rank"] for said in states if said["rank"] not in parts),
-        "unread": [{"section": "scope", "field": "rank_states", "reason": "not_read",
-                    "detail": f"its file {name} could not be read just now ({why}), so the run its records hold is not"
-                              " known and none of them is in this report"} for name, why in unknown],
+        "unread": _unread_limits(unknown, "rank_states"),
         "stop_details": {int(n): end.get("detail") for n, end in (rows_read.get("run_ends") or {}).items()
                          if isinstance(end, Mapping) and end.get("state") == "capture_stopped"},
         "ranks": places,
@@ -417,11 +450,14 @@ def _from_folder(args: Any, parser: Any, now: str) -> tuple[dict[str, Any], list
                      " directly in it")
     run, runs = found
     if args.rank is not None:
+        if refused := collision_refused(run, args.rank):
+            parser.error(refused)
         more = tuple((run.get("more_files") or {}).get(args.rank, ()))
-        if args.rank in run["files"] and more:
+        unknown = _unread_limits((_folder_runs(args.input) or ([], []))[1], "rank_files")
+        if args.rank in run["files"] and (more or unknown):
             try:
                 report, changed = _ev_report._rank_file_report(
-                    run["files"][args.rank], generated_at_utc=now, rank=args.rank, more=more,
+                    run["files"][args.rank], generated_at_utc=now, rank=args.rank, more=more, unread=unknown,
                     **{name: getattr(args, name) for name in _ev_report._RECORDS_ONLY if name != "rank"})
             except _ev_report._Refused as error:
                 parser.error(str(error))

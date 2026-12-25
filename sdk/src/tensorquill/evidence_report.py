@@ -464,11 +464,13 @@ def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any],
 
 
 def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = None, more: tuple[Path, ...] = (),
-                      **other: Any) -> tuple[dict[str, Any], list[str]]:
+                      unread: Any = (), **other: Any) -> tuple[dict[str, Any], list[str]]:
     """The sealed report of one rank's records file, and the names of the files that changed during the second
     reading too. The file, every other writer's file of its run and rank, and its sidecars (manifest, rank settings,
     end marker, stop notice) are stamped before and after a reading; when one changed it is read once more, and when
-    one changes again the report says so."""
+    one changes again the report says so. `unread` are the source limitations of the files of its folder that could
+    not be read and whose run is not known: one of them may hold the rank's newest session, so whether the rank
+    closed is then not known."""
     from . import sink as _sink
 
     named = _sink.records_file_parts(path)
@@ -492,6 +494,7 @@ def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = N
                         if (parts := _sink.records_file_parts(p)) and parts[0] == named[0]
                         and (n := parts[1]) != evidence.get("rank")})
     view["peers"] = peers
+    view["unread"] = list(unread)
     report = _summary(evidence, generated_at_utc=generated_at_utc, manifest=view["manifest"],
                       changed_sources=tuple(changed), concurrent_modification_detected=bool(changed), rank_file=view)
     return report, changed
@@ -547,6 +550,7 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
             progress["compute_at_risk"]["detail"] = _NO_RISK_RECORDS
         progress["stored_place"], progress["judged_place"] = place, dict(place)
         limits = [x for x in limits if x["field"] not in ("freshness", "stored_place.attempt")]
+        limits += [dict(item) for item in rank_file.get("unread") or ()]
     if records_folder is not None:
         progress.update(freshness=dict(records_folder["freshness"]), stored_place=dict(records_folder["place"]),
                         judged_place=dict(records_folder["place"]), ranks=[dict(r) for r in records_folder["ranks"]])
@@ -663,7 +667,8 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                      "source_kind": (store["source_kind"] if store is not None else
                                      _FOLDER_SOURCE if records_folder is not None else
                                      _SOURCE_KIND if rank_file is None else _RECORDS_SOURCE),
-                     "run_closed_at_snapshot": (None if not isinstance(evidence.get("run_end"), Mapping) else
+                     "run_closed_at_snapshot": (None if not isinstance(evidence.get("run_end"), Mapping)
+                                                or (rank_file is not None and rank_file.get("unread")) else
                                                 evidence["run_end"].get("state") == "closed"),
                      "concurrent_modification_detected": bool(concurrent_modification_detected),
                      "changed_sources": list(changed_sources)},

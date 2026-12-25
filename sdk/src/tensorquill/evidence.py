@@ -307,17 +307,22 @@ def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -
         raise SystemExit(f"no rank=<n> folder under {args.input} and no watchdog.json: nothing to show")
 
 
-def _records_folder_file(source: Path, rank: int | None, parser: argparse.ArgumentParser) -> Path:
+def _records_folder_rank(source: Path, rank: int | None, parser: argparse.ArgumentParser) -> tuple[Path, tuple[Path, ...]]:
     """For a folder of records files as `tensorquill.init` writes them (`tensorquill-out`, `runs.records_folder_runs`):
-    the records file of its run written to last that the command reads, said in one line on standard output with
-    the run, the rank and the other runs and ranks there. The rank is `rank` when given (a usage error
-    when the run has no file of it), else rank 0, else the lowest the run has. Any other input, a store's
-    folders among them, is returned as given."""
+    the records files of one rank of its run written to last that the command reads, said in one line on standard
+    output with the run, the rank and the other runs and ranks there: the rank's file the listing names first and its
+    further files (a resumed job's file of a name of its own, `more_files`), all read as one rank
+    (`compare._rank_reading`). The rank is `rank` when given (a usage error when the run has no file of it), else rank
+    0, else the lowest the run has. A rank another writer also wrote (`rank_collision`: a second process's file, or a
+    file named for another run or rank holding its records, as the report's listing finds them) is refused, with the
+    reason the report of the folder gives for that rank, as `tensorquill report <folder> --rank N` refuses it. The run ID and the file
+    names are printed through the sanitizer. Any other input, a store's folders among them, is returned as given,
+    alone."""
     from .runs import records_folder_runs
 
     runs = records_folder_runs(source)
     if not runs:
-        return source
+        return source, ()
     run, files = runs[0], runs[0]["files"]
     ranks = sorted(files)
     held = f"rank{'s' if len(ranks) > 1 else ''} {_ev_common._rank_ranges(ranks, 8)}"
@@ -325,12 +330,19 @@ def _records_folder_file(source: Path, rank: int | None, parser: argparse.Argume
         parser.error(f"the run written to last in {source}, {run['run_id']}, has records of {held}, not of "
                      f"rank {rank}: choose a rank it has with --rank N, or pass a records file")
     chosen = rank if rank is not None else 0 if 0 in files else ranks[0]
+    from . import evidence_report_runs as _report_runs
+
+    listed = next((r for r in (_report_runs._folder_runs(source) or ([], []))[0] if r["run_id"] == run["run_id"]), None)
+    if listed is not None and (refused := _report_runs.collision_refused(listed, chosen)):
+        parser.error(refused)
     among = (f"of {len(runs)} runs in {source}, the one written to last; python -m tensorquill runs {source} lists them"
              if len(runs) > 1 else f"the only run in {source}")
     other = (f"; it has records of {held}: choose another with --rank N"
              if rank is None and len(ranks) > 1 else "")
-    print(f"reading run {run['run_id']}, rank {chosen}: {files[chosen]} ({among}{other})", flush=True)
-    return Path(files[chosen])
+    more = tuple(Path(p) for p in (run.get("more_files") or {}).get(chosen) or ())
+    named = ", ".join(str(path.parent / _report_runs._said(path.name)) for path in [Path(files[chosen]), *more])
+    print(f"reading run {_report_runs._said(run['run_id'])}, rank {chosen}: {named} ({among}{other})", flush=True)
+    return Path(files[chosen]), more
 
 
 def _say_nothing_read(source: Path) -> None:
@@ -562,8 +574,9 @@ def _main() -> None:
     except ValueError as error:
         parser.error(str(error))
 
+    more: tuple[Path, ...] = ()
     if args.rank != _ev_common.ALL_RANKS:
-        args.input = _records_folder_file(args.input, args.rank, parser)
+        args.input, more = _records_folder_rank(args.input, args.rank, parser)
     if args.output is not None:
         from . import evidence_report as _ev_report
 
@@ -617,7 +630,20 @@ def _main() -> None:
     whole_file = not args.input.is_dir()
     beside = _ev_status._watchdog_beside(args.input)
     ended = read_end_marker(args.input) if whole_file else _ev_status.read_status_once(beside)
-    every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
+    from . import compare as _compare
+
+    try:
+        every, left_out = _ev_records._load_counted(args.input, None if whole_file else rank, scalars=whole_file)
+        if more:
+            every, left_out, ended = _compare._rank_reading(
+                args.input, more, rank, every, left_out, ended, lambda p: _ev_records._load_counted(p, None, scalars=True))
+    except OSError as error:
+        if not whole_file:
+            raise
+        from . import evidence_report_runs as _report_runs
+
+        unread = _report_runs._said(Path(getattr(error, "filename", None) or args.input).name)
+        parser.error(_compare.not_read_just_now(unread, error))
     if not every and not left_out and not whole_file:
         _say_nothing_read(args.input)
     if whole_file and rank is not None and every and rank not in (

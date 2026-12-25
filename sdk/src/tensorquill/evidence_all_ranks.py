@@ -1626,6 +1626,14 @@ def _all_ranks_freshness(evidence: Mapping[str, Any], looks: Mapping[int, Mappin
 
 
 RECORDS_STATES = ("not_read", "rank_collision", "other_run_id")
+
+
+def collision_said(rank: int, names: str) -> str:
+    """Why a rank that another writer also wrote is held out (`rank_collision`), its files named in `names`: the
+    all-ranks reading's reason, and the refusal of the readers of that rank alone."""
+    return (f"rank {rank} was written by two processes at once, each in a file of its own ({names}): its records"
+            " are not one rank's, so they are refused and not combined. Give each process its own rank (the"
+            " launcher's RANK and WORLD_SIZE, never a node's LOCAL_RANK) or its own run ID")
 """The states of a rank the all-ranks view of a records folder keeps out, beside `current`, the capture-stopped look and
 `nothing_stored`: a file that could not be read just now, two processes that wrote as the rank, records of another
 run ID in the rank's file."""
@@ -1671,10 +1679,7 @@ def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any
     held_out: dict[int, tuple[str, str]] = {}
     for number, paths in sorted((run.get("other_writers") or {}).items()):
         names = ", ".join(p.name for p in ([files[number]] if number in files else []) + list(paths))
-        held_out[number] = ("rank_collision", (
-            f"rank {number} was written by two processes at once, each in a file of its own ({names}): its records"
-            " are not one rank's, so they are refused and not combined. Give each process its own rank (the"
-            " launcher's RANK and WORLD_SIZE, never a node's LOCAL_RANK) or its own run ID"))
+        held_out[number] = ("rank_collision", collision_said(number, names))
         files.pop(number, None)
     opened: dict[str, Any] | None = None
     rows_read: dict[str, Any] = {}

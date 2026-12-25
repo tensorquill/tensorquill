@@ -150,11 +150,48 @@ def _rank_end(ordered: list[dict[str, Any]], per_file: Mapping[str, list[dict[st
     attempts' order across them; `ends`, each file's `sink.read_end_marker`). It is the file that holds the rank's
     newest record, so of its newest attempt: its stop notice makes the rank `capture_stopped`, its end marker alone
     says the rank closed, and an older file's end marker or stop notice says nothing of the rank's ending, as a notice
-    or marker a file has grown past says nothing when the attempts lie in one file. Every reader of a records folder
-    takes a rank's end from here, so the files' names and order never change what is said."""
+    or marker a file has grown past says nothing when the attempts lie in one file. A file of the rank that holds no
+    record (`[]`), its name naming no rank, and whose stop notice names a newer attempt than the newest record's is the
+    stop of a later session that recorded nothing (`sink.stop_notice_names` places such a file): that notice is the
+    rank's end. A file whose name names a rank (a second process's) is never among `per_file`: it is another writer,
+    and the rank is held out as `rank_collision`. Every reader
+    of a records folder takes a rank's end from here, so the files' names and order never change what is said."""
     last = ordered[-1] if ordered else None
     path = next((p for p, records in per_file.items() if any(r is last for r in records)), next(iter(per_file)))
+    newest = last.get("attempt") if last is not None else None
+    for other, records in per_file.items():
+        attempt = (ends.get(other) or {}).get("attempt")
+        if (not records and ends[other].get("state") == "capture_stopped" and _whole(attempt)
+                and (not _whole(newest) or attempt > newest)):
+            path, newest = other, attempt
     return path, ends[path]
+
+
+def _rank_reading(path: Path, more: tuple[Path, ...], rank: int | None, every: list[dict[str, Any]], cut: Any,
+                  ended: Mapping[str, Any], load: Callable[[Path], tuple[list[dict[str, Any]], Any]],
+                  ) -> tuple[list[dict[str, Any]], Any, Mapping[str, Any]]:
+    """A rank's records and its end when they lie in `path` (`every`, `cut`, `ended` already read from it) and in its
+    further files `more`, whose names name no rank (`more_files`), each read with `load`: the records of each further file not already read, in the attempts'
+    order across the files (`_across_files`), the lines left out of them all, and the end `_rank_end` gives from the
+    rank's training records (`rank` None: every record's). The evidence command for one rank of a folder and the
+    report of one rank of a folder read a rank so."""
+    from .evidence_records import is_scalar_record
+    from .sink import read_end_marker
+
+    seen = {_record_key(record) for record in every}
+    per_file = [list(every)]
+    for extra in more:
+        found, extra_cut = load(extra)
+        per_file.append(_not_read_yet(found, seen))
+        cut = cut + extra_cut
+    every = _across_files(per_file, [path.name, *(extra.name for extra in more)])[0]
+    files = dict(zip(map(str, [path, *more]), per_file))
+    own = [r for r in every if not is_scalar_record(r) and (rank is None or int(r.get("rank", 0)) == rank)]
+    return every, cut, _rank_end(own, files, {p: ended if p == str(path) else read_end_marker(p) for p in files})[1]
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _not_read_yet(found: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
@@ -378,7 +415,11 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
             by_rank[number], orders_said[number] = _across_files(list(files_of.values()), [Path(p).name for p in files_of])
     per_rank = {}
     for number, own in sorted(by_rank.items()):
-        end = _rank_end(own, per_file[number], ends)[1] if len(per_file.get(number) or ()) > 1 else ends[paths[number]]
+        rank_files = [str(files[number])] if number in files else []
+        rank_files += [p for p, n in more_of.items() if n == number]
+        held = {**(per_file.get(number) or {}),
+                **{p: [] for p in rank_files if p not in (per_file.get(number) or {}) and p not in unread and p in ends}}
+        end = _rank_end(own, held, ends)[1] if len(held) > 1 else ends[paths[number]]
         judged = (_ev_rank._build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end)
                   if judge_rank is None else judge_rank(own, rank=number, path=Path(paths[number]), end=end,
                                                         run_manifest=run.get("manifest") or {}))
