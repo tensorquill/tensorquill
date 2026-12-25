@@ -147,10 +147,10 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
     if code != 200 or served_report != stored:
         found.append(f"{run} rank {rank}: GET .../report gave {code}, not the stored incidents.json")
     own = [i for i in want["incidents"] if i["kind"] not in ev._STATUS_INCIDENT_KINDS]
-    # Each incident's `sentence` is the line a summary prints for the incident build_evidence gives; the rest of the
-    # incident is build_evidence's.
+    # Each incident's `sentence` is the line a summary prints for the incident build_evidence gives, made from that
+    # incident with each of its names cleaned; the rest of the incident is build_evidence's.
     said = [i.get("sentence") for i in stored["incidents"]]
-    if len(said) != len(own) or said != [ev.incident_line(i) for i in own]:
+    if len(said) != len(own) or said != [ev.incident_line(evidence_common._sanitized_copy(i)[0]) for i in own]:
         found.append(f"{run} rank {rank} GET .../report sentences {said}")
     # And its `proven`, its kind's row of kind_support, which the intake keeps as given, as it keeps `sentence`.
     proven = [i.get("proven") for i in stored["incidents"]]
