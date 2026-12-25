@@ -1013,3 +1013,32 @@ fn a_size_said_before_the_first_step_outlives_two_restarts() {
     assert_eq!(read(&done), json!(["finished", 2, [0, 1], []]));
     assert_eq!(done["incidents"], json!([]));
 }
+
+/// A killed job of four is started again as four processes that share no process group: each claims an attempt of its own
+/// and beats, and rank 0, seen last, stores a step and says a world of one while the other three beat and have stored
+/// none. They may be training, so all four are judged, also after rank 0 has closed; once their beats are stale, rank 0
+/// alone finishes the run, with no incident.
+#[test]
+fn ranks_that_beat_beside_a_world_of_one_are_judged_until_their_beats_are_stale() {
+    let t0 = Instant::now();
+    let dog = killed_job_of_four(t0, Some(4));
+    for rank in 0..4 {
+        let seen = if rank == 0 { 9_010 } else { 9_000 + i64::from(rank) };
+        claimed(&dog, rank, 200 + i64::from(rank), seen, at(t0, 11));
+        dog.heartbeat(&key(rank), "train", 1.0, None, None, at(t0, 11));
+    }
+    dog.stream_opened(&key(0), at(t0, 12));
+    dog.batch(&key(0), 200, Some(9), Some(1), at(t0, 12));
+    for rank in 1..4 {
+        dog.heartbeat(&key(rank), "train", 1.0, None, None, at(t0, 13));
+    }
+    assert_eq!(read(&status(&dog, at(t0, 14))), json!(["active", 1, [0, 1, 2, 3], []]));
+    dog.stream_closed(&key(0), closed(), at(t0, 15));
+    for rank in 1..4 {
+        dog.heartbeat(&key(rank), "train", 1.0, None, None, at(t0, 16));
+    }
+    assert_eq!(read(&status(&dog, at(t0, 17))), json!(["active", 1, [0, 1, 2, 3], []]));
+    let done = status(&dog, at(t0, 2000));
+    assert_eq!(read(&done), json!(["finished", 1, [0], []]));
+    assert_eq!(done["incidents"], json!([]));
+}

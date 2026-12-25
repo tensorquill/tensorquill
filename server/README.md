@@ -113,6 +113,11 @@ a shared world size. A restart during that wait must still account for the other
 The server starts a new job when it observes a separate retry. Older records lack a shared job ID,
 so several sessions in one uninterrupted archive cannot show which other ranks joined each session.
 The server treats that archive as one upload and may still watch those other ranks.
+Processes that share no process group each report a world of one. Beside one of them, a rank whose
+new attempt has only sent heartbeats, and which the server first saw no later than that process's
+attempt, is watched until its heartbeat goes stale and is then left out; one the server first saw
+later stays watched. A one-rank process that dies before its first step leaves the same files as a
+larger job retried on one rank, so the two cannot be told apart.
 
 **Durability on local disk.** An acknowledgement follows the part that holds its rows. On a local
 store the server syncs every object it writes, and the folder that holds it, to the disk before the

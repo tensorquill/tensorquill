@@ -945,6 +945,57 @@ def test_four_ranks_that_only_beat_again_do_not_hold_the_two_that_train_after_th
         server.__exit__()
 
 
+@pytest.mark.parametrize("restart", [False, True], ids=["no_restart", "restart"])
+def test_ranks_that_beat_beside_one_that_says_a_world_of_one_are_judged_while_they_beat(tmp_path, restart):
+    """Four ranks are killed and started again as four processes that share no process group: each beats under an attempt
+    of its own and says a world of one. Rank 0, started again last, trains and closes while the other three beat and have
+    stored no step, with the server started again before rank 0's rows or not. The three may be training: all four are
+    judged, and the run is not finished until the three have trained and closed too."""
+    job = JobOfFour(tmp_path)
+    for rank in range(4):
+        beat(job.folder, "job", attempt=job.first + rank, rank=rank, interval=1)
+    alive, count = [1, 2, 3], [1]
+
+    def beating(check, seconds=20):
+        """`check`, waited for while the ranks in `alive` beat."""
+        def beat_then_check():
+            count[0] += 1
+            for rank in alive:
+                beat(job.folder, "job", attempt=second + rank, n=count[0], rank=rank, interval=5)
+            return check()
+        return until(beat_then_check, seconds, every=0.4)
+
+    server = job.serve("--start-seconds", "60")
+    try:
+        assert until(lambda: job.steps() == [20] * 4 and job.members() == job.old()), job.said()
+        second = int(time.time() * 1000)
+        job.manifest(1)
+        waiting = [(rank, second + rank, None, "starting") for rank in range(1, 4)]
+        assert beating(lambda: job.members() == (4, [(0, job.first, 19), *(entry[:3] for entry in waiting)])), job.said()
+        alive.insert(0, 0)
+        assert beating(lambda: job.said() == ("active", 4, [(0, second, None, "starting"), *waiting], [])), job.said()
+        if restart:
+            stop(server)
+            server = job.serve("--start-seconds", "60")
+            assert until(lambda: records(server)["caught_up"] == 4)
+            assert beating(lambda: job.said() == ("active", 4, [(0, second, None, "starting"), *waiting], [])), job.said()
+        job.add(0, lines("job", range(20, 40), rank=0, attempt=second))
+        assert beating(lambda: job.members() == (1, [(0, second, 39), *(entry[:3] for entry in waiting)])), job.said()
+        job.close(0, second)
+        alive.remove(0)
+        closed = ("active", 1, [(0, second, 39, "finished"), *waiting], [])
+        assert beating(lambda: job.said() == closed), job.said()
+        assert not beating(lambda: job.said() != closed, 3), job.said()
+        for rank in range(1, 4):
+            job.add(rank, lines("job", range(20, 40), rank=rank, attempt=second + rank))
+            job.close(rank, second + rank)
+        done = ("finished", 1, [(rank, second + rank, 39, "finished") for rank in range(4)], [])
+        assert until(lambda: job.said() == done), job.said()
+        assert job.steps() == [40] * 4
+    finally:
+        server.__exit__()
+
+
 def test_the_send_route_keeps_a_job_of_four_with_the_two_that_log_scalars_first_through_two_restarts(tmp_path):
     """The same four ranks killed and two started again with a scalar before their first step, sent with
     `python -m tensorquill send` to a server that is started again twice before that step. A sender that has ended

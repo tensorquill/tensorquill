@@ -659,6 +659,13 @@ impl Progress {
         (self.heartbeat_interval * HEARTBEAT_STALE_INTERVALS).max(minimum)
     }
 
+    /// Whether the rank's last heartbeat is not yet stale ([`stale_after`](Self::stale_after)), counted as
+    /// [`unheard_seconds`](Self::unheard_seconds) is. False for a rank that has sent none.
+    pub(super) fn beat_fresh(&self, now: Instant, config: &WatchdogConfig) -> bool {
+        self.unheard_seconds(now)
+            .is_some_and(|unheard| unheard <= self.stale_after(config))
+    }
+
     /// Seconds the rank has gone without what makes it `state`: for a stopped rank, the time
     /// since it last made progress (or, if its stream dropped, since it dropped). A rank called
     /// silent or unresponsive before its first stored batch has made none: the time since its
