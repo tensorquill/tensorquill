@@ -15,7 +15,8 @@ program it is the owner's hardware check, which has not been run: one fresh proc
 
 `--compile` compiles the model (inductor) in that mode. A compiled run has no operation counter: the counter's Python
 wrappers would sit in the traced code and change what is measured, so the count of capture's operations on the base
-comes from the eager runs and a compiled run measures the model alone (`capture_touches` is null). Each mode writes
+comes from the eager runs and a compiled run measures the model alone (`capture_touches` is null). A compiled run
+notes each graph by the frame it was traced from (`Graphs`). Each mode writes
 `result.json` into its new folder (and `on` writes the records beside it), and exits 0 when it shows what it must
 (`verdict`), 1 otherwise, 2 without a CUDA device or without torchao.
 
@@ -26,11 +27,15 @@ What each mode must show (nothing below has been measured on a GPU):
   differs from its starting value; six finite losses; deterministic algorithms on; in an eager run, no operation on the
   base and no dequantization made from a frame of the imported tensorquill package, from `init` to `close`; for `on`,
   six records.
-- `--compare off on` (and `off repeat-off`): losses, every update's adapter gradients, the final adapters, the
-  synchronizations seen on the training thread, graph breaks and unique graphs are equal; the peak allocated memory
-  of the two differs by less than one dequantized base weight. The peak shows a copy only while it is live at the
-  peak: a copy made and freed while training's own dequantized weight is not live leaves the peak as it was, so such
-  a copy is seen by the operation counter of the eager runs, not by the peak.
+- `--compare off on` (and `off repeat-off`): losses, every update's adapter gradients, the final adapters and the
+  synchronizations seen on the training thread are equal; the peak allocated memory of the two differs by less than
+  one dequantized base weight. The peak shows a copy only while it is live at the peak: a copy made and freed while
+  training's own dequantized weight is not live leaves the peak as it was, so such a copy is seen by the operation
+  counter of the eager runs, not by the peak. Compiled (`graph_problems`): capture adds no graph break (the breaks,
+  counted by reason, are equal) and the graphs compiled from the model's own frames are equal. Where the model
+  compiles whole without capture, it compiles whole with it; where it breaks by itself, the graphs compiled beyond it
+  are capture's own hook code, each frame once, and `capture_graphs` in `on`'s result names them, so their number
+  shows.
 - `break`: an ordinary frozen BF16 weight with the same values in place of each NF4 weight. The representation check
   must refuse it; `--compare-break on break` requires six finite losses of each, each of the break's within
   `BREAK_RTOL_BF16` of `on`'s.
@@ -57,6 +62,7 @@ import argparse
 import json
 import math
 import os
+import re
 import sys
 import threading
 import traceback
@@ -204,8 +210,39 @@ def train(model: nn.Module, session: Any = None, steps: int = STEPS, device: str
             "adapters": {n: p.detach().cpu() for n, p in adapters}}
 
 
+class Graphs:
+    """A compiler backend that hands each graph to the registered backend `name` and notes the frame it was traced
+    from: the outermost frame of the stack its first traced node records (`node.meta["stack_trace"]`, which PyTorch
+    2.6.0 and 2.15.0 both give, read on Dec 25, 2026). A frame is capture's own when its file, resolved, is inside the
+    imported tensorquill package's folder, and the model's otherwise."""
+
+    def __init__(self, name: str) -> None:
+        import tensorquill
+        from torch._dynamo.backends.registry import lookup_backend
+
+        self.inner, self.frames = lookup_backend(name), []
+        self.package = os.path.join(os.path.realpath(os.path.dirname(tensorquill.__file__)), "")
+
+    def __call__(self, gm: Any, example_inputs: Any) -> Any:
+        for node in gm.graph.nodes:
+            found = re.search(r'File "([^"]+)", line \d+, in (\S+)', node.meta.get("stack_trace") or "")
+            if found:
+                own = os.path.realpath(found.group(1)).startswith(self.package)
+                self.frames.append((own, f"{os.path.basename(found.group(1))}:{found.group(2)}"))
+                break
+        else:
+            self.frames.append((False, "<no traced node>"))
+        return self.inner(gm, example_inputs)
+
+    def facts(self, counters: Any) -> dict[str, Any]:
+        """The graph breaks by reason, and the graphs compiled from the model's frames and from capture's own."""
+        return {"graph_breaks": {str(k): v for k, v in counters["graph_break"].items()},
+                "model_graphs": sorted(name for own, name in self.frames if not own),
+                "capture_graphs": sorted(name for own, name in self.frames if own)}
+
+
 class _Compiled(nn.Module):
-    def __init__(self, model: nn.Module, backend: str) -> None:
+    def __init__(self, model: nn.Module, backend: Callable) -> None:
         super().__init__()
         self.inp, self.compiled = model.inp, torch.compile(model, backend=backend)
 
@@ -247,6 +284,7 @@ def run_mode(mode: str, out: Path, *, nf4: tuple, width: int = WIDTH, device: st
             torch._dynamo.reset()
         counters.clear()
         touches = BaseTouches(cls, dequantize) if compile_backend is None else None
+        graphs = Graphs(compile_backend) if compile_backend is not None else None
         if touches is not None:
             touches.__enter__()
         try:
@@ -254,7 +292,7 @@ def run_mode(mode: str, out: Path, *, nf4: tuple, width: int = WIDTH, device: st
             if mode == "on":
                 session = tensorquill.init(model, run_id="nf4-lora", capture="full", every=1, weights=1,
                                            frozen_check=True, sink=tensorquill.JsonlSink(out / "records.jsonl"))
-            runner = _Compiled(model, compile_backend) if compile_backend is not None else model
+            runner = _Compiled(model, graphs) if graphs is not None else model
             counted = syncs() if syncs is not None else None
             if counted is not None:
                 counted.__enter__()
@@ -275,7 +313,8 @@ def run_mode(mode: str, out: Path, *, nf4: tuple, width: int = WIDTH, device: st
         result.update(
             capture_touches=touches.seen if touches is not None else None,
             training_thread_syncs=counted.count if counted is not None else None,
-            graph_breaks=sum(counters["graph_break"].values()), unique_graphs=counters["stats"]["unique_graphs"],
+            **(graphs.facts(counters) if graphs is not None else
+               {"graph_breaks": {}, "model_graphs": [], "capture_graphs": []}),
             peak_allocated=peak, losses=run["losses"],
             grads=[{name(n): t.float().flatten().tolist() for n, t in g.items()} for g in run["grads"]],
             adapters={n: t.float().flatten().tolist() for n, t in final.items()},
@@ -309,7 +348,7 @@ def verdict(r: dict[str, Any]) -> list[str]:
         out.append(f"{mode}: capture operated on the base: {r['capture_touches']}")
     if r.get("adapters_not_moved"):
         out.append(f"{mode}: adapters did not move: {', '.join(r['adapters_not_moved'])}")
-    out += _losses(r)
+    out += compiled_again(r) + _losses(r)
     if r.get("deterministic") is not True:
         out.append(f"{mode}: deterministic algorithms were off")
     if mode == "on" and r.get("records") != STEPS:
@@ -317,11 +356,31 @@ def verdict(r: dict[str, Any]) -> list[str]:
     return out
 
 
+def compiled_again(r: dict[str, Any]) -> list[str]:
+    """Capture's frames compiled more than once in one run (a recompile): empty when each was compiled once."""
+    names = r.get("capture_graphs") or []
+    again = sorted({name for name in names if names.count(name) > 1})
+    return [f"{r.get('mode')}: capture's code was compiled more than once: {', '.join(again)}"] if again else []
+
+
+def graph_problems(x: dict[str, Any], y: dict[str, Any]) -> list[str]:
+    """The compiler's part of `compare`. Capture adds no graph break: the breaks, counted by reason, are equal. The
+    graphs compiled from the model's own frames are equal. Where the model compiles whole (no break, one graph),
+    capture's code is compiled inside it and never apart; where the model breaks by itself, what is compiled beyond it
+    is capture's own hook code (`capture_graphs`), each frame once (`compiled_again`, in `verdict`)."""
+    out = [f"{k} differs" for k in ("graph_breaks", "model_graphs") if x.get(k) != y.get(k)]
+    whole = not x.get("graph_breaks") and len(x.get("model_graphs") or []) == 1
+    for r in (x, y):
+        if whole and r.get("capture_graphs"):
+            out.append(f"{r.get('mode')}: capture's code was compiled apart from a model that compiles whole: "
+                       f"{', '.join(r['capture_graphs'])}")
+    return out
+
+
 def compare(x: dict[str, Any], y: dict[str, Any]) -> list[str]:
     """What differs between two results of matched processes, and what is wrong with either: empty when they agree."""
-    out = [f"{k} differs" for k in ("losses", "grads", "adapters", "training_thread_syncs", "graph_breaks",
-                                     "unique_graphs") if x.get(k) != y.get(k)]
-    out += verdict(x) + verdict(y)
+    out = [f"{k} differs" for k in ("losses", "grads", "adapters", "training_thread_syncs") if x.get(k) != y.get(k)]
+    out += graph_problems(x, y) + verdict(x) + verdict(y)
     dequantized = WIDTH * WIDTH * 2
     if None not in (x.get("peak_allocated"), y.get("peak_allocated")) and abs(
             y["peak_allocated"] - x["peak_allocated"]) >= dequantized:

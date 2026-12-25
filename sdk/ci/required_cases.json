@@ -3383,7 +3383,8 @@
     "tests/test_expert_load.py::test_the_report_and_the_evidence_read_back_from_it_carry_the_same_block",
     "tests/test_expert_load.py::test_the_series_of_a_top_2_router_counts_assignments",
     "tests/test_expert_load.py::test_top_k_above_one_names_assignments_not_tokens",
-    "tests/test_expert_load.py::test_unequal_rank_traffic_is_pooled_not_averaged"
+    "tests/test_expert_load.py::test_unequal_rank_traffic_is_pooled_not_averaged",
+    "tests/test_nf4_lora.py::test_the_driver_holds_capture_to_its_own_hook_code_where_the_model_breaks_by_itself"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

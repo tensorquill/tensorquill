@@ -291,6 +291,7 @@ class _Compiled(nn.Module):
 
 
 def test_compiled_with_capture_on_and_off_the_model_traces_alike(tmp_path, nf4):
+    import _nf4_lora_run as driver
     from torch._dynamo.utils import counters
 
     seen = {}
@@ -302,11 +303,13 @@ def test_compiled_with_capture_on_and_off_the_model_traces_alike(tmp_path, nf4):
         if mode == "on":
             session = tensorquill.init(model, run_id="compiled", capture="full", every=1, weights=1,
                                        frozen_check=True, sink=tensorquill.JsonlSink(tmp_path / "compiled.jsonl"))
-        losses = train(_Compiled(model.inp, torch.compile(model, backend="aot_eager")), session)["losses"]
+        graphs = driver.Graphs("aot_eager")
+        losses = train(_Compiled(model.inp, torch.compile(model, backend=graphs)), session)["losses"]
         if session is not None:
             session.close()
-        seen[mode] = (losses, sum(counters["graph_break"].values()), counters["stats"]["unique_graphs"])
-    assert seen["off"] == seen["on"] and seen["on"][1:] == (0, 1)
+        seen[mode] = {"mode": mode, "losses": losses, **graphs.facts(counters)}
+    assert seen["off"]["losses"] == seen["on"]["losses"] and seen["off"]["capture_graphs"] == []
+    assert driver.graph_problems(seen["off"], seen["on"]) + driver.compiled_again(seen["on"]) == []
 
 
 def test_the_plain_loop_and_the_accelerate_integration_observe_the_stand_in_base_alike(tmp_path):
@@ -530,8 +533,8 @@ def test_the_driver_modes_on_the_stand_in_show_what_they_must(tmp_path):
     assert driver.compare_break(runs["on"], runs["break"], rtol=BREAK_RTOL) == []
     compiled = {mode: driver.run_mode(mode, tmp_path / f"{mode}-compiled", nf4=STAND_IN, width=128, device="cpu",
                                       dtype=torch.float32, compile_backend="aot_eager") for mode in ("off", "on")}
-    assert compiled["on"]["capture_touches"] is None
-    assert (compiled["on"]["graph_breaks"], compiled["on"]["unique_graphs"]) == (0, 1)
+    assert compiled["on"]["capture_touches"] is None and compiled["off"]["capture_graphs"] == []
+    assert compiled["on"]["model_graphs"] == compiled["off"]["model_graphs"] != []
     assert driver.compare(compiled["off"], compiled["on"]) == []
 
 
@@ -558,7 +561,8 @@ def test_the_driver_refuses_a_run_whose_base_changed_or_whose_adapters_did_not_m
 
 GOOD = {"mode": "on", "representation": "nf4", "base_unchanged": True, "capture_touches": [], "deterministic": True,
         "losses": [2.0, 1.5, 1.25, 1.0, 0.75, 0.5], "grads": [{"a": [1.0]}], "adapters": {"a": [1.0]},
-        "adapters_not_moved": [], "records": 6, "training_thread_syncs": 0, "graph_breaks": 0, "unique_graphs": 1,
+        "adapters_not_moved": [], "records": 6, "training_thread_syncs": 0, "graph_breaks": {},
+        "model_graphs": ["m.py:forward"], "capture_graphs": [],
         "peak_allocated": 10}
 
 
@@ -590,7 +594,8 @@ def test_the_driver_requires_the_break_to_be_refused():
 @pytest.mark.parametrize("key, value", ids=["losses", "grads", "adapters", "syncs", "breaks", "graphs"], argvalues=[
                                         ("losses", [2.0, 1.5, 1.25, 1.0, 0.75, 0.25]), ("grads", [{"a": [2.0]}]),
                                         ("adapters", {"a": [2.0]}), ("training_thread_syncs", 1),
-                                        ("graph_breaks", 1), ("unique_graphs", 2)])
+                                        ("graph_breaks", {"a reason": 1}),
+                                        ("model_graphs", ["m.py:forward", "m.py:forward"])])
 def test_the_driver_names_each_difference_between_matched_runs(key, value):
     import _nf4_lora_run as driver
 
@@ -701,9 +706,9 @@ def test_the_driver_reports_the_syncs_the_peak_and_the_graphs_it_was_given(tmp_p
     assert (result["training_thread_syncs"], result["peak_allocated"]) == (3, 123)
     broken = driver.run_mode("off", tmp_path / "broken", nf4=(*STAND_IN[:2], breaking, *STAND_IN[3:]),
                              compile_backend="aot_eager", **common)
-    assert broken["graph_breaks"] > 0 and broken["unique_graphs"] > 1
+    assert broken["graph_breaks"] and len(broken["model_graphs"]) > 1 and broken["capture_graphs"] == []
     eager = driver.run_mode("off", tmp_path / "eager", nf4=STAND_IN, **common)
-    assert (eager["graph_breaks"], eager["unique_graphs"]) == (0, 0)
+    assert (eager["graph_breaks"], eager["model_graphs"], eager["capture_graphs"]) == ({}, [], [])
 
 
 def test_the_driver_checks_the_losses_of_on_against_the_break_and_exits_by_it(tmp_path, capsys):
@@ -728,3 +733,15 @@ def test_the_driver_counts_the_records_it_reads_back(tmp_path, monkeypatch):
     monkeypatch.setattr(tensorquill, "load_records", lambda path: load(path)[:3])
     result = driver.run_mode("on", tmp_path / "on", nf4=STAND_IN, width=128, device="cpu", dtype=torch.float32)
     assert driver.verdict(result) == ["on: 3 records, not 6"]
+
+
+def test_the_driver_holds_capture_to_its_own_hook_code_where_the_model_breaks_by_itself():
+    import _nf4_lora_run as driver
+
+    hook = "capture_stats.py:hook"
+    off = {**GOOD, "mode": "off", "graph_breaks": {"in the model": 6}, "model_graphs": ["m.py:a", "m.py:b", "m.py:b"]}
+    assert driver.compare(off, {**off, "mode": "on", "capture_graphs": [hook]}) == []
+    assert driver.compare(off, {**off, "mode": "on", "capture_graphs": [hook, hook]}) == [
+        f"on: capture's code was compiled more than once: {hook}"]
+    assert driver.compare({**GOOD, "mode": "off"}, {**GOOD, "capture_graphs": [hook]}) == [
+        f"on: capture's code was compiled apart from a model that compiles whole: {hook}"]
