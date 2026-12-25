@@ -1268,11 +1268,19 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     return _summary(evidence, None)
 
 
-def _summary(evidence: Mapping[str, Any], under: Callable[[Mapping[str, Any]], list[str]] | None) -> str:
+def _summary(evidence: Mapping[str, Any], under: Callable[[Mapping[str, Any]], list[str]] | None,
+             own: tuple[str, ...] = ()) -> str:
     """`incident_summary`, and with `under` the lines it gives for an incident, put under the lines the summary tells
-    of that incident, at their indent. Without `under` every line is as `incident_summary` has always given it."""
+    of that incident, at their indent. Without `under` every line is as `incident_summary` gives it. The lines are
+    made from `_ev_common._sanitized_copy` of the document, the one place where a string of the run passes the text
+    cleaner before `one_line`, with `own` the paths the command was called with; `under` is given the document's own
+    incident."""
+    evidence, originals = _ev_common._sanitized_copy(evidence, own)
+
     def more(incident: Mapping[str, Any] | None, indent: str = "  ") -> list[str]:
-        return [indent + line for line in under(incident)] if under is not None and incident is not None else []
+        if under is None or incident is None:
+            return []
+        return [indent + line for line in under(originals.get(id(incident), incident))]
 
     if evidence.get("view") == _ev_common.ALL_RANKS_VIEW:
         return _all_ranks_summary(evidence, more=more)

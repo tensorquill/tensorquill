@@ -35,8 +35,9 @@ def test_surrogates_cannot_break_the_terminal_or_encode_direction_controls():
     evidence = tq.build_evidence([{"step": 1, "layers": {name: {"abs_max": "inf"}}}])
     [incident] = evidence["incidents"]
     assert incident["layers"] == [name]
-    for text in (ev.incident_line(incident), ev.incident_summary(evidence)):
+    line, summary = ev.incident_line(incident), ev.incident_summary(evidence)
+    assert "layer" + "\ufffd" * 4 in line and "layer" + "-" * 4 in summary
+    for text in (line, summary):
         encoded = text.encode("utf-8")
-        assert "layer" + "\ufffd" * 4 in text
         assert b"\xe2\x80\xae" not in text.encode("utf-8", "surrogateescape")
         assert encoded.decode("utf-8") == text

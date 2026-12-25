@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import signal
 import subprocess
 import time
@@ -588,8 +589,9 @@ def test_a_rank_stuck_in_a_call_is_reported_with_the_call_it_is_stuck_in(tmp_pat
         assert place["caller"]["file"].endswith("job.py") and "in_tensorquill" not in place
         assert incident["assessment"] == "suspected_hang"
         text = tensorquill.incident_summary(evidence)
-        assert "Last stack: rank 0: main thread in `wait` (threading.py:" in text
-        assert "called from `wait_for_the_other_ranks` (job.py:" in text
+        file = r"(?:{}|<redacted:private_path>(?: #\d+)?):\d+\)"
+        assert re.search(r"Last stack: rank 0: main thread in `wait` \(" + file.format(r"threading\.py"), text)
+        assert re.search(r"called from `wait_for_the_other_ranks` \(" + file.format(r"job\.py"), text)
     finally:
         child.kill()
         child.wait(20)

@@ -19,6 +19,7 @@ from typing import Any, Container, Iterable, Mapping
 
 from .flight_rows import COLUMNS_NOT_READ, ColumnsNotRead, _encodable
 from .identity import is_scalar_record
+from .jsontext import DEPTH_LIMIT
 from . import evidence_system as _ev_system
 
 
@@ -198,6 +199,70 @@ def one_line(text: str) -> str:
         return text
     text = re.sub(r"[\ud800-\udfff]", "\ufffd", text)
     return "".join(c if c.isprintable() else c.encode("unicode_escape").decode("ascii") for c in text)
+
+
+_PLAIN = (int, float, bool)
+_TOO_DEEP = "<too deep>"
+
+
+def _sanitized_copy(value: Any, own: tuple[str, ...] = ()) -> tuple[Any, dict[int, Any]]:
+    """A copy of `value` (an evidence document or a part of one) in which every string, a key of an object too, is as
+    the text cleaner of the readers (`manifest._safe_text`, the MCP server's `_safe`) leaves it, and the original of
+    each list, tuple and object of the copy by the copy's `id`. The printed lines are made from the copy and then
+    given to `one_line`, so a string of the run passes the cleaner before the one-line formatting: a name that holds a
+    private path or a credential is printed as the sanitizer's mark, a sentence is kept up to its first private path,
+    a path of `own` (the paths the command was called with) is kept where it stands whole, and a string the cleaner
+    keeps is printed as before. The same string is the same text wherever it stands, so a name still finds its sample
+    or its entry. Two different strings that the cleaner turns into the same text stay apart: the second is given
+    ` #2` after it, the third ` #3`, in the order they are met, so two routers or two frames whose names are both
+    private are not told as one. A list or object held twice in `value` is one copy. Below `jsontext.DEPTH_LIMIT`
+    levels, the depth the package's JSON reader reads, and where a list or object holds itself, the copy holds
+    `_TOO_DEEP` in its place, so a hand-made document of any depth, or one that holds itself, does not raise here.
+    `value` is not changed."""
+    from . import manifest
+
+    texts: dict[str, str] = {}
+    made: dict[str, int] = {}
+    copies: dict[int, Any] = {}
+    active: set[int] = set()
+    originals: dict[int, Any] = {}
+
+    def text(raw: str) -> str:
+        clean = texts.get(raw)
+        if clean is None:
+            clean = manifest._safe_text(raw, own)
+            if clean != raw:
+                number = made[clean] = made.get(clean, 0) + 1
+                clean = clean if number == 1 else f"{clean} #{number}"
+            texts[raw] = clean
+        return clean
+
+    def walk(raw: Any, depth: int) -> Any:
+        if type(raw) in _PLAIN or raw is None:
+            return raw
+        if isinstance(raw, str):
+            return text(raw)
+        if not isinstance(raw, (list, tuple, dict)) and not isinstance(raw, Mapping):
+            return raw
+        done = copies.get(id(raw))
+        if done is not None:
+            return done
+        if depth > DEPTH_LIMIT or id(raw) in active:
+            return _TOO_DEEP
+        active.add(id(raw))
+        out: Any
+        if isinstance(raw, list):
+            out = [walk(item, depth + 1) for item in raw]
+        elif isinstance(raw, tuple):
+            out = tuple(walk(item, depth + 1) for item in raw)
+        else:
+            out = {text(key) if isinstance(key, str) else key: walk(item, depth + 1) for key, item in raw.items()}
+        active.discard(id(raw))
+        copies[id(raw)] = out
+        originals[id(out)] = raw
+        return out
+
+    return walk(value, 1), originals
 
 
 _BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")

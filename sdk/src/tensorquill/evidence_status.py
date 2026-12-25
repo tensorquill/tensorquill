@@ -815,11 +815,14 @@ def run_state(
     return {"state": state, "reasons": reasons}
 
 
-def run_state_line(evidence: Mapping[str, Any]) -> str | None:
-    """`Run state: <state>` with the reasons that decide it, for the CLI; None without one."""
+def run_state_line(evidence: Mapping[str, Any], own: tuple[str, ...] = ()) -> str | None:
+    """`Run state: <state>` with the reasons that decide it, for the CLI; None without one. Its strings of the run
+    pass the text cleaner first, as the summary's do (`_ev_common._sanitized_copy`), with `own` the paths the
+    command was called with."""
     found = evidence.get("run_state")
     if not isinstance(found, Mapping):
         return None
+    found = _ev_common._sanitized_copy(found, own)[0]
     state = found.get("state")
     deciding = [r["detail"] for r in found.get("reasons") or () if r.get("state") == state]
     deciding += [r["detail"] for r in found.get("reasons") or ()

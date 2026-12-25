@@ -17,7 +17,6 @@ import copy
 import json
 import math
 import os
-import re
 import sys
 import threading
 import traceback
@@ -484,62 +483,7 @@ def _incident_names(*roots: Any) -> frozenset[str]:
     return frozenset(name for name in found if name and not any(character.isspace() for character in name))
 
 
-def _without_locations(text: str, names: Callable[[], frozenset[str]] | None) -> str:
-    """`text` with each of `names()` that stands whole in it, and that the sanitizer leaves as it is, replaced by a
-    neutral word."""
-    if names is None:
-        return text
-    here = sorted((name for name in names() if name in text and _manifest.sanitize_text(name) == name), key=len, reverse=True)
-    for number, name in enumerate(here):
-        text = re.sub(r"(?<![\w.-])" + re.escape(name) + r"(?![\w.-])", f"tqlocation{number}x", text)
-    return text
-
-
-_OWN_BEFORE, _OWN_AFTER = r"(?<![\w.~/\\-])", r"(?![\w/\\-]|\.\w)"
-_ONE_FIELD = re.compile(r"\s*(?:[/~]|[A-Za-z]:[\\/]|\\\\|[A-Za-z][A-Za-z0-9+.-]{0,15}://)")
-
-
-def _safe(text: str, own: tuple[str, ...], names: Callable[[], frozenset[str]] | None = None) -> str:
-    """`text` as the shared sanitizer of run labels leaves it (`manifest.sanitize_text`), the server's own paths
-    apart: one of `own` where it stands as a whole path, never as the beginning of a longer path and never after a
-    slash or a character of a name. The sanitizer reads one field: it replaces the whole of a field that holds a
-    private path. So a text with no space in it, and a text that
-    begins as a path or a URL whatever spaces it holds, is given to it whole. In any other sentence only the words
-    that hold a slash are given to it, each on its own, and the other words are kept, up to the first word it
-    replaces as a private path: a path may hold spaces and where it ends cannot be told, so that word and every
-    word after it, to the end of the text, become the one mark. That is a limit: what a sentence says after a
-    private path is lost with it, also when the path held no space. A word that is a query (it begins `?` or `&`
-    and holds `name=value`) is left out with the space before it, as the sanitizer leaves out the query of a URL:
-    a space may part a signed query from its URL. A sentence in which it
-    finds a credential is replaced whole. There, a name the run's own evidence gives (`names`, `_incident_names`)
-    that stands before a colon or an equals sign is a place and no assignment of a credential, and the shape of a
-    key is still looked for in every word. The same exemption covers the four makers' signature keys, an accepted
-    limit: where the run gives `X-Amz-Signature` as the name of a scalar, `X-Amz-Signature=deadbeef at step 3` is
-    shown as written, since a name the run gives must be shown as written or its series cannot be asked for."""
-    held: dict[str, str] = {}
-    for number, path in enumerate(own):
-        if path in text:
-            mark = f"tqownpath{number}x"
-            while mark in text:
-                mark += "x"
-            text, held[mark] = re.sub(_OWN_BEFORE + re.escape(path) + _OWN_AFTER, mark, text), path
-    if not any(character.isspace() for character in text) or _ONE_FIELD.match(text):
-        safe = _manifest.sanitize_text(text)
-    else:
-        words = re.split(r"(\s+)", text)
-        clean = [_manifest.sanitize_text(word) if "/" in word or "\\" in word else word for word in words]
-        safe = "".join(clean)
-        if _manifest._has_credential(safe) and _manifest._has_credential(_without_locations(safe, names)):
-            safe = _manifest._CREDENTIAL
-        else:
-            for at, word in enumerate(clean):
-                if word == _manifest._PRIVATE_PATH != words[at]:
-                    safe = "".join(clean[:at + 1])
-                    break
-            safe = re.sub(r"(?:^|(?<!\s)\s+)[?&][^\s=]+=\S*", "", safe)
-    for mark, path in held.items():
-        safe = safe.replace(mark, path)
-    return safe
+_safe = _manifest._safe_text
 
 
 def _private(value: Any, own: tuple[str, ...], names: Callable[[], frozenset[str]] | None = None) -> Any:
