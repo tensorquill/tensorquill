@@ -19,7 +19,7 @@ import textwrap
 
 import pytest
 
-from test_mcp_server import child_env
+from test_mcp_server import TOOLS, child_env
 from test_mcp_wire_fixture import CAPTURE
 
 LINE = "tensorquill: the MCP server needs the mcp package: pip install 'tensorquill[mcp]'"
@@ -66,7 +66,7 @@ def test_without_the_package_help_and_the_pure_functions_still_work(tmp_path):
     env = {**child_env(), "PYTHONWARNINGS": "ignore:Failed to initialize NumPy"}
     done = subprocess.run([sys.executable, "-c", code, str(CAPTURE)], stdin=subprocess.DEVNULL, capture_output=True, text=True,
                           cwd=tmp_path, env=env, timeout=120)
-    assert (done.returncode, done.stdout, done.stderr) == (0, "6\n", ""), done.stderr[-2000:]
+    assert (done.returncode, done.stdout, done.stderr) == (0, f"{len(TOOLS)}\n", ""), done.stderr[-2000:]
 
 
 def _fake_mcp(folder, version: str):
