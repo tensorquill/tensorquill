@@ -331,6 +331,14 @@ def test_a_local_run_whose_rank_stopped_reads_the_same_in_every_reader(tmp_path,
     _stop({s["rank"]: {"reason": s["reason"], "step": s["step"]} for s in report["progress"]["capture_stopped"]})
     assert report["progress"]["run_state"]["state"] == "unknown" and report["scope"]["ranks_covered"] == [1]
     assert report["scope"]["single_rank_disclaimer"]
+    # The single-run report of the run chosen from the folder, every rank read.
+    from tensorquill import evidence_report_runs
+
+    chosen, runs = evidence_report_runs._choose(folder, "locY")
+    report, _ = evidence_report_runs._folder_report(folder, chosen, runs, generated_at_utc="2026-12-25T00:00:00Z")
+    _stop({s["rank"]: {"reason": s["reason"], "step": s["step"]} for s in report["progress"]["capture_stopped"]})
+    assert report["progress"]["run_state"]["state"] == "unknown" and report["scope"]["ranks_stopped"] == [1]
+    assert [(s["rank"], s["state"]) for s in report["scope"]["rank_states"]] == [(0, "current"), (1, "capture_stopped")]
     answer = mcp_server.list_runs(mcp_server.Source(folder / "locY.rank0.jsonl"), {})
     row = next(r for r in answer["runs"] if r["run_id"] == "locY")
     assert row["run_state"] == "unknown" and (row["evidence"]["judged_ranks"], row["evidence"]["unknown_ranks"]) == (1, 1)
@@ -808,3 +816,103 @@ def test_a_single_rank_cli_shows_the_stop_alongside_an_unhealthy_incident(tmp_pa
     status.write_text(json.dumps(saved))
     out = _command(monkeypatch, capsys, str(run), "--rank", "1", "-o", str(tmp_path / "rank.json"))
     assert r"failure\n\x1b[31m\u202e" in out and "\x1b" not in out
+
+
+def _rank_in_two_files(folder: Path, further: str, case: str) -> None:
+    """Run `j` of two ranks: rank 0's first session wrote `j.rank0.jsonl` (steps 0..5), the job started again wrote
+    its own `further` file (steps 6..8, a newer attempt); rank 1 wrote `j.rank1.jsonl` (steps 0..8). In `closed`, an
+    end marker stands beside `j.rank0.jsonl` (the older file) and `j.rank1.jsonl`; in `stopped`, a stop notice
+    (queue_full, after step 8) stands beside `further`, the file of rank 0's newest attempt."""
+    from tensorquill import manifest, sink
+
+    def rows(rank: int, attempt: int, steps) -> list[dict]:
+        return [{"schema_version": 1, "run_id": "j", "rank": rank, "attempt": attempt, "step": s, "ts": 1.7e9 + s,
+                 "microbatches": 1, "grad_norm": 1.0, "step_skipped": False} for s in steps]
+
+    for name, records in (("j.rank0.jsonl", rows(0, 1_700_000_000_000, range(6))),
+                          (further, rows(0, 1_800_000_000_000, range(6, 9))),
+                          ("j.rank1.jsonl", rows(1, 1_700_000_000_000, range(9)))):
+        writer = sink.JsonlSink(folder / name)
+        writer.write(records)
+        writer.close()
+    if case == "closed":
+        sink.write_end_marker(folder / "j.rank0.jsonl", run_id="j", rank=0, attempt=1_700_000_000_000, last_step=5)
+        sink.write_end_marker(folder / "j.rank1.jsonl", run_id="j", rank=1, attempt=1_700_000_000_000, last_step=8)
+    else:
+        sink.write_stop_notice(folder / further, run_id="j", rank=0, attempt=1_800_000_000_000, reason="queue_full",
+                               step=8)
+    manifest.write_manifest(folder / "j.run.json", {"run_id": "j", "world_size": 2})
+
+
+@pytest.mark.parametrize("further", ["again.jsonl", "later.jsonl"], ids=["sorts-before", "sorts-after"])
+@pytest.mark.parametrize("case", ["closed", "stopped"])
+def test_a_rank_in_two_files_reads_the_same_in_every_reader(tmp_path, monkeypatch, capsys, further, case):
+    """A rank whose attempts lie in two files reads as the same attempts in one file: its stop and its ending are
+    those of the file of its newest attempt, whichever name sorts first. In `closed`, the end marker of the older file
+    says nothing of the rank's ending: no reader says the run closed. In `stopped`, every reader names rank 0's stop
+    (queue_full, after step 8) and the run is unknown: the report of the folder, of rank 0 of the folder, the evidence
+    of every rank and the report of that saved evidence, the JSON and the Markdown alike."""
+    folder, out = tmp_path / "out", tmp_path / "reports"
+    folder.mkdir()
+    out.mkdir()
+    _rank_in_two_files(folder, further, case)
+    for name, args in (("folder", [str(folder)]), ("rank0", [str(folder), "--rank", "0"])):
+        assert evidence_report._main([*args, "-o", str(out / name)]) == 0
+    _command(monkeypatch, capsys, str(folder), "--rank", "all", "-o", str(out / "all.json"))
+    assert evidence_report._main([str(out / "all.json"), "-o", str(out / "saved")]) == 0
+    evidence = json.loads((out / "all.json").read_text())
+    reports = {name: json.loads((out / f"{name}.report.json").read_text()) for name in ("folder", "rank0", "saved")}
+    stops = {name: [(s["rank"], s["reason"], s["step"]) for s in r["progress"]["capture_stopped"]]
+             for name, r in reports.items()}
+    states = {name: r["progress"]["run_state"]["state"] for name, r in reports.items()}
+    if case == "stopped":
+        assert stops == {name: [(0, "queue_full", 8)] for name in reports}
+        assert states == {name: "unknown" for name in reports} and evidence["run_state"]["state"] == "unknown"
+        assert evidence["capture_stopped_ranks"] == [0]
+        assert [(e["rank"], e["detection"]["state"]) for e in evidence["ranks"]] == [(0, "capture_stopped"),
+                                                                                    (1, "current")]
+        for name in reports:
+            markdown = (out / f"{name}.report.md").read_text(encoding="utf-8")
+            assert "- **Capture stopped:** rank `0` at " in markdown and "(`queue_full`)" in markdown
+    else:
+        assert stops == {name: [] for name in reports} and not evidence.get("capture_stopped_ranks")
+        assert [r["snapshot"]["run_closed_at_snapshot"] for r in reports.values()] == [None, False, None]
+        assert reports["rank0"]["progress"]["run_end"]["state"] == "not_closed"
+        for name in reports:
+            assert "Run closed cleanly at snapshot:** Yes" not in (out / f"{name}.report.md").read_text(encoding="utf-8")
+
+
+def test_a_stop_notice_beside_an_older_file_of_a_rank_reads_as_it_does_in_one_file(tmp_path, monkeypatch, capsys):
+    """The first session's capture stopped after step 5 (its stop notice), the job was started again and wrote on.
+    Written to one file, the notice is one the file has grown past, and it is no notice: the rank is not stopped.
+    Written to two files, the notice beside the older file says the same: the rank is not stopped, whichever name
+    sorts first (`again.jsonl` before `o.rank0.jsonl`, `resumed.jsonl` after it), in the evidence of every rank and in
+    the report of the folder."""
+    from tensorquill import manifest, sink
+
+    def rows(attempt: int, steps) -> list[dict]:
+        return [{"schema_version": 1, "run_id": "o", "rank": 0, "attempt": attempt, "step": s, "ts": 1.7e9 + s,
+                 "microbatches": 1, "grad_norm": 1.0, "step_skipped": False} for s in steps]
+
+    said = {}
+    for layout in ("one-file", "again.jsonl", "resumed.jsonl"):
+        folder = tmp_path / layout / "out"
+        folder.mkdir(parents=True)
+        first = folder / "o.rank0.jsonl"
+        for path, records in ((first, rows(1_700_000_000_000, range(6))),
+                              (first if layout == "one-file" else folder / layout, rows(1_800_000_000_000, range(6, 9)))):
+            writer = sink.JsonlSink(path)
+            writer.write(records)
+            writer.close()
+            if records[0]["attempt"] == 1_700_000_000_000:
+                assert sink.write_stop_notice(first, run_id="o", rank=0, attempt=1_700_000_000_000,
+                                              reason="queue_full", step=5)
+        manifest.write_manifest(folder / "o.run.json", {"run_id": "o", "world_size": 1})
+        _command(monkeypatch, capsys, str(folder), "--rank", "all", "-o", str(tmp_path / layout / "all.json"))
+        evidence = json.loads((tmp_path / layout / "all.json").read_text())
+        assert evidence_report._main([str(folder), "-o", str(tmp_path / layout / "folder")]) == 0
+        report = json.loads((tmp_path / layout / "folder.report.json").read_text())
+        said[layout] = (evidence.get("capture_stopped_ranks") or [], evidence["run_state"]["state"],
+                        report["progress"]["capture_stopped"], report["progress"]["run_state"]["state"])
+    assert said["one-file"][0] == [] and said["one-file"][2] == []
+    assert said["again.jsonl"] == said["resumed.jsonl"] == said["one-file"]

@@ -17,7 +17,7 @@ import json
 import os
 import time
 from pathlib import Path
-from typing import Any, Iterable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from . import manifest as _manifest
 from .data_checks import empty_step_fields
@@ -1612,16 +1612,19 @@ def _records_options(found: Mapping[str, Any]) -> None:
                          " --rank N")
 
 
-def _records_read(source: Path) -> dict[str, Any] | None:
+def _records_read(source: Path, chosen: tuple[dict[str, Any], list[dict[str, Any]]] | None = None,
+                  judge_rank: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any] | None:
     """What the all-ranks view of a folder of records files reads (`_records_view`), and what every step's whole values
     of it come from (`records_whole_norms`): the run written to last and the folder's runs; the ranks kept out, each
     with its `(why, reason)` (`rank_collision`, `not_read`, `other_run_id`); the evidence of the ranks read
-    (`opened`) and their records and ends (`rows_read`). None when `source` is not a folder of records files."""
+    (`opened`) and their records and ends (`rows_read`). None when `source` is not a folder of records files.
+    `chosen`, when given, is the run to read and the folder's runs, in place of the run written to last
+    (`_records_run`); `judge_rank` is handed to `compare._open_local_all_ranks`."""
     from . import compare as _compare
     from .runs_find import RunLookupError
     from .sink import read_end_marker
 
-    found = _records_run(source)
+    found = chosen if chosen is not None else _records_run(source)
     if found is None:
         return None
     run, runs = found
@@ -1648,7 +1651,8 @@ def _records_read(source: Path) -> dict[str, Any] | None:
             continue
         try:
             opened = _compare._open_local_all_ranks(run, files, first, records, unfinished, rows_read=rows_read, ended=ended,
-                                                    unknown_ranks={n: why for n, (_, why) in held_out.items()})
+                                                    unknown_ranks={n: why for n, (_, why) in held_out.items()},
+                                                    **({"judge_rank": judge_rank} if judge_rank is not None else {}))
         except RunLookupError:
             opened = None
         others = {n: ids for n, rows in (rows_read.get("rank_records") or {}).items()
@@ -1689,7 +1693,7 @@ def records_whole_norms(source: str | Path) -> dict[str, Any] | None:
     return found
 
 
-def _records_view(source: Path) -> dict[str, Any] | None:
+def _records_view(source: Path, read: Mapping[str, Any] | None = None) -> dict[str, Any] | None:
     """The all-ranks view of a run kept as records files in one folder all ranks write to (`_records_run`; the other
     runs there are named in `read_from.other_runs_here`, never read with it): each rank
     judged here from its records by `build_evidence` and the ranks put together by `combine_rank_evidence`, as
@@ -1702,8 +1706,9 @@ def _records_view(source: Path) -> dict[str, Any] | None:
     writer's `<run_id>.rank<N>.<pid>.jsonl`), or when its file holds records of another run ID (`other_run_id`):
     records of two run IDs are never combined. A rank the labels name with no file of this run is `no_records`,
     and the other run IDs this folder holds records of that rank under are said. None when `source` is not a
-    folder of records files."""
-    read = _records_read(source)
+    folder of records files. `read`, when given, is what `_records_read` read, made into the view without reading
+    again."""
+    read = read if read is not None else _records_read(source)
     if read is None:
         return None
     run, runs, run_id = read["run"], read["runs"], read["run_id"]

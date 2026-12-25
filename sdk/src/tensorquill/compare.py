@@ -87,7 +87,7 @@ import argparse
 import json
 import time
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any, Callable, Mapping
 
 from . import manifest as _manifest
 from . import runs_find as _runs_find
@@ -141,6 +141,20 @@ def _rank_of(record: Mapping[str, Any]) -> int:
 
 def _record_key(record: Mapping[str, Any]) -> str:
     return json.dumps(record, sort_keys=True, default=str)
+
+
+def _rank_end(ordered: list[dict[str, Any]], per_file: Mapping[str, list[dict[str, Any]]],
+              ends: Mapping[str, Mapping[str, Any]]) -> tuple[str, Mapping[str, Any]]:
+    """The file of a rank whose end is the rank's, and that end, when the rank's records lie in several files
+    (`per_file`, each file's records read from it, by path, in reading order; `ordered`, the rank's records in the
+    attempts' order across them; `ends`, each file's `sink.read_end_marker`). It is the file that holds the rank's
+    newest record, so of its newest attempt: its stop notice makes the rank `capture_stopped`, its end marker alone
+    says the rank closed, and an older file's end marker or stop notice says nothing of the rank's ending, as a notice
+    or marker a file has grown past says nothing when the attempts lie in one file. Every reader of a records folder
+    takes a rank's end from here, so the files' names and order never change what is said."""
+    last = ordered[-1] if ordered else None
+    path = next((p for p, records in per_file.items() if any(r is last for r in records)), next(iter(per_file)))
+    return path, ends[path]
 
 
 def _not_read_yet(found: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
@@ -247,6 +261,9 @@ def _open_local(run: Mapping[str, Any], rank: int | None, *, rows_read=None) -> 
         raise _runs_find.RunLookupError(f"run {run['run_id']} has no rank {rank} here: it has rank{'s' if len(ranks) != 1 else ''} "
                                    f"{', '.join(map(str, ranks))}")
     records = [r for r in own if _rank_of(r) == picked]
+    if extra:
+        ended = _rank_end(records, dict(zip(map(str, [path, *extra]), per_file)),
+                          {str(p): ended if p == path else read_end_marker(p) for p in [path, *extra]})[1]
     evidence = _ev_rank._build_evidence(records, None, run_manifest=run.get("manifest") or {}, records_file=path, end=ended)
     stop = capture_stopped_in(None, [picked], {picked: ended}).get(picked)
     if rows_read is not None:
@@ -277,7 +294,8 @@ def _all_ranks_run(combined: Mapping[str, Any]) -> dict[str, Any]:
 def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], first: Path,
                           records: list[dict[str, Any]], unfinished: bool, *, ended: Mapping[str, Any] | None = None,
                           unknown_ranks: Mapping[int, str] | None = None,
-                          rows_read: dict[str, Any] | None = None) -> dict[str, Any]:
+                          rows_read: dict[str, Any] | None = None,
+                          judge_rank: Callable[..., dict[str, Any]] | None = None) -> dict[str, Any]:
     """Every rank of a run kept as local files: each rank judged here by `build_evidence`, as
     one rank's is, and the ranks put together by the all-ranks view's rules
     (`combine_rank_evidence`). The ranks are those the records hold, the files' names and the
@@ -286,7 +304,10 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
     now leaves its rank unknown as not read, and `unknown_ranks` are ranks the caller kept out,
     with why. `ended` is `first`'s end marker, read before its records as every other file's is here: a run that closes
     in between is still open. `rows_read`, when given, is handed each judged rank's records (`rank_records`) and end marker
-    (`run_ends`), and the ranks whose file could not be read, with why (`unread_ranks`)."""
+    (`run_ends`), and the ranks whose file could not be read, with why (`unread_ranks`). `judge_rank`, when given,
+    makes a rank's evidence in place of `build_evidence`: it is called once a judged rank with the rank's records, and
+    `rank`, `path` (the file its records were first read from), `end` and `run_manifest` (the run's manifest) by
+    name."""
     from .identity import MAX_EXPECTED_RANKS
     from .evidence_status import RUN_STATES
     from . import evidence_rank as _ev_rank
@@ -357,9 +378,11 @@ def _open_local_all_ranks(run: Mapping[str, Any], files: Mapping[int, Path], fir
             by_rank[number], orders_said[number] = _across_files(list(files_of.values()), [Path(p).name for p in files_of])
     per_rank = {}
     for number, own in sorted(by_rank.items()):
-        end = ends[paths[number]]
-        per_rank[number] = {**_ev_rank._build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end),
-                            "last_step": _last_step(own), "run_end": end}
+        end = _rank_end(own, per_file[number], ends)[1] if len(per_file.get(number) or ()) > 1 else ends[paths[number]]
+        judged = (_ev_rank._build_evidence(own, None, run_manifest=run.get("manifest") or {}, end=end)
+                  if judge_rank is None else judge_rank(own, rank=number, path=Path(paths[number]), end=end,
+                                                        run_manifest=run.get("manifest") or {}))
+        per_rank[number] = {**judged, "last_step": _last_step(own), "run_end": end}
     combined = combine_rank_evidence(per_rank, unknown_ranks=unknown,
                                      replica_records=[r for n in sorted(by_rank) for r in by_rank[n]])
     last = combined.get("last_step")
