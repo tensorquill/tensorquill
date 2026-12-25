@@ -369,6 +369,81 @@ def test_a_second_writer_beside_the_file_is_reported_not_refused(tmp_path):
     assert "- **Other writers:**" in _ev_report._markdown(report)
 
 
+TORN = ['{"schema_version": 1, "run_id"', '{"step": 4, "gr']
+
+
+def _torn_text(rank: int = 0) -> str:
+    """Eight whole rows of one attempt with the fragments of TORN between them, each on a line of its own."""
+    whole = [json.dumps(_row(step, FIRST, float(step), rank=rank)) for step in range(8)]
+    return "\n".join(whole[:3] + TORN[:1] + whole[3:6] + TORN[1:] + whole[6:]) + "\n"
+
+
+def _saved_report(folder: Path, records: str, *extra: str) -> tuple[dict, dict, str]:
+    """The evidence command's file of `records` (with `extra`), and the report of that saved file, JSON and Markdown,
+    as the two commands write them."""
+    made = _evidence_cli(folder, records, *extra, "-o", "saved.evidence.json")
+    assert made.returncode == 0, made.stderr
+    done = _cli(folder, "saved.evidence.json", "-o", "rep")
+    assert done.returncode == 0, done.stderr
+    return (json.loads((folder / "saved.evidence.json").read_text(encoding="utf-8")),
+            json.loads((folder / "rep.report.json").read_text(encoding="utf-8")),
+            (folder / "rep.report.md").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize("form", ["plain", "gzip"])
+def test_a_torn_rank_file_s_saved_evidence_names_its_lines_left_out_in_the_report(tmp_path, form):
+    """Until Dec 25, 2026 the count was carried from a records file alone, so the report of its saved evidence read
+    as if every line had been whole."""
+    import gzip
+
+    folder = _folder(tmp_path)
+    name = f"{RUN}.rank0.jsonl" + (".gz" if form == "gzip" else "")
+    with (gzip.open(folder / name, "wt", encoding="utf-8") if form == "gzip"
+          else open(folder / name, "w", encoding="utf-8")) as handle:
+        handle.write(_torn_text())
+    saved, report, markdown = _saved_report(folder, name)
+    assert saved["lines_left_out"] == len(TORN)
+    assert report["progress"]["lines_left_out"] == len(TORN)
+    assert (f"- `Lines left out: {len(TORN)} lines of the capture are not a whole JSON record (torn by a killed process,"
+            " or still being written) and were skipped; the steps after them are read.`") in markdown.splitlines()
+    assert "writers" not in report["scope"]
+
+
+def test_a_saved_evidence_file_with_a_second_writer_keeps_the_writers_in_the_report(tmp_path):
+    """Until Dec 25, 2026 `scope.writers` was given from a records file alone; the second writer of saved evidence
+    was named only among the run state's reasons."""
+    folder = _folder(tmp_path)
+    path = _write(folder, _rollback())
+    (folder / f"{RUN}.rank0.4242.jsonl").write_text(json.dumps(_row(3, 303, 9e9)) + "\n")
+    saved, report, markdown = _saved_report(folder, path.name)
+    assert saved["writers"]["files"] == [path.name, f"{RUN}.rank0.4242.jsonl"]
+    assert report["scope"]["writers"] == saved["writers"]
+    assert (f"- **Other writers:** `{saved['writers']['detail']}` · **Files:** "
+            f"`{json.dumps(saved['writers']['files'])}`") in markdown.splitlines()
+    assert "lines_left_out" not in report["progress"]
+
+
+@pytest.mark.parametrize("where", ["relative", "absolute"])
+def test_the_all_ranks_view_s_saved_evidence_names_the_files_with_lines_left_out_in_the_report(tmp_path, where):
+    """The all-ranks view of a records folder names the files that held lines that are not whole (`read_from`), with
+    no count; its report carries them under the view's own names, each file by its name alone, given the folder
+    relative or absolute, and gives no count; no part of the folder is anywhere in the report."""
+    folder = _folder(tmp_path)
+    (folder / f"{RUN}.rank0.jsonl").write_text(_torn_text(), encoding="utf-8")
+    (folder / f"{RUN}.rank1.jsonl").write_text(
+        "".join(json.dumps(_row(step, FIRST, float(step), rank=1)) + "\n" for step in range(8)), encoding="utf-8")
+    saved, report, markdown = _saved_report(folder, "." if where == "relative" else str(folder), "--rank", "all")
+    assert "lines_left_out" not in saved
+    assert [Path(p).name for p in saved["read_from"]["unfinished_in"]] == [f"{RUN}.rank0.jsonl"]
+    assert report["progress"]["unfinished_lines_left_out"] is True
+    assert report["progress"]["unfinished_in"] == [f"{RUN}.rank0.jsonl"]
+    assert "lines_left_out" not in report["progress"]
+    assert (f"- `Lines left out: lines of {RUN}.rank0.jsonl are not a whole JSON record (torn by a killed process, or"
+            " still being written) and were skipped; how many is not said.`") in markdown.splitlines()
+    whole = json.dumps(report) + markdown
+    assert tmp_path.name not in whole and "redacted" not in whole
+
+
 def test_an_incident_confirmed_later_keeps_its_first_affected_step(tmp_path):
     """The shared case of a router's token entropy that collapsed: three records in a row at steps 12, 13 and 14 meet
     the rule, so the incident is dated at step 12 and confirmed at step 14 (the case's own words)."""
@@ -759,7 +834,7 @@ READ_BY = {
     "incidents": "incidents", "incident_groups": "incidents",
     "not_checked": "coverage", "kind_checks": "coverage",
     "compute_at_risk": "progress", "run_state": "progress", "run_end": "progress", "freshness": "progress",
-    "capture_stopped": "progress", "capture_stopped_ranks": "progress", "lines_left_out": "progress",
+    "capture_stopped": "progress", "capture_stopped_ranks": "scope", "lines_left_out": "progress",
     "run_id": "scope", "rank": "scope", "ranks_in_source": "scope", "run": "scope", "world_size": "scope",
     "rank_count": "scope", "judged_ranks": "scope", "judged_to_stop_ranks": "scope", "unknown_ranks": "scope",
     "writers": "scope",
@@ -805,10 +880,31 @@ def _unseen(evidence: dict, report: dict) -> list[str]:
     return unseen
 
 
+def _not_read_where_named(evidence: dict, **given) -> tuple[list[str], list[str]]:
+    """The keys of READ_BY that `evidence` holds with something in them (an empty list reads as none), and those of
+    them whose named section of the report stays the same when the key is taken out of the evidence."""
+    whole = _ev_report._summary(evidence, generated_at_utc=AT, **given)
+    held = [key for key in READ_BY if evidence.get(key) not in (None, [], {}, "")]
+    return held, [key for key in held if _ev_report._summary(
+        {k: v for k, v in evidence.items() if k != key}, generated_at_utc=AT, **given)[READ_BY[key]] == whole[READ_BY[key]]]
+
+
+# The rows of READ_BY that none of the three inputs below holds with something in it, and so are not checked.
+NOT_HELD_BY_ANY_INPUT = ("incidents", "incident_groups", "not_checked", "compute_at_risk", "freshness", "capture_stopped",
+                         "capture_stopped_ranks", "ranks_in_source", "world_size", "judged_ranks",
+                         "judged_to_stop_ranks")
+
+
 def test_no_key_of_the_judged_evidence_vanishes_from_the_report(tmp_path):
+    """The file has a torn line after its first and a second writer beside it, so that the records file and its saved
+    evidence hold `lines_left_out` and `writers`; the all-ranks view of its folder is the third input. READ_BY is
+    checked for each row whose key an input holds with something in it, and the rows no input holds are named."""
     folder = _folder(tmp_path)
     path = _write(folder, _full_feature_rows())
-    evidence, _ = _ev_report._rank_file_read(path, None, {})
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(lines[:1] + [TORN[0] + "\n"] + lines[1:]), encoding="utf-8")
+    (folder / f"{RUN}.rank0.4242.jsonl").write_text(json.dumps(_row(3, 303, 9e9)) + "\n")
+    evidence, view = _ev_report._rank_file_read(path, None, {})
     report = _report(path)
     assert {"update_trends", "attention_trends", "weight_jumps", "expert_load"} <= set(evidence)
     assert _unseen(evidence, report) == []
@@ -818,6 +914,18 @@ def test_no_key_of_the_judged_evidence_vanishes_from_the_report(tmp_path):
     assert done.returncode == 0, done.stderr
     saved = json.loads((tmp_path / "ev.json").read_text(encoding="utf-8"))
     assert _unseen(saved, json.loads((tmp_path / "saved.report.json").read_text(encoding="utf-8"))) == []
+    assert {"lines_left_out", "writers"} <= set(evidence) & set(saved)
+    made = _evidence_cli(folder, str(folder), "--rank", "all", "-o", str(tmp_path / "all.json"))
+    assert made.returncode == 0, made.stderr
+    every = json.loads((tmp_path / "all.json").read_text(encoding="utf-8"))
+    checked = set()
+    for doc, given in ((evidence, {"manifest": view["manifest"], "rank_file": {**view, "peers": []}}), (saved, {}),
+                       (every, {})):
+        held, unread = _not_read_where_named(doc, **given)
+        assert unread == []
+        checked |= set(held)
+    assert {"lines_left_out", "writers"} <= checked
+    assert tuple(key for key in READ_BY if key not in checked) == NOT_HELD_BY_ANY_INPUT
     markdown = _ev_report._markdown(report)
     for key in ("update_trends", "attention_trends", "weight_jumps", "expert_load"):
         assert f"- `{key}`:" in markdown

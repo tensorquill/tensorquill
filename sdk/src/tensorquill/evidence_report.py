@@ -7,7 +7,11 @@ says so by name (`source_limitations`, the reason `not_in_saved_evidence`) and i
 evidence did not judge is not called clean, an evaluation or a compute figure the evidence does not hold is not made
 up, and a check that did not run is listed in the bucket it belongs to (required and degraded, waiting for history,
 optional and not configured). The missing and stopped ranks of a run (`ranks_missing`, `ranks_stopped`) are left out,
-not written as empty lists, since one rank's evidence does not say which other ranks there are. A key the evidence puts
+not written as empty lists, since one rank's evidence does not say which other ranks there are. Lines of a records
+file that were not whole records are counted under `progress.lines_left_out`, a whole number, where the evidence gives
+a count (one rank's evidence, its compact file, a records file); the all-ranks view gives none and names the files
+that held such lines instead, under `progress.unfinished_lines_left_out` (true) and `progress.unfinished_in` (each
+file's name without its folder). A key the evidence puts
 on an incident (such as `lower_bound`, on a count that is only the least it can have been) is carried in the
 incident's `record` as it is, and the Markdown prints no count of an incident of its own: what it shows of one is its
 kind, class, rank, attempt and step, its sentence and its guidance, as the evidence and the guidance catalog word them.
@@ -497,9 +501,14 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
         if progress["compute_at_risk"].get("detail") == _NO_RISK_SAVED:
             progress["compute_at_risk"]["detail"] = _NO_RISK_RECORDS
         progress["stored_place"], progress["judged_place"] = place, dict(place)
-        if evidence.get("lines_left_out"):
-            progress["lines_left_out"] = evidence["lines_left_out"]
         limits = [x for x in limits if x["field"] not in ("freshness", "stored_place.attempt")]
+    if (left_out := _lines_left_out(evidence)) is not None:
+        progress["lines_left_out"] = left_out
+    read = evidence.get("read_from")
+    if isinstance(read, Mapping) and read.get("unfinished_lines_left_out"):
+        progress["unfinished_lines_left_out"] = read["unfinished_lines_left_out"]
+        if isinstance(read.get("unfinished_in"), list):
+            progress["unfinished_in"] = [Path(str(p)).name for p in read["unfinished_in"]]
     entries: list[dict[str, Any]] = []
     pointers: list[dict[str, Any]] = []
     co_steps: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
@@ -582,7 +591,8 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                   "rank": rank, "all_ranks": all_ranks, "world_size_expected": world, "ranks_covered": covered,
                   **ranks, "ranks_in_source": (rank_file["held_ranks"] if rank_file is not None
                                                          else evidence.get("ranks_in_source")), "single_rank_disclaimer": disclaimer,
-                  **({"writers": evidence["writers"]} if rank_file is not None and evidence.get("writers") else {})},
+                  **({"writers": evidence["writers"]} if isinstance(evidence.get("writers"), Mapping)
+                     and evidence["writers"] else {})},
         "progress": progress,
         "provenance": (_ev_provenance.provenance_summary(manifest, (), source_kind="evidence", evidence=dict(evidence))
                        if rank_file is None else _ev_provenance.provenance_summary(
@@ -687,6 +697,18 @@ def _guidance_lines(guidance: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _lines_left_out(evidence: Mapping[str, Any]) -> int | None:
+    """The count of lines left out that the evidence gives (a whole number above 0), or None."""
+    count = evidence.get("lines_left_out")
+    return count if isinstance(count, int) and not isinstance(count, bool) and count > 0 else None
+
+
+def _unfinished_words(files: Any) -> str:
+    named = ", ".join(map(str, files)) if isinstance(files, list) and files else "the capture"
+    return (f"Lines left out: lines of {named} are not a whole JSON record (torn by a killed process, or still being "
+            "written) and were skipped; how many is not said.")
+
+
 def _ev_records_words(left_out: Any) -> str | None:
     from . import evidence_records as _ev_records
 
@@ -755,6 +777,8 @@ def _markdown(report: Mapping[str, Any]) -> str:
         out.append(f"- **Single rank:** {_md(scope['single_rank_disclaimer'])}")
     if progress.get("lines_left_out"):
         out.append(f"- {_md(_ev_records_words(progress['lines_left_out']))}")
+    if progress.get("unfinished_lines_left_out"):
+        out.append(f"- {_md(_unfinished_words(progress.get('unfinished_in')))}")
     for stop in progress["capture_stopped"]:
         out.append(f"- **Capture stopped:** rank {_md(stop['rank'])} at "
                    f"{_stopped_at(stop, _md, snapshot['source_kind'] == _RECORDS_SOURCE)} ({_md(stop['reason'])})")
