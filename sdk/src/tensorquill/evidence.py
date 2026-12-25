@@ -281,7 +281,7 @@ def _main_all_ranks(args: argparse.Namespace, parser: argparse.ArgumentParser) -
     shown: list[str] = []
 
     def report(evidence: dict[str, Any], path: Path) -> None:
-        summary, state = _ev_summary.incident_summary(evidence), _ev_status.run_state_line(evidence)
+        summary, state = _guided_summary(evidence, args.guidance), _ev_status.run_state_line(evidence)
         if [summary, state] != shown:
             shown[:] = [summary, state]
             print(summary)
@@ -350,6 +350,17 @@ def _say_nothing_read(source: Path) -> None:
               "<folder> lists the runs a folder or a store holds.", file=sys.stderr, flush=True)
     except Exception:  # noqa: BLE001  a hint never changes what the command does
         pass
+
+
+def _guided_summary(evidence: Mapping[str, Any], full: bool) -> str:
+    """What the command prints of a document's incidents: the summary with one `Next check:` line under each incident
+    it tells, and with `--guidance` the full guidance of every incident of the document after it. The guidance is
+    read once from the document as it is; the document is not changed, and the file written holds none of it."""
+    from . import evidence_guidance_text as _guide_text
+
+    read = _guide_text._read(evidence)
+    summary = _ev_summary._summary(evidence, _guide_text._cues(read))
+    return "\n".join([summary, *_guide_text._full_lines(read)]) if full else summary
 
 
 def main() -> None:
@@ -454,6 +465,14 @@ def _main() -> None:
         help="TrainCheck's violations_summary.json, or the results directory traincheck-check wrote: "
         "its violated invariants become one incident",
     )
+    parser.add_argument(
+        "--guidance",
+        action="store_true",
+        help="after the summary, print the full guidance of every incident: what was observed, the supporting "
+        "measurements, where and when, the coverage limits with the proven tier and what was not checked, possible "
+        "explanations (hypotheses, not causes), one next check and what cannot be concluded. Without it each incident "
+        "of the summary has one Next check line. The evidence file is the same either way",
+    )
     parser.add_argument("--flight-recorder-prefix", help="common start of the dump file names, if PyTorch cannot infer it")
     parser.add_argument(
         "--overload-threshold",
@@ -535,7 +554,7 @@ def _main() -> None:
             if args.rank is None and not announced_rank and len(_ev_records._rank_dirs(args.input)) > 1:
                 announced_rank = True
                 print("several ranks here; reading rank 0 (choose another with --rank N, or every rank with --rank all)")
-            summary, state = _ev_summary.incident_summary(evidence), _ev_status.run_state_line(evidence)
+            summary, state = _guided_summary(evidence, args.guidance), _ev_status.run_state_line(evidence)
             if [summary, state] != shown:
                 shown[:] = [summary, state]
                 print(summary)
@@ -598,7 +617,7 @@ def _main() -> None:
         evidence, args.output or _ev_records.default_evidence_path(args.input, records), args.output is not None,
         args.compact_window,
     )
-    print(_ev_summary.incident_summary(evidence))
+    print(_guided_summary(evidence, args.guidance))
     print(_ev_status.run_state_line(evidence))
     print(f"wrote {'evidence' if args.compact_window is None else 'compact evidence'} -> {out_json}")
 

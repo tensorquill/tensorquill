@@ -26,11 +26,16 @@ A family enters the catalog by being named in `_FAMILIES`: its module gives, for
 tables differ or that holds a key of another family, and the catalog's tests refuse a form without a complete and an
 incomplete case among their fixtures.
 
-Every built-in kind has a form. Every name of these modules is private and no reader, command or report uses them
-yet; a built-in kind without a form would read None from `_read_guidance`.
+Every built-in kind has a form. Every name of these modules is private. The command line prints guidance through
+`evidence_guidance_text`, which `evidence.py` imports when it prints; no other reader or report uses these modules
+yet. A built-in kind without a form would read None from `_read_guidance`.
+
+Findings that one rank recorded on the same update refer to each other by a `co_occurring_at_step` entry among their
+supporting measurements (`_add_co_occurring`); each stays its own guidance, and no batch, value or explanation of one
+is given to another.
 
 Imports the standard library, `evidence_kinds`, `evidence_guidance_common` and the family modules. `evidence.py` does
-not import it.
+not import it when it is imported.
 """
 
 from __future__ import annotations
@@ -195,24 +200,101 @@ def _incident_guidance(incident: Mapping[str, Any], evidence: Mapping[str, Any],
 
 
 
+_BATCH_WORDS = {
+    "verified_identical": "Verified identical whole-update batch on every member.",
+    "verified_different": "Not batch-grouped: verified batch differs across members.",
+    "unavailable_on_one_or_more_members": "Not batch-grouped: batch identity unavailable or unverified on one or more"
+                                          " members; cannot determine whether they share a batch.",
+}
+
+
+def _listed_incidents(evidence: Mapping[str, Any]) -> list[tuple[Mapping[str, Any], Mapping[str, Any] | None]]:
+    """The incidents `_read_guidance` reads, in its order, each with its group in an all-ranks document."""
+    def listed(name: str) -> list[Mapping[str, Any]]:
+        found = evidence.get(name)
+        return [item for item in found if isinstance(item, Mapping)] if isinstance(found, list) else []
+
+    if isinstance(evidence.get("incident_groups"), list):
+        return [*((group["incident"], group) for group in listed("incident_groups")
+                  if isinstance(group.get("incident"), Mapping)),
+                *((incident, None) for incident in listed("run_incidents"))]
+    return [(incident, None) for incident in listed("incidents")]
+
+
+def _add_co_occurring(found: Sequence[dict[str, Any] | None],
+                      repeats: Mapping[int | None, Sequence[Mapping[str, Any]]]) -> None:
+    """Add to each guidance of `found` one `co_occurring_at_step` entry among its supporting measurements when other
+    findings were recorded on the same update.
+
+    Two findings are of the same update when both are one rank's own (location scope `rank`), show the same named rank
+    and the same step, and do not name two different attempts; a finding that names no attempt goes with every
+    attempt of its rank and step, since which one it belongs to is not known. The entry gives what the members
+    share (the rank, the step, and the attempt only where every member names the same one), each other member by its
+    kind, category, class and the state of its own batch, and how the members' batches compare:
+    `verified_identical` or `verified_different` only when every member carries a verified whole-update batch of one
+    named attempt at a step that `repeated_steps` neither lists nor may have left unlisted; otherwise
+    `unavailable_on_one_or_more_members`. No member's batch, values or explanations are copied to another.
+
+    Limits. An incident judged across ranks, a stall the server reports and another tool's report get no entry: their
+    step is not one rank's update. In an all-ranks document a group stands by the one rank whose incident it shows, so
+    two groups that share a rank and are shown by different ranks get no entry."""
+    updates: dict[tuple[int, int], list[dict[str, Any]]] = {}
+    for guidance in found:
+        place = guidance["location"] if guidance is not None else None
+        if place is not None and place["scope"] == "rank" and place["rank"] is not None and place["step"] is not None:
+            updates.setdefault((place["rank"], place["step"]), []).append(guidance)
+    for (rank, step), together in updates.items():
+        if len(together) < 2:
+            continue
+        ambiguous = any(not isinstance(entry.get("steps"), list) or step in entry["steps"]
+                        or _guide._whole(entry.get("repeated")) is None or entry["repeated"] > len(entry["steps"])
+                        for entry in repeats.get(rank, ()))
+        by_attempt: dict[int | None, list[dict[str, Any]]] = {}
+        for guidance in together:
+            by_attempt.setdefault(guidance["location"]["attempt"], []).append(guidance)
+        unnamed = by_attempt.get(None, [])
+        states: dict[int, str] = {}
+        for attempt, named in by_attempt.items():
+            batches = [member["location"]["microbatch"] for member in named]
+            if attempt is None or unnamed or ambiguous or any(batch["status"] != "verified" for batch in batches):
+                continue
+            states[attempt] = ("verified_identical" if all(batch == batches[0] for batch in batches[1:])
+                               else "verified_different")
+        for guidance in together:
+            attempt = guidance["location"]["attempt"]
+            members = together if attempt is None else [*by_attempt[attempt], *unnamed]
+            others = [other for other in members if other is not guidance]
+            if not others:
+                continue
+            shared = attempt if attempt is not None and not unnamed else None
+            state = states.get(shared, "unavailable_on_one_or_more_members")
+            guidance["supporting_measurements"].append({
+                "name": "co_occurring_at_step", "status": "present", "step": step,
+                "value": {"rank": rank, "attempt": shared, "step": step, "batch_comparison": state,
+                          "members": [{"kind": other["kind"], "category": other["category"], "class": other["class"],
+                                       "microbatch_status": other["location"]["microbatch"]["status"]}
+                                      for other in others]},
+                "note": _BATCH_WORDS[state]})
+
+
 def _read_guidance(evidence: Mapping[str, Any], *, sanitize: Callable[[str], str],
                    freshness: str = "static_snapshot") -> list[dict[str, Any] | None]:
     """Guidance for every incident of one evidence document, in the document's order: one rank's `incidents`, or an
     all-ranks document's `incident_groups` followed by its `run_incidents`. An entry is None for a built-in kind
     without a form yet. `sanitize` is applied to every string that comes from the run; `freshness` is how current the
-    caller knows the document to be, `static_snapshot` for one judged once from records or a file."""
-    def listed(name: str) -> list[Mapping[str, Any]]:
-        found = evidence.get(name)
-        return [item for item in found if isinstance(item, Mapping)] if isinstance(found, list) else []
-
+    caller knows the document to be, `static_snapshot` for one judged once from records or a file. Findings one rank
+    recorded on the same update refer to each other (`_add_co_occurring`)."""
     repeats = _guide._repeated_by_rank(evidence)
-    if isinstance(evidence.get("incident_groups"), list):
-        out = [_incident_guidance(group["incident"], evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
-                                  rank=_guide._whole(group.get("incident_rank")), ranks=_guide._wholes(group.get("ranks")),
-                                  numbers_differ=group.get("numbers_differ") is True)
-               for group in listed("incident_groups") if isinstance(group.get("incident"), Mapping)]
-        return out + [_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats)
-                      for incident in listed("run_incidents")]
-    return [_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
-                               rank=_guide._whole(evidence.get("rank")))
-            for incident in listed("incidents")]
+    all_ranks = isinstance(evidence.get("incident_groups"), list)
+    out = []
+    for incident, group in _listed_incidents(evidence):
+        if group is not None:
+            out.append(_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
+                                          rank=_guide._whole(group.get("incident_rank")),
+                                          ranks=_guide._wholes(group.get("ranks")),
+                                          numbers_differ=group.get("numbers_differ") is True))
+        else:
+            out.append(_incident_guidance(incident, evidence, sanitize=sanitize, freshness=freshness, repeats=repeats,
+                                          rank=None if all_ranks else _guide._whole(evidence.get("rank"))))
+    _add_co_occurring(out, repeats)
+    return out

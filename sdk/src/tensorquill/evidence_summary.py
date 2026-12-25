@@ -14,7 +14,7 @@ from __future__ import annotations
 import bisect
 import json
 import time
-from typing import Any, Iterable, Mapping
+from typing import Any, Callable, Iterable, Mapping
 
 from . import evidence_system as _ev_system
 from .resume_config_checks import describe as _describe_resume_config
@@ -1259,8 +1259,17 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
 
     Evidence from the all-ranks view (`"view": "all_ranks"`) gets the cross-rank summary. The line of
     `compute_at_risk_line` follows the lines of the first incident (`first_of_incidents`)."""
+    return _summary(evidence, None)
+
+
+def _summary(evidence: Mapping[str, Any], under: Callable[[Mapping[str, Any]], list[str]] | None) -> str:
+    """`incident_summary`, and with `under` the lines it gives for an incident, put under the lines the summary tells
+    of that incident, at their indent. Without `under` every line is as `incident_summary` has always given it."""
+    def more(incident: Mapping[str, Any] | None, indent: str = "  ") -> list[str]:
+        return [indent + line for line in under(incident)] if under is not None and incident is not None else []
+
     if evidence.get("view") == _ev_common.ALL_RANKS_VIEW:
-        return _all_ranks_summary(evidence)
+        return _all_ranks_summary(evidence, more=more)
     lines: list[str] = []
     incidents = evidence.get("incidents", ())
     first = _ev_common.first_of_incidents(incidents)
@@ -1280,6 +1289,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
         if moe_incident is not None:
             lines += _scalar_lines(moe_incident)
         lines += _proven_lines({"kind": "moe_imbalance"}, "  ")
+        lines += more(moe_incident)
         if at_risk is not None and first is not None and first is moe_incident:
             lines.append(at_risk)
             at_risk = None
@@ -1287,6 +1297,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
     if starved is not None:
         lines.append(starved)
         lines += _proven_lines({"kind": "starved_experts"}, "  ")
+        lines += more(next((i for i in incidents if i.get("kind") == "starved_experts"), None))
         if at_risk is not None and first is not None and first.get("kind") == "starved_experts":
             lines.append(at_risk)
             at_risk = None
@@ -1296,6 +1307,7 @@ def incident_summary(evidence: Mapping[str, Any]) -> str:
             lines += _scalar_lines(incident)
             lines += _proven_lines(incident, "  ")
             lines += _batch_lines(incident, rank=_ev_rank.judged_rank(evidence))
+            lines += more(incident)
             if at_risk is not None and incident is first:
                 lines.append(at_risk)
                 at_risk = None
@@ -1411,7 +1423,8 @@ _RECORDS_FOLDER_WORDS = {
 }
 
 
-def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = None) -> str:
+def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = None,
+                       more: Callable[..., list[str]] = lambda incident, indent="  ": []) -> str:
     """The cross-rank picture for an agent: what is common to every judged rank, what only some
     ranks show (named), the ranks with nothing, and what is unknown because a rank's report is
     not current. "No incidents" is said only of ranks that are judged."""
@@ -1479,6 +1492,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
         for group in common:
             lines += [f"  - {_group_line(group)}", *_proven_lines(group["incident"], "    ")]
             lines += _batch_lines(group["incident"], group, batch_rank)
+            lines += more(group["incident"], "    ")
     if partial:
         lines.append("Only on some ranks:")
         for group in partial[:SUMMARY_PARTIAL_LINES]:
@@ -1488,6 +1502,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
             lines.append(f"  - {who}: {_group_line(group)}")
             lines += _proven_lines(group["incident"], "    ")
             lines += _batch_lines(group["incident"], group, batch_rank)
+            lines += more(group["incident"], "    ")
         rest = partial[SUMMARY_PARTIAL_LINES:]
         if rest:
             kinds: dict[str, int] = {}
@@ -1530,6 +1545,7 @@ def _all_ranks_summary(evidence: Mapping[str, Any], *, batch_rank: int | None = 
     for incident in evidence.get("run_incidents", ()):
         lines.append(incident_line(incident))
         lines += _proven_lines(incident, "  ")
+        lines += more(incident)
     at_risk = run_compute_at_risk_line(evidence)
     if at_risk is not None:
         lines.append(at_risk)

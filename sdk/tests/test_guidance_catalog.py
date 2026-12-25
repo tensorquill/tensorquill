@@ -878,7 +878,8 @@ def test_the_catalog_refuses_a_form_without_its_hypotheses_and_a_kind_that_two_f
 def test_guidance_is_private_and_imports_without_torch():
     modules = sorted((SDK / "src/tensorquill").glob("evidence_guidance*.py"))
     names = [path.stem for path in modules]
-    families = [name for name in names if name not in ("evidence_guidance", "evidence_guidance_common")]
+    families = [name for name in names if name not in ("evidence_guidance", "evidence_guidance_common",
+                                                       "evidence_guidance_text")]
     assert names[:2] == ["evidence_guidance", "evidence_guidance_common"] and families == [
         "evidence_guidance_data", "evidence_guidance_distributed", "evidence_guidance_model",
         "evidence_guidance_numerical", "evidence_guidance_resume", "evidence_guidance_routing", "evidence_guidance_system"]
@@ -888,6 +889,7 @@ def test_guidance_is_private_and_imports_without_torch():
     assert imported["evidence_guidance"] == {"evidence_guidance_common", *families}
     assert imported["evidence_guidance_common"] == set()
     assert all(imported[family] == {"evidence_guidance_common"} for family in families)
+    assert imported["evidence_guidance_text"] == {"evidence_guidance"}
     code = ("import sys, importlib, tensorquill, tensorquill.evidence\n"
             "assert not any('evidence_guidance' in name for name in sys.modules)\n"
             f"loaded = [importlib.import_module('tensorquill.' + name) for name in {names!r}]\n"
@@ -896,13 +898,14 @@ def test_guidance_is_private_and_imports_without_torch():
             "    public = [n for n in vars(g) if not n.startswith('_') and getattr(vars(g)[n], '__module__', None) == g.__name__]\n"
             "    assert public == [], public\n"
             "    assert g.__name__.rpartition('.')[2] not in tensorquill.__all__\n"
-            "assert not any('guidance' in n.lower() for n in dir(tensorquill.evidence))\n")
+            "assert not any('guidance' in n.lower() for n in dir(tensorquill.evidence))\n"
+            "assert not any('guidance' in n.lower() for n in tensorquill.__all__)\n")
     env = {key: value for key, value in os.environ.items() if not key.startswith("TENSORQUILL")}
     done = subprocess.run([sys.executable, "-c", code], cwd=SDK, env={**env, "PYTHONPATH": str(SDK / "src")},
                           capture_output=True, text=True, timeout=120)
     assert done.returncode == 0, done.stderr
     users = [path.name for path in (SDK / "src/tensorquill").rglob("*.py")
              if path not in modules and "evidence_guidance" in path.read_text()]
-    assert users == []
+    assert users == ["evidence.py"]
     evidence = cases.COMPLETE["non_finite"]()
     assert "guidance" not in json.dumps(evidence)
