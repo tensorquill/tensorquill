@@ -332,7 +332,9 @@ _FROM_ELSEWHERE = ("watchdog", "flight_recorder", "traincheck")
 
 
 class _Refused(ValueError):
-    """A rank-file input refused by a sentence of its own, said as it is."""
+    """A refusal of the report or evidence command, said as it is in one sentence of the command's own: of a rank's
+    records file given to the report, of a destination (`_check_destination`, `-o`), or of a folder that could not be
+    made for one. The command ends with exit 2."""
 
 
 def _resume_keys(records: list[dict[str, Any]], first: bool) -> dict[str, Any]:
@@ -880,10 +882,6 @@ _NAME_MAX = 255
 _FORMATS = {"both": ("json", "md"), "json": ("json",), "md": ("md",)}
 
 
-class _Refused(ValueError):
-    pass
-
-
 def _protected_name(name: str, own: tuple[str, ...] = ()) -> str | None:
     """Why a file named `name` is a records, sidecar, manifest or store file never written over, or None; `own` holds
     the suffixes of the files the caller itself writes. Compared without regard to case."""
@@ -961,6 +959,14 @@ def _is_kind(path: Path, said: str, kind: Callable[[int], bool] = stat.S_ISDIR, 
         return False
 
 
+def _standing(path: Path) -> str | None:
+    """What stands at `path` that is not a folder ("a file", or "a link that leads to no folder"), or None when
+    nothing is there."""
+    if not os.path.lexists(path):
+        return None
+    return "a link that leads to no folder" if os.path.islink(path) else "a file"
+
+
 def _resolved(path: Path) -> Path:
     """`path` with its links resolved; `_Refused` for a link that loops (a `RuntimeError` before Python 3.13 and an
     `OSError` from it on, or a path that still cannot be followed)."""
@@ -989,6 +995,14 @@ def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, wh
     `folders_made` says the caller makes a folder that is not there (the evidence command does), whose existing
     folders above are then the ones looked at."""
     parent = _resolved(target.parent)
+    for part in (target.parents if folders_made or not _is_kind(parent, f"the folder {target.parent}") else ()):
+        try:
+            if _is_kind(part, str(part)):
+                break
+        except _Refused:
+            continue
+        if (standing := _standing(part)) is not None:
+            raise _Refused(f"{part} is {standing} where a folder is needed for {target}")
     if not folders_made and not _is_kind(parent, f"the folder {target.parent}"):
         raise _Refused(f"the folder {target.parent} does not exist")
     final = parent / target.name
@@ -1085,11 +1099,14 @@ def _targets(output: Path | None, stem: str, formats: tuple[str, ...]) -> list[P
 
 def _a_folder(given: str, parser: argparse.ArgumentParser) -> bool:
     """Whether `-o` `given`, which ends in a separator, names a folder; the parser's error, which ends the command,
-    when it cannot be examined."""
+    when it cannot be examined or something else stands there."""
     try:
-        return _is_kind(Path(given).expanduser(), f"the folder {given}")
+        found = _is_kind(Path(given).expanduser(), f"the folder {given}")
     except _Refused as refusal:
         parser.error(str(refusal))
+    if not found and (standing := _standing(Path(given).expanduser())) is not None:
+        parser.error(f"{given} is {standing} where a folder is needed")
+    return found
 
 
 class _Partial(Exception):

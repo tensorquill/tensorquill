@@ -465,6 +465,109 @@ def test_a_looping_link_as_the_evidence_destination_is_refused(tmp_path, monkeyp
     assert os.path.islink(tmp_path / "self.evidence.json")
 
 
+ENTRIES = {
+    "console": ["-c", "import sys; from tensorquill.evidence import main; sys.argv[0] = 'tensorquill'; main()"],
+    "module": ["-m", "tensorquill"],
+}
+
+
+def _evidence_command(entry: str, cwd: Path, *args: str):
+    """The evidence command in a child process by its console entry or `python -m tensorquill`, with this tree's
+    source."""
+    import subprocess
+    import sys
+
+    env = {**os.environ, "PYTHONPATH": str(Path(tensorquill.__file__).resolve().parents[1]),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run([sys.executable, *ENTRIES[entry], *args], cwd=cwd, env=env, capture_output=True, text=True,
+                          timeout=120)
+
+
+def _said(done) -> str:
+    """The sentence after the program name, which argparse makes and which depends on the interpreter."""
+    return done.stderr.splitlines()[-1].split(": error: ", 1)[1]
+
+
+@pytest.mark.parametrize("entry", sorted(ENTRIES))
+@pytest.mark.parametrize("given, said", [
+    ("afile/x.evidence.json", "afile is a file where a folder is needed for afile/x.evidence.json"),
+    ("afile/sub/x.evidence.json", "afile is a file where a folder is needed for afile/sub/x.evidence.json"),
+    ("broken/x.evidence.json",
+     "broken is a link that leads to no folder where a folder is needed for broken/x.evidence.json"),
+], ids=["one_down", "two_down", "broken_link"])
+def test_a_file_where_the_evidence_command_would_make_a_folder_is_refused(tmp_path, entry, given, said):
+    """Until Dec 25, 2026 each passed the destination check and ended in a traceback where the folder was made
+    (`FileExistsError`, `NotADirectoryError`)."""
+    capture = _capture(tmp_path)
+    (tmp_path / "afile").write_bytes(b"a file")
+    try:
+        os.symlink("nowhere", tmp_path / "broken")
+    except OSError as error:
+        pytest.skip(f"this system does not let this user make a symbolic link ({error})")
+    before = _listing(tmp_path)
+    done = _evidence_command(entry, tmp_path, capture.name, "-o", given)
+    assert done.returncode == 2, done.stderr
+    assert "Traceback" not in done.stderr
+    assert _said(done) == said
+    assert _listing(tmp_path) == before and os.path.islink(tmp_path / "broken")
+
+
+@pytest.mark.skipif(not hasattr(os, "geteuid") or os.geteuid() == 0, reason="root writes into a read-only folder")
+def test_a_folder_that_cannot_be_made_in_a_folder_that_cannot_be_written_is_refused(tmp_path):
+    capture = _capture(tmp_path)
+    (tmp_path / "ro").mkdir()
+    before = _listing(tmp_path)
+    os.chmod(tmp_path / "ro", 0o555)
+    try:
+        done = _evidence_command("module", tmp_path, capture.name, "-o", "ro/sub/x.evidence.json")
+    finally:
+        os.chmod(tmp_path / "ro", 0o755)
+    assert done.returncode == 2, done.stderr
+    assert "Traceback" not in done.stderr
+    assert _said(done) == f"the folder ro/sub could not be made ({os.strerror(errno.EACCES)})"
+    assert _listing(tmp_path) == before
+
+
+def _path_of_length(root: Path, length: int) -> Path:
+    """A path under `root` of `length` bytes: folders of 200 letters and a file name taking the rest (at most 215
+    bytes, so that its scratch name stays within 255)."""
+    rest = length - len(os.fsencode(str(root))) - 1 - len(".evidence.json")
+    folders = (rest - 1) // 201
+    return Path(root, *["d" * 200] * folders, "x" * (rest - folders * 201) + ".evidence.json")
+
+
+def test_a_destination_whose_scratch_file_is_over_the_path_limit_is_not_written_and_said(tmp_path):
+    """The destination is two bytes within the system's limit for a whole path and its folders are there; the scratch
+    file beside it is over it. Until Dec 25, 2026 that ended in a traceback; it ends with exit 1 and a sentence, as
+    the report does there."""
+    capture = _capture(tmp_path)
+    target = _path_of_length(tmp_path, os.pathconf(str(tmp_path), "PC_PATH_MAX") - 2)
+    target.parent.mkdir(parents=True)
+    before = _listing(tmp_path)
+    done = _evidence_command("module", tmp_path, capture.name, "-o", str(target))
+    assert done.returncode == 1, done.stderr
+    assert "Traceback" not in done.stderr
+    said = _said(done)
+    assert said.startswith(f"{target} was not written (OSError: [Errno {errno.ENAMETOOLONG}] "
+                           f"{os.strerror(errno.ENAMETOOLONG)}: "), said
+    assert said.endswith("); nothing was replaced.")
+    assert _listing(tmp_path) == before
+
+
+def test_a_write_that_fails_raises_an_os_error_with_the_failure_s_number_text_and_file(tmp_path):
+    """`watch` called as a function: the error reads as the failure's, and its text is the command's sentence."""
+    capture = _capture(tmp_path)
+    target = _path_of_length(tmp_path, os.pathconf(str(tmp_path), "PC_PATH_MAX") - 2)
+    target.parent.mkdir(parents=True)
+    with pytest.raises(OSError) as raised:
+        ev.watch(capture, target, polls=1)
+    error = raised.value
+    assert (error.errno, error.strerror) == (errno.ENAMETOOLONG, os.strerror(errno.ENAMETOOLONG))
+    assert os.fspath(error.filename).startswith(f"{target}.") and os.fspath(error.filename).endswith(".tmp")
+    assert str(error).startswith(f"{target} was not written (OSError: [Errno {errno.ENAMETOOLONG}] ")
+    assert str(error).endswith("); nothing was replaced")
+
+
 def test_o_with_a_name_too_long_to_examine_is_refused(tmp_path, monkeypatch, capsys):
     """Until Dec 25, 2026 a name over 255 bytes ended the command in a traceback."""
     capture = _capture(tmp_path)

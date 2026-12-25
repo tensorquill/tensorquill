@@ -862,9 +862,29 @@ def _write_output(evidence: Mapping[str, Any], path: Path, named: bool, compact_
     written = path if compact_window is None or named else compact_path(path)
     _ev_report._check_destination(Path(written), [], True, what="evidence", own=_ev_report._EVIDENCE_SUFFIXES,
                                   folders_made=True)
-    if compact_window is None:
-        return _write_evidence_text(_evidence_text(evidence, samples_text), path)
-    return write_compact(evidence, path, window=compact_window, named=named)
+    try:
+        Path(written).parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise _ev_report._Refused(f"the folder {Path(written).parent} could not be made ({error.strerror})") from None
+    try:
+        if compact_window is None:
+            return _write_evidence_text(_evidence_text(evidence, samples_text), path)
+        return write_compact(evidence, path, window=compact_window, named=named)
+    except OSError as error:
+        raise _NotWritten(Path(written), error) from None
+
+
+class _NotWritten(OSError):
+    """The evidence file whose writing failed after its destination was checked and its folder made (the scratch
+    file beside it over the system's limit, a folder that cannot be written): the failure's `errno`, `strerror` and
+    `filename`, and as its text the sentence the command ends with, with exit 1, as the report's does."""
+
+    def __init__(self, written: Path, error: OSError) -> None:
+        super().__init__(error.errno, error.strerror, error.filename)
+        self.sentence = f"{written} was not written ({type(error).__name__}: {error}); nothing was replaced"
+
+    def __str__(self) -> str:
+        return self.sentence
 
 
 def _sink_member_length(data: bytes) -> int | None:

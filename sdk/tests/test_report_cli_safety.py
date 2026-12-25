@@ -280,6 +280,60 @@ def test_a_destination_too_long_to_examine_is_refused_without_a_traceback(tree, 
     assert snapshot(tree) == before
 
 
+@pytest.mark.parametrize("given, said", [
+    ("afile/x", "afile is a file where a folder is needed for afile/x.report.json"),
+    ("afile/", "afile/ is a file where a folder is needed"),
+], ids=["a_name_under_it", "a_closing_separator"])
+def test_a_file_where_the_report_s_folder_would_be_is_named(tree, given, said):
+    """Until Dec 25, 2026 the report said of a file standing there that the folder did not exist."""
+    (tree / "afile").write_bytes(b"a file")
+    before = snapshot(tree)
+    done = run([tree / "src" / "run-7.evidence.json", "-o", given], tree)
+    assert done.returncode == 2, done.stderr
+    assert "Traceback" not in done.stderr
+    assert done.stderr.splitlines()[-1] == f"tensorquill report: error: {said}"
+    assert snapshot(tree) == before
+
+
+@pytest.mark.parametrize("entry", ENTRY_NAMES)
+@pytest.mark.parametrize("way, standing", [("afile", "a file"), ("broken", "a link that leads to no folder")],
+                         ids=["file", "broken_link"])
+def test_a_way_into_a_file_and_back_out_is_written_by_the_report_and_refused_by_the_evidence_command(
+        tree, way, standing, entry):
+    """The report writes in the folder the way resolves to, as it always has; the evidence command, which makes the
+    folder as given and until Dec 25, 2026 ended there in a traceback, refuses it as it refuses `-o afile/x`."""
+    (tree / "afile").write_bytes(b"a file")
+    try:
+        os.symlink("nowhere", tree / "broken")
+    except OSError as error:
+        pytest.skip(f"this system does not let this user make a symbolic link ({error})")
+    (tree / "g.rank0.jsonl").write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0})
+                                                + "\n" for s in range(50)), encoding="utf-8")
+    before = snapshot(tree)
+    env = {**os.environ, "PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1"}
+    refused = subprocess.run([*ENTRY[entry], "g.rank0.jsonl", "-o", f"{way}/../x.evidence.json"], cwd=tree, env=env,
+                             capture_output=True, text=True, timeout=120)
+    assert refused.returncode == 2, refused.stderr
+    assert "Traceback" not in refused.stderr
+    assert refused.stderr.splitlines()[-1].split(": error: ", 1)[1] == (
+        f"{way} is {standing} where a folder is needed for {way}/../x.evidence.json")
+    assert snapshot(tree) == before
+    done = run([tree / "src" / "run-7.evidence.json", "-o", f"{way}/../x"], tree, entry)
+    assert done.returncode == 0, done.stderr
+    assert sorted(set(snapshot(tree)) - set(before)) == ["x.report.json", "x.report.md"]
+    assert {k: v for k, v in snapshot(tree).items() if k in before} == before
+
+
+@pytest.mark.parametrize("folders_made", [False, True])
+def test_the_destination_check_refuses_a_file_where_a_folder_is_needed(tmp_path, folders_made):
+    (tmp_path / "afile").write_bytes(b"a file")
+    target = tmp_path / "afile" / "sub" / "x.evidence.json"
+    with pytest.raises(rep._Refused) as refused:
+        rep._check_destination(target, [], True, folders_made=folders_made)
+    assert str(refused.value) == f"{tmp_path / 'afile'} is a file where a folder is needed for {target}"
+    assert os.listdir(tmp_path) == ["afile"] and (tmp_path / "afile").read_bytes() == b"a file"
+
+
 @pytest.mark.parametrize("folders_made", [False, True])
 def test_the_destination_check_refuses_a_folder_on_the_way_too_long_to_examine(tmp_path, folders_made):
     """The check every written file goes through: the folder looked at when the caller makes none, the file itself

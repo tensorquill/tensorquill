@@ -400,6 +400,9 @@ def main() -> None:
             raise
         print(f"tensorquill: error: {error}", file=sys.stderr, flush=True)
         raise SystemExit(2) from None
+    except _ev_records._NotWritten as error:
+        print(f"tensorquill: error: {error}.", file=sys.stderr, flush=True)
+        raise SystemExit(1) from None
 
 
 def _main() -> None:
