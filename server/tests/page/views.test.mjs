@@ -114,6 +114,10 @@ const DECISIONS = [
   /<=?\s*0\.\d/,
   /\.guidance\b/, /guidance_version|guidance_status|unknown_kind_fallback|co_occurring_at_step|batch_comparison|attempt_known/,
   /no guidance/i, /stores no guidance/i, /form this page reads/i, /hypothes/i,
+  /stopped coming/i, /earlier attempt/i, /behind what is stored/i, /is current/i, /status written/i, /written_at_ms/, /toISOString/,
+  /report\.attempt\s*!==?/, /report\.last_step\s*</, /capture_stopped\s*!==?\s*null/, /attempt_without_steps\s*===/,
+  /same thresholds/i, /other thresholds/i, /no thresholds/i, /not listed/i, /could not be checked/i, /not checked yet/i, /not set up/i,
+  /"not_configured"|"insufficient"|"not_finished"/,
 ];
 
 // What the heatmap's judgement is made of: its colours, its words of shares and its rule of which step a cell shows.

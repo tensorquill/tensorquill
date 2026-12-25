@@ -18350,7 +18350,8 @@
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
       "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
-      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
+      "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
+      "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
     ]
   },
   "exceptions": [
@@ -20509,7 +20510,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
       ]
     },
     {
@@ -22532,7 +22534,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
       ]
     },
     {
@@ -23997,7 +24000,8 @@
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-records]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[an_hour_behind-send]",
         "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-records]",
-        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]"
+        "tests/test_records_folder_sessions.py::test_a_smaller_job_whose_files_are_read_after_both_sessions_is_judged_by_its_own_world_size[fixed-send]",
+        "tests/test_ui_browser.py::test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page[chromium]"
       ]
     },
     {

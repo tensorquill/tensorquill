@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  bandDrawn, batchDisplay, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
+  bandDrawn, batchDisplay, coverageNow, guidanceView, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
   locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
@@ -18,7 +18,7 @@ let mount = null;
 function mountFor(key, ctx) {
   if (mount && mount.key === key && mount.ctx === ctx) return mount;
   release(mount);
-  const own = { key, ctx, zoom: null, open: new Set(), plot: null, seq: 0, redraw: null, retries: new Map() };
+  const own = { key, ctx, zoom: null, open: new Set(), plot: null, seq: 0, redraw: null, retries: new Map(), stale: null };
   const onTheme = () => {
     if (own.redraw) own.redraw();
   };
@@ -83,6 +83,7 @@ export async function render(target, route, ctx, again) {
     return;
   }
   if (!ctx.current()) return;
+  kept.stale = null;
   const live = lastKnown(null, 0).live(isLive(data.summary.state), data.pending);
   data.readsOn = readsOn(route.run, data.summary.state, data.status, data.ranks, again, data.pending);
   const seen = unchanged(target, "incident/" + route.run + "/" + route.key, signature(data));
@@ -125,10 +126,11 @@ export async function render(target, route, ctx, again) {
   view.push(chartPart);
   view.push(atStep(incident));
   view.push(guidancePart(incident));
+  view.push(coveragePart(h("section", { class: "part coverage-now", "aria-labelledby": "coverage-now-head" }), incident, data, null));
   view.push(fieldsPart(incident, data.ranks));
   target.replaceChildren(...view);
   const caption = ribbonCaption(target, data, lastKnown(null, 0));
-  lastDrawn = { data };
+  lastDrawn = { data, incident };
   const ribbon = (zoom) => drawRibbon(target.querySelector(".ribbon-holder"), {
     run: route.run, first: data.first, last: data.last, judged: ribbonJudged(data),
     incidents: data.incidents, keys: incidentKeys(data.incidents), emphasis: index, caption, zoom });
@@ -235,7 +237,8 @@ async function chart(part, state) {
     holder.setAttribute("aria-label", spec.label + ", " + plural(points.length, "point", "points") + " over " + stepText(range.first, range.last) + "; the table below gives them.");
     reset.hidden = !zoom;
     if (zoom) head.append(reset);
-    note.replaceChildren(...noteWords(series, spec, span, incident, data, zoom));
+    note.replaceChildren(lastKnown(kept.stale, Date.now()).lead(noteWords(series, spec, span, incident, data, zoom).join("")));
+    if (kept.stale) markLastKnown(part);
     pointsTable(table, points);
     return null;
   };
@@ -315,6 +318,12 @@ export function guidancePart(incident) {
         h("ul", { class: "guidance-lines" }, more.lines.map((line) => h("li", null, line)))) : null]));
 }
 
+export function coveragePart(section, incident, data, stale) {
+  const { heading, lines } = coverageNow({ incident, ranks: data.ranks, status: data.status, omitted: data.summary.ranks_omitted, old: data.old, stale, now: Date.now() });
+  section.replaceChildren(h("h2", { id: "coverage-now-head" }, heading), h("ul", { class: "guidance-lines" }, lines.map((line) => h("li", null, line))));
+  return section;
+}
+
 const LEFT_OUT = new Set(["kind", "class", "sentence", "scalars", "guidance"]);
 
 export function fieldsPart(incident, ranks) {
@@ -384,6 +393,15 @@ let lastDrawn = null;
 export function stale(target, info) {
   if (!lastDrawn) return;
   const known = lastKnown(info, Date.now());
+  if (mount) {
+    mount.stale = info;
+    // A part read still out, or made again, would draw what it reads as fresh: it is let go, and the shell's next good read draws the view whole.
+    mount.seq += 1;
+    for (const timer of mount.retries.values()) clearTimeout(timer);
+    mount.retries = new Map();
+  }
+  const now = target.querySelector(".coverage-now");
+  if (now && lastDrawn.incident) coveragePart(now, lastDrawn.incident, lastDrawn.data, info);
   ribbonCaption(target, lastDrawn.data, known);
   if (mount && mount.heat) mount.heat.stale(known);
   for (const note of target.querySelectorAll(".chart-note")) {

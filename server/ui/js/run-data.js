@@ -104,6 +104,7 @@ export function withReads(data, given) {
     reading: Object.assign({ omitted }, reports.reading),
     attempts: attempts.attempts,
     attemptsReading: attempts.reading,
+    firstThresholds: reader ? reader.firstThresholds() : new Map(),
   });
 }
 
@@ -145,6 +146,7 @@ class RunReader {
     this.runId = runId;
     this.read = readFn;
     this.reports = new Map();
+    this.firsts = new Map();
     this.attempts = new Map();
     this.wanted = { reports: [], attempts: [] };
     this.pass = null;
@@ -266,6 +268,8 @@ class RunReader {
       if (!report) throw new Error("no report");
       entry = reportMatches(report, want.summary, want.rank) ? { report: { rank: want.rank, ...report }, current: true, failed: null, unmatched: false }
         : { report: kept, current: false, failed: new Error("the report read is not the one the run's summary names"), unmatched: true };
+      // The thresholds of the first report of each rank read while the reader lives, never replaced by a newer report's.
+      if (entry.current && !this.firsts.has(want.rank)) this.firsts.set(want.rank, { thresholds: report.thresholds, at: Date.now() });
     } catch (error) {
       entry = { report: kept, current: false, failed: error, unmatched: false };
     }
@@ -280,6 +284,10 @@ class RunReader {
     } catch (error) {
       this.attempts.set(want.rank, { key: want.key, segments: null, failed: error, tries, at: Date.now() });
     }
+  }
+
+  firstThresholds() {
+    return this.firsts;
   }
 
   reportsNow(ranks) {

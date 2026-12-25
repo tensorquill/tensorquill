@@ -1,7 +1,7 @@
 import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
-  atLastStatus, formatStep, heardAt, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
+  atLastStatus, attemptText, formatStep, heardAt, isLive, knownRanks, lastKnown, moreFailedText, neverConnected, rankColumns, rankMark, rankNotes, ranksHeadline, rankStateText, readsAgain, routeHash,
   needsRunState, unwatched, unwatchedLine,
 } from "../logic.js";
 import { oldByClock, statusOld } from "../run-data.js";
@@ -139,16 +139,13 @@ function row(rank, watched, furthest, status, hosts, known, past) {
   const share = last !== null && furthest > 0 ? Math.max(0.004, last / furthest) : last === 0 ? 0.004 : 0;
   const fill = h("span", { class: "bar-fill" + (state === "lost" ? " lost" : isLive(state) && last !== null && last < furthest ? " behind" : "") });
   fill.style.width = (share * 100).toFixed(2) + "%";
-  const attemptText = typeof rank.attempt === "number" && rank.attempt > 1e11
-    ? "started " + new Date(rank.attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" })
-    : typeof rank.attempt === "number" ? String(rank.attempt) : "unknown";
   const notes = rankNotes(watched, rank.rank, status);
   return h("div", { class: "rank-row", role: "row" },
     h("span", { role: "cell", class: "num" }, "rank " + rank.rank),
     h("span", { role: "cell", class: "rank-state" }, mark(state, known, past), h("span", null, known.fact(rankStateText(state, notes, past)))),
     h("span", { role: "cell", class: "step-bar" }, h("span", { class: "bar-track", "aria-hidden": "true" }, fill),
       h("span", { class: "step-num num" }, last === null ? "none" : formatStep(last))),
-    h("span", { role: "cell", class: "soft num attempt", title: typeof rank.attempt === "number" ? "Attempt " + rank.attempt + (rank.attempt > 1e11 ? ", started " + new Date(rank.attempt).toLocaleString() : "") : null }, attemptText),
+    h("span", { role: "cell", class: "soft num attempt", title: typeof rank.attempt === "number" ? "Attempt " + rank.attempt + (rank.attempt > 1e11 ? ", started " + new Date(rank.attempt).toLocaleString() : "") : null }, attemptText(rank.attempt)),
     hosts ? h("span", { role: "cell", class: "host code" }, typeof rank.host === "string" && rank.host ? rank.host : h("span", { class: "soft" }, "not given")) : null,
     drawAge(h("span", { role: "cell", class: "soft" }), rank.rank, heardAt(watched, status)));
 }

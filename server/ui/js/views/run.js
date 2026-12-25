@@ -1,8 +1,8 @@
 import { command, h, on, s, SHAPE_WORDS } from "../dom.js";
 import {
-  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
+  batchDisplay, checkedParts, checkedShapes, clearStanding, classOf, CLASSES, notCheckedSections, formatStep, groupNotChecked, incidentKey, incidentKeys, incidentRows, incidentsNote, incidentSentence,
   incidentSpan, isLive, judgedFact, LIVENESS_KINDS, locate, locationText, notStoredLines, plural, provenLabel, raisedLines, rankCount, rankText, ribbonCaptionText, routeHash, serverLines,
-  stepText, storedFact, unwatchedLine, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
+  setupView, stepText, storedFact, thresholdLines, unwatchedLine, verdictLines, judgeHint, lastKnown, ribbonJudged, reportsReadNote, resumeNotches, captionLastKnown,
 } from "../logic.js";
 import { drawRibbon } from "../ribbon.js";
 import { listenReads, loadRun, withReads } from "../run-data.js";
@@ -82,7 +82,7 @@ export function stale(target, info) {
 
 export function signature(data) {
   const state = data.status && data.status.run_state;
-  return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && report.kind_checks),
+  return [data.summary.state, data.first, data.last, data.storedRank, data.judged, data.incidents, state, data.reports.map((report) => report && [report.kind_checks, report.thresholds]),
     data.ranks.map((rank) => [rank.rank, rank.state, rank.last_step, rank.attempt, rank.report, rank.entry?.capture_stopped, rank.entry?.attempt, rank.entry?.last_step, rank.entry?.attempt_without_steps]), data.reading, data.attempts, data.attemptsReading,
     data.readsOn, data.pending, data.stepsChanged, raisedLines(data.status), notStoredLines(data.status), unwatchedLine(data.status, data.old)];
 }
@@ -105,6 +105,7 @@ function build(data, route, live, known, expanded) {
   out.push(incidentsPart(data, route, known, expanded));
   if (data.hasJudge) out.push(checkedPart(parts, data, known));
   out.push(factsPart(data, route, known, parts));
+  out.push(setupPart(data.summary.manifest, known));
   return out;
 }
 
@@ -192,6 +193,9 @@ function checkedPart(parts, data, known) {
   const section = h("section", { class: "part", "aria-labelledby": "checked-head" },
     h("h2", { id: "checked-head" }, "What was checked", h("span", { class: "count" }, plural(total, "kind", "kinds"))));
   for (const detail of parts.weighting || []) section.append(h("p", { class: "small" }, detail));
+  for (const line of thresholdLines({ reports: data.reports, first: data.firstThresholds, stale: known.stale ? known.info : null, now: Date.now() })) {
+    section.append(h("p", { class: "small thresholds" }, line));
+  }
   const readNote = known.fact(reportsReadNote(data.reading));
   if (readNote) section.append(h("p", { class: "soft small prose reports-read" }, readNote));
   const standing = clearStanding({ ranks: data.ranks, first: data.first, last: data.last, omitted: data.summary.ranks_omitted,
@@ -222,17 +226,25 @@ function checkedPart(parts, data, known) {
     h("div", null, h("h3", null, markShape(known, standing.mark, null), known.fact(standing.heading)),
       clear ? list(parts.clear, (kind) => h("li", { class: "code" }, kind)) : h("p", { class: "soft small" }, "None.")),
     h("div", { class: "not-checked" }, h("h3", null, markShape(known, shapes.off, null), "Not checked"),
-      off ? list(groupNotChecked(parts.notChecked), (group) => h("li", null,
+      off ? notCheckedSections(groupNotChecked(parts.notChecked)).map((section) => [h("h4", null, section.heading), list(section.groups, (group) => h("li", null,
         h("span", { class: "why-head" }, capital(group.reason) + (/[.]$/.test(group.reason) ? "" : ".")),
         h("span", { class: "kinds code" }, group.kinds.map((entry, at) => [
           at ? ", " : "",
           entry.kind + (entry.ranks ? " (" + (entry.ranks.length === 1 ? "rank " : "ranks ") + entry.ranks.join(", ") + ")" : ""),
           h("wbr"),
-        ]))))
+        ]))))])
         : h("p", { class: "soft small" }, "None."))));
   return section;
 }
 
+
+function setupPart(manifest, known) {
+  const setup = setupView(manifest, known.stale ? known.info : null, Date.now());
+  const item = (line) => h("li", null, line);
+  return h("section", { class: "part setup", "aria-labelledby": "setup-head" }, h("h2", { id: "setup-head" }, setup.heading),
+    h("ul", { class: "setup-lines small" }, setup.shown.map(item)),
+    setup.folded.length ? h("details", null, h("summary", null, setup.more), h("ul", { class: "setup-lines small" }, setup.folded.map(item))) : null);
+}
 
 function factsPart(data, route, known, parts) {
   const summary = data.summary;

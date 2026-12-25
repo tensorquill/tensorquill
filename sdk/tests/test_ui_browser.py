@@ -136,6 +136,82 @@ def test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replac
 
 
 
+def test_a_late_older_answer_leaves_a_newer_failure_on_the_served_incident_page(tmp_path, page):
+    """The incident page's series read is held; the run's next read fails; the held, older answer then arrives. The page
+    stays last known, with the failure, its reason and the age of its last good read, and draws fresh again only once a
+    read succeeds. The page's clock is Playwright's: time moves only when the test moves it."""
+    records = tmp_path / "records"
+    records.mkdir()
+    # Rank 0's gradient norm near 1 for 60 steps, 100 at step 50: a gradient spike, whose page reads the norm's series.
+    (records / f"{RUN}.rank0.jsonl").write_text("".join(json.dumps(
+        {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": FIRST, "step": step, "ts": 1000.0 + step,
+         "grad_norm": 100.0 if step == 50 else 1.0 + 0.01 * (step % 5), "loss": 1.0}) + "\n" for step in range(60)), encoding="utf-8")
+    served = Served(tmp_path, records, tmp_path / "store", "--ui", wait=False)
+    held = []
+    summary = re.compile(r".*/v1/runs/" + re.escape(RUN) + r"$")
+    series = re.compile(r".*/series\?.*")
+    try:
+        base = _ready(served, page)
+        served.wait_for(lambda: _judged_attempt(tmp_path / "store", FIRST, 59), "the attempt's report", timeout=WAIT_S)
+        assert [i["kind"] for i in _report(tmp_path / "store")["incidents"]] == ["grad_spike"]
+        page.clock.install()
+        page.route(series, held.append)
+        given_up = []
+        page.on("requestfailed", given_up.append)
+        page.goto(base + f"#/runs/{RUN}")
+        with page.expect_request(series):
+            page.locator("a.incident-row").first.click()
+        expect(page.locator("h1.headline")).to_contain_text("50")
+        now = page.locator(".coverage-now li")
+        expect(now.first).to_have_text(re.compile(r"^As the server's status written at \d{4}-\d\d-\d\d \d\d:\d\d:\d\d UTC gives it:$"))
+        expect(page.locator(".coverage-now")).to_contain_text("Rank 0's report is current: judged through step 59")
+        assert held, "the incident page read no series"
+
+        # The run's next read fails, with the series read still out.
+        page.route(summary, lambda route: route.fulfill(status=503, body="busy"))
+        page.clock.pause_at(page.evaluate("Date.now()") + 1000)
+        page.clock.run_for(5000)
+        trouble = page.locator(".read-trouble")
+        expect(trouble).to_be_visible()
+        expect(trouble).to_contain_text("answered 503")
+        expect(now.first).to_have_text(re.compile(r"^Last known, read \d+ s ago: As the server's status written at "))
+        for at in range(now.count()):
+            assert now.nth(at).text_content().startswith("Last known, read "), now.nth(at).text_content()
+        assert page.locator("main [data-last-known]").count() > 0
+
+        # The held, older answer arrives now (each read the page still waits for): it is not drawn as fresh, and the
+        # failure stays. A read of the runs list after it is answered lets the page take the late answer in first.
+        live = [route for route in held if route.request not in given_up]
+        assert live, "the page gave up every series read it made"
+        for route in live:
+            with page.expect_event("requestfinished", lambda request, route=route: request == route.request):
+                route.continue_()
+        held.clear()
+        page.evaluate("() => fetch('./v1/runs?page_size=1').then((answer) => answer.text())")
+        # The series was never drawn before the failure, and the late answer draws nothing (its note stays empty, also of the
+        # last-known words): the next good read draws it.
+        assert [note.text_content() for note in page.locator(".chart-note").all()] in ([], [""])
+        expect(trouble).to_be_visible()
+        expect(trouble).to_contain_text("answered 503")
+        age = int(re.match(r"Last known, read (\d+) s ago", now.first.text_content()).group(1))
+        page.clock.run_for(10000)
+        expect(now.first).to_have_text(re.compile(rf"^Last known, read {age + 10} s ago: "))
+
+        # A good read draws the page fresh again. The clock runs on from here, so that the page's next try and the time
+        # each read may take (20 s) pass alike.
+        page.unroute(summary)
+        page.unroute(series)
+        page.clock.resume()
+        expect(trouble).to_be_hidden()
+        expect(now.first).to_have_text(re.compile(r"^As the server's status written at "))
+        expect(page.locator(".chart-note")).to_have_text(re.compile(r"^The shaded band"))
+        assert page.locator("main [data-last-known]").count() == 0
+    finally:
+        for route in held:
+            route.abort()
+        served.stop()
+
+
 GROUPED = 40
 SPIKE = {"grad_norm": 1e6, "training_loss": {"name": "objective", "value": "nan", "contributions": 1}}
 

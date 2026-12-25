@@ -77,6 +77,17 @@ export function heardAt(watched, status) {
   return ages.length && Number.isFinite(status?.written_at_ms) ? status.written_at_ms - Math.min(...ages) * 1000 : null;
 }
 
+// An attempt as the ranks view gives it: a start time in ms (past 1e11) by the time it started, on the page's clock face, a
+// small number as itself, none as "unknown"; in a sentence, "attempt N" or "the attempt started HH:MM:SS".
+export function attemptText(attempt) {
+  if (typeof attempt !== "number") return "unknown";
+  return attempt > 1e11 ? "started " + new Date(attempt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : String(attempt);
+}
+
+export function attemptWords(attempt) {
+  return (typeof attempt === "number" && attempt > 1e11 ? "the attempt " : "attempt ") + attemptText(attempt);
+}
+
 export function rankCount(ranks, summary) {
   return ranks.length + (summary.ranks_omitted || 0);
 }

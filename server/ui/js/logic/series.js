@@ -193,3 +193,11 @@ function readingSeries(incident) {
   const rule = kind === "memory_pressure" && finite(incident.total) ? { value: incident.total, label: "device memory" } : null;
   return { kind: found.kind, name: found.name, label: found.label, rule };
 }
+
+// The steps and values the chart hands uPlot: every point the server gave, in its order, at the middle of its step, and a
+// value that is not a finite number as null, which uPlot leaves undrawn. No null is put in for a distance between two points:
+// the page cannot tell steps nobody stored from a series' own spacing (a thinned answer keeps each bucket's lowest and highest
+// point, and a series read on a clock is uneven too), so the line joins the points the server gave, also across steps nobody stored.
+export function chartData(points) {
+  return [points.map((point) => point[0] + 0.5), points.map((point) => (typeof point[1] === "number" && Number.isFinite(point[1]) ? point[1] : null))];
+}

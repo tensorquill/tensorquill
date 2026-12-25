@@ -1,4 +1,5 @@
 import { formatStep, plural, rankList } from "./words.js";
+import { lastKnown } from "./freshness.js";
 import { CLASSES, classOf, PACKED_KINDS, PLAN_KIND } from "./kinds.js";
 import { currentPlan, currentWeighting, earlierOf, hasCurrentReport, judgedThrough, omittedWords, READS_PENDING, unreportedRanks, withEarlier } from "./reports.js";
 
@@ -254,7 +255,9 @@ export function checkedParts(reports, incidents, status, pending) {
     if (kind === mismatch) for (const reason of weightGaps) if (!reasons.includes(reason)) reasons.push(reason);
     for (const reason of packedGaps.get(kind) || []) if (!reasons.includes(reason)) reasons.push(reason);
     const ranks = off.map(([rank]) => rank).sort((a, b) => a - b);
-    notChecked.push({ kind, reason: reasons.join("; "), value: off[0][1].value, ranks: ranks.length < ranksSeen ? ranks : null });
+    // The most severe standing of the ranks' values, so that one rank's optional gap never hides another's failed check.
+    const value = off.map(([, entry]) => entry.value).sort((a, b) => standingOf(a) - standingOf(b))[0];
+    notChecked.push({ kind, reason: reasons.join("; "), value, ranks: ranks.length < ranksSeen ? ranks : null });
   }
   const byName = (a, b) => (a.kind || a).localeCompare(b.kind || b);
   const missing = [];
@@ -267,14 +270,103 @@ export function checkedParts(reports, incidents, status, pending) {
     ...(missing.length ? { outdated: missing.join(" ") } : {}) };
 }
 
+// The three standings of a kind not checked, in the order they are said: a check that could not be made (coverage is
+// degraded), one not made yet (its reads or its records are still to come) and a measurement not set up (optional). A value
+// the page does not know is said under the first, never under a milder heading, with the value itself.
+export const NOT_CHECKED_HEADINGS = ["Could not be checked", "Not checked yet", "Not set up"];
+const NOT_YET = ["insufficient", "not_finished", "unknown"];
+// The values a check is known by: the judge's, and those the page gives a check itself ("not_checked" for a kind in a
+// report's not_checked list, "unknown" for one whose reads are still to come or that a report does not cover).
+export const KNOWN_VALUES = ["unavailable", "partial", "not_checked", ...NOT_YET, "not_configured"];
+
+function standingOf(value) {
+  return value === "not_configured" ? 2 : NOT_YET.includes(value) ? 1 : 0;
+}
+
 export function groupNotChecked(notChecked) {
   const groups = new Map();
   for (const entry of notChecked) {
-    const reason = entry.reason || "not checked";
-    if (!groups.has(reason)) groups.set(reason, { reason, kinds: [] });
-    groups.get(reason).kinds.push({ kind: entry.kind, ranks: entry.ranks || null });
+    const odd = typeof entry.value === "string" && !KNOWN_VALUES.includes(entry.value);
+    const reason = (entry.reason || "not checked") + (odd ? " (the check reads " + JSON.stringify(entry.value) + ")" : "");
+    const heading = NOT_CHECKED_HEADINGS[standingOf(entry.value)];
+    const key = heading + "\n" + reason;
+    if (!groups.has(key)) groups.set(key, { heading, reason, kinds: [] });
+    groups.get(key).kinds.push({ kind: entry.kind, ranks: entry.ranks || null });
   }
+  const order = (group) => NOT_CHECKED_HEADINGS.indexOf(group.heading);
   return [...groups.values()]
     .map((group) => Object.assign(group, { kinds: group.kinds.sort((a, b) => a.kind.localeCompare(b.kind)) }))
-    .sort((a, b) => b.kinds.length - a.kinds.length || a.reason.localeCompare(b.reason));
+    .sort((a, b) => order(a) - order(b) || b.kinds.length - a.kinds.length || a.reason.localeCompare(b.reason));
+}
+
+// The groups of `groupNotChecked` under their headings, in order, each heading that has a group once.
+export function notCheckedSections(groups) {
+  return NOT_CHECKED_HEADINGS.map((heading) => ({ heading, groups: groups.filter((group) => group.heading === heading) }))
+    .filter((section) => section.groups.length);
+}
+
+const THRESHOLD_NAMES_SAID = 5;
+
+function thresholdsOf(report) {
+  const listed = report && report.thresholds;
+  return listed && typeof listed === "object" && !Array.isArray(listed) && Object.keys(listed).length ? listed : null;
+}
+
+function sameValue(a, b) {
+  if (typeof a === "number" && typeof b === "number") return a === b;
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+function valueText(listed, name) {
+  if (!Object.prototype.hasOwnProperty.call(listed, name)) return "not listed";
+  const value = listed[name];
+  return typeof value === "number" ? String(value) : JSON.stringify(value);
+}
+
+function boundedNames(names, say) {
+  const shown = names.slice(0, THRESHOLD_NAMES_SAID).map(say).join(", ");
+  return names.length > THRESHOLD_NAMES_SAID ? shown + " and " + plural(names.length - THRESHOLD_NAMES_SAID, "more", "more") : shown;
+}
+
+// What the run view says of the thresholds the ranks' reports were judged under (each report's `thresholds`; the status
+// and the summary carry none): one line when the reports read now do not all list the same ones, by group of ranks with
+// each name that differs and its value, a name one lists and another does not as "not listed", a report that lists none
+// as that; and a line for each rank whose report lists other thresholds than the first report of it this page read (`first`,
+// rank to { thresholds, at }), with that read's time on the page's clock and each name's value then and now. Numbers are
+// compared as numbers. Each line led by the last-known words when the view's latest read failed (`stale`).
+export function thresholdLines(options) {
+  const { reports, first, stale, now } = options;
+  const known = lastKnown(stale, typeof now === "number" ? now : Date.now());
+  const read = (Array.isArray(reports) ? reports : []).filter((report) => report && typeof report.rank === "number").sort((a, b) => a.rank - b.rank);
+  const lines = [];
+  const groups = [];
+  for (const report of read) {
+    const listed = thresholdsOf(report);
+    const group = groups.find((other) => (other.listed === null) === (listed === null) && (listed === null ||
+      [...new Set([...Object.keys(listed), ...Object.keys(other.listed)])].every((name) => valueText(listed, name) === valueText(other.listed, name) &&
+        sameValue(listed[name], other.listed[name]))));
+    if (group) group.ranks.push(report.rank);
+    else groups.push({ listed, ranks: [report.rank] });
+  }
+  if (groups.length > 1) {
+    // A group that lists no thresholds lists none of the names: every name another lists differs from it.
+    const names = [...new Set(groups.flatMap((group) => (group.listed ? Object.keys(group.listed) : [])))].sort()
+      .filter((name) => groups.some((group) => groups.some((other) => valueText(group.listed || {}, name) !== valueText(other.listed || {}, name) ||
+        !sameValue((group.listed || {})[name], (other.listed || {})[name]))));
+    lines.push("The ranks' reports were not judged under the same thresholds: " + groups.map((group) =>
+      rankList(group.ranks) + (group.listed ? (group.ranks.length === 1 ? " lists " : " list ") + boundedNames(names, (name) => name + " " + valueText(group.listed, name))
+        : (group.ranks.length === 1 ? " lists" : " list") + " no thresholds")).join("; ") + ".");
+  }
+  for (const report of read) {
+    const was = first && first.get(report.rank);
+    if (!was) continue;
+    const then = thresholdsOf({ thresholds: was.thresholds }) || {};
+    const listed = thresholdsOf(report) || {};
+    const names = [...new Set([...Object.keys(then), ...Object.keys(listed)])].sort()
+      .filter((name) => valueText(then, name) !== valueText(listed, name) || !sameValue(then[name], listed[name]));
+    if (!names.length) continue;
+    lines.push("Rank " + report.rank + "'s report was judged under other thresholds than its first report this page read, at " + new Date(was.at).toLocaleTimeString() + ": " +
+      boundedNames(names, (name) => name + " " + valueText(then, name) + " then " + valueText(listed, name)) + ". Findings made under the two are not the same judgment.");
+  }
+  return lines.map((line) => known.lead(line));
 }
