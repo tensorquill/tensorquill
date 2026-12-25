@@ -18169,7 +18169,20 @@
       "tests/test_mcp_run_summary.py::test_what_is_never_cut_survives_the_generic_cut[storm-256-46000]",
       "tests/test_mcp_run_summary.py::test_what_is_never_cut_survives_the_generic_cut[storm-512-46000]",
       "tests/test_mcp_run_summary.py::test_where_get_expert_load_refuses_or_gives_no_router_the_left_out_says_its_words_and_names_no_call[empty]",
-      "tests/test_mcp_run_summary.py::test_where_get_expert_load_refuses_or_gives_no_router_the_left_out_says_its_words_and_names_no_call[refuses]"
+      "tests/test_mcp_run_summary.py::test_where_get_expert_load_refuses_or_gives_no_router_the_left_out_says_its_words_and_names_no_call[refuses]",
+      "tests/test_rank_file_report.py::test_each_incident_of_a_rank_file_carries_its_proven_tier_and_the_judge_s_sentence",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[absolute]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[after_newline]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[after_return]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[after_tab]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[markup]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[nul]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[relative]",
+      "tests/test_rank_file_report.py::test_the_sentence_of_a_private_name_is_the_evidence_command_s_line[signed_url]",
+      "tests/test_selected_run_report.py::test_each_incident_of_a_folder_of_two_ranks_carries_its_proven_tier_and_the_judge_s_sentence",
+      "tests/test_single_run_report.py::test_an_incident_s_own_proven_and_sentence_are_kept_and_the_others_are_made_from_its_cleaned_names",
+      "tests/test_single_run_report.py::test_an_incident_whose_sentence_cannot_be_made_says_so_in_the_markdown",
+      "tests/test_single_run_report.py::test_each_incident_of_saved_evidence_carries_its_proven_tier_and_the_judge_s_sentence"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -19024,7 +19037,9 @@
       "tests/test_whole_norms_not_finite.py::test_a_block_holding_the_marker_is_taken_in_stored_and_read_back_by_every_reader_of_the_store",
       "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[rank=1]",
       "tests/test_mcp_run_summary.py::test_a_store_the_real_server_wrote_is_projected_from_the_json_the_command_writes[run]",
-      "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]"
+      "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]",
+      "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
+      "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident"
     ]
   },
   "exceptions": [
@@ -19813,7 +19828,9 @@
         "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
         "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled",
         "tests/test_whole_norms_not_finite.py::test_a_block_holding_the_marker_is_taken_in_stored_and_read_back_by_every_reader_of_the_store",
-        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]"
+        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]",
+        "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
+        "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident"
       ]
     },
     {
@@ -22049,7 +22066,9 @@
         "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
         "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled",
         "tests/test_whole_norms_not_finite.py::test_a_block_holding_the_marker_is_taken_in_stored_and_read_back_by_every_reader_of_the_store",
-        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]"
+        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]",
+        "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
+        "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident"
       ]
     },
     {
@@ -23684,7 +23703,9 @@
         "tests/test_mcp_expert_load.py::test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one",
         "tests/test_mcp_expert_load.py::test_the_series_call_of_a_store_the_real_server_wrote_is_answered_for_a_rank_and_pooled",
         "tests/test_whole_norms_not_finite.py::test_a_block_holding_the_marker_is_taken_in_stored_and_read_back_by_every_reader_of_the_store",
-        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]"
+        "tests/test_mcp_run_summary.py::test_every_path_and_rank_reads_the_rank_and_the_run_s_incidents_by_one_rule[real]",
+        "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
+        "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident"
       ]
     },
     {

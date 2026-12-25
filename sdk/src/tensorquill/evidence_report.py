@@ -15,6 +15,13 @@ file's name without its folder). A key the evidence puts
 on an incident (such as `lower_bound`, on a count that is only the least it can have been) is carried in the
 incident's `record` as it is, and the Markdown prints no count of an incident of its own: what it shows of one is its
 kind, class, rank, attempt and step, its sentence and its guidance, as the evidence and the guidance catalog word them.
+An incident's `proven` and `sentence` are the incident's own where it carries them (saved evidence whose incidents
+hold them), and otherwise made from the incident as the judge makes them, by `kind_support._incident_proven` and
+`judge.incident_sentence`: null for a kind the table does not hold and for an incident the describing function cannot
+read, whose Markdown line says "none made". The sentence is the evidence command's line of the incident: each name of
+the incident is cleaned as its own value (`evidence_common._sanitized_copy`) before the line is made. Over a store,
+the incident the store's view gives carries neither key, so both are made from the stored incident, also where the
+stored report is from before the judge wrote them; where the stored report holds them, they are the same.
 
 Every string of the run is given to `manifest.sanitize_text` before the report is sealed, except the guidance, whose
 strings of the run already passed it at the catalog's one place. What that sanitizer keeps is written in its own
@@ -572,6 +579,9 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
         progress["unfinished_lines_left_out"] = read["unfinished_lines_left_out"]
         if isinstance(read.get("unfinished_in"), list):
             progress["unfinished_in"] = [Path(str(p)).name for p in read["unfinished_in"]]
+    from . import judge as _judge
+    from . import kind_support as _kind_support
+
     entries: list[dict[str, Any]] = []
     pointers: list[dict[str, Any]] = []
     co_steps: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
@@ -582,7 +592,8 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                  "kind": kind, "category": incident.get("category"),
                  "class": incident.get("class") if isinstance(incident.get("class"), str) else None,
                  "rank": where, "attempt": _whole(incident.get("attempt")), "step": step,
-                 "proven": incident.get("proven"), "sentence": incident.get("sentence"),
+                 "proven": incident["proven"] if "proven" in incident else _kind_support._incident_proven(incident),
+                 "sentence": incident["sentence"] if "sentence" in incident else _judge.incident_sentence(incident),
                  "record": {k: v for k, v in incident.items() if k != "guidance"},
                  "guidance": found,
                  "guidance_note": None if found is not None else
@@ -979,7 +990,7 @@ def _markdown(report: Mapping[str, Any]) -> str:
                 f"- **Kind:** {_md(entry['kind'])} · **Class:** {_md(entry['class'])} · **Rank:** {_md(entry['rank'])}"
                 f" · **Attempt:** {_md(entry['attempt'])} · **Step:** "
                 + ("none named" if entry["step"] is None else _md(entry["step"])),
-                f"- **Sentence:** {_md(entry['sentence'])}"]
+                "- **Sentence:** " + ("none made" if entry["sentence"] is None else _md(entry["sentence"]))]
         if "occurrences" in entry:
             out.append(f"- **Rows written at this step in its attempt:** {_md(entry['occurrences'])}"
                        + (f" · {_md(entry['occurrences_note'])}" if "occurrences_note" in entry else ""))

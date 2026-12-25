@@ -251,6 +251,44 @@ def test_the_reports_of_two_ranks_and_of_every_rank_lie_side_by_side_in_one_fold
     assert {name: (out / name).read_bytes() for name in names(out)} == written
 
 
+# --- What each incident says of itself ----------------------------------------------------------------------------
+
+
+def test_each_incident_of_a_folder_of_two_ranks_carries_its_proven_tier_and_the_judge_s_sentence(places):
+    """Rank 0's training loss is not finite at step 2: `non_finite` by its training-loss branch, which the table
+    holds as proven on CPU only; rank 1 writes step 2 twice: `repeated_steps`, proven on a GPU run. Each sentence is
+    the one the judge's report of that rank's records gives, in the JSON and the Markdown."""
+    from tensorquill import evidence_report as _ev_report
+    from tensorquill import judge as _judge
+    from tensorquill.evidence_rank import RankJudge
+
+    folder, out = places
+    by_rank = {0: [_row("two", 0, s, loss="nan" if s == 2 else 2.0) for s in range(5)],
+               1: [_row("two", 1, s) for s in (0, 1, 2, 2, 3, 4)]}
+    for rank, records in by_rank.items():
+        _write(folder / f"two.rank{rank}.jsonl", records)
+    _manifest_of(folder, "two", world=2)
+    done = _cli(out, str(folder))
+    assert done.returncode == 0, done.stderr
+    report = _written(out)
+    said = {}
+    for rank, records in by_rank.items():
+        judge = RankJudge(rank=rank)
+        judge.feed(records)
+        made = _judge.report_from_evidence(judge.evidence(), attempt=FIRST, last_step=4, steps=len(records))
+        said.update({(rank, i["kind"], i["step"]): (i.get("proven"), i.get("sentence")) for i in made["incidents"]})
+    assert sorted(said) == [(0, "non_finite", 2), (1, "repeated_steps", 2)]
+    assert {(e["rank"], e["kind"], e["step"]): e["proven"] for e in report["incidents"]} == {
+        (0, "non_finite", 2): "cpu", (1, "repeated_steps", 2): "gpu"}
+    markdown = next(out.glob("*.report.md")).read_text(encoding="utf-8")
+    for entry in report["incidents"]:
+        proven, sentence = said[(entry["rank"], entry["kind"], entry["step"])]
+        assert (entry["proven"], entry["sentence"]) == (proven, sentence)
+        assert isinstance(sentence, str) and f"step {entry['step']}" in sentence
+        assert f"- **Sentence:** {_ev_report._md(sentence)}" in markdown
+    assert "**Sentence:** `null`" not in markdown
+
+
 # --- Ranks, attempts, places, collisions ---------------------------------------------------------------------------
 
 

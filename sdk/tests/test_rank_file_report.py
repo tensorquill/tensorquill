@@ -166,6 +166,70 @@ def test_a_stopped_rank_file_says_where_its_capture_stopped(tmp_path):
     assert report["progress"]["stored_place"] == {"attempt": SECOND, "step": SECOND_LAST}
 
 
+# --- What each incident says of itself -------------------------------------------------------------------------
+
+
+def _judge_said(records: list[dict], attempt: int, last_step: int) -> dict:
+    """(proven, sentence) of each incident, by kind and step, in the report the judge makes of the same records."""
+    from tensorquill import judge as _judge
+    from tensorquill.evidence_rank import RankJudge
+
+    judge = RankJudge(rank=0)
+    judge.feed(records)
+    made = _judge.report_from_evidence(judge.evidence(), attempt=attempt, last_step=last_step, steps=len(records))
+    return {(i["kind"], i["step"]): (i.get("proven"), i.get("sentence")) for i in made["incidents"]}
+
+
+def test_each_incident_of_a_rank_file_carries_its_proven_tier_and_the_judge_s_sentence(tmp_path):
+    """Steps 5 and 6 written twice in one attempt: `repeated_steps`, which the table holds as proven on a GPU run;
+    the training loss not finite at step 10: `non_finite` by its training-loss branch, proven on CPU only. Each
+    sentence is the one the judge's report of the same records gives, in the JSON and the Markdown."""
+    nan = {"training_loss": {"name": "objective", "value": "nan", "contributions": 1}}
+    rows = ([_row(s, FIRST, float(s)) for s in range(7)] + [_row(5, FIRST, 7.5), _row(6, FIRST, 7.6)]
+            + [_row(s, FIRST, float(s) + 1, **(nan if s == 10 else {})) for s in range(7, 14)])
+    path = _write(_folder(tmp_path), rows)
+    report = _report(path)
+    said = _judge_said(rows, FIRST, 13)
+    assert sorted(said) == [("non_finite", 10), ("repeated_steps", 5)]
+    assert {(e["kind"], e["step"]): e["proven"] for e in report["incidents"]} == {
+        ("non_finite", 10): "cpu", ("repeated_steps", 5): "gpu"}
+    markdown = _ev_report._markdown(report)
+    for entry in report["incidents"]:
+        proven, sentence = said[(entry["kind"], entry["step"])]
+        assert (entry["proven"], entry["sentence"]) == (proven, sentence)
+        assert isinstance(sentence, str) and f"step {entry['step']}" in sentence
+        assert f"- **Sentence:** {_ev_report._md(sentence)}" in markdown
+    assert "**Sentence:** `null`" not in markdown
+
+
+@pytest.mark.parametrize("name,private", [
+    ("../zqmadeup-secret/blk", "zqmadeup"), ("x\t/home/zqmadeup/a", "zqmadeup"), ("x\n/home/zqmadeup/b", "zqmadeup"),
+    ("x\r~/zqmadeup/f", "zqmadeup"), ("/home/zqmadeup/e", "zqmadeup"),
+    ("https://bucket.example.com/zq/b.bin?sv=2020&sig=zqfakesig&se=1", "zqfakesig"),
+    ("blk <script>x</script>", None), ("blk\x00tail", None)],
+    ids=["relative", "after_tab", "after_newline", "after_return", "absolute", "signed_url", "markup", "nul"])
+def test_the_sentence_of_a_private_name_is_the_evidence_command_s_line(tmp_path, name, private):
+    """A layer and the loss term named `name`, not finite at step 20: the sentence, in the JSON and the Markdown, is
+    the evidence command's line of that incident character for character, each name cleaned as its own value before
+    the line is made, and the private part of the name is nowhere in the report or its Markdown."""
+    from tensorquill import evidence_summary as _ev_summary
+    from tensorquill.evidence_rank import build_evidence
+
+    rows = [_row(s, FIRST, float(s), layers={name: {"mean": "nan" if s == 20 else 0.1, "std": 1.0, "abs_max": 2.0}},
+                 training_loss={"name": name, "value": "nan" if s == 20 else 2.0, "contributions": 1})
+            for s in range(30)]
+    path = _write(_folder(tmp_path), rows)
+    report = _report(path)
+    [line] = [x for x in _ev_summary.incident_summary(build_evidence(str(path))).split("\n")
+              if x.startswith("NaN or Inf at step 20")]
+    [entry] = report["incidents"]
+    assert entry["sentence"] == line
+    markdown = _ev_report._markdown(report)
+    assert f"- **Sentence:** {_ev_report._md(line)}" in markdown
+    if private is not None:
+        assert (json.dumps(report, ensure_ascii=False) + markdown).count(private) == 0
+
+
 # --- The kind of input, by name --------------------------------------------------------------------------------
 
 

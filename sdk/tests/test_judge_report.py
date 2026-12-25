@@ -551,7 +551,8 @@ def test_a_sentence_is_made_from_the_incident_before_its_values_are_made_safe():
 
 def test_a_sentence_is_cut_at_its_cap_with_an_ellipsis_and_is_safe_for_the_wire():
     """A sentence longer than `SENTENCE_CAP` characters is cut to that length, its last character an ellipsis; one at
-    the cap is whole; a lone surrogate in it is U+FFFD on the wire."""
+    the cap is whole; a lone surrogate in a name is cleaned before the line is made, as the evidence command's line
+    has it: the sanitizer writes it `-`, so no surrogate reaches the wire."""
     cap = jd.SENTENCE_CAP
     assert cap == 1000
     head = "NaN or Inf at step 3 in "
@@ -563,7 +564,7 @@ def test_a_sentence_is_cut_at_its_cap_with_an_ellipsis_and_is_safe_for_the_wire(
     back = json.loads(jd.report_body(report))["incidents"]
     assert len(back[0]["sentence"]) == cap and back[0]["sentence"] == (head + "x" * 5000)[:cap - 1] + "…"
     assert back[1]["sentence"] == head + "y" * (cap - len(head)) and len(back[1]["sentence"]) == cap
-    assert back[2]["sentence"] == head + "a" + chr(0xFFFD)
+    assert back[2]["sentence"] == head + "a-"
 
 
 def test_an_incident_the_describing_function_cannot_read_is_reported_without_a_sentence():

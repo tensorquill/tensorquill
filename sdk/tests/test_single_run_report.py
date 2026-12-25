@@ -123,6 +123,71 @@ def records_file(folder, run, records):
     return path
 
 
+# What each incident says of itself
+
+
+def test_each_incident_of_saved_evidence_carries_its_proven_tier_and_the_judge_s_sentence():
+    """Saved evidence as build_evidence writes it, whose incidents carry no `proven` and no `sentence`: a
+    `grad_spike`, which the table holds as proven on a GPU run; a `resume_data_mismatch`, proven on CPU only; and a
+    kind the table does not hold, which keeps `proven` null. Each sentence is the one the judge's report of the same
+    evidence gives, in the JSON and the Markdown."""
+    from tensorquill import judge as judge_module
+
+    doc = evidence(incidents=[
+        {"kind": "grad_spike", "class": "observation", "step": 40, "rank": 0, "attempt": 1, "grad_norm": 24.3},
+        {"kind": "resume_data_mismatch", "class": "observation", "step": 50, "rank": 0, "attempt": 2},
+        {"kind": "custom_check", "class": "observation", "step": 55, "rank": 0, "attempt": 2}])
+    made = judge_module.report_from_evidence(copy.deepcopy(doc), attempt=2, last_step=59, steps=60)
+    said = {i["kind"]: (i.get("proven"), i.get("sentence")) for i in made["incidents"]}
+    report = report_of(doc)
+    assert {e["kind"]: e["proven"] for e in report["incidents"]} == {
+        "grad_spike": "gpu", "resume_data_mismatch": "cpu", "custom_check": None}
+    markdown = rep._markdown(report)
+    for entry in report["incidents"]:
+        assert (entry["proven"], entry["sentence"]) == said[entry["kind"]]
+        assert isinstance(entry["sentence"], str) and f"step {entry['step']}" in entry["sentence"]
+        assert f"- **Sentence:** {rep._md(entry['sentence'])}" in markdown
+    assert said["custom_check"][1] == "Incident at step 55: custom_check"
+    assert "**Sentence:** `null`" not in markdown
+
+
+def test_an_incident_s_own_proven_and_sentence_are_kept_and_the_others_are_made_from_its_cleaned_names():
+    """A `grad_spike` that carries its own `proven` ("untested", where the table holds the kind as proven on a GPU
+    run) and its own sentence keeps both. A `custom_check` at step 55, a kind with no sentence of its own, reads
+    "Incident at step 55: custom_check". A `non_finite` at step 20 whose layer is `/home/zqmadeup/a` and whose loss
+    term is `x`, a tab and `/home/zqmadeup/b` is proven on CPU only (its training-loss branch), and each name is
+    cleaned before the line is made: the layer whole, the loss term from its path on, the tab written `\\t`."""
+    doc = evidence(incidents=[
+        {"kind": "grad_spike", "class": "observation", "step": 40, "rank": 0, "attempt": 1, "grad_norm": 24.3,
+         "proven": "untested", "sentence": "Words of the judge for step 40"},
+        {"kind": "custom_check", "class": "observation", "step": 55, "rank": 0, "attempt": 2},
+        {"kind": "non_finite", "class": "invariant", "step": 20, "rank": 0, "attempt": 1,
+         "layers": ["/home/zqmadeup/a"], "gradients": [],
+         "training_loss": {"name": "x\t/home/zqmadeup/b", "value": "nan", "contributions": 1}}])
+    report = report_of(doc)
+    assert {e["kind"]: (e["proven"], e["sentence"]) for e in report["incidents"]} == {
+        "grad_spike": ("untested", "Words of the judge for step 40"),
+        "custom_check": (None, "Incident at step 55: custom_check"),
+        "non_finite": ("cpu", "NaN or Inf at step 20 in training loss x\\t<redacted:private_path> = nan,"
+                              " layers <redacted:private_path>")}
+    markdown = rep._markdown(report)
+    assert "zqmadeup" not in json.dumps(report) + markdown
+    for entry in report["incidents"]:
+        assert f"- **Sentence:** {rep._md(entry['sentence'])}" in markdown
+
+
+def test_an_incident_whose_sentence_cannot_be_made_says_so_in_the_markdown():
+    """A `starved_experts` whose experts are numbers, not entries with a layer, cannot be described: the judge
+    leaves its sentence out, the JSON gives null and the Markdown says none was made, as it says of a step none
+    names. The table holds the kind as proven on a GPU run."""
+    doc = evidence(incidents=[{"kind": "starved_experts", "class": "observation", "step": 40, "rank": 0,
+                               "attempt": 1, "experts": [3]}])
+    [entry] = report_of(doc)["incidents"]
+    assert (entry["proven"], entry["sentence"]) == ("gpu", None)
+    markdown = rep._markdown(report_of(doc))
+    assert "- **Sentence:** none made" in markdown and "**Sentence:** `null`" not in markdown
+
+
 # The seal
 
 

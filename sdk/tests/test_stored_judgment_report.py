@@ -808,6 +808,89 @@ def test_a_store_the_real_server_wrote_and_left_reads_by_both_paths_and_is_not_c
     assert os.listdir(store) and rep._verify(stored) == [] and rep._verify(again) == []
 
 
+def test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident(tmp_path):
+    """Steps 1 to 30 of rank 0 sent to the real server with the gradient norm not finite at step 20, judged into the
+    stored report as the judge judges them, and the same records written to a records file: the report of the
+    store's run folder and the report of the records file give the incident, `non_finite` (proven on a GPU run in
+    the table), the same `proven` and the same sentence."""
+    pa = pytest.importorskip("pyarrow")
+    import _store_server as served
+
+    from tensorquill import sink
+
+    if not served.BINARY:
+        pytest.skip("tensorquill-server is not built")
+    store, state, run, steps = tmp_path / "store", tmp_path / "state", "said", list(range(1, 31))
+    records = [{"schema_version": 1, "run_id": run, "rank": 0, "attempt": 1, "step": s,
+                "grad_norm": math.nan if s == 20 else 1.0} for s in steps]
+
+    def nan_at_20(batch):
+        where = batch.schema.get_field_index("grad_norm")
+        return batch.set_column(where, "grad_norm", pa.array([r["grad_norm"] for r in records],
+                                                             type=batch.schema.field(where).type))
+
+    with served.Server(store, state, judge=True) as server:
+        served.put(server.endpoint, run, 0, steps, attempt=1, change=nan_at_20)
+        served.until(lambda: len(served.stored(store, run)) == 30, 30)
+        assert served.judge_put(server, run, 0, stored_report(records, attempt=1, last_step=30)) == 204
+        served.until(lambda: (store / "runs" / run / "watchdog.json").exists(), 30)
+    from_store, _ = store_report._store_document(store / "runs" / run, generated_at_utc=NOW)
+    writer = sink.JsonlSink(tmp_path / f"{run}.rank0.jsonl")
+    writer.write(records)
+    writer.close()
+    from_records, _ = rep._rank_file_report(tmp_path / f"{run}.rank0.jsonl", generated_at_utc=NOW)
+    said = [(e["kind"], e["step"], e["attempt"], e["proven"], e["sentence"]) for e in from_store["incidents"]]
+    assert [s[:4] for s in said] == [("non_finite", 20, 1, "gpu")] and isinstance(said[0][4], str)
+    assert [(e["kind"], e["step"], e["attempt"], e["proven"], e["sentence"]) for e in from_records["incidents"]] == said
+    sentence_line = f"- **Sentence:** {rep._md(said[0][4])}"
+    assert sentence_line in rep._markdown(from_store) and sentence_line in rep._markdown(from_records)
+
+
+def test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader(tmp_path):
+    """Steps 1 to 30 of rank 0 sent to the real server, judged into the stored report from records whose layer
+    `../zqmadeup-secret/blk` and whose loss term `x`, a tab and `/home/zqmadeup/a` are not finite at step 20: the
+    sentence the judge stores, as the store's incidents.json, the server's incidents over HTTP and the report of the
+    store's run folder give it, has each name cleaned before the line was made, the layer whole, the loss term from
+    its path on. MCP's `list_incidents` gives no other sentence, and the report holds the private part nowhere; the
+    stored incident keeps the names as the judge read them."""
+    pytest.importorskip("pyarrow")
+    import _store_server as served
+
+    from tensorquill import mcp_server
+
+    if not served.BINARY:
+        pytest.skip("tensorquill-server is not built")
+    store, state, run, steps = tmp_path / "store", tmp_path / "state", "named", list(range(1, 31))
+    nan = {"layers": {"../zqmadeup-secret/blk": {"mean": math.nan, "std": 1.0, "abs_max": 2.0}},
+           "training_loss": {"name": "x\t/home/zqmadeup/a", "value": math.nan, "contributions": 1}}
+    records = [{"schema_version": 1, "run_id": run, "rank": 0, "attempt": 1, "step": s, "grad_norm": 1.0,
+                **(nan if s == 20 else {})} for s in steps]
+    expected = ("NaN or Inf at step 20 in training loss x\\t<redacted:private_path> = nan,"
+                " layers <redacted:private_path>")
+    def sentences(found):
+        if isinstance(found, dict):
+            return ([found["sentence"]] if "sentence" in found else []) + [s for v in found.values() for s in sentences(v)]
+        return [s for v in found for s in sentences(v)] if isinstance(found, list) else []
+
+    with served.Server(store, state, judge=True) as server:
+        served.put(server.endpoint, run, 0, steps, attempt=1)
+        served.until(lambda: len(served.stored(store, run)) == 30, 30)
+        assert served.judge_put(server, run, 0, stored_report(records, attempt=1, last_step=30)) == 204
+        served.until(lambda: (store / "runs" / run / "watchdog.json").exists(), 30)
+        served.until(lambda: sentences(served.get(server, f"/v1/runs/{run}/incidents")[1]), 30)
+        code, over_http = served.get(server, f"/v1/runs/{run}/incidents")
+        assert code == 200
+    stored = json.loads((store / "runs" / run / "rank=0" / "incidents.json").read_text(encoding="utf-8"))
+    listed = mcp_server.list_incidents(mcp_server.Source(store / "runs" / run), {})
+    from_store, _ = store_report._store_document(store / "runs" / run, generated_at_utc=NOW)
+
+    said = {"incidents.json": stored, "http": over_http, "report": from_store["incidents"]}
+    assert {where: sentences(found) for where, found in said.items()} == {where: [expected] for where in said}
+    assert set(sentences(listed)) <= {expected}
+    assert "zqmadeup" not in json.dumps(from_store, ensure_ascii=False) + rep._markdown(from_store)
+    assert f"- **Sentence:** {rep._md(expected)}" in rep._markdown(from_store)
+
+
 @pytest.mark.parametrize("written,said", [(1_766_670_000_000, "2025-12-25T13:40:00Z"), (10**30, None), ("soon", None)])
 def test_the_status_time_is_said_only_when_it_is_a_time(tmp_path, no_pyarrow, written, said):
     folder = make_case(tmp_path, "judged_behind")

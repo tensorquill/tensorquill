@@ -376,9 +376,13 @@ SENTENCE_CAP = 1000
 def incident_sentence(incident: Mapping[str, Any]) -> str | None:
     """The words a summary gives `incident` (`evidence.incident_line`), at most `SENTENCE_CAP` characters, or None
     when they cannot be made from it (an incident the describing function cannot read): the report then carries the
-    incident without a sentence, as a report from before the key did, and the rank's report is still made."""
+    incident without a sentence, as a report from before the key did, and the rank's report is still made. The line
+    is made from `_ev_common._sanitized_copy` of the incident, as the summary's lines are made from that copy of the
+    document: each name is cleaned as its own value before the line is made, so a name that holds a private path or
+    a credential is told by the sanitizer's mark. Where two different names of the document clean to the same mark,
+    the summary numbers them over the whole document (` #2`) and this over the incident alone."""
     try:
-        text = _ev_summary.incident_line(incident)
+        text = _ev_summary.incident_line(_ev_common._sanitized_copy(incident)[0])
     except Exception:
         return None
     if not isinstance(text, str):
