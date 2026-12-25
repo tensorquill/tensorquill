@@ -2,7 +2,9 @@
 
 For an MoE run the per-step `samples` (one per router per step) are nearly the whole of
 `evidence.json`: 86 MB of an 86 MB file at 10,000 steps of a 24-router, 32-expert run, where
-everything else is under 4 KB. An agent needs the incidents and what the routing looked like
+everything else is under 75 KB (measured on Dec 25, 2026, on the detector benchmark's synthetic
+run of that shape): 16 KB of it is the `expert_load` block, each router's summed counts, which is
+as large as the model and not as long as the run and is kept whole. An agent needs the incidents and what the routing looked like
 around them. `compact_evidence` keeps every key of the evidence as it is and, of `samples`,
 only the steps within a short window of each MoE incident and of each later step a starved
 expert's starvation began on; a `compact` key says what was kept, how much was left out and

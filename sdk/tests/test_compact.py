@@ -44,6 +44,11 @@ def _packed_check_bytes(evidence):
     return added
 
 
+def _expert_load_bytes(evidence) -> int:
+    """Bytes the `expert_load` block takes in the file: its key, its value and the comma beside them."""
+    return _size(evidence) - _size({k: v for k, v in evidence.items() if k != "expert_load"})
+
+
 def _without_replica_steps(evidence):
     """`evidence` with the two replica lists compact shortens besides `samples` set aside:
     `replica.steps`, and `kind_checks.replica_drift.coverage`'s `not_compared` with its
@@ -74,7 +79,8 @@ def granite_run():
     records = [bd.synth_record(template, 1, 0, step) for step in range(10_000)]
     # Judge the control before planting. Clearing incidents alone leaves the seeded run's
     # unhealthy verdict, at-risk hours and thousands of starved samples in its compact file.
-    control = compact_evidence(tensorquill.build_evidence(records))
+    control_full = tensorquill.build_evidence(records)
+    control = compact_evidence(control_full)
     names = list(records[0]["moe"])
     for record in records[3000:]:
         counts = record["moe"][names[12]]
@@ -86,11 +92,11 @@ def granite_run():
         collapsed = [total // 2, total // 4, total - total // 2 - total // 4] + [0] * 29
         record["moe"][names[5]] = collapsed
         record["moe_stats"][names[5]] = _router_stats(collapsed)
-    return tensorquill.build_evidence(records), control
+    return tensorquill.build_evidence(records), control, control_full["expert_load"]
 
 
 def test_a_10000_step_moe_run_gives_a_compact_file_under_1_mb(granite_run, tmp_path):
-    seeded, nothing = granite_run
+    seeded, nothing, healthy_load = granite_run
     assert [i["kind"] for i in seeded["incidents"]] == ["moe_imbalance", "starved_experts"]
     assert len(seeded["samples"]) == 10_000 * 24
     assert _size(seeded) > 80_000_000  # the full file: 86.5 MB when this was written
@@ -137,7 +143,17 @@ def test_a_10000_step_moe_run_gives_a_compact_file_under_1_mb(granite_run, tmp_p
     assert nothing["compute_at_risk"] is None
     assert nothing["run_state"] == {"state": "healthy", "reasons": []}
     assert nothing["compact"]["moe_starved"] == {"samples": 0, "last_step": None}
-    assert _size(nothing) - _packed_check_bytes(nothing) < 12_000
+    # 11,901 bytes with the packed checks and the expert_load block apart, measured on Dec 25, 2026 (28,657 in all).
+    assert _size(nothing) - _packed_check_bytes(nothing) - _expert_load_bytes(nothing) < 12_000
+
+    # The expert_load block is each router's summed counts: as large as the model, not as long as the run, and kept
+    # whole (the key-for-key line above holds the seeded run's; the healthy run's is its full evidence's). Measured on
+    # Dec 25, 2026 for 24 routers of 32 experts: 16,311 bytes for the seeded run and 16,302 for the healthy one at
+    # 10,000 steps, 15,433 at 1,000 and 14,570 at 100 (a count gains a digit at ten times the steps), so about 680
+    # bytes a router, where a list kept for each step would pass 1,000 at once.
+    assert nothing["expert_load"] == healthy_load
+    for run in (seeded, nothing):
+        assert len(run["expert_load"]["routers"]) == 24 and _expert_load_bytes(run) < 1_000 * 24
 
 
 # --- Small runs: the window's edges, and what each reader of samples says ---------------------
@@ -321,11 +337,14 @@ def test_the_cli_writes_the_compact_file_instead_of_the_full_one(tmp_path, monke
     small = json.loads(small_path.read_text())
     assert small["compact"]["samples"] == {"total": 200, "kept": 11, "omitted": 189}
     assert small["compact"]["window"] == 5 and small["compact"]["kept_steps"] == [[95, 105]]
-    # Keep the same compression target after accounting for the identical new metadata.
+    # Keep the same compression target after accounting for the identical new metadata: the packed checks and the
+    # expert_load block, whole in both files (436 bytes for this run's one router, measured on Dec 25, 2026).
     small_checks = _packed_check_bytes(small)
     full_checks = _packed_check_bytes(json.loads(full_bytes))
+    small_load, full_load = _expert_load_bytes(small), _expert_load_bytes(json.loads(full_bytes))
+    assert small["expert_load"] == json.loads(full_bytes)["expert_load"] and small_load == full_load > 0
     assert len(small["samples"]) == 11
-    assert small_path.stat().st_size - small_checks < (len(full_bytes) - full_checks) / 5
+    assert small_path.stat().st_size - small_checks - small_load < (len(full_bytes) - full_checks - full_load) / 5
 
     # --compact-window implies --compact; -o names the file.
     full_path.unlink()
