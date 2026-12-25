@@ -7,8 +7,15 @@ with a name or a list of `fnmatch` patterns, those of them whose name matches. P
 first name `named_parameters` gives, with the others as its aliases; a frozen name that shares its storage with a
 trainable parameter is not watched (it is not frozen). Buffers (a BatchNorm's running statistics) are never watched.
 Refused by name, with the reason, and never compared: a parameter on meta, a DTensor (a shard is not gathered), a
-flattened FSDP1 parameter, a sparse or nested one, an empty one, a 16-byte element type, and every parameter of a model
-`capture_options._sharded` finds sharded across ranks. A scope that leaves nothing watched makes the check unavailable.
+flattened FSDP1 parameter, a sparse or nested one, an empty one, a 16-byte element type, a tensor subclass with its
+own dispatch (a class below `torch.Tensor` in its type's method resolution order defines `__torch_dispatch__` itself,
+which `nn.Parameter` does not: a packed or quantized weight whose dispatch decides what an op on it returns, so its
+elements are never read, and the check neither runs an op it refuses nor makes a copy of it), and every parameter of a
+model `capture_options._sharded` finds sharded across ranks. A tensor that becomes refused after `init` (a replaced
+attribute) is refused at the next check, with the same words and under the same key of the records as one refused at
+`init`. A Python subclass of `nn.Parameter` with no dispatch of its own is read as a `Parameter` is: its stored values
+are what is compared, so a base of another library whose codes are the parameter is compared by its codes, and scales
+such a class keeps in an attribute are not watched. A scope that leaves nothing watched makes the check unavailable.
 
 The method, for each watched tensor: `samples` positions (64 by default; all of them for a smaller tensor), one in
 each of `samples` equal stretches of its elements in row-major order, at a place inside the stretch fixed by its name
@@ -159,7 +166,21 @@ def _refusal(param: torch.Tensor) -> str | None:
         return "it holds no elements"
     if param.element_size() not in _BITS:
         return f"its element type ({param.dtype}) is {param.element_size()} bytes, which has no integer view"
+    if _own_dispatch(type(param)):
+        return (f"a tensor subclass ({type(param).__name__}) with its own dispatch, whose elements the check does not "
+                "read")
     return None
+
+
+def _own_dispatch(cls: type) -> bool:
+    """Whether a class below `torch.Tensor` in `cls`'s method resolution order defines `__torch_dispatch__` in its own
+    namespace (`nn.Parameter` defines none). Read from the classes alone: no op runs on a tensor."""
+    for base in cls.__mro__:
+        if base is torch.Tensor:
+            return False
+        if "__torch_dispatch__" in vars(base):
+            return True
+    return False
 
 
 def _gather(data: torch.Tensor, positions: torch.Tensor) -> torch.Tensor:
@@ -472,6 +493,9 @@ class FrozenWatch:
             refusal = _refusal(e.ref())
             if refusal is not None:
                 left_out.append((e.name, refusal))
+                for name in (e.name, *e.aliases):
+                    self.refused[name] = refusal
+                self.refused_written = False
                 e.bits = e.norm = None
                 e.since = None
                 continue
