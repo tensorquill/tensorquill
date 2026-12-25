@@ -786,7 +786,7 @@ def combine_rank_evidence(
     if imbalance is not None:
         run_incidents.append(imbalance)
     _ev_kinds.with_classes(run_incidents)
-    not_checked = [dict(item) for n in basis for item in per_rank[n].get("not_checked") or () if isinstance(item, Mapping)]
+    not_checked = [dict(item) for n in counted for item in per_rank[n].get("not_checked") or () if isinstance(item, Mapping)]
     steps = [s for n in basis if isinstance(s := per_rank[n].get("last_step"), int) and not isinstance(s, bool)]
     by_thresholds = _ev_thresholds._thresholds_by_rank({n: _ev_thresholds._judged_thresholds(per_rank[n]) for n in basis})
     differing = len(by_thresholds) > 1
@@ -819,7 +819,7 @@ def combine_rank_evidence(
             {n: per_rank[n].get("checkpoint_tensors") for n in judged})) else {}),
         **_rank_blocks({n: per_rank[n] for n in judged}),
         **({"not_checked_by_rank": unchecked} if (unchecked := _not_checked_by_rank(
-            {n: per_rank[n].get("not_checked") for n in judged})) else {}),
+            {n: per_rank[n].get("not_checked") for n in counted})) else {}),
         **({"watchdog": {**{k: status[k] for k in (
             "summary", "written_at_ms", "world_size", "pauses", "recommended_silent_seconds",
             "silent_floor_seconds", "critical_seconds",
@@ -1132,10 +1132,12 @@ def _rank_blocks(found: Mapping[int, Mapping[str, Any]]) -> dict[str, list[dict[
 
 
 def _not_checked_by_rank(found: Mapping[int, Any]) -> list[dict[str, Any]]:
-    """Each judged rank's own `not_checked` entries, for the all-ranks view built from one evidence
+    """Each counted rank's own `not_checked` entries, for the all-ranks view built from one evidence
     per rank (`combine_rank_evidence`), which has no `ranks` list to put them on (EV-02):
     `{"rank", "not_checked"}` for each rank that lists any, by rank, its entries unchanged. The
-    view a store's reports give keeps them on each rank's entry of `ranks`, as before."""
+    view a store's reports give keeps them on each rank's entry of `ranks`, as before. A rank
+    whose capture stopped is counted: it keeps what its stored steps were not checked for, as
+    it keeps its incidents, in both views, and the run state counts them in both."""
     return [{"rank": number, "not_checked": [dict(item) for item in items if isinstance(item, Mapping)]}
             for number, items in sorted(found.items())
             if isinstance(items, (list, tuple)) and any(isinstance(item, Mapping) for item in items)]

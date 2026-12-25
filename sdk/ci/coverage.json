@@ -16705,7 +16705,8 @@
       "tests/test_reader_counts_and_check_states.py::test_two_summaries_that_list_one_name_once_each_read_at_least_one",
       "tests/test_reader_counts_and_check_states.py::test_two_summaries_where_one_lists_a_name_twice_read_at_least_two",
       "tests/test_reader_counts_and_check_states.py::test_a_memory_comparison_without_every_judged_rank_reads_not_configured_beside_its_incident",
-      "tests/test_reader_counts_and_check_states.py::test_the_memory_comparison_without_an_incident_or_with_an_unreadable_rank_reads_as_before"
+      "tests/test_reader_counts_and_check_states.py::test_the_memory_comparison_without_an_incident_or_with_an_unreadable_rank_reads_as_before",
+      "tests/test_reader_counts_and_check_states.py::test_the_folder_view_carries_a_stopped_ranks_gaps_as_the_store_view_does"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

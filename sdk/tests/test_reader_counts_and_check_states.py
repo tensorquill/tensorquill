@@ -5,6 +5,7 @@
   result for each invariant checked), or contradict that on purpose.
 - The memory comparison when a judged rank has no reading and the others differ: `not_configured`, since the run's
   `checked` means checked on every judged rank, beside the incident found among the ranks with readings.
+- What the all-ranks view made from one evidence per rank carries for a rank whose capture stopped.
 
 The stores are written by hand: no part is read, so none needs `pyarrow` or the server binary.
 """
@@ -12,6 +13,7 @@ The stores are written by hand: no part is read, so none needs `pyarrow` or the 
 from __future__ import annotations
 
 import json
+import time
 from pathlib import Path
 
 import pytest
@@ -24,7 +26,7 @@ from tensorquill.evidence_status import _report_evidence, read_status_once
 from tensorquill.invariants import read_traincheck, traincheck_incident
 
 from _guidance_cases import contract_problems, marked, wording_problems
-from test_kind_checks import CUDA, hand_store, steps, three_ways
+from test_kind_checks import CUDA, HAND_RUN, hand_store, steps, three_ways
 
 RECORDS = [{"run_id": "r", "step": s, "grad_norm": 1.0} for s in range(9)]
 NOT_A_SUMMARY = "is not a TrainCheck violations summary"
@@ -240,3 +242,30 @@ def test_the_memory_comparison_without_an_incident_or_with_an_unreadable_rank_re
         check = evidence["kind_checks"]["memory_imbalance"]
         assert (check["value"], check["reason"], check["ranks"]) == (
             "unavailable", "no CUDA", {"checked": [0, 1, 2], "unavailable": [3]})
+
+
+# A rank whose capture stopped: rank 1 stopped at step 7, and its report lists what it did not check.
+
+def _stopped_store(tmp_path: Path) -> Path:
+    folder = hand_store(tmp_path, {0: steps(10), 1: steps(8)}, status=None, not_checked={1: [NO_CUDA]})
+    entries = [{"rank": 0, "attempt": 1, "last_step": 9, "phase": "train", "state": "active", "severity": None,
+                "stream": "open"},
+               {"rank": 1, "attempt": 1, "last_step": 7, "phase": "train", "state": "capture_stopped", "severity": None,
+                "stream": "open", "capture_stopped": {"reason": "sink_error", "seconds": 2, "step": 7}}]
+    (folder / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "run_id": HAND_RUN, "summary": "active", "server_running": True, "refresh_seconds": 30.0,
+        "written_at_ms": int(time.time() * 1000), "world_size": 2, "missing_ranks": [], "ranks": entries,
+        "pauses": {}, "recommended_silent_seconds": None, "incidents": []}), encoding="utf-8")
+    return folder
+
+
+def test_the_folder_view_carries_a_stopped_ranks_gaps_as_the_store_view_does(tmp_path):
+    folder = _stopped_store(tmp_path)
+    store = ev.all_ranks_evidence(folder)
+    assert (store["judged_ranks"], store["unknown_ranks"], store["capture_stopped_ranks"]) == ([0], [1], [1])
+    assert [entry.get("not_checked") for entry in store["ranks"]] == [None, [NO_CUDA]]
+    combined = _folder_view(folder)
+    assert (combined["judged_ranks"], combined["unknown_ranks"], combined["capture_stopped_ranks"]) == ([0], [1], [1])
+    assert combined.get("not_checked_by_rank") == [{"rank": 1, "not_checked": [NO_CUDA]}]
+    assert combined["run_state"]["state"] == store["run_state"]["state"] == "unknown"
+    assert _codes(combined) == _codes(store) and "not_checked" in _codes(store), (_codes(combined), _codes(store))
