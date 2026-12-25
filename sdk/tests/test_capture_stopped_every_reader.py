@@ -326,6 +326,11 @@ def test_a_local_run_whose_rank_stopped_reads_the_same_in_every_reader(tmp_path,
     assert healthy_row["run_state"] == "healthy" and "capture_stopped" not in healthy_row["evidence"]
     one = _command(monkeypatch, capsys, str(folder / "locY.rank1.jsonl"), "-o", str(tmp_path / "one.json"))
     assert "Run state: unknown (capture stopped on 1 rank while training went on (rank 1: sink_error" in one, one
+    # The single-run report of rank 1's records file.
+    report, _ = evidence_report._rank_file_report(folder / "locY.rank1.jsonl", generated_at_utc="2026-12-25T00:00:00Z")
+    _stop({s["rank"]: {"reason": s["reason"], "step": s["step"]} for s in report["progress"]["capture_stopped"]})
+    assert report["progress"]["run_state"]["state"] == "unknown" and report["scope"]["ranks_covered"] == [1]
+    assert report["scope"]["single_rank_disclaimer"]
     answer = mcp_server.list_runs(mcp_server.Source(folder / "locY.rank0.jsonl"), {})
     row = next(r for r in answer["runs"] if r["run_id"] == "locY")
     assert row["run_state"] == "unknown" and (row["evidence"]["judged_ranks"], row["evidence"]["unknown_ranks"]) == (1, 1)

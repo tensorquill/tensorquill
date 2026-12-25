@@ -430,8 +430,9 @@ def _main() -> None:
         "runs there by project, `python -m tensorquill compare A B` compares runs given by ID or name, "
         "`python -m tensorquill serve <server flags>` starts tensorquill-server with the Python detectors judging "
         "its store, `python -m tensorquill send [<records file or folder> ...] --endpoint URL` sends a run's "
-        "records files to a server after the run, and `python -m tensorquill report <evidence file>` writes a "
-        "sealed single-run report of a saved evidence file (each has its own --help). A file or folder named "
+        "records files to a server after the run, and `python -m tensorquill report <evidence or records file>` "
+        "writes a sealed single-run report of a saved evidence file or of one rank's records file (each has its own "
+        "--help). A file or folder named "
         "`runs`, `compare`, `serve`, `send` or `report` is read as ./runs, ./compare, ./serve, ./send or ./report.",
     )
     parser.add_argument(

@@ -69,6 +69,32 @@ more than needed on Linux; a symbolic link is followed by `Path.resolve` on ever
 skip by name where the user may not make links (Windows without the privilege); `os.replace` over a file another
 process holds open fails on Windows and is then a failed write (exit 1).
 
+A rank's records file (`tensorquill report <run_id>.rank<N>.jsonl[.gz]`, `_rank_file_report`). The kind of input is
+decided by its name first: a path named as records (`sink.is_records_path`) is read as records, never as an evidence
+document, whatever it holds. It is read as the evidence verb reads it, by one `RankJudge` with the default thresholds,
+and each incident is given its attempt by the judge's own rule (`judge._with_attempts`) before any guidance is made
+of it: the attempt that the change it lists at its own step names, where it lists one that names an attempt; none for
+`repeated_steps`; otherwise the attempt whose records hold its step after the rollbacks. The attempts (`attempts`) are laid out from every record written, before the
+rollbacks are resolved and before the scalar-only records are set apart, with `resolve_attempts`' cutoffs: an attempt a
+later one replaced reads `superseded_from_step` and `superseded_rows`, the training rows it wrote at or after that step
+(rows, not steps: a step written twice there counts twice; the evidence's own `superseded_rows`, which this report
+does not carry, counts another thing: rows of an older attempt written after a newer attempt's first row). The active
+attempt has neither key. `resume_source` and `resumed_from_saved_after_step` say only what an attempt's records hold;
+an attempt that is not the first to appear and recorded no resume reads `resume_source` "not_recorded". The stored and
+judged place is the judge's newest attempt and last step; a scalar-only record never moves it. Every scalar-only
+record is listed in `checkpoints_and_evaluations.evaluations` (its names, not its values, in the order written), each
+attached to no checkpoint; the Markdown groups them by attempt, names, `superseded` and association. An incident of one step whose attempt is known carries
+`occurrences`, the training rows of its rank, attempt and step; an incident without the key was not counted (a saved
+evidence file holds no rows), which is not "once". `learning_and_numerics.last_probe` is the newest probe that counts,
+at its own step, with how far behind the last stored step it is; when every probe was rolled back it is null and
+`last_probe_rolled_back` names the newest of them. A block the evidence judged from the records does not give is listed
+under `not_in_judged_evidence` (the rows may hold its fields), and the watchdog and the dumps given by their own flags
+under `not_from_records`. A rank the file does not hold is refused as the evidence verb refuses it, and a file with no
+training row reads not current. The report covers that rank alone: it carries the
+single-rank disclaimer unless the run's manifest says one rank and no other rank's file lies beside it. A second
+writer's file beside it is reported (`scope.writers`), not refused. The file, the other writers' files and its sidecars
+are stamped around each reading as the evidence document and its manifest are.
+
 Every name is private. Imports the standard library and the SDK's own modules that import no optional package; never
 torch.
 """
@@ -114,8 +140,9 @@ _HEADINGS = (
 
 # The evidence blocks each of sections 5 to 8 carries as the evidence holds them.
 _CARRIED = {
-    "learning_and_numerics": ("training_loss", "skipped_updates", "gradient_trend", "weight_trends", "head_trends",
-                              "replica", "activation_across_ranks"),
+    "learning_and_numerics": ("training_loss", "skipped_updates", "gradient_trend", "update_trends", "weight_trends",
+                              "weight_jumps", "head_trends", "attention_trends", "expert_load", "replica",
+                              "activation_across_ranks"),
     "data_and_batch": ("batch_plan", "loss_weighting", "microbatches", "slices"),
     "performance_and_system": ("memory", "watchdog", "flight_recorder", "traincheck"),
     "checkpoints_and_evaluations": ("checkpoint_tensors", "resume_config", "resume_position"),
@@ -177,11 +204,14 @@ def _whole(value: Any) -> int | None:
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
-def _stopped_at(stop: Mapping[str, Any], show: Callable[[Any], str] = str) -> str:
-    """Where a rank's capture stopped, for every sentence that says it: `step <N>` when the saved evidence gives the
-    step as an integer (`show` writes it), else a step the saved evidence does not give."""
+def _stopped_at(stop: Mapping[str, Any], show: Callable[[Any], str] = str, records: bool = False) -> str:
+    """Where a rank's capture stopped, for every sentence that says it: `step <N>` when the input gives the step as an
+    integer (`show` writes it), else a step the input does not give, the input named as it is (`records`: a rank's
+    records file; else the saved evidence)."""
     step = _whole(stop.get("step"))
-    return "a step the saved evidence does not give" if step is None else f"step {show(step)}"
+    if step is not None:
+        return f"step {show(step)}"
+    return "a step the rank's records do not give" if records else "a step the saved evidence does not give"
 
 
 def _check_buckets(evidence: Mapping[str, Any]) -> dict[str, list[dict[str, Any]]]:
@@ -241,7 +271,7 @@ def _progress(evidence: Mapping[str, Any]) -> tuple[dict[str, Any], list[dict[st
                                           " leaves it out)."}
     elif not isinstance(evidence.get("compute_at_risk"), Mapping):
         risk = {"available": True, "label": "at risk", "hours": None,
-                "detail": "No incident of the saved evidence starts a span of compute at risk."}
+                "detail": _NO_RISK_SAVED}
     else:
         risk = {**dict(evidence["compute_at_risk"]), "available": True, "label": "at risk"}
     progress = {
@@ -284,9 +314,150 @@ def _refuse_another_shape(evidence: Any) -> None:
             raise ValueError(f"The evidence's {part} has another shape than the writer gives it.")
 
 
+_UNASSOCIATED = "unassociated_no_verified_checkpoint_match"
+_RECORDS_SOURCE = "rank_file"
+_NOT_RECORDED = "not_recorded"
+_NO_TRAINING_ROW = "The file holds no training row, so no step was judged."
+_NO_RISK_SAVED = "No incident of the saved evidence starts a span of compute at risk."
+_NO_RISK_RECORDS = "No incident judged from the rank's records starts a span of compute at risk."
+_RECORDS_ONLY = ("rank", "flight_recorder", "flight_recorder_prefix", "traincheck")
+_NOT_JUDGED = "not_in_judged_evidence"
+_NOT_FROM_RECORDS = "not_from_records"
+_FROM_ELSEWHERE = ("watchdog", "flight_recorder", "traincheck")
+
+
+class _Refused(ValueError):
+    """A rank-file input refused by a sentence of its own, said as it is."""
+
+
+def _resume_keys(records: list[dict[str, Any]], first: bool) -> dict[str, Any]:
+    """What an attempt's own records say of where it resumed: `resume_source` as its first training record's resume
+    position gives it and `resumed_from_saved_after_step` as its first recorded load gives it, each only where
+    recorded. An attempt that is not the first to appear and recorded neither reads `resume_source` "not_recorded"
+    (it resumed, from where is not recorded); the first to appear with neither has no such key."""
+    from . import data_checks as _data
+    from . import evidence_records as _ev_records
+
+    position = _ev_records.resume_position(records[0]) if records else {}
+    load = next((found for r in records if (found := _data._load(r)) is not None), None)
+    keys: dict[str, Any] = {}
+    if isinstance(position.get("source"), str):
+        keys["resume_source"] = position["source"]
+    if load is not None:
+        keys.setdefault("resume_source", _NOT_RECORDED)
+        saved = load.get("saved_after_step")
+        keys["resumed_from_saved_after_step"] = saved if _whole(saved) is not None else None
+    if not keys and not first:
+        keys["resume_source"] = _NOT_RECORDED
+    return keys
+
+
+def _rank_file_read(path: Path, rank: int | None, other: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """One reading of a rank's records file by the evidence verb's own path: its end read first, then every record
+    written (retained history: every attempt, scalar-only records in their place); the attempts, the training rows of
+    each step and the scalar-only records laid out from that whole stream; then the training records judged by one
+    `RankJudge`, each incident given its attempt by the judge's own rule (`judge._with_attempts`: the attempt that the
+    change it lists at its own step names, none for `repeated_steps`, otherwise the attempt whose records hold its
+    step) before any guidance is made of it, and the evidence built as `build_evidence` builds it.
+    The rank's stored place is the judge's: the newest attempt and the last training step that counts after the
+    rollbacks, which a scalar-only record never moves."""
+    from . import evidence_rank as _ev_rank
+    from . import evidence_records as _ev_records
+    from . import judge as _judge
+    from . import sink as _sink
+
+    ended = _sink.read_end_marker(path)
+    every, left_out = _ev_records._load_counted(path, None, scalars=True)
+    in_file = sorted({int(r.get("rank", 0)) for r in every})
+    held = sorted({int(r.get("rank", 0)) for r in every if not _ev_records.is_scalar_record(r)})
+    if rank is not None and every and rank not in in_file:
+        raise _Refused(f"{path} has records of rank{'s' if len(in_file) > 1 else ''} "
+                       f"{_ev_common._rank_ranges(in_file, 8)}, not of rank {rank}: choose a rank it has with --rank N")
+    if rank is not None and not every and rank != ((named := _sink.records_file_parts(path)) or (None, 0))[1]:
+        raise _Refused(f"{path} has no record, and "
+                       f"{f'its name says rank {named[1]}' if named else 'a file not named <run_id>.rank<N>.jsonl is read as rank 0'}"
+                       f", not rank {rank}: nothing is written for a rank it is not of")
+    if rank is None and len(held) > 1:
+        raise _Refused(f"{path.name} holds ranks {held}: choose one with --rank N")
+    if rank is None:
+        rank = held[0] if held else None
+    own = every if rank is None else [r for r in every if r.get("rank", 0) == rank]
+    try:
+        _ev_records.check_one_run(own)
+    except ValueError as error:
+        raise _Refused(str(error)) from None
+    attempts, scalars = _ev_records._attempt_timeline(own)
+    training, _ = _ev_records.set_apart_scalars(own)
+    rows: dict[tuple[Any, int], int] = {}
+    by_attempt: dict[Any, list[dict[str, Any]]] = {}
+    for record in training:
+        key = (record.get("attempt", 0), int(record["step"]))
+        rows[key] = rows.get(key, 0) + 1
+        by_attempt.setdefault(record.get("attempt", 0), []).append(record)
+    for n, span in enumerate(attempts):
+        if span["status"] == "active":
+            del span["superseded_from_step"], span["superseded_rows"]
+        span.update(_resume_keys(by_attempt.get(span["attempt"], []), n == 0))
+    judge = _ev_rank.RankJudge(rank=rank)
+    judge.feed(training)
+    evidence = _ev_rank._build_evidence([], None, judge=judge, rank=rank, records_file=path, run_manifest=path,
+                                        end=ended, **other)
+    if left_out:
+        evidence["lines_left_out"] = left_out
+    _judge._with_attempts(evidence, judge._attempt_steps)
+    parts = judge._parts()
+    place = {"attempt": parts["attempt"], "step": parts["last_step"] if training else None}
+    kept = _ev_records.resolve_attempts(list(training))
+    probe = next((r for r in reversed(kept) if r.get("probe") is not None), None)
+    counted = {id(r) for r in kept}
+    rolled = None if probe is not None else next(
+        (r for r in reversed(training) if r.get("probe") is not None and id(r) not in counted), None)
+    view = {"attempts": attempts, "place": place, "held_ranks": in_file, "records": training, "rows": rows,
+            "manifest": _manifest.find_manifest(path, evidence.get("run_id")),
+            "last_probe": None if probe is None or place["step"] is None else {
+                "probe_step": int(probe["step"]), "steps_behind_latest": place["step"] - int(probe["step"])},
+            "last_probe_rolled_back": None if rolled is None else {"probe_step": int(rolled["step"]),
+                                                                   "attempt": rolled.get("attempt", 0)},
+            "evaluations": [{**s, "association": _UNASSOCIATED} for s in scalars]}
+    return evidence, view
+
+
+def _rank_file_report(path: Path, *, generated_at_utc: str, rank: int | None = None,
+                      **other: Any) -> tuple[dict[str, Any], list[str]]:
+    """The sealed report of one rank's records file, and the names of the files that changed during the second
+    reading too. The file, every other writer's file of its run and rank, and its sidecars (manifest, rank settings,
+    end marker, stop notice) are stamped before and after a reading; when one changed it is read once more, and when
+    one changes again the report says so."""
+    from . import sink as _sink
+
+    named = _sink.records_file_parts(path)
+    changed: list[str] = []
+    for _ in range(2):
+        sources = list(dict.fromkeys([path, *_sink.writers_of(path), _sink.end_marker_path(path),
+                                      _sink.stop_notice_path(path)]))
+        if named is not None:
+            sources += [_manifest.local_manifest_path(path, named[0]),
+                        _manifest.rank_settings_path(path, named[0], named[1])]
+        before = [_stamp(p) for p in sources]
+        evidence, view = _rank_file_read(path, rank, other)
+        changed = [p.name for p, b in zip(sources, before) if _stamp(p) != b]
+        if not changed:
+            break
+    peers = []
+    if named is not None:
+        peers = sorted({n for p in path.parent.glob(f"{named[0]}.rank*.jsonl*")
+                        if (parts := _sink.records_file_parts(p)) and parts[0] == named[0]
+                        and (n := parts[1]) != evidence.get("rank")})
+    view["peers"] = peers
+    report = _summary(evidence, generated_at_utc=generated_at_utc, manifest=view["manifest"],
+                      changed_sources=tuple(changed), concurrent_modification_detected=bool(changed), rank_file=view)
+    return report, changed
+
+
 def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Mapping[str, Any] | None = None,
              changed_sources: tuple[str, ...] = (), concurrent_modification_detected: bool = False,
-             sanitize: Callable[[str], str] | None = None) -> dict[str, Any]:
+             sanitize: Callable[[str], str] | None = None,
+             rank_file: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """The sealed report of one saved evidence document, as of `generated_at_utc` (`YYYY-MM-DDTHH:MM:SSZ`, given by
     the caller, so that the same inputs give the same bytes). Nothing given is changed."""
     if not isinstance(generated_at_utc, str) or not _UTC.fullmatch(generated_at_utc):
@@ -310,11 +481,24 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
               "ranks_stopped": sorted(n for n in map(_whole, evidence.get("capture_stopped_ranks") or ()) if n is not None)}
              if all_ranks else {})
     disclaimer = None
-    if not all_ranks and (world is None or world != 1):
+    if not all_ranks and (world is None or world != 1 or (rank_file is not None and rank_file["peers"])):
         disclaimer = (f"This report covers rank {rank if rank is not None else 'unnamed'} alone; the run has "
                       + (f"{world} ranks" if world is not None else "a number of ranks the evidence does not state")
                       + ", and no other rank's evidence is in it.")
     progress, limits = _progress(evidence)
+    if rank_file is not None:
+        place = dict(rank_file["place"])
+        progress["freshness"] = (
+            {"stated": True, "current": True, "why": None, "judged_to_step": place["step"],
+             "records_to_step": place["step"], "unjudged_steps": 0} if place["step"] is not None else
+            {"stated": True, "current": False, "why": _NO_TRAINING_ROW, "judged_to_step": None,
+             "records_to_step": None, "unjudged_steps": None})
+        if progress["compute_at_risk"].get("detail") == _NO_RISK_SAVED:
+            progress["compute_at_risk"]["detail"] = _NO_RISK_RECORDS
+        progress["stored_place"], progress["judged_place"] = place, dict(place)
+        if evidence.get("lines_left_out"):
+            progress["lines_left_out"] = evidence["lines_left_out"]
+        limits = [x for x in limits if x["field"] not in ("freshness", "stored_place.attempt")]
     entries: list[dict[str, Any]] = []
     pointers: list[dict[str, Any]] = []
     co_steps: dict[tuple[Any, Any, Any], dict[str, Any]] = {}
@@ -330,6 +514,13 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                  "guidance": found,
                  "guidance_note": None if found is not None else
                  "This version has no guidance form for this built-in kind."}
+        written = (rank_file["rows"].get((entry["attempt"], step), 0)
+                   if rank_file is not None and step is not None and entry["attempt"] is not None else None)
+        if written:
+            entry["occurrences"] = written
+            if written > 1:
+                entry["occurrences_note"] = (f"Step {step} was written {written} times in attempt {entry['attempt']};"
+                                             " this finding is of one of those writes, and which one is not said.")
         entries.append(entry)
         if entry["id"] is not None:
             pointers.append({"incident": index, "tool": "get_incident",
@@ -342,7 +533,7 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                     "batch_comparison": value["batch_comparison"], "note": measured["note"]})["incidents"].append(index)
     buckets = _check_buckets(evidence)
     checks = [{"group": "coverage_recovery", "action": f"Recover the capture of rank {stop['rank']}, stopped at "
-               + _stopped_at(stop),
+               + _stopped_at(stop, records=rank_file is not None),
                "reason": stop["reason"], "incident": None} for stop in progress["capture_stopped"]]
     checks += [{"group": "coverage_recovery", "action": f"Recover the check {item['check']}", "reason": item.get("reason"),
                 "incident": None} for item in buckets["degraded_required_checks"]]
@@ -353,14 +544,25 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
                                "reason": None, "incident": entry["index"]})
     sections: dict[str, Any] = {}
     for section, keys in _CARRIED.items():
-        sections[section] = {"carried": {key: evidence[key] for key in keys if key in evidence},
-                             "not_in_saved_evidence": [key for key in keys if key not in evidence]}
-    sections["checkpoints_and_evaluations"]["evaluations"] = None
-    limits.append({"section": "checkpoints_and_evaluations", "field": "evaluations", "reason": _NOT_IN_EVIDENCE,
-                   "detail": "Logged evaluations are in the rank's records, not in the saved evidence; none is shown"
-                             " or attached to a checkpoint."})
-    limits.append({"section": "attempts", "field": "attempts", "reason": _NOT_IN_EVIDENCE,
-                   "detail": "The saved evidence holds no attempt timeline; it is read from the rank's records."})
+        absent = [key for key in keys if key not in evidence]
+        sections[section] = {"carried": {key: evidence[key] for key in keys if key in evidence}}
+        if rank_file is None:
+            sections[section][_NOT_IN_EVIDENCE] = absent
+        else:
+            sections[section][_NOT_JUDGED] = [key for key in absent if key not in _FROM_ELSEWHERE]
+            if section == "performance_and_system":
+                sections[section][_NOT_FROM_RECORDS] = [key for key in absent if key in _FROM_ELSEWHERE]
+    if rank_file is not None:
+        sections["learning_and_numerics"]["last_probe_rolled_back"] = rank_file["last_probe_rolled_back"]
+        sections["checkpoints_and_evaluations"]["evaluations"] = [dict(e) for e in rank_file["evaluations"]]
+        sections["learning_and_numerics"]["last_probe"] = rank_file["last_probe"]
+    else:
+        sections["checkpoints_and_evaluations"]["evaluations"] = None
+        limits.append({"section": "checkpoints_and_evaluations", "field": "evaluations", "reason": _NOT_IN_EVIDENCE,
+                       "detail": "Logged evaluations are in the rank's records, not in the saved evidence; none is"
+                                 " shown or attached to a checkpoint."})
+        limits.append({"section": "attempts", "field": "attempts", "reason": _NOT_IN_EVIDENCE,
+                       "detail": "The saved evidence holds no attempt timeline; it is read from the rank's records."})
     unsaid = []
     if progress["freshness"]["current"] is False:
         unsaid.append("steps after the judged step are unjudged")
@@ -369,19 +571,26 @@ def _summary(evidence: Mapping[str, Any], *, generated_at_utc: str, manifest: Ma
     body = {
         "artifact_kind": _KIND,
         "report_schema_version": _VERSION,
-        "snapshot": {"generated_at_utc": generated_at_utc, "source_kind": _SOURCE_KIND,
+        "snapshot": {"generated_at_utc": generated_at_utc,
+                     "source_kind": _SOURCE_KIND if rank_file is None else _RECORDS_SOURCE,
                      "run_closed_at_snapshot": (None if not isinstance(evidence.get("run_end"), Mapping) else
                                                 evidence["run_end"].get("state") == "closed"),
                      "concurrent_modification_detected": bool(concurrent_modification_detected),
                      "changed_sources": list(changed_sources)},
         "scope": {"run_id": evidence.get("run_id"), "project": run.get("project"), "name": run.get("name"),
                   "rank": rank, "all_ranks": all_ranks, "world_size_expected": world, "ranks_covered": covered,
-                  **ranks, "ranks_in_source": evidence.get("ranks_in_source"), "single_rank_disclaimer": disclaimer},
+                  **ranks, "ranks_in_source": (rank_file["held_ranks"] if rank_file is not None
+                                                         else evidence.get("ranks_in_source")), "single_rank_disclaimer": disclaimer,
+                  **({"writers": evidence["writers"]} if rank_file is not None and evidence.get("writers") else {})},
         "progress": progress,
-        "provenance": _ev_provenance.provenance_summary(manifest, (), source_kind="evidence", evidence=dict(evidence)),
+        "provenance": (_ev_provenance.provenance_summary(manifest, (), source_kind="evidence", evidence=dict(evidence))
+                       if rank_file is None else _ev_provenance.provenance_summary(
+                           manifest, rank_file["records"], source_kind="local", evidence=dict(evidence))),
+        **({"attempts": [dict(a) for a in rank_file["attempts"]]} if rank_file is not None else {}),
         "coverage": buckets,
         "incidents": entries,
-        "incidents_note": (f"{len(entries)} incident(s) were judged in the saved evidence"
+        "incidents_note": (f"{len(entries)} incident(s) were judged "
+                           + ("in the saved evidence" if rank_file is None else "from the rank's records")
                            + (f"; {', '.join(unsaid)}" if unsaid else "")
                            + ". An empty or short list does not mean the run is clean beyond what was judged."),
         "co_occurring_steps": list(co_steps.values()),
@@ -477,6 +686,41 @@ def _guidance_lines(guidance: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _ev_records_words(left_out: Any) -> str | None:
+    from . import evidence_records as _ev_records
+
+    return _ev_records.lines_left_out_line({"lines_left_out": left_out})
+
+
+def _evaluation_groups(evaluations: list[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    """The evaluations grouped by attempt, names, `superseded` and association, in the order each group first
+    appears: how many, and the lowest and highest step."""
+    groups: dict[tuple[Any, ...], dict[str, Any]] = {}
+    for item in evaluations:
+        key = (item.get("attempt"), tuple(item.get("names") or ()), item.get("superseded"), item.get("association"))
+        found = groups.setdefault(key, {"attempt": key[0], "names": list(key[1]), "superseded": key[2],
+                                        "association": key[3], "count": 0, "lowest": item.get("step"),
+                                        "highest": item.get("step")})
+        found["count"] += 1
+        found["lowest"], found["highest"] = min(found["lowest"], item["step"]), max(found["highest"], item["step"])
+    return list(groups.values())
+
+
+_ASSOCIATION_WORDS = {_UNASSOCIATED: "attached to no checkpoint (no verified checkpoint identity)"}
+
+
+def _evaluation_lines(evaluations: list[Mapping[str, Any]]) -> list[str]:
+    out = [f"- **Logged evaluations:** {_md(len(evaluations))}; every one is in the JSON file under "
+           "checkpoints_and_evaluations.evaluations. None moves the training step."]
+    for group in _evaluation_groups(evaluations):
+        steps = (f"step {_md(group['lowest'])}" if group["lowest"] == group["highest"] else
+                 f"steps {_md(group['lowest'])} to {_md(group['highest'])}")
+        out.append(f"  - {_md(group['count'])} of attempt {_md(group['attempt'])} at {steps}: {_md(group['names'])}"
+                   + (" · superseded by a later attempt" if group["superseded"] else "")
+                   + f" · {_ASSOCIATION_WORDS.get(group['association']) or _md(group['association'])}")
+    return out
+
+
 def _markdown(report: Mapping[str, Any]) -> str:
     """The Markdown account of a sealed report, from the report alone."""
     snapshot, scope, progress = report["snapshot"], report["scope"], report["progress"]
@@ -484,14 +728,23 @@ def _markdown(report: Mapping[str, Any]) -> str:
     out = ["# TensorQuill single-run report", "", _header(report), "", _HEADINGS[0], ""]
     out.append(f"- **Run:** {_md(scope['run_id'])} · **Project:** {_md(scope['project'])} · **Name:** "
                f"{_md(scope['name'])}")
-    out.append("- **Source:** saved evidence document · **Run closed cleanly at snapshot:** "
+    source = ("saved evidence document" if snapshot["source_kind"] != _RECORDS_SOURCE else
+              "one rank's records file, judged here by the Python detectors with the default thresholds")
+    out.append(f"- **Source:** {source} · **Run closed cleanly at snapshot:** "
                + {True: "Yes", False: "No"}.get(snapshot["run_closed_at_snapshot"], "Not known"))
+    if scope.get("writers"):
+        out.append(f"- **Other writers:** {_md(scope['writers'].get('detail'))} · **Files:** "
+                   f"{_md(scope['writers'].get('files'))}")
     out.append(f"- **Run state:** {_md(state.get('state'))}")
     out += [f"  - {_md(reason.get('code'))}: {_md(reason.get('detail'))}" for reason in state.get("reasons") or ()]
     if fresh["stated"]:
+        judged = ("no step judged" if fresh["judged_to_step"] is None
+                  else f"judged through step {_md(fresh['judged_to_step'])}")
+        reach = ("records reach no training step" if fresh["records_to_step"] is None
+                 else f"records reach step {_md(fresh['records_to_step'])}")
+        unjudged = "none counted" if fresh["unjudged_steps"] is None else _md(fresh["unjudged_steps"])
         out.append(f"- **Freshness:** {'Current' if fresh['current'] is True else 'Not current'} ({_md(fresh['why'])}) · "
-                   f"judged through step {_md(fresh['judged_to_step'])} · records reach step "
-                   f"{_md(fresh['records_to_step'])} · unjudged steps {_md(fresh['unjudged_steps'])}")
+                   f"{judged} · {reach} · unjudged steps {unjudged}")
     else:
         out.append("- **Freshness:** not stated by the saved evidence; it covers what it read when it was judged,"
                    " and later records are not covered.")
@@ -499,8 +752,11 @@ def _markdown(report: Mapping[str, Any]) -> str:
                f"{_md(scope['world_size_expected'])}")
     if scope["single_rank_disclaimer"]:
         out.append(f"- **Single rank:** {_md(scope['single_rank_disclaimer'])}")
+    if progress.get("lines_left_out"):
+        out.append(f"- {_md(_ev_records_words(progress['lines_left_out']))}")
     for stop in progress["capture_stopped"]:
-        out.append(f"- **Capture stopped:** rank {_md(stop['rank'])} at {_stopped_at(stop, _md)} ({_md(stop['reason'])})")
+        out.append(f"- **Capture stopped:** rank {_md(stop['rank'])} at "
+                   f"{_stopped_at(stop, _md, snapshot['source_kind'] == _RECORDS_SOURCE)} ({_md(stop['reason'])})")
     figure = risk.get("hours") if risk.get("hours") is not None else risk.get("rank_hours")
     if not risk["available"]:
         out.append(f"- **Compute at risk:** unavailable; {_md(risk['reason'])}")
@@ -523,6 +779,15 @@ def _markdown(report: Mapping[str, Any]) -> str:
         out += [f"  - {_md(item.get('check'))}: {_md(item.get('reason') or item.get('detail'))}" for item in bucket]
     out += [f"- **Attempts:** {_md(limit['detail'])}" for limit in report["source_limitations"]
             if limit["field"] == "attempts"]
+    for span in report.get("attempts") or ():
+        out.append(f"- **Attempt** {_md(span['attempt'])}: "
+                   + ("no training step" if span["first_step"] is None
+                      else f"steps {_md(span['first_step'])} to {_md(span['last_step'])}")
+                   + (f" · superseded from step {_md(span['superseded_from_step'])}, "
+                      f"{_md(span['superseded_rows'])} rows rolled back" if span["status"] != "active" else " · active")
+                   + (f" · resume source {_md(span['resume_source'])}" if "resume_source" in span else "")
+                   + (f" · resumed from the save after step {_md(span['resumed_from_saved_after_step'])}"
+                      if "resumed_from_saved_after_step" in span else ""))
     incidents = report["incidents"]
     out += ["", _HEADINGS[3], "", f"- **Incidents judged:** {_md(len(incidents))}", f"- {_md(report['incidents_note'])}"]
     for step in report["co_occurring_steps"]:
@@ -531,8 +796,12 @@ def _markdown(report: Mapping[str, Any]) -> str:
     for number, entry in enumerate(incidents, 1):
         out += ["", f"### Incident {number} of {len(incidents)}", "",
                 f"- **Kind:** {_md(entry['kind'])} · **Class:** {_md(entry['class'])} · **Rank:** {_md(entry['rank'])}"
-                f" · **Attempt:** {_md(entry['attempt'])} · **Step:** {_md(entry['step'])}",
+                f" · **Attempt:** {_md(entry['attempt'])} · **Step:** "
+                + ("none named" if entry["step"] is None else _md(entry["step"])),
                 f"- **Sentence:** {_md(entry['sentence'])}"]
+        if "occurrences" in entry:
+            out.append(f"- **Rows written at this step in its attempt:** {_md(entry['occurrences'])}"
+                       + (f" · {_md(entry['occurrences_note'])}" if "occurrences_note" in entry else ""))
         if entry["guidance"] is not None:
             out += _guidance_lines(entry["guidance"])
         else:
@@ -543,8 +812,22 @@ def _markdown(report: Mapping[str, Any]) -> str:
         for key, value in block["carried"].items():
             out.append(f"- {_md(key)}:")
             out += ["  " + line for line in _tree(value)]
-        if block["not_in_saved_evidence"]:
-            out.append(f"- **Not in the saved evidence:** {_md(block['not_in_saved_evidence'])}")
+        if block.get(_NOT_IN_EVIDENCE):
+            out.append(f"- **Not in the saved evidence:** {_md(block[_NOT_IN_EVIDENCE])}")
+        if block.get(_NOT_JUDGED):
+            out.append(f"- **Not in the evidence judged from the rank's records:** {_md(block[_NOT_JUDGED])}")
+        if block.get(_NOT_FROM_RECORDS):
+            out.append("- **Not read from a rank's records (the server's watchdog; dumps given by their own flags):** "
+                       + _md(block[_NOT_FROM_RECORDS]))
+        if "last_probe" in block:
+            probe, rolled = block["last_probe"], block.get("last_probe_rolled_back")
+            out.append(f"- **Last probe:** step {_md(probe['probe_step'])}, {_md(probe['steps_behind_latest'])} steps"
+                       " behind the last stored step" if probe is not None else
+                       "- **Last probe:** none in the attempts that count; the last one recorded, at step "
+                       f"{_md(rolled['probe_step'])} of attempt {_md(rolled['attempt'])}, was rolled back"
+                       if rolled is not None else "- **Last probe:** none recorded")
+        if isinstance(block.get("evaluations"), list):
+            out += _evaluation_lines(block["evaluations"])
     out += ["", _HEADINGS[8], ""]
     out += [f"{number}. {_md(check['group'])}: {_md(check['action'])}"
             + (f" (incident {_md(check['incident'])})" if check["incident"] is not None else "")
@@ -841,17 +1124,24 @@ def _main(argv: list[str]) -> int:
     one-shot verb of the package, after the message."""
     parser = argparse.ArgumentParser(
         prog="tensorquill report",
-        description="Write a sealed single-run report of a saved evidence file: <run_id>.report.json and its "
+        description="Write a sealed single-run report of a saved evidence file, or of one rank's records file "
+        "(.jsonl or .jsonl.gz, judged here by the Python detectors with the default thresholds; a name with "
+        "either ending is always read as records): <run_id>.report.json and its "
         "Markdown account <run_id>.report.md, in the working folder unless -o says where. Never inside a "
         "server's store, never over a records, sidecar, manifest or store file, and never over an existing "
         "report without --overwrite. The JSON file is replaced first and the Markdown second: the two "
         "replacements are not one atomic act, so a pair whose Markdown header does not carry the JSON's "
         "snapshot_id and snapshot_sha256 is not one report.")
-    parser.add_argument("input", type=Path, help="a saved evidence file, as `tensorquill <records>` writes it")
+    parser.add_argument("input", type=Path, help="a saved evidence file, as `tensorquill <records>` writes it, or "
+                        "one rank's records file from tensorquill.init")
     parser.add_argument("--format", choices=tuple(_FORMATS), default="both", help="the files to write (both)")
     parser.add_argument("-o", "--output",
                         help="a prefix (<prefix>.report.json), one of the two files, or a folder")
     parser.add_argument("--overwrite", action="store_true", help="replace reports that already exist")
+    parser.add_argument("--rank", type=int, help="with a records file of several ranks: the rank to report")
+    parser.add_argument("--flight-recorder", type=Path, help="with a records file: PyTorch Flight Recorder dumps")
+    parser.add_argument("--flight-recorder-prefix", help="with --flight-recorder: the common start of the dumps' names")
+    parser.add_argument("--traincheck", type=Path, help="with a records file: TrainCheck's violations summary")
     args = parser.parse_args(argv)
     output = None if args.output is None else Path(args.output)
     if output is not None and _protected_name(output.name):
@@ -859,14 +1149,33 @@ def _main(argv: list[str]) -> int:
                      f"({_protected_name(output.name)})")
     if args.output and args.output[-1] in (os.sep, os.altsep or os.sep) and not output.expanduser().is_dir():
         parser.error(f"the folder {args.output} does not exist")
-    try:
-        evidence, manifest, manifest_path, changed = _read_sources(args.input)
-        report = _summary(evidence, generated_at_utc=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
-                          manifest=manifest, changed_sources=tuple(changed),
-                          concurrent_modification_detected=bool(changed))
-    except (OSError, ValueError, AttributeError) as error:
-        parser.error(f"{args.input} cannot be read as a saved evidence file: {error}")
-    sources = [args.input] + ([manifest_path] if manifest_path is not None else [])
+    from .sink import is_records_path
+
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if is_records_path(args.input):
+        try:
+            report, changed = _rank_file_report(args.input, generated_at_utc=now, rank=args.rank,
+                                                flight_recorder=args.flight_recorder,
+                                                flight_recorder_prefix=args.flight_recorder_prefix,
+                                                traincheck=args.traincheck)
+        except _Refused as error:
+            parser.error(str(error))
+        except (OSError, ValueError) as error:
+            parser.error(f"{args.input} cannot be read as a rank's records file: {error}")
+        evidence, sources = {"run_id": report["scope"]["run_id"]}, [args.input]
+    else:
+        for name in _RECORDS_ONLY:
+            if getattr(args, name) is not None:
+                parser.error(f"--{name.replace('_', '-')} is read with a rank's records file alone; {args.input} is a"
+                             " saved evidence file, judged when it was written")
+        try:
+            evidence, manifest, manifest_path, changed = _read_sources(args.input)
+            report = _summary(evidence, generated_at_utc=now,
+                              manifest=manifest, changed_sources=tuple(changed),
+                              concurrent_modification_detected=bool(changed))
+        except (OSError, ValueError, AttributeError) as error:
+            parser.error(f"{args.input} cannot be read as a saved evidence file: {error}")
+        sources = [args.input] + ([manifest_path] if manifest_path is not None else [])
     try:
         targets = [_check_destination(target, sources, args.overwrite)
                    for target in _targets(output, _stem(evidence, args.input), _FORMATS[args.format])]

@@ -381,6 +381,19 @@ def resolve_attempts(
     only from its first training step, and an attempt holding scalar-only records alone rolls
     back nothing. Such an attempt still takes its place in the order of first appearance.
     """
+    cutoff, appeared_keys = _cutoffs(records, order)
+    if len({(run, rank) for run, rank, _ in appeared_keys}) == len(appeared_keys):
+        return records
+    return [
+        record for record in records
+        if int(record["step"]) < cutoff[(run_of(record), record.get("rank", 0), record.get("attempt", 0))]
+    ]
+
+
+def _cutoffs(records: list[dict[str, Any]], order: Mapping[tuple[str, Any], list[Any]] | None
+             ) -> tuple[dict[tuple[str, Any, Any], float], list[tuple[str, Any, Any]]]:
+    """`resolve_attempts`' one rule: each attempt's cutoff (the step from which a later attempt replaced it, inf for
+    none), from the training records' first steps alone, and every attempt in its order of first appearance."""
     first_step: dict[tuple[str, Any, int], int] = {}
     appeared_keys: dict[tuple[str, Any, int], None] = {}
     for record in records:
@@ -391,8 +404,6 @@ def resolve_attempts(
         step = int(record["step"])
         if key not in first_step or step < first_step[key]:
             first_step[key] = step
-    if len({(run, rank) for run, rank, _ in appeared_keys}) == len(appeared_keys):
-        return records
     cutoff: dict[tuple[str, Any, int], float] = {}
     for run, rank in {(run, rank) for run, rank, _ in appeared_keys}:
         cut = math.inf
@@ -401,10 +412,38 @@ def resolve_attempts(
         for attempt in reversed(given + [a for a in appeared if a not in given]):
             cutoff[(run, rank, attempt)] = cut
             cut = min(cut, first_step.get((run, rank, attempt), math.inf))
-    return [
-        record for record in records
-        if int(record["step"]) < cutoff[(run_of(record), record.get("rank", 0), record.get("attempt", 0))]
-    ]
+    return cutoff, list(appeared_keys)
+
+
+def _attempt_timeline(records: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """One rank's attempts in their order of first appearance in `records`, every record written (training and
+    scalar-only, before any is resolved away or set apart), with `resolve_attempts`' cutoffs: each attempt's first and
+    last training step as written, and the step from which a later attempt replaced it with the training rows that
+    replacement rolled back (`superseded_from_step`, `superseded_rows`), or `active` for none. Then each scalar-only
+    record with `superseded` where a later attempt's first training step is at or below its step. A scalar-only
+    record's step cuts nothing and is no attempt's first or last step."""
+    cutoff, appeared = _cutoffs(records, None)
+    spans: dict[tuple[str, Any, Any], dict[str, Any]] = {}
+    scalars: list[dict[str, Any]] = []
+    for key in appeared:
+        cut = cutoff[key]
+        spans[key] = {"attempt": key[2], "first_step": None, "last_step": None,
+                      "status": "active" if cut == math.inf else "superseded_from_step",
+                      "superseded_from_step": None if cut == math.inf else int(cut), "superseded_rows": 0}
+    for record in records:
+        key = (run_of(record), record.get("rank", 0), record.get("attempt", 0))
+        step = int(record["step"])
+        if is_scalar_record(record):
+            scalars.append({"attempt": key[2], "step": step, "seq": record.get("seq"),
+                            "names": sorted(map(str, scalars_of)) if isinstance(scalars_of := record.get("scalars"),
+                                                                                Mapping) else [],
+                            "superseded": step >= cutoff[key]})
+            continue
+        span = spans[key]
+        span["first_step"] = step if span["first_step"] is None else min(span["first_step"], step)
+        span["last_step"] = step if span["last_step"] is None else max(span["last_step"], step)
+        span["superseded_rows"] += step >= cutoff[key]
+    return list(spans.values()), scalars
 
 
 def superseded_rows(records: Iterable[Mapping[str, Any]]) -> int:

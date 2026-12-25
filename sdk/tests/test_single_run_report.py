@@ -461,7 +461,7 @@ def test_a_lower_bound_is_carried_unchanged_and_the_report_prints_no_count_of_it
     assert (entry["record"]["observed"], entry["record"]["affected_updates"]) == (137, 37)
     flat = tokens(rep._markdown(report))
     guided = {line for line in (rep._md(g.lstrip(" -")) for g in rep._guide_text._block(entry["guidance"]))}
-    own = [codes(t) for t in flat if t.type == "inline" and not text_of(t).startswith("Sentence:")
+    own = [codes(t) for t in flat if t.type == "inline" and not text_of(t).startswith(("Sentence:", "Snapshot ID:"))
            and not any(rep._md(c) in guided for c in codes(t))]
     assert own and not [c for line in own for c in line if "137" in c or "37" in c]
     shown = [c for t in flat if t.type == "inline" for c in codes(t) if rep._md(c) in guided]

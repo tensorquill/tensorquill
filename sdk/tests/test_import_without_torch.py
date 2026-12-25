@@ -99,6 +99,35 @@ print(json.dumps({{"run_id": evidence_doc.get("run_id"), "kinds": sorted({{i.get
     assert json.loads(written.read_text(encoding="utf-8"))["run_id"] == "light"
 
 
+def test_the_report_of_a_rank_file_runs_offline_with_every_optional_package_blocked(tmp_path):
+    """`tensorquill report` of one rank's records file, plain and gzip, with every optional package reading as not
+    installed and every network connection refused: both reports are written and no optional package is tried."""
+    records = _records(tmp_path)
+    code = BLOCK_OPTIONAL + f"""
+import json, socket
+def refused(*args, **kwargs):
+    raise OSError("network refused in this test")
+socket.socket.connect = refused
+socket.create_connection = refused
+socket.getaddrinfo = refused
+from pathlib import Path
+from tensorquill import evidence_report, sink
+plain = Path({str(records)!r})
+packed = plain.with_name("other.rank0.jsonl.gz")
+packed.write_bytes(sink.gzip_member(plain.read_bytes().replace(b'"light"', b'"other"')))
+codes = [evidence_report._main([str(p), "-o", str(p.with_name(p.name.split(".")[0] + "-out"))]) for p in (plain, packed)]
+print(json.dumps({{"codes": codes, "attempted": attempted, "loaded": [n for n in {OPTIONAL!r} if n in sys.modules]}}))
+"""
+    done = _run(tmp_path, code)
+    assert done.returncode == 0, done.stdout + done.stderr
+    found = json.loads(done.stdout.strip().splitlines()[-1])
+    assert found == {"codes": [0, 0], "attempted": [], "loaded": []}, found
+    for stem in ("light", "other"):
+        report = json.loads((tmp_path / f"{stem}-out.report.json").read_text(encoding="utf-8"))
+        assert (report["snapshot"]["source_kind"], report["scope"]["run_id"]) == ("rank_file", stem)
+        assert "grad_spike" in {incident["kind"] for incident in report["incidents"]}
+
+
 def test_the_mcp_server_answers_with_torch_blocked(tmp_path):
     if importlib.util.find_spec("mcp") is None:
         pytest.skip("the mcp package is not installed")
