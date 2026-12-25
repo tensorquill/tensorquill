@@ -2029,9 +2029,11 @@ class Judge:
         if judge is None or newest is None or not getattr(judge, "count", 0):
             return None
         state.held = judge.evidence() if state.end is None else judge._evidence(state.end)
-        made = report_from_evidence(state.held, attempt=newest[0], last_step=newest[1], steps=judge.count,
+        dated = _with_attempts({**state.held, "incidents": [dict(i) if isinstance(i, dict) else i
+                                                            for i in state.held.get("incidents") or ()]},
+                               getattr(judge, "_attempt_steps", ()))
+        made = report_from_evidence(dated, attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
-        _with_attempts(made, getattr(judge, "_attempt_steps", ()))
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
         return made

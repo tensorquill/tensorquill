@@ -4,6 +4,8 @@ evidence leave it out, as they leave out `sentence` and `proven`."""
 
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from tensorquill import evidence_common
@@ -137,3 +139,86 @@ def test_a_cross_rank_object_stored_before_the_attempt_was_named_is_made_again_o
     assert (sent, sorted(set(reads))) == ([OBJECT], store.parts)
     assert store.read(OBJECT) == whole
     assert store.restart() == ([], [])
+
+
+class _Judged:
+    """A rank's judge as `Judge.report` asks it: the evidence of a guidance case and the first step of each attempt."""
+
+    def __init__(self, evidence, starts):
+        self._made, self._attempt_steps, self.count = evidence, list(starts), 10
+
+    def evidence(self):
+        return self._made
+
+    def moe_flagged(self):
+        return {"samples": 0, "last_step": None}
+
+
+def _stored_guidance(tmp_path, kind, starts, also_at=None):
+    """The report `Judge.report` makes of a guidance case's one-rank evidence holding one `kind` incident after step 4
+    (and, with `also_at`, the same finding at that step), with the attempts starting at `starts`: each such incident's
+    attempt and stored guidance."""
+    import copy
+
+    import _guidance_cases as cases
+
+    evidence = cases.COMPLETE[kind]()
+    if also_at is not None:
+        [hit] = [i for i in evidence["incidents"] if i["kind"] == kind]
+        evidence["incidents"].append({**copy.deepcopy(hit), "step": also_at})
+    state = jd._Rank()
+    state.judge, state.read = _Judged(evidence, starts), {"attempt=1/part-00000000-00000009.parquet"}
+    made = jd.Judge(tmp_path, "127.0.0.1:1", "token", log=lambda line: None).report(tmp_path, state)
+    return [(i.get("attempt"), i.get("guidance")) for i in made["incidents"] if i["kind"] == kind], evidence
+
+
+def _readers(evidence, starts, kind):
+    """What the guidance reader gives for each `kind` incident as a report carries it: with the attempt it names."""
+    from tensorquill import evidence_guidance as guide
+    from tensorquill import manifest
+
+    dated = jd._with_attempts({**evidence, "incidents": [dict(i) for i in evidence["incidents"]]}, starts)
+    found = guide._read_guidance(dated, sanitize=manifest.sanitize_text, freshness="static_snapshot", tolerant=True)
+    return [made for incident, made in zip(dated["incidents"], found) if incident["kind"] == kind]
+
+
+@pytest.mark.parametrize("kind", ["repeated_steps", "loss_scale_trouble"])
+def test_the_stored_guidance_names_the_attempt_its_report_gives_the_incident(tmp_path, kind):
+    """In a first attempt, and after a restart beside the earlier attempt's finding, the guidance stored with an
+    incident whose report names its attempt is scoped to that attempt and does not say the incident names none."""
+    from tensorquill import evidence_guidance_common as common
+
+    for starts, also_at, attempts in (([(0, 1)], None, [1]), ([(0, 1), (4, 2)], 3, [2, 1])):
+        found, evidence = _stored_guidance(tmp_path, kind, starts, also_at)
+        assert [attempt for attempt, _ in found] == attempts
+        assert [guidance for _, guidance in found] == _readers(evidence, starts, kind)
+        for attempt, guidance in found:
+            assert (guidance["location"]["attempt"], guidance["location"]["attempt_known"]) == (attempt, True)
+            assert common._NO_ATTEMPT not in json.dumps(guidance)
+
+
+@pytest.mark.parametrize("kind", ["repeated_steps", "loss_scale_trouble"])
+def test_an_incident_its_report_gives_no_attempt_keeps_the_no_attempt_sentence(tmp_path, kind):
+    """A step before the first start judged leaves the incident without an attempt: its guidance says so, and is true."""
+    from tensorquill import evidence_guidance_common as common
+
+    [(attempt, guidance)], _ = _stored_guidance(tmp_path, kind, [(10**9, 1)])
+    assert attempt is None and (guidance["location"]["attempt"], guidance["location"]["attempt_known"]) == (None, False)
+    assert common._NO_ATTEMPT in guidance["coverage_limits"]["scope_limit"]
+
+
+def test_a_finding_across_ranks_keeps_its_scope_limit_whatever_attempt_its_incident_names():
+    """The no-attempt sentence is left out only where the location names one rank's attempt: a finding across ranks
+    names none, so its words stay as its form gives them."""
+    from tensorquill import evidence_guidance_common as common
+    from tensorquill import manifest
+
+    limit = "One limit. " + common._NO_ATTEMPT
+    across = common._Look({"kind": "replica_drift", "ranks": [0, 1], "attempt": 3, "step": 5}, {}, manifest.sanitize_text,
+                          rank=None, ranks=[0, 1], freshness="static_snapshot")
+    one = common._Look({"kind": "repeated_steps", "attempt": 3, "step": 5}, {}, manifest.sanitize_text,
+                       rank=0, ranks=[0], freshness="static_snapshot")
+    none = common._Look({"kind": "repeated_steps", "step": 5}, {}, manifest.sanitize_text,
+                        rank=0, ranks=[0], freshness="static_snapshot")
+    assert common._attempt_scoped(across, limit) == limit and common._attempt_scoped(none, limit) == limit
+    assert common._attempt_scoped(one, limit) == "One limit."

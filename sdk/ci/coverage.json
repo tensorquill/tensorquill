@@ -17132,7 +17132,12 @@
       "tests/test_saves_handed_over_after_close.py::test_a_save_handed_over_after_close_is_refused_and_said_once_a_session_and_its_own_thread_says_nothing[checkpoint_files]",
       "tests/test_saves_handed_over_after_close.py::test_a_save_handed_over_after_close_is_refused_and_said_once_a_session_and_its_own_thread_says_nothing[checkpoint_manifest]",
       "tests/test_saves_handed_over_after_close.py::test_a_save_in_flight_when_close_runs_is_said_once_and_on_no_record_and_nothing_is_left_queued",
-      "tests/test_saves_handed_over_after_close.py::test_two_saves_refused_at_the_same_moment_are_said_once"
+      "tests/test_saves_handed_over_after_close.py::test_two_saves_refused_at_the_same_moment_are_said_once",
+      "tests/test_report_incident_attempt.py::test_a_finding_across_ranks_keeps_its_scope_limit_whatever_attempt_its_incident_names",
+      "tests/test_report_incident_attempt.py::test_an_incident_its_report_gives_no_attempt_keeps_the_no_attempt_sentence[loss_scale_trouble]",
+      "tests/test_report_incident_attempt.py::test_an_incident_its_report_gives_no_attempt_keeps_the_no_attempt_sentence[repeated_steps]",
+      "tests/test_report_incident_attempt.py::test_the_stored_guidance_names_the_attempt_its_report_gives_the_incident[loss_scale_trouble]",
+      "tests/test_report_incident_attempt.py::test_the_stored_guidance_names_the_attempt_its_report_gives_the_incident[repeated_steps]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

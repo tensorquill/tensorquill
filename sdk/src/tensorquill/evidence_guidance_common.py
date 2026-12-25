@@ -317,9 +317,17 @@ def _coverage(look: _Look, known: bool, scope_limit: str, cadence: str | None,
         "missing_ranks": [n for n in _wholes(evidence.get("unknown_ranks")) if n not in stopped],
         "stopped_ranks": sorted(set(stopped)),
         "sampling_cadence_note": cadence,
-        "scope_limit": scope_limit,
+        "scope_limit": _attempt_scoped(look, scope_limit),
         "report_freshness": look.freshness,
     }
+
+
+def _attempt_scoped(look: _Look, scope_limit: str) -> str:
+    """`scope_limit` without `_NO_ATTEMPT` where the location names the incident's attempt (`_location`), as a judge's
+    report does for a rank incident; a cross-rank finding names none and keeps its own words."""
+    if look.across is not None or look.attempt() is None:
+        return scope_limit
+    return scope_limit.replace(" " + _NO_ATTEMPT, "").replace(_NO_ATTEMPT, "")
 
 
 
