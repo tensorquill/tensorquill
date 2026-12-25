@@ -30,6 +30,7 @@ from .mcp_source import ToolError, Source, _CALL
 from .mcp_series import get_series
 from .mcp_incidents import list_incidents
 from .mcp_tools import TOOLS, _HANDLERS
+from .mcp_context import get_step_context
 
 
 MAX_ANSWER_BYTES = 50_000
@@ -400,6 +401,8 @@ def _answer_tool(source: Source, request_id: Any, params: Mapping[str, Any], mar
 
         if handler is list_incidents:
             return _tool_reply(request_id, _text(handler(source, arguments, fitted)), False)
+        if handler is get_step_context:
+            return _tool_reply(request_id, _text(fitted(handler(source, arguments, fits))), False)
         answer = (handler(source, arguments, fits, lambda text: _safe(text, _own_paths(source), names))
                   if handler is get_series else handler(source, arguments))
         return _tool_reply(request_id, _text(fitted(answer)), False)
@@ -488,19 +491,24 @@ _safe = _manifest._safe_text
 
 
 def _private(value: Any, own: tuple[str, ...], names: Callable[[], frozenset[str]] | None = None) -> Any:
-    """`value`, a strict JSON answer, with every string and every key passed through `_safe`. Two keys that become
-    the same text are told apart by a number, so no entry is lost."""
+    """`value`, a strict JSON answer, with every string and every key passed through `_safe`, each key once. Two keys
+    that become the same text are told apart by a number, so no entry is lost; the next number of each text is kept, so
+    many keys that become one text cost what as many other keys cost."""
     if isinstance(value, str):
         return _safe(value, own, names)
     if isinstance(value, list):
         return [_private(item, own, names) for item in value]
     if isinstance(value, dict):
         out: dict[str, Any] = {}
+        numbered: dict[str, int] = {}
         for key, item in value.items():
-            name, number = _safe(key, own, names), 1
+            base = _safe(key, own, names)
+            number = numbered.get(base, 1)
+            name = base if number == 1 else f"{base} #{number}"
             while name in out:
                 number += 1
-                name = f"{_safe(key, own, names)} #{number}"
+                name = f"{base} #{number}"
+            numbered[base] = number
             out[name] = _private(item, own, names)
         return out
     return value

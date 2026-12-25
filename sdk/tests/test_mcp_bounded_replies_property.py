@@ -75,6 +75,10 @@ def records(attempts):
 ONE_ATTEMPT = st.tuples(st.just("get_series"), st.fixed_dictionaries(
     {"name": st.sampled_from(SERIES_NAMES), "attempt": st.sampled_from([FIRST, FIRST + 1, FIRST + 300, FIRST + 598, FIRST + 599, 7])},
     optional={"kind": st.sampled_from(["scalar", "layer"]), "max_points": st.integers(1, 1000), "start": st.integers(0, 3)}))
+# A step of the records file: of a rolled-back attempt, of the newest (written twice), or one no attempt holds.
+STEP_CONTEXT = st.tuples(st.just("get_step_context"), st.fixed_dictionaries(
+    {"step": st.sampled_from([0, 1, 300, 598, 599, 700]), "attempt": st.sampled_from([FIRST, FIRST + 300, FIRST + 599, 7])},
+    optional={"occurrence": st.integers(0, 3), "top_k": st.integers(1, 32), "include_layers": st.booleans()}))
 CALLS = st.one_of(
     st.tuples(st.just("list_incidents"), st.fixed_dictionaries({}, optional={
         "limit": st.integers(-1, 250), "rank": st.integers(0, 3), "offset": st.integers(-1, 60),
@@ -89,6 +93,9 @@ CALLS = st.one_of(
     st.tuples(st.just("list_runs"), st.fixed_dictionaries({}, optional={"project": TEXT, "limit": st.integers(0, 300)})),
     st.tuples(st.just("compare_runs"), st.fixed_dictionaries({"runs": st.lists(TEXT, max_size=9)})),
     st.tuples(st.sampled_from(["list_incidents", "get_series", "list_runs"]), st.dictionaries(TEXT, TEXT, min_size=1, max_size=2)),
+    *[STEP_CONTEXT] * 2,
+    st.tuples(st.just("get_step_context"), st.fixed_dictionaries({"step": st.integers(0, 400)}, optional={
+        "top_k": st.integers(0, 40), "rank": st.integers(0, 3)})),
 )
 IDS = st.one_of(st.integers(0, 9), st.sampled_from(["x" * 5000, "\U0001F680" * 3000, "x" * 40_000]))
 MARGINS = st.sampled_from([0, 256, 512])
@@ -126,6 +133,12 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
         assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:300]
         answer = json.loads(reply["result"]["content"][0]["text"])
         assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == ATTEMPTS - 16
+    if call[0] == "get_step_context" and not reply["result"]["isError"]:
+        answer = json.loads(reply["result"]["content"][0]["text"])
+        assert "truncated" not in answer
+        where = answer.get("location") or {}
+        if "attempts_at_step" in where:
+            assert len(where["attempts_at_step"]) <= 16 and where["attempt"] in [e["attempt"] for e in where["attempts_at_step"]]
 
 
 @SAME

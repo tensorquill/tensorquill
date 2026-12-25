@@ -8,6 +8,7 @@ from typing import Any, Iterable, Sequence
 import torch
 import torch.distributed as dist
 
+from . import evidence_whole as _ev_whole
 from .tracker import _say
 
 try:
@@ -174,7 +175,7 @@ def slice_table(named: Iterable[tuple[str, Any]]) -> dict[str, Any] | None:
                 if len(ranks) > 1:
                     params[name] = {"local": int(p.to_local().numel()), "whole": int(p.numel()), "ranks": ranks}
         except Exception:  # noqa: BLE001  init must not fail on a layout it cannot read
-            not_combined[name] = "its layout could not be read"
+            not_combined[name] = _ev_whole.LAYOUT_NOT_READ_WORDS
     if not params and not not_combined:
         return None
     out: dict[str, Any] = {"params": params, **({"not_combined": not_combined} if not_combined else {})}

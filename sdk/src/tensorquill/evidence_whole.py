@@ -46,6 +46,7 @@ UNLABELLED_WORDS = ("no rank's records label a slice of a parameter: no paramete
                     " written before TensorQuill labelled slices, so each rank's values are its own and none is"
                     " combined")
 SLICE_WORDS = "over this rank's slice of the parameter, not the whole parameter"
+LAYOUT_NOT_READ_WORDS = "its layout could not be read"
 
 
 def _number(value: Any) -> float | None:

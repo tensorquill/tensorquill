@@ -22,7 +22,7 @@ Most agent hosts take an entry like this one:
 {"mcpServers": {"tensorquill": {"command": "python", "args": ["-m", "tensorquill.mcp_server", "PATH"]}}}
 ```
 
-The server has six tools and all six only read. Four answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series` and `get_all_ranks_status`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes.
+The server has seven tools and all seven only read. Five answer about the run at `PATH`: `list_incidents`, `get_incident`, `get_series`, `get_all_ranks_status` and `get_step_context`. Two look at the runs kept beside it: `list_runs` and `compare_runs`. It reads `PATH` again at every call, so the answers follow a run that is still going. No answer is longer than 50,000 bytes.
 
 The server does not send this page. It sends its tools' descriptions and a short paragraph of its own, so put this page in the agent's instructions yourself.
 
@@ -149,6 +149,10 @@ Compare when a person asks for it, or when the run you are explaining has a part
 4. **Say which ranks were read.** Every rank of each run is compared, unless `rank` was given; each run's `read_from` says which (`rank` for one, `judged_ranks` for all). When `incidents.other_ranks_not_compared` lists ranks, say that incidents on those ranks were not compared: they had no current report, and are unknown, not clean.
 
 A difference in `setup` beside a difference in `incidents` is a lead, not a cause. Say that the runs differ in both, and leave the conclusion to the series and to a person.
+
+## Reading one step
+
+Call `get_step_context` with the `step` (and `rank`) an incident names when you need that rank's own records at that step: what changed most against the step before it in the same attempt, the identified loss apart from the logged values, the batch, the save in force, the last probe, the evaluations and incidents at the step. Without `attempt` it reads the attempt the run as it stands holds the step from; `location.attempts_at_step` lists every attempt that wrote the step, and `attempt` reads another, a rolled-back one included. It never combines ranks: `sharding_scope` says whether a parameter's values are this rank's slice. An empty `incidents_at_step` with `incidents_note` means the step was not judged by what the server read, so say that its incidents are not known, never that the step is clean; a rolled-back row's note says which attempt holds the step. `available: false` means the rank has no records there: say so, and read no other rank in its place. A `*_omitted` count, `shed_for_size` or `step_metrics.scalars_omitted` means the reply left entries out to fit; lower `top_k` or turn a list off to see the rest of the other.
 
 ## With a W&B or MLflow MCP server beside TensorQuill
 

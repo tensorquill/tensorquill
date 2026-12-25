@@ -22,6 +22,7 @@ from .mcp_incidents import CLASS_MEANINGS, DEFAULT_INCIDENTS, MAX_INCIDENTS, ORD
 from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
 from .mcp_status import get_all_ranks_status
 from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, compare_runs
+from .mcp_context import TOP_K_DEFAULT, TOP_K_MOST, get_step_context
 
 
 _NOT_NEWER_WORDS = (
@@ -467,8 +468,63 @@ TOOLS: tuple[dict[str, Any], ...] = (
         },
         "annotations": {"title": "Compare runs", **_READ_ONLY},
     },
+    {
+        "name": "get_step_context",
+        "title": "Get one step's context",
+        "description": (
+            "One rank's own records at one training step of one attempt, for the step an incident names: what"
+            " changed most against the step before it in the same attempt (layers by abs_max, parameters by"
+            " grad_norm, else update_rms, else weight_norm, each with its bucket, ratio and change), the step's"
+            " identified loss apart from its logged values, its batch, the save in force (the attempt's own last save"
+            " before the step, else the save the resume checks judge the attempt from, `via_load` where its first"
+            " record loaded it), the last probe of the attempt at or before the step, the evaluations logged at the"
+            " step, the incidents at the step (each as list_incidents gives it, with the get_incident call), and"
+            " every attempt that wrote the step under `location.attempts_at_step`. Without `attempt` the attempt is"
+            " the one the run as it stands holds the step from; without `occurrence` the row is the attempt's last"
+            " written at the step (a store keeps the first alone, and says only stored rows are counted). Nothing is"
+            " combined across ranks and nothing of another rank, attempt or step is given in place of the one asked:"
+            " a rank with no records is answered `available: false` with the ranks that have them, and an attempt,"
+            " occurrence or step the records do not hold is refused. `sharding_scope` says whether a parameter's"
+            " values are this rank's slice (`rank_local_shard`), a run of one rank (`unsharded`) or `unknown`."
+            " An empty `incidents_at_step` with `incidents_note` means the step was not judged by what was read (a"
+            " store's report that stops below it, or saved evidence that does not say how far it judged), not that"
+            " the step is clean. The first call for a rank costs what the first list_incidents of that rank costs,"
+            " since the rank's detectors run once and are then kept: on 10,000 steps of 200 layers, measured on a"
+            " laptop (Apple M1 Pro) on Dec 25, 2026, the first call took 44.5 s and a call after it 0.1 s. A reply"
+            " too large for one message is cut in this order: the longer of the two ranked lists from its end down to"
+            " one entry each (`shed_for_size`,"
+            " `*_omitted`), then the evaluations and the incidents (`evaluations_at_step_omitted`,"
+            " `incidents_at_step_omitted`), the other attempts at the step (`attempts_at_step_omitted`) and the"
+            " logged values (`step_metrics.scalars_omitted`), each kept as long as it fits; the counts say what the"
+            " reply holds. What no stage can cut (one entry larger than the message, a very long request id) is"
+            " left to the cut every reply has, and `truncated` then says what it left out."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "step": {"type": "integer", "minimum": 0,
+                         "description": "The training step to read, as an incident's `step` gives it."},
+                "rank": _RANK,
+                "attempt": {"type": "integer", "minimum": 0,
+                            "description": "One attempt of the rank, by its number, also one a later attempt rolled"
+                                           " back. Default: the attempt the run as it stands holds the step from."},
+                "occurrence": {"type": "integer", "minimum": 1,
+                               "description": "Which of the attempt's rows at the step, numbered from 1 in the order"
+                                              " written. Default: the last written."},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": TOP_K_MOST,
+                          "description": f"Most layers and most parameters to list (default {TOP_K_DEFAULT})."},
+                "include_layers": {"type": "boolean", "description": "List the layers' changes (default true)."},
+                "include_parameters": {"type": "boolean",
+                                       "description": "List the parameters' changes (default true)."},
+            },
+            "required": ["step"],
+            "additionalProperties": False,
+        },
+        "annotations": {"title": "Get one step's context", **_READ_ONLY},
+    },
 )
 _HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "list_incidents": list_incidents, "get_incident": get_incident, "get_series": get_series,
     "get_all_ranks_status": get_all_ranks_status, "list_runs": list_runs, "compare_runs": compare_runs,
+    "get_step_context": get_step_context,
 }

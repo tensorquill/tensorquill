@@ -67,6 +67,10 @@ REQUESTS = [
     call("list_incidents", limit="ten"),  # the same, on another tool
     call("get_series", name="loss", start=30, end=50, attempt=1),  # one attempt's own rows
     call("get_series", name="loss", attempt=99),  # an attempt the capture does not have
+    call("get_step_context", step=40),  # a step with a prior row: the spike
+    call("get_step_context", step=0, top_k=2),  # the first step, with no prior row
+    call("get_step_context", step=40, attempt=99),  # an attempt the capture does not have
+    call("get_step_context", step=40, layer=3),  # an argument the tool does not take
 ]
 
 

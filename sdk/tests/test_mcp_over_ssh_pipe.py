@@ -9,7 +9,7 @@ argument. `ssh` itself is not run.
 
 What these tests hold:
 
-- all six tools answer through that pipe on a store the real server wrote, its reports written by
+- all seven tools answer through that pipe on a store the real server wrote, its reports written by
   the judge beside it (two runs, one with two ranks and a gradient spike), and the server ends
   when the client closes its input;
 - text the remote shell prints on standard output before the server starts (a `.bashrc` that
@@ -119,7 +119,7 @@ def capture(tmp_path) -> Path:
     return write_capture(tmp_path / "data" / f"{RUN}.rank0.jsonl", dense(60, run=RUN))
 
 
-# --- The six tools, through the pipe, on a store the server wrote -------------------------------
+# --- The seven tools, through the pipe, on a store the server wrote -----------------------------
 
 
 @pytest.fixture
@@ -184,6 +184,11 @@ def test_all_six_tools_answer_through_a_plain_pipe_on_a_real_store(remote, store
     compared = client.call("compare_runs", runs=[RUN, TWIN])
     assert [run["run_id"] for run in compared["runs"]] == [RUN, TWIN]
     assert "grad_spike" in [entry["kind"] for entry in compared["incidents"]["entries"]]
+
+    step = client.call("get_step_context", step=SPIKE[0], rank=1)
+    assert (step["location"]["rank"], step["location"]["step"]) == (1, SPIKE[0])
+    assert step["parameter_changes"]["top"][0]["parameter"] == SPIKE[1]
+    assert spike["id"] in [entry["id"] for entry in step["incidents_at_step"]]
 
     # The client closing its side (SSH ends the remote command's input) ends the server cleanly.
     assert client.close() == 0

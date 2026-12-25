@@ -6,8 +6,9 @@ What these tests hold it to:
 - a scripted client that uses only the four tools recovers, for each of the seven Gate 1
   fixtures, the kind, the first step and the layer, parameter or module of the answer key, and
   finds that step again in the series itself;
-- the tool list is exactly the six, all marked read-only, and a session changes no file (four
-  until Nov 17, 2026, when `list_runs` and `compare_runs` joined them on purpose);
+- the tool list is exactly the seven, all marked read-only, and a session changes no file (four
+  until Nov 17, 2026, when `list_runs` and `compare_runs` joined them on purpose, and six until
+  `get_step_context` joined them);
 - `list_runs` and `compare_runs` read the folder the run is kept in, take run IDs and names and
   never a path, and refuse a name that fits several runs with their IDs;
 - every reply is strict JSON of at most `MAX_ANSWER_BYTES`, whatever the run's length: a series
@@ -49,7 +50,8 @@ from _gate_fixtures import BY_NAME as gate_fixtures_by_name
 SRC = Path(tensorquill.__file__).resolve().parents[1]
 SDK = Path(__file__).resolve().parents[1]
 # The first four answer about the run at PATH; the last two (C4) about the runs kept beside it.
-TOOLS = ["list_incidents", "get_incident", "get_series", "get_all_ranks_status", "list_runs", "compare_runs"]
+TOOLS = ["list_incidents", "get_incident", "get_series", "get_all_ranks_status", "list_runs", "compare_runs",
+         "get_step_context"]
 GATE_1 = ["seeded"]
 RUN = "two-ranks"
 
@@ -287,6 +289,22 @@ def tree(root: Path) -> dict[str, tuple[int, int]]:
 
 
 # --- The protocol ---------------------------------------------------------------------------
+
+
+def test_every_count_of_the_tools_in_the_help_the_module_and_the_pages_is_the_tool_list_s(capsys):
+    """The help, the server module's docstring and the three pages that name the tools say in words how many there
+    are; each says as many as the tool list holds. The agent instructions' "the two tools" is the two that read the
+    runs beside the run, which it has just named."""
+    with pytest.raises(SystemExit):
+        mcp_server.main(["--help"])
+    texts = {"--help": capsys.readouterr().out, "mcp_server": mcp_server.__doc__}
+    for page in ("README.md", "AGENT_INSTRUCTIONS.md", "RUN_ON_YOUR_JOB.md"):
+        texts[page] = (SDK / page).read_text(encoding="utf-8").replace("The two tools take run IDs", "")
+    words = ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"]
+    counted = re.compile(r"\b(" + "|".join(words) + r")\s+(?:read-only\s+)?tools\b", re.IGNORECASE)
+    found = {name: [match.group(1).lower() for match in counted.finditer(text)] for name, text in texts.items()}
+    assert all(found.values()), found
+    assert {word for said in found.values() for word in said} == {words[len(TOOLS) - 1]}, found
 
 
 def test_the_tool_list_is_exactly_the_six_read_only_tools(start, tmp_path):

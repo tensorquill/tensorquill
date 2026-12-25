@@ -4,7 +4,7 @@
 onto the MCP Python SDK (lane M of the wave-1 build), by `fixtures/mcp_wire/make_wire.py`: the reply to
 `initialize`, the tool list (names, titles, descriptions, input schemas, annotations), one answer of each of
 the six tools on two small captures, and the answers to an unknown tool, an unknown argument and an argument of
-the wrong type. These tests hold the server to it:
+the wrong type; four requests of `get_step_context` were added at the end when it joined as the seventh tool. These tests hold the server to it:
 
 - in process, `TOOLS`, `INSTRUCTIONS` and `call_tool` give exactly what the fixture holds (this needs no
   MCP package, so the plain jobs run it);
@@ -106,7 +106,7 @@ def test_call_tool_answers_each_call_of_the_fixture_as_written():
     """In process: the same function the server calls for `tools/call`, with the same request id."""
     source = mcp_server.Source(CAPTURE)
     calls = [(request, reply) for request, reply in zip(WIRE["requests"], WIRE["replies"]) if request["method"] == "tools/call"]
-    assert len(calls) == 13
+    assert len(calls) == 17
     for request, reply in calls:
         assert not differences(reply, mcp_server.call_tool(source, request["id"], request["params"])), request
 

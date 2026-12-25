@@ -1237,6 +1237,12 @@ class ResumeState:
             self._keep_save(save, step)
         self.last_step = step
 
+    def save_in_force(self, step: int) -> tuple[int, Mapping[str, Any]] | None:
+        """The save a resume at `step` is judged from: of the saves kept, the newest written of those that followed the
+        greatest step below `step`, as `(the step it followed, the save as kept)`; None when no kept save is below."""
+        found = max((s for s in self.saves if s[0] < step), key=lambda s: s[0], default=None)
+        return None if found is None else [s for s in self.saves if s[0] == found[0]][-1]
+
     def _keep_save(self, save: Mapping[str, Any], step: int) -> None:
         after = _int(save.get("after_step"))
         if after is None:
@@ -1479,9 +1485,7 @@ class ResumeState:
                 self.data_changes.append({"step": resumed_at, "rank": rank, "attempt": attempt, **result})
             earlier = [s for s in scales if s <= resumed_at]
             previous_scale = scales[max(earlier)] if earlier else None
-            saved = max((s for s in saves if s[0] < resumed_at), key=lambda s: s[0], default=None)
-            if saved is not None:
-                saved = [s for s in saves if s[0] == saved[0]][-1]
+            saved = self.save_in_force(resumed_at)
             unjudged: list[str] = []
             findings, source, checked = _state_findings(
                 first, resumed_at, self.run_start, saved, len(set(self.lrs.values())) > 1, self.first_scale,
