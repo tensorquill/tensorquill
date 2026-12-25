@@ -114,7 +114,10 @@ def test_integer_extensions_keep_their_exact_values_after_a_kill_and_rewrite(tmp
         server.kill()
     with Server(store, tmp_path / "state", judge=True) as server:
         put(server.endpoint, "r", 0, range(5, 7))
-        assert until(lambda: status(store, "r")["ranks"][0]["last_step"] == 6), server.said()
+        # A status written while the stream is still open reads rank 0 active with these steps; its clean end is written
+        # at the next watchdog pass.
+        assert until(lambda: status(store, "r")["ranks"][0]["last_step"] == 6 and status(store, "r")["summary"] == "finished"), \
+            server.said()
         check(server)
 
 
