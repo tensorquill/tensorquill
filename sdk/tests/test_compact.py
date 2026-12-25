@@ -607,5 +607,5 @@ def test_compact_o_naming_the_records_file_is_refused(tmp_path, monkeypatch, cap
     monkeypatch.setattr(sys, "argv", ["tensorquill", str(source), "--compact", "-o", str(source)])
     with pytest.raises(SystemExit) as stopped:
         main()
-    assert stopped.value.code == 2 and "records file" in capsys.readouterr().err
+    assert stopped.value.code == 2 and "is a records, sidecar, manifest or store file" in capsys.readouterr().err
     assert source.read_bytes() == before

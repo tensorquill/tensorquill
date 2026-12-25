@@ -230,8 +230,61 @@ def test_o_naming_a_records_file_is_refused_and_the_records_are_left_alone(tmp_p
         monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(out)])
         with pytest.raises(SystemExit) as stopped:
             ev.main()
-        assert stopped.value.code == 2 and "records file" in capsys.readouterr().err
+        assert stopped.value.code == 2 and "is a records, sidecar, manifest or store file" in capsys.readouterr().err
     assert capture.read_bytes() == before and not other.exists()
+
+
+def _listing(root):
+    return {str(p.relative_to(root)): (p.read_bytes() if p.is_file() else None) for p in sorted(root.rglob("*"))}
+
+
+@pytest.mark.parametrize("name", ["g.run.json", "g.rank0.settings.json", "g.rank0.end.json", "g.rank0.stop.json",
+                                  "g.rank0.beat.json", "g.rank0.jsonl.offset", "g.rrd",
+                                  "watchdog.json", "store.json", "G.RUN.JSON"])
+def test_o_naming_a_sidecar_manifest_or_store_file_is_refused_and_left_alone(tmp_path, monkeypatch, capsys, name):
+    """Until Dec 25, 2026 the guard knew records files alone: `-o g.run.json` replaced the run's manifest with the
+    evidence. The one check of a destination, shared with the report, refuses every such name."""
+    capture = tmp_path / "g.rank0.jsonl"
+    capture.write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0}) + "\n"
+                               for s in range(50)), encoding="utf-8")
+    (tmp_path / name).write_bytes(b"source")
+    before = _listing(tmp_path)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(tmp_path / name)])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2 and "is a records, sidecar, manifest or store file" in capsys.readouterr().err
+    assert _listing(tmp_path) == before
+
+
+@pytest.mark.parametrize("inside", ["", "runs/g", "runs/g/rank=0", "runs/g/rank=0/attempt=1"])
+def test_o_inside_a_store_is_refused_and_the_store_left_alone(tmp_path, monkeypatch, capsys, inside):
+    """Until Dec 25, 2026 `-o` wrote evidence anywhere in a server's store, whose one writer is the server."""
+    capture = tmp_path / "g.rank0.jsonl"
+    capture.write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0}) + "\n"
+                               for s in range(50)), encoding="utf-8")
+    store = tmp_path / "store"
+    (store / "runs" / "g" / "rank=0" / "attempt=1").mkdir(parents=True)
+    for name in ("store.json", "ingest.lock", "last-start.json"):
+        (store / name).write_text("{}")
+    (store / "runs" / "g" / "watchdog.json").write_text("{}")
+    before = _listing(store)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(store / inside / "g.evidence.json")])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2 and "Refusing to write evidence inside a TensorQuill server store" in (
+        capsys.readouterr().err)
+    assert _listing(store) == before
+
+
+def test_o_naming_an_evidence_file_beside_the_records_is_written_as_before(tmp_path, monkeypatch):
+    capture = tmp_path / "g.rank0.jsonl"
+    capture.write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0}) + "\n"
+                               for s in range(50)), encoding="utf-8")
+    out = tmp_path / "g.evidence.json"
+    out.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(out)])
+    ev.main()
+    assert json.loads(out.read_text(encoding="utf-8"))["run_id"] == "g"
 
 
 
@@ -258,3 +311,154 @@ def test_o_beside_a_records_file_not_written_yet_is_watched(tmp_path, monkeypatc
     monkeypatch.setattr("sys.argv", ["tensorquill", str(tmp_path / "run.rank0.jsonl"), "--watch", "-o", str(out)])
     ev.main()
     assert watched == [(tmp_path / "run.rank0.jsonl", out)]
+
+
+def _planted_store(root):
+    store = root / "store"
+    (store / "runs" / "g" / "rank=0" / "attempt=1").mkdir(parents=True)
+    for name in ("store.json", "ingest.lock", "last-start.json"):
+        (store / name).write_text("{}")
+    (store / "runs" / "g" / "watchdog.json").write_text("{}")
+    return store
+
+
+def _records_folder(root):
+    folder = root / "records"
+    folder.mkdir()
+    (folder / "g.rank0.jsonl").write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0})
+                                                  + "\n" for s in range(50)), encoding="utf-8")
+    return folder
+
+
+@pytest.mark.parametrize("where, extra", [("", ("--rank", "all")), ("runs/g/rank=0", ("--rank", "all"))])
+def test_the_default_output_in_a_store_as_the_working_folder_is_refused(tmp_path, monkeypatch, capsys, where,
+                                                                         extra):
+    """Until Dec 25, 2026 the all-ranks view went to `<run_id>.all-ranks.evidence.json` in the working folder also
+    when that folder was a server's store. (One rank of a records folder goes beside its records file; one rank of a
+    store's run folder goes to the working folder, which the real-store test holds.)"""
+    store, folder = _planted_store(tmp_path), _records_folder(tmp_path)
+    before = _listing(store)
+    monkeypatch.chdir(store / where)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(folder), *extra])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2 and "Refusing to write evidence inside a TensorQuill server store" in (
+        capsys.readouterr().err)
+    assert _listing(store) == before
+
+
+def test_the_default_output_beside_an_input_inside_a_store_is_refused(tmp_path, monkeypatch, capsys):
+    store = _planted_store(tmp_path)
+    attempt = store / "runs" / "g" / "rank=0" / "attempt=1"
+    (attempt / "g.rank0.jsonl").write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0})
+                                                   + "\n" for s in range(50)), encoding="utf-8")
+    before = _listing(store)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(attempt / "g.rank0.jsonl")])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2 and "server store" in capsys.readouterr().err
+    assert _listing(store) == before
+
+
+@pytest.mark.parametrize("extra", [("--rank", "all")])
+def test_watch_with_the_default_output_in_a_store_is_refused_at_its_first_write(tmp_path, extra):
+    import subprocess
+    import sys
+
+    store, folder = _planted_store(tmp_path), _records_folder(tmp_path)
+    before = _listing(store)
+    env = {**os.environ, "PYTHONPATH": str(Path(tensorquill.__file__).resolve().parents[1]),
+           "PYTHONDONTWRITEBYTECODE": "1"}
+    done = subprocess.run([sys.executable, "-m", "tensorquill", str(folder), "--watch", "--interval", "0.2", *extra],
+                          cwd=store, env=env, capture_output=True, text=True, timeout=60)
+    assert done.returncode == 2, done.stderr
+    assert "Refusing to write evidence inside a TensorQuill server store" in done.stderr
+    assert "Traceback" not in done.stderr
+    assert _listing(store) == before
+
+
+def _capture(folder, name="g.rank0.jsonl"):
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_text("".join(json.dumps({"run_id": "g", "rank": 0, "step": s, "grad_norm": 1.0}) + "\n"
+                            for s in range(50)), encoding="utf-8")
+    return path
+
+
+@pytest.mark.parametrize("args, written", [
+    (["--compact", "-o", "{f}/g.evidence.compact.json"], "g.evidence.compact.json"),
+    (["--compact"], "g.rank0.evidence.compact.json"),
+    (["-o", "{f}/h.evidence.json"], "h.evidence.json"),
+    (["-o", "{f}/new1/sub/x.evidence.json"], "new1/sub/x.evidence.json"),
+])
+def test_the_evidence_commands_own_files_are_written(tmp_path, monkeypatch, args, written):
+    capture = _capture(tmp_path / "f")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), *(a.format(f=tmp_path / "f") for a in args)])
+    ev.main()
+    assert (tmp_path / "f" / written).is_file()
+
+
+def _default_and_named_written(tmp_path, monkeypatch, folder):
+    capture = _capture(folder)
+    monkeypatch.chdir(folder)
+    for extra in ((), ("-o", str(folder / "named.evidence.json"))):
+        monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), *extra])
+        ev.main()
+    assert {"g.rank0.evidence.json", "named.evidence.json"} <= set(os.listdir(folder))
+
+
+@pytest.mark.parametrize("name", ["catalog.sqlite", "catalog.sqlite3", "part-0.parquet",
+                                  "part-00000-0123abcd.snappy.parquet"])
+def test_a_folder_holding_another_tools_file_of_such_a_name_takes_the_evidence(tmp_path, monkeypatch, name):
+    (tmp_path / name).write_bytes(b"other tool")
+    (tmp_path / "work").mkdir()
+    (tmp_path / "work" / name).write_bytes(b"other tool")
+    _default_and_named_written(tmp_path, monkeypatch, tmp_path / "work")
+
+
+@pytest.mark.parametrize("name", ["rank=16", "attempt=2"])
+def test_a_folder_named_as_a_store_folder_alone_takes_the_evidence(tmp_path, monkeypatch, name):
+    _default_and_named_written(tmp_path, monkeypatch, tmp_path / name)
+
+
+@pytest.mark.parametrize("link", ["to_itself", "dangling", "into_a_folder_that_cannot_be_entered"])
+def test_a_link_above_that_cannot_be_followed_does_not_refuse_the_evidence(tmp_path, monkeypatch, link):
+    locked = tmp_path / "locked"
+    (locked / "inner").mkdir(parents=True)
+    target = {"to_itself": tmp_path / "l", "dangling": tmp_path / "nowhere",
+              "into_a_folder_that_cannot_be_entered": locked / "inner"}[link]
+    try:
+        os.symlink(target, tmp_path / "l")
+    except OSError as error:
+        pytest.skip(f"this system does not let this user make a symbolic link ({error})")
+    os.chmod(locked, 0)
+    try:
+        _default_and_named_written(tmp_path, monkeypatch, tmp_path / "work")
+    finally:
+        os.chmod(locked, 0o700)
+
+
+def test_a_folder_above_that_cannot_be_listed_does_not_refuse_the_evidence(tmp_path, monkeypatch):
+    real = os.scandir
+
+    def scandir(path="."):
+        if os.path.realpath(path) == os.path.realpath(tmp_path):
+            raise PermissionError(13, "Permission denied")
+        return real(path)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    _default_and_named_written(tmp_path, monkeypatch, tmp_path / "work")
+
+
+def test_a_looping_link_as_the_evidence_destination_is_refused(tmp_path, monkeypatch, capsys):
+    capture = _capture(tmp_path)
+    try:
+        os.symlink("self.evidence.json", tmp_path / "self.evidence.json")
+    except OSError as error:
+        pytest.skip(f"this system does not let this user make a symbolic link ({error})")
+    monkeypatch.setattr("sys.argv", ["tensorquill", str(capture), "-o", str(tmp_path / "self.evidence.json")])
+    with pytest.raises(SystemExit) as stopped:
+        ev.main()
+    assert stopped.value.code == 2 and "could not be resolved" in capsys.readouterr().err
+    assert os.path.islink(tmp_path / "self.evidence.json")

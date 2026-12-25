@@ -566,11 +566,12 @@ _PROTECTED_NAMES = ("run.json", "watchdog.json", "incidents.json", "attempts.jso
 _CATALOG = re.compile(r"catalog-[0-9a-f]{32}-v[0-9]+\.sqlite3(-wal|-shm|-journal|\.lock)?", re.IGNORECASE)
 _RANK = re.compile(r"rank=[0-9]+", re.IGNORECASE)
 _ATTEMPT = re.compile(r"attempt=[0-9]+", re.IGNORECASE)
+_EVIDENCE_SUFFIXES = (".evidence.json", ".evidence.compact.json")
 _NAME_MAX = 255
 _FORMATS = {"both": ("json", "md"), "json": ("json",), "md": ("md",)}
 
 
-class _Refused(Exception):
+class _Refused(ValueError):
     pass
 
 
@@ -656,11 +657,13 @@ def _same_file(a: Path, b: Path) -> bool:
 
 
 def _check_destination(target: Path, sources: list[Path], overwrite: bool, *, what: str = "report",
-                       own: tuple[str, ...] = ()) -> Path:
+                       own: tuple[str, ...] = (), folders_made: bool = False) -> Path:
     """The path `target` is written at, its folder resolved, after every check; `_Refused` says why not. `what` is
-    the word of the refusal inside a store, `own` the suffixes of the caller's own files (`_protected_name`)."""
+    the word of the refusal inside a store, `own` the suffixes of the caller's own files (`_protected_name`), and
+    `folders_made` says the caller makes a folder that is not there (the evidence command does), whose existing
+    folders above are then the ones looked at."""
     parent = _resolved(target.parent)
-    if not parent.is_dir():
+    if not folders_made and not parent.is_dir():
         raise _Refused(f"the folder {target.parent} does not exist")
     final = parent / target.name
     places = [final, _resolved(final)] if final.is_symlink() else [final]

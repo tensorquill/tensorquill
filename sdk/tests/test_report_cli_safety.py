@@ -513,6 +513,22 @@ def test_a_real_store_is_refused_from_every_folder_and_every_file_the_server_mad
         for target in ([path] if path.is_file() else [path / "x.report.json"]):
             with pytest.raises(rep._Refused):
                 rep._check_destination(target, [], True)
+    rank = store / "runs" / "r" / "rank=0"
+    part = next(attempt.glob("part-*.parquet"))
+    evidence_cases = [(store, ["runs/r"]), (rank, ["."]), (store, ["runs/r", "--rank", "all"]),
+                      (tmp_path, [str(part)]), (tmp_path, [str(store / "runs" / "r" / "watchdog.json")])]
+    env = {**os.environ, "PYTHONPATH": SRC, "PYTHONDONTWRITEBYTECODE": "1"}
+    for cwd, args in evidence_cases:
+        done = subprocess.run([sys.executable, "-m", "tensorquill", *args], cwd=cwd, env=env, capture_output=True,
+                              text=True, timeout=120)
+        assert done.returncode == 2 and "Refusing to write evidence inside" in done.stderr, (args, done.stderr)
+        assert (snapshot(store), snapshot(catalog)) == before, args
+    for n, (cwd, args) in enumerate(evidence_cases):
+        out = tmp_path / f"out-{n}.json"
+        done = subprocess.run([sys.executable, "-m", "tensorquill", *args, "-o", out], cwd=cwd, env=env,
+                              capture_output=True, text=True, timeout=120)
+        assert done.returncode == 0 and out.is_file(), (args, done.stderr)
+        assert (snapshot(store), snapshot(catalog)) == before, args
 
 
 # What marks a store: the server's own files in its own nesting, never a name alone

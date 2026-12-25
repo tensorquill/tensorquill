@@ -393,6 +393,13 @@ def main() -> None:
     except MalformedRecordError as error:
         print(f"tensorquill: error: {error}", file=sys.stderr, flush=True)
         raise SystemExit(2) from None
+    except ValueError as error:
+        from . import evidence_report as _ev_report
+
+        if not isinstance(error, _ev_report._Refused):
+            raise
+        print(f"tensorquill: error: {error}", file=sys.stderr, flush=True)
+        raise SystemExit(2) from None
 
 
 def _main() -> None:
@@ -553,9 +560,14 @@ def _main() -> None:
 
     if args.rank != _ev_common.ALL_RANKS:
         args.input = _records_folder_file(args.input, args.rank, parser)
-    if args.output is not None and (is_records_path(args.output) or (
-            args.output.exists() and args.input.exists() and args.output.samefile(args.input))):
-        parser.error(f"-o {args.output} names a records file or the input: the evidence is never written over records")
+    if args.output is not None:
+        from . import evidence_report as _ev_report
+
+        try:
+            _ev_report._check_destination(args.output, [args.input], True, what="evidence",
+                                          own=_ev_report._EVIDENCE_SUFFIXES, folders_made=True)
+        except _ev_report._Refused as refusal:
+            parser.error(str(refusal))
     if args.rank == _ev_common.ALL_RANKS:
         _main_all_ranks(args, parser)
         return

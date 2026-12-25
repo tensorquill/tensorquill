@@ -814,11 +814,17 @@ def _write_evidence_text(text: str, path: str | Path) -> Path:
 def _write_output(evidence: Mapping[str, Any], path: Path, named: bool, compact_window: int | None,
                   samples_text: str | None = None) -> Path:
     """`write_evidence`, or with `compact_window` set the compact file instead (`compact.write_compact`).
-    `samples_text` is the text of the samples made beforehand (`_Incremental.samples_text`)."""
+    `samples_text` is the text of the samples made beforehand (`_Incremental.samples_text`). `path`, given or
+    derived, goes through the report's destination check first: never inside a server's store, never over a
+    records, sidecar, manifest or store file (`evidence_report._Refused`, a `ValueError`)."""
+    from . import evidence_report as _ev_report
+    from .compact import compact_path, write_compact
+
+    written = path if compact_window is None or named else compact_path(path)
+    _ev_report._check_destination(Path(written), [], True, what="evidence", own=_ev_report._EVIDENCE_SUFFIXES,
+                                  folders_made=True)
     if compact_window is None:
         return _write_evidence_text(_evidence_text(evidence, samples_text), path)
-    from .compact import write_compact
-
     return write_compact(evidence, path, window=compact_window, named=named)
 
 
