@@ -16645,7 +16645,11 @@
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept[myx-amz-signature=deadbeef]",
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept[sig=0.5 lr=0.1]",
       "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept[the X-Amz-Signature header]",
-      "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept[x-amz-signatures=deadbeef]"
+      "tests/test_sanitizer_paths_names_and_queries.py::test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept[x-amz-signatures=deadbeef]",
+      "tests/test_guidance_values_and_limits.py::test_a_list_nested_thousands_deep_in_any_field_is_shown_cut_and_raises_nothing",
+      "tests/test_guidance_values_and_limits.py::test_a_not_checked_entry_nested_far_too_deep_is_read_without_raising",
+      "tests/test_guidance_values_and_limits.py::test_a_wide_value_below_the_depth_limit_reaches_the_sanitizer_cut_and_is_said_to_be_cut",
+      "tests/test_guidance_values_and_limits.py::test_the_label_of_a_list_the_detector_cut_gives_the_total_the_incident_holds_or_says_at_least"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

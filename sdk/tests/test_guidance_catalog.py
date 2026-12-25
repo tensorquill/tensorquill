@@ -370,7 +370,7 @@ def test_repeated_steps_guidance_names_both_conditions_and_a_rollback_raises_non
     many, incident = one(cases.INCOMPLETE["repeated_steps"](), "repeated_steps")
     assert incident["repeated"] == 25 and len(incident["steps"]) == 20
     assert facts(many)["steps"] == list(range(10))
-    assert [fact["label"] for fact in many["observed"]["facts"]][2] == "repeated steps (first 10 of 20)"
+    assert [fact["label"] for fact in many["observed"]["facts"]][2] == "repeated steps (first 10 of 25)"
     assert many["incomplete_evidence_notes"] == ["Only the first 20 of 25 repeated steps are listed."]
 
     rollback = cases.COMPLETE["non_finite"]()

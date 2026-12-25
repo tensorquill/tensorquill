@@ -9,6 +9,7 @@ Imports the standard library and `evidence_common`, `evidence_kinds`, `evidence_
 
 from __future__ import annotations
 
+import itertools
 import json
 import math
 from typing import Any, Callable, Mapping, Sequence
@@ -29,6 +30,12 @@ _DEPTH_LIMIT = 3
 
 
 
+_COUNTED = {("repeated_steps", "steps"): "repeated"}
+"""The list fields whose detector cuts them, each under its kind, with the field of the same incident that counts the
+whole list."""
+
+
+
 _REFERENCE_GAPS = frozenset({"references_unavailable", "references_partial", "references_limited"})
 
 
@@ -40,6 +47,49 @@ def _whole(value: Any) -> int | None:
 
 def _wholes(values: Any) -> list[int]:
     return [n for n in values if _whole(n) is not None] if isinstance(values, list) else []
+
+
+
+def _brief(raw: Any) -> str:
+    """`str(raw)`, cut: of each list, tuple and object at most `_LIST_LIMIT` entries and `_DEPTH_LIMIT` levels, and no
+    further entry once `_TEXT_LIMIT` characters are written. `…` stands where anything was left out, so a value too
+    deep or too wide is never written as if whole, and the work does not grow with its depth or width. A string it
+    writes is written whole, never cut in the middle, so that a sanitizer reads all of it; a string in an entry past
+    the cut is not written at all."""
+    parts: list[str] = []
+    size = 0
+
+    def add(text: str) -> None:
+        nonlocal size
+        parts.append(text)
+        size += len(text)
+
+    def put(item: Any, depth: int) -> None:
+        if not isinstance(item, (list, tuple, Mapping)):
+            add(repr(item) if depth else str(item))
+            return
+        mapping = isinstance(item, Mapping)
+        ends = "{}" if mapping else "()" if isinstance(item, tuple) else "[]"
+        if depth == _DEPTH_LIMIT:
+            add(ends[0] + "…" + ends[1])
+            return
+        add(ends[0])
+        for index, entry in enumerate(itertools.islice(item.items() if mapping else item, _LIST_LIMIT + 1)):
+            if index:
+                add(", ")
+            if index == _LIST_LIMIT or size > _TEXT_LIMIT:
+                add("…")
+                break
+            if mapping:
+                put(entry[0], depth + 1)
+                add(": ")
+                put(entry[1], depth + 1)
+            else:
+                put(entry, depth + 1)
+        add("," + ends[1] if isinstance(item, tuple) and len(item) == 1 else ends[1])
+
+    put(raw, 0)
+    return "".join(parts)
 
 
 
@@ -80,12 +130,15 @@ class _Look:
         self.scope: str | None = None
 
     def text(self, value: Any) -> str:
-        text = _ev_common.one_line(str(self.sanitize(value if isinstance(value, str) else str(value))))
+        """`value` as text from the run: a string whole, anything else as `_brief` writes it, through the sanitizer,
+        then `one_line`, then cut to `_TEXT_LIMIT` characters, the last one `…` where it was cut."""
+        text = _ev_common.one_line(str(self.sanitize(value if isinstance(value, str) else _brief(value))))
         return text if len(text) <= _TEXT_LIMIT else text[:_TEXT_LIMIT - 1] + "…"
 
     def value(self, raw: Any, depth: int = 0) -> Any:
         """`raw` as a bounded JSON value: strings as `text`, a float that is not finite by its name, at most
-        `_LIST_LIMIT` entries of a list or an object, and nothing below `_DEPTH_LIMIT` levels."""
+        `_LIST_LIMIT` entries of a list or an object, and below `_DEPTH_LIMIT` levels a list or an object as `text`
+        gives it."""
         if raw is None or isinstance(raw, (bool, int)):
             return raw
         if isinstance(raw, float):
@@ -97,14 +150,19 @@ class _Look:
         return self.text(raw)
 
     def show(self, raw: Any) -> str:
+        """`raw` as words of a sentence: a list's first `_LIST_LIMIT` entries, through `_DEPTH_LIMIT` levels of lists,
+        and a list below them, like an object or a string, as `text` gives it."""
+        return self._show(raw, 0)
+
+    def _show(self, raw: Any, depth: int) -> str:
         if isinstance(raw, bool) or raw is None:
             return {True: "yes", False: "no", None: "not recorded"}[raw]
         if isinstance(raw, int):
             return str(raw)
         if isinstance(raw, float):
             return format(raw, ".6g")
-        if isinstance(raw, (list, tuple)):
-            shown = ", ".join(self.show(item) for item in raw[:_LIST_LIMIT]) or "none"
+        if isinstance(raw, (list, tuple)) and depth < _DEPTH_LIMIT:
+            shown = ", ".join(self._show(item, depth + 1) for item in raw[:_LIST_LIMIT]) or "none"
             return shown if len(raw) <= _LIST_LIMIT else f"{shown} and {len(raw) - _LIST_LIMIT} more"
         return self.text(raw)
 
@@ -112,14 +170,20 @@ class _Look:
         return words.format(**{name: self.show(raw) for name, raw in fields.items()})
 
     def facts(self, *named: tuple[str, str]) -> list[dict[str, Any]]:
-        """One fact for each `(label, field)` the incident carries; a field it does not carry gives none."""
+        """One fact for each `(label, field)` the incident carries; a field it does not carry gives none. A list or an
+        object longer than `_LIST_LIMIT` is labelled with the count of the whole: the incident's own where `_COUNTED`
+        names it and it covers what is listed, else at least as many as are listed, since a detector may have cut
+        it."""
         out = []
         for label, path in named:
             found, raw = _at(self.incident, path)
             if not found:
                 continue
             if isinstance(raw, (list, tuple, Mapping)) and len(raw) > _LIST_LIMIT:
-                label = f"{label} (first {_LIST_LIMIT} of {len(raw)})"
+                counted = _COUNTED.get((self.kind, path))
+                total = _whole(self.incident.get(counted)) if counted is not None else None
+                whole = total if total is not None and total >= len(raw) else f"at least {len(raw)}"
+                label = f"{label} (first {_LIST_LIMIT} of {whole})"
             out.append({"label": label, "value": self.value(raw), "source_field": path})
         return out
 
@@ -184,8 +248,8 @@ def _rank_not_checked(look: _Look) -> list[tuple[Mapping[str, Any], list[int]]]:
     """The `not_checked` entries the ranks of an all-ranks document list for themselves, on each rank's entry of
     `ranks` (a store's reports) or of `not_checked_by_rank` (ranks' evidence combined): those of the incident's rank,
     or for an incident across ranks those of every rank. Each distinct entry is given once, with the ranks that list
-    it, in the order first listed; entries that differ, also only in their count of records, stay apart. None in one
-    rank's evidence."""
+    it, in the order first listed; entries that differ, also only in their count of records, stay apart, and so does an
+    entry nested too deep to be written out whole. None in one rank's evidence."""
     held: dict[str, tuple[Mapping[str, Any], list[int]]] = {}
     for name in ("ranks", "not_checked_by_rank") if look.all_ranks else ():
         listed = look.evidence.get(name)
@@ -196,7 +260,11 @@ def _rank_not_checked(look: _Look) -> list[tuple[Mapping[str, Any], list[int]]]:
                 continue
             for item in items:
                 if isinstance(item, Mapping):
-                    ranks = held.setdefault(json.dumps(item, sort_keys=True, default=str), (item, []))[1]
+                    try:
+                        key = json.dumps(item, sort_keys=True, default=str)
+                    except RecursionError:
+                        key = str(id(item))
+                    ranks = held.setdefault(key, (item, []))[1]
                     if rank not in ranks:
                         ranks.append(rank)
     return [(item, sorted(ranks)) for item, ranks in held.values()]
@@ -218,7 +286,7 @@ def _bearing(look: _Look, checks: Sequence[str]) -> list[tuple[Mapping[str, Any]
             continue
         kinds = entry.get("kinds")
         if not isinstance(kinds, (list, tuple)):
-            kinds = _ev_kinds._CHECK_KINDS.get(str(entry.get("check")), ())
+            kinds = _ev_kinds._CHECK_KINDS.get(_brief(entry.get("check")), ())
         if look.kind in kinds or entry.get("check") in checks:
             found.append((entry, ranks))
     return found
