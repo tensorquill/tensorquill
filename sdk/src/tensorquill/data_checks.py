@@ -99,17 +99,18 @@ class DataStalled:
     """`data_stalled`: the first stretch of `DATA_STALL_STEPS` recorded steps that drew no new batch.
 
     A record without `data` (capture not on yet, or a hand-made record) ends a stretch and
-    tells nothing. `same_batch` needs the hashes; `no_batch` only the count.
+    tells nothing. `same_batch` needs the hashes; `no_batch` only the count. The incident's `reason` is its first
+    record's. A stretch that has records of both counts them, as `by_reason`; one of a single reason has no such key.
 
-    The state, fed records in step order: the stretch so far and the hash before; the incident once
-    found, after which nothing more is read. Also the first step that drew a batch, whether any
-    such step carried a hash and whether any carried `epoch` (the loader was watched), for `not_checked_entry`
+    The state, fed records in step order: the stretch so far, how many of its records drew no batch, and the hash
+    before; the incident once found, after which nothing more is read. Also the first step that drew a batch, whether
+    any such step carried a hash and whether any carried `epoch` (the loader was watched), for `not_checked_entry`
     and `name_not_judged`."""
 
-    __slots__ = ("run", "first", "reason", "previous", "found", "first_drawn", "hashed", "watched")
+    __slots__ = ("run", "first", "reason", "none", "previous", "found", "first_drawn", "hashed", "watched")
 
     def __init__(self) -> None:
-        self.run, self.first, self.reason, self.previous = 0, 0, "", None
+        self.run, self.first, self.reason, self.none, self.previous = 0, 0, "", 0, None
         self.found: dict[str, Any] | None = None
         self.first_drawn: int | None = None
         self.hashed = False
@@ -163,7 +164,7 @@ class DataStalled:
     def feed(self, records: Iterable[Mapping[str, Any]]) -> "DataStalled":
         if self.found is not None:
             return self
-        run, first, reason, previous = self.run, self.first, self.reason, self.previous
+        run, first, reason, none, previous = self.run, self.first, self.reason, self.none, self.previous
         for record in records:
             data = _data(record)
             if data is None:
@@ -189,18 +190,36 @@ class DataStalled:
                 run = 0
                 continue
             if run == 0:
-                first, reason = int(record["step"]), why
+                first, reason, none = int(record["step"]), why, 0
             run += 1
+            if why == "no_batch":
+                none += 1
             if run == DATA_STALL_STEPS:
                 incident: dict[str, Any] = {
                     "kind": "data_stalled", "step": first, "reason": reason, "through_step": int(record["step"]),
                 }
                 if reason == "same_batch":
                     incident["batch_hash"] = previous
+                if 0 < none < run:
+                    incident["by_reason"] = {"no_batch": none, "same_batch": run - none}
                 self.found = incident
                 break
-        self.run, self.first, self.reason, self.previous = run, first, reason, previous
+        self.run, self.first, self.reason, self.none, self.previous = run, first, reason, none, previous
         return self
+
+
+def _stall_counts(incident: Mapping[str, Any]) -> tuple[int, int] | None:
+    """The `by_reason` counts of a `data_stalled` incident, `(no_batch, same_batch)`, when both are whole numbers
+    above 0 that add up to `DATA_STALL_STEPS`, the records of the run at which `DataStalled` reports every stall
+    (its steps are not used: two records of a run need not be one step apart). None otherwise: no key, or one
+    written by hand that does not add up, which the readers then do not say, giving the words of `reason` alone."""
+    counts = incident.get("by_reason")
+    if not isinstance(counts, Mapping):
+        return None
+    none, again = counts.get("no_batch"), counts.get("same_batch")
+    if type(none) is not int or type(again) is not int or none < 1 or again < 1 or none + again != DATA_STALL_STEPS:
+        return None
+    return none, again
 
 
 def _effective_input_tokens(entry: Mapping[str, Any]) -> int | None:

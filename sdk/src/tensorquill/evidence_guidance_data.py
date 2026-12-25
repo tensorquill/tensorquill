@@ -34,12 +34,30 @@ def _data_stalled(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[s
     step, incident = look.step, look.incident
     reason, through, run = incident.get("reason"), incident.get("through_step"), _data_checks.DATA_STALL_STEPS
     notes = []
-    if reason == "same_batch":
-        summary = look.say("From step {step} through step {through}, {run} records in a row each drew the batch of the"
-                           " record before it again (batch hash {digest}).", step=step, through=through, run=run,
-                           digest=incident.get("batch_hash"))
-        dated = look.say("Step {step} is the first record whose batch hash equals that of the record before it, so the"
-                         " batch was first drawn one record earlier, which the incident does not name.", step=step)
+    counts = _data_checks._stall_counts(incident)
+    mixed = reason in ("no_batch", "same_batch") and counts is not None
+    none, again = counts or (0, 0)
+    drawn = ("again the batch last drawn before it" if mixed or reason == "same_batch"
+             else "the batch of the record before it again")
+    if mixed and reason == "no_batch":
+        summary = look.say("From step {step} through step {through}, {run} records in a row drew no new batch: {none}"
+                           " drew no batch and {again} drew again the batch last drawn before the run.", step=step,
+                           through=through, run=none + again, none=none, again=again)
+        dated = look.say("Step {step}, the first record of the run, drew no batch.", step=step)
+        notes.append(look.say("The incident names no batch hash: its first record drew no batch. The batch that {again}"
+                              " of its records drew again is on the step records (data.batch_hash).", again=again))
+    elif reason == "same_batch":
+        if mixed:
+            summary = look.say("From step {step} through step {through}, {run} records in a row drew no new batch:"
+                               " {again} drew again the batch last drawn before the run (batch hash {digest}) and {none}"
+                               " drew no batch.", step=step, through=through, run=none + again, again=again,
+                               digest=incident.get("batch_hash"), none=none)
+        else:
+            summary = look.say("From step {step} through step {through}, {run} records in a row each drew again the"
+                               " batch last drawn before the run (batch hash {digest}).", step=step, through=through,
+                               run=run, digest=incident.get("batch_hash"))
+        dated = look.say("Step {step}, the first record of the run, drew again the batch last drawn before the run; the"
+                         " incident does not name the step that drew it first.", step=step)
     elif reason == "no_batch":
         summary = look.say("From step {step} through step {through}, {run} records in a row drew no batch.", step=step,
                            through=through, run=run)
@@ -54,17 +72,17 @@ def _data_stalled(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[s
     return {
         "summary": summary,
         "facts": look.facts(("rule that was met", "reason"), ("record that completed the run", "through_step"),
-                            ("hash of the batch drawn again", "batch_hash")),
+                            ("hash of the batch drawn again", "batch_hash"),
+                            ("records of the run that drew no batch and that drew a batch again", "by_reason")),
         "measured": [look.measured("batch counts and hashes of the steps around the run", status="unavailable",
                                    note="They are on the step records (data.batches, data.batch_hash) and not in this"
                                         " evidence.")],
         "entities": _guide._entities(look),
         "timing": _through(_guide._timing(
             step, _guide._whole(through), "confirmation_streak",
-            look.say("A record that drew no batch, or that drew the batch of the record before it again, counts toward"
-                     " a run, and {run} such records in a row are reported (DATA_STALL_STEPS={run}). A record without"
-                     " data notes, or one that draws another batch, ends the run, and batch hashes of two encodings are"
-                     " not compared.", run=run),
+            look.say("A record that drew no batch, or that drew " + drawn + ", counts toward a run, and {run} such"
+                     " records in a row are reported (DATA_STALL_STEPS={run}). A record without data notes, or one that"
+                     " draws another batch, ends the run, and batch hashes of two encodings are not compared.", run=run),
             dated + look.say(" Step {through} is the record that completed the run; nothing after it was read for this"
                              " kind.", through=through)), incident),
         "scope_limit": "One rank's data notes. A batch drawn again is seen only where the records carry a batch hash;"
@@ -76,7 +94,8 @@ def _data_stalled(look: "_guide._Look", microbatch: Mapping[str, Any]) -> dict[s
             "action": look.say("Print what the loader yields over five iterations around step {step}, outside the"
                                " model's step, and compare the sample identities of the batches, before changing the"
                                " loader or the loop.", step=step),
-            "inspect": ["reason", "through_step", "batch_hash", "the step records' data.batches and data.batch_hash"],
+            "inspect": ["reason", *(["by_reason"] if mixed else []), "through_step", "batch_hash",
+                        "the step records' data.batches and data.batch_hash"],
             "what_it_separates": "A loader that yields the same batch, or none, on its own is consistent with the"
                                  " sampler or the dataset; a loader that advances while the loop trains on one batch"
                                  " is consistent with the loop holding on to a batch.",

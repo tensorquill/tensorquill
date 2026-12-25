@@ -16,6 +16,7 @@ import json
 import time
 from typing import Any, Callable, Iterable, Mapping
 
+from . import data_checks as _data_checks
 from . import evidence_system as _ev_system
 from .resume_config_checks import describe as _describe_resume_config
 from .kind_support import PROVEN_WORDS, _incident_proven
@@ -850,7 +851,8 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
             + (f"; {incident['resumes']} resumes affected" if incident["resumes"] > 1 else "")
         )
     if kind == "data_stalled":
-        why = ("drew no new batch" if incident["reason"] == "no_batch" else "drew the same batch again")
+        why = ("drew no new batch" if incident["reason"] == "no_batch" or _data_checks._stall_counts(incident)
+               else "drew the same batch again")
         return (
             f"No data progress from step {incident['step']}: steps advanced to {incident['through_step']} but each {why}"
         )

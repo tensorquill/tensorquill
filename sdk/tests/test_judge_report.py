@@ -615,3 +615,47 @@ def test_each_refused_router_of_the_token_entropy_cases_reads_back_from_the_repo
     assert entries == [case["expected"]["not_checked"]]
     assert got["kind_checks"]["routing_entropy_collapse"]["value"] == "unavailable"
     assert got["not_checked"] == want["not_checked"]
+
+
+def test_a_stall_gives_the_summary_line_and_the_judges_sentence_true_of_each_of_its_records():
+    import hashlib
+
+    def drew(tag):
+        return {"batches": 1, "batch_hash": hashlib.blake2b(str(tag).encode(), digest_size=8).hexdigest()}
+
+    def line(*kept):
+        stuck = [drew(tag) if tag is not None else {"batches": 0} for tag in kept]
+        records = [{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": step,
+                    "data": stuck[step - 5] if 5 <= step <= 7 else drew(step)} for step in range(10)]
+        incident = next(i for i in tensorquill.build_evidence(records)["incidents"] if i["kind"] == "data_stalled")
+        assert jd.incident_sentence(incident) == ev.incident_line(incident)
+        return ev.incident_line(incident)
+
+    none = "No data progress from step 5: steps advanced to 7 but each drew no new batch"
+    assert line(None, None, None) == none
+    assert line(4, 4, 4) == "No data progress from step 5: steps advanced to 7 but each drew the same batch again"
+    assert line(None, 4, None) == none
+    # The batch of step 4 again, no batch, the same batch again.
+    assert line(4, None, 4) == none
+
+
+def test_a_stall_whose_counts_by_reason_do_not_add_up_to_its_run_reads_as_its_one_reason():
+    import hashlib
+
+    def drew(tag):
+        return {"batches": 1, "batch_hash": hashlib.blake2b(str(tag).encode(), digest_size=8).hexdigest()}
+
+    records = [{"schema_version": 1, "run_id": "r", "rank": 0, "attempt": 1, "step": step,
+                "data": drew(min(step, 4)) if step <= 7 else drew(step)} for step in range(10)]
+    stall, = [i for i in tensorquill.build_evidence(records)["incidents"] if i["kind"] == "data_stalled"]
+
+    def line(counts):
+        incident = dict(stall, by_reason=counts)
+        assert jd.incident_sentence(incident) == ev.incident_line(incident)
+        return ev.incident_line(incident)
+
+    # Written by hand on steps 5 to 7, which all drew step 4's batch again: over the run, far over it, under it.
+    for counts in ({"no_batch": 2, "same_batch": 2}, {"no_batch": 7, "same_batch": 9}, {"no_batch": 1, "same_batch": 1}):
+        assert line(counts) == "No data progress from step 5: steps advanced to 7 but each drew the same batch again"
+    assert line({"no_batch": 1, "same_batch": 2}) == (
+        "No data progress from step 5: steps advanced to 7 but each drew no new batch")

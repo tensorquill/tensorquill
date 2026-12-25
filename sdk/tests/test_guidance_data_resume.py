@@ -125,11 +125,13 @@ def test_a_stalled_loader_is_dated_at_its_first_stuck_record_and_its_reason_deci
     assert incident["reason"] == "same_batch"
     assert guidance["observed"]["summary"] == (
         f"From step {cases.STALL_FROM} through step {last}, {data_checks.DATA_STALL_STEPS} records in a row each drew"
-        f" the batch of the record before it again (batch hash {base.digest(cases.STALL_FROM - 1)}).")
+        f" again the batch last drawn before the run (batch hash {base.digest(cases.STALL_FROM - 1)}).")
     assert facts(guidance) == {"reason": "same_batch", "through_step": last,
                                "batch_hash": base.digest(cases.STALL_FROM - 1)}
     assert when(guidance) == (cases.STALL_FROM, last, last, "confirmation_streak")
-    assert "the batch was first drawn one record earlier" in guidance["timing"]["interval_note"]
+    assert guidance["timing"]["interval_note"].startswith(
+        f"Step {cases.STALL_FROM}, the first record of the run, drew again the batch last drawn before the run; the"
+        " incident does not name the step that drew it first.")
     assert (guidance["location"]["rank"], guidance["location"]["attempt"]) == (0, None)
 
     bare, incident = case("INCOMPLETE", "data_stalled")
@@ -142,6 +144,86 @@ def test_a_stalled_loader_is_dated_at_its_first_stuck_record_and_its_reason_deci
         "The incident carries no batch hash: its records drew no batch. It does not show whether the records before it"
         " carried batch hashes, so whether a batch drawn again could have been seen is not known from it."]
     assert "drawn one record earlier" not in bare["timing"]["interval_note"]
+
+
+def test_a_stall_that_mixes_no_batch_with_the_same_batch_says_how_many_records_did_each():
+    last, digest = cases.STALL_FROM + data_checks.DATA_STALL_STEPS - 1, base.digest(cases.STALL_FROM - 1)
+    own = [cases.drew(step) for step in range(cases.STALL_FROM)]
+
+    def none(step):
+        return cases.drew(step, batches=0)
+
+    def again(step):
+        return cases.drew(step, digest)
+
+    first, then, end = range(cases.STALL_FROM, last + 1)
+    # The batch of the step before the run, then none, the same batch again, none.
+    guidance, incident = one(build_evidence(own + [none(first), again(then), none(end)]), "data_stalled")
+    assert guidance["observed"]["summary"] == (
+        f"From step {first} through step {last}, 3 records in a row drew no new batch: 2 drew no batch and 1 drew again"
+        " the batch last drawn before the run.")
+    assert (incident["reason"], incident["by_reason"]) == ("no_batch", {"no_batch": 2, "same_batch": 1})
+    assert facts(guidance) == {"reason": "no_batch", "through_step": last,
+                               "by_reason": {"no_batch": 2, "same_batch": 1}}
+    assert guidance["timing"]["interval_note"].startswith(f"Step {first}, the first record of the run, drew no batch.")
+    assert guidance["incomplete_evidence_notes"] == [
+        "The incident names no batch hash: its first record drew no batch. The batch that 1 of its records drew again"
+        " is on the step records (data.batch_hash)."]
+    assert "by_reason" in guidance["next_check"]["inspect"]
+    assert when(guidance) == (first, last, last, "confirmation_streak")
+    # The same batch again, none, the same batch again: the first record's batch is the one drawn just before it.
+    guidance, incident = one(build_evidence(own + [again(first), none(then), again(end)]), "data_stalled")
+    assert guidance["observed"]["summary"] == (
+        f"From step {first} through step {last}, 3 records in a row drew no new batch: 2 drew again the batch last"
+        f" drawn before the run (batch hash {digest}) and 1 drew no batch.")
+    assert (incident["reason"], incident["by_reason"]) == ("same_batch", {"no_batch": 1, "same_batch": 2})
+    assert guidance["timing"]["interval_note"].startswith(
+        f"Step {first}, the first record of the run, drew again the batch last drawn before the run; the incident does"
+        " not name the step that drew it first.")
+    assert guidance["incomplete_evidence_notes"] == []
+    for said in (guidance["observed"]["summary"], guidance["timing"]["interval_note"]):
+        assert "records in a row each drew" not in said and "one record earlier" not in said
+
+
+def test_a_stall_after_a_record_with_no_batch_count_does_not_say_the_batch_was_drawn_one_record_earlier():
+    first, last = cases.STALL_FROM + 1, cases.STALL_FROM + data_checks.DATA_STALL_STEPS
+    digest = base.digest(cases.STALL_FROM - 1)
+    # Each step its own batch, a record with data and no batch count, then the batch drawn before it again.
+    records = [cases.drew(step) for step in range(cases.STALL_FROM)] + [cases.drew(cases.STALL_FROM, batches=None)]
+    records += [cases.drew(step, digest) for step in range(first, last + 1)]
+    guidance, incident = one(build_evidence(records), "data_stalled")
+    assert (incident["step"], incident["reason"], incident["through_step"], incident["batch_hash"]) == (
+        first, "same_batch", last, digest)
+    assert guidance["observed"]["summary"] == (
+        f"From step {first} through step {last}, {data_checks.DATA_STALL_STEPS} records in a row each drew again the"
+        f" batch last drawn before the run (batch hash {digest}).")
+    assert guidance["timing"]["interval_note"].startswith(
+        f"Step {first}, the first record of the run, drew again the batch last drawn before the run; the incident does"
+        " not name the step that drew it first.")
+    said = " ".join((guidance["observed"]["summary"], guidance["timing"]["interval_note"],
+                     guidance["timing"]["lag_basis"]))
+    assert "one record earlier" not in said
+    assert "the record before it" not in said
+
+
+def test_counts_by_reason_that_do_not_add_up_to_the_run_are_not_said():
+    last, digest = cases.STALL_FROM + data_checks.DATA_STALL_STEPS - 1, base.digest(cases.STALL_FROM - 1)
+
+    def said(counts):
+        evidence = build_evidence(cases.same_batch_records())
+        hit, = [i for i in incidents(evidence) if i["kind"] == "data_stalled"]
+        hit["by_reason"] = counts
+        guidance, _ = one(evidence, "data_stalled")
+        return guidance["observed"]["summary"], "by_reason" in guidance["next_check"]["inspect"]
+
+    # Written by hand on a stall whose records all drew one batch again: over the run, far over it, under it.
+    for counts in ({"no_batch": 2, "same_batch": 2}, {"no_batch": 7, "same_batch": 9}, {"no_batch": 1, "same_batch": 1}):
+        assert said(counts) == (
+            f"From step {cases.STALL_FROM} through step {last}, {data_checks.DATA_STALL_STEPS} records in a row each"
+            f" drew again the batch last drawn before the run (batch hash {digest}).", False), counts
+    assert said({"no_batch": 1, "same_batch": 2}) == (
+        f"From step {cases.STALL_FROM} through step {last}, {data_checks.DATA_STALL_STEPS} records in a row drew no new"
+        f" batch: 2 drew again the batch last drawn before the run (batch hash {digest}) and 1 drew no batch.", True)
 
 
 def test_a_repeated_order_names_both_passes_and_says_when_no_sampler_epoch_was_recorded():

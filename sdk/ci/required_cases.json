@@ -3288,7 +3288,15 @@
     "tests/test_report_incident_attempt.py::test_readers_of_the_evidence_leave_the_added_attempt_out",
     "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[complete report before the attempt]",
     "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[report without batches before it]",
-    "tests/test_whole_norms_judge.py::test_only_the_current_integer_revision_covers_a_complete_report[the revision before]"
+    "tests/test_whole_norms_judge.py::test_only_the_current_integer_revision_covers_a_complete_report[the revision before]",
+    "tests/test_data_progress.py::test_a_stall_that_mixes_no_batch_with_the_same_batch_counts_its_records_by_reason",
+    "tests/test_data_progress.py::test_counts_by_reason_are_read_only_where_they_add_up_to_the_records_of_the_run",
+    "tests/test_data_progress.py::test_the_judge_fed_one_record_at_a_time_counts_a_mixed_stall_as_the_whole_read_does",
+    "tests/test_guidance_data_resume.py::test_a_stall_after_a_record_with_no_batch_count_does_not_say_the_batch_was_drawn_one_record_earlier",
+    "tests/test_guidance_data_resume.py::test_a_stall_that_mixes_no_batch_with_the_same_batch_says_how_many_records_did_each",
+    "tests/test_guidance_data_resume.py::test_counts_by_reason_that_do_not_add_up_to_the_run_are_not_said",
+    "tests/test_judge_report.py::test_a_stall_gives_the_summary_line_and_the_judges_sentence_true_of_each_of_its_records",
+    "tests/test_judge_report.py::test_a_stall_whose_counts_by_reason_do_not_add_up_to_its_run_reads_as_its_one_reason"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

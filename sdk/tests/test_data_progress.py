@@ -62,6 +62,44 @@ def test_no_stall(records):
     assert stalled(records) is None
 
 
+def mixed(*kept: object) -> list[dict]:
+    """Each step draws its own batch to step 4, then steps 5, 6 and 7 draw `kept` (a tag drawn again, or None for no
+    batch), then each step its own again."""
+    stuck = [drew(tag) if tag is not None else {"batches": 0} for tag in kept]
+    return [rec(s, data=stuck[s - 5] if 5 <= s <= 7 else drew(s)) for s in range(10)]
+
+
+def test_a_stall_that_mixes_no_batch_with_the_same_batch_counts_its_records_by_reason():
+    # Step 4's batch, then none, the same batch again, none: the reason is the first record's, and no record is said
+    # to have done what it did not.
+    hit = stalled(mixed(None, 4, None))
+    assert hit == {"kind": "data_stalled", "class": "invariant", "step": 5, "reason": "no_batch", "through_step": 7,
+                   "by_reason": {"no_batch": 2, "same_batch": 1}}
+    hit = stalled(mixed(4, None, 4))
+    assert hit == {"kind": "data_stalled", "class": "invariant", "step": 5, "reason": "same_batch", "through_step": 7,
+                   "batch_hash": hx(4), "by_reason": {"no_batch": 1, "same_batch": 2}}
+    assert (stalled(mixed(None, 4, 4))["reason"], stalled(mixed(4, None, None))["reason"]) == ("no_batch", "same_batch")
+    # Records that all drew no batch, or all the same batch again, are as they were: no count by reason.
+    assert stalled(mixed(None, None, None)) == {
+        "kind": "data_stalled", "class": "invariant", "step": 5, "reason": "no_batch", "through_step": 7}
+    assert stalled(mixed(4, 4, 4)) == {
+        "kind": "data_stalled", "class": "invariant", "step": 5, "reason": "same_batch", "through_step": 7,
+        "batch_hash": hx(4)}
+
+
+def test_the_judge_fed_one_record_at_a_time_counts_a_mixed_stall_as_the_whole_read_does():
+    from tensorquill.evidence_rank import RankJudge
+
+    for kept in ((None, 4, None), (4, None, 4), (None, 4, 4), (4, None, None)):
+        records = mixed(*kept)
+        judge = RankJudge()
+        for upto in range(1, len(records) + 1):
+            assert judge.feed(copy.deepcopy(records[upto - 1:upto])) != "start_over"
+            assert judge.evidence() == tensorquill.build_evidence(copy.deepcopy(records[:upto])), (kept, upto)
+        counts = stalled(records)["by_reason"]
+        assert counts == {"no_batch": kept.count(None), "same_batch": 3 - kept.count(None)}, kept
+
+
 # --- epoch_order_repeated -----------------------------------------------------------------------
 
 
@@ -77,6 +115,17 @@ def epochs(orders: list[str], length: int = 5, **fields) -> list[dict]:
         rec(e * length + p, data=drew(f"{order}-{p}", epoch=e, sampler_epoch=0, shuffle=True, **fields))
         for e, order in enumerate(orders) for p in range(length)
     ]
+
+
+def test_counts_by_reason_are_read_only_where_they_add_up_to_the_records_of_the_run():
+    from tensorquill.data_checks import DATA_STALL_STEPS, _stall_counts
+
+    assert DATA_STALL_STEPS == 3
+    # Over the run, far over it, under it, then the two the detector can write.
+    read = [_stall_counts({"by_reason": {"no_batch": none, "same_batch": again}})
+            for none, again in ((2, 2), (7, 9), (1, 1), (1, 2), (2, 1))]
+    assert read == [None, None, None, (1, 2), (2, 1)]
+    assert _stall_counts({"kind": "data_stalled"}) is None
 
 
 def test_an_epoch_in_the_previous_epochs_order_is_reported_at_its_first_step():
