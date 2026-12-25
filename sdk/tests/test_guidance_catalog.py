@@ -24,6 +24,7 @@ from tensorquill.evidence_all_ranks import combine_rank_evidence
 from tensorquill.evidence_summary import incident_line
 
 import _guidance_cases as cases
+import _guidance_data_cases as data_cases
 import _guidance_model_cases as model_cases
 from test_evidence_all_ranks_attempt_without_steps import NAN, _per_rank, _status
 from _guidance_cases import contract_problems, marked, wording_problems
@@ -39,9 +40,20 @@ def plain(evidence, **options):
     return guide._read_guidance(evidence, sanitize=str, **options)
 
 
+def form_of(name):
+    """The catalog key of a case's name: the kind, and for `batch_plan_mismatch` the category after it."""
+    kind, _, category = name.partition(" ")
+    return kind, category or None
+
+
+def key_of(incident):
+    """The catalog key of an incident or of its guidance."""
+    return incident["kind"], incident.get("category") if incident["kind"] == "batch_plan_mismatch" else None
+
+
 def one(evidence, kind, reader=plain):
-    """The guidance and the incident of the only `kind` incident in one rank's evidence."""
-    (index, incident), = [(i, hit) for i, hit in enumerate(evidence["incidents"]) if hit["kind"] == kind]
+    """The guidance and the incident of the only incident of `kind`, a case's name, in one rank's evidence."""
+    (index, incident), = [(i, hit) for i, hit in enumerate(evidence["incidents"]) if key_of(hit) == form_of(kind)]
     return reader(evidence)[index], incident
 
 
@@ -53,7 +65,7 @@ def measured(guidance):
     return {entry["name"]: entry for entry in guidance["supporting_measurements"]}
 
 
-CASE_MODULES = (cases, model_cases)
+CASE_MODULES = (cases, data_cases, model_cases)
 
 
 def gathered(table):
@@ -76,12 +88,12 @@ def every_case():
 
 def field(incident, path):
     for key in path.split("."):
-        incident = incident[key]
+        incident = incident[int(key)] if isinstance(incident, list) else incident[key]
     return incident
 
 
 def test_every_form_gives_the_nine_elements_from_fields_the_detectors_emitted():
-    assert set(guide._FORMS) == set(guide._HYPOTHESES) == {(kind, None) for kind in COMPLETE}
+    assert set(guide._FORMS) == set(guide._HYPOTHESES) == {form_of(name) for name in COMPLETE}
     assert set(INCOMPLETE) == set(COMPLETE)
     assert all(kind in evidence_kinds.INCIDENT_CLASSES for kind, _ in guide._FORMS)
     seen = {"complete": set(), "incomplete": set(), "unknown": 0}
@@ -92,20 +104,20 @@ def test_every_form_gives_the_nine_elements_from_fields_the_detectors_emitted():
         assert len(found) == len(incidents) and found, (group, name)
         for guidance, incident in zip(found, incidents):
             if guidance is None:
-                assert (incident["kind"], None) not in guide._FORMS and incident["kind"] in evidence_kinds.INCIDENT_CLASSES
+                assert key_of(incident) not in guide._FORMS and incident["kind"] in evidence_kinds.INCIDENT_CLASSES
                 continue
             assert contract_problems(guidance) == [], name
             assert json.loads(json.dumps(guidance, allow_nan=False)) == guidance
             assert guidance["kind"] == incident["kind"] and guidance["class"] == incident["class"]
             assert guidance["location"]["step"] == incident["step"]
             known = guidance["guidance_status"] == "known"
-            assert known == ((incident["kind"], None) in guide._FORMS)
+            assert known == (key_of(incident) in guide._FORMS)
             for fact in guidance["observed"]["facts"] if known else ():
                 raw = field(incident, fact["source_field"])
                 assert fact["value"] == (raw[:10] if isinstance(raw, list) else raw), (name, fact)
             if not known:
                 seen["unknown"] += 1
-            elif incident["kind"] == name:
+            elif key_of(incident) == form_of(name):
                 gaps = guidance["incomplete_evidence_notes"]
                 state = guidance["location"]["microbatch"]["status"]
                 if group == "complete":
@@ -416,7 +428,7 @@ def test_an_unknown_kind_keeps_its_record_and_gets_the_fallback_without_an_expla
     assert bare["class"] == "unknown" and bare["location"]["scope"] == "unknown"
     assert bare["observed"]["summary"] == "Incident of unrecognized kind 'later_kind' recorded at step 4."
     assert contract_problems(bare) == []
-    without = [kind for kind in evidence_kinds.INCIDENT_CLASSES if (kind, None) not in guide._FORMS]
+    without = [kind for kind in evidence_kinds.INCIDENT_CLASSES if kind not in {held for held, _ in guide._FORMS}]
     assert without and guide._incident_guidance({"kind": without[0], "step": 4}, {}, sanitize=str) is None
 
 
@@ -567,9 +579,9 @@ def test_ranks_whose_numbers_differ_and_fields_of_the_wrong_type_are_said_and_ne
                 "unknown_ranks": 3, "capture_stopped_ranks": "all", "run_end": 1, "thresholds": {"update_window": "wide"},
                 "incident_groups": 2, "training_loss": [], "loss_weighting_by_rank": {}, "skipped_updates": 0,
                 "thresholds_by_rank": [3, {"ranks": 1}, {"ranks": [None], "thresholds": 4}]}
-    for kind, _ in guide._FORMS:
-        found = guide._incident_guidance({"kind": kind, **odd}, document, sanitize=marked)
-        assert contract_problems(found) == [] and wording_problems(found) == [], kind
+    for kind, category in guide._FORMS:
+        found = guide._incident_guidance({"kind": kind, "category": category, **odd}, document, sanitize=marked)
+        assert contract_problems(found) == [] and wording_problems(found) == [], (kind, category)
         assert found["location"]["step"] is None and found["location"]["microbatch"]["status"] == "unavailable"
         assert found["coverage_limits"]["not_checked_reasons"] == [{
             "check": marked("[]"), "reason": marked("{}"), "records": None, "first_step": None, "parameters": [],
@@ -590,7 +602,7 @@ def all_ranks_views(evidence, rank=0):
 
 
 def of_kind(document, kind):
-    found, = [guidance for guidance in plain(document) if guidance is not None and guidance["kind"] == kind]
+    found, = [guidance for guidance in plain(document) if guidance is not None and key_of(guidance) == form_of(kind)]
     return found
 
 
@@ -616,7 +628,9 @@ def test_a_rank_s_not_checked_entries_reach_its_guidance_in_both_all_ranks_views
                        [note.replace("Not checked (", "Not checked on rank(s) 0 (") for note in notes])
         for view, document in all_ranks_views(evidence).items():
             assert gaps(of_kind(document, kind)) == on_its_rank, (group, kind, view)
-    assert listed == 13
+    # 13 of the numerical, model and routing cases, and one of each of the twelve incomplete data, batch-plan and
+    # resume cases that list a check (a stall, a repeated order and a total of updates list none).
+    assert listed == 13 + 12
     assert gaps(one(cases.INCOMPLETE["non_finite"](), "non_finite")[0]) == (
         [{"check": "training_loss", "reason": "no identified training loss", "records": 5, "first_step": 5, "parameters": [],
           "ranks": []}],
@@ -722,10 +736,17 @@ def test_an_all_ranks_document_shows_a_rank_its_own_blocks_and_calls_the_run_s_r
                     held = {key: (value["status"], value["value"]) for key, value in measured(found).items()
                             if key.startswith("evidence.samples")}
                     assert held == {"evidence.samples": ("missing", None)}, (group, kind, view)
+                elif name == "evidence.resume_config":
+                    # Nor does it carry a rank's compared loads.
+                    held = measured(found)[name]
+                    assert (held["status"], held["value"]) == ("missing", None), (group, kind, view)
+                    assert held["note"].startswith("An all-ranks document carries no resume_config block")
                 elif name.startswith("evidence."):
                     assert measured(found)[name] == entry, (group, kind, view, name)
                     shown += entry["status"] == "present"
-    assert shown == 2 * 18
+    # In each of the two views: 18 of the other families, and the six parts of a rank's batch_plan block in each of
+    # the eight batch-plan cases.
+    assert shown == 2 * (18 + 8 * 6)
 
     evidence = cases.COMPLETE["loss_weighting_mismatch"]()
     own = {key: evidence["loss_weighting"][key] for key in ("compared", "missing")}
@@ -846,7 +867,8 @@ def test_guidance_is_private_and_imports_without_torch():
     names = [path.stem for path in modules]
     families = [name for name in names if name not in ("evidence_guidance", "evidence_guidance_common")]
     assert names[:2] == ["evidence_guidance", "evidence_guidance_common"] and families == [
-        "evidence_guidance_model", "evidence_guidance_numerical", "evidence_guidance_routing"]
+        "evidence_guidance_data", "evidence_guidance_model", "evidence_guidance_numerical", "evidence_guidance_resume",
+        "evidence_guidance_routing"]
     assert [family.__name__.rpartition(".")[2] for family in guide._FAMILIES] == families
     imported = {path.stem: set(re.findall(r"^from \. import (evidence_guidance\w*)", path.read_text(), re.M))
                 for path in modules}

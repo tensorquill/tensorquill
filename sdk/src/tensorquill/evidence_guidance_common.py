@@ -44,10 +44,15 @@ def _wholes(values: Any) -> list[int]:
 
 
 def _at(source: Any, path: str) -> tuple[bool, Any]:
+    """Whether `source` holds `path`, and what is there: a key of an object at each dot, or the index of a list's
+    entry."""
     for key in path.split("."):
-        if not isinstance(source, Mapping) or key not in source:
+        if isinstance(source, list) and key.isdigit() and int(key) < len(source):
+            source = source[int(key)]
+        elif isinstance(source, Mapping) and key in source:
+            source = source[key]
+        else:
             return False, None
-        source = source[key]
     return True, source
 
 
@@ -197,13 +202,16 @@ def _rank_not_checked(look: _Look) -> list[tuple[Mapping[str, Any], list[int]]]:
 def _bearing(look: _Look, checks: Sequence[str]) -> list[tuple[Mapping[str, Any], list[int]]]:
     """The `not_checked` entries that name this incident's kind, or one of the form's own `checks`, each with the
     ranks whose own list holds it: no rank for an entry of the document itself, and in an all-ranks document the ranks
-    of `_rank_not_checked`. The incident's own rank comes first; for an incident across ranks the document's own do."""
+    of `_rank_not_checked`. The incident's own rank comes first; for an incident across ranks the document's own do.
+    An entry that names a category bears only on an incident of that category."""
     found = []
     listed = look.evidence.get("not_checked")
     own: list[tuple[Any, list[int]]] = [(entry, []) for entry in listed] if isinstance(listed, list) else []
     for entry, ranks in ([*own, *_rank_not_checked(look)] if look.across is not None
                          else [*_rank_not_checked(look), *own]):
         if not isinstance(entry, Mapping):
+            continue
+        if isinstance(entry.get("category"), str) and entry["category"] != look.incident.get("category"):
             continue
         kinds = entry.get("kinds")
         if not isinstance(kinds, (list, tuple)):

@@ -30,8 +30,8 @@ TORCH_NAMES = {"RestoredProgress", "Router", "Session", "init", "batch_hash", "c
 FORMERLY_BOUND = ["beatfile", "capture", "capture_files", "capture_options", "capture_routers", "capture_stats",
                   "capture_step", "capture_transfer", "data", "datawait", "distributed", "environment", "probe",
                   "router_registry", "system"]
-READERS = ("evidence", "evidence_guidance", "evidence_guidance_common", "evidence_guidance_model",
-           "evidence_guidance_numerical", "evidence_guidance_routing", "evidence_provenance",
+READERS = ("evidence", "evidence_guidance", "evidence_guidance_common", "evidence_guidance_data", "evidence_guidance_model",
+           "evidence_guidance_numerical", "evidence_guidance_resume", "evidence_guidance_routing", "evidence_provenance",
            "evidence_provenance_replica", "judge", "mcp_server", "runs", "compare")
 OPTIONAL = ("torch", "pyarrow", "numpy", "lightning", "pytorch_lightning", "transformers", "accelerate",
             "pynvml", "mcp", "pytest", "olmo_core", "torchtitan", "axolotl", "llamafactory", "torchao",
