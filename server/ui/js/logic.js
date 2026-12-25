@@ -31,7 +31,7 @@ export {
   captionLastKnown, drawTroubleText, failureReport, freshnessWords, isLastKnownText, lastKnown, lastKnownAge, LISTING_MS, moreFailedText, partRetryDelay,
   needsRunState, retimeLastKnown, retryDelay, stateNow, statusLook, troubleText,
 } from "./logic/freshness.js";
-export { comparisonChanged, listedStatus, listingChanged, movedAt, reportsAsked, roundingLines, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
+export { comparisonChanged, listedStatus, listingChanged, movedAt, reportsAsked, roundingLines, rowChanged, rowView, runsCounts, runsReadNote, runsSentence, sortRuns } from "./logic/runs.js";
 export { HEATMAP_CLIP, HEATMAP_SCALE, heatmapColour } from "./logic/heatmap-colour.js";
 export {
   canvasPoint, HEATMAP_FEATURED, HEATMAP_ROW_PIXELS, heatmapCellAt, heatmapFeatured, heatmapGeometry, heatmapMarks,

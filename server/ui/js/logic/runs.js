@@ -26,6 +26,15 @@ export function movedAt(run, status) {
   return run.status_written_ms;
 }
 
+// Whether the listing's row of a run is another than the row its details were last read for (`kept`): another status, another
+// last step, or other counts of incidents by class, which come from the ranks' reports and can change under the same status.
+// Both are rows of the listing, never what the details said, so that two sources that disagree are not read at every listing.
+export function rowChanged(run, kept) {
+  const counts = (row) => JSON.stringify(Object.entries(row && typeof row === "object" ? row : {}).map(([name, count]) => [name, Number(count) || 0])
+    .filter(([, count]) => count).sort());
+  return kept.written !== run.status_written_ms || kept.last !== run.last_step || counts(kept.counts) !== counts(run.incidents);
+}
+
 export function rowView(options) {
   const { run, now } = options;
   const listed = run && run.incidents && typeof run.incidents === "object" ? Object.values(run.incidents).reduce((a, b) => a + (Number(b) || 0), 0) : 0;

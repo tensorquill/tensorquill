@@ -986,6 +986,22 @@ export const tests = {
     equal([owes([2, 4], stopped, [1000]), owes([2, 9], stopped, [1000])], [true, false]);
   },
 
+  "a row of the runs listing has changed when its status, its last step or its incident counts are not those its details were read for"() {
+    const kept = { written: 5, last: 9, counts: { invariant: 1 } };
+    const row = (over) => ({ run_id: "r", status_written_ms: 5, last_step: 9, incidents: { invariant: 1 }, ...over });
+    equal(L.rowChanged(row(), kept), false);
+    equal(L.rowChanged(row({ status_written_ms: 6 }), kept), true);
+    equal(L.rowChanged(row({ last_step: 10 }), kept), true);
+    equal(L.rowChanged(row({ incidents: { invariant: 2 } }), kept), true);
+    equal(L.rowChanged(row({ incidents: { invariant: 1, observation: 1 } }), kept), true);
+    equal(L.rowChanged(row({ incidents: {} }), kept), true);
+    // A class with none counts as one that is not named, in any order of the classes.
+    equal(L.rowChanged(row({ incidents: { observation: 0, invariant: 1 } }), kept), false);
+    equal(L.rowChanged(row({ incidents: { observation: 2, invariant: 1 } }), { ...kept, counts: { invariant: 1, observation: 2 } }), false);
+    for (const none of [undefined, null, {}]) equal(L.rowChanged(row({ incidents: none }), { ...kept, counts: undefined }), false, JSON.stringify(none));
+    equal(L.rowChanged(row({ incidents: { invariant: 1 } }), { ...kept, counts: undefined }), true);
+  },
+
   "the freshness line names the interval at which the runs are listed again"() {
     equal(L.LISTING_MS, 30000);
     equal(L.freshnessWords({ listed: true, readMs: 0, now: 3000 }), { dot: false, text: "Read 3 s ago, listed again every 30 s while this tab shows" });

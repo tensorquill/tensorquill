@@ -2,7 +2,7 @@ import { apiPath, limited, read } from "../api.js";
 import { command, h, on, SHAPE_WORDS } from "../dom.js";
 import {
   checkedParts, CLASSES, comparisonChanged, countsByClass, firstStored, formatStep, incidentEvidence, isLive, joinRanks, lastKnown, listedStatus, listingChanged, LISTING_MS, mergeIncidents, moreFailedText, movedAt, reportsAsked, roundingLines, routeHash, rowView,
-  reportMatches, retryDelay, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
+  reportMatches, retryDelay, rowChanged, runsCounts, runsReadNote, runsSentence, sortRuns, stateNow, stepsChanged,
 } from "../logic.js";
 import { miniRibbon } from "../ribbon.js";
 import { firstRows, statusOld } from "../run-data.js";
@@ -124,7 +124,7 @@ function readDetails(runs, again, current, slow) {
     .filter((run) => {
       const kept = details.get(run.run_id);
       return !kept || kept.failed || (kept.pending && (!again || waitingForJudge(run.run_id))) ||
-        kept.written !== run.status_written_ms || kept.last !== run.last_step || (!slow && Date.now() - (kept.at || 0) > 60000);
+        rowChanged(run, kept) || (!slow && Date.now() - (kept.at || 0) > 60000);
     })
     .map((run) => async () => {
       if (!current()) return;
@@ -161,6 +161,7 @@ async function readRun(run) {
     stepsChanged: stepsChanged(summary, status, ranks, run),
     written: run.status_written_ms,
     last: run.last_step,
+    counts: run.incidents,
     summary,
     status,
     incidents,

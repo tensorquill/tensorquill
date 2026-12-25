@@ -474,8 +474,9 @@ except on the ranks page, until the judge's reports and its comparison of the ra
 stored steps, or until nothing more was judged for ten minutes. The runs page is also read again
 while the store is empty or a run's latest read failed. While none of that holds, the runs page
 lists the runs again every 30 s while its tab shows, and once when the tab shows again, so that a
-run that starts later appears; of a run it then reads more only where its row in the listing
-changed. A chart, the scalars or a heatmap that could
+run that starts later appears; of a run it then reads more only where the run's row in the listing
+is new, or has another time of its status, another last step or other counts of incidents than when
+the run was last read. A chart, the scalars or a heatmap that could
 not be read is read again after 5 s, then 10, 20 and every 30 s. A run whose server no longer writes
 its status is not shown as live: the page says when the status was last written and that nothing
 watches the run for stalls. Light and dark themes follow the system, or the button in the top bar.

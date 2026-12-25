@@ -197,6 +197,8 @@ export const tests = {
   }),
 
   "a run that is over is not read again": onOpenPage(async (page) => {
+    // No timer is let fire: each view is looked at as it was opened, and a runs view opened before lists nothing among the next one's reads.
+    page.hold();
     // Of the run whose one rank is lost the server says that it has given it up.
     for (const [state, entry, status] of [["finished", "finished"], ["degraded", "finished"], ["stalled", "lost", { abandoned: true }],
       ["capture_stopped", "capture_stopped"], ["server_stopped", "finished"]]) {
@@ -229,6 +231,8 @@ export const tests = {
       check(!text(".freshness").includes("read again"), view + " view no longer reads the run and says: " + text(".freshness"));
       equal(shell.shown().idle, view === "runs" ? 30000 : undefined, view + " view, the wait before the next read");
       equal(text(".freshness").includes("listed again every 30 s while this tab shows"), view === "runs", view + " view: " + text(".freshness"));
+      // The view is left before the next is opened, so that no later listing of its own lands among the next view's reads.
+      shell.leave();
     }
   }),
 
@@ -456,6 +460,8 @@ export const tests = {
       check(line.includes("read again every 5 s while this tab shows"), view + " view, before: " + line);
       await page.until(() => !shell.shown().live, () => view + " view still reads a run that is judged whole");
       check(!text(".freshness").includes("read again"), view + " view, after: " + text(".freshness"));
+      // The view is left before the next is opened, so that no later listing of its own lands among the next view's reads.
+      shell.leave();
     }
   }),
 
@@ -657,6 +663,8 @@ export const tests = {
       await page.until(() => said.test(text(place)), () => "the judge has compared the ranks since the run finished, and they drew one batch twice; the open " + view +
         " view still shows " + JSON.stringify(text(place)));
       await page.until(() => !shell.shown().live, () => view + " view still reads a run that is judged whole");
+      // The view is left before the next is opened, so that no later listing of its own lands among the next view's reads.
+      shell.leave();
     }
   }),
 
@@ -845,6 +853,25 @@ export const tests = {
     equal(said(), "hidden-new,hidden-quiet |  | 1 listing, details of ", "opened anew while hidden");
   }),
 
+  "a view that is not read again by itself is not read when the tab shows again, and one that is read again is read at once": onOpenPage(async (page) => {
+    const timers = page.hold();
+    for (const [state, reads] of [["finished", false], ["active", true]]) {
+      const run = "shown-again-" + state;
+      let shows = true;
+      const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: [slowRow(run, state, 1)] } : runAnswers(run, { state })(path));
+      const { shell } = await page.open({ view: "run", run }, { shows: () => shows });
+      equal([Boolean(shell.shown().live), shell.shown().idle, timers.waits() !== ""].join(), [reads, undefined, reads].join(), state + ", opened");
+      shows = false;
+      await shell.seen();
+      asked.length = 0;
+      shows = true;
+      await shell.seen();
+      equal(asked.length > 0, reads, state + ": asked when the tab showed again: " + asked.join(" "));
+      equal(timers.waits() !== "", reads, state + ": a timer after the tab showed again");
+      shell.leave();
+    }
+  }),
+
   "on the slow timer the runs page reads the listing alone, and a run's details when its row changed": onOpenPage(async (page) => {
     let runs = [slowRow("still-a", "finished", 1), slowRow("still-b", "finished", 1)];
     const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs } : runAnswers(path.split("/")[3], { state: "finished" })(path));
@@ -859,6 +886,46 @@ export const tests = {
     runs = [slowRow("still-b", "finished", 2), runs[0]];
     await at(150, () => shell.refresh());
     equal(said(), "false | 30000 | Read 0 s ago, listed again every 30 s while this tab shows | 1 listing, details of still-b", "a row changed");
+  }),
+
+  "a run whose listed incident counts changed under the same status is read once at the next slow listing, and a run whose counts stayed is not": onOpenPage(async (page) => {
+    const later = { ...NAN, step: 5, sentence: "NaN at step 5 in the total gradient norm." };
+    const found = { "counted-none": [], "counted-one": [NAN], "counted-same": [NAN] };
+    const row = (run) => ({ ...slowRow(run, "finished", 1), incidents: found[run].length ? { invariant: found[run].length } : {} });
+    const asked = page.serve((path) => path.startsWith("./v1/runs?") ? { runs: Object.keys(found).map(row) }
+      : runAnswers(path.split("/")[3], { state: "finished", incidents: found[path.split("/")[3]], runState: found[path.split("/")[3]].length ? "unhealthy" : "healthy" })(path));
+    const timers = page.hold();
+    const { main, text } = await page.open({ view: "runs" });
+    const counts = () => Array.from(main.querySelectorAll("tbody tr"), (tr) => tr.querySelector(".run-cell a").textContent + ": " + tr.querySelector(".counts").textContent).sort().join(", ");
+    const said = () => [text(".headline"), counts(), timers.waits(), text(".freshness"), readsOf(asked)].join(" | ");
+    const slowly = "30000 | Read 0 s ago, listed again every 30 s while this tab shows";
+    equal(said(), "2 of 3 runs need a look. | counted-none: none, counted-one: 1, counted-same: 1 | " + slowly + " | 1 listing, details of counted-none,counted-one,counted-same", "opened");
+    // A report of the judge names an incident more of two runs, and no status is written again.
+    found["counted-none"] = [NAN];
+    found["counted-one"] = [NAN, later];
+    await timers.fire();
+    equal(said(), "3 of 3 runs need a look. | counted-none: 1, counted-one: 2, counted-same: 1 | " + slowly + " | 1 listing, details of counted-none,counted-one", "the slow listing with other counts");
+    for (const read of ["the next slow listing", "the one after"]) {
+      await timers.fire();
+      equal(said(), "3 of 3 runs need a look. | counted-none: 1, counted-one: 2, counted-same: 1 | " + slowly + " | 1 listing, details of ", read);
+    }
+  }),
+
+  "a run whose listed incident counts changed under the same status is read once at the next 5 s read too": onOpenPage(async (page) => {
+    let found = [];
+    const asked = page.serve((path) => path.startsWith("./v1/runs?")
+      ? { runs: [slowRow("counted-live", "active", 1), { ...slowRow("counted-over", "finished", 1), incidents: found.length ? { invariant: found.length } : {} }] }
+      : path.startsWith("./v1/runs/counted-live") ? runAnswers("counted-live")(path)
+        : runAnswers("counted-over", { state: "finished", incidents: found, runState: found.length ? "unhealthy" : "healthy" })(path));
+    const timers = page.hold();
+    const { text } = await page.open({ view: "runs" });
+    const said = () => [text(".headline"), timers.waits(), readsOf(asked)].join(" | ");
+    equal(said(), "No run needs a look. 2 runs, 1 live. | 5000 | 1 listing, details of counted-live,counted-over", "opened");
+    found = [NAN];
+    await timers.fire();
+    equal(said(), "1 of 2 runs needs a look. | 5000 | 1 listing, details of counted-over", "the 5 s read with other counts");
+    await timers.fire();
+    equal(said(), "1 of 2 runs needs a look. | 5000 | 1 listing, details of ", "the next 5 s read");
   }),
 
   "an empty store and a live run keep the 5 s reads of the runs page": onOpenPage(async (page) => {
@@ -918,6 +985,8 @@ export const tests = {
       equal(shell.shown().failures, 0);
       equal(shell.shown().live, false);
       equal(shell.shown().idle, view === "runs" ? 30000 : undefined, view + " view, the wait before the next read");
+      // The view is left before the next is opened, so that no later listing of its own lands among the next view's reads.
+      shell.leave();
     }
   }),
 
@@ -1305,6 +1374,8 @@ export const tests = {
       busy = false;
       await page.until(() => text(".headline") === "1 of 102 runs needs a look.", () => "no retry: " + text(".headline"));
       equal(shell.shown().failures, 0);
+      // The view is left before the next is opened, so that no later listing of its own lands among the next view's reads.
+      shell.leave();
     }
   }),
 
@@ -1350,13 +1421,14 @@ export const tests = {
     });
     opened = await page.open({ view: "runs" }, { polls: false });
     const { main, shell, text } = opened;
-    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + " [" + text(".more") + "], polled: " + shell.shown().live;
-    equal(said(), "100 rows, None of the 100 runs listed needs a look, 0 live; the store holds more runs. [Show 100 more], polled: false", "opened");
+    const said = () => main.querySelectorAll(".run-cell").length + " rows, " + text(".headline") + " [" + text(".more") + "], polled: " + shell.shown().live +
+      ", listed again after " + shell.shown().idle + " ms";
+    equal(said(), "100 rows, None of the 100 runs listed needs a look, 0 live; the store holds more runs. [Show 100 more], polled: false, listed again after 30000 ms", "opened");
     // The oldest run fails and its status is written again: the token's page holds the other 29 and names no further page.
     runs.unshift({ ...runs.pop(), status_written_ms: 1001, incidents: { invariant: 1 } });
     drawn.length = 0;
     await main.querySelector(".more").listeners.click[0]();
-    equal(said(), "130 rows, 1 of 130 runs needs a look. [], polled: false", "after the press");
+    equal(said(), "130 rows, 1 of 130 runs needs a look. [], polled: false, listed again after 30000 ms", "after the press");
     const clear = drawn.filter((headline) => headline.startsWith("No run needs a look"));
     check(!clear.length, "a clear list was drawn on the way: " + clear.join(" | "));
     equal(new Set(Array.from(main.querySelectorAll(".run-cell"), (cell) => cell.querySelector("a").textContent)).size, 130, "runs listed once");
@@ -1403,6 +1475,7 @@ export const tests = {
     await press();
     equal(said(), "230 rows, 1 of 230 runs needs a look. []", "after the second press");
     equal(shell.shown().live, false);
+    equal(shell.shown().idle, 30000, "the wait before the runs are listed again");
   }),
 
   "the details of runs that \"Show 100 more\" added, when they arrive after a listing was refused, leave its trouble line and its count of failures": onOpenPage(async (page) => {
