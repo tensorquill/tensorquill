@@ -16871,7 +16871,9 @@
       "tests/test_unsloth_recipe.py::test_a_failed_fit_is_refused_with_how_it_ended_and_its_whole_log",
       "tests/test_unsloth_recipe.py::test_stand_in_a_break_that_takes_nothing_out_is_refused",
       "tests/test_unsloth_recipe.py::test_the_driver_refuses_a_break_while_unsloth_is_told_to_keep_its_fused_kernels",
-      "tests/test_unsloth_recipe.py::test_the_driver_stops_naming_unsloth_when_it_is_missing"
+      "tests/test_unsloth_recipe.py::test_the_driver_stops_naming_unsloth_when_it_is_missing",
+      "tests/test_provenance.py::test_comparing_runs_opened_from_evidence_files_does_not_call_their_datasets_not_configured",
+      "tests/test_provenance.py::test_setup_from_saved_evidence_says_its_step_facts_are_not_in_it_not_that_they_were_not_configured"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

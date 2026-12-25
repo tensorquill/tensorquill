@@ -694,3 +694,30 @@ def test_local_and_streamed_provenance_agree_on_the_same_two_runs(tmp_path, monk
     assert limited["provenance"]["A"]["datasets"]["reason_code"] == "read_error"
     assert "dataset" not in limited["same"]
     assert "stored parts not opened" in limited["provenance"]["A"]["datasets"]["detail"]
+
+
+_STEP_FACTS = ("datasets", "checkpoints", "resume_position", "weights_not_read", "slices")
+_STEP_FACTS_IN_CAPTURE = ("batch_plan", "loss_weighting")
+
+
+def test_setup_from_saved_evidence_says_its_step_facts_are_not_in_it_not_that_they_were_not_configured():
+    from tensorquill import evidence_provenance
+
+    summary = evidence_provenance.provenance_summary(None, source_kind="evidence")
+    facts = {**{name: summary[name] for name in _STEP_FACTS},
+             **{name: summary["capture"][name] for name in (*_STEP_FACTS_IN_CAPTURE, "pinned_flush_fallback")}}
+    assert {name: (fact["state"], fact["reason_code"]) for name, fact in facts.items()} == {
+        name: ("unavailable", "not_in_saved_evidence") for name in facts}
+    local = evidence_provenance.provenance_summary(None, source_kind="local")
+    assert local["datasets"]["reason_code"] == "not_configured"
+
+
+def test_comparing_runs_opened_from_evidence_files_does_not_call_their_datasets_not_configured(tmp_path):
+    for run in ("left", "right"):
+        local_run(tmp_path, run, evidence=True)
+    result = tq.compare_runs(str(tmp_path / "left.rank0.evidence.json"), str(tmp_path / "right.rank0.evidence.json"))
+    assert result["setup"]["not_comparable"]["dataset"] == {"A": "not_in_saved_evidence", "B": "not_in_saved_evidence"}
+    assert result["setup"]["not_comparable"]["capture.batch_plan"] == {
+        "A": "not_in_saved_evidence", "B": "not_in_saved_evidence"}
+    assert "   dataset not comparable in A (not_in_saved_evidence), B (not_in_saved_evidence)" in result["summary"]
+    assert "not_configured" not in result["summary"]

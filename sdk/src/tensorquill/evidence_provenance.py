@@ -234,7 +234,10 @@ class _LegacyConfigBudget(_manifest._ConfigBudget):
 
 def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), rank_settings=None,
                        starts_differ=None, evidence=None, rank_ends=None, unread=None, parts_closed=False) -> dict[str, Any]:
-    """Summarize a run from the supplied manifest and records, without reopening any source."""
+    """Summarize a run from the supplied manifest and records, without reopening any source.
+
+    With `source_kind` `evidence` the run was read from a saved evidence document, which holds no records: every fact
+    that only the records give reads `not_in_saved_evidence`, never `not_configured`."""
     doc = _manifest._safe_manifest(manifest) if manifest is not None else None
     missing = "manifest_missing" if doc is None else _OLDER
     doc = doc or {}
@@ -321,6 +324,10 @@ def provenance_summary(manifest, records=(), *, source_kind="local", ranks=(), r
             summary[name]["reason_code"] = "read_error"
             summary[name]["detail"] = "records unreadable" if unread else "stored parts not opened"
         summary["records_unreadable"] = sorted(unread or {})
+    elif source_kind == "evidence":
+        for name in ("datasets", "checkpoints", "resume_position", "weights_not_read", "slices", "batch_plan",
+                     "loss_weighting", "pinned_flush_fallback"):
+            summary[name]["reason_code"] = "not_in_saved_evidence"
 
     capture["batch_plan"] = summary.pop("batch_plan")
     capture["loss_weighting"] = summary.pop("loss_weighting")
