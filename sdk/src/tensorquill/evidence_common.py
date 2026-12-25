@@ -266,6 +266,9 @@ def _sanitized_copy(value: Any, own: tuple[str, ...] = ()) -> tuple[Any, dict[in
 
 
 _BATCH_KINDS = ("non_finite", "grad_spike", "activation_spike", "update_spike")
+# The kinds whose incident names its own attempt. A judge's report adds the attempt to every other rank incident.
+_ATTEMPT_KINDS = ("batch_plan_mismatch", "frozen_weights_changed", "packed_first_token_supervised", "packed_padding_supervised",
+                  "packed_position_mismatch", "reply_terminator_masked")
 _BATCH_UNAVAILABLE = "Batch attribution unavailable in this report."
 
 
@@ -320,6 +323,13 @@ def _saved_batch(batch, rank, step):
     if _batch_coverage(total, trained, digest, refs, flags) != reasons:
         return None
     return batch
+
+
+def _without_added_attempt(incident):
+    """A stored report's incident as the evidence gives it: without the `attempt` a judge's report adds."""
+    if isinstance(incident, dict) and "attempt" in incident and incident.get("kind") not in _ATTEMPT_KINDS:
+        return {k: v for k, v in incident.items() if k != "attempt"}
+    return incident
 
 
 def _checked_batch_incident(incident, rank):

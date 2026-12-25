@@ -3279,7 +3279,16 @@
     "tests/test_nf4_lora.py::test_the_representation_check_names_a_base_that_requires_a_gradient_or_holds_no_packed_storage[grad]",
     "tests/test_nf4_lora.py::test_the_representation_check_names_a_base_that_requires_a_gradient_or_holds_no_packed_storage[missing]",
     "tests/test_nf4_lora.py::test_the_representation_check_names_a_base_that_requires_a_gradient_or_holds_no_packed_storage[storage]",
-    "tests/test_nf4_lora.py::test_the_representation_is_checked_after_every_update[stand-in]"
+    "tests/test_nf4_lora.py::test_the_representation_is_checked_after_every_update[stand-in]",
+    "tests/test_report_incident_attempt.py::test_a_cross_rank_object_stored_before_the_attempt_was_named_is_made_again_once",
+    "tests/test_report_incident_attempt.py::test_a_finding_before_the_rollback_keeps_the_attempt_that_holds_its_step",
+    "tests/test_report_incident_attempt.py::test_a_finding_written_again_after_a_rollback_names_the_attempt_that_wrote_it_again",
+    "tests/test_report_incident_attempt.py::test_a_report_of_an_older_mark_is_read_as_it_is_and_made_again_once",
+    "tests/test_report_incident_attempt.py::test_an_incident_that_names_its_own_attempt_keeps_it",
+    "tests/test_report_incident_attempt.py::test_readers_of_the_evidence_leave_the_added_attempt_out",
+    "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[complete report before the attempt]",
+    "tests/test_report_incident_attempt.py::test_reports_stored_before_the_attempt_was_named_are_made_again_once[report without batches before it]",
+    "tests/test_whole_norms_judge.py::test_only_the_current_integer_revision_covers_a_complete_report[the revision before]"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",

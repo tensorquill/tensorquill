@@ -449,6 +449,7 @@ class RankJudge:
         self.newest_ts: float | None = None
         self.has_scalars = False
         self.step_attempts: dict[Any, None] = {}
+        self._attempt_steps: list[tuple[int, Any]] = []
 
     def _passes(self, first: Iterable[list[dict[str, Any]]], again: Any, verify: bool = False) -> None:
         """Judges a rank's training records given twice, chunk by chunk, in the order they were
@@ -681,6 +682,7 @@ class RankJudge:
                 self.has_scalars = True
             attempt = _ev_records._whole_attempt(record.get("attempt", 0)) or 0
             if attempt not in self.step_attempts:
+                self._attempt_steps.append((int(record["step"]), attempt))
                 self.resume_position = None
                 if "resume_position" in record:
                     self.resume_position = {**_ev_records.resume_position(record),

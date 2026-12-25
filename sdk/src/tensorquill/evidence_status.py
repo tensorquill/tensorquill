@@ -252,6 +252,7 @@ def read_server_report(
         _ev_common._checked_batch_incident({k: v for k, v in i.items() if k not in ("sentence", "proven")}, report.get("rank"))
         if isinstance(i, dict) else i for i in report["incidents"]
     ]
+    report["incidents"] = [_ev_common._without_added_attempt(i) for i in report["incidents"]]
     if f"rank={report.get('rank')}" != folder.resolve().name or str(report.get("run_id")) != folder.resolve().parent.name:
         return result("unusable", f"incidents.json is for run {report.get('run_id')!r} rank {report.get('rank')!r}, not this folder")
     if isinstance(loss := report.get("training_loss"), Mapping) and "first_non_finite" not in loss:

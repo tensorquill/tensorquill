@@ -910,6 +910,7 @@ jobs:
           pip install "torch==2.15.*" --index-url https://download.pytorch.org/whl/cpu
           # The mcp extra too: without it every test that starts the MCP server skips, and no job would run the server.
           pip install -e '.[dev,torch,flight,mcp]'
+          python -m playwright install --with-deps chromium  # the browser of the page's browser tests (tests/test_ui_browser.py)
           pip install 'moto[server]' boto3  # the S3 emulator for test_object_store_e2e.py
       - name: Choose this shard's test files
         id: shard
@@ -951,8 +952,8 @@ jobs:
           set -o pipefail
           test -x "$TENSORQUILL_SERVER_BIN"
           python -m pytest -p ci.pytest_outcomes --outcomes="$RUNNER_TEMP/outcomes.json" -ra 2>&1 | tee "$RUNNER_TEMP/server-pytest.log"
-          if grep -E '^SKIPPED.*(tensorquill-server|TENSORQUILL_SERVER_BIN|server binary|pyarrow)' "$RUNNER_TEMP/server-pytest.log"; then
-            echo "::error::the tests above were skipped for want of the server binary or pyarrow, which this job provides"
+          if grep -E '^SKIPPED.*(tensorquill-server|TENSORQUILL_SERVER_BIN|server binary|pyarrow|playwright)' "$RUNNER_TEMP/server-pytest.log"; then
+            echo "::error::the tests above were skipped for want of the server binary, pyarrow or the browser, which this job provides"
             exit 1
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

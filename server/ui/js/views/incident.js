@@ -2,7 +2,7 @@ import { apiPath, read } from "../api.js";
 import { h, on } from "../dom.js";
 import {
   bandDrawn, batchDisplay, CLASS_HEADINGS, classOf, entryLabel, fieldLabel, findIncident, incidentKeys, lastKnown, recordLabel, ribbonJudged, formatNumber, formatStep, incidentSentence, incidentSpan, isLive, locate,
-  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText,
+  locationText, moreText, noScalarSentence, partRetryDelay, plural, provenLabel, rankText, recordNumber, routeHash, routerFor, scalarRows, seriesFor, seriesQuery, stepText, unopenedAddress,
 } from "../logic.js";
 import { drawChart } from "../chart.js";
 import { routerHeatmap } from "../heatmap.js";
@@ -97,7 +97,7 @@ export async function render(target, route, ctx, again) {
     target.replaceChildren(freshness(data.summary.state, live, "", null, data.readsOn),
       h("h1", { class: "headline" }, "No incident of this run has this identity now."),
       h("p", { class: "prose soft" }, "It was ", h("span", { class: "code" }, breakable(route.key)),
-        ". The run's reports may have changed since this address was made; this page shows no other incident in its place."),
+        ". " + unopenedAddress(data.incidents, route.key).sentence),
       h("p", { class: "prose" }, h("a", { href: routeHash({ view: "run", run: route.run }) }, "The run's incidents (" + plural(data.incidents.length, "incident", "incidents") + ")")));
     ctx.read(data.readsOn);
     return;

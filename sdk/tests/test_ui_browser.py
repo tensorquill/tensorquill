@@ -1,0 +1,223 @@
+"""The page `tensorquill-server --ui` serves, in a real browser (Playwright, Chromium): an incident's address opens the
+finding it named (from the run's list, its ribbon or the address itself), after a reload, the browser's back and
+forward, a rollback that writes the same step again, and an earlier finding of the same kinds that arrives late at the
+front of the list, or the page's own sentence for why that finding is gone, and never another finding in its place.
+
+Each test starts its own `python -m tensorquill serve --records <folder> --ui` on free ports and stops it. It waits for
+what the store or the page shows, never for a time."""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+from urllib.parse import unquote
+
+import pytest
+
+from _judge_harness import HAS_BINARY, HAS_PYARROW, Served, judged
+
+sync_api = pytest.importorskip("playwright.sync_api", reason="playwright is not installed (the dev extra holds it)")
+expect = sync_api.expect
+
+pytestmark = [
+    pytest.mark.skipif(not HAS_BINARY, reason="tensorquill-server is not built"),
+    pytest.mark.skipif(not HAS_PYARROW, reason="pyarrow is not installed"),
+]
+
+RUN = "rolled-run"
+ROLLED = 12480
+FIRST, SECOND = 1766620000000, 1766620600000
+# The one upper bound of every wait in this file: the browser's launch, the server's start and its judge's intake, each
+# report the judge writes, and every action, navigation and expectation of the page. Each wait is for a state the
+# server or the page shows; the bound only says when to give up, and is long enough for a first start on a loaded machine.
+WAIT_S = 240
+# An Xid error at step 12,480: a `hardware_errors` incident, a kind whose record names no attempt of its own.
+XID = {"system": {"nvml": {"xid": [79]}}}
+
+
+@pytest.fixture(scope="session")
+def browser_type_launch_args(browser_type_launch_args):
+    return {**browser_type_launch_args, "timeout": WAIT_S * 1000}
+
+
+def _ready(served: Served, page) -> str:
+    """The page's address, once `served`'s server is up, its judge's intake is on and it has said where the page is;
+    the page's actions, navigations and expectations are bounded by WAIT_S from here."""
+    page.set_default_timeout(WAIT_S * 1000)
+    expect.set_options(timeout=WAIT_S * 1000)
+    served.wait_for(lambda: served.address is not None, "the server's start", timeout=WAIT_S)
+    served.wait_for(served.intake_on, "the judge intake to come on", timeout=WAIT_S)
+    served.wait_for(lambda: f"the page: http://{served.address}/" in served.said(), "the page's address", timeout=WAIT_S)
+    return f"http://{served.address}/"
+
+
+def _lines(attempt: int, steps: range, ts: float) -> str:
+    """One attempt's records of rank 0, with an Xid error at step 12,480."""
+    out = []
+    for at, step in enumerate(steps):
+        record = {"schema_version": 1, "run_id": RUN, "rank": 0, "attempt": attempt, "step": step, "ts": ts + at,
+                  "grad_norm": 1.0, "loss": 1.0, **(XID if step == ROLLED else {})}
+        out.append(json.dumps(record) + "\n")
+    return "".join(out)
+
+
+def _report(store: Path) -> dict:
+    return json.loads((store / "runs" / RUN / "rank=0" / "incidents.json").read_text(encoding="utf-8"))
+
+
+def _judged_attempt(store: Path, attempt: int, last: int) -> bool:
+    return judged(store, RUN, {0: last}) and _report(store).get("attempt") == attempt
+
+
+def test_an_address_of_the_first_attempt_opens_its_finding_or_says_it_was_replaced(tmp_path, page):
+    records = tmp_path / "records"
+    records.mkdir()
+    file = records / f"{RUN}.rank0.jsonl"
+    file.write_text(_lines(FIRST, range(ROLLED - 10, ROLLED + 3), 1000.0), encoding="utf-8")
+    served = Served(tmp_path, records, tmp_path / "store", "--ui", wait=False)
+    try:
+        base = _ready(served, page)
+        served.wait_for(lambda: _judged_attempt(tmp_path / "store", FIRST, ROLLED + 2), "the first attempt's report",
+                        timeout=WAIT_S)
+
+        # The run's list links the finding by its identity, which holds its attempt.
+        page.goto(base + f"#/runs/{RUN}")
+        link = page.locator("a.incident-row").first
+        expect(link).to_contain_text(re.compile("12,?480"))
+        href = link.get_attribute("href")
+        assert unquote(href).endswith(f"~attempt={FIRST}"), href
+        # The ribbon's mark is followed and lands on the finding it names; the list's link lands on the same one.
+        page.locator(".ribbon-holder a").first.click()
+        expect(page).to_have_url(base + href)
+        expect(page.locator("h1.headline")).to_contain_text(re.compile("12,?480"))
+        expect(page.locator("details.raw pre")).to_contain_text(f'"attempt": {FIRST}')
+        page.go_back()
+        page.locator("a.incident-row").first.click()
+        expect(page).to_have_url(base + href)
+        expect(page.locator("details.raw pre")).to_contain_text(f'"attempt": {FIRST}')
+        direct = page.url
+
+        # A rollback: the second attempt resumes at 12,478 and writes 12,480 again, with an Xid error again.
+        with file.open("a", encoding="utf-8") as out:
+            out.write(_lines(SECOND, range(ROLLED - 2, ROLLED + 5), 5000.0))
+        served.wait_for(lambda: _judged_attempt(tmp_path / "store", SECOND, ROLLED + 4), "the second attempt's report",
+                        timeout=WAIT_S)
+        stored = [i for i in _report(tmp_path / "store")["incidents"] if i["kind"] == "hardware_errors"]
+        assert [(i["step"], i["attempt"]) for i in stored] == [(ROLLED, SECOND)], stored
+
+        replaced = (f"It named a finding of attempt {FIRST}, which was replaced: step 12,480 of rank 0 now belongs to "
+                    f"attempt {SECOND}. This page shows no other incident in its place.")
+        page.reload()
+        expect(page.locator("h1.headline")).to_have_text("No incident of this run has this identity now.")
+        expect(page.locator("main")).to_contain_text(replaced)
+        expect(page.locator("details.raw")).to_have_count(0)
+
+        # Back to the run's list, whose link now names the second attempt; forward again to the old address.
+        page.go_back()
+        expect(page).to_have_url(re.compile(re.escape(f"#/runs/{RUN}") + "$"))
+        link = page.locator("a.incident-row").first
+        expect(link).to_have_attribute("href", re.compile(re.escape(f"~attempt%3D{SECOND}") + "$"))
+        expect(page.locator(".ribbon-holder a").first).to_have_attribute("href", link.get_attribute("href"))
+        page.go_forward()
+        assert page.url == direct
+        expect(page.locator("main")).to_contain_text(replaced)
+        expect(page.locator("details.raw")).to_have_count(0)
+
+        # The new finding opens under its own address, never under the old one.
+        page.go_back()
+        page.locator("a.incident-row").first.click()
+        expect(page.locator("details.raw pre")).to_contain_text(f'"attempt": {SECOND}')
+        page.goto(direct)
+        expect(page.locator("main")).to_contain_text(replaced)
+    finally:
+        served.stop()
+
+
+
+GROUPED = 40
+SPIKE = {"grad_norm": 1e6, "training_loss": {"name": "objective", "value": "nan", "contributions": 1}}
+
+
+def _batch_lines(rank: int, grouped: int, last: int) -> str:
+    """One attempt of `rank` with a batch on each step, and a gradient spike and a NaN loss on one update: two findings
+    of two kinds that share that update's batch, which the run's list shows as one group."""
+    out = []
+    for step in range(last + 1):
+        sample = step + 1000 * rank
+        record = {"schema_version": 1, "run_id": RUN, "rank": rank, "attempt": FIRST + rank, "step": step,
+                  "ts": 1000.0 + step, "grad_norm": 1.0, "loss": 1.0, "microbatches": 1, "step_skipped": False,
+                  "data": {"batches": 1, "train_batches": 1, "batch_hash": f"v2:{sample:016x}",
+                           "microbatches": [{"mb": 0, "ref": {"indices": [sample]}}]},
+                  **(SPIKE if step == grouped else {})}
+        out.append(json.dumps(record) + "\n")
+    return "".join(out)
+
+
+def _expand_every_group(page, count: int) -> None:
+    """Open each group of the run's list that is drawn closed, once the list shows `count` groups."""
+    groups = page.locator("details.related")
+    expect(groups).to_have_count(count)
+    for at in range(count):
+        group = groups.nth(at)
+        if group.get_attribute("open") is None:
+            group.locator("summary").click()
+        expect(group).to_have_attribute("open", "")
+
+
+def test_each_member_of_a_group_keeps_its_own_address_when_an_earlier_finding_arrives_late(tmp_path, page):
+    records = tmp_path / "records"
+    records.mkdir()
+    (records / f"{RUN}.rank0.jsonl").write_text(_batch_lines(0, GROUPED, GROUPED + 5), encoding="utf-8")
+    store = tmp_path / "store"
+    served = Served(tmp_path, records, store, "--ui", wait=False)
+    try:
+        base = _ready(served, page)
+        served.wait_for(lambda: judged(store, RUN, {0: GROUPED + 5}), "rank 0's report", timeout=WAIT_S)
+
+        # The group is expanded, and its lead and its member are each opened by their own link and show their own record.
+        page.goto(base + f"#/runs/{RUN}")
+        held = {}
+        for member in (False, True):
+            _expand_every_group(page, 1)
+            link = page.locator("details.related a.incident-row" if member else "a.incident-row").first
+            href = link.get_attribute("href")
+            link.click()
+            expect(page).to_have_url(base + href)
+            raw = page.locator("details.raw pre")
+            expect(raw).to_contain_text(f'"step": {GROUPED}')
+            kind = json.loads(raw.text_content())["kind"]
+            held[href] = kind
+            page.go_back()
+        assert sorted(held.values()) == ["grad_spike", "non_finite"], held
+
+        # Rank 1 arrives late with the same two kinds ten steps earlier: two findings of each kind, the new ones first.
+        (records / f"{RUN}.rank1.jsonl").write_text(_batch_lines(1, GROUPED - 10, GROUPED + 5), encoding="utf-8")
+        served.wait_for(lambda: judged(store, RUN, {0: GROUPED + 5, 1: GROUPED + 5}), "rank 1's report", timeout=WAIT_S)
+        page.reload()
+        expect(page.locator("details.related")).to_have_count(2)
+        expect(page.locator("a.incident-row").first).to_contain_text(re.compile(f"step {GROUPED - 10}\\b"))
+
+        # Each address held from before, refreshed, still shows its own finding of rank 0 at step 40, never a neighbour.
+        for href, kind in held.items():
+            page.goto(base + href)
+            page.reload()
+            raw = page.locator("details.raw pre")
+            expect(raw).to_contain_text(f'"kind": "{kind}"')
+            shown = json.loads(raw.text_content())
+            assert (shown["kind"], shown["rank"], shown["step"]) == (kind, 0, GROUPED), shown
+
+        # After the refresh the groups are collapsed; expanded again, each held address is still its finding's link.
+        page.goto(base + f"#/runs/{RUN}")
+        expect(page.locator("details.related")).to_have_count(2)
+        expect(page.locator("details.related[open]")).to_have_count(0)
+        for href, kind in held.items():
+            _expand_every_group(page, 2)
+            link = page.locator(f'a.incident-row[href="{href}"]')
+            expect(link).to_have_count(1)
+            link.click()
+            expect(page.locator("details.raw pre")).to_contain_text(f'"kind": "{kind}"')
+            assert json.loads(page.locator("details.raw pre").text_content())["rank"] == 0
+            page.go_back()
+    finally:
+        served.stop()

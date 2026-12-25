@@ -365,9 +365,25 @@ function addressKey(incident) {
   return [where, incident.kind, String(incident.step), ...shown].join(":");
 }
 
+function ownAttempt(incident) {
+  if (ownsBatch(incident)) return Number.isSafeInteger(incident.batch.attempt) ? incident.batch.attempt : null;
+  return Number.isSafeInteger(incident.attempt) ? incident.attempt : null;
+}
+
+function withAttempt(incident, attempt) {
+  return ownsBatch(incident) ? { ...incident, batch: { ...incident.batch, attempt } } : { ...incident, attempt };
+}
+
+// A stall or a silence is an episode of the ranks it names, each in its attempt: a rank that starts again is in another one.
+function episode(incident) {
+  const ranks = Array.isArray(incident.ranks) ? incident.ranks : [];
+  return [...new Set(ranks.filter((rank) => rank && Number.isSafeInteger(rank.rank) && Number.isSafeInteger(rank.attempt))
+    .map((rank) => rank.rank + "@" + rank.attempt))].sort();
+}
+
 function ownParts(incident) {
   const parts = [];
-  if (ownsBatch(incident) && Number.isSafeInteger(incident.batch.attempt)) parts.push("attempt=" + incident.batch.attempt);
+  if (ownAttempt(incident) !== null) parts.push("attempt=" + ownAttempt(incident));
   for (const key of ["collective", "launch", "source"]) {
     if (typeof incident[key] === "number" || typeof incident[key] === "string") parts.push(key + "=" + incident[key]);
   }
@@ -382,22 +398,78 @@ function ownParts(incident) {
 }
 
 export function incidentKey(incident) {
-  const own = LIVENESS_KINDS.includes(incident.kind) ? [] : ownParts(incident);
+  const ranks = LIVENESS_KINDS.includes(incident.kind) ? episode(incident) : [];
+  const own = LIVENESS_KINDS.includes(incident.kind) ? (ranks.length ? ["ranks=" + ranks.join(",")] : []) : ownParts(incident);
   return own.length ? addressKey(incident) + "~" + own.join(":") : addressKey(incident);
+}
+
+// The same episode: every rank the address named is still in it, in the attempt it named.
+function sameEpisode(incident, key) {
+  const lead = addressKey(incident) + "~ranks=";
+  if (!LIVENESS_KINDS.includes(incident.kind) || !key.startsWith(lead)) return false;
+  const now = new Set(episode(incident));
+  return key.slice(lead.length).split(",").every((pair) => now.has(pair));
 }
 
 export function incidentKeys(incidents) {
   return incidents.map(incidentKey);
 }
 
+// The address an incident had before its attempt was part of its identity: before Dec 10, 2026, with no part after `~`;
+// before Dec 25, 2026, without the attempt of an incident that does not own its batch.
+function legacyMatches(incidents, key) {
+  const named = [];
+  incidents.forEach((incident, at) => {
+    const dated = !ownsBatch(incident) && ownAttempt(incident) !== null;
+    if (!ownsBatch(incident) && (addressKey(incident) === key || (dated && incidentKey({ ...incident, attempt: undefined }) === key))) named.push(at);
+  });
+  return named;
+}
+
+// An incident is found by its identity, never by its place in the list. An address made before that identity held the
+// attempt opens the one incident that has it now and nothing when several do; after a rollback that one can be the
+// incident written again at the same step, since nothing in such an address tells the attempt it was made for.
 export function findIncident(incidents, key) {
   const exact = incidents.findIndex((incident) => !impreciseBatchKey(incident) && incidentKey(incident) === key);
   if (exact >= 0 || /~\d+$/.test(key)) return exact;
-  const named = [];
-  incidents.forEach((incident, at) => {
-    if (!ownsBatch(incident) && addressKey(incident) === key) named.push(at);
-  });
+  const episodes = incidents.findIndex((incident) => sameEpisode(incident, key));
+  if (episodes >= 0) return episodes;
+  const named = legacyMatches(incidents, key);
   return named.length === 1 ? named[0] : -1;
+}
+
+// Why an address opens no incident (`findIncident` gave -1), in a sentence: `replaced` when the finding it named was of an attempt
+// that a later one replaced at the same step, `ambiguous` when it names a place in an earlier list or several incidents, else `gone`.
+export function unopenedAddress(incidents, key) {
+  const none = " This page shows no other incident in its place.";
+  if (/~\d+$/.test(key)) {
+    return { reason: "ambiguous", sentence: "The address ends in a place in an earlier list of incidents, not in an incident's identity, so it names none of them." + none };
+  }
+  const named = legacyMatches(incidents, key);
+  if (named.length > 1) {
+    return { reason: "ambiguous", sentence: "The address was made before incidents carried their own identity, and " + formatStep(named.length) +
+      " incidents have it now, so it names none of them." + none };
+  }
+  for (const [, given] of key.matchAll(/attempt=(\d+)/g)) {
+    const was = Number(given);
+    const now = incidents.find((incident) => ownAttempt(incident) !== null && ownAttempt(incident) !== was && !impreciseBatchKey(incident) &&
+      incidentKey(withAttempt(incident, was)) === key);
+    if (now) {
+      return { reason: "replaced", sentence: "It named a finding of attempt " + was + ", which was replaced: step " + formatStep(now.step) +
+        " of rank " + now.rank + " now belongs to attempt " + ownAttempt(now) + "." + none };
+    }
+  }
+  for (const incident of incidents) {
+    const lead = addressKey(incident) + "~ranks=";
+    if (!LIVENESS_KINDS.includes(incident.kind) || !key.startsWith(lead)) continue;
+    const now = new Map(episode(incident).map((pair) => pair.split("@")));
+    const moved = key.slice(lead.length).split(",").map((pair) => pair.split("@")).find(([rank, was]) => now.has(rank) && now.get(rank) !== was);
+    if (moved) {
+      return { reason: "replaced", sentence: "It named the " + (incident.kind === "job_stalled" ? "stall" : "silence") + " of rank " + moved[0] + " in attempt " + moved[1] +
+        ". That episode has ended: rank " + moved[0] + " is now in attempt " + now.get(moved[0]) + "." + none };
+    }
+  }
+  return { reason: "gone", sentence: "The run's reports may have changed since this address was made; this page shows no other incident in its place." };
 }
 
 // Missing references can limit a whole-update hash's explanation without limiting its scope.

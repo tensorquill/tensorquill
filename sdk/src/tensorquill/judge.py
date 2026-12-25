@@ -20,12 +20,17 @@ and sizes and `top_k`, `superseded_rows`, one rank's own `replica`, `memory` in 
 values a report cannot carry as they are: a NaN or an infinity is `null` (as in the Rust report), a string
 with a lone surrogate has U+FFFD in its place, and an integer too large for a double is `null`.
 
+The report a judge sends also gives each rank incident whose kind names no attempt the `attempt` whose records hold
+its step (`_with_attempts`), so that a reader can tell a finding of a rolled-back attempt from the one written again at
+the same step; readers of the evidence leave it out too (`evidence_common._without_added_attempt`).
+
 This module imports only the standard library and the package's core at its top; pyarrow is imported where
 a part is read, and `serve` says which extra to install when it is missing.
 """
 
 from __future__ import annotations
 
+import bisect
 import copy
 import fnmatch
 import hashlib
@@ -104,7 +109,7 @@ BUILD_HINT = (f"cargo build --release --manifest-path server/Cargo.toml and set 
 PROTOCOL = 8
 # Reserve two values per revision. The second tells a report sent without its batches to fit the receiver's cap
 # from a report that lost them later. A change in judgment must advance both marks together.
-_JUDGE_REVISION = 1
+_JUDGE_REVISION = 3
 _WITHOUT_BATCHES = _JUDGE_REVISION + 1
 _PROTOCOL_TIMEOUT = 10.0
 _answers: dict[tuple[str, int, int, str], tuple[int, str] | str] = {}
@@ -608,6 +613,22 @@ def _bounded_report(made: Mapping[str, Any], cap: int) -> tuple[dict[str, Any], 
         else:
             hi = mid - 1
     return best_doc, best_body, total - len(best_doc["incidents"])
+
+
+def _with_attempts(report: dict[str, Any], starts: Iterable[tuple[int, Any]]) -> dict[str, Any]:
+    """The report with `attempt` on each rank incident whose kind names none (`_ATTEMPT_KINDS` do): the attempt whose
+    records hold the incident's step. `starts` gives the first step judged of each attempt, in step order, as the judge
+    met them; after a rollback the later attempt holds every step from its first on. An incident without a whole
+    `step`, or before the first start, is left without one. `read_server_report` takes the key out again."""
+    starts = list(starts)
+    firsts = [step for step, _ in starts]
+    for incident in report.get("incidents") or ():
+        step = incident.get("step") if isinstance(incident, dict) else None
+        if (type(step) is not int or "attempt" in incident or incident.get("kind") in _ev_common._ATTEMPT_KINDS
+                or (at := bisect.bisect_right(firsts, step)) == 0):
+            continue
+        incident["attempt"] = starts[at - 1][1]
+    return report
 
 
 def _report_revision(report: Mapping[str, Any]) -> int:
@@ -1868,6 +1889,7 @@ class Judge:
             return None
         made = report_from_evidence(judge.evidence() if state.end is None else judge._evidence(state.end), attempt=newest[0], last_step=newest[1], steps=judge.count,
                                     rebuilds=state.rebuilds, moe_flagged=judge.moe_flagged())
+        _with_attempts(made, getattr(judge, "_attempt_steps", ()))
         checks = {item.get("check") for item in made["not_checked"]}
         made["not_checked"].extend(dict(item) for item in _SERVER_NOT_CHECKED if item["check"] not in checks)
         return made

@@ -22,6 +22,7 @@ import pytest
 import tensorquill
 from tensorquill import activation_compare as ac
 from tensorquill import evidence as ev
+from tensorquill import evidence_common
 from tensorquill import kind_support
 from tensorquill.data_checks import _hashed_steps, _ranks_compared, detect_duplicate_batches
 from tensorquill.identity import MalformedRecordError, is_scalar_record
@@ -156,6 +157,11 @@ def _rank_differences(served: Served, run: str, rank: int, file: Path) -> list[s
     if proven != expected or None in proven:
         found.append(f"{run} rank {rank} GET .../report proven {proven}")
     bare = [{k: v for k, v in i.items() if k not in ("sentence", "proven")} for i in stored["incidents"]]
+    # And its `attempt`, the attempt whose records hold its step, which a reader of the evidence leaves out.
+    attempts = [i.get("attempt") for i in stored["incidents"] if type(i.get("step")) is int]
+    if not all(type(attempt) is int for attempt in attempts):
+        found.append(f"{run} rank {rank} GET .../report attempts {attempts}")
+    bare = [evidence_common._without_added_attempt(i) for i in bare]
     found += differences(ev.json_safe(own), _nulled(bare), f"{run} rank {rank} GET .../report incidents")
     # GET .../incidents: the first incident of each kind, with its sentence as stored.
     code, listed = served.get(f"/v1/runs/{run}/incidents")
@@ -476,8 +482,8 @@ def test_a_finished_run_judged_after_it_settled_is_read_once_and_not_again(tmp_p
             assert (len(reads) > 0) == bool(stale), (stale, reads)
         finally:
             assert served.stop() == 0, served.said()
-    assert [report["judge_revision"] for report in right] == [1, 1]
-    assert json.loads(status_file.read_text(encoding="utf-8"))["replica"]["made_with"]["judge_revision"] == 1
+    assert [report["judge_revision"] for report in right] == [tensorquill.judge._JUDGE_REVISION] * 2
+    assert json.loads(status_file.read_text(encoding="utf-8"))["replica"]["made_with"]["judge_revision"] == tensorquill.judge._JUDGE_REVISION
 
 
 def _tolerance_differences(served: Served, files: list[Path], tolerance: float) -> list[str]:

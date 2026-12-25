@@ -33,7 +33,7 @@ Repository = "https://github.com/tensorquill/tensorquill"
 
 [project.optional-dependencies]
 torch = ["torch>=2.6"]
-dev = ["pytest", "ruff==0.17.8", "hypothesis==6.178.0", "markdown-it-py==4.3.0", "linkify-it-py==2.2.3"]
+dev = ["pytest", "ruff==0.17.8", "hypothesis==6.178.0", "markdown-it-py==4.3.0", "linkify-it-py==2.2.3", "pytest-playwright==0.10.0", "playwright==1.66.1"]
 lightning = ["lightning>=2.4"]
 huggingface = ["transformers>=4.46", "accelerate>=1.0"]
 flight = ["pyarrow>=17"]

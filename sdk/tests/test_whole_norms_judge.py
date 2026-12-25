@@ -259,8 +259,8 @@ def test_what_a_judge_of_another_revision_left_is_made_again_once_from_the_same_
     assert store.restart() == (list(dict.fromkeys([*stale, OBJECT])), store.parts)
     assert {name: store.read(name) for name in right} == right
     assert store.restart() == ([], [])
-    assert [right[name].get("judge_revision") for name in REPORTS] == [1, 1]
-    assert right[OBJECT]["replica"]["made_with"].get("judge_revision") == 1
+    assert [right[name].get("judge_revision") for name in REPORTS] == [jd._JUDGE_REVISION] * 2
+    assert right[OBJECT]["replica"]["made_with"].get("judge_revision") == jd._JUDGE_REVISION
 
 
 def test_an_older_judges_match_over_two_attempts_becomes_what_build_evidence_says_of_the_rows(tmp_path, monkeypatch):
@@ -308,7 +308,7 @@ def test_a_report_that_a_lower_cap_leaves_without_its_batch_is_made_again_once(t
     assert store.restart(refuse=refuse) == ([REPORTS[0], OBJECT], store.parts)
     made = store.read(REPORTS[0])
     assert hit(made) == {key: value for key, value in hit(right).items() if key != "batch" or not lower}
-    assert made["judge_revision"] == (2 if lower else 1)
+    assert made["judge_revision"] == (jd._WITHOUT_BATCHES if lower else jd._JUDGE_REVISION)
     assert lower or made == right
     assert ev.read_server_report(store.file(REPORTS[0]).parent)["state"] == "current"
     assert store.restart(refuse=refuse) == ([], [])
@@ -357,7 +357,8 @@ def test_a_report_before_the_one_held_starts_the_rank_over_only_where_no_part_is
     assert store.restart(refuse=refuse) == ([], [])
 
 
-@pytest.mark.parametrize("marker", [True, 1.0, 2, 0], ids=["boolean", "float", "trimmed but complete", "old"])
+@pytest.mark.parametrize("marker", [True, float(jd._JUDGE_REVISION), jd._WITHOUT_BATCHES, 0, jd._JUDGE_REVISION - 2],
+                         ids=["boolean", "float", "trimmed but complete", "old", "the revision before"])
 def test_only_the_current_integer_revision_covers_a_complete_report(tmp_path, monkeypatch, marker):
     store = Store(tmp_path, monkeypatch, [dict(row(10, **BAD), run_id="r")])
     store.restart()
@@ -373,7 +374,7 @@ def test_a_cross_rank_revision_is_an_integer_even_when_a_float_is_close(tmp_path
     store = Store(tmp_path, monkeypatch, [*_resumed(0), *_resumed(1)])
     store.restart()
     old = store.read(OBJECT)
-    old["replica"]["made_with"]["judge_revision"] = 1.0
+    old["replica"]["made_with"]["judge_revision"] = float(jd._JUDGE_REVISION)
     store.write(OBJECT, old)
     assert store.restart() == ([OBJECT], store.parts)
     assert type(store.read(OBJECT)["replica"]["made_with"]["judge_revision"]) is int

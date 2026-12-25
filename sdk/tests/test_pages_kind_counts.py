@@ -64,18 +64,18 @@ def test_a_rendered_count_line_adds_up_to_every_kind_the_code_has(rendered):
     assert warming and all(int(needed) == ev.RECORDS_NEEDED[kind] for kind, _, needed in warming), rendered[0]
 
 
-@pytest.mark.parametrize("page", STATING)
-def test_a_page_states_the_number_of_kinds_a_rendered_line_does(page, rendered):
-    stated = STATED.findall((SDK / page).read_text(encoding="utf-8"))
+@pytest.mark.parametrize("doc", STATING)
+def test_a_page_states_the_number_of_kinds_a_rendered_line_does(doc, rendered):
+    stated = STATED.findall((SDK / doc).read_text(encoding="utf-8"))
     every = {number for number, from_steps in stated if not from_steps}
     from_steps = {number for number, from_steps in stated if from_steps}
-    assert every == {rendered[2]} and from_steps <= {str(len(ev.SERVER_KINDS))}, (page, stated)
+    assert every == {rendered[2]} and from_steps <= {str(len(ev.SERVER_KINDS))}, (doc, stated)
 
 
-@pytest.mark.parametrize("page", QUOTING)
-def test_a_count_line_a_page_quotes_adds_up_as_a_rendered_one_does(page, rendered):
-    quoted = list(COUNT_LINE.finditer((SDK / page).read_text(encoding="utf-8")))
-    assert quoted, page
+@pytest.mark.parametrize("doc", QUOTING)
+def test_a_count_line_a_page_quotes_adds_up_as_a_rendered_one_does(doc, rendered):
+    quoted = list(COUNT_LINE.finditer((SDK / doc).read_text(encoding="utf-8")))
+    assert quoted, doc
     for line in quoted:
         assert parts(line) == parts(rendered), line[0]
         for kind, seen, needed in WARMING.findall(line[0]):
