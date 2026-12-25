@@ -120,6 +120,17 @@ KEY_SHAPES = {
 }
 
 
+@pytest.mark.parametrize("token", [
+    "hf_oauth_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd",
+    "hf_oauth__refresh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+    "hf_Ab-CdEfGhIjKlMnOpQrStUvWxYz012345",
+])
+def test_a_token_with_a_separator_behind_hf_is_replaced(token):
+    for text in (token, f"--token {token}", f"the hub was read with {token} at step 3"):
+        assert manifest.sanitize_text(text) == CREDENTIAL
+        assert _safe(text, ()) == CREDENTIAL
+
+
 @pytest.mark.parametrize("name", [
     "hf_vision_text_dual_encoder.vision_model",
     "hf_hub_download_timeout",
@@ -128,8 +139,18 @@ KEY_SHAPES = {
     "hf_roberta_large_mnli_3epochs",
     "hf_model_v2_checkpoint_1000",
     "hf_ViT_base_patch16_224",
+    "The gradient norm of hf_vision_text_dual_encoder.vision_model rose at step 3.",
 ])
-def test_a_name_with_a_separator_behind_hf_is_no_key(name):
+def test_a_name_shaped_like_a_key_behind_hf_is_replaced_too(name):
+    """The limit of the rule: a key issued with a separator cannot be told from a name, so a module or a run
+    named with 17 or more letters, digits, `_` and `-` behind `hf_` is replaced."""
+    assert manifest.sanitize_text(name) == CREDENTIAL
+    assert manifest.find_manifest({"name": name})["name"] == CREDENTIAL
+    assert _safe(name, ()) == CREDENTIAL
+
+
+@pytest.mark.parametrize("name", ["hf_hub_cache", "hf_token_path", "hf_model.encoder.layers.0", "sk-learn", "sk-learn.metrics"])
+def test_a_short_run_behind_hf_or_sk_is_kept(name):
     assert manifest.sanitize_text(name) == name
     assert manifest.find_manifest({"name": name})["name"] == name
     assert _safe(name, ()) == name
@@ -179,7 +200,7 @@ def test_every_shape_of_a_key_behind_sk_and_a_token_behind_hf_is_replaced():
             lambda: "-".join(draw.choice(words) for _ in range(draw.randint(4, 6))).ljust(17, "x"),
         ])(),
         "hf_": lambda: draw.choice([lambda: run(low + capitals, 34), lambda: run(low + capitals + digits, 34),
-                                    lambda: run(low, 34)])(),
+                                    lambda: run(low, 34), lambda: run(base64, 34)])(),
     }
     for prefix, body in shapes.items():
         for _ in range(300):

@@ -64,12 +64,11 @@ fn secret(key: &str) -> bool {
     false
 }
 
-// A token of the `hf_` maker is `hf_` and letters and digits with no separator, so `hf_` begins a key only with 17
-// or more of them unbroken directly behind it; `sk-` begins one with 17 or more letters, digits, `_` and `-`.
+// `hf_` or `sk-` and 17 or more letters, digits, `_` and `-` is read as a key. A name of that shape (a module or a
+// run named so) is replaced too: a key chosen by hand or issued with a separator cannot be told from a name.
 static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
-        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|hf_[A-Za-z0-9]{17,}|sk-[A-Za-z0-9_-]{17,}",
-        r"|(?:AKIA|ASIA)[A-Z0-9]{16}",
+        r"(?:^|[^A-Za-z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[A-Za-z0-9_-]{17,}|(?:AKIA|ASIA)[A-Z0-9]{16}",
         r"|AIza[A-Za-z0-9_-]{35}|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----",
         r"|(?:^|[^a-zA-Z0-9_-])eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}",
         r"|(?i:\b(?:Bearer|Basic)\s+\S+)"
@@ -611,7 +610,26 @@ mod tests {
     }
 
     #[test]
-    fn a_name_with_a_separator_behind_hf_is_no_key() {
+    fn a_token_with_a_separator_behind_hf_is_replaced() {
+        for token in [
+            "hf_oauth_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd",
+            "hf_oauth__refresh_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789",
+            "hf_Ab-CdEfGhIjKlMnOpQrStUvWxYz012345",
+        ] {
+            for value in [
+                token.to_string(),
+                format!("--token {token}"),
+                format!("the hub was read with {token} at step 3"),
+            ] {
+                assert_eq!(clean(&value), CREDENTIAL, "{value}");
+            }
+        }
+    }
+
+    /// The limit of the rule: a key issued with a separator cannot be told from a name, so a module or a run
+    /// named with 17 or more letters, digits, `_` and `-` behind `hf_` is replaced.
+    #[test]
+    fn a_name_shaped_like_a_key_behind_hf_is_replaced_too() {
         for value in [
             "hf_vision_text_dual_encoder.vision_model",
             "hf_hub_download_timeout",
@@ -621,6 +639,20 @@ mod tests {
             "hf_model_v2_checkpoint_1000",
             "hf_ViT_base_patch16_224",
             "The gradient norm of hf_vision_text_dual_encoder.vision_model rose at step 3.",
+        ] {
+            assert_eq!(clean(value), CREDENTIAL, "{value}");
+        }
+    }
+
+    #[test]
+    fn a_short_run_behind_hf_or_sk_is_kept() {
+        for value in [
+            "hf_hub_cache",
+            "hf_token_path",
+            "hf_model.encoder.layers.0",
+            "sk-learn",
+            "sk-learn.metrics",
+            "The gradient norm of hf_model.encoder.layers.0 rose at step 3.",
         ] {
             assert_eq!(clean(value), value);
         }
@@ -664,7 +696,8 @@ mod tests {
     fn every_real_key_shape_is_still_replaced() {
         const LETTERS_AND_DIGITS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
         const WITH_SEPARATORS: &[u8] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-";
-        let shapes: [(&str, &[u8], u64, u64); 5] = [
+        let shapes: [(&str, &[u8], u64, u64); 6] = [
+            ("hf_", WITH_SEPARATORS, 34, 34),
             ("sk-", LETTERS_AND_DIGITS, 48, 48),
             ("sk-proj-", WITH_SEPARATORS, 100, 160),
             ("sk-ant-api03-", WITH_SEPARATORS, 93, 93),

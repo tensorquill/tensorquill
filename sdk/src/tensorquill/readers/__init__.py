@@ -9,10 +9,10 @@ import re
 
 
 # Credential formats are recognized by their text alone, regardless of the active tracker.
-# A token of the `hf_` maker is `hf_` and letters and digits with no separator, so `hf_` begins a key only with
-# 17 or more of them unbroken directly behind it; `sk-` begins one with 17 or more letters, digits, `_` and `-`.
+# `hf_` or `sk-` and 17 or more letters, digits, `_` and `-` is read as a key. A name of that shape (a module or
+# a run named so) is replaced too: a key chosen by hand or issued with a separator cannot be told from a name.
 _CREDENTIAL_TOKEN = re.compile(
-    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|hf_[a-zA-Z0-9]{17,}|sk-[a-zA-Z0-9_-]{17,}"
+    r"(?<![a-zA-Z0-9])(?:gh[pousr]_|github_pat_|(?:hf_|sk-)[a-zA-Z0-9_-]{17,}"
     r"|(?:AKIA|ASIA)[A-Z0-9]{16}|AIza[\w-]{35}"
     r"|xox[baprs]-|glpat-|wandb_[a-zA-Z0-9_-]{20,})|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"
     r"|(?<![\w-])eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}|(?i:\b(?:Bearer|Basic)\s+\S+)"
