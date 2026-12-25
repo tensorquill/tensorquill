@@ -3749,7 +3749,8 @@
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[no-plan-no-loss]",
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[whole-loss]",
     "tests/test_olmo_core_callback.py::test_olmo_plan_uses_post_transform_splits[whole-no-loss]",
-    "tests/test_olmo_core_callback.py::test_olmo_core_keeps_checkpoint_folders_private_like_the_plain_loop"
+    "tests/test_olmo_core_callback.py::test_olmo_core_keeps_checkpoint_folders_private_like_the_plain_loop",
+    "tests/test_plain_loop_makes_the_olmo_core_callbacks_calls.py::test_saves_handed_over_only_after_the_last_update_are_all_on_its_record_none_lost"
   ],
   "server": [
     "tests/test_gradient_readers.py::test_the_server_keeps_gradient_reader_names",

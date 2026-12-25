@@ -704,20 +704,23 @@ def test_a_remote_missing_or_unreadable_folder_is_recorded_as_text_and_nothing_i
     assert marks[1]["load"]["folder"] == target
 
 
-def test_saves_handed_over_from_another_thread_land_on_the_step_they_followed_and_none_is_lost(tmp_path):
+def _handed_saves_run(tmp_path, *, held_until=None):
     """A save thread calls `checkpoint_files(folder, after_step=n)` for a save after every third update, two updates
     after it was made, while the training thread goes on stepping and flushing every fourth; the save after the last
-    update comes before `close()`, and one more after `close()`. Every save before `close()` is on a record, on
-    the step it followed while that step is in memory, else on a later one, always with its own `after_step`; none is
-    written twice, nothing raises, nothing is said, and the one after `close()` is dropped."""
+    update comes before `close()`, and one more after `close()`. With `held_until`, the save thread hands nothing
+    over until the training thread has ended that update, as one that falls behind on a loaded machine does. Returns
+    the step records, what was said, and what the save thread raised."""
     import queue
     import threading
 
     folder = tmp_path / "ckpt"
-    handed, errors, session = queue.Queue(), [], None
+    handed, errors, session, go = queue.Queue(), [], None, threading.Event()
+    if held_until is None:
+        go.set()
 
     def saver():
         try:
+            go.wait()
             while (step := handed.get()) is not None:
                 (folder / f"step{step}").mkdir(parents=True)
                 session.checkpoint_files(folder / f"step{step}", after_step=step, record_folder=True)
@@ -725,7 +728,7 @@ def test_saves_handed_over_from_another_thread_land_on_the_step_they_followed_an
         except BaseException as error:  # noqa: BLE001
             errors.append(repr(error))
 
-    thread = threading.Thread(target=saver)
+    thread = threading.Thread(target=saver, daemon=True)
 
     def calls(given, step):
         nonlocal session
@@ -736,19 +739,50 @@ def test_saves_handed_over_from_another_thread_land_on_the_step_they_followed_an
             handed.put(step - 2)
         if step == 40:
             handed.put(40)
+        if step == held_until:
+            go.set()
+        if step == 40:
             handed.join()
 
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
         steps = _checkpointing_run(tmp_path / "records", calls, steps=40, every=4)
     handed.put(41)
     handed.put(None)
     thread.join(10)
-    assert errors == []
-    saves = [(r["step"], r["checkpoint"]["save"]) for r in steps if "save" in r.get("checkpoint", {})]
+    return steps, [str(w.message) for w in caught if "TensorQuill" in str(w.message)], errors
+
+
+def test_saves_handed_over_from_another_thread_land_on_the_step_they_followed_and_none_is_lost(tmp_path):
+    """The save thread of `_handed_saves_run`, as fast as the machine lets it be. Every save before `close()` is on
+    a record, on the step it followed while that step is in memory, else on a later one, always with its own
+    `after_step`; none is written twice, nothing raises, nothing is said, and the one after `close()` is dropped.
+    Promised whatever the threads' timing: each save handed over before `close()` is on exactly one record, as its
+    `save` or under `more_saves`, so the test reads both."""
+    steps, said, errors = _handed_saves_run(tmp_path)
+    assert errors == [] and said == []
+    assert [r["step"] for r in steps] == list(range(1, 41))
+    saves = [(r["step"], save) for r in steps for save in [r.get("checkpoint", {}).get("save"),
+                                                           *r.get("checkpoint", {}).get("more_saves", [])] if save]
     assert sorted(save["after_step"] for _, save in saves) == [*range(3, 39, 3), 40]
     for at, save in saves:
-        assert at >= save["after_step"] and save["folder"] == str(folder / f"step{save['after_step']}")
+        assert at >= save["after_step"] and save["folder"] == str(tmp_path / "ckpt" / f"step{save['after_step']}")
+    assert steps[-1]["checkpoint"]["save"]["after_step"] == 40
+
+
+def test_saves_handed_over_only_after_the_last_update_are_all_on_its_record_none_lost(tmp_path):
+    """The save thread hands nothing over until the training thread has ended update 40, the last, and then every
+    save before `close()`: no step a save followed but 40 is in memory, and the one record in memory carries the
+    save after 40, so the others, which find no record free, go on it under `more_saves`, oldest first, each with its
+    own `after_step` and folder, at `close()`. Nothing is lost or said."""
+    steps, said, errors = _handed_saves_run(tmp_path, held_until=40)
+    assert errors == [] and said == []
+    assert [r["step"] for r in steps] == list(range(1, 41))
+    assert [r["step"] for r in steps if "checkpoint" in r] == [40]
+    checkpoint = steps[-1]["checkpoint"]
+    assert checkpoint["save"]["after_step"] == 40
+    assert [(save["after_step"], save["folder"]) for save in checkpoint["more_saves"]] == [
+        (n, str(tmp_path / "ckpt" / f"step{n}")) for n in range(3, 39, 3)]
 
 
 def test_two_saves_after_the_last_step_with_one_step_in_memory_are_both_on_it(tmp_path):
@@ -973,10 +1007,11 @@ def test_saves_handed_over_from_another_thread_under_python_w_error_lose_nothing
     """Under `python -W error`: a save thread records a save after every third update, two updates late, while the
     training thread steps and flushes every fourth; then the saves after updates 39 and 40, after the last update,
     and one after `close()`. Nothing raises on either thread. Every save up to update 36 is on a record, on or after
-    the step it followed, none twice, and the save after 40 on update 40's; the one after 39, which finds no record
-    free, is on update 40's too, under `more_saves`, placed there by the `flush()` that follows. One more save handed
-    over after that flush finds no step in memory at `close()`: it is left out with the one warning, which `-W error`
-    turns into a line on stderr, and `close()` still writes the end file."""
+    the step it followed, none twice, as its `save` or under `more_saves` (which depends on how far the save thread
+    fell behind, so the test reads both), and the save after 40 on update 40's; the one after 39, which finds no
+    record free, is on update 40's too, under `more_saves`, placed there by the `flush()` that follows. One more save
+    handed over after that flush finds no step in memory at `close()`: it is left out with the one warning, which
+    `-W error` turns into a line on stderr, and `close()` still writes the end file."""
     import os
     import subprocess
     import sys
@@ -992,11 +1027,12 @@ def test_saves_handed_over_from_another_thread_under_python_w_error_lose_nothing
     assert json.loads(done.stdout.splitlines()[-1])["errors"] == []
     rows = [json.loads(line) for line in (tmp_path / "saves.rank0.jsonl").read_text().splitlines()]
     assert [r["step"] for r in rows] == list(range(1, 41))
-    saves = [(r["step"], r["checkpoint"]["save"]) for r in rows if "save" in r.get("checkpoint", {})]
-    assert sorted(save["after_step"] for _, save in saves) == [*range(3, 37, 3), 40]
+    saves = [(r["step"], save) for r in rows for save in [r.get("checkpoint", {}).get("save"),
+                                                          *r.get("checkpoint", {}).get("more_saves", [])] if save]
+    assert sorted(save["after_step"] for _, save in saves) == [*range(3, 37, 3), 39, 40]
     for at, save in saves:
         assert at >= save["after_step"] and save["folder"] == f"{tmp_path}/ckpt/step{save['after_step']}"
-    assert (40, 40) in [(at, save["after_step"]) for at, save in saves]
-    assert [save["after_step"] for save in rows[-1]["checkpoint"]["more_saves"]] == [39]
+    assert rows[-1]["checkpoint"]["save"]["after_step"] == 40
+    assert 39 in [save["after_step"] for save in rows[-1]["checkpoint"]["more_saves"]]
     assert "after steps 41" in done.stderr and done.stderr.count("were left out of the records") == 1
     assert json.loads((tmp_path / "saves.rank0.end.json").read_text())["outcome"] == "closed"
