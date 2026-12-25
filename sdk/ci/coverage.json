@@ -17030,7 +17030,16 @@
       "tests/test_guidance_data_resume.py::test_a_stall_that_mixes_no_batch_with_the_same_batch_says_how_many_records_did_each",
       "tests/test_guidance_data_resume.py::test_counts_by_reason_that_do_not_add_up_to_the_run_are_not_said",
       "tests/test_judge_report.py::test_a_stall_gives_the_summary_line_and_the_judges_sentence_true_of_each_of_its_records",
-      "tests/test_judge_report.py::test_a_stall_whose_counts_by_reason_do_not_add_up_to_its_run_reads_as_its_one_reason"
+      "tests/test_judge_report.py::test_a_stall_whose_counts_by_reason_do_not_add_up_to_its_run_reads_as_its_one_reason",
+      "tests/test_traincheck_names_listed_once.py::test_a_name_of_which_one_kept_violation_gives_no_occurrences_reads_at_least_the_others",
+      "tests/test_traincheck_names_listed_once.py::test_a_name_whose_violations_give_two_relations_gives_both",
+      "tests/test_traincheck_names_listed_once.py::test_a_relation_not_given_beside_a_given_one_reads_not_recorded_as_one_alone_does",
+      "tests/test_traincheck_names_listed_once.py::test_the_guidance_gives_a_first_name_listed_once_as_its_one_violation_gives_it",
+      "tests/test_traincheck_names_listed_once.py::test_the_guidance_gives_a_name_in_two_traces_with_its_occurrences_in_both_and_at_least_where_the_list_is_cut",
+      "tests/test_traincheck_names_listed_once.py::test_the_guidance_gives_a_name_in_two_traces_with_its_occurrences_summed_from_its_first_step_to_its_last",
+      "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[a_later_violation_of_the_first_name_not_kept]",
+      "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[a_name_in_two_traces]",
+      "tests/test_traincheck_names_listed_once.py::test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike[the_same_five_names_in_two_traces]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

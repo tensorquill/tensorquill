@@ -159,8 +159,8 @@ def test_two_summaries_that_list_one_name_once_each_read_at_least_one(tmp_path):
     assert ("TrainCheck's summaries of 2 traces list at least 1 violated invariant" + COUNTED_ONCE
             + ", the first at its step 4: a (steps 4-10)" + ITERATIONS) in text, text
     assert observed == (f"TrainCheck's summaries at {first}, {second} list at least 1 violated invariant(s)"
-                        + COUNTED_ONCE + "; the first listed is a (APIContainRelation), 1 time(s), from its step 4"
-                        " to its step 4."), observed
+                        + COUNTED_ONCE + "; the first listed is a (APIContainRelation), 2 time(s), from its step 4"
+                        " to its step 10."), observed
 
 
 def test_two_summaries_where_one_lists_a_name_twice_read_at_least_two(tmp_path):
@@ -173,8 +173,8 @@ def test_two_summaries_where_one_lists_a_name_twice_read_at_least_two(tmp_path):
     assert ("TrainCheck's summaries of 2 traces list at least 2 violated invariants" + COUNTED_ONCE
             + ", the first at its step 4: a (steps 4-12); and at least 1 more" + ITERATIONS) in text, text
     assert observed == (f"TrainCheck's summaries at {first}, {second} list at least 2 violated invariant(s)"
-                        + COUNTED_ONCE + "; the first listed is a (APIContainRelation), 1 time(s), from its step 4"
-                        " to its step 4."), observed
+                        + COUNTED_ONCE + "; the first listed is a (APIContainRelation), 3 time(s), from its step 4"
+                        " to its step 12."), observed
 
 
 def test_over_several_traces_a_name_counts_as_often_as_one_trace_lists_it(tmp_path):

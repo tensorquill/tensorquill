@@ -139,3 +139,106 @@ def test_the_count_fact_says_at_least_where_the_summary_line_and_the_observed_li
     assert fact == {"label": label, "value": 2, "source_field": "distinct_invariants_violated"}
     assert ("at least 2" in _line(evidence)) is at_least
     assert ("at least 2" in observed["summary"]) is at_least
+
+
+# The guidance's summary names the first name of the line and gives what the incident's violations of that name give
+# together: their occurrences summed, from the earliest of their first steps to the latest of their last steps.
+OBSERVED = ("TrainCheck's summaries at {files} list at least {count} violated invariant(s) (an invariant named in"
+            " several traces is counted once); the first listed is {name} (APIContainRelation), {times} time(s), from"
+            " its step {first} to its step {last}.")
+
+
+def _seen(name: str, first: int, last: int, times: int) -> dict:
+    return {"display_name": name, "relation_type": "APIContainRelation", "first_step": first, "last_step": last,
+            "occurrences": times}
+
+
+def _observed(evidence: dict) -> str:
+    return _guidance(evidence)["observed"]["summary"]
+
+
+def _files(evidence: dict) -> str:
+    return ", ".join(evidence["incidents"][0]["source"])
+
+
+def test_the_guidance_gives_a_name_in_two_traces_with_its_occurrences_in_both_and_at_least_where_the_list_is_cut(
+        tmp_path):
+    """Two traces that each list x0 to x4 once: ten entries, the most the incident keeps, so a violation of x0 it does
+    not keep may add to its occurrences and steps."""
+    times, first = 1, 3
+    evidence = _traces(tmp_path / "results", _named(first, 5), _named(first, 5))
+    assert _observed(evidence) == OBSERVED.format(files=_files(evidence), count=5, name="x0",
+                                                  times=f"at least {2 * times}", first=first, last=first) + KEPT[1:] + ".", \
+        _observed(evidence)
+
+
+def test_the_guidance_gives_a_name_in_two_traces_with_its_occurrences_summed_from_its_first_step_to_its_last(tmp_path):
+    a_first, b_first = _seen("a", 3, 4, 2), _seen("a", 6, 8, 5)
+    evidence = _traces(tmp_path / "results", [a_first, _seen("b", 5, 5, 1)], [b_first])
+    assert _observed(evidence) == OBSERVED.format(
+        files=_files(evidence), count=2, name="a", times=a_first["occurrences"] + b_first["occurrences"],
+        first=a_first["first_step"], last=b_first["last_step"]), _observed(evidence)
+
+
+def test_the_guidance_gives_a_first_name_listed_once_as_its_one_violation_gives_it(tmp_path):
+    only = _seen("x0", 2, 6, 4)
+    evidence = _traces(tmp_path / "results", [only, _seen("y0", 7, 7, 1)], [_seen("y0", 8, 9, 2)])
+    assert _observed(evidence) == OBSERVED.format(
+        files=_files(evidence), count=2, name="x0", times=only["occurrences"], first=only["first_step"],
+        last=only["last_step"]), _observed(evidence)
+
+
+NAME_CASES = {
+    "the_same_five_names_in_two_traces": lambda: [_named(3, 5), _named(3, 5)],
+    "a_name_in_two_traces": lambda: [[_seen("a", 3, 4, 2), _seen("b", 5, 5, 1)], [_seen("a", 6, 8, 5)]],
+    "a_later_violation_of_the_first_name_not_kept": lambda: [[_seen("a", 1, 1, 1), _seen("b", 2, 2, 1)]] * 5
+    + [[_seen("c", 1, 1, 1), _seen("a", 30, 31, 3)]],
+}
+
+
+@pytest.mark.parametrize("case", list(NAME_CASES))
+def test_the_line_the_count_fact_and_the_guidance_give_the_first_name_alike(tmp_path, case):
+    evidence = _traces(tmp_path / "results", *NAME_CASES[case]())
+    line, observed = _line(evidence), _guidance(evidence)["observed"]
+    [fact] = [f for f in observed["facts"] if f["source_field"] == "distinct_invariants_violated"]
+    head, said = line.split(": ", 1)[1], observed["summary"].split("; the first listed is ", 1)[1]
+    name, steps = head.split(" (steps ", 1)[0], head.split(" (steps ", 1)[1].split(")", 1)[0]
+    assert said.startswith(name + " (")
+    assert f"from its step {steps.replace('-', ' to its step ')}." in said
+    assert fact["label"].endswith(", at least") and "list at least" in line and "list at least" in observed["summary"]
+    assert (KEPT[2:] in line) is (KEPT[2:] in observed["summary"])
+
+
+def _sentence(evidence: dict, name: str, relation: str, times: str, first: int, last: int) -> str:
+    return (f"TrainCheck's summaries at {_files(evidence)} list at least 1 violated invariant(s) (an invariant named in"
+            f" several traces is counted once); the first listed is {name} ({relation}), {times} time(s), from its"
+            f" step {first} to its step {last}.")
+
+
+def test_a_relation_not_given_beside_a_given_one_reads_not_recorded_as_one_alone_does(tmp_path):
+    """The first trace's summary leaves relation_type out."""
+    left_out = {key: value for key, value in _seen("a", 3, 4, 2).items() if key != "relation_type"}
+    given = _seen("a", 5, 6, 1)
+    evidence = _traces(tmp_path / "results", [left_out], [given])
+    assert _observed(evidence) == _sentence(
+        evidence, "a", f"not recorded, {given['relation_type']}", left_out["occurrences"] + given["occurrences"],
+        left_out["first_step"], given["last_step"]), _observed(evidence)
+    alone = _traces(tmp_path / "alone", [left_out], [{**left_out, "first_step": 5, "last_step": 6}])
+    assert _observed(alone) == _sentence(alone, "a", "not recorded", 2 * left_out["occurrences"], 3, 6), _observed(alone)
+
+
+def test_a_name_of_which_one_kept_violation_gives_no_occurrences_reads_at_least_the_others(tmp_path):
+    """Both violations are kept, so the list is whole; the second gives no count."""
+    counted = _seen("a", 2, 4, 3)
+    uncounted = {**_seen("a", 5, 6, 0), "occurrences": None}
+    evidence = _traces(tmp_path / "results", [counted], [uncounted])
+    assert _observed(evidence) == _sentence(evidence, "a", counted["relation_type"],
+                                            f"at least {counted['occurrences']}", counted["first_step"],
+                                            uncounted["last_step"]), _observed(evidence)
+
+
+def test_a_name_whose_violations_give_two_relations_gives_both(tmp_path):
+    first, second = _seen("a", 3, 3, 1), {**_seen("a", 4, 4, 1), "relation_type": "EventContain"}
+    evidence = _traces(tmp_path / "results", [first], [second])
+    assert _observed(evidence) == _sentence(evidence, "a", f"{first['relation_type']}, {second['relation_type']}", 2,
+                                            first["first_step"], second["last_step"]), _observed(evidence)

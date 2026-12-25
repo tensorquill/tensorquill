@@ -149,5 +149,42 @@ def _from_several(incident: Mapping[str, Any]) -> bool:
 def _lists_every_violation(incident: Mapping[str, Any]) -> bool:
     """Whether the incident's `violations` hold every violation its summaries list: fewer than `SHOWN`, so the list
     was not cut, and none fewer than its count, which no summary this reader takes can give."""
+    listed, count = incident.get("violations"), incident.get("distinct_invariants_violated")
+    return isinstance(listed, list) and len(listed) < SHOWN and _whole(count) and count <= len(listed)
+
+
+def _whole(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+_STEPS_KEPT = ("The steps given are those of the violations the incident keeps; a violation it does not keep may be"
+               " earlier or later")
+
+
+def _names(incident: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Each name the incident's `violations` carry, once, in the order first listed, with what the violations of that
+    name the incident keeps give together: `first_step`, the earliest; `last_step`, the latest; `occurrences`, their
+    sum, or None where none gives one; `every_count`, whether each gives one; `relation_type`, the one they give, or
+    the list of each they give. The incident summary's line and the guidance's summary give a name from this alone.
+    Where the incident does not keep every violation (`_lists_every_violation`), one it does not keep may add to each.
+    A violation that is not an object or has no name of text is passed over, and a step or a count that is not an
+    integer is read as not given."""
+    named: dict[str, list[Mapping[str, Any]]] = {}
     listed = incident.get("violations")
-    return isinstance(listed, list) and len(listed) < SHOWN and incident["distinct_invariants_violated"] <= len(listed)
+    for entry in listed if isinstance(listed, list) else ():
+        if isinstance(entry, Mapping) and isinstance(entry.get("display_name"), str):
+            named.setdefault(entry["display_name"], []).append(entry)
+    out = []
+    for name, entries in named.items():
+        firsts = [v["first_step"] for v in entries if _whole(v.get("first_step"))]
+        lasts = [v["last_step"] for v in entries if _whole(v.get("last_step"))]
+        counts = [v["occurrences"] for v in entries if _whole(v.get("occurrences"))]
+        relations: list[Any] = []
+        for v in entries:
+            if v.get("relation_type") not in relations:
+                relations.append(v.get("relation_type"))
+        out.append({"display_name": name, "first_step": min(firsts, default=None),
+                    "last_step": max(lasts, default=None), "occurrences": sum(counts) if counts else None,
+                    "every_count": len(counts) == len(entries),
+                    "relation_type": relations[0] if len(relations) == 1 else relations})
+    return out

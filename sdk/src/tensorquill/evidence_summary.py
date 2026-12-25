@@ -712,20 +712,14 @@ def _describe(incident: Mapping[str, Any]) -> str | None:
         files = incident.get("source")
         several = _invariants._from_several(incident)
         if several:
-            named: dict[str, list[Mapping[str, Any]]] = {}
-            for v in incident["violations"]:
-                named.setdefault(v["display_name"], []).append(v)
-            parts = []
-            for name, listed in list(named.items())[:3]:
-                firsts = [v["first_step"] for v in listed if v.get("first_step") is not None]
-                lasts = [v["last_step"] for v in listed if v.get("last_step") is not None]
-                parts.append(name + (f" (steps {min(firsts)}-{max(lasts, default=None)})" if firsts else ""))
+            parts = [f"{n['display_name']}" + (f" (steps {n['first_step']}-{n['last_step']})"
+                                                 if n["first_step"] is not None else "")
+                     for n in _invariants._names(incident)[:3]]
             names = "; ".join(parts)
             more = incident["distinct_invariants_violated"] - len(parts)
             tail = f"; and at least {more} more" if more > 0 else ""
             if not _invariants._lists_every_violation(incident):
-                tail += (". The steps given are those of the violations the incident keeps; a violation it does not keep"
-                         " may be earlier or later")
+                tail += ". " + _invariants._STEPS_KEPT
         else:
             shown = incident["violations"][:3]
             names = "; ".join(
