@@ -22,12 +22,13 @@ the judge are in `test_whole_norms_label.py` and `test_whole_norms_judge.py`:
 
 from __future__ import annotations
 
+import json
 import math
 
 import pytest
 
 from tensorquill import evidence as ev
-from tensorquill import evidence_whole
+from tensorquill import evidence_whole, mcp_server
 
 LAUNCH = "a" * 32
 LATER = "b" * 32
@@ -213,6 +214,95 @@ def test_records_written_before_the_label_are_read_as_today_and_not_combined_wit
     found = ev.whole_series(mixed)
     assert [(e["why"], e["ranks"], e["first_step"], e["last_step"]) for e in found["not_checked"]] == [
         ("not_labelled", [1], 0, 1)]
+
+
+def test_a_rank_whose_records_carry_no_label_is_named_as_not_labelled_at_each_step_and_never_as_of_another_start(
+        tmp_path):
+    """Rank 1 wrote steps 0 to 2 with no slice label: its records are of no other start, so each step's entry says it
+    is not labelled, as the run's entry for it does, and no step is combined; the judge's block says the group has no
+    whole value, as the series does. A rank that labelled another start keeps that reason."""
+    records = two_ranks()
+    records[1][0].pop("slices")
+    words = ("rank 1's records carry no slice label: written before TensorQuill labelled slices, or nothing was"
+             " sharded in its attempts, so none of them is combined with this start's (launch aaaaaaaa)")
+    found = ev.whole_series(records)
+    assert [(e["step"], e["not_checked"]) for e in found["steps"]] == [
+        (step, [{"check": "whole_norms", "why": "not_labelled", "ranks": [1], "step": step, "group": [0, 1],
+                 "reason": words}]) for step in range(3)]
+    assert all(e["groups"] == [{"ranks": [0, 1], "params": {}}] for e in found["steps"])
+    assert [(e["why"], e["ranks"], e["attempt"]) for e in found["not_checked"]] == [("not_labelled", [1], 101)]
+    block = ev.newest_whole(held(records))
+    assert block["groups"] == [{"ranks": [0, 1], "step": None, "params": {}}]
+    assert [(e["why"], e["ranks"], e.get("step")) for e in block["not_checked"]] == [
+        ("not_labelled", [1], 2), ("not_labelled", [1], None)]
+    assert block["not_checked"][0]["reason"] == words
+    assert evidence_whole.whole_lines({"whole_norms": block})[0] == (
+        "Whole norms (ranks 0, 1, slices combined): none yet; each rank's own norms are over its slices")
+    for rank, rows in records.items():
+        (tmp_path / f"r.rank{rank}.jsonl").write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    series = mcp_server.get_series(mcp_server.Source(tmp_path), {"name": "w", "whole": True})
+    assert series["groups"] == []
+    assert [(n["why"], n["ranks"], n.get("step")) for n in series["not_checked"]] == [
+        ("not_labelled", [1], None), *(("not_labelled", [1], step) for step in range(3))]
+    # A rank whose first attempt has no label and whose second is labelled under a later start is, in the first
+    # start, of another start.
+    records = two_ranks(steps=range(4))
+    later = two_ranks(steps=range(2, 4), launch=LATER)[1]
+    for row in later:
+        row["attempt"] = 900
+    records[1] = records[1][:2] + later
+    records[1][0].pop("slices")
+    found = ev.whole_series(records, ended=(0, 1))
+    first = [e for e in found["steps"] if e["launch"] == LAUNCH]
+    assert [(e["step"], [(n["why"], n["ranks"]) for n in e["not_checked"]]) for e in first] == [
+        (step, [("other_launch", [1])]) for step in range(4)]
+    assert [(e["why"], e["ranks"], e["attempt"]) for e in found["not_checked"]] == [("not_labelled", [1], 101)]
+
+
+HELD_OUT_WORDS = {
+    "not_labelled": "rank 1's records carry no slice label: written before TensorQuill labelled slices, or nothing was"
+                    " sharded in its attempts, so none of them is combined with this start's (launch aaaaaaaa)",
+    "label_not_read": "the store's reader could not read extra_json, where the slice label travels, on some of rank 1's"
+                      " records and found no label on the others, so none of them is combined with this start's"
+                      " (launch aaaaaaaa)",
+    "launch_unknown": "rank 1's records label its slices with no launch, so they cannot be shown to be of this start"
+                      " (launch aaaaaaaa) and none of them is combined with it",
+}
+
+
+@pytest.mark.parametrize("why", sorted(HELD_OUT_WORDS))
+def test_a_rank_kept_out_of_every_start_is_named_at_each_step_with_its_own_reason_in_the_block_and_the_series(
+        monkeypatch, why):
+    """Rank 1's records carry no label, a label the store's reader could not read, or a label with no launch: at each
+    step it is named with the reason the run's entry gives it, never as of another start, and the judge's block and
+    the whole series say the same."""
+    from tensorquill import mcp_series
+    from tensorquill.flight_rows import COLUMNS_NOT_READ, ColumnsNotRead
+
+    records = two_ranks()
+    if why == "launch_unknown":
+        records[1][0]["slices"]["launch"] = None
+    else:
+        records[1][0].pop("slices")
+    if why == "label_not_read":
+        records[1][0][COLUMNS_NOT_READ] = ColumnsNotRead(extra_json="the text is not JSON")
+    found = ev.whole_series(records)
+    step_entries = [n for e in found["steps"] for n in e["not_checked"]]
+    assert [(n["why"], n["ranks"], n["step"], n["reason"]) for n in step_entries] == [
+        (why, [1], step, HELD_OUT_WORDS[why]) for step in range(3)]
+    assert [(e["why"], e["ranks"]) for e in found["not_checked"]] == [(why, [1])]
+    block = ev.newest_whole(held(records))
+    assert block["groups"] == [{"ranks": [0, 1], "step": None, "params": {}}]
+    assert block["not_checked"] == [step_entries[-1], *found["not_checked"]]
+
+    class Store:
+        def locate(self):
+            return "store", "/a/run/folder", None
+
+    monkeypatch.setattr(evidence_whole, "whole_norms", lambda path: found)
+    series = mcp_series.get_series(Store(), {"name": "w", "whole": True})
+    assert series["groups"] == [] and series["not_checked"] == [*found["not_checked"], *step_entries]
+    assert all(n["why"] != "other_launch" for n in [*series["not_checked"], *block["not_checked"]])
 
 
 def test_a_parameter_the_label_does_not_combine_is_named_with_its_reason_and_keeps_the_total_out():

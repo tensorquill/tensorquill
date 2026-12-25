@@ -8,9 +8,11 @@ Pure functions over records: `combine_step` (one step), `whole_series` (every st
 readers of records: `whole_norms` over a store's run folder, MCP's `get_series` with `whole`), `RankSlices` and
 `newest_whole` (what the judge keeps of a rank between looks, and the block it puts under `replica.whole_norms` in
 the run's cross-rank object), `fold_whole` and `whole_lines` (the all-ranks view, which opens no part). Nothing is
-combined from fewer ranks than the label names: a rank missing, behind, stopped, of another start, or whose
-gradient was not read leaves the value under the block's `not_checked` with the ranks named, never a value made of
-the ranks that are there.
+combined from fewer ranks than the label names: a rank missing, behind, stopped, of another start, not labelled,
+labelled with no launch or with a label that could not be read, or whose gradient was not read leaves the value under the block's `not_checked` with the ranks named, never a value made
+of the ranks that are there. A slice norm that is not finite is a value: the whole is then not finite, given as the
+sink writes such a value ("nan" when a slice is NaN, otherwise "inf"), and each rank's value as it recorded it, so
+nothing returned holds a float that strict JSON refuses.
 
 Of the evidence modules it imports `evidence_records` and `evidence_status`. It must not import `evidence`, nor
 a module after it in the order `evidence.py`'s docstring gives.
@@ -50,9 +52,37 @@ LAYOUT_NOT_READ_WORDS = "its layout could not be read"
 
 
 def _number(value: Any) -> float | None:
+    """A number as a float; an integer too large for one as the infinity of its sign, as a float parser reads 1e400."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        return float(value)
+    except OverflowError:
+        return math.inf if value > 0 else -math.inf
+
+
+def _recorded(value: Any) -> float | str | None:
+    """A recorded norm: a finite number as a float, and a NaN or an infinity as the string the sink writes for it
+    ("nan", "inf", "-inf"), whether the record holds that string, the float or an integer too large for a float
+    (`_number`); None for anything else (no value)."""
+    if isinstance(value, str):
+        return value if value in ("nan", "inf", "-inf") else None
+    number = _number(value)
+    if number is None or math.isfinite(number):
+        return number
+    return "nan" if math.isnan(number) else ("inf" if number > 0 else "-inf")
+
+
+def _not_finite(values: Iterable[Any]) -> str | None:
+    """Of recorded norms (`_recorded`), "nan" when one is NaN, else "inf" when one is infinite, else None."""
+    found = {value for value in values if isinstance(value, str)}
+    return ("nan" if "nan" in found else "inf") if found else None
+
+
+def _root(squares: float) -> float | str:
+    """The root of a sum of squares, "inf" where the sum passed the largest float."""
+    root = math.sqrt(squares)
+    return root if math.isfinite(root) else "inf"
 
 
 def _count(value: Any) -> int | None:
@@ -119,15 +149,17 @@ def _ranks_said(ranks: Iterable[int]) -> str:
     return ("rank " if len(ranks) == 1 else "ranks ") + ", ".join(map(str, ranks))
 
 
-def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[float | None, dict[str, float], list[int], bool]:
+def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[float | str | None, dict[str, float | str],
+                                                                       list[int], bool]:
     """The whole value of one parameter from each rank's slice value: (whole, by_rank, ranks unread, any read).
-    An empty slice (no element) counts 0 whether or not a value was recorded for it."""
-    by_rank: dict[str, float] = {}
+    An empty slice (no element) counts 0 whether or not a value was recorded for it. A slice value that is not finite
+    is a value (`_recorded`): the whole is then "nan" or "inf" (`_not_finite`)."""
+    by_rank: dict[str, float | str] = {}
     unread: list[int] = []
     read = False
     squares = 0.0
     for rank in sorted(locals_):
-        value = _number(values.get(rank))
+        value = _recorded(values.get(rank))
         if value is None:
             if locals_[rank] == 0:
                 by_rank[str(rank)] = 0.0
@@ -136,10 +168,11 @@ def _combine(values: Mapping[int, Any], locals_: Mapping[int, int]) -> tuple[flo
             continue
         read = read or locals_[rank] > 0
         by_rank[str(rank)] = value
-        squares += value * value
+        if not isinstance(value, str):
+            squares += value * value
     if unread:
         return None, by_rank, unread, read
-    return math.sqrt(squares), by_rank, [], read
+    return _not_finite(by_rank.values()) or _root(squares), by_rank, [], read
 
 
 def _weights_refused(row: Mapping[str, Any], params: Mapping[str, Any], group: tuple[int, ...]) -> set[str]:
@@ -152,8 +185,8 @@ def _weights_refused(row: Mapping[str, Any], params: Mapping[str, Any], group: t
 
 
 def _weights_read(row: Mapping[str, Any]) -> bool:
-    """Whether the rank's weight check read a norm (an empty slice's is 0)."""
-    return any(_number(norm) is not None for norm in row.get("weight_norms", {}).values())
+    """Whether the rank's weight check read a norm (an empty slice's is 0; a NaN is a norm read)."""
+    return any(_recorded(norm) is not None for norm in row.get("weight_norms", {}).values())
 
 
 def combine_step(
@@ -168,10 +201,11 @@ def combine_step(
     label of each one's attempt in `labels`. A shard group is the ranks a parameter's label names; for each group,
     a parameter's whole value is made only when every rank of the group recorded the step, every rank's label
     agrees on the group and the whole element count, the slices' counts add up to it, and every rank with a
-    non-empty slice recorded a value. The group's total is the root of the sum of its parameters' whole values'
-    squares, with each parameter the labels do not name (one that is not sharded) taken once, from the group's
-    lowest rank. `missing(rank)` says why a rank of a group has no record of the step: `(why, reason, more)`. The
-    weight slices a rank refused are listed also where another rank of the group is missing."""
+    non-empty slice recorded a value, one that is not finite among them (`_combine`). The group's total is the root
+    of the sum of its parameters' whole values' squares, with each parameter the labels do not name (one that is not
+    sharded) taken once, from the group's lowest rank. `missing(rank)` says why a rank of a group has no record of the
+    step: `(why, reason, more)`. The weight slices a rank refused are listed also where another rank of the group is
+    missing."""
     out: dict[str, Any] = {"step": step, "launch": launch, "groups": [], "not_checked": []}
     entries = out["not_checked"]
     groups: dict[tuple[int, ...], set[str]] = {}
@@ -223,7 +257,7 @@ def combine_step(
         any_grads = any(isinstance(rows[rank].get("grad_norms"), Mapping) for rank in group)
         unread: dict[int, set[str]] = {}
         no_gradient: set[str] = set()
-        combined: dict[str, float] = {}
+        combined: dict[str, float | str] = {}
         weighed = [rank for rank in group
                    if isinstance(rows[rank].get("weight_norms"), Mapping) or rows[rank].get("weights_not_read")]
         for name, counts in locals_.items():
@@ -231,7 +265,7 @@ def combine_step(
             if any_grads:
                 values = {rank: (rows[rank].get("grad_norms") or {}).get(name) for rank in group}
                 value, by_rank, missed, read = _combine(values, counts)
-                if missed and not read and all(_number(v) is None for v in values.values()):
+                if missed and not read and all(_recorded(v) is None for v in values.values()):
                     no_gradient.add(name)
                 elif missed:
                     for rank in missed:
@@ -259,7 +293,7 @@ def combine_step(
                 + (" these parameters (its record says they were not read)" if missed & said else " these parameters")
                 + ", so their whole gradient norms and the total are not combined", step=step, parameters=missed,
                 group=list(group)))
-        if not any_grads and all(_number(rows[rank].get("grad_norm")) is None for rank in group):
+        if not any_grads and all(_recorded(rows[rank].get("grad_norm")) is None for rank in group):
             continue
         total = _group_total(group, rows, labels, names, combined, unread, bad_count)
         if isinstance(total, dict):
@@ -270,10 +304,13 @@ def combine_step(
 
 
 def _group_total(group: tuple[int, ...], rows: Mapping[int, Mapping[str, Any]], labels: Mapping[int, Mapping[str, Any]],
-                 names: list[str], combined: Mapping[str, float], unread: Mapping[int, Any],
+                 names: list[str], combined: Mapping[str, float | str], unread: Mapping[int, Any],
                  bad_count: list[str]) -> dict[str, Any] | str | None:
-    """The group's whole total gradient norm, or why it is not made (None: no rank of the group has one)."""
-    totals = {rank: _number(rows[rank].get("grad_norm")) for rank in group}
+    """The group's whole total gradient norm, or why it is not made (None: no rank of the group has one). A value that
+    is not finite among those it is made of makes it "nan" or "inf", as `_combine` does. An unsharded parameter is
+    counted once, from one rank: another rank's own value for it that is not finite shows in that rank's total under
+    `by_rank` and leaves the whole total as it is."""
+    totals = {rank: _recorded(rows[rank].get("grad_norm")) for rank in group}
     if all(value is None for value in totals.values()) and not combined:
         return None
     without = [rank for rank in group if totals[rank] is not None and not isinstance(rows[rank].get("grad_norms"), Mapping)]
@@ -289,16 +326,18 @@ def _group_total(group: tuple[int, ...], rows: Mapping[int, Mapping[str, Any]], 
         return "the whole total needs every parameter's whole value, and some are not combined at this step"
     lowest = min(group)
     sharded = set(names)
-    own = {name: _number(value) for name, value in (rows[lowest].get("grad_norms") or {}).items() if name not in sharded}
+    own = {name: _recorded(value) for name, value in (rows[lowest].get("grad_norms") or {}).items() if name not in sharded}
     if any(value is None for value in own.values()):
         return f"rank {lowest} recorded a gradient norm that is not a number for a parameter that is not sharded"
-    squares = sum(value * value for value in combined.values()) + sum(v * v for v in own.values())  # type: ignore[operator]
-    return {"whole": math.sqrt(squares), "by_rank": {str(rank): totals[rank] for rank in group}, "slice": True,
+    marker = _not_finite([*combined.values(), *own.values()])
+    whole = marker or _root(sum(value * value for value in combined.values())  # type: ignore[operator]
+                            + sum(v * v for v in own.values()))  # type: ignore[operator]
+    return {"whole": whole, "by_rank": {str(rank): totals[rank] for rank in group}, "slice": True,
             **({"unsharded_from_rank": lowest} if own else {})}
 
 
-MISSING_WHYS = ("no_records", "capture_stopped", "not_yet", "no_record", "other_launch", "rank_not_global", "not_read",
-                "rank_collision", "other_run_id")
+MISSING_WHYS = ("no_records", "capture_stopped", "not_yet", "no_record", "other_launch", "not_labelled",
+                "label_not_read", "launch_unknown", "rank_not_global", "not_read", "rank_collision", "other_run_id")
 """The entries that say a rank of a group has no record of the step: the group has no whole value then."""
 
 
@@ -329,6 +368,18 @@ def _rank_data(records: list[dict[str, Any]]) -> tuple[dict[Any, dict[str, Any] 
     return labels, [_slim(r) for r in _ev_records.resolve_attempts(records)]
 
 
+_KEPT_OUT_WORDS = {
+    "not_labelled": "rank {rank}'s records carry no slice label: written before TensorQuill labelled slices, or nothing"
+                    " was sharded in its attempts, so none of them is combined with this start's ({launch})",
+    "label_not_read": "the store's reader could not read extra_json, where the slice label travels, on some of rank"
+                      " {rank}'s records and found no label on the others, so none of them is combined with this"
+                      " start's ({launch})",
+    "launch_unknown": "rank {rank}'s records label its slices with no launch, so they cannot be shown to be of this"
+                      " start ({launch}) and none of them is combined with it",
+}
+"""What a step's entry says of a rank none of whose records is of a start (the reason of its newest such attempt)."""
+
+
 def _launch_said(launch: Any) -> str:
     return f"launch {launch[:8]}" if isinstance(launch, str) else "an unknown launch"
 
@@ -348,6 +399,7 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
     not_global: dict[tuple[Any, int], dict[Any, Any]] = {}
     labelled: dict[tuple[Any, int], dict[str, Any]] = {}
     run_entries: list[dict[str, Any]] = [_entry(why, [rank], reason) for rank, (why, reason) in sorted(held_out.items())]
+    kept_out: dict[int, str] = {}
     not_combined: dict[str, str] = {}
     for rank in sorted(data):
         labels, rows = data[rank]
@@ -358,9 +410,12 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
         unlabelled: dict[Any, list[int]] = {}
         unknown: dict[Any, list[int]] = {}
         unread_label: set[Any] = set()
+        newest: Any = None
         for row in rows:
             attempt = row["attempt"]
             found = labels.get(attempt)
+            if found is None or found["launch"] is None:
+                newest = attempt
             if found is None:
                 held = unlabelled.setdefault(attempt, [row["step"], row["step"]])
                 held[0], held[1] = min(held[0], row["step"]), max(held[1], row["step"])
@@ -396,6 +451,10 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
                                       f" to {last}) carry no slice label: written before TensorQuill labelled slices,"
                                       " or nothing was sharded in that attempt, so they are not combined",
                                       first_step=first, last_step=last, attempt=attempt))
+        if newest is not None and not any(label is not None and label["launch"] is not None
+                                          for label in labels.values()):
+            kept_out[rank] = ("launch_unknown" if newest in unknown else "label_not_read" if newest in unread_label
+                              else "not_labelled")
         for attempt, (first, last) in unknown.items():
             run_entries.append(_entry("launch_unknown", [rank], f"rank {rank}'s attempt {attempt} (steps {first} to"
                                       f" {last}) recorded no launch, so its slices cannot be shown to be of the same"
@@ -432,6 +491,9 @@ def _series(data: Mapping[int, tuple[Mapping[Any, Any], list[dict[str, Any]]]], 
             if isinstance(stop, int) and step >= stop:
                 return ("capture_stopped", f"rank {rank}'s capture stopped before step {stop}, so from that step on"
                         " the slices it holds are missing", {"from_step": stop})
+            if rank not in held and rank in kept_out:
+                return (kept_out[rank], _KEPT_OUT_WORDS[kept_out[rank]].format(rank=rank, launch=_launch_said(launch)),
+                        {})
             if rank not in held:
                 return ("other_launch", f"rank {rank} has no record of this start ({_launch_said(launch)}): its records"
                         " are of another start, which is never combined with this one", {})
@@ -763,8 +825,9 @@ def fold_whole(evidence: dict[str, Any], status: Mapping[str, Any] | None) -> No
 
 
 def _norm(value: Any) -> str:
-    number = _number(value)
-    return f"{number:.6g}" if number is not None else "not a number"
+    """A whole value in words: six significant digits, the sink's string for one that is not finite."""
+    found = _recorded(value)
+    return found if isinstance(found, str) else f"{found:.6g}" if found is not None else "not a number"
 
 
 def whole_lines(evidence: Mapping[str, Any]) -> list[str]:

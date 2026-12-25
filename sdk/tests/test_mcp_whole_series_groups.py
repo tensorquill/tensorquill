@@ -181,11 +181,13 @@ def test_one_ranks_own_values_of_a_folder_of_records_files_come_from_its_own_fil
 
 # --- Lookup calls ----------------------------------------------------------------------------------------------
 
-def test_every_lookup_call_of_a_whole_reply_read_as_given_shows_its_groups_extremum(tmp_path):
-    """Three groups over 300 steps, each with its own maximum and minimum (and the third a slice that is not a
-    number at step 40). With max_points 1 each group shows its first extremum and lists the others; every call,
-    made as given, answers every group over its window, and the group the extremum is of shows that step."""
-    marks = {(0, 250): 7.0, (0, 30): 0.5, (1, 120): 6.0, (1, 299): 0.25, (2, 40): float("nan"), (2, 80): 5.0,
+@pytest.mark.parametrize("nan", ["nan", float("nan")], ids=["as-the-sink-writes-it", "a-float"])
+def test_every_lookup_call_of_a_whole_reply_read_as_given_shows_its_groups_extremum(tmp_path, nan):
+    """Three groups over 300 steps, each with its own maximum and minimum (and the third a slice that is NaN at step
+    40, as the sink writes it, "nan", or as a float a record written by hand can hold). With max_points 1 each group
+    shows its first extremum and lists the others; every call, made as given, answers every group over its window,
+    and the group the extremum is of shows that step."""
+    marks = {(0, 250): 7.0, (0, 30): 0.5, (1, 120): 6.0, (1, 299): 0.25, (2, 40): nan, (2, 80): 5.0,
              (2, 81): 0.125}
     built = records(range(300), [(0, 1), (2, 3), (4, 5)], lambda g, r, s: marks.get((g, s), 1.0))
     source = mcp_server.Source(folder(tmp_path / "run", built))
