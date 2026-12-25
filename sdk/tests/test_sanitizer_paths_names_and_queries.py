@@ -101,6 +101,12 @@ def test_a_remote_address_a_port_or_a_time_before_a_home_folder_is_kept(text):
     "ckpt?sig=abc123",
     "ckpt?SIG=abc123",
     "obj?x-goog-signature=0a1b2c3d",
+    "acct.blob.core.windows.net/c/b.pt?sv=2022-11-02&amp;sr=b&amp;sig=Zm9vYmFy%3D",
+    "bucket.oss-cn-hangzhou.aliyuncs.com/k?x-oss-signature=deadbeef",
+    "b.cos.ap-guangzhou.myqcloud.com/k?q-sign-algorithm=sha1&q-signature=deadbeef",
+    "h/k ?sv=1&sig=abc",
+    "name?X-OSS-Signature=deadbeef",
+    "k?sv=1&AMP;Sig=abc",
 ])
 def test_a_signature_in_a_query_with_no_scheme_is_replaced(text):
     assert manifest.sanitize_text(text) == "<redacted:credential>"
@@ -119,6 +125,11 @@ def test_a_signature_in_a_query_with_no_scheme_is_replaced(text):
     "loss?lr=0.1",
     "ckpt?sig=",
     "ckpt?signatures=abc",
+    "a &amp;sig=abc",
+    "R&amp;D sig=0.5",
+    "x&amp;sigma=0.5",
+    "lr=0.1&amp;sign=1",
+    "h/k ?sig=abc",
 ])
 def test_a_signature_named_outside_a_query_and_a_plain_query_are_kept(text):
     assert manifest.sanitize_text(text) == text
@@ -127,6 +138,41 @@ def test_a_signature_named_outside_a_query_and_a_plain_query_are_kept(text):
 def test_a_config_key_named_signature_is_kept():
     config = {"signature": "abcdef", "sig": 0.5}
     assert manifest.find_manifest({"config": config})["config"] == config
+
+
+@pytest.mark.parametrize("text", [
+    "-I/home/alice/include",
+    "-L/home/alice/lib -ltorch",
+    "CFLAGS=-I/home/alice/include",
+    "-I/gpfs/home/alice/include",
+    "gcc -O2 -I/home/alice/include x.c",
+    "-o/tmp/out",
+])
+def test_a_private_path_glued_behind_a_flag_is_replaced(text):
+    assert manifest.sanitize_text(text) == PRIVATE_PATH
+    assert manifest.find_manifest({"name": text})["name"] == PRIVATE_PATH
+
+
+@pytest.mark.parametrize("text", [
+    "eval-A/home/loss",
+    "run-b/data/x",
+    "top-k/tmp/acc",
+    "./gpfs/home/alice/x",
+    "outputs/data/run1",
+    "-lr/1e-3",
+    "--lr/decay",
+    "-I",
+    "-isystem/home/alice/include",
+    "--sysroot/opt/alice",
+    "python train.py --train/opt/lr=0.1 --seed 3",
+    "--train/data/num_workers=4",
+    "--eval/data/batch_size 32",
+    "-train/data/x",
+    "--opt/lr=0.1",
+    "--logs/eval/private/accuracy",
+])
+def test_a_hyphen_inside_a_word_and_a_flag_before_no_root_are_kept(text):
+    assert manifest.sanitize_text(text) == text
 
 
 @pytest.mark.parametrize("text", ["the file: x", "loaded the file: x at step 3", "the file : x"])

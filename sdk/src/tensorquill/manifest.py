@@ -315,18 +315,17 @@ _CREDENTIAL = "<redacted:credential>"
 _PRIVATE_PATH = "<redacted:private_path>"
 _REDACTIONS = {_CREDENTIAL: "redacted_credential", _PRIVATE_PATH: "redacted_private_path",
                _BAD_URI: "redacted_unparseable_uri"}
-_ABSOLUTE_PATH = (
-    r"(?:/(?:Users|home|root|mnt|Volumes|scratch|workspace|data|tmp|var|private|opt)(?:/|$)"
-    r"|[a-zA-Z]:[\\/]|\\\\|~[\\/])"
-)
+_PRIVATE_ROOT = r"/(?:Users|home|root|mnt|Volumes|scratch|workspace|data|tmp|var|private|opt)(?:/|$)"
+_ABSOLUTE_PATH = "(?:" + _PRIVATE_ROOT + r"|[a-zA-Z]:[\\/]|\\\\|~[\\/])"
 _PATH_LIST = re.compile(":" + _ABSOLUTE_PATH)
 _PATH_BOUNDARY = r"""(?:^|[\s="'([{,;`<>|“”‘’])"""
-_PATH = re.compile(_PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + r"|//)|(?:^|[\\/])\.\.[\\/]")
+_PATH = re.compile(
+    _PATH_BOUNDARY + "(?:" + _ABSOLUTE_PATH + "|//|-[A-Za-z]" + _PRIVATE_ROOT + r")|(?:^|[\\/])\.\.[\\/]")
 # A path after a colon is looked for from the first such colon between two boundaries, which reaches every home
 # folder a later colon reaches and keeps the search linear.
 _GLUED_PATH = re.compile(
     "/(?:Users|mnt|Volumes)/|" + _PATH_BOUNDARY
-    + r"""(?:/|(?:[^\s="'([{,;`<>|“”‘’:]|:(?!/[^/\s="'([{,;`<>|“”‘’]))*"""
+    + r"""(?:(?:-[A-Za-z])?/|(?:[^\s="'([{,;`<>|“”‘’:]|:(?!/[^/\s="'([{,;`<>|“”‘’]))*"""
     + r""":/[^/\s="'([{,;`<>|“”‘’])[^\s="'([{,;`<>|“”‘’]*/(?:home|root|private)/""")
 
 
@@ -400,21 +399,31 @@ def sanitize_text(text: str) -> str:
       `/root/` or `/private/` before the next boundary (`/gpfs/home/alice/x`, `--out=/work/root/x`,
       `key:/gpfs/home/alice/x`, `host:/gpfs/home/alice/x`). The `//` of a URL begins no such path, and a remote
       address that puts a path behind its colon (`git@host:/org/private/repo.git`) cannot be told from a host's
-      private path and is replaced too.
+      private path and is replaced too;
+    - directly behind a flag, one hyphen and one letter at a path boundary (`-I/home/alice/include`,
+      `CFLAGS=-I/gpfs/home/alice/include`, `-L/home/alice/lib`, `-o/tmp/out`): a private root, or a path that runs
+      through `/home/`, `/root/` or `/private/` before the next boundary. A drive letter, two backslashes, `~/` or
+      `//` behind a flag is not taken, a hyphen inside a word begins no flag (`top-k/tmp/acc`, `eval-A/home/loss`),
+      and a flag of more than one letter glued to its path is kept like a word before a root, since a training
+      script's option is written so (`--train/data/num_workers=4`, `-isystem/home/alice/include`,
+      `--sysroot/opt/alice`).
 
     Every other root after a word is kept, since it is an everyday name of a folder in a relative path and of a
     group of metrics (`outputs/data/run1`, `train/opt/lr`, `eval/private/accuracy`, `run_7/home/alice/x`), also
     where it begins a private path (`www/data/alice/x`). For the same reason a path through a home folder is kept
-    after any character but a path boundary or a colon (`-I/gpfs/home/alice/include`, `x-/gpfs/home/a/b`). The
+    after any character but a path boundary, a colon or a flag (`x-/gpfs/home/a/b`, `cache@/home/alice/x`). The
     words "the file: x" (a colon, a space and one word with no slash) are no `file:` URI; `file:x`, `file: /x`,
     `file: a/b` and `file://x` are, and are replaced as a private path.
 
     A text that holds a credential is replaced whole. Besides a key of a known shape and an assignment to a secret
     name, that is a signature of a signed query, also with no scheme before it (`host/blob?sv=...&sig=...`,
-    `name?X-Amz-Signature=...`): `sig`, `Signature`, `X-Amz-Signature` or `X-Goog-Signature`, in any case of letters,
-    directly after a `?` or `&` that follows a character other than an ASCII space, with `=` and a value. The same
-    words outside a query are kept, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`), and so is a
-    query that a space parts from what it follows."""
+    `name?X-Amz-Signature=...`): `sig`, `Signature`, `X-Amz-Signature`, `X-Goog-Signature`, `X-OSS-Signature` or
+    `q-signature`, in any case of letters, directly after a `?`, `&` or `&amp;` that is not at the start of the text
+    and follows a character other than an ASCII space, with `=` and a value. The same words outside a query are
+    kept, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`), and so is a signature that is the
+    first key of a query a space parts from what it follows (`h/k ?sig=abc`; `h/k ?sv=1&sig=abc` is replaced). Not
+    taken, and so kept: `;` between the parts of a query, a percent-encoded `&`, `=` or key, a value in quotes, and
+    the numeric forms of the ampersand (`&#38;`)."""
     return _metadata_text(text, None)
 
 
@@ -570,8 +579,8 @@ def _secret_key(key: str) -> bool:
 
 
 _ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)(?:\\*["'])?\s*([:=])\s*(?=\S)""")
-_QUERY_KEY = re.compile(r"[?&]([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]")
-_SIGNATURE_KEYS = ("sig", "signature", "x-amz-signature", "x-goog-signature")
+_QUERY_KEY = re.compile(r"(?:&[Aa][Mm][Pp];|[?&])([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]")
+_SIGNATURE_KEYS = ("sig", "signature", "x-amz-signature", "x-goog-signature", "x-oss-signature", "q-signature")
 
 
 def _has_credential(text: str) -> bool:
