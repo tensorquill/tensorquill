@@ -337,8 +337,6 @@ def test_every_real_key_shape_is_still_replaced(shape):
 
 
 @pytest.mark.parametrize("text, safe", [
-    ("fetched https://bucket.example/key ?X-Amz-Signature=abc&X-Amz-Date=def at step 3",
-     "fetched https://bucket.example/key at step 3"),
     ("fetched https://bucket.example/key?part=1 &sig=abc at step 3", "fetched https://bucket.example/key at step 3"),
     ("fetched s3://bucket/key ?versionId=abc", "fetched s3://bucket/key"),
     ("the query ?sig=abc was sent", "the query was sent"),
@@ -357,3 +355,48 @@ def test_a_parted_query_is_never_kept_where_the_whole_text_was_replaced_and_othe
         "<redacted:credential>")
     for kept in ("is it done? yes & no", "the mark ?= is read", "a &b and ?c", "x?a=b and R&D=3"):
         assert _safe(kept, ()) == kept
+
+
+@pytest.mark.parametrize("text", [
+    "got https://h/k?a=1& X-Amz-Signature=deadbeef here",
+    "got h/k?a=1& X-Amz-Signature=deadbeef here",
+    "got https://h/k? X-Goog-Signature=deadbeef here",
+    "got h/k? q-signature=deadbeef here",
+    "fetched https://bucket.example/key ?X-Amz-Signature=abc&X-Amz-Date=def at step 3",
+])
+def test_a_makers_signature_that_a_space_parts_from_its_query_never_reaches_an_answer_of_the_mcp_server(text):
+    assert _safe(text, ()) == "<redacted:credential>"
+
+
+@pytest.mark.parametrize("text", [
+    "params: a=1 & X-Amz-Signature=deadbeef",
+    "X-Amz-Signature=deadbeef",
+    "x-goog-signature=abcd1234 in the log",
+    "see k?a=1;X-Amz-Signature=deadbeef",
+    "k;X-OSS-Signature=deadbeef",
+    "(q-signature=deadbeef)",
+    '"X-Amz-Signature=deadbeef"',
+    "a,X-Goog-Signature=deadbeef",
+    "k?a=1&amp; x-oss-signature=deadbeef",
+    "--x-amz-signature=deadbeef",
+    "my-x-amz-signature=deadbeef",
+    "run_x-amz-signature=deadbeef",
+])
+def test_a_makers_signature_key_with_a_value_is_replaced_at_any_boundary(text):
+    assert manifest.sanitize_text(text) == "<redacted:credential>"
+    counts = {}
+    assert manifest._metadata_text(text, counts) == "<redacted:credential>"
+    assert counts == {"redacted_credential": 1}
+
+
+@pytest.mark.parametrize("text", [
+    "sig=0.5 lr=0.1",
+    "k?a=1& sig=abc",
+    "k;sig=abc",
+    "myx-amz-signature=deadbeef",
+    "x-amz-signatures=deadbeef",
+    "X-Amz-Signature=",
+    "the X-Amz-Signature header",
+])
+def test_a_short_key_apart_from_its_query_and_a_name_glued_to_a_makers_key_are_kept(text):
+    assert manifest.sanitize_text(text) == text

@@ -79,15 +79,26 @@ static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 fn has_credential(value: &str) -> bool {
     // Leave the value for the next match, as in --set=clientSecret=...
     static ASSIGNMENT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"([\w.-]+)(?:\\*['"])?\s*([:=])\s*"#).unwrap());
-    // A signature of a signed query, also with no scheme before it (`host/blob?sv=...&sig=...`): `sig`, `Signature`,
-    // `X-Amz-Signature`, `X-Goog-Signature`, `X-OSS-Signature` or `q-signature` in any case, directly after a `?`, `&`
-    // or `&amp;` that is not at the start and follows a character other than an ASCII space, with `=` and a value.
-    // Kept: the same words outside a query (`signature: x`, `sig=0.5`), a signature that is the first key of a query
-    // a space parts from what it follows (`h/k ?sig=x`; `h/k ?sv=1&sig=x` is replaced), `;` between the parts of a
-    // query, a percent-encoded `&`, `=` or key, a value in quotes and the numeric forms of the ampersand (`&#38;`).
+    // A signature of a signed query, also with no scheme before it, with `=` and a value. `X-Amz-Signature`,
+    // `X-Goog-Signature`, `X-OSS-Signature` or `q-signature` in any case, at the start or after any character but an
+    // ASCII letter or digit, as these names are nothing else (`a=1 & X-Amz-Signature=x`, `k;q-signature=x`,
+    // `my-x-amz-signature=x`; not `myx-amz-signature=x`). `sig` or `Signature` in any case only directly after a `?`,
+    // `&` or `&amp;` that is not at the start and follows a character other than an ASCII space: a setting named `sig`
+    // is ordinary, so a short key is kept where a space stands before it or before its `?` or `&` (`k?a=1& sig=x`,
+    // `h/k ?sig=x`; `h/k ?sv=1&sig=x` is replaced), after `;` (`k;sig=x`) and alone. Kept too: the short keys outside
+    // a query (`signature: x`, `sig=0.5`), any of the six names without `=`, a percent-encoded `&`, `=` or key, a
+    // value in quotes and, before a short key, the numeric forms of the ampersand (`&#38;`).
+    static MAKERS_SIGNATURE: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(concat!(
+            r"(?:^|[^A-Za-z0-9])(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)",
+            r"[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]=[A-Za-z0-9%+/_.~-]"
+        ))
+        .unwrap()
+    });
     static QUERY_KEY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?:&[Aa][Mm][Pp];|[?&])([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]").unwrap());
     TOKEN.is_match(value)
+        || MAKERS_SIGNATURE.is_match(value)
         || QUERY_KEY.captures_iter(value).any(|m| {
             let start = m.get(0).unwrap().start();
             start > 0
@@ -756,6 +767,38 @@ mod tests {
             "x&amp;sigma=0.5",
             "lr=0.1&amp;sign=1",
             "h/k ?sig=abc",
+        ] {
+            assert_eq!(clean(value), value);
+        }
+    }
+
+    #[test]
+    fn a_makers_signature_key_is_replaced_at_any_boundary_and_a_short_key_needs_its_query() {
+        for value in [
+            "params: a=1 & X-Amz-Signature=deadbeef",
+            "X-Amz-Signature=deadbeef",
+            "x-goog-signature=abcd1234 in the log",
+            "see k?a=1;X-Amz-Signature=deadbeef",
+            "k;X-OSS-Signature=deadbeef",
+            "(q-signature=deadbeef)",
+            "\"X-Amz-Signature=deadbeef\"",
+            "a,X-Goog-Signature=deadbeef",
+            "k?a=1&amp; x-oss-signature=deadbeef",
+            "--x-amz-signature=deadbeef",
+            "my-x-amz-signature=deadbeef",
+            "run_x-amz-signature=deadbeef",
+            "got h/k?a=1& X-Amz-Signature=deadbeef here",
+        ] {
+            assert_eq!(clean(value), CREDENTIAL, "{value}");
+        }
+        for value in [
+            "sig=0.5 lr=0.1",
+            "k?a=1& sig=abc",
+            "k;sig=abc",
+            "myx-amz-signature=deadbeef",
+            "x-amz-signatures=deadbeef",
+            "X-Amz-Signature=",
+            "the X-Amz-Signature header",
         ] {
             assert_eq!(clean(value), value);
         }

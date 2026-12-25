@@ -417,13 +417,24 @@ def sanitize_text(text: str) -> str:
 
     A text that holds a credential is replaced whole. Besides a key of a known shape and an assignment to a secret
     name, that is a signature of a signed query, also with no scheme before it (`host/blob?sv=...&sig=...`,
-    `name?X-Amz-Signature=...`): `sig`, `Signature`, `X-Amz-Signature`, `X-Goog-Signature`, `X-OSS-Signature` or
-    `q-signature`, in any case of letters, directly after a `?`, `&` or `&amp;` that is not at the start of the text
-    and follows a character other than an ASCII space, with `=` and a value. The same words outside a query are
-    kept, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`), and so is a signature that is the
-    first key of a query a space parts from what it follows (`h/k ?sig=abc`; `h/k ?sv=1&sig=abc` is replaced). Not
-    taken, and so kept: `;` between the parts of a query, a percent-encoded `&`, `=` or key, a value in quotes, and
-    the numeric forms of the ampersand (`&#38;`)."""
+    `name?X-Amz-Signature=...`), with `=` and a value:
+
+    - `X-Amz-Signature`, `X-Goog-Signature`, `X-OSS-Signature` or `q-signature`, in any case of letters, wherever
+      the name begins at the start of the text or after any character but an ASCII letter or digit (a space, `?`,
+      `&`, `;`, a quote, a bracket, a comma, `-`, `_`), as these names are nothing else (`a=1 & X-Amz-Signature=...`,
+      `k;q-signature=...`). A longer name joined to one by `-` or `_` (`my-x-amz-signature=...`) is taken, as the
+      key shapes are taken after `_` or `-`; one glued to a letter or digit (`myx-amz-signature=...`, a
+      percent-encoded `&` before it) is kept;
+    - `sig` or `Signature`, in any case of letters, only directly after a `?`, `&` or `&amp;` that is not at the
+      start of the text and follows a character other than an ASCII space. A setting named `sig` is ordinary in a
+      training configuration (`sig=0.5 lr=0.1`), so a short key is kept where a space stands before it or before
+      its `?` or `&` (`k?a=1& sig=abc`, `h/k ?sig=abc`; `h/k ?sv=1&sig=abc` is replaced), after `;` (`k;sig=abc`)
+      and alone (`sig=abc`).
+
+    Kept too: the short keys outside a query, as a model's signature or a sigma (`signature: abcdef`, `sig=0.5`),
+    any of the six names without `=` (`X-Amz-Signature: abc`), a percent-encoded `&`, `=` or key, a value in quotes,
+    and the numeric forms of the ampersand (`&#38;`) before a short key; before one of the four names they end in
+    `;` and are taken."""
     return _metadata_text(text, None)
 
 
@@ -580,12 +591,15 @@ def _secret_key(key: str) -> bool:
 
 _ASSIGNMENT = re.compile(r"""(?<![\w.-])([\w.-]+)(?:\\*["'])?\s*([:=])\s*(?=\S)""")
 _QUERY_KEY = re.compile(r"(?:&[Aa][Mm][Pp];|[?&])([A-Za-z-]+)=[A-Za-z0-9%+/_.~-]")
+_MAKERS_SIGNATURE = re.compile(
+    r"(?:^|[^A-Za-z0-9])(?:[Xx]-(?:[Aa][Mm][Zz]|[Gg][Oo][Oo][Gg]|[Oo][Ss][Ss])-|[Qq]-)"
+    r"[Ss][Ii][Gg][Nn][Aa][Tt][Uu][Rr][Ee]=[A-Za-z0-9%+/_.~-]")
 _SIGNATURE_KEYS = ("sig", "signature", "x-amz-signature", "x-goog-signature", "x-oss-signature", "q-signature")
 
 
 def _has_credential(text: str) -> bool:
     # Treat an inline assignment like the same key in a config dictionary.
-    if _CREDENTIAL_TOKEN.search(text):
+    if _CREDENTIAL_TOKEN.search(text) or _MAKERS_SIGNATURE.search(text):
         return True
     for match in _QUERY_KEY.finditer(text):
         if match.start() and text[match.start() - 1] not in " \t\n\r\v\f" and match[1].lower() in _SIGNATURE_KEYS:
