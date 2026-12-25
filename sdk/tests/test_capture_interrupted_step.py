@@ -1257,18 +1257,23 @@ def test_a_writer_queue_lock_left_taken_stops_capture_instead_of_hanging_trainin
                                capture="full")
     for it in range(3):
         _step(model, opt, session, it)
-    session._queue.mutex.acquire()  # lost: nothing will release it
-    started = time.monotonic()
-    with pytest.warns(RuntimeWarning, match="lock stayed taken"):
-        for it in range(3, 8):
-            _step(model, opt, session, it)
-    assert time.monotonic() - started < 5
-    assert session._stopped and "lock stayed taken" in str(session.writer_error)
-    started = time.monotonic()
-    session.close()
-    assert time.monotonic() - started < 5
-    # The writer stays blocked on the lock and never ends, so no stop notice is written: the file reads as cut off.
-    assert read_end_marker(path)["state"] == "not_closed"
+    session._queue.mutex.acquire()  # lost: nothing in the session releases it
+    try:
+        started = time.monotonic()
+        with pytest.warns(RuntimeWarning, match="lock stayed taken"):
+            for it in range(3, 8):
+                _step(model, opt, session, it)
+        assert time.monotonic() - started < 5
+        assert session._stopped and "lock stayed taken" in str(session.writer_error)
+        started = time.monotonic()
+        session.close()
+        assert time.monotonic() - started < 5
+        # The writer stays blocked on the lock, so no stop notice is written: the file reads as cut off.
+        assert read_end_marker(path)["state"] == "not_closed"
+    finally:
+        session._queue.mutex.release()
+    session._worker.join(5 * capture.WRITER_WAKE_SECONDS)
+    assert not session._worker.is_alive()
 
 
 def test_a_cut_while_the_queue_lock_is_lost_comes_out_and_writes_no_step_twice(tmp_path, monkeypatch):
@@ -1290,15 +1295,20 @@ def test_a_cut_while_the_queue_lock_is_lost_comes_out_and_writes_no_step_twice(t
         _step(model, opt, session, it)
     fired = [False]
     session._queue.mutex.acquire()
-    started = time.monotonic()
-    with pytest.raises(Cut), pytest.warns(RuntimeWarning, match="lock stayed taken"):
-        with _cut_at(code, line, fired):
-            _step(model, opt, session, 3)  # step 3 fills the ring: its flush puts a block
-    assert fired[0] and time.monotonic() - started < 5
-    assert session._stopped
-    session.close()
-    steps = [r["step"] for r in _records(path) if r.get("seq") is None]
-    assert len(steps) == len(set(steps))
+    try:
+        started = time.monotonic()
+        with pytest.raises(Cut), pytest.warns(RuntimeWarning, match="lock stayed taken"):
+            with _cut_at(code, line, fired):
+                _step(model, opt, session, 3)  # step 3 fills the ring: its flush puts a block
+        assert fired[0] and time.monotonic() - started < 5
+        assert session._stopped
+        session.close()
+        steps = [r["step"] for r in _records(path) if r.get("seq") is None]
+        assert len(steps) == len(set(steps))
+    finally:
+        session._queue.mutex.release()
+    session._worker.join(5 * capture.WRITER_WAKE_SECONDS)
+    assert not session._worker.is_alive()
 
 
 def test_a_wrong_lr_given_to_step_raises_and_takes_nothing_of_the_step_back(tmp_path):
