@@ -71,6 +71,10 @@ REQUESTS = [
     call("get_step_context", step=0, top_k=2),  # the first step, with no prior row
     call("get_step_context", step=40, attempt=99),  # an attempt the capture does not have
     call("get_step_context", step=40, layer=3),  # an argument the tool does not take
+    call("get_expert_load"),  # a capture with no router: an empty block, which is an answer
+    call("get_expert_load", all_ranks=True),  # one rank's capture has no all-ranks view
+    call("get_expert_load", rank=0, all_ranks=False, limit=1, layer=3),  # an argument the tool does not take
+    call("get_expert_load", all_ranks="yes"),  # an argument of the wrong type
 ]
 
 

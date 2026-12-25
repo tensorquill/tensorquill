@@ -94,6 +94,9 @@ CALLS = st.one_of(
     st.tuples(st.just("compare_runs"), st.fixed_dictionaries({"runs": st.lists(TEXT, max_size=9)})),
     st.tuples(st.sampled_from(["list_incidents", "get_series", "list_runs"]), st.dictionaries(TEXT, TEXT, min_size=1, max_size=2)),
     *[STEP_CONTEXT] * 2,
+    st.tuples(st.just("get_expert_load"), st.fixed_dictionaries({}, optional={
+        "rank": st.integers(-1, 3), "all_ranks": st.one_of(st.booleans(), TEXT), "router": TEXT,
+        "limit": st.integers(0, 5), "cursor": st.one_of(st.none(), TEXT)})),
     st.tuples(st.just("get_step_context"), st.fixed_dictionaries({"step": st.integers(0, 400)}, optional={
         "top_k": st.integers(0, 40), "rank": st.integers(0, 3)})),
 )
@@ -133,6 +136,8 @@ def test_any_reply_line_with_its_newline_and_margin_holds_to_the_cap(document, c
         assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:300]
         answer = json.loads(reply["result"]["content"][0]["text"])
         assert len(answer["attempts"]) == 16 and answer["attempts_omitted"] == ATTEMPTS - 16
+    if call[0] == "get_expert_load" and not reply["result"]["isError"]:
+        assert "truncated" not in json.loads(reply["result"]["content"][0]["text"])
     if call[0] == "get_step_context" and not reply["result"]["isError"]:
         answer = json.loads(reply["result"]["content"][0]["text"])
         assert "truncated" not in answer

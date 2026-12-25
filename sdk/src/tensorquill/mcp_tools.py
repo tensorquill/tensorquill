@@ -23,6 +23,7 @@ from .mcp_series import DEFAULT_POINTS, MAX_POINTS, get_series
 from .mcp_status import get_all_ranks_status
 from .mcp_other_runs import DEFAULT_RUNS, MAX_RUNS, MAX_COMPARED, list_runs, compare_runs
 from .mcp_context import TOP_K_DEFAULT, TOP_K_MOST, get_step_context
+from .mcp_expert_load import get_expert_load
 
 
 _NOT_NEWER_WORDS = (
@@ -522,9 +523,37 @@ TOOLS: tuple[dict[str, Any], ...] = (
         },
         "annotations": {"title": "Get one step's context", **_READ_ONLY},
     },
+    {
+        "name": "get_expert_load",
+        "title": "Get the expert load",
+        "description": (
+            "Each MoE router's expert load over the recorded steps, as the evidence's `expert_load` block holds it:"
+            " the window, `complete`, `top_k`, `counts` per expert, `max_vio`, `min_over_median`, `not_computed`,"
+            " `unassigned` and `left_out`. A description with no threshold, never an incident. One rank's routers,"
+            " or with `all_ranks` (run folder only) the routers pooled over every rank, each with its reason where it"
+            " is not pooled. `expert_load.routers` holds whole routers only, in the block's order: while"
+            " `pagination.next_call` is not null, call it as given for the next page. A router too large for a reply"
+            " is given without its per-expert lists (`counts_omitted`), with `series_call` for one expert."
+            " `snapshot_changed_since_cursor` true means the block changed since the page before. `note` says when the"
+            " block is empty, a rank's report is not current or a name is shown changed."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "rank": _RANK,
+                "all_ranks": {"type": "boolean", "description": "The routers pooled over every rank. Not with `rank`."},
+                "router": {"type": "string", "description": "One router, by its name in the block."},
+                "limit": {"type": "integer", "minimum": 1, "description": "Most routers to give (default: all that fit)."},
+                "cursor": {"type": "string",
+                           "description": "`pagination.next_cursor` of the answer before, exactly as given."},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"title": "Get the expert load", **_READ_ONLY},
+    },
 )
 _HANDLERS: dict[str, Callable[..., dict[str, Any]]] = {
     "list_incidents": list_incidents, "get_incident": get_incident, "get_series": get_series,
     "get_all_ranks_status": get_all_ranks_status, "list_runs": list_runs, "compare_runs": compare_runs,
-    "get_step_context": get_step_context,
+    "get_step_context": get_step_context, "get_expert_load": get_expert_load,
 }

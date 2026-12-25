@@ -179,18 +179,19 @@ def _own(path: Any) -> Any:
     return path
 
 
-#: Keys of an evidence that no answer of this version carries: each router's expert load is in the evidence file the
-#: command writes (with `--rank all`, the group's of a run folder), not in the MCP answers.
+#: Keys of an evidence that no answer of this version carries but get_expert_load's: each router's expert load is in
+#: the evidence file the command writes (with `--rank all`, the group's of a run folder), and in the MCP answers only
+#: where that tool asks for it (`keep`).
 _NOT_ANSWERED = ("expert_load", "expert_load_by_rank")
 
 
-def _answered_from(evidence: Any) -> Any:
+def _answered_from(evidence: Any, keep: tuple[str, ...] = ()) -> Any:
     """`evidence`, noted as what the tool call on this thread is answered from: the names its incidents give are
     read from the whole of it, whatever part an answer lists (`mcp_protocol._incident_names`). What `Source.document`,
-    `Source.open` and `records_folder_view` hand to a tool passes here first, and the keys of `_NOT_ANSWERED` are
-    taken out of it here, so no later step sees them and nothing in an answer says they were there."""
-    if isinstance(evidence, dict) and any(key in evidence for key in _NOT_ANSWERED):
-        evidence = {key: value for key, value in evidence.items() if key not in _NOT_ANSWERED}
+    `Source.open` and `records_folder_view` hand to a tool passes here first, and the keys of `_NOT_ANSWERED` that are
+    not in `keep` are taken out of it here, so no later step sees them and nothing in an answer says they were there."""
+    if isinstance(evidence, dict) and any(key in evidence for key in _NOT_ANSWERED if key not in keep):
+        evidence = {key: value for key, value in evidence.items() if key not in _NOT_ANSWERED or key in keep}
     noted = getattr(_CALL, "evidence", None)
     if noted is not None:
         noted.append(evidence)
@@ -251,7 +252,7 @@ class Source:
                             "to name the folder of local files or the store the runs are kept in.")
         return folder
 
-    def document(self, path: Path) -> dict[str, Any]:
+    def document(self, path: Path, keep: tuple[str, ...] = ()) -> dict[str, Any]:
         def read() -> dict[str, Any]:
             try:
                 found = _json_loads(path.read_text(encoding="utf-8"))
@@ -272,7 +273,7 @@ class Source:
             _ev_status._mark_unjudged_loss(found)
             return found
 
-        return _answered_from(self._keep(("document", path), _stamp(path), read))
+        return _answered_from(self._keep(("document", path), _stamp(path), read), keep)
 
     def capture(self, path: Path) -> tuple[list[dict[str, Any]], int]:
         """Every record of a `.jsonl` capture, all ranks and attempts, and the lines left out, as
@@ -463,9 +464,10 @@ class Source:
             return Path(folder)
         return None
 
-    def open(self, rank: int | None) -> dict[str, Any]:
+    def open(self, rank: int | None, keep: tuple[str, ...] = ()) -> dict[str, Any]:
         """The evidence to answer from: `{"shape", "evidence", "source"}`. `shape` is `rank` for
-        one rank's evidence and `all_ranks` for the view of a whole run folder."""
+        one rank's evidence and `all_ranks` for the view of a whole run folder. `keep` names the keys of
+        `_NOT_ANSWERED` the evidence keeps (`_answered_from`)."""
         kind, where, own_rank = self.locate()
         source: dict[str, Any] = {"path": str(self.path), "kind": kind}
         if kind == "capture":
@@ -492,7 +494,7 @@ class Source:
                 source["lines_left_out"] = skipped
             shape = "rank"
         elif kind == "evidence":
-            evidence = self.document(where)
+            evidence = self.document(where, keep)
             shape = "all_ranks" if evidence.get("view") == ALL_RANKS_VIEW else "rank"
             if shape == "all_ranks":
                 source["kind"] = "all_ranks_evidence"
@@ -515,16 +517,16 @@ class Source:
             source["path"] = str(where)
             shape = "all_ranks"
         source["run_id"] = evidence.get("run_id")
-        return {"shape": shape, "evidence": _answered_from(evidence), "source": source, "default_rank": own_rank}
+        return {"shape": shape, "evidence": _answered_from(evidence, keep), "source": source, "default_rank": own_rank}
 
 
-def records_folder_view(where: Path) -> dict[str, Any] | None:
+def records_folder_view(where: Path, keep: tuple[str, ...] = ()) -> dict[str, Any] | None:
     """`Source.open`'s answer for the all-ranks view of a folder of records files every rank writes to
     (`all_ranks_evidence`: its run written to last, every rank judged here from its records), or None for any other
-    folder."""
+    folder. `keep` is `Source.open`'s."""
     if _ev_all_ranks._records_run(where) is None:
         return None
-    evidence = _answered_from(all_ranks_evidence(where))
+    evidence = _answered_from(all_ranks_evidence(where), keep)
     return {"shape": "all_ranks", "evidence": evidence, "default_rank": None,
             "source": {"path": str(_own(where)), "kind": "records_folder", "run_id": evidence.get("run_id")}}
 

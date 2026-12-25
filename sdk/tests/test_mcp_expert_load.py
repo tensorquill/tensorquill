@@ -1,0 +1,481 @@
+"""`get_expert_load`: the evidence's `expert_load` block through the MCP server, cut between whole routers with a
+cursor that goes on with the next, while no other answer of the server changes.
+
+What these tests hold:
+
+- the tool is listed last, the seven before it as they were, its entry within 2,400 bytes as the reply cap measures
+  a line; the wire fixture's replies to its earlier requests are those it held before the tool joined, but for the
+  tool list and the names an unknown tool's refusal gives, and no other tool's answer carries the block on a run
+  with routers;
+- the entries are the evidence's own, byte for byte, from a records file, a folder of records files (one rank and
+  pooled), saved evidence whole and compact, an all-ranks evidence file and a store the real server wrote; each
+  expected count is also worked out from the counts the case plants;
+- a page is cut between routers only, measured as the reply is sent at the margins 256 and 512: 24 routers of 32
+  experts in one page, 200 of 64 walked by `next_call` once each in order, `limit` 1, one router of 5,000 experts
+  given without its per-expert lists with a series call that reaches it, hostile names that grow as they are sent,
+  and names the sanitizer replaces;
+- the cursor is bound to the selection and to a digest of the block, refused for another selection in the words
+  `list_incidents` uses, and flags records that changed since;
+- the refusals: an unknown argument, a wrong type, `all_ranks` with `rank`, `all_ranks` on one rank's records, a
+  router or rank that is not there; a source with no router and a rank whose report is not current are answers.
+
+Needs neither pyarrow nor the server program, but the store test, which needs both.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from pathlib import Path
+
+import pytest
+
+from tensorquill import compact, evidence as ev, mcp_incidents, mcp_protocol, mcp_server
+from tensorquill.evidence_all_ranks import all_ranks_evidence
+
+from test_mcp_wire_fixture import WIRE, CAPTURE, differences
+
+RUN = "el"
+TOOL = "get_expert_load"
+CAP = mcp_protocol.MAX_ANSWER_BYTES
+MARGINS = [256, 512]
+DISAGREES = ("`{name}` does not agree with `cursor`: a cursor goes on with the list it was given for."
+             " Pass it with `limit` alone, or leave it out to start another list.")
+
+
+def _router(i: int) -> str:
+    return f"layers.{i}.mlp.router"
+
+
+def _planted(count: int, experts: int, step: int, rank: int = 0, base: int = 1000) -> dict[str, list[int]]:
+    return {_router(i): [base + (e * 7 + i + step + rank) % 50 for e in range(experts)] for i in range(count)}
+
+
+def _row(step: int, routers: dict[str, list[int]], *, rank: int = 0, top_k: int = 2) -> dict:
+    return {"schema_version": 1, "run_id": RUN, "rank": rank, "attempt": 1, "step": step, "ts": 1000.0 + step,
+            "grad_norm": 1.0, "moe": routers, "moe_top_k": {name: top_k for name in routers},
+            "moe_left_out": {name: [0] * len(counts) for name, counts in routers.items()}}
+
+
+def _rows(count: int, experts: int, steps: int = 3, rank: int = 0, **planted) -> list[dict]:
+    return [_row(step, _planted(count, experts, step, rank, **planted), rank=rank) for step in range(steps)]
+
+
+def _write(path: Path, rows: list[dict]) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8")
+    return path
+
+
+def _call(source, arguments: dict, margin: int = 512, request_id=7) -> tuple[dict, bytes]:
+    reply = mcp_protocol.call_tool(source, request_id, {"name": TOOL, "arguments": arguments}, margin)
+    line = mcp_protocol._line(reply)
+    assert "result" in reply, reply
+    return reply, line
+
+
+def _answer(source, margin: int = 512, **arguments) -> tuple[dict, bytes]:
+    reply, line = _call(source, arguments, margin)
+    assert reply["result"]["isError"] is False, reply["result"]["content"][0]["text"][:400]
+    assert len(line) + 1 + margin <= CAP
+    answer = json.loads(reply["result"]["content"][0]["text"])
+    assert "truncated" not in answer
+    return answer, line
+
+
+def _refused(source, **arguments) -> str:
+    reply, _ = _call(source, arguments)
+    assert reply["result"]["isError"] is True, reply["result"]["content"][0]["text"][:400]
+    return reply["result"]["content"][0]["text"]
+
+
+def _walk(source, margin: int = 512, **arguments) -> list[dict]:
+    pages = [_answer(source, margin, **arguments)[0]]
+    while pages[-1]["pagination"]["next_call"] is not None:
+        call = pages[-1]["pagination"]["next_call"]
+        assert call["tool"] == TOOL and call["arguments"]["cursor"] == pages[-1]["pagination"]["next_cursor"]
+        pages.append(_answer(source, margin, **call["arguments"])[0])
+    return pages
+
+
+def _same(shown: dict, held: dict) -> None:
+    """Each router shown is the evidence's entry byte for byte, and in the evidence's order."""
+    assert list(shown) == [name for name in held if name in shown]
+    for name, entry in shown.items():
+        assert json.dumps(entry) == json.dumps(held[name]), name
+
+
+# --- the registration and no other answer changed ------------------------------------------------------------------
+
+
+def test_the_tool_is_listed_last_after_the_seven_as_they_were_within_2400_bytes():
+    tools = list(mcp_server.TOOLS)
+    assert [tool["name"] for tool in tools][-1] == TOOL and len(tools) == 8
+    first = json.dumps(tools[:7], sort_keys=True).encode()
+    assert hashlib.sha256(first).hexdigest() == "0194a93605b136707ef1f6cea07d01136013fec3c007aebf31b43858131a5aa3"
+    entry = tools[-1]
+    schema = entry["inputSchema"]
+    assert list(schema["properties"]) == ["rank", "all_ranks", "router", "limit", "cursor"]
+    assert [schema["properties"][k]["type"] for k in schema["properties"]] == [
+        "integer", "boolean", "string", "integer", "string"]
+    assert "required" not in schema and schema["additionalProperties"] is False
+    assert entry["annotations"]["readOnlyHint"] is True and entry["annotations"]["destructiveHint"] is False
+    line = json.dumps(entry, separators=(",", ":"), ensure_ascii=True).encode("ascii")
+    assert len(line) <= 2400
+
+
+def test_the_wire_fixture_s_earlier_replies_are_those_it_held_before_the_tool_joined():
+    """Of the 19 requests the fixture held, only the tool list, an unknown tool's refusal and the instructions, which
+    name every tool, may differ: every other reply hashes as it did, the instructions are the earlier ones and one
+    sentence, and `call_tool` still gives each reply; the tool's own requests come after them."""
+    replies = {reply["id"]: reply for reply in WIRE["replies"]}
+    kept = [replies[n] for n in range(1, 20) if n not in (1, 2, 10)]
+    held = hashlib.sha256(json.dumps(kept, sort_keys=True).encode()).hexdigest()
+    assert held == "ad3c7c34c1eef7713c6d0a4a423ab13d51161c373f2adb58cc8934eb279e8513"
+    hello = json.loads(json.dumps(replies[1]))
+    words = hello["result"].pop("instructions")
+    assert hashlib.sha256(json.dumps(hello, sort_keys=True).encode()).hexdigest() == (
+        "c7c85ee36e765d440a515cc5c6c7d796cc0c8d74a3019c4134e523b1571ae664")
+    before, added = words[:1287], words[1287:]
+    assert hashlib.sha256(before.encode()).hexdigest() == "51142604536f11c19c286e0f1455cd561cfe714a68b3ab169b0eeb8828d9ccce"
+    assert added == (" Each MoE router's expert load over the recorded steps is given by get_expert_load, a page of whole"
+                     " routers at a call: a description, never a finding.")
+    source = mcp_server.Source(CAPTURE)
+    for request in WIRE["requests"][:19]:
+        if request["method"] == "tools/call" and request["id"] != 10:
+            assert not differences(replies[request["id"]], mcp_server.call_tool(source, request["id"], request["params"]))
+    assert replies[10]["error"]["message"] == (
+        "Unknown tool: 'pause_run'. The tools are: list_incidents, get_incident, get_series, get_all_ranks_status,"
+        " list_runs, compare_runs, get_step_context, get_expert_load.")
+    added = [request["params"]["name"] for request in WIRE["requests"][19:]]
+    assert added and set(added) == {TOOL}
+
+
+def test_no_other_tool_carries_the_block_on_a_run_with_routers(tmp_path):
+    path = _write(tmp_path / f"{RUN}.rank0.jsonl", _rows(4, 8, steps=12))
+    source = mcp_server.Source(path)
+    assert set(_answer(source)[0]["expert_load"]["routers"]) == {_router(i) for i in range(4)}
+    for name, arguments in (("list_incidents", {}), ("get_series", {"name": _router(0), "kind": "router"}),
+                            ("get_step_context", {"step": 5}), ("list_runs", {})):
+        reply = mcp_protocol.call_tool(source, 1, {"name": name, "arguments": arguments})
+        text = reply["result"]["content"][0]["text"]
+        assert reply["result"]["isError"] is False, text[:300]
+        assert "expert_load" not in text and "max_vio" not in text and "min_over_median" not in text, name
+
+
+# --- the block is the evidence's own, from every source ------------------------------------------------------------
+
+
+def test_a_records_file_gives_the_rank_s_block_with_the_planted_sums(tmp_path):
+    rows = _rows(3, 4, steps=5)
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows))
+    answer, _ = _answer(source)
+    held = ev.build_evidence(rows)["expert_load"]["routers"]
+    _same(answer["expert_load"]["routers"], held)
+    shown = answer["expert_load"]["routers"][_router(1)]
+    # router 1, expert e, step s planted 1000 + (7e + 1 + s) % 50; over steps 0..4 that is 5000 + sum of the five
+    assert shown["counts"] == [5000 + sum((7 * e + 1 + s) % 50 for s in range(5)) for e in range(4)]
+    assert shown["window"] == {"first_step": 0, "last_step": 4, "steps": 5, "steps_without_counts": 0}
+    assert shown["complete"] is True and shown["top_k"] == 2 and shown["left_out"] == [0, 0, 0, 0]
+    assert answer["source"]["kind"] == "capture" and answer["source"]["rank"] == 0
+    assert answer["pagination"] == {"offset": 0, "returned": 3, "total": 3, "next_cursor": None, "next_call": None}
+    assert "note" not in answer
+
+
+def _folder(tmp_path: Path, count: int = 3, experts: int = 4, steps: int = 4) -> Path:
+    folder = tmp_path / "records"
+    for rank in (0, 1):
+        _write(folder / f"{RUN}.rank{rank}.jsonl", _rows(count, experts, steps=steps, rank=rank))
+    return folder
+
+
+def test_a_folder_of_records_files_gives_each_rank_s_block_and_the_pooled_one(tmp_path):
+    folder = _folder(tmp_path)
+    view = all_ranks_evidence(folder)
+    source = mcp_server.Source(folder)
+    for rank in (0, 1):
+        answer, _ = _answer(source, rank=rank)
+        own = next(e["expert_load"]["routers"] for e in view["expert_load_by_rank"] if e["rank"] == rank)
+        _same(answer["expert_load"]["routers"], own)
+        assert answer["rank"]["rank"] == rank and answer["rank"]["judged"] is True and "note" not in answer["rank"]
+    assert _answer(source)[0]["rank"]["rank"] == 0  # the lowest rank by default
+    pooled, _ = _answer(source, all_ranks=True)
+    _same(pooled["expert_load"]["routers"], view["expert_load"]["routers"])
+    entry = pooled["expert_load"]["routers"][_router(2)]
+    # router 2, rank r, expert e, step s planted 1000 + (7e + 2 + s + r) % 50: pooled over both ranks and steps 0..3
+    assert entry["counts"] == [8000 + sum((7 * e + 2 + s + r) % 50 for s in range(4) for r in (0, 1)) for e in range(4)]
+    assert entry["ranks"] == [0, 1] and "rank" not in pooled and pooled["ranks"]["judged"]["ranks"] == "0-1"
+
+
+def test_saved_evidence_whole_and_compact_and_an_all_ranks_file_give_the_block_they_hold(tmp_path):
+    rows = _rows(3, 4, steps=6)
+    whole = ev.build_evidence(rows)
+    small = compact.compact_evidence(whole)
+    assert small["expert_load"] == whole["expert_load"]
+    for name, document in (("w.evidence.json", whole), ("w.evidence.compact.json", small)):
+        path = tmp_path / name
+        path.write_text(json.dumps(document), encoding="utf-8")
+        answer, _ = _answer(mcp_server.Source(path))
+        _same(answer["expert_load"]["routers"], document["expert_load"]["routers"])
+        assert answer["pagination"]["total"] == 3
+    view = all_ranks_evidence(_folder(tmp_path))
+    path = tmp_path / "all.evidence.json"
+    path.write_text(json.dumps(view), encoding="utf-8")
+    source = mcp_server.Source(path)
+    _same(_answer(source, all_ranks=True)[0]["expert_load"]["routers"], view["expert_load"]["routers"])
+    _same(_answer(source, rank=1)[0]["expert_load"]["routers"], view["expert_load_by_rank"][1]["expert_load"]["routers"])
+
+
+def test_a_store_the_real_server_wrote_gives_a_rank_s_block_and_the_pooled_one(tmp_path):
+    pytest.importorskip("pyarrow.flight")
+    from tensorquill.flight import send_file
+    from tensorquill.mcp_source import all_ranks_look
+    from test_flight_e2e import BINARY
+    from _judge_harness import start_server
+
+    if BINARY is None:
+        pytest.skip("tensorquill-server is not built")
+    root = tmp_path / "store"
+    server = start_server(root, "--flush-steps", "50", "--flush-seconds", "0.2")
+    try:
+        for rank in (0, 1):
+            path = _write(tmp_path / f"{RUN}.rank{rank}.jsonl", _rows(3, 4, steps=30, rank=rank))
+            assert send_file(path, server.endpoint, RUN, rank, timeout=30.0)
+        deadline = time.monotonic() + 30
+        reports = lambda: [ev.read_server_report(root / "runs" / RUN / f"rank={k}") for k in (0, 1)]  # noqa: E731
+        while any(look["state"] != "current" for look in reports()):
+            assert time.monotonic() < deadline, [look["reason"] for look in reports()]
+            time.sleep(0.05)
+        assert server.terminate() == 0
+    finally:
+        if server.process.poll() is None:
+            server.kill()
+    run = root / "runs" / RUN
+    view = all_ranks_look(run)
+    source = mcp_server.Source(run)
+    one, _ = _answer(source, rank=1)
+    _same(one["expert_load"]["routers"], view["expert_load_by_rank"][1]["expert_load"]["routers"])
+    assert one["expert_load"]["routers"][_router(0)]["counts"] == [
+        30_000 + sum((7 * e + s + 1) % 50 for s in range(30)) for e in range(4)]
+    assert one["rank"]["judged"] is True and one["source"]["kind"] == "store"
+    pooled, _ = _answer(source, all_ranks=True)
+    _same(pooled["expert_load"]["routers"], view["expert_load"]["routers"])
+    assert pooled["expert_load"]["routers"][_router(0)]["ranks"] == [0, 1]
+
+
+def _fake_store(tmp_path: Path, behind: bool) -> Path:
+    """A run folder of two ranks with the judge's reports: rank 1's stops at step 5 when `behind`, below its part's
+    last step 9, so it is not current."""
+    run = tmp_path / "store" / "runs" / RUN
+    for rank in (0, 1):
+        folder = run / f"rank={rank}" / "attempt=1"
+        folder.mkdir(parents=True)
+        (folder / "part-00000000-00000009.parquet").write_bytes(b"")
+        report = {"schema_version": 1, "source": "tensorquill-server", "run_id": RUN, "rank": rank, "attempt": 1,
+                  "last_step": 5 if behind and rank == 1 else 9, "steps": 10, "incidents": [],
+                  "checked": list(ev.SERVER_KINDS), "thresholds": {"spike_sustain": ev.SPIKE_SUSTAIN},
+                  "kind_checks": ev.kind_checks(ev.input_counts([]), []),
+                  "expert_load": ev.build_evidence(_rows(2, 4, steps=10, rank=rank))["expert_load"]}
+        (folder.parent / "incidents.json").write_text(json.dumps(report))
+    status = {"schema_version": 1, "run_id": RUN, "summary": "active", "server_running": True, "refresh_seconds": 30.0,
+              "written_at_ms": int(time.time() * 1000), "world_size": 2, "missing_ranks": [],
+              "ranks": [{"rank": r, "attempt": 1, "last_step": 9, "phase": "train", "state": "active",
+                         "severity": None, "stream": "open"} for r in (0, 1)],
+              "pauses": {}, "recommended_silent_seconds": None, "incidents": [], "ranks_compared": [0, 1]}
+    (run / "watchdog.json").write_text(json.dumps(status))
+    return run
+
+
+def test_a_rank_whose_report_is_not_current_is_said_so_and_the_pooled_routers_say_why(tmp_path):
+    source = mcp_server.Source(_fake_store(tmp_path, behind=True))
+    stale, _ = _answer(source, rank=1)
+    assert stale["rank"]["judged"] is False and stale["expert_load"] == {"routers": {}}
+    assert stale["rank"]["note"] == (
+        "this rank's report is not current, so nothing is said about its expert load; an empty block here does not"
+        " mean it has none (get_all_ranks_status with rank= gives its last report)")
+    assert stale["pagination"]["total"] == 0
+    pooled, _ = _answer(source, all_ranks=True)
+    for entry in pooled["expert_load"]["routers"].values():
+        assert entry["not_computed"] == {"group": "rank_missing"} and entry["missing_ranks"] == [1]
+        assert "counts" not in entry
+    current, _ = _answer(source, rank=0)
+    assert set(current["expert_load"]["routers"]) == {_router(0), _router(1)} and "note" not in current["rank"]
+    assert _refused(source, rank=5) == "rank 5 is not in this run. Its ranks are: 0-1."
+
+
+def test_a_source_with_no_router_is_an_empty_answer_that_says_so(tmp_path):
+    rows = [{k: v for k, v in row.items() if not k.startswith("moe")} for row in _rows(1, 2, steps=4)]
+    answer, _ = _answer(mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows)))
+    assert answer["expert_load"] == {"routers": {}}
+    assert answer["pagination"] == {"offset": 0, "returned": 0, "total": 0, "next_cursor": None, "next_call": None}
+    assert answer["note"] == ("No router's counts are in what was read, so the block holds no router: that is an"
+                              " answer, not an error.")
+
+
+# --- cut between routers, as sent ----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_24_routers_of_32_experts_are_one_page(tmp_path, margin):
+    rows = _rows(24, 32, steps=4)
+    answer, _ = _answer(mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows)), margin)
+    _same(answer["expert_load"]["routers"], ev.build_evidence(rows)["expert_load"]["routers"])
+    assert answer["pagination"] == {"offset": 0, "returned": 24, "total": 24, "next_cursor": None, "next_call": None}
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_200_routers_of_64_experts_are_walked_once_each_in_the_block_s_order(tmp_path, margin):
+    rows = _rows(200, 64, steps=3)
+    held = ev.build_evidence(rows)["expert_load"]["routers"]
+    pages = _walk(mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows)), margin)
+    assert len(pages) > 2
+    seen: list[str] = []
+    for page in pages:
+        shown = page["expert_load"]["routers"]
+        _same(shown, held)
+        assert page["pagination"]["offset"] == len(seen) and page["pagination"]["returned"] == len(shown) >= 1
+        assert page["pagination"]["total"] == 200
+        assert page["pagination"].get("snapshot_changed_since_cursor", False) is False
+        seen += list(shown)
+    assert seen == list(held)
+
+
+def test_limit_1_gives_one_router_a_page(tmp_path):
+    rows = _rows(3, 4)
+    pages = _walk(mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows)), limit=1)
+    assert [list(page["expert_load"]["routers"]) for page in pages] == [[_router(i)] for i in range(3)]
+    assert all(page["pagination"]["next_call"]["arguments"]["limit"] == 1 for page in pages[:-1])
+    assert [page["pagination"]["snapshot_changed_since_cursor"] for page in pages[1:]] == [False, False]
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_one_router_of_5000_experts_is_given_without_its_lists_and_a_call_that_reaches_it(tmp_path, margin):
+    big = 123_456_789
+    rows = [_row(step, {"moe.router": [big + e for e in range(5000)]}) for step in range(2)]
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows))
+    held = ev.build_evidence(rows)["expert_load"]["routers"]["moe.router"]
+    answer, _ = _answer(source, margin)
+    shown = answer["expert_load"]["routers"]["moe.router"]
+    assert "counts" not in shown and "left_out" not in shown
+    assert shown["counts_omitted"] is True and shown["left_out_omitted"] is True and shown["experts"] == 5000
+    # two steps of big + e: 2 * (5000 * big + 0 + 1 + ... + 4999) assignments
+    assert shown["assignments"] == 2 * (5000 * big + 4999 * 5000 // 2)
+    for key in ("router", "window", "complete", "top_k", "max_vio", "min_over_median", "unassigned", "unassigned_steps",
+                "left_out_steps", "not_computed"):
+        assert json.dumps(shown.get(key)) == json.dumps(held.get(key)), key
+    assert shown["series_call"] == {"tool": "get_series", "arguments": {
+        "name": "moe.router", "kind": "router", "expert": 1, "rank": 0}}
+    assert "per-expert lists" in answer["note"]
+    call = shown["series_call"]
+    series = mcp_protocol.call_tool(source, 8, {"name": call["tool"], "arguments": {**call["arguments"], "expert": 5000}})
+    found = json.loads(series["result"]["content"][0]["text"])
+    assert series["result"]["isError"] is False and found["name"] == "moe.router" and found["kind"] == "router"
+    # expert 5000 holds big + 4999 of the step's 5000 * big + (0 + ... + 4999) assignments
+    assert found["steps"] == [0, 1] and found["values"]["expert_share"] == pytest.approx(
+        [(big + 4999) / (5000 * big + 4999 * 5000 // 2)] * 2, rel=1e-5)
+
+
+def _hostile(i: int) -> str:
+    name = "\"\\\x00\U0001F680" * 28 + f"<{i:02d}>"
+    assert len(name.encode("utf-8")) == 200
+    return name
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_hostile_names_of_200_bytes_that_grow_as_they_are_sent_are_walked_whole(tmp_path, margin):
+    names = [_hostile(i) for i in range(60)]
+    rows = [_row(step, {name: [1000 + (e + i) % 9 for e in range(32)] for i, name in enumerate(names)})
+            for step in range(2)]
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows))
+    held = ev.build_evidence(rows)["expert_load"]["routers"]
+    pages = _walk(source, margin)
+    assert len(pages) > 1 and [n for page in pages for n in page["expert_load"]["routers"]] == names
+    for page in pages:
+        _same(page["expert_load"]["routers"], held)
+        assert "note" not in page
+    one, line = _answer(source, margin, router=names[7])
+    assert list(one["expert_load"]["routers"]) == [names[7]]
+    assert _answer(source, margin, router=names[7])[1] == line
+
+
+@pytest.mark.parametrize("margin", MARGINS)
+def test_the_cut_is_measured_after_names_grow_in_the_sanitizer(tmp_path, margin):
+    """600 routers named by a short private path, each shown as `<redacted:private_path>` and numbered: a page
+    measured before the sanitizer would be thousands of bytes too long as sent."""
+    names = [f"/tmp/{i}" for i in range(600)]
+    rows = [_row(0, {name: [1, 2] for name in names})]
+    pages = _walk(mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows)), margin)
+    assert sum(page["pagination"]["returned"] for page in pages) == 600 and len(pages) > 1
+    for page in pages:
+        assert page["pagination"]["returned"] == len(page["expert_load"]["routers"])
+        assert all(entry["counts"] == [1, 2] for entry in page["expert_load"]["routers"].values())
+
+
+def test_a_name_shown_changed_is_said_and_nothing_raw_is_sent(tmp_path):
+    names = ["/home/alice/run/router", "password=hunter2", "plain.router"]
+    rows = [_row(0, {name: [3, 1] for name in names})]
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", rows))
+    answer, line = _answer(source)
+    assert list(answer["expert_load"]["routers"]) == ["<redacted:private_path>", "<redacted:credential>", "plain.router"]
+    assert [e["router"] for e in answer["expert_load"]["routers"].values()] == list(answer["expert_load"]["routers"])
+    assert b"alice" not in line and b"hunter2" not in line
+    assert answer["note"] == (
+        "A router's name held text that is not shown, so it is shown changed in this reply: `router` with the name"
+        " shown does not find it, and its `series_call` does not reach it; read its entry by paging without `router`.")
+    assert _answer(source)[1] == line
+    assert "note" not in _answer(source, router="plain.router")[0]
+
+
+# --- the cursor ----------------------------------------------------------------------------------------------------
+
+
+def test_a_cursor_is_bound_to_its_selection_in_list_incidents_words(tmp_path):
+    source = mcp_server.Source(_folder(tmp_path))
+    cursor = _answer(source, rank=0, limit=1)[0]["pagination"]["next_cursor"]
+    assert _refused(source, cursor=cursor, rank=1) == DISAGREES.format(name="rank")
+    assert _refused(source, cursor=cursor, all_ranks=True) == DISAGREES.format(name="all_ranks")
+    assert _refused(source, cursor=cursor, router=_router(1)) == DISAGREES.format(name="router")
+    pooled = _answer(source, all_ranks=True, limit=1)[0]["pagination"]["next_cursor"]
+    assert _refused(source, cursor=pooled, rank=0) == DISAGREES.format(name="rank")
+    assert list(_answer(source, cursor=pooled, limit=1)[0]["expert_load"]["routers"]) == [_router(1)]
+    assert list(_answer(source, cursor=cursor, rank=0)[0]["expert_load"]["routers"]) == [_router(1), _router(2)]
+    other = mcp_incidents._cursor(1, "default", None, None, 3, "0" * 64)
+    for text in (other, "x", cursor + "A"):
+        assert _refused(source, cursor=text) == (
+            "`cursor` is not a cursor get_expert_load gave: pass `pagination.next_cursor` exactly as it was returned,"
+            " or leave `cursor` out to start the list again.")
+
+
+def test_records_changed_since_a_cursor_are_flagged_with_the_number_of_routers_before(tmp_path):
+    path = _write(tmp_path / f"{RUN}.rank0.jsonl", _rows(3, 4, steps=3))
+    source = mcp_server.Source(path)
+    first, _ = _answer(source, limit=2)
+    unchanged, _ = _answer(source, **first["pagination"]["next_call"]["arguments"])
+    assert unchanged["pagination"]["snapshot_changed_since_cursor"] is False
+    assert "previous_total" not in unchanged["pagination"]
+    with path.open("a", encoding="utf-8") as out:
+        out.write(json.dumps(_row(3, {**_planted(3, 4, 3), "late.router": [1, 1, 1, 1]})) + "\n")
+    changed, _ = _answer(source, **first["pagination"]["next_call"]["arguments"])
+    assert changed["pagination"]["snapshot_changed_since_cursor"] is True
+    assert changed["pagination"]["previous_total"] == 3 and changed["pagination"]["total"] == 4
+    assert list(changed["expert_load"]["routers"]) == [_router(2), "late.router"]
+
+
+# --- refusals ------------------------------------------------------------------------------------------------------
+
+
+def test_refusals_in_the_words_the_other_tools_use(tmp_path):
+    source = mcp_server.Source(_write(tmp_path / f"{RUN}.rank0.jsonl", _rows(2, 4)))
+    assert _refused(source, path="/etc") == (
+        "get_expert_load takes no argument named 'path'. It takes: rank, all_ranks, router, limit, cursor.")
+    assert _refused(source, rank="one") == "`rank` must be a whole number, not 'one'."
+    assert _refused(source, limit=0) == "`limit` must be 1 or more, not 0."
+    assert _refused(source, all_ranks="yes") == "`all_ranks` must be true or false."
+    assert _refused(source, router=3) == "`router` must be a string, a router's name as the block gives it, not 3."
+    assert _refused(source, all_ranks=True, rank=0).startswith("`all_ranks` and `rank` cannot be given together")
+    assert _refused(source, all_ranks=True).endswith(
+        "is one rank's capture, so it has no all-ranks view: nothing is known here about the job's other ranks."
+        " Leave out `all_ranks` for this rank's routers.")
+    assert _refused(source, router="/etc/passwd") == (
+        "no router named '/etc/passwd' in this block, which holds 2: get_expert_load without `router` lists them.")

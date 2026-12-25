@@ -6,7 +6,7 @@ serves both eras of the protocol: the `initialize` handshake of the revisions up
 tests hold:
 
 - the SDK's `Client` in its default mode (it probes with `server/discover` and falls back to `initialize`)
-  lists the seven tools and gets each tool's answer as the fixture of `test_mcp_wire_fixture.py` holds it,
+  lists the eight tools and gets each tool's answer as the fixture of `test_mcp_wire_fixture.py` holds it,
   on the 2026-07-28 revision, which it settles on;
 - a client that speaks only the 2026-07-28 revision does the same, with no handshake;
 - `initialize` offering 2025-11-25 or 2025-06-18 is answered with that revision, and one offering a revision

@@ -6,9 +6,9 @@ What these tests hold it to:
 - a scripted client that uses only the four tools recovers, for each of the seven Gate 1
   fixtures, the kind, the first step and the layer, parameter or module of the answer key, and
   finds that step again in the series itself;
-- the tool list is exactly the seven, all marked read-only, and a session changes no file (four
-  until Nov 17, 2026, when `list_runs` and `compare_runs` joined them on purpose, and six until
-  `get_step_context` joined them);
+- the tool list is exactly the eight, all marked read-only, and a session changes no file (four
+  until Nov 17, 2026, when `list_runs` and `compare_runs` joined them on purpose, six until
+  `get_step_context` joined them, and seven until `get_expert_load` did);
 - `list_runs` and `compare_runs` read the folder the run is kept in, take run IDs and names and
   never a path, and refuse a name that fits several runs with their IDs;
 - every reply is strict JSON of at most `MAX_ANSWER_BYTES`, whatever the run's length: a series
@@ -51,7 +51,7 @@ SRC = Path(tensorquill.__file__).resolve().parents[1]
 SDK = Path(__file__).resolve().parents[1]
 # The first four answer about the run at PATH; the last two (C4) about the runs kept beside it.
 TOOLS = ["list_incidents", "get_incident", "get_series", "get_all_ranks_status", "list_runs", "compare_runs",
-         "get_step_context"]
+         "get_step_context", "get_expert_load"]
 GATE_1 = ["seeded"]
 RUN = "two-ranks"
 
