@@ -376,6 +376,63 @@ def test_a_cursor_past_the_end_of_a_list_that_shrank_is_an_empty_page_that_says_
                                     "snapshot_changed_since_cursor": True, "previous_total": 94}
 
 
+def _attempt_found(rank: int, attempt: int, step: int) -> dict:
+    """A value that is not finite at `step`, as a judge's report gives it when `attempt` of `rank` found it: with the
+    attempt the judge adds and the batch it was found in."""
+    return {"kind": "non_finite", "step": step, "layers": ["blocks.0"], "gradients": [], "attempt": attempt,
+            "batch": {"rank": rank, "attempt": attempt, "step": step, "step_skipped": False, "microbatches": 1,
+                      "train_batches": 1, "batch_hash": None, "references": [],
+                      "incomplete": ["hash_unavailable", "references_unavailable"]}}
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list(tmp_path, ranks):
+    """A run folder of a store: each rank's attempt 1 finds a value that is not finite at steps 10 and 50, and a
+    cursor is taken after the first. A second session that resumes after step 59 and finds nothing more leaves the
+    list as it was: the cursor goes on with attempt 1's incident at 50. One that resumes from step 40 instead and
+    meets the value at 50 again holds the same ids on the same ranks, but the incident at 50 is its own: the cursor
+    says the list changed, with the length it had, and hands it over as an incident of the list as it is now."""
+    from test_mcp_server import RUN, report
+
+    run = tmp_path / "store" / "runs" / RUN
+
+    def write(rank: int, attempt: int, first: int, last: int, incidents: list[dict]) -> None:
+        held = run / f"rank={rank}" / f"attempt={attempt}"
+        held.mkdir(parents=True, exist_ok=True)
+        for part in held.iterdir():
+            part.unlink()
+        (held / f"part-{first}-{last}.parquet").write_bytes(b"")
+        path = run / f"rank={rank}" / "incidents.json"
+        before = path.stat().st_mtime_ns if path.exists() else None
+        path.write_text(json.dumps({**report(rank, incidents, last), "run_id": RUN, "attempt": attempt}), encoding="utf-8")
+        if before is not None:
+            os.utime(path, ns=(before + 10**9, before + 10**9))
+
+    for rank in range(ranks):
+        write(rank, 1, 0, 59, [_attempt_found(rank, 1, 10), _attempt_found(rank, 1, 50)])
+    (run / "watchdog.json").write_text(json.dumps({
+        "schema_version": 1, "summary": "finished", "world_size": ranks,
+        "ranks": [{"rank": rank, "state": "finished", "last_step": 59} for rank in range(ranks)]}), encoding="utf-8")
+    source = mcp_server.Source(run)
+    _, first = ask(source, "list_incidents", {"limit": 1})
+    assert [i["id"] for i in first["incidents"]] == ["non_finite@10"] and first["pagination"]["total"] == 2
+    following = first["pagination"]["next_call"]["arguments"]
+
+    for rank in range(ranks):
+        write(rank, 2, 60, 79, [_attempt_found(rank, 1, 10), _attempt_found(rank, 1, 50)])
+    _, kept = ask(source, "list_incidents", following)
+    assert [(i["id"], i["batch"]["attempt"]) for i in kept["incidents"]] == [("non_finite@50", 1)]
+    assert kept["pagination"]["snapshot_changed_since_cursor"] is False and "previous_total" not in kept["pagination"]
+
+    for rank in range(ranks):
+        write(rank, 2, 40, 59, [_attempt_found(rank, 1, 10), _attempt_found(rank, 2, 50)])
+    _, second = ask(source, "list_incidents", following)
+    assert [(i["id"], i["batch"]["attempt"]) for i in second["incidents"]] == [("non_finite@50", 2)]
+    assert second["incident_count"] == 2 and second["ranks"]["judged"]["count"] == ranks
+    assert {key: second["pagination"].get(key) for key in ("total", "snapshot_changed_since_cursor", "previous_total")} == {
+        "total": 2, "snapshot_changed_since_cursor": True, "previous_total": 2}
+
+
 @pytest.mark.parametrize("margin", MARGINS)
 def test_forty_seven_incidents_beside_128_rank_summaries_are_one_page_in_the_order_written(tmp_path, margin):
     """The 47 that fit one answer: all of them, in the evidence's order, and a block that says there is no more."""
