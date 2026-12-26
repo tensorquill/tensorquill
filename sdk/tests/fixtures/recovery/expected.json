@@ -1,0 +1,525 @@
+{
+  "about": "What recovery_fixture.py, make_recovery.py and long_fixture.py plant, and what the documents say a reader shows of it, written from the plant and from the documents' forms, each cited. Findings are [kind, rank, attempt, step], the attempt named by the order the sessions ran (1 the session that starts first, 2 the session that loads its save), whose numbers each session writes to planted.rank<R>.session<N>.json. `plants` names, for every fact below, the lines that plant it ('<file> <text>', the text standing on exactly one line of the file; a fixture file by its name, any other file by its path from sdk/).",
+  "run_id": "known-update",
+  "last_step": 12482,
+  "findings": {
+    "rollback": [
+      [
+        "non_finite",
+        0,
+        2,
+        12480
+      ],
+      [
+        "resume_data_mismatch",
+        0,
+        2,
+        12476
+      ],
+      [
+        "resume_data_mismatch",
+        1,
+        2,
+        12476
+      ]
+    ],
+    "stopped": [
+      [
+        "resume_data_mismatch",
+        0,
+        2,
+        12476
+      ],
+      [
+        "resume_data_mismatch",
+        1,
+        2,
+        12476
+      ]
+    ],
+    "again": [
+      [
+        "non_finite",
+        0,
+        3,
+        12480
+      ],
+      [
+        "resume_data_mismatch",
+        0,
+        2,
+        12476
+      ],
+      [
+        "resume_data_mismatch",
+        1,
+        2,
+        12476
+      ]
+    ]
+  },
+  "stopped": {
+    "rank": 0,
+    "attempt": 2,
+    "reason": "sink_error",
+    "after_step": 12478,
+    "rank_state": "capture_stopped",
+    "page_words": "rank 0: sink_error, after committing step 12478",
+    "other_rank_last_step": 12482
+  },
+  "late": {
+    "probe_step": 12000,
+    "probe_attempt": 1,
+    "probe_from_step": 12480,
+    "evaluations": [
+      [
+        12000,
+        2.5
+      ],
+      [
+        20000,
+        2.25
+      ]
+    ],
+    "evaluation_name": "eval/loss",
+    "evaluation_attempt": 2,
+    "evaluation_association": "unassociated_no_verified_checkpoint_match"
+  },
+  "hostile": {
+    "layers_watched": 320,
+    "secrets": [
+      "inventedSIGNATURE0001",
+      "X-Amz-Signature",
+      "/Users/alice",
+      "secret-project"
+    ],
+    "markup": [
+      "<script>alert(1)</script>",
+      "[x](javascript:evil)",
+      "<script>alert(2)</script>[y](javascript:evil2)"
+    ],
+    "manifest_ceiling_bytes": 60000,
+    "oversized_piece": "oversized-label-",
+    "oversized_most_bytes": 512
+  },
+  "mcp_wire_ceiling_bytes": 50000,
+  "before_judging": {
+    "run_state": "unknown",
+    "page_verdict": "No judge has reported on this run, so nothing here says whether it is healthy.",
+    "page_incidents": "None reported: no judge has looked at this run.",
+    "rank_report_refused": "rank 0 of run \"known-update\" has no incidents.json yet",
+    "cli": "0 of 2 ranks are judged",
+    "report_freshness_why": "nothing_judged",
+    "report_ranks_unjudged": [
+      0,
+      1
+    ]
+  },
+  "long": {
+    "run_id": "long-series",
+    "steps": 50000,
+    "first_step": 0,
+    "last_step": 49999,
+    "spike": [
+      37123,
+      1000.0
+    ],
+    "first": [
+      0,
+      4.12
+    ],
+    "other_value": 14.0,
+    "points": [
+      200,
+      1000
+    ]
+  },
+  "interrupted_read": {
+    "listing_ms": 30000,
+    "retry_ms": 5000,
+    "during": "What is shown is from before: the last good read was at"
+  },
+  "attempt_rows": {
+    "1": {
+      "first_step": 12470,
+      "last_step": 12482
+    },
+    "2": {
+      "first_step": 12476,
+      "last_step": 12482
+    }
+  },
+  "earlier_attempt": {
+    "ranks": [
+      0,
+      1
+    ],
+    "rank_state": "behind",
+    "run_state": "unknown",
+    "page_words": [
+      "No rank has a current report from the judge (",
+      " of an earlier attempt), so nothing here says whether the run is healthy."
+    ],
+    "rank_reason": "the server's report stops at step 12482 of attempt {first} and the store holds step 12482 of attempt {second}",
+    "run_freshness_why": "earlier_attempt"
+  },
+  "plants": {
+    "run_id": [
+      "known_update_fixture.py RUN = \"known-update\""
+    ],
+    "last_step": [
+      "known_update_fixture.py LAST_STEP = 12482",
+      "recovery_fixture.py for step in range(start, LAST_STEP + 1):"
+    ],
+    "findings.rollback": [
+      "known_update_fixture.py BAD_STEP = 12480",
+      "recovery_fixture.py bad = session >= 2 and rank == 0 and step == BAD_STEP",
+      "recovery_fixture.py s.record_training_loss(term.detach() * float(\"nan\"), loss_name=loss_name)",
+      "recovery_fixture.py s.data([i + 100_000 for i in indices(\"rollback\", rank, min(session, 2), step, mb)], batch_ref=True",
+      "recovery_fixture.py start = first if session == 1 else SAVED_AFTER + 1",
+      "make_recovery.py for rank in (0, 1):"
+    ],
+    "findings.stopped": [
+      "recovery_fixture.py STOP_FROM = 12479",
+      "recovery_fixture.py kept = [r for r in records if r.get(\"step\") is None or r[\"step\"] < STOP_FROM]",
+      "recovery_fixture.py s.data([i + 100_000 for i in indices(\"rollback\", rank, min(session, 2), step, mb)], batch_ref=True"
+    ],
+    "stopped": [
+      "recovery_fixture.py extra = {\"sink\": FailingSink(os.path.join(os.environ[\"TENSORQUILL_DIR\"], f\"{RUN}.rank{rank}.jsonl\"))}",
+      "recovery_fixture.py raise OSError(\"the records disk is gone\")",
+      "../server/README.md a capture stopped reads `capture_stopped` with its reason and step.",
+      "src/tensorquill/evidence_liveness.py return f\"after committing step {step}\""
+    ],
+    "late": [
+      "recovery_fixture.py PROBE_FIRST = 11501",
+      "recovery_fixture.py PROBE_EVERY = 500",
+      "recovery_fixture.py extra = {\"probe\": torch.zeros(4, 4), \"probe_every\": PROBE_EVERY}",
+      "recovery_fixture.py EVALUATIONS = {12000: 2.5, 20000: 2.25}",
+      "recovery_fixture.py s.log({\"eval/loss\": value}, step=step)",
+      "recovery_fixture.py if session == 1 and step == SAVED_AFTER:",
+      "src/tensorquill/evidence_report.py _UNASSOCIATED = \"unassociated_no_verified_checkpoint_match\""
+    ],
+    "hostile": [
+      "recovery_fixture.py PLAIN_SIDES = 293",
+      "recovery_fixture.py layers = [f\"blocks.{i}.mlp\" for i in range(24)] + [\"head\"] + model.named + model.plain",
+      "recovery_fixture.py inventedSIGNATURE0001",
+      "recovery_fixture.py PRIVATE = \"/Users/alice/secret-project/out\"",
+      "recovery_fixture.py OVERSIZED = \"oversized-label-\" * 5000",
+      "recovery_fixture.py SCRIPT = \"<script>alert(1)</script>\"",
+      "recovery_fixture.py MARKDOWN = \"[x](javascript:evil)\"",
+      "recovery_fixture.py HOSTILE_LOSS = \"<script>alert(2)</script>[y](javascript:evil2)\"",
+      "recovery_fixture.py extra = {\"name\": SIGNED, \"group\": SCRIPT, \"tags\": [MARKDOWN, OVERSIZED],",
+      "src/tensorquill/manifest.py MANIFEST_SEND_BYTES = 60_000",
+      "src/tensorquill/manifest.py MAX_STR_JSON_BYTES = 512"
+    ],
+    "mcp_wire_ceiling_bytes": [
+      "src/tensorquill/mcp_protocol.py MAX_ANSWER_BYTES = 50_000"
+    ],
+    "before_judging": [
+      "tests/test_recovery_six_surfaces.py bare = Bare(folders[\"delayed\"], folders[\"delayed\"] / \"store\")",
+      "../server/ui/js/logic/verdict.js \"No judge has reported on this run, so nothing here says whether it is healthy.\"",
+      "../server/ui/js/logic/verdict.js \"None reported: no judge has looked at this run.\"",
+      "../server/src/http/routes.rs ReadError::not_found(format!(\"rank {rank} of run {run_id:?} has no incidents.json yet\"))",
+      "src/tensorquill/evidence_report_store.py with nothing stored is not current (`nothing_judged`), is among `scope.ranks_stale_or_unjudged`"
+    ],
+    "long": [
+      "long_fixture.py RUN = \"long-series\"",
+      "long_fixture.py STEPS = 50_000",
+      "long_fixture.py SPIKE_STEP = 37_123",
+      "long_fixture.py SPIKE_VALUE = 1000.0",
+      "long_fixture.py FIRST_VALUE = 4.12",
+      "long_fixture.py EVERY_OTHER_VALUE = 14.0",
+      "src/tensorquill/mcp_series.py DEFAULT_POINTS = 200",
+      "src/tensorquill/mcp_series.py MAX_POINTS = 1000"
+    ],
+    "interrupted_read": [
+      "../server/ui/js/logic/freshness.js export const LISTING_MS = 30000;",
+      "../server/ui/js/logic/freshness.js return Math.min(30000, poll * Math.pow(2, Math.max(0, failures - 1)));",
+      "../server/ui/js/shell.js export const POLL_MS = 5000;",
+      "../server/ui/js/logic/freshness.js What is shown is from before: \" + last + \".\";",
+      "../server/ui/js/logic/freshness.js \"the last good read was at \" + lastGoodClock : \"no read has succeeded yet\""
+    ],
+    "attempt_rows": [
+      "known_update_fixture.py FIRST_STEP = 12470",
+      "known_update_fixture.py SAVED_AFTER = 12475",
+      "recovery_fixture.py start = first if session == 1 else SAVED_AFTER + 1",
+      "known_update_fixture.py LAST_STEP = 12482"
+    ],
+    "earlier_attempt": [
+      "tests/test_recovery_six_surfaces.py judge.wait_for(lambda: judged(store, RUN, {0: LAST, 1: LAST}), \"the first attempt judged\", 240)",
+      "tests/test_recovery_six_surfaces.py _finish(_start(FIX / \"make_recovery.py\", \"rollback\", folder, bare.endpoint, \"2\", cwd=folder.parent))",
+      "known_update_fixture.py LAST_STEP = 12482",
+      "src/tensorquill/evidence_report_store.py compared whole (`evidence_status._same_place`): equal step numbers of two attempts are never",
+      "../server/ui/js/logic/verdict.js \"No rank has a current report from the judge (\" + rankList(stored)",
+      "../server/ui/js/logic/verdict.js \" of an earlier attempt), so nothing here says whether the run is healthy.\"",
+      "src/tensorquill/evidence_status.py - `behind`: the report stops before the newest stored part.",
+      "src/tensorquill/evidence_status.py return result(\"behind\", f\"the server's report stops at {where} and the store holds step {stored[1]} of\""
+    ],
+    "drift.machines": [
+      "recovery_fixture.py MACHINES = {1: (6, \"plant-machine-a\"), 2: (3, \"plant-machine-b\")}",
+      "recovery_fixture.py os.cpu_count = lambda: cpus",
+      "recovery_fixture.py platform.machine = lambda: machine",
+      "src/tensorquill/manifest.py block[\"cpu_count\"] = _read_entry(os.cpu_count, \"os.cpu_count()\")",
+      "src/tensorquill/manifest.py block[\"machine\"] = _read_entry(platform.machine, \"platform.machine()\")",
+      "src/tensorquill/manifest.py if before and before != _attempt_facts(document):"
+    ],
+    "drift.newest_session": [
+      "README.md - The comparison uses the latest recorded setup. Earlier hardware and version snapshots show changes"
+    ],
+    "drift.dataset": [
+      "recovery_fixture.py DATASET_FROM = 12480",
+      "recovery_fixture.py LATE_DATASET = {\"dataset_name\": \"plant-corpus\", \"dataset_revision\": \"rev-late-0002\"}",
+      "recovery_fixture.py late = LATE_DATASET if case == \"drift\" and session == 2 and step >= DATASET_FROM else {}",
+      "README.md - Dataset observations retain their rank, attempt and first and last recorded steps.",
+      "README.md   - The dataset's `origin` is `declared` for a value you supply and `observed` for one the loader or"
+    ],
+    "drift.page_earlier_start": [
+      "../server/ui/js/logic/setup.js return \"An earlier start\" + which + \" had \" + (said.length ? said.join(\", \") : \"the same setup facts\") + \".\";",
+      "../server/ui/js/logic/setup.js const said = names.map((name) => (isObject(earlier[name]) || isObject(manifest[name]) ? name :"
+    ],
+    "drift.not_given": [
+      "../server/ui/js/logic/setup.js // What the run view says of how the run was set up: the setup facts of the run's manifest (GET /v1/runs/{id}'s `manifest`) and",
+      "README.md Discovering a dataset later leaves the initial manifest alone.",
+      "src/tensorquill/evidence_report.py \"provenance\": (_ev_provenance.provenance_summary(manifest, evidence=dict(evidence), **store[\"provenance\"])",
+      "README.md `read_parts=False` leaves stored parts closed. MCP uses this setting and may omit the detailed setup to fit a reply.",
+      "src/tensorquill/evidence_provenance.py summary[name][\"detail\"] = \"records unreadable\" if unread else \"stored parts not opened\""
+    ],
+    "retention": [
+      "recovery_fixture.py layers = [f\"blocks.{i}.mlp\" for i in range(24)] + [\"head\"] + model.named + model.plain",
+      "recovery_fixture.py PLAIN_SIDES = 293",
+      "src/tensorquill/manifest.py capture[\"layers\"] = [_label(name, ledger[\"counts\"], 128) for name in layers[:64]",
+      "src/tensorquill/manifest.py while capture[\"layers\"] and _block_bytes(capture) > 768:",
+      "src/tensorquill/evidence_provenance.py # The setup ledger counts dropped names without identifying their families.",
+      "src/tensorquill/evidence_report.py budget = budget if budget is not None else [40]",
+      "src/tensorquill/evidence_report.py lines.append(\"  \" * depth + f\"- {len(items) - shown} more entries are in the JSON\")",
+      "../server/README.md | `/v1/runs/{run_id}/ranks/{rank}/series` | one series (",
+      "../server/README.md buckets' lowest, highest and first non-finite values, with the first and last), `of` counting every",
+      "../server/README.md point in range. A page of rows is cut at `page_size` rows or 16 MiB and continues with",
+      "../server/src/read.rs pub const PAGE_BYTES: usize = 16 * 1024 * 1024;",
+      "long_fixture.py STEPS = 50_000"
+    ],
+    "tracker": [
+      "recovery_fixture.py TRACKER_URL = \"https://tracker-host.example.invalid/r/1?X-Amz-Expires=60&X-Amz-Signature=inventedSIGNATURE0004\"",
+      "recovery_fixture.py TRACKER_LABELS = {\"project\": \"/Users/alice/secret-tracker-project\", \"group\": \"/Users/alice/secret-tracker-group\",",
+      "recovery_fixture.py \"name\": \"https://tracker-host.example.invalid/n?X-Amz-Signature=inventedSIGNATURE0005\"}",
+      "recovery_fixture.py sys.modules[\"wandb\"] = types.SimpleNamespace(run=run)",
+      "src/tensorquill/tracker.py take(\"project\", lambda: run.project)",
+      "src/tensorquill/tracker.py take(\"name\", lambda: run.name)",
+      "src/tensorquill/tracker.py take(\"group\", lambda: run.group)",
+      "README.md - Put only public labels in metadata. TensorQuill strips recognized URL credentials and marks private paths as"
+    ],
+    "interrupted_live": [
+      "tests/test_recovery_six_surfaces.py live = subprocess.Popen([sys.executable, \"-B\", str(FIX / \"live_fixture.py\"), want[\"run_id\"], str(want[\"steps\"])],",
+      "live_fixture.py keeps its session open until its",
+      "../server/ui/js/logic/ranks.js export const LIVE_STATES = [\"active\", \"starting\", \"paused\"];",
+      "../server/ui/js/shell.js export const POLL_MS = 5000;",
+      "../server/ui/js/logic/freshness.js lead: (text) => (text ? \"Last known\" + age + \": \" + text : text),",
+      "../server/ui/js/logic/freshness.js return \"read \" + ago(lastGood, now);"
+    ],
+    "names": [
+      "recovery_fixture.py LAYER_URL = \"https://ckpt-host/w?X-Amz-Signature=inventedSIGNATURE0002\"",
+      "recovery_fixture.py LAYER_PATH = \"/Users/alice/secret-layer\"",
+      "recovery_fixture.py SECRET_LOSS = \"https://loss-host/l?X-Amz-Signature=inventedSIGNATURE0003 /Users/alice/loss\"",
+      "recovery_fixture.py named = SIDE_MODULES if hostile else [LAYER_URL, LAYER_PATH] if case == \"names\" else []",
+      "recovery_fixture.py loss_name = HOSTILE_LOSS if hostile else SECRET_LOSS if case == \"names\" else LOSS_NAME",
+      "recovery_fixture.py SECRET_SCALAR = \"https://scalar-host/s?X-Amz-Signature=inventedSIGNATURE0006\"",
+      "recovery_fixture.py SECRET_PHASE = \"/Users/alice/secret-phase\"",
+      "recovery_fixture.py SECRET_DATASET = \"/Users/alice/secret-dataset\"",
+      "recovery_fixture.py SECRET_CKPT_KEY = \"https://ckpt-key-host/k?X-Amz-Signature=inventedSIGNATURE0007\"",
+      "recovery_fixture.py SECRET_CKPT_PART = \"/Users/alice/secret-component\"",
+      "recovery_fixture.py s.set_phase(SECRET_PHASE)",
+      "recovery_fixture.py s.log({SECRET_SCALAR: 1.0})",
+      "recovery_fixture.py late = {\"dataset_name\": SECRET_DATASET} if case == \"names\" and session == 2 and step >= BAD_STEP else late",
+      "recovery_fixture.py state[SECRET_CKPT_KEY] = {SECRET_CKPT_PART: torch.zeros(1)}",
+      "recovery_fixture.py beats = {\"heartbeat_seconds\": 0.2} if case == \"names\" else {\"heartbeat_seconds\": None}",
+      "recovery_fixture.py SECRET_MODEL_KEY = \"https://model-key-host/m?X-Amz-Signature=inventedSIGNATURE0008\"",
+      "recovery_fixture.py model_key = SECRET_MODEL_KEY if case == \"names\" else \"model\""
+    ],
+    "again": [
+      "make_recovery.py for session in (int(sys.argv[4]),) if len(sys.argv) > 4 else (1, 2, 3) if case == \"again\" else (1, 2):",
+      "recovery_fixture.py start = first if session == 1 else SAVED_AFTER + 1",
+      "recovery_fixture.py saved = torch.load(state_path) if session >= 2 else None",
+      "recovery_fixture.py if session == 1 and step == SAVED_AFTER:",
+      "recovery_fixture.py bad = session >= 2 and rank == 0 and step == BAD_STEP",
+      "recovery_fixture.py indices(\"rollback\", rank, min(session, 2), step, mb)",
+      "known_update_fixture.py FIRST_STEP = 12470",
+      "known_update_fixture.py SAVED_AFTER = 12475",
+      "known_update_fixture.py LAST_STEP = 12482",
+      "known_update_fixture.py BAD_STEP = 12480",
+      "README.md an attempt a later one rolled back reads `superseded_from_step`, the step from which it was replaced",
+      "README.md and `source_limitations` says so (`not_in_stored_reports`)",
+      "src/tensorquill/evidence_report_store.py \"attempts.superseded_rows\": \"The attempts are laid out from their parts' names; the rows an attempt wrote\""
+    ],
+    "findings.again": [
+      "recovery_fixture.py bad = session >= 2 and rank == 0 and step == BAD_STEP",
+      "recovery_fixture.py indices(\"rollback\", rank, min(session, 2), step, mb)",
+      "make_recovery.py for session in (int(sys.argv[4]),) if len(sys.argv) > 4 else (1, 2, 3) if case == \"again\" else (1, 2):",
+      "known_update_fixture.py BAD_STEP = 12480",
+      "known_update_fixture.py SAVED_AFTER = 12475",
+      "src/tensorquill/data_checks.py history as it stood before that attempt (every earlier attempt with each rollback applied) is the reference",
+      "README.md a checkpoint load in a stretch a later attempt rolled back keeps the attempt that recorded it",
+      "src/tensorquill/judge.py after a rollback the later attempt holds every"
+    ]
+  },
+  "drift": {
+    "machines": {
+      "1": {
+        "cpu_count": 6,
+        "machine": "plant-machine-a"
+      },
+      "2": {
+        "cpu_count": 3,
+        "machine": "plant-machine-b"
+      }
+    },
+    "newest_session": 2,
+    "dataset": {
+      "name": "plant-corpus",
+      "revision": "rev-late-0002",
+      "origin": "declared",
+      "ranks": [
+        0,
+        1
+      ],
+      "session": 2,
+      "first_step": 12480,
+      "last_step": 12482
+    },
+    "page_earlier_start": "An earlier start had hardware.",
+    "not_given": {
+      "cli_machines": true,
+      "cli_dataset": true,
+      "http_dataset": true,
+      "page_dataset": true,
+      "mcp_dataset": {
+        "state": "unavailable",
+        "reason_code": "read_error",
+        "detail": "stored parts not opened"
+      }
+    }
+  },
+  "retention": {
+    "layers_declared": 320,
+    "layers_order_first": [
+      "blocks.0.mlp",
+      "blocks.1.mlp",
+      "blocks.2.mlp",
+      "blocks.3.mlp",
+      "blocks.4.mlp",
+      "blocks.5.mlp",
+      "blocks.6.mlp",
+      "blocks.7.mlp",
+      "blocks.8.mlp",
+      "blocks.9.mlp",
+      "blocks.10.mlp",
+      "blocks.11.mlp",
+      "blocks.12.mlp",
+      "blocks.13.mlp",
+      "blocks.14.mlp",
+      "blocks.15.mlp",
+      "blocks.16.mlp",
+      "blocks.17.mlp",
+      "blocks.18.mlp",
+      "blocks.19.mlp",
+      "blocks.20.mlp",
+      "blocks.21.mlp",
+      "blocks.22.mlp",
+      "blocks.23.mlp",
+      "head"
+    ],
+    "layer_names_most": 64,
+    "capture_block_bytes": 768,
+    "layers_cut_reason": "field_truncated_size_limit",
+    "layers_cut_count_key": "setup_fields_omitted",
+    "md_tree_lines": 40,
+    "md_rest_words": "more entries are in the JSON",
+    "http_series_points": 200,
+    "http_series_points_range": [
+      5,
+      10000
+    ],
+    "http_rows_page_size": 10000,
+    "http_page_bytes": 16777216,
+    "long_rows": 50000,
+    "evidence_trend_points": 50000
+  },
+  "tracker": {
+    "secrets": [
+      "inventedSIGNATURE0004",
+      "inventedSIGNATURE0005",
+      "X-Amz-Signature",
+      "/Users/alice",
+      "secret-tracker"
+    ],
+    "link": "tracker-host.example.invalid/r/1",
+    "link_host": "tracker-host",
+    "links_to_the_tracker": 0
+  },
+  "interrupted_live": {
+    "run_id": "live-view",
+    "steps": 40,
+    "state": "active",
+    "poll_ms": 5000,
+    "lead": "Last known, read",
+    "during": "What is shown is from before: the last good read was at"
+  },
+  "names": {
+    "secrets": [
+      "inventedSIGNATURE0002",
+      "inventedSIGNATURE0003",
+      "X-Amz-Signature",
+      "/Users/alice",
+      "inventedSIGNATURE0006",
+      "inventedSIGNATURE0007",
+      "secret-phase",
+      "secret-dataset",
+      "secret-component",
+      "inventedSIGNATURE0008"
+    ]
+  },
+  "again": {
+    "attempts": "numbered by the session that wrote them: 1, 2 and 3",
+    "positions": {
+      "1": {
+        "status": "superseded_from_step",
+        "superseded_from_step": 12476,
+        "superseded_rows": 7,
+        "first_step": 12470,
+        "last_step": 12482
+      },
+      "2": {
+        "status": "superseded_from_step",
+        "superseded_from_step": 12476,
+        "superseded_rows": 7,
+        "first_step": 12476,
+        "last_step": 12482
+      },
+      "3": {
+        "status": "active",
+        "superseded_from_step": null,
+        "superseded_rows": null,
+        "first_step": 12476,
+        "last_step": 12482
+      }
+    },
+    "context_step": 12480,
+    "stored_rows": {
+      "1": {
+        "first_step": 12470,
+        "last_step": 12482
+      },
+      "2": {
+        "first_step": 12476,
+        "last_step": 12482
+      },
+      "3": {
+        "first_step": 12476,
+        "last_step": 12482
+      }
+    },
+    "store_limitation": {
+      "field": "attempts.superseded_rows",
+      "reason": "not_in_stored_reports"
+    }
+  }
+}

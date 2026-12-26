@@ -4786,7 +4786,8 @@
     "tests/test_overhead_memory.py::test_a_schema_problem_of_the_pinned_counters_is_named_without_a_host_ceiling_and_the_verdict_stays",
     "tests/test_expert_load.py::test_a_step_written_twice_only_in_rows_a_resume_replaced_leaves_the_window_complete",
     "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[1]",
-    "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[2]"
+    "tests/test_mcp_incident_continuation.py::test_a_later_attempt_that_finds_the_same_incidents_again_is_a_change_of_the_list[2]",
+    "tests/test_recovery_six_surfaces.py::test_every_expected_fact_names_the_line_that_plants_it"
   ],
   "extras": [
     "tests/test_huggingface.py::test_trainer_watches_a_stream_without_length[batch_refs]",
