@@ -4762,12 +4762,12 @@ class Session:
         watch = self._frozen_watch
         recorded = self._recorded_name(str(reason), stacklevel=4) if watch is not None else None
         if watch is not None:
-            watch.begin_declared(reason)
+            watch.begin_declared(str(reason))
         try:
             yield
         finally:
             if watch is not None:
-                watch.end_declared(reason, recorded)
+                watch.end_declared(str(reason), recorded)
 
     def flush(self) -> None:
         """Move the ring to the CPU and queue it for the sink, with the scalar-only records logged
@@ -7317,9 +7317,10 @@ def init(
             a thread of its own (`tensorquill.beatfile`), so a reader of the folder alone can do
             the same. `None` turns both off.
         stack_seconds: when no step and no `session.tick()` has come for this many seconds,
-            each heartbeat also carries where the process's Python threads are (file, line
-            and function names; no source text and no values), so a rank reported silent
-            comes with the call it is stuck in. `None` turns it off.
+            each heartbeat also carries where the process's Python threads are (thread names,
+            cleaned of a private path or a credential, and file, line and function names, each
+            file's whole path (its last 200 characters) as it is; no source text and no values),
+            so a rank reported silent comes with the call it is stuck in. `None` turns it off.
         probe: a fixed batch to run through the model every `probe_every` steps, for
             activation histograms per block and attention statistics: a tensor (called as
             `model(batch)`), a mapping of keyword inputs (`model(**batch)`), or a callable

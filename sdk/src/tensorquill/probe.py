@@ -389,7 +389,8 @@ def _not_plain_linear(module: nn.Module) -> str | None:
     return None
 
 
-def find_head(model: nn.Module, head: str | bool | None) -> tuple[str | None, str | None, str | None]:
+def find_head(model: nn.Module, head: str | bool | None,
+              shown: Callable[[str], str] = _as_given) -> tuple[str | None, str | None, str | None]:
     """The language-model head the probe reads: `(name, found_by, None)`, or
     `(None, None, reason)` when it is not read.
 
@@ -402,6 +403,9 @@ def find_head(model: nn.Module, head: str | bool | None) -> tuple[str | None, st
     A model that does not report one itself, such as a LightningModule or a DDP around a Hugging
     Face model, is asked through the outermost modules inside it that do (`_inner_models`):
     one head among them is read, under its name in the whole model; two different ones are not.
+
+    A module a reason names is named by `shown(name)`, the name the session records for it; the name returned is the
+    module's name as given.
     """
     if head is False:
         return None, None, None
@@ -432,14 +436,14 @@ def find_head(model: nn.Module, head: str | bool | None) -> tuple[str | None, st
             try:
                 found = wrapped.get_output_embeddings()
             except Exception as error:  # noqa: BLE001
-                return None, None, (f"{prefix!r}.get_output_embeddings() raised {type(error).__name__}; "
+                return None, None, (f"{shown(prefix)!r}.get_output_embeddings() raised {type(error).__name__}; "
                                     "pass probe_head=<module name>")
             if found is not None:
                 heads.setdefault(id(found), (found, []))[1].append(prefix)
         if not heads:
             return None, None, "get_output_embeddings() returned None: the model has no language-model head"
         if len(heads) > 1:
-            names = ", ".join(repr(p) for _, prefixes in heads.values() for p in prefixes)
+            names = ", ".join(repr(shown(p)) for _, prefixes in heads.values() for p in prefixes)
             return None, None, (f"the modules {names} inside the model each report a different output head; "
                                 "pass probe_head=<module name> to read one")
         module = next(iter(heads.values()))[0]
@@ -448,7 +452,8 @@ def find_head(model: nn.Module, head: str | bool | None) -> tuple[str | None, st
         return None, None, "get_output_embeddings() returned a module outside the model"
     reason = _not_plain_linear(module)
     if reason:
-        return None, None, f"{name!r} from get_output_embeddings() {reason}; the probe reads only a plain nn.Linear head"
+        return None, None, (f"{shown(name)!r} from get_output_embeddings() {reason}; the probe reads only a plain "
+                             "nn.Linear head")
     return name, "get_output_embeddings", None
 
 

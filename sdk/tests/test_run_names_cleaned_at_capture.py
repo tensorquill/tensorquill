@@ -1425,3 +1425,354 @@ def test_the_one_warning_counts_the_names_of_both_tables(tmp_path, scalar):
     from tensorquill.capture_names import warning
 
     assert _warned(tmp_path, scalar) == [warning(2)]
+
+
+HEAD_NAMES = {"a private path": ("/Users/alice/secret-head", "<redacted:private_path>"),
+              "a credential": ("password=notreal-1234", "<redacted:credential>")}
+HEAD_SECRETS = ("alice", "notreal")
+HEAD_SHAPES = ("not a plain nn.Linear", "two heads", "a getter that raises")
+
+
+class SubHead(nn.Linear):
+    def forward(self, x):
+        return super().forward(x)
+
+
+class HeadModel(nn.Module):
+    """Reports the module named `name` as its output head: a subclass of nn.Linear with its own forward, or a plain
+    nn.Linear; or its `get_output_embeddings` raises."""
+
+    def __init__(self, name="lm_head", plain=False, raises=False):
+        super().__init__()
+        self.body = nn.Linear(4, 4)
+        self.head_name, self.raises = name, raises
+        self.add_module(name, nn.Linear(4, 4) if plain else SubHead(4, 4))
+
+    def get_output_embeddings(self):
+        if self.raises:
+            raise RuntimeError("no head here")
+        return getattr(self, self.head_name)
+
+    def forward(self, x):
+        return getattr(self, self.head_name)(self.body(x))
+
+
+class Holder(nn.Module):
+    """Models named `names` inside, and no `get_output_embeddings` of its own, so each of them is asked."""
+
+    def __init__(self, names, **inner):
+        super().__init__()
+        self.order = list(names)
+        for name in self.order:
+            self.add_module(name, HeadModel(**inner))
+
+    def forward(self, x):
+        return sum(getattr(self, name)(x) for name in self.order)
+
+
+def _head_model(shape, names):
+    if shape == "not a plain nn.Linear":
+        return HeadModel(names[0])
+    if shape == "two heads":
+        return Holder(names, plain=True)
+    return Holder(names[:1], plain=True, raises=True)
+
+
+def _head_note(shape, names):
+    """The head's note as the capture composes it, with `names` put in."""
+    if shape == "not a plain nn.Linear":
+        return (f"{names[0]!r} from get_output_embeddings() is a {SubHead.__module__}.SubHead, a subclass of nn.Linear "
+                "with its own forward; the probe reads only a plain nn.Linear head")
+    if shape == "two heads":
+        return (f"the modules {', '.join(repr(n) for n in names)} inside the model each report a different output "
+                "head; pass probe_head=<module name> to read one")
+    return f"{names[0]!r}.get_output_embeddings() raised RuntimeError; pass probe_head=<module name>"
+
+
+def _probed(folder: Path, model) -> tuple[list[str], dict[str, str]]:
+    """The head's note on each probe record of a probed capture of 3 steps, and its surfaces: the records file, the
+    manifest, the end marker and the evidence command's file."""
+    records, _, path = _run_capture(folder, model, steps=3, probe=torch.ones(2, 4), probe_every=1)
+    _cli(folder, str(path), "-o", str(folder / "evidence.json"))
+    found = {"records file": path.read_text(encoding="utf-8"),
+             "manifest": "".join(p.read_text(encoding="utf-8") for p in sorted(folder.glob("*.run.json"))),
+             "end marker": "".join(p.read_text(encoding="utf-8") for p in sorted(folder.glob(f"{RUN}.rank0*.end.json"))),
+             "evidence command's file": (folder / "evidence.json").read_text(encoding="utf-8")}
+    assert found["manifest"] and found["end marker"]
+    notes = [r["probe"]["head"].get("not_read") for r in records if isinstance(r.get("probe"), dict)]
+    return notes, found
+
+
+@pytest.mark.parametrize("shape, kinds", [
+    ("not a plain nn.Linear", ["a private path"]), ("not a plain nn.Linear", ["a credential"]),
+    ("two heads", ["a private path", "a credential"]),
+    ("a getter that raises", ["a private path"]), ("a getter that raises", ["a credential"]),
+], ids=["not a plain nn.Linear, a private path", "not a plain nn.Linear, a credential", "two heads",
+        "a getter that raises, a private path", "a getter that raises, a credential"])
+def test_the_probe_head_s_note_names_each_module_by_its_recorded_name(tmp_path, shape, kinds):
+    """The note the probe writes when it reads no head (`probe.head.not_read`, read into the evidence's
+    `head_trends`) names a module the script named by a private path or a credential by its recorded name, on every
+    probe record and in the evidence command's file; none of the four surfaces holds the secret part."""
+    given = [HEAD_NAMES[kind][0] for kind in kinds]
+    cleaned = [HEAD_NAMES[kind][1] for kind in kinds]
+    notes, found = _probed(tmp_path, _head_model(shape, given))
+    assert notes and notes == [_head_note(shape, cleaned)] * len(notes)
+    assert {where: [s for s in HEAD_SECRETS if s in text] for where, text in found.items()} == dict.fromkeys(found, [])
+    assert json.dumps(_head_note(shape, cleaned)) in found["evidence command's file"]
+
+
+@pytest.mark.parametrize("shape", HEAD_SHAPES)
+def test_the_probe_head_s_note_on_ordinary_names_reads_as_composed_from_the_names_given(tmp_path, shape):
+    names = ["first", "second"] if shape == "two heads" else ["head"]
+    notes, found = _probed(tmp_path, _head_model(shape, names))
+    assert notes and notes == [_head_note(shape, names)] * len(notes)
+    assert json.dumps(_head_note(shape, names)) in found["evidence command's file"]
+
+
+DECLARED_PATH = "/Users/alice/merge-adapter"
+DECLARED = {"a path": (lambda: Path(DECLARED_PATH), "<redacted:private_path>"),
+            "a list": (lambda: [DECLARED_PATH], "<redacted:private_path>"),
+            "a number": (lambda: 7, "7"),
+            "a str": (lambda: "merge-adapter", "merge-adapter")}
+
+
+def _declared_run(folder: Path, kind: str) -> tuple[list[dict], str]:
+    """Six steps with the frozen check at every step and `frozen_change(<reason of kind>)` around step 2's optimizer
+    step; the records and the records file's text."""
+    reason = DECLARED[kind][0]()
+    torch.manual_seed(5)
+    model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 1))
+    model[0].weight.requires_grad_(False)
+    opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=1e-3)
+    old = os.environ.get("TENSORQUILL_DIR")
+    os.environ["TENSORQUILL_DIR"] = str(folder)
+    try:
+        with warnings.catch_warnings(record=True):
+            warnings.simplefilter("always")
+            session = tensorquill.init(model, run_id=RUN, every=1, heartbeat_seconds=None, stack_seconds=None,
+                                       frozen_check=True, weights=1)
+            for step in range(6):
+                opt.zero_grad()
+                model(torch.ones(2, 4)).sum().backward()
+                if step == 2:
+                    with session.frozen_change(reason):
+                        opt.step()
+                else:
+                    opt.step()
+            session.close()
+    finally:
+        if old is None:
+            os.environ.pop("TENSORQUILL_DIR", None)
+        else:
+            os.environ["TENSORQUILL_DIR"] = old
+    [path] = folder.glob(f"{RUN}.rank0.jsonl")
+    text = path.read_text(encoding="utf-8")
+    return [json.loads(line) for line in text.splitlines() if line], text
+
+
+@pytest.mark.parametrize("kind", list(DECLARED))
+def test_a_declared_frozen_change_s_reason_of_any_type_is_recorded_as_its_cleaned_text(tmp_path, kind):
+    """`frozen_change(reason)` records `str(reason)`, cleaned as a name is: a `Path` or a list holding a private path
+    and a number are written as text, capture goes on to the file's end marker, and a str reads as before."""
+    records, text = _declared_run(tmp_path, kind)
+    recorded = DECLARED[kind][1]
+    steps = sorted({r["step"] for r in records if r.get("seq") is None and "step" in r})
+    assert steps == list(range(6)) and list(tmp_path.glob(f"{RUN}.rank0*.end.json"))
+    assert f'"declared":{json.dumps(recorded)}' in text and f'"declared: {recorded}"' in text
+    assert '"declared":[' not in text and "alice" not in text
+
+
+FROZEN_DOOR = r"""
+import sys, torch, tensorquill
+from pathlib import Path
+from torch import nn
+kind = sys.argv[1]
+reason = {"a path": Path("/Users/alice/merge-adapter"), "a list": ["/Users/alice/merge-adapter"], "a number": 7}[kind]
+torch.manual_seed(5)
+model = nn.Sequential(nn.Linear(4, 4), nn.Linear(4, 1))
+model[0].weight.requires_grad_(False)
+opt = torch.optim.SGD([p for p in model.parameters() if p.requires_grad], lr=1e-3)
+session = tensorquill.init(model, run_id="door-run", every=1, heartbeat_seconds=None, stack_seconds=None,
+                           frozen_check=True, weights=1)
+for step in range(6):
+    opt.zero_grad()
+    model(torch.ones(2, 4)).sum().backward()
+    if step == 2:
+        with session.frozen_change(reason):
+            opt.step()
+    else:
+        opt.step()
+session.close()
+print("ran to the end")
+"""
+
+
+@pytest.mark.parametrize("kind", ["a path", "a list", "a number"])
+def test_under_warnings_as_errors_a_declared_reason_of_another_type_records_on_to_the_end(tmp_path, kind):
+    env = {"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TENSORQUILL_DIR": str(tmp_path)}
+    done = subprocess.run([sys.executable, "-B", "-W", "error", "-W", "ignore:Failed to initialize NumPy", "-c",
+                           FROZEN_DOOR, kind], cwd=tmp_path, env=env, capture_output=True, text=True, timeout=300)
+    assert done.returncode == 0 and "ran to the end" in done.stdout, done.stderr
+    [path] = tmp_path.glob("door-run.rank0.jsonl")
+    assert list(tmp_path.glob("door-run.rank0*.end.json")), sorted(p.name for p in tmp_path.iterdir())
+    text = path.read_text(encoding="utf-8")
+    steps = sorted({r["step"] for r in map(json.loads, text.splitlines()) if r.get("seq") is None and "step" in r})
+    assert steps == list(range(6))
+    assert f'"declared":{json.dumps(DECLARED[kind][1])}' in text and "alice" not in text
+
+
+STACK_SECRETS = ("alice", "notreal")
+STACK_THREADS = {"/Users/alice/loader-thread": "<redacted:private_path>",
+                 "password=notreal-1234": "<redacted:credential>",
+                 "w" * 90 + " password=notreal-5678": "<redacted:credential>"}
+
+
+def _stacks_seen(threads) -> list[dict]:
+    """`thread_stacks()` as the heartbeat's thread takes it, from a thread of its own, while `threads` run."""
+    import threading
+
+    from tensorquill.flight import thread_stacks
+
+    seen = {}
+    for thread in threads:
+        thread.start()
+    looker = threading.Thread(target=lambda: (time.sleep(0.3), seen.update(stacks=thread_stacks())))
+    looker.start()
+    looker.join(10)
+    return seen["stacks"]
+
+
+def test_a_stalled_rank_s_stack_names_each_thread_by_its_cleaned_name():
+    """The stack a heartbeat sends once work stands still names a thread the script named by a private path or a
+    credential by the cleaned text, cleaned before it is cut to 80 characters, so a secret past the cut is not kept
+    as a cut name either."""
+    import threading
+
+    release = threading.Event()
+    threads = [threading.Thread(target=release.wait, args=(60,), name=name, daemon=True) for name in STACK_THREADS]
+    try:
+        stacks = _stacks_seen(threads)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+    text = json.dumps(stacks)
+    assert [s for s in STACK_SECRETS if s in text] == [] and "w" * 80 not in text
+    names = [t["name"] for t in stacks]
+    assert sorted(n for n in names if n.startswith("<")) == sorted(STACK_THREADS.values()), names
+
+
+STACK_PRIVATE = "/Users/alice/project/train.py"
+STACK_DEEP = "/home/alice/" + "deep-folder/" * 20 + "train.py"
+
+
+def _waits_at(filename: str, function: str):
+    """A function named `function` whose code is read as written in `filename`, which waits on its argument."""
+    space: dict = {}
+    exec(compile(f"def {function}(release):\n    release.wait(60)\n", filename, "exec"), space)
+    return space[function]
+
+
+def test_a_stalled_rank_s_stack_gives_each_frame_s_file_path_whole_with_its_line_and_function():
+    """A frame's file is sent as it is, its last 200 characters, also for a script under a folder the cleaning takes
+    as private, so that the reader of the stack can tell the script's frames from a library's and name the caller;
+    the standard library's frames keep their whole path; line numbers and function names are as written."""
+    import threading
+
+    release = threading.Event()
+    planted = {"0-private": (STACK_PRIVATE, "stuck_here"), "0-deep": (STACK_DEEP, "deep_here")}
+    threads = [threading.Thread(target=_waits_at(file, function), args=(release,), name=name, daemon=True)
+               for name, (file, function) in planted.items()]
+    try:
+        stacks = _stacks_seen(threads)
+    finally:
+        release.set()
+        for thread in threads:
+            thread.join(10)
+    named = {t["name"]: t["frames"] for t in stacks}
+    for name, (file, function) in planted.items():
+        assert {"file": file[-200:], "line": 2, "function": function} in named[name], (name, named[name])
+        assert [f["function"] for f in named[name][:2]] == ["wait", "wait"]
+        assert {f["file"] for f in named[name][:2]} == {threading.__file__[-200:]}
+
+
+STALL = r"""
+import sys, threading, torch, tensorquill
+release = threading.Event()
+
+def parked_here():
+    release.wait(120)
+
+def stuck_here():
+    release.wait(120)
+
+for name in ("/Users/alice/loader-thread", "password=notreal-1234"):
+    threading.Thread(target=parked_here, name=name, daemon=True).start()
+model = torch.nn.Linear(4, 2)
+session = tensorquill.init(model, run_id="stack-run", every=1, endpoint=sys.argv[1], heartbeat_seconds=0.2,
+                           stack_seconds=0.6)
+opt = torch.optim.SGD(model.parameters(), lr=0.01)
+for _ in range(2):
+    opt.zero_grad()
+    model(torch.randn(8, 4)).sum().backward()
+    opt.step()
+stuck_here()
+"""
+
+
+def _stack_in(doc):
+    """The first stack (a mapping with `threads`) anywhere in `doc`."""
+    if isinstance(doc, dict):
+        if isinstance(doc.get("threads"), list):
+            return doc
+        doc = list(doc.values())
+    if isinstance(doc, list):
+        for value in doc:
+            found = _stack_in(value)
+            if found is not None:
+                return found
+    return None
+
+
+def test_the_served_status_of_a_stalled_rank_names_its_threads_cleaned(tmp_path):
+    """A streamed rank that stands still past `stack_seconds` beside two threads named by a private path and a
+    credential: the run's status as the server serves it names them by the cleaned text and holds neither name, and
+    the main thread's frame in the script keeps the script's path, line and function."""
+    pytest.importorskip("pyarrow")
+    from _store_server import BINARY, Server, get, until
+
+    if not BINARY:
+        pytest.skip("tensorquill-server is not built")
+    script = tmp_path / "job.py"
+    script.write_text(STALL, encoding="utf-8")
+    env = {"PYTHONPATH": str(SRC), "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), "TENSORQUILL_DIR": str(tmp_path)}
+    with Server(tmp_path / "store", tmp_path / "state") as server:
+        child = subprocess.Popen([sys.executable, "-B", str(script), server.endpoint], cwd=tmp_path, env=env,
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        try:
+            def stalled():
+                code, body = get(server, "/v1/runs/stack-run/status")
+                stack = _stack_in(body) if code == 200 else None
+                return body if stack and stack.get("unchanged_seconds", 0) > 0.3 else None
+
+            body = until(stalled, 60)
+        finally:
+            child.kill()
+            child.wait(20)
+    assert body, "no stack was served"
+    text = json.dumps(body)
+    assert "loader-thread" not in text and "notreal" not in text
+    threads = _stack_in(body)["threads"]
+    assert sorted(t["name"] for t in threads if not t["main"]) == ["<redacted:credential>", "<redacted:private_path>"]
+    [main] = [t for t in threads if t["main"]]
+    assert {"file": str(script)[-200:], "line": 9, "function": "stuck_here"} in main["frames"]
+
+
+@pytest.mark.parametrize("kind", list(HEAD_NAMES))
+def test_a_head_read_under_a_name_to_clean_is_recorded_by_its_recorded_name(tmp_path, kind):
+    given, cleaned = HEAD_NAMES[kind]
+    records, _, path = _run_capture(tmp_path, HeadModel(given, plain=True), steps=3, probe=torch.ones(2, 4),
+                                    probe_every=1)
+    heads = [r["probe"]["head"] for r in records if isinstance(r.get("probe"), dict)]
+    assert heads and all(h["module"] == cleaned and "not_read" not in h and "norm" in h for h in heads), heads
+    assert [s for s in HEAD_SECRETS if s in path.read_text(encoding="utf-8")] == []

@@ -18602,7 +18602,26 @@
       "tests/test_reader_evidence.py::test_an_attention_readers_own_reason_is_cleaned_in_every_output[path-returns]",
       "tests/test_reader_evidence.py::test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given[lists]",
       "tests/test_reader_evidence.py::test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given[raises]",
-      "tests/test_reader_evidence.py::test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given[returns]"
+      "tests/test_reader_evidence.py::test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given[returns]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_declared_frozen_change_s_reason_of_any_type_is_recorded_as_its_cleaned_text[a list]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_declared_frozen_change_s_reason_of_any_type_is_recorded_as_its_cleaned_text[a number]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_declared_frozen_change_s_reason_of_any_type_is_recorded_as_its_cleaned_text[a path]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_declared_frozen_change_s_reason_of_any_type_is_recorded_as_its_cleaned_text[a str]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_head_read_under_a_name_to_clean_is_recorded_by_its_recorded_name[a credential]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_head_read_under_a_name_to_clean_is_recorded_by_its_recorded_name[a private path]",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_stalled_rank_s_stack_gives_each_frame_s_file_path_whole_with_its_line_and_function",
+      "tests/test_run_names_cleaned_at_capture.py::test_a_stalled_rank_s_stack_names_each_thread_by_its_cleaned_name",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_names_each_module_by_its_recorded_name[a getter that raises, a credential]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_names_each_module_by_its_recorded_name[a getter that raises, a private path]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_names_each_module_by_its_recorded_name[not a plain nn.Linear, a credential]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_names_each_module_by_its_recorded_name[not a plain nn.Linear, a private path]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_names_each_module_by_its_recorded_name[two heads]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_on_ordinary_names_reads_as_composed_from_the_names_given[a getter that raises]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_on_ordinary_names_reads_as_composed_from_the_names_given[not a plain nn.Linear]",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_probe_head_s_note_on_ordinary_names_reads_as_composed_from_the_names_given[two heads]",
+      "tests/test_run_names_cleaned_at_capture.py::test_under_warnings_as_errors_a_declared_reason_of_another_type_records_on_to_the_end[a list]",
+      "tests/test_run_names_cleaned_at_capture.py::test_under_warnings_as_errors_a_declared_reason_of_another_type_records_on_to_the_end[a number]",
+      "tests/test_run_names_cleaned_at_capture.py::test_under_warnings_as_errors_a_declared_reason_of_another_type_records_on_to_the_end[a path]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",
@@ -19634,7 +19653,8 @@
       "tests/test_recovery_six_surfaces.py::test_the_stopped_capture_on_every_surface[report]",
       "tests/test_recovery_six_surfaces.py::test_the_store_holds_both_attempts_through_the_same_last_step_once_judged",
       "tests/test_recovery_six_surfaces.py::test_the_thinned_series_keeps_the_off_stride_spike_and_its_lookup_finds_it",
-      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it"
+      "tests/test_served_folder_names_every_records_file_it_does_not_read.py::test_a_name_that_holds_a_credential_or_a_private_path_is_served_and_said_as_the_shared_cleaner_gives_it",
+      "tests/test_run_names_cleaned_at_capture.py::test_the_served_status_of_a_stalled_rank_names_its_threads_cleaned"
     ]
   },
   "exceptions": [
@@ -20430,7 +20450,8 @@
         "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
         "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident",
         "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_every_answer_the_page_reads_hold_no_secret_part_and_the_cleaned_names",
-        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint"
+        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint",
+        "tests/test_run_names_cleaned_at_capture.py::test_the_served_status_of_a_stalled_rank_names_its_threads_cleaned"
       ]
     },
     {
@@ -22847,7 +22868,8 @@
         "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
         "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident",
         "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_every_answer_the_page_reads_hold_no_secret_part_and_the_cleaned_names",
-        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint"
+        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint",
+        "tests/test_run_names_cleaned_at_capture.py::test_the_served_status_of_a_stalled_rank_names_its_threads_cleaned"
       ]
     },
     {
@@ -24660,7 +24682,8 @@
         "tests/test_stored_judgment_report.py::test_a_stored_sentence_tells_private_names_by_the_sanitizer_s_mark_in_every_reader",
         "tests/test_stored_judgment_report.py::test_the_report_of_records_and_of_their_stored_judgment_say_the_same_of_each_incident",
         "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_every_answer_the_page_reads_hold_no_secret_part_and_the_cleaned_names",
-        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint"
+        "tests/test_run_names_cleaned_at_capture.py::test_the_store_and_the_answers_hold_no_secret_part_of_a_checkpoint",
+        "tests/test_run_names_cleaned_at_capture.py::test_the_served_status_of_a_stalled_rank_names_its_threads_cleaned"
       ]
     },
     {

@@ -460,7 +460,7 @@ def _plan_session(
     head: tuple[str | None, str | None, str | None] = (None, None, None)
     if probe_fn is not None:
         probe_blocks = _select_layers(model, "blocks")
-        head = find_head(model, probe_head)
+        head = find_head(model, probe_head, shown or (lambda n: n))
     entropy_refused: dict[str, str] = {}
     if token_entropy:
         if not planned_routers and auto is None:

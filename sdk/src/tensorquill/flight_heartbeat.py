@@ -47,7 +47,13 @@ def thread_stacks() -> list[dict[str, Any]]:
     thread and TensorQuill's own left out: `{"name", "main", "frames"}` with frames innermost
     first as `{"file", "line", "function"}`, with `"own": True` on a frame of TensorQuill's
     own code. File names, line numbers and function names only:
-    no source text is read (the file system may be what hangs) and no local values are taken."""
+    no source text is read (the file system may be what hangs) and no local values are taken.
+
+    A thread's name goes through `manifest.sanitize_text`, then is cut. A file's path is given as it is (its last 200
+    characters), so that a reader can tell a library's frame from the script's and name the caller. The heartbeat's
+    thread calls it, at each beat once work has stood still (`Heartbeat._stalled_stack`)."""
+    from . import manifest
+
     main = threading.main_thread().ident
     names = {t.ident: t.name for t in threading.enumerate()}
     me = threading.get_ident()
@@ -65,7 +71,7 @@ def thread_stacks() -> list[dict[str, Any]]:
                 entry["own"] = True
             frames.append(entry)
             frame = frame.f_back
-        threads.append({"name": name[:80], "main": ident == main, "frames": frames})
+        threads.append({"name": manifest.sanitize_text(name)[:80], "main": ident == main, "frames": frames})
     threads.sort(key=lambda t: (not t["main"], t["name"]))
     return threads[:STACK_THREADS]
 
