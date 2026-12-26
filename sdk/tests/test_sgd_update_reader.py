@@ -13,6 +13,7 @@ A healthy run has no `update_spike`; the rate times 30 after warm-up is one, at 
 from __future__ import annotations
 
 import math
+import types
 import warnings
 
 import pytest
@@ -335,6 +336,26 @@ def test_the_reader_gives_none_for_a_parameter_with_no_elements_and_the_same_siz
     assert set(out) == {weight, empty} and out[empty] is None
     assert out[weight].dtype == out_alone[lone].dtype == torch.float32 and math.isfinite(out[weight].item())
     assert out[weight].item().hex() == out_alone[lone].item().hex()
+
+
+@pytest.mark.parametrize("case", ["sparse", "fused", "no_momentum"])
+def test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name(case):
+    """The empty parameter's None comes after the refusals: one with a sparse gradient, in a fused group or in a group
+    with no momentum is refused by the reason a parameter with elements is refused by, not given None."""
+    empty = nn.Parameter(torch.empty(0, 4))
+    group = {"params": [empty], "lr": 0.1, "momentum": 0.0, "dampening": 0.0, "weight_decay": 0.0,
+             "nesterov": False, "maximize": False}
+    empty.grad = torch.empty(0, 4).to_sparse() if case == "sparse" else torch.empty(0, 4)
+    if case == "fused":
+        group["fused"] = True
+    if case == "no_momentum":
+        del group["momentum"]
+    reason = {"sparse": cu.SGD_REASONS["sparse"].format(name=(0, 4)), "fused": cu.SGD_REASONS["fused"],
+              "no_momentum": cu.SGD_REASONS["not_sgd"].format(key="momentum")}[case]
+    optimizer = types.SimpleNamespace(param_groups=[group], state={})
+    reader = cu.SGDReader()
+    out = reader.after(optimizer, reader.before(optimizer))
+    assert len(out) == 1 and out[empty] == reason
 
 
 def test_a_direction_that_is_not_finite_is_still_refused_on_the_device_and_said():

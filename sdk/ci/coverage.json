@@ -19864,7 +19864,14 @@
       "tests/test_known_update_six_surfaces.py::test_every_value_a_restart_row_fixes_has_its_reason_and_no_reason_names_a_line_by_its_number",
       "tests/test_guidance_model_routing.py::test_stalled_weight_guidance_lists_a_weight_not_read_and_checks_at_a_learning_rate_of_zero_and_names_the_stall",
       "tests/test_mcp_server.py::test_the_tool_list_is_exactly_the_nine_read_only_tools",
-      "tests/test_rank_file_report.py::test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence[a_row_of_another_run_between_the_first_and_last]"
+      "tests/test_rank_file_report.py::test_a_file_whose_rows_name_two_runs_is_refused_with_the_evidence_command_s_sentence[a_row_of_another_run_between_the_first_and_last]",
+      "tests/test_a_second_session_into_a_closed_file.py::test_a_clean_close_behind_an_object_without_path_into_a_fresh_file_reads_as_a_stop_does",
+      "tests/test_expert_load.py::test_a_step_written_twice_in_a_resumed_attempt_leaves_the_window_not_complete",
+      "tests/test_hook_path_reads_no_error_text.py::test_every_walked_function_is_found_in_the_source",
+      "tests/test_hook_path_reads_no_error_text.py::test_no_handler_on_the_hook_and_step_path_reads_a_caught_errors_text",
+      "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[fused]",
+      "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[no_momentum]",
+      "tests/test_sgd_update_reader.py::test_a_parameter_with_no_elements_that_is_refused_is_refused_by_name[sparse]"
     ],
     "server": [
       "tests/test_activation_compare_check.py::test_through_a_server_the_judge_holds_what_the_files_give",

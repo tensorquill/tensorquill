@@ -132,24 +132,34 @@ def test_the_summary_says_the_window_and_never_a_step_of_its_own(detected):
 
 def test_a_real_server_stores_the_records_and_its_report_and_status_carry_the_kind_as_an_invariant(detected, tmp_path):
     """The records over Flight into a real server's store, judged by the worker beside it: the report carries the
-    incident with its class and sentence, the server's run state names it, and the all-ranks look agrees."""
+    incident with its class and sentence, the server's run state names it, and the all-ranks look agrees. The
+    server and the `serve` beside it are stopped when the test ends, whether it passed or failed."""
     from test_incident_classes import _server, wait_for_reasons
 
     twa = _server()
     from test_server_reports import QUICK_STATUS
 
-    run = twa.Run(tmp_path, *twa.FAST, *QUICK_STATUS)
-    run.send(0, [{**r, "run_id": twa.RUN} for r in detected])
-    report = json.loads(run.report_file(0).read_text())
-    [incident] = [i for i in report["incidents"] if i["kind"] == KIND]
-    assert (incident["class"], incident["since_step"], incident["step"]) == ("invariant", 3, 5)
-    assert incident["sentence"].startswith("Frozen parameter backbone.0.weight changed value after step 3 and by step 5")
-    assert report["kind_checks"][KIND]["value"] == "checked"
-    found = wait_for_reasons(twa, run, "unhealthy", ["incidents"])
-    assert found["reasons"][0]["kinds"] == [KIND]
-    evidence, summary = twa.look(run, tmp_path / "look")
-    [group] = [g for g in evidence["incident_groups"] if g["incident"]["kind"] == KIND]
-    assert group["class"] == "invariant" and "after step 3 and by step 5" in summary
+    try:
+        run = twa.Run(tmp_path, *twa.FAST, *QUICK_STATUS)
+        run.send(0, [{**r, "run_id": twa.RUN} for r in detected])
+        report = json.loads(run.report_file(0).read_text())
+        [incident] = [i for i in report["incidents"] if i["kind"] == KIND]
+        assert (incident["class"], incident["since_step"], incident["step"]) == ("invariant", 3, 5)
+        assert incident["sentence"].startswith(
+            "Frozen parameter backbone.0.weight changed value after step 3 and by step 5")
+        assert report["kind_checks"][KIND]["value"] == "checked"
+        found = wait_for_reasons(twa, run, "unhealthy", ["incidents"])
+        assert found["reasons"][0]["kinds"] == [KIND]
+        evidence, summary = twa.look(run, tmp_path / "look")
+        [group] = [g for g in evidence["incident_groups"] if g["incident"]["kind"] == KIND]
+        assert group["class"] == "invariant" and "after step 3 and by step 5" in summary
+    finally:
+        for server in twa.STARTED:
+            if server.process.poll() is None:
+                server.kill()
+            if not server.process.stdout.closed:
+                server.process.stdout.close()
+        twa.STARTED.clear()
 
 
 def test_the_mcp_server_lists_the_incident_and_gives_it_by_its_id(detected, tmp_path):

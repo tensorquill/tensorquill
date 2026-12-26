@@ -286,6 +286,27 @@ def test_a_clean_close_behind_an_object_without_path_reads_as_a_stop_does(tmp_pa
     _not_known_to_have_finished(_readers(monkeypatch, capsys, tmp_path, records))
 
 
+def test_a_clean_close_behind_an_object_without_path_into_a_fresh_file_reads_as_a_stop_does(
+        tmp_path, monkeypatch, capsys):
+    """With no earlier session the clean close leaves no end marker and no stop notice, and every reader gives the
+    answers the stop behind such an object gives in a fresh file under `python -W error`
+    (`test_a_stop_behind_an_object_without_path_is_warned_once_and_reads_current`)."""
+    pytest.importorskip("torch")
+    records = tmp_path / "records"
+    records.mkdir()
+    script = tmp_path / "session.py"
+    script.write_text(SESSION, encoding="utf-8")
+    done = subprocess.run([sys.executable, "-B", str(script), "own_object_closed", "2"], env=_env(records),
+                          cwd=tmp_path, capture_output=True, text=True, timeout=600)
+    assert _said(done, False)["stopped"] == []
+    assert not sink.end_marker_path(records / f"{RUN}.rank0.jsonl").exists()
+    assert not sink.stop_notice_path(records / f"{RUN}.rank0.jsonl").exists()
+    alone = _readers(monkeypatch, capsys, tmp_path, records)
+    assert alone["rank_end"] == alone["rank_report_end"] == alone["listing_end"] == "not_closed"
+    assert alone["all_detection"] == alone["report_rank_state"] == "current" and alone["all_unknown"] == []
+    assert alone["compare_state"] == alone["incidents_state"] == alone["status_state"] == "healthy"
+
+
 def test_a_stop_before_any_record_reaches_a_closed_file_leaves_it_as_the_earlier_session_left_it(
         tmp_path, monkeypatch, capsys):
     """The object without `path` raises at its first write, so nothing of the second session reaches the file and

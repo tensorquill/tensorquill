@@ -221,6 +221,17 @@ def test_a_step_written_twice_in_one_attempt_leaves_the_window_not_complete():
     assert [i["steps"] for i in evidence["incidents"] if i["kind"] == "repeated_steps"] == [[1]]
 
 
+def test_a_step_written_twice_in_a_resumed_attempt_leaves_the_window_not_complete():
+    # Attempt 1 ran steps 0 to 5; attempt 2 resumed at step 3 and wrote step 4 twice: 0 to 2 of attempt 1 ([1, 1]
+    # three times) and 3, 4, 4, 5 of attempt 2 ([2, 2] four times) = [11, 11] over 7 rows read in a window of 6 steps.
+    # The window starts in attempt 1, so only the step read twice marks it not complete.
+    rows = [_row(s, [1, 1], attempt=1) for s in range(6)] + [_row(s, [2, 2], attempt=2) for s in (3, 4, 4, 5)]
+    evidence = ev.build_evidence(rows)
+    entry = evidence["expert_load"]["routers"]["r"]
+    assert entry["counts"] == [11, 11] and entry["window"]["steps"] == 7 and entry["complete"] is False
+    assert [i["steps"] for i in evidence["incidents"] if i["kind"] == "repeated_steps"] == [[4]]
+
+
 def test_a_second_attempt_that_restarts_the_numbering_leaves_the_window_not_complete():
     rows = [_row(s, [1, 1], attempt=1) for s in range(4)] + [_row(s, [2, 2], attempt=2) for s in range(4)]
     evidence = ev.build_evidence(rows)
