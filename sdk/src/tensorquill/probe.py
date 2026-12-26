@@ -30,6 +30,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dtype_name, fold64_finish, fold64_sum
+from .manifest import sanitize_text
 from .sink import _finite
 from .tracker import warn_safely
 from .readers import _attention_defaults, _attention_error, _reader_error, _reason_text, _RestoreFailed
@@ -1070,6 +1071,7 @@ class _AttentionChoice:
     failure: str | None = None
 
     def refuse(self, state: ProbeState | None, why: str) -> str:
+        why = sanitize_text(why)
         if getattr_static(self.reader, "_preserve_refusals", False) is True:
             return why
         text = _reason_text(why)

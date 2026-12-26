@@ -6,6 +6,7 @@ from typing import Any
 import torch
 
 from .distributed import unwrap_local
+from .manifest import sanitize_text
 from .readers import _gradient_defaults, _gradient_policy, _reader_error
 from .tracker import warn_safely
 
@@ -47,7 +48,7 @@ class _Reader:
             self.failure = self.refuse(_reader_error(error))
 
     def refuse(self, reason):
-        text = " ".join(reason.split()).replace("; ", ", ") or "no reason given"
+        text = " ".join(sanitize_text(reason).split()).replace("; ", ", ") or "no reason given"
         why = f"gradient reader {self.name}: {text[:200]}".encode("utf-8", "replace").decode()
         if not self.warned:
             self.warned = True

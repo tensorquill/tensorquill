@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import warnings
 
 import pytest
 import torch
@@ -402,3 +403,249 @@ def test_failed_dataset_identity_is_not_borrowed(capture):
         for text in (detail["headline"], detail["fields"]):
             assert "later-version" not in text and "peer-version" not in text
         assert '"indices":[2]' in detail["fields"], detail
+
+
+# A reader's own reason, as a script's reader says or raises it: the private parts must reach no output.
+_PLANTED = {
+    "path": ("cannot open /Users/alice-private/secret-project/shard.bin with api_key=planted-value-123",
+             "<redacted:private_path>"),
+    "credential": ("login refused with api_key=planted-value-123", "<redacted:credential>"),
+    # Cut at 200 characters before cleaning, the path would no longer run through /home/ and would stand.
+    "cut": ("cannot open /gpfs/alice-private/" + "x" * 300 + "/home/shard.bin", "<redacted:private_path>"),
+}
+
+
+def _said_by_a_reader(tmp_path, caplog, train):
+    """The records, the warnings shown and the lines logged when warnings are errors (`python -W error`),
+    of `train(sink)` run once each way, with the records file of the first run."""
+    sink = tq.MemorySink()
+    with contextlib.ExitStack() as stack:
+        shown = stack.enter_context(warnings.catch_warnings(record=True))
+        warnings.simplefilter("always")
+        train(sink)
+    with warnings.catch_warnings(), caplog.at_level("WARNING", logger="tensorquill"):
+        warnings.simplefilter("error")
+        train(tq.MemorySink())
+    path = write(tmp_path / "said.rank0.jsonl", sink.records)
+    return sink.records, " ".join(str(w.message) for w in shown), caplog.text, path
+
+
+def _nothing_private(records, shown, logged, path, check, expected):
+    """`expected` is the reason the evidence names for `check`, in the records, `build_evidence`, the evidence
+    command's JSON file and its summary, and the warning shown or logged; the planted path and credential are in
+    none of them."""
+    built = tq.build_evidence(records)
+    printed, cli = _cli(path)
+    reason = _reason(built, check)
+    assert expected in reason, reason
+    assert _reason(cli, check) == reason
+    for blob in (json.dumps(records), json.dumps(built), path.parent.joinpath("rank.json").read_text(), printed,
+                 shown, logged):
+        assert "alice-private" not in blob and "planted-value" not in blob, blob
+    return reason
+
+
+def _gradient_reader(text, raises):
+    class Planted:
+        name = "planted"
+
+        def __init__(self, model):
+            pass
+
+        def read(self, parameter):
+            if raises:
+                raise ValueError(text)
+            return text
+
+    return Planted
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_gradient_readers_own_reason_is_cleaned_in_every_output(tmp_path, caplog, planted, raises):
+    text, replacement = _PLANTED[planted]
+
+    def train(sink):
+        model = nn.Linear(2, 1, bias=False)
+        with tq.init(model, run_id="said", sink=sink, every=1, weights=1, auto_step=False, heartbeat_seconds=None,
+                     gradient_readers=[_gradient_reader(text, raises)]) as session:
+            session.record_grads()
+            session.step()
+
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, train)
+    why = f"gradient reader planted: {replacement}"
+    assert records[0]["grads_not_read"] == {"weight": why}
+    assert why in _nothing_private(records, shown, logged, path, "gradients", f"weight: {why}")
+    assert f"TensorQuill could not read a gradient with {why}" in shown and why in logged
+
+
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_shipped_gradient_readers_library_error_is_cleaned(tmp_path, caplog, planted):
+    from tensorquill.readers.megatron import MegatronGradientReader
+
+    text, replacement = _PLANTED[planted]
+
+    class Offloaded(nn.Parameter):
+        @property
+        def main_grad(self):
+            raise RuntimeError(text)
+
+    def train(sink):
+        model = nn.Linear(2, 1, bias=False)
+        model.weight = Offloaded(model.weight.detach())
+        with tq.init(model, run_id="said", sink=sink, every=1, weights=1, auto_step=False, heartbeat_seconds=None,
+                     gradient_readers=[MegatronGradientReader]) as session:
+            session.record_grads()
+            session.step()
+
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, train)
+    said = f"reading its main_grad raised {replacement}"
+    assert records[0]["grads_not_read"] == {"weight": said}
+    _nothing_private(records, shown, logged, path, "gradients", f"weight: {said}")
+
+
+@pytest.mark.parametrize("raises", [False, True], ids=["returns", "raises"])
+def test_a_gradient_readers_reason_the_cleaner_keeps_reads_as_given(raises):
+    sink = tq.MemorySink()
+    model = nn.Linear(2, 1, bias=False)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with tq.init(model, run_id="said", sink=sink, every=1, weights=1, auto_step=False, heartbeat_seconds=None,
+                     gradient_readers=[_gradient_reader("the shard;  is\non another host", raises)]) as session:
+            session.record_grads()
+            session.step()
+    said = "ValueError: the shard, is on another host" if raises else "the shard, is on another host"
+    assert sink.records[0]["grads_not_read"] == {"weight": f"gradient reader planted: {said}"}
+
+
+def _router_model(text, says):
+    from tensorquill import router_registry as registry
+    from tensorquill.readers._routers import _Absent
+    from test_router_readers import Gate
+
+    class Pair(nn.Module):
+        experts = 3
+        k = 2
+
+        def __init__(self):
+            super().__init__()
+            self.gates = nn.ModuleList(Gate() for _ in range(2))
+
+        def forward(self, x):
+            return [gate(x) for gate in self.gates]
+
+    def layers(source):
+        raise (_Absent if says else ValueError)(text)
+
+    layout = registry.Layout("gates.{i}", registry.qualified(Gate), registry.INDICES, "test", indices=2, logits=3)
+    entry = registry.Entry("pair", {registry.qualified(Pair): ""}, "experts", "k", layers, "one per layer", [layout],
+                           source=None)
+    return Pair(), registry.register(entry)
+
+
+@pytest.mark.parametrize("says", [True, False], ids=["returns", "raises"])
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_a_router_readers_own_reason_is_cleaned_in_every_output(tmp_path, caplog, planted, says):
+    from test_router_readers import _inputs
+
+    text, replacement = _PLANTED[planted]
+
+    def train(sink):
+        model, readers = _router_model(text, says)
+        with tq.init(model, run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None,
+                     routers="auto", router_readers=readers) as session:
+            model(_inputs())
+            session.step()
+
+    records, shown, logged, path = _said_by_a_reader(tmp_path, caplog, train)
+    said = f"cannot name its routers: {replacement} (read for one per layer)"
+    [why] = records[0]["moe_refused"].values()
+    assert said in why, why
+    assert said in _nothing_private(records, shown, logged, path, "router", said)
+    assert said in shown and said in logged
+
+
+@pytest.mark.parametrize("says", [True, False], ids=["returns", "raises"])
+def test_a_router_readers_reason_the_cleaner_keeps_reads_as_given(says):
+    from test_router_readers import _inputs
+
+    sink = tq.MemorySink()
+    model, readers = _router_model("the config;  has\nno layers", says)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        with tq.init(model, run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None,
+                     routers="auto", router_readers=readers) as session:
+            model(_inputs())
+            session.step()
+    said = "the config, has no layers" if says else "ValueError: the config, has no layers"
+    [why] = sink.records[0]["moe_refused"].values()
+    assert f"but cannot name its routers: {said} (read for one per layer)." in why, why
+
+
+def _attention_reader(text, how):
+    from _attention_kernels import KernelReader
+
+    class Planted(KernelReader):
+        name = "planted"
+
+        def modules(self, model):
+            if how == "lists":
+                raise RuntimeError(text)
+            return super().modules(model)
+
+        def switch(self, module, unread):
+            if how == "raises":
+                raise RuntimeError(text)
+            own = module.kernel
+
+            class Back(nn.Module):
+                def forward(self, q, k, v):
+                    unread(text)
+                    return own(q, k, v)
+
+            module.kernel = Back()
+            return lambda: setattr(module, "kernel", own)
+
+    return Planted()
+
+
+def _attention_train(text, how, sink):
+    from test_attention_reader import PROBE, Toy
+
+    with tq.init(Toy(), run_id="said", sink=sink, every=1, auto_step=False, heartbeat_seconds=None, probe=PROBE,
+                 probe_every=2, attention_readers=[_attention_reader(text, how)]) as session:
+        for _ in range(2):
+            session.step()
+
+
+@pytest.mark.parametrize("how", ["returns", "raises", "lists"])
+@pytest.mark.parametrize("planted", sorted(_PLANTED))
+def test_an_attention_readers_own_reason_is_cleaned_in_every_output(tmp_path, caplog, planted, how):
+    text, replacement = _PLANTED[planted]
+    records, shown, logged, path = _said_by_a_reader(
+        tmp_path, caplog, lambda sink: _attention_train(text, how, sink))
+    said = {"returns": "", "raises": "switching it raised ", "lists": "its modules() raised "}[how] + replacement
+    why = f"attention reader planted: {said}"
+    [probe] = [row["probe"] for row in records if "probe" in row]
+    if how == "lists":
+        assert probe["attention_reader_failed"] == {"planted": said}
+        expected = f"the attention reader planted failed: {said}"
+    else:
+        assert probe["attention_not_read"] == {"blocks.0": why, "blocks.1": why}
+        expected = f"blocks.0: {why}"
+    assert expected in _nothing_private(records, shown, logged, path, "attention_not_read", expected)
+    assert f"TensorQuill could not read attention with {why}" in shown and why in logged
+
+
+@pytest.mark.parametrize("how", ["returns", "raises", "lists"])
+def test_an_attention_readers_reason_the_cleaner_keeps_reads_as_given(how):
+    sink = tq.MemorySink()
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _attention_train("the kernel;  is\nfused", how, sink)
+    [probe] = [row["probe"] for row in sink.records if "probe" in row]
+    if how == "lists":
+        assert probe["attention_reader_failed"] == {"planted": "its modules() raised RuntimeError: the kernel; is fused"}
+    else:
+        said = "the kernel; is fused" if how == "returns" else "switching it raised RuntimeError: the kernel; is fused"
+        assert probe["attention_not_read"] == {name: f"attention reader planted: {said}" for name in ("blocks.0", "blocks.1")}

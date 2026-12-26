@@ -20,12 +20,15 @@ _CREDENTIAL_TOKEN = re.compile(
 
 
 def _reader_error(error: Exception) -> str:
-    """Keep plain exception arguments. Formatting other objects can fetch tensor values."""
+    """Keep plain exception arguments. Formatting other objects can fetch tensor values. The text passes the shared
+    cleaner (`manifest.sanitize_text`) before it is cut, so a private path or a credential in it reaches no output."""
+    from ..manifest import sanitize_text
+
     kind = type(error).__name__
     try:
         args = BaseException.args.__get__(error)
         if args and all(type(arg) in (str, int, float, bool, type(None)) for arg in args):
-            return f"{kind}: {BaseException.__str__(error)}"[:200]
+            return sanitize_text(f"{kind}: {BaseException.__str__(error)}")[:200]
     except Exception:
         pass
     return kind
@@ -36,7 +39,9 @@ def _reason_text(why: str) -> str:
 
 
 def _attention_error(error: Exception) -> str:
-    """Keep the established one-line formatting without formatting device values."""
+    """Keep the established one-line formatting without formatting device values, cleaned as `_reader_error` is."""
+    from ..manifest import sanitize_text
+
     kind = type(error).__name__
     try:
         args = BaseException.args.__get__(error)
@@ -49,7 +54,7 @@ def _attention_error(error: Exception) -> str:
             formatter = OSError.__str__
         if any(type(a) not in (str, int, float, bool, bytes, type(None)) for a in args):
             return kind
-        text = " ".join(f"{kind}: {formatter(error)}".split())
+        text = " ".join(sanitize_text(f"{kind}: {formatter(error)}").split())
         return text if len(text) <= 200 else text[:199] + "…"
     except Exception:
         return kind

@@ -11,6 +11,7 @@ from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 from typing import Any, Callable, Mapping, Sequence
 
+from .manifest import sanitize_text as _sanitize_text
 from .readers import _reader_error
 from .readers._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int, _defaults, _shipped
 
@@ -220,7 +221,7 @@ def _rows(module: Any) -> int | None:
 
 
 def _reason(error: Exception) -> str:
-    text = str(error)[:200] if isinstance(error, _Absent) else _reader_error(error)
+    text = _sanitize_text(str(error))[:200] if isinstance(error, _Absent) else _reader_error(error)
     return " ".join(text.split()).replace("; ", ", ").encode("utf-8", "replace").decode()
 
 

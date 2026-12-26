@@ -9,6 +9,7 @@ from typing import Any, Sequence
 import torch
 
 from ..distributed import unwrap_local
+from ..manifest import sanitize_text as _sanitize_text
 
 
 _MIXED = (
@@ -19,7 +20,8 @@ _MIXED = (
 
 
 def _main_grad_error(error: Exception) -> str:
-    """Keep the original one-line reason without invoking user formatters or reading tensors."""
+    """Keep the original one-line reason without invoking user formatters or reading tensors, cleaned by the shared
+    cleaner (`manifest.sanitize_text`) before it is cut."""
     kind = type(error).__name__
     args = BaseException.args.__get__(error)
     formatter = BaseException.__str__
@@ -32,7 +34,7 @@ def _main_grad_error(error: Exception) -> str:
         formatter = KeyError.__str__
     if not all(any(type(arg) is t for t in (str, bytes, int, float, bool, type(None))) for arg in args):
         return kind
-    text = " ".join(f"{kind}: {formatter(error)}".split()).replace("; ", ", ")
+    text = " ".join(_sanitize_text(f"{kind}: {formatter(error)}").split()).replace("; ", ", ")
     return text if len(text) <= 200 else text[:199] + "…"
 
 
