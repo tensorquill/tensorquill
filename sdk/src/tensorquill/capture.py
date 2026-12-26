@@ -130,7 +130,6 @@ from .capture_updates import (
     _own_step, _profile_wrapper_code,
 )
 from .identity import BOUNDS as _BOUNDS
-from .readers import _reader_error
 from .tracker import LaunchRead, RunInfo, _capture_run, _placement, _world_size, resolve_run, tracker_labels
 from .tracker import pass_exchange as _tracker_pass_exchange
 from . import environment as _environment
@@ -144,7 +143,6 @@ from .capture_stats import (
     _skip_forward, _add_square, _SQUARE_SPLIT, _SQUARE_SHIFT, _SQUARE_SHRINK, _SQUARE_TINY, _SQUARE_GROW_SHIFT,
     _SQUARE_GROW, _norm_of_squares, _from_signal_handler, _foreach_norm,
 )
-from .capture_gradients import _raised, _written
 from .capture_routers import (
     Router, _detached, _routing_map, _tokens, _index_range_problem, _refusal, _AutoIndices, _auto_refusal,
     _not_indices, _unusable, _ids_per_token, _ids_per_token_why, _PROBABILITIES_TOKENS, _ENTROPY_WIDTH,
@@ -1877,7 +1875,11 @@ class Session:
         `at`: `indices` as a device index tensor (`_held_index`), used when every one of them had a gradient of one
         device and dtype, so that no index is made at the step. One parameter of float32 or 16 bits on `into`'s
         device has its norm written straight into its row (review of 175e54e2: the general read cost an optimizer per
-        parameter about 8 ms a step more for 200 of them on the CPU)."""
+        parameter about 8 ms a step more for 200 of them on the CPU).
+
+        Runs on the training thread at the optimizer's step or the step's end. A gradient whose reading raises is kept
+        under `grads_not_read` by the error's type's name alone (`reading it raised RuntimeError`): its message is
+        never read here, so none of it is written."""
         n_params = len(self._params)
         if n_params == 0:
             return
@@ -1915,7 +1917,7 @@ class Session:
                 elif grad.layout != torch.strided:
                     grad = grad.values()
             except Exception as error:  # noqa: BLE001
-                self._grad_not_read(index, _raised(error))
+                self._grad_not_read(index, f"reading it raised {type(error).__name__}")
                 continue
             if grad.numel() == 0:
                 continue
@@ -1942,7 +1944,8 @@ class Session:
                         read.append((index, torch.linalg.vector_norm(grad, 2, dtype=out).reshape(()).to(self._grad)))
                     except Exception as error:  # noqa: BLE001
                         source = sources.pop(index, None)
-                        why = source.refuse(_reader_error(error)) if source else _raised(error)
+                        kind = type(error).__name__
+                        why = source.refuse(kind) if source else f"reading it raised {kind}"
                         self._grad_not_read(index, why)
                 if not read:
                     continue
@@ -4104,7 +4107,9 @@ class Session:
     def _observed_device_name(self, device: torch.device) -> dict[str, Any]:
         """The name of the device the observations are made on, read once and kept: the CUDA device's name
         (`torch.cuda.get_device_name`, read only for a CUDA device, which the step has used already), else the
-        device type and the machine (`platform.machine`, no subprocess). An entry as the settings hold one."""
+        device type and the machine (`platform.machine`, no subprocess). An entry as the settings hold one. Read at
+        the first observation, on the training thread at a step's end: an error the reading raises is kept by its
+        type's name alone, its message never read."""
         found = getattr(self, "_obs_device_name", None)
         if found is None:
             try:
@@ -4115,7 +4120,7 @@ class Session:
 
                     found = {"value": f"{device.type} {platform.machine()}".strip()}
             except Exception as error:  # noqa: BLE001  nothing here may stop a run
-                found = {"not_read": f"reading it raised {type(error).__name__}: {_short_cleaned(error)}"}
+                found = {"not_read": f"reading it raised {type(error).__name__}"}
             self._obs_device_name = found
         return found
 
@@ -4683,6 +4688,8 @@ class Session:
         return {"group": list(self._obs_group or []), "not_run": self._compare_off}
 
     def _probe(self) -> dict[str, Any]:
+        """One probe pass, on the training thread at a step's end every `probe_every` steps. A probe that fails whole
+        is kept, warned of and compared by its error's type's name alone: the message is never read here."""
         hooked = [b for b in (self._act, *self._counts_list, *self._entropy_list) if b.numel() > 0]
         versions = [b._version for b in hooked]
         state = self._probe_state
@@ -4705,8 +4712,8 @@ class Session:
                           "blocks are read; the record has no histogram for this one.", stacklevel=3)
             return result
         except Exception as error:  # noqa: BLE001
-            _warn(f"TensorQuill probe failed and was skipped: {error!r}", stacklevel=3)
-            failed: dict[str, Any] = {"error": f"{type(error).__name__}: {error}"}
+            _warn(f"TensorQuill probe failed and was skipped: {type(error).__name__}", stacklevel=3)
+            failed: dict[str, Any] = {"error": type(error).__name__}
             if self._compare:
                 failed["replica_probe"] = {"group": list(self._obs_group or []), "error": failed["error"]}
             elif self._probe_ranks and self._compare_off is not None:
@@ -6753,7 +6760,7 @@ class Session:
             update_why=update_why,
         )
         if grad_why and records:
-            records[0]["grads_not_read"] = {name: _written(why) for name, why in grad_why.items()}
+            records[0]["grads_not_read"] = dict(grad_why)
         for i, moved in self._moved_without_grad(names, steps, grad, grad_seen, weight_seen, seen_cols, check_rows).items():
             records[i]["grads_not_read"] = {**records[i].get("grads_not_read", {}), **moved}
         if system and records:

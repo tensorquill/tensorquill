@@ -469,7 +469,7 @@ def test_a_check_that_raises_turns_itself_off_and_training_goes_on(tmp_path, mon
         records, _ = train(tmp_path, model)
     assert max(r["step"] for r in records) == 11
     rows = frozen_rows(records)
-    assert [r["step"] for r in rows] == [1, 3] and "planted" in rows[1]["frozen_weights"]["unavailable"]
+    assert [r["step"] for r in rows] == [1, 3] and rows[1]["frozen_weights"]["unavailable"] == "the check raised RuntimeError"
     evidence = tensorquill.build_evidence(records)
     assert evidence["kind_checks"][KIND]["value"] == "unavailable"
 
@@ -583,7 +583,7 @@ def test_under_W_error_a_check_that_fails_leaves_training_running(tmp_path):
     out = subprocess.run([sys.executable, "-W", "error", "-W", "ignore:Failed to initialize NumPy", str(script)],
                          capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr
-    assert out.stdout.startswith("11 ['ok', 'the check raised RuntimeError: planted'")
+    assert out.stdout.startswith("11 ['ok', 'the check raised RuntimeError']")
     assert "turned the frozen-parameter check off" in out.stderr
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import functools
 import gc
 from inspect import getattr_static
@@ -33,7 +33,7 @@ from .distributed import DTensor, SIGNATURE_NAME, _dtype_word, _mix, _signed, dt
 from .manifest import sanitize_text
 from .sink import _finite
 from .tracker import warn_safely
-from .readers import _attention_defaults, _attention_error, _reader_error, _reason_text, _RestoreFailed
+from .readers import _attention_defaults, _reader_error, _reason_text, _refusal_or_type, _RestoreFailed
 
 HIST_BINS = 64
 MAP_SIZE = 64
@@ -77,6 +77,7 @@ class ProbeState:
         self.left_gathered: list[torch.Tensor] = []
         self.readers: list[_AttentionChoice] | None = None
         self.observer: Any = None
+        self.observer_name = ""
         self.observing = False
         self.observed = False
         self.warned: set[str] = set()
@@ -158,7 +159,8 @@ def _note_block(state: ProbeState, name: str, tensor: torch.Tensor | None) -> No
     its `fold64_sum` and count of values that are not finite (int64), and its population standard deviation and
     largest magnitude in float64. Read on the host once, when the probe ends (`_replica_probe_result`). A block
     whose output cannot be read is listed with why, never written as zeros; nothing here fails the probe. A block
-    called twice in one forward keeps its last call, as its histogram does."""
+    called twice in one forward keeps its last call, as its histogram does. Called in the block's forward hook during
+    the probe's pass, on the training thread: an error the reading raises is kept by its type's name alone."""
     try:
         if tensor is None:
             state.compare_unread[name] = "its output holds no floating-point tensor"
@@ -180,7 +182,7 @@ def _note_block(state: ProbeState, name: str, tensor: torch.Tensor | None) -> No
         state.compare_unread.pop(name, None)
     except Exception as error:  # noqa: BLE001  loses the block's signature, not the probe
         state.compare_blocks.pop(name, None)
-        state.compare_unread[name] = f"reading it raised {_short_error(error)}"
+        state.compare_unread[name] = f"reading it raised {type(error).__name__}"
 
 
 def _note_buffers(state: ProbeState, model: nn.Module) -> None:
@@ -189,15 +191,19 @@ def _note_buffers(state: ProbeState, model: nn.Module) -> None:
     forward: the forward depends on them as on the weights, and under DDP they are not the same on every rank between
     two training forwards (each rank's BatchNorm updates its own running statistics, and DDP broadcasts rank 0's only
     at the start of the next forward). No host read here: the sums are read with the blocks' at the probe's end. A
-    buffer that cannot be read leaves the whole signature unread, with why, never a partial one."""
+    buffer that cannot be read leaves the whole signature unread, with why, never a partial one. Called at the start of
+    the probe's pass, on the training thread: an error the reading raises is kept by its type's name alone."""
     state.compare_buffers, state.compare_buffers_unread = [], None
     try:
         for name, buffer in model.named_buffers():
             if buffer.is_meta or buffer.is_sparse or getattr(buffer, "is_nested", False):
-                raise ValueError(f"{name!r} is a {'meta' if buffer.is_meta else 'sparse or nested'} tensor")
+                text = " ".join(f"ValueError: {name!r} is a {'meta' if buffer.is_meta else 'sparse or nested'} tensor".split())
+                state.compare_buffers, state.compare_buffers_unread = [], (
+                    f"reading a buffer raised {text if len(text) <= 200 else text[:199] + '…'}")
+                return
             state.compare_buffers.append((name, fold64_sum(buffer.detach()), list(buffer.shape), dtype_name(buffer.dtype)))
     except Exception as error:  # noqa: BLE001  loses the buffers' signature, not the probe
-        state.compare_buffers, state.compare_buffers_unread = [], f"reading a buffer raised {_short_error(error)}"
+        state.compare_buffers, state.compare_buffers_unread = [], f"reading a buffer raised {type(error).__name__}"
 
 
 def _buffers_signature(sums: list[tuple[str, int, list[int], str]]) -> str:
@@ -208,40 +214,6 @@ def _buffers_signature(sums: list[tuple[str, int, list[int], str]]) -> str:
         h = _mix(h ^ _dtype_word(name))
         h = _mix(h ^ (fold64_finish(total, dtype, shape) & ((1 << 64) - 1)))
     return str(_signed(h))
-
-
-def _short_error(error: BaseException) -> str:
-    text = " ".join(f"{type(error).__name__}: {error}".split())
-    return text if len(text) <= 200 else text[:199] + "…"
-
-
-def _bounded_clean(text: str) -> str:
-    """`text` through the shared cleaner (`manifest.sanitize_text`), for an error text that is kept cut and is cleaned
-    before its cut. A text longer than 4096 characters is first cut back to its last space at or before the 4096th
-    (to nothing if it has none) with " …" after it, since the cleaner's time grows with the length of what it is
-    handed and the text is made on the thread that raised; a path that runs across that point is dropped whole with
-    the rest. The cleaner judges a URL by what follows it (a credential or a signed query that a space splits), so when what
-    is dropped holds `@`, `?`, `;`, `#` or `&`, or begins with `:`, the cleaner is handed " @" after the mark and it is
-    taken off after: the kept URL is cleaned as the whole text would have it cleaned. A shorter text is cleaned as it stands. Used by every such text: `_short_error_cleaned`,
-    `capture_stats._short_cleaned`, `capture_frozen._said`, the numerical settings an observation reads
-    (`manifest._read_one`, `manifest.observation_settings`) and `distributed`'s reading errors."""
-    if len(text) > 4096:
-        cut = max(text.rfind(" ", 0, 4097), 0)
-        follows = text.startswith(" :", cut) or any(text.find(mark, cut) >= 0 for mark in "@?;#&")
-        text = sanitize_text(text[:cut] + " …" + (" @" if follows else ""))
-        return text[:-2] if text.endswith(" … @") else text
-    return sanitize_text(text)
-
-
-def _short_error_cleaned(error: BaseException) -> str:
-    """`_short_error`'s text cleaned before the cut (`_bounded_clean`), so a private path or a credential that only
-    the whole text shows is not kept in part; a text under the bound that the cleaner keeps as it is reads as
-    `_short_error` gives it. For texts made in no module's hook: at the probe's start, on its FSDP2 units, on its
-    replica result, and `distributed`'s reading errors at an observation, where one text is cleaned once for each table
-    however many parameters raise it. Under `auto_step` the probe pass and the observation run in the optimizer's step
-    hook, so this cleaning is on the training thread while a read raises."""
-    text = _bounded_clean(" ".join(f"{type(error).__name__}: {error}".split()))
-    return text if len(text) <= 200 else text[:199] + "…"
 
 
 def _replica_probe_result(state: ProbeState, devices: list[torch.device]) -> dict[str, Any]:
@@ -326,7 +298,8 @@ def input_signature(probe: Any) -> dict[str, Any]:
     tensor, its signature with its shape and dtype; of a mapping of tensors, one signature over its keys in sorted
     order (each key's word, then its tensor's signature, mixed in by turn after the count of keys) with each key's
     own under `keys`. A callable, or a mapping holding anything but tensors, is `not_read` with why: the ranks'
-    inputs then cannot be shown to be the same."""
+    inputs then cannot be shown to be the same. Read at the start of the probe's pass, on the training thread: an error
+    the reading raises is kept by its type's name alone."""
     try:
         if isinstance(probe, torch.Tensor):
             return _tensor_signature(probe)
@@ -343,7 +316,7 @@ def input_signature(probe: Any) -> dict[str, Any]:
             return {"sig": str(_signed(h)), "keys": keys}
         return {"not_read": "probe= is a callable"}
     except Exception as error:  # noqa: BLE001
-        return {"not_read": f"reading it raised {_short_error_cleaned(error)}"}
+        return {"not_read": f"reading it raised {type(error).__name__}"}
 
 
 def _tensor_signature(tensor: torch.Tensor) -> dict[str, Any]:
@@ -503,7 +476,8 @@ def install_head_hook(head: nn.Module, state: ProbeState) -> list[Any]:
     """A permanent pre-hook on the head, a no-op unless the probe is running (as for the
     blocks, so compiled code never recompiles). It reads the head's input, the final
     hidden states, and the head's weight at the moment of the call: under FSDP the weight
-    is gathered then, and may be sharded again once the forward is over."""
+    is gathered then, and may be sharded again once the forward is over. An error the reading
+    raises is kept by its type's name alone: the hook never reads an error's message."""
 
     def pre(module: nn.Module, args: Any) -> None:
         if not state.active or state.thread != threading.get_ident() or state.head_problem is not None:
@@ -521,7 +495,7 @@ def install_head_hook(head: nn.Module, state: ProbeState) -> list[Any]:
                 sums: dict[str, Any] = _head_logit_sums(hidden, weight, bias)
             state.head_calls.append({**sums, "input_dtype": str(hidden.dtype), "weight_dtype": str(weight.dtype)})
         except Exception as error:  # noqa: BLE001  # loses the head's numbers, not the probe
-            state.head_problem = f"{type(error).__name__}: {error}"
+            state.head_problem = type(error).__name__
 
     return [head.register_forward_pre_hook(pre)]
 
@@ -873,13 +847,9 @@ class _PendingAttention:
 
 
 def _finish_attention(probe: dict[str, Any]) -> None:
-    """Read only reduced values on the writer, after the originating stream has finished them. The error of a call
-    whose statistics could not be read (`_note_attention`), and that of a probe that failed whole (`Session._probe`,
-    also as its replica comparison keeps it), pass the shared cleaner (`manifest.sanitize_text`) here, on the writer,
-    once for each probe record."""
-    for held in (probe, probe.get("replica_probe")):
-        if isinstance(held, dict) and type(held.get("error")) is str:
-            held["error"] = sanitize_text(held["error"])
+    """Read only reduced values on the writer, after the originating stream has finished them. An error that reading
+    them raises here, on the writer once for each probe record, is kept with its message cleaned by the shared cleaner
+    (`_reader_error`)."""
     attention = probe.get("attention", {})
     for label, value in list(attention.items()):
         if isinstance(value, _PendingAttention):
@@ -890,8 +860,6 @@ def _finish_attention(probe: dict[str, Any]) -> None:
             except Exception as error:
                 del attention[label]
                 probe.setdefault("attention_not_read", {})[label] = f"{value.reader}: {_reader_error(error)}"
-        elif isinstance(value, dict) and type(value.get("error")) is str:
-            value["error"] = sanitize_text(value["error"])
 
 
 _sdpa_lock = threading.Lock()
@@ -925,7 +893,10 @@ def _sdpa_arguments(query: Any, key: Any, value: Any, attn_mask: Any = None, dro
 def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[str, Any] | None = None) -> None:
     """Record one call's statistics. The call itself has already returned; statistics that
     cannot be read from inputs SDPA accepts (5-D query and key, no keys) are that entry's
-    `error`, and the rest of the probe goes on."""
+    `error`, and the rest of the probe goes on. Called inside the probe's forward, on the
+    training thread: an error is kept by its type's name alone, but a shipped observer's own refusal by its
+    fixed sentence (`readers._refusal_or_type`), and an observer is named by the name cleaned when it was
+    registered (`state.observer_name`)."""
     try:
         name = state.block or "attention"
         label, n = name, 1
@@ -943,12 +914,12 @@ def _note_attention(state: ProbeState, args: tuple, kwargs: dict, call: tuple[st
             with _autocast_off(query.device):
                 stats = _attention_stats_fp32(query, key, attn_mask, is_causal, scale, state.map_size)
                 ready = torch.cuda.current_stream(query.device).record_event() if query.is_cuda else None
-            state.attention[label] = _PendingAttention(f"{sanitize_text(f'{state.observer.name}')} {call[0]}", ready, stats)
+            state.attention[label] = _PendingAttention(f"{state.observer_name} {call[0]}", ready, stats)
     except Exception as error:  # noqa: BLE001
         if call is None:
-            state.attention[label] = {"error": f"{type(error).__name__}: {error}"}
+            state.attention[label] = {"error": type(error).__name__}
         else:
-            state.attention_not_read[label] = f"{sanitize_text(f'{state.observer.name}')} {call[0]}: {_reader_error(error)}"
+            state.attention_not_read[label] = f"{state.observer_name} {call[0]}: {_refusal_or_type(error)}"
 
 
 _switch_owners: set[int] = set()
@@ -979,7 +950,9 @@ def _observe_call(original: Any, name: str, slot: tuple[Any, str]) -> Any:
 
 
 @contextlib.contextmanager
-def _observed(state: ProbeState, reader: Any) -> Iterator[bool]:
+def _observed(state: ProbeState, reader: Any, shown: str) -> Iterator[bool]:
+    """Bind `reader`'s observed calls for one probe pass; `shown` is the reader's name as cleaned once when it was
+    registered (`_AttentionChoice.shown`), which the calls it sees are named by."""
     slots: list[tuple[Any, str]] = []
     try:
         with _sdpa_lock:
@@ -1000,10 +973,10 @@ def _observed(state: ProbeState, reader: Any) -> Iterator[bool]:
                 _bindings[slot] = wrapper, original, count + 1
                 slots.append(slot)
         state.observed = False
-        state.observer = reader
+        state.observer, state.observer_name = reader, shown
         yield bool(slots)
     finally:
-        state.observer = None
+        state.observer, state.observer_name = None, ""
         with _sdpa_lock:
             released = {}
             for slot in reversed(slots):
@@ -1107,17 +1080,25 @@ class AttentionReader:
 
 @dataclass(frozen=True)
 class _AttentionChoice:
+    """A registered attention reader. Its name is cleaned once here (`shown`), where the readers are registered
+    (`check_attention_readers`, at `init`, or at the first probe for the shipped ones), and every sentence and key of
+    the probe's pass uses that cleaned name as it is."""
+
     name: str
     reader: Any
     selected: bool
     failure: str | None = None
+    shown: str = field(init=False, default="")
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "shown", sanitize_text(self.name))
 
     def refuse(self, state: ProbeState | None, why: str) -> str:
         why = sanitize_text(why)
         if getattr_static(self.reader, "_preserve_refusals", False) is True:
             return why
         text = _reason_text(why)
-        named = f"attention reader {sanitize_text(self.name)}: {text}"
+        named = f"attention reader {self.shown}: {text}"
         if state is not None and self.name not in state.warned:
             state.warned.add(self.name)
             warn_safely(f"TensorQuill could not read attention with {named}")
@@ -1186,7 +1167,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
         try:
             put_back()
         except Exception as error:
-            state.attention_restore_failed[name] = choice.refuse(None, _attention_error(error))
+            state.attention_restore_failed[name] = choice.refuse(None, _refusal_or_type(error))
 
     inside = {id(sub): name for name, block in state.blocks for sub in block.modules()}
     try:
@@ -1197,13 +1178,13 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
         for choice in state.readers:
             if choice.failure:
                 choice.refuse(state, choice.failure)
-                state.attention_reader_failed[sanitize_text(choice.name)] = choice.failure
+                state.attention_reader_failed[choice.shown] = choice.failure
                 continue
             reader = choice.reader
             try:
                 if callable(getattr(reader, "_bindings", None)):
                     prior_notes = len(notes)
-                    if observers.enter_context(_observed(state, reader)):
+                    if observers.enter_context(_observed(state, reader, choice.shown)):
                         break
                     continue
                 found = []
@@ -1219,9 +1200,9 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     if conflict:
                         state.attention_not_read["model"] = choice.refuse(state, "another probe owns this switch")
             except Exception as error:  # noqa: BLE001  the other readers are still asked
-                why = f"its modules() raised {_attention_error(error)}"
+                why = f"its modules() raised {type(error).__name__}"
                 choice.refuse(state, why)
-                state.attention_reader_failed[sanitize_text(choice.name)] = why
+                state.attention_reader_failed[choice.shown] = why
                 continue
             switched = False
             for name, module in found:
@@ -1233,7 +1214,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                             else:
                                 said = str(why) or "no reason given"
                         except Exception as error:  # noqa: BLE001  the module is still named
-                            said = f"it was not read, and its reader's reason could not be read as text: {_attention_error(error)}"
+                            said = f"it was not read, and its reader's reason could not be read as text: {type(error).__name__}"
                         state.attention_not_read.setdefault(name, choice.refuse(state, said))
                     except Exception:  # noqa: BLE001  bookkeeping never reaches the forward
                         pass
@@ -1256,7 +1237,7 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                     if isinstance(error, _RestoreFailed):
                         state.attention_restore_failed[name] = choice.refuse(None, str(error))
                     else:
-                        state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_attention_error(error)}")
+                        state.attention_not_read[name] = choice.refuse(state, f"switching it raised {_refusal_or_type(error)}")
             if switched:
                 switch_note_only |= getattr_static(reader, "_switch_note_only", False) is True
                 try:
@@ -1265,11 +1246,11 @@ def _readers_switched(model: nn.Module, state: ProbeState) -> Iterator[tuple[boo
                         raise TypeError("expected a text note")
                     notes.append(note)
                 except Exception as error:  # noqa: BLE001  the probe's record is kept
-                    state.attention_note_failed[sanitize_text(choice.name)] = f"its note raised {_attention_error(error)}"
+                    state.attention_note_failed[choice.shown] = f"its note raised {type(error).__name__}"
                     notes.append(AttentionReader.note)
         yield switch_note_only, notes
         if state.observer is not None and not state.observed and len(notes) == prior_notes:
-            name = state.observer.name
+            name = state.observer_name
             reason = f"{state.shown(name)}: no call seen through a supported function"
             notes.append(reason)
             state.attention_not_read[name] = reason
@@ -1367,7 +1348,9 @@ def _casts_when_held(state: Any) -> bool:
 
 def held_gathered_why(model: nn.Module) -> str | None:
     """Why this PyTorch's FSDP2 does not let `_units_held_gathered` hold `model`'s units, or None when it does:
-    asked at `init`, on every rank alike, so a probe across ranks is on or off on all of them."""
+    asked at `init`, on every rank alike, so a probe across ranks is on or off on all of them. Asked once, off the
+    training step's path: an error the reading raises is kept with its message cleaned whole by the shared cleaner
+    (`manifest.sanitize_text`), then cut."""
     try:
         kinds = _training_states()
         if kinds is None or not hasattr(kinds, "PRE_BACKWARD") or not hasattr(kinds, "IDLE"):
@@ -1383,7 +1366,8 @@ def held_gathered_why(model: nn.Module) -> str | None:
                 return (f"this PyTorch's FSDP2 unit {type(unit).__name__} can neither cast the probe's inputs while it "
                         "is held nor be held with its parameter group set aside")
     except Exception as error:  # noqa: BLE001
-        return f"reading its FSDP2 units raised {_short_error_cleaned(error)}"
+        text = sanitize_text(" ".join(f"{type(error).__name__}: {error}".split()))
+        return f"reading its FSDP2 units raised {text if len(text) <= 200 else text[:199] + '…'}"
     return None
 
 
@@ -1437,18 +1421,19 @@ def _units_held_gathered(model: nn.Module, shown: Callable[[str], str] = _as_giv
     the model's forward, or is not run. When a gather or the hold failed the probe's own code is not run on this
     rank: a unit left sharded would gather inside it on this rank alone. A collective of the probe's own (a
     `generate` that syncs ranks, say) is not held. The units' gathered parameters are all held at once: during the
-    pass every rank holds the whole model's parameters."""
+    pass every rank holds the whole model's parameters. Run in the probe's pass, on the training thread: an error a
+    gather or the hold raises is named by its type's name alone, its message never read."""
     undo: list[Callable[[], None]] = []
     failed: dict[str, str] = {}
     try:
         units = fsdp_units(model)
     except Exception as error:  # noqa: BLE001
-        units, failed["(the model's units)"] = [], _short_error_cleaned(error)
+        units, failed["(the model's units)"] = [], type(error).__name__
     for unit in units:
         try:
             unit.unshard()
         except Exception as error:  # noqa: BLE001  the other units' gathers are still made, as on every peer
-            failed[shown(_unit_name(model, unit))] = _short_error_cleaned(error)
+            failed[shown(_unit_name(model, unit))] = type(error).__name__
     why = None
     if failed:
         why = "gathering the FSDP2 unit" + ("s " if len(failed) > 1 else " ") + ", ".join(
@@ -1457,7 +1442,7 @@ def _units_held_gathered(model: nn.Module, shown: Callable[[str], str] = _as_giv
         try:
             _hold(units, undo)
         except Exception as error:  # noqa: BLE001
-            why = f"holding the gathered FSDP2 units raised {_short_error_cleaned(error)}"
+            why = f"holding the gathered FSDP2 units raised {type(error).__name__}"
     try:
         yield why
     finally:
@@ -1484,7 +1469,8 @@ def _reshard(model: nn.Module, units: list[tuple[nn.Module, set[tuple[int, str]]
     parameters, not the sharded ones the optimizer and the session hold. `FSDPModule.reshard()` frees the gathered
     copy and registers the sharded parameters again; it sends nothing to another rank (PyTorch 2.6.0 and 2.15.0).
     Each unit is tried on its own: one whose `reshard()` raises is named in `state.reshard_failed` (its module name,
-    the root as `(root)`, with the error) and the units after it are still tried.
+    the root as `(root)`, with the error's type's name alone: this runs in the probe's pass, on the training thread,
+    where no error's message is read) and the units after it are still tried.
 
     After a probe that raised, the unit it raised in is sharded again, but the root's own state still reads as inside
     a forward, where its `reshard()` keeps the gathered parameters. The root then holds them until FSDP2 shards it
@@ -1497,7 +1483,7 @@ def _reshard(model: nn.Module, units: list[tuple[nn.Module, set[tuple[int, str]]
         try:
             unit.reshard()
         except Exception as error:  # noqa: BLE001  the probe's own error and results are kept
-            failed[unit] = _short_error_cleaned(error)
+            failed[unit] = type(error).__name__
     try:
         if failed:
             names = {id(m): name or "(root)" for name, m in model.named_modules()}
@@ -1558,7 +1544,7 @@ def run_probe(
         try:
             result["replica_probe"] = _replica_probe_result(state, devices)
         except Exception as error:  # noqa: BLE001  the rank reads as missing from the compare, never as equal
-            result["replica_probe_error"] = _short_error_cleaned(error)
+            result["replica_probe_error"] = type(error).__name__
     state.histograms, state.attention, state.block = {}, {}, None
     state.head_calls, state.head_problem = [], None
     state.compare_blocks, state.compare_unread, state.compare_buffers = {}, {}, []

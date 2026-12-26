@@ -484,7 +484,7 @@ class BeforeReader:
 
 FOREIGN = cu.REASONS["foreign"]
 NAN_REFUSED = cu.REASONS["refused_value"].format(name="0.weight")
-RAISED = "its update reader raised ValueError: before broke"
+RAISED = "its update reader raised ValueError"
 SGD_UNREAD = ("SGD is not Adam or AdamW: the update size is worked out from the two moments Adam keeps "
               "(exp_avg and exp_avg_sq), which this optimizer does not have")
 PLANNED = {0: "one", 2: f"one; and from step 2: {FOREIGN}",

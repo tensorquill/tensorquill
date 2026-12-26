@@ -578,7 +578,7 @@ def test_a_failed_probe_does_not_raise_out_of_the_step_under_warnings_as_errors(
         model(torch.randn(2, 4)).sum().backward()
         opt.step()
     session.close()
-    assert sink.records[0]["probe"] == {"error": "ValueError: probe boom"}
+    assert sink.records[0]["probe"] == {"error": "ValueError"}
     assert any("probe failed" in r.getMessage() for r in caplog.records)
 
 

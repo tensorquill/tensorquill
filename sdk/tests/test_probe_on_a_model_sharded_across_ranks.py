@@ -64,7 +64,7 @@ def test_a_probe_that_raises_on_one_rank_leaves_every_rank_training_and_the_run_
     place: str, tmp_path: Path, without_probe: dict
 ) -> None:
     """Rank 1's probe raises at its second probe step (step 7), before, inside or after the model's forward: both
-    ranks train every step inside the deadline, rank 1's record of that step holds the error, rank 0's the results,
+    ranks train every step inside the deadline, rank 1's record of that step holds the error's type, rank 0's the results,
     and the parameters and random streams at the end are those of the run without a probe, bit for bit."""
     run = harness.run("fsdp2", tmp_path / place, *HEALTHY, "--raise", place, "--save", steps=STEPS)
     _ended_together(run)
@@ -74,7 +74,7 @@ def test_a_probe_that_raises_on_one_rank_leaves_every_rank_training_and_the_run_
     assert all("error" not in p and p["histograms"] for _, p in probes(zero["records"]))
     found = dict(probes(one["records"]))
     assert sorted(found) == SCHEDULED
-    assert f"raises {place} the forward" in found[7].get("error", ""), found[7]
+    assert found[7].get("error") == "RuntimeError", found[7]
     assert all("error" not in found[s] and found[s]["histograms"] for s in SCHEDULED if s != 7), found
     _same_parameters(run, without_probe)
 
@@ -455,6 +455,6 @@ def test_with_an_attention_reader_on_every_rank_a_rank_whose_switch_fails_keeps_
         assert len(probe["attention"]) == 1 and "attention_not_read" not in probe, probe
     for _, probe in probes(one["records"]):
         assert probe["attention"] == {} and probe["attention_not_read"] == {
-            "5": "switching it raised RuntimeError: planted: rank 1's reader cannot switch"}, probe
+            "5": "switching it raised RuntimeError"}, probe
     if reader_on == "reader":
         _same_parameters(run, without_probe)

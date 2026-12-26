@@ -66,7 +66,7 @@ import torch
 from torch import nn
 
 from .distributed import DTensor
-from .probe import _bounded_clean
+from .manifest import sanitize_text
 
 FROZEN_SAMPLES = 64
 FROZEN_SAMPLES_MAX = 4096
@@ -208,13 +208,13 @@ def _float_dtype(device: torch.device) -> torch.dtype:
 
 
 def _said(error: BaseException) -> str:
-    """`<type>: <error>` as the frozen check keeps why it is off, the error's text cut at 200 characters, made once a
-    session, in no module's hook (at `init`, or at the step end whose check raised, after which the check is off; under
-    `auto_step` the step end runs in the optimizer's step hook): the
-    text is cleaned before the cut (`probe._bounded_clean`), so a private path or a credential that only the whole
-    text shows is not kept in part. A text under the bound that the cleaner keeps as it is reads as before."""
+    """`<type>: <error>` as the frozen check keeps why it is off when planning it or registering its load hooks raised:
+    made once a session at `init`, off the training step's path. The text is cleaned whole by the shared cleaner
+    (`manifest.sanitize_text`) and then cut at 200 characters of the error's text, so a private path or a credential
+    that only the whole text shows is not kept in part; a text the cleaner keeps as it is reads as before. The check's
+    own error at a step end is kept by its type's name alone (`FrozenWatch.step_end`)."""
     kind = type(error).__name__
-    return _bounded_clean(f"{kind}: {error}")[:len(kind) + 202]
+    return sanitize_text(f"{kind}: {error}")[:len(kind) + 202]
 
 
 class _Entry:
@@ -418,7 +418,9 @@ class FrozenWatch:
 
     def step_end(self, committed: int, step: int, pending: dict[str, Any]) -> dict[str, Any]:
         """At every step end: the host pass over `requires_grad`, and at a check (`committed` steps a multiple of
-        `every`) the comparison. Returns the scaler entries with this step's frozen-check entries added."""
+        `every`) the comparison. Returns the scaler entries with this step's frozen-check entries added. Runs on the
+        training thread at the step's end: an error the check raises turns it off with the error's type's name alone,
+        its message never read."""
         if self.off is not None:
             if self.off_written:
                 return pending
@@ -433,7 +435,7 @@ class FrozenWatch:
                 return pending
             return {**pending, **self._check(step)}
         except Exception as error:  # noqa: BLE001
-            self.off = f"the check raised {_said(error)}"
+            self.off = f"the check raised {type(error).__name__}"
             self.off_written = True
             self._warn(f"TensorQuill turned the frozen-parameter check off at step {step}: {self.off}. Training goes "
                        "on; the records from this step say the check is unavailable.")

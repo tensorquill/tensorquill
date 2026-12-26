@@ -122,8 +122,8 @@ def test_gradient_reader_failures_are_named_and_training_continues(fault, caplog
     assert first["grad_norms"] == second["grad_norms"] == {"bias": 6.}
     why = first["grads_not_read"]["weight"]
     assert "broken" in why and "\n" not in why and "grads_not_read" not in second
-    assert {"reason": "missing buffer", "unprintable": "BrokenError", "read": "read refused",
-            "prepare": "prepare", "construct": "construct"}.get(fault, "") in why
+    assert {"reason": "missing buffer", "unprintable": "BrokenError", "read": "gradient reader broken: RuntimeError",
+            "prepare": "gradient reader broken: RuntimeError", "construct": "construct"}.get(fault, "") in why
     assert sum("broken" in line for line in caplog.messages) == 1
 
 
@@ -304,7 +304,7 @@ def test_a_reader_norm_failure_keeps_the_reader_name(monkeypatch):
         record = _run(model, gradient_readers=[Moved])
     assert record["grad_norms"] == {"bias": 2.}
     why = record["grads_not_read"]["weight"]
-    assert "moved" in why and "unsupported norm" in why
+    assert why == "gradient reader moved: RuntimeError"
 
 
 def test_a_failed_mark_lookup_does_not_hide_other_gradients():
@@ -328,12 +328,12 @@ def test_a_failed_mark_lookup_does_not_hide_other_gradients():
         warnings.simplefilter("always")
         record = _run(model, gradient_readers=[Marked])
     assert record["grad_norms"] == {"bias": 9.}
-    why = "gradient reader marked: RuntimeError: mark inaccessible"
+    why = "gradient reader marked: RuntimeError"
     assert record["grads_not_read"] == {"weight": why}
     assert [str(w.message) for w in said] == [f"TensorQuill could not read a gradient with {why}"]
 
 
-def test_a_failed_main_grad_read_keeps_the_historical_reason():
+def test_a_failed_main_grad_read_is_said_by_its_type_alone():
     class Faulty(nn.Parameter):
         @property
         def main_grad(self):
@@ -347,7 +347,7 @@ def test_a_failed_main_grad_read_keeps_the_historical_reason():
         record = _run(model)
     assert record["grad_norms"] == {"bias": 9.}
     why = record["grads_not_read"]["weight"]
-    assert why == "reading its main_grad raised RuntimeError: buffer inaccessible"
+    assert why == "reading its main_grad raised RuntimeError"
     assert len(said) == 1 and "read the gradient norms of 1 parameter from main_grad" in str(said[0].message)
 
     model.bias.grad = torch.tensor([1.])
@@ -368,10 +368,10 @@ def test_main_grad_preserves_builtin_exception_details():
     model = nn.Linear(2, 1)
     model.weight = Faulty(model.weight.detach())
     for failure, detail in (
-        (RuntimeError(), "RuntimeError:"),
-        (KeyError("buffer"), "KeyError: 'buffer'"),
-        (FileNotFoundError(2, "missing", "weights"), "FileNotFoundError: [Errno 2] missing: 'weights'"),
-        (RuntimeError("x;  y\n" + "z" * 220), "RuntimeError: x, y " + "z" * 180 + "…"),
+        (RuntimeError(), "RuntimeError"),
+        (KeyError("buffer"), "KeyError"),
+        (FileNotFoundError(2, "missing", "weights"), "FileNotFoundError"),
+        (RuntimeError("x;  y\n" + "z" * 220), "RuntimeError"),
     ):
         with warnings.catch_warnings(record=True) as said:
             warnings.simplefilter("always")
@@ -444,7 +444,7 @@ def test_gradient_errors_never_format_tensor_values(monkeypatch):
         record = _run(nn.Linear(2, 1), gradient_readers=[Broken])
         shipped = _run(model)
     assert not attempts
-    assert shipped["grads_not_read"]["weight"] == "reading its main_grad raised UnsafeError: buffer inaccessible"
+    assert shipped["grads_not_read"]["weight"] == "reading its main_grad raised UnsafeError"
     assert record["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError"
 
 
@@ -481,7 +481,7 @@ def test_a_broken_read_descriptor_is_refused_by_name():
         read = Descriptor()
 
     row = _run(nn.Linear(2, 1), gradient_readers=[Broken])
-    assert row["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError: cannot bind"
+    assert row["grads_not_read"]["weight"] == "gradient reader moved: RuntimeError"
 
 
 def test_discovery_reads_live_gradient_properties_independently():

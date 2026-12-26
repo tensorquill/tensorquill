@@ -307,9 +307,8 @@ def test_a_probe_that_raises_inside_a_sharded_model_is_reported_and_training_goe
     without = _train(_shard(_model(), "one"), probe=None, steps=STEPS + 1)
     failed = _train(_shard(_model(), "one"), probe=_raising_probe, steps=STEPS + 1)
     probes = [(r["step"], r["probe"]) for r in failed["records"] if "probe" in r]
-    assert probes == [(1, {"error": "RuntimeError: planted inside the block"}),
-                      (3, {"error": "RuntimeError: planted inside the block"})]
-    assert failed["said"] == ["TensorQuill probe failed and was skipped: RuntimeError('planted inside the block')"] * 2
+    assert probes == [(1, {"error": "RuntimeError"}), (3, {"error": "RuntimeError"})]
+    assert failed["said"] == ["TensorQuill probe failed and was skipped: RuntimeError"] * 2
     assert failed["own_parameters"] and failed["training"]
     for step, (got, want) in enumerate(zip(failed["grads"], without["grads"])):
         assert _same(got, want) == [], step
@@ -325,7 +324,7 @@ def test_right_after_a_probe_that_raised_the_unit_it_raised_in_is_sharded_again(
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             result = session._probe()
-        assert result == {"error": "RuntimeError: planted inside the block"}
+        assert result == {"error": "RuntimeError"}
         kinds = {name: type(p).__name__ for name, p in model.named_parameters()}
         assert {name for name, kind in kinds.items() if kind != "DTensor"} == {
             "embed.weight", "lm_head.weight", "lm_head.bias"}
@@ -372,7 +371,7 @@ def test_the_scan_due_on_the_step_a_probe_raised_holds_the_gathered_root_and_sti
         records = session._sink.records
         session.close()
     assert [(r["step"], r["probe"]) for r in records if "probe" in r] == [
-        (49, {"error": "RuntimeError: planted inside the block"})]
+        (49, {"error": "RuntimeError"})]
     assert gathered == ["blocks.0.extra", "embed.weight", "lm_head.bias", "lm_head.weight"]
     named = [line for line in (str(w.message) for w in said) if line.startswith(NEW)]
     assert [line for line in at_the_scan if line.startswith(NEW)] == named[:1]
@@ -441,10 +440,10 @@ def test_a_reshard_that_raises_after_a_probe_that_returned_keeps_its_results_and
         finally:
             session.close()
     assert set(result["histograms"]) == {"blocks.0", "blocks.1"} and "error" not in result, result
-    assert result["reshard_failed"] == {"(root)": "RuntimeError: planted in reshard"}
+    assert result["reshard_failed"] == {"(root)": "RuntimeError"}
     assert calls == ["blocks.1"]
     assert [str(w.message) for w in said] == [
-        "TensorQuill could not shard again after the probe the FSDP2 unit (root) (RuntimeError: planted in reshard):"
+        "TensorQuill could not shard again after the probe the FSDP2 unit (root) (RuntimeError):"
         " it holds its gathered parameters until FSDP2 shards it again."]
 
 
@@ -460,18 +459,17 @@ def test_a_reshard_that_raises_after_a_probe_that_raised_leaves_the_probes_error
             result = session._probe()
         finally:
             session.close()
-    assert result == {"error": "RuntimeError: planted inside the block",
-                      "reshard_failed": {"blocks.1": "RuntimeError: planted in reshard"}}
+    assert result == {"error": "RuntimeError", "reshard_failed": {"blocks.1": "RuntimeError"}}
 
 
 
 @needs_cpu_fsdp2
 @pytest.mark.parametrize("text", ["path", "credential", "cut", "across", "short", "long"])
-def test_a_reshards_error_is_cleaned_before_its_cut(one_rank, text):
-    """The error of a unit whose `reshard()` raises is kept under `reshard_failed` cleaned before it is cut, so a
-    private path or a credential that only the whole text shows is not kept in part; a text the cleaner keeps reads
-    as it did (`_short_error`'s words and cut)."""
-    from test_error_texts_cleaned_before_the_cut import _KEPT, _TEXTS, _base_short_error
+def test_a_reshards_error_is_kept_by_its_type_alone(one_rank, text):
+    """The error of a unit whose `reshard()` raises, in the probe's pass on the training thread, is kept under
+    `reshard_failed` and said in the warning by its type's name alone, whatever its text: no planted path or
+    credential is kept, and a clean text is not kept either."""
+    from test_error_texts_cleaned_before_the_cut import _KEPT, _TEXTS
 
     planted = _TEXTS[text][0] if text in _TEXTS else _KEPT[text]
     model = _shard(_model(), "one")
@@ -488,11 +486,7 @@ def test_a_reshards_error_is_cleaned_before_its_cut(one_rank, text):
             result = session._probe()
         finally:
             session.close()
-    if text == "across":
-        assert result["reshard_failed"] == {"(root)": "ValueError: cannot open …"}
-    else:
-        expected = _TEXTS[text][1] if text in _TEXTS else _base_short_error(ValueError(planted))
-        assert result["reshard_failed"] == {"(root)": expected}
+    assert result["reshard_failed"] == {"(root)": "ValueError"}
     for blob in (json.dumps(result), " ".join(str(w.message) for w in said)):
         assert "alice-private" not in blob and "planted-value" not in blob, blob
 

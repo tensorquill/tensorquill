@@ -55,30 +55,25 @@ def _reason_text(why: str) -> str:
     return " ".join(why.split())[:200].encode("utf-8", "replace").decode() or "no reason given"
 
 
-def _attention_error(error: Exception) -> str:
-    """Keep the established one-line formatting without formatting device values, cleaned as `_reader_error` is."""
-    from ..manifest import sanitize_text
-
-    kind = type(error).__name__
-    try:
-        args = BaseException.args.__get__(error)
-        formatter = BaseException.__str__
-        if isinstance(error, KeyError):
-            formatter = KeyError.__str__
-        elif isinstance(error, OSError):
-            args += tuple(attr.__get__(error) for attr in (
-                OSError.errno, OSError.strerror, OSError.filename, OSError.filename2))
-            formatter = OSError.__str__
-        if any(type(a) not in (str, int, float, bool, bytes, type(None)) for a in args):
-            return kind
-        text = " ".join(sanitize_text(f"{kind}: {formatter(error)}").split())
-        return text if len(text) <= 200 else text[:199] + "…"
-    except Exception:
-        return kind
-
-
 class _RestoreFailed(RuntimeError):
     """The switch failed and its immediate rollback failed too."""
+
+
+class _Refused(ValueError, RuntimeError):
+    """A refusal a shipped reader raises, in TensorQuill's own fixed words. A ValueError and a RuntimeError both, so
+    what caught the type a reader raised before still catches it. `said` is the text a record keeps, the type the
+    reader raised before and the sentence (`ValueError: unsupported dropout_p`), set when the error is made."""
+
+    def __init__(self, kind: type[Exception], sentence: str) -> None:
+        super().__init__(sentence)
+        self.said = f"{kind.__name__}: {sentence}"
+
+
+def _refusal_or_type(error: BaseException) -> str:
+    """What a hook or the step's path keeps of `error`: a shipped reader's own refusal (of the class `_Refused`
+    exactly, so no subclass and no class of a script's that shares its name) by its stored sentence, read as an
+    attribute; any other error by its type's name alone. No code of the error is called."""
+    return error.said if type(error) is _Refused else type(error).__name__
 
 
 def _gradient_defaults():

@@ -33,7 +33,6 @@ import torch
 from torch import nn
 from torch.nn.utils import parametrize
 
-from .probe import _bounded_clean
 
 
 STATS = ("mean", "std", "abs_max", "zero_frac")
@@ -125,7 +124,8 @@ def _stats_hook(
     Nothing in it raises into training. An output it cannot read leaves no entry for the block
     in that step's `layers` and is said once in `problems` (the hook's `problems` attribute when
     none is given): judged first from type, layout and device alone (`_output_unread`), so the
-    same under `torch.compile`, and in eager mode from any exception left, which is caught. Under
+    same under `torch.compile`, and in eager mode from any exception left, which is caught and said
+    by its type's name alone: the hook never reads an error's message, so none is kept. Under
     `torch.compile` an output that is a tensor subclass other than `nn.Parameter` is not read
     (`_compiled_subclass`); a DTensor is unwrapped to its local tensor first.
 
@@ -239,7 +239,7 @@ def _stats_hook(
         try:
             read(output)
         except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
-            refuse(lambda: f"reading its output raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
+            refuse(lambda: f"reading its output raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.problems = problems  # type: ignore[attr-defined]
     hook.traced = traced  # type: ignore[attr-defined]
@@ -252,11 +252,13 @@ def _short(error: BaseException) -> str:
 
 
 def _short_cleaned(error: BaseException) -> str:
-    """`_short`'s text cleaned before the cut (`probe._bounded_clean`), so a private path or a credential that only the
-    whole text shows is not kept in part; a text under the bound that the cleaner keeps as it is reads as `_short`
-    gives it. For texts made once a session (at `init`, at the first observation), in no module's hook; under `auto_step`
-    an observation runs in the optimizer's step hook."""
-    text = _bounded_clean(" ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", "))
+    """`_short`'s text cleaned whole by the shared cleaner (`manifest.sanitize_text`) before the cut, so a private path or
+    a credential that only the whole text shows is not kept in part; a text the cleaner keeps as it is reads as `_short`
+    gives it. Only for an error caught once a session at `init`, off the training step's path (a rank that could not
+    compare its probe options); an error caught in a hook or on the step's path is said by its type alone."""
+    from .manifest import sanitize_text
+
+    text = sanitize_text(" ".join(f"{type(error).__name__}: {error}".split()).replace("; ", ", "))
     return text if len(text) <= 200 else text[:199] + "…"
 
 

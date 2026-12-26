@@ -650,7 +650,7 @@ def test_in_eager_mode_anything_else_the_counting_raises_on_refuses_the_router(t
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", message="The PyTorch API of nested tensors")
         why = _refused(tmp_path, Emits(nested), "router", Router(EXPERTS, TOP_K))
-    assert why.startswith("counting its output raised RuntimeError: ") and why.endswith(DEFAULT_FIX)
+    assert why == f"counting its output raised RuntimeError. {DEFAULT_FIX}"
 
 
 @COMPILED

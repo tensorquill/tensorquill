@@ -218,8 +218,7 @@ def test_attention_reader_failures_are_local():
         assert len(probes) == 2
         for probe in probes:
             assert probe["attention_reader_failed"]["fault"] == "its modules() raised RuntimeError"
-            assert "swap" in probe["attention_not_read"]["root"]
-            assert "busy" in probe["attention_not_read"]["root"]
+            assert probe["attention_not_read"]["root"] == "attention reader swap: switching it raised RuntimeError"
 
 
     class BadReason:
@@ -247,7 +246,7 @@ def test_attention_reader_failures_are_local():
         legacy = _probe(lambda: None, [Legacy()])
     assert "tensor(" not in str(unsafe)
     assert "unsafe" in unsafe["attention_note_failed"]
-    assert legacy["attention_not_read"]["root"] == "switching it raised KeyError: 'missing'"
+    assert legacy["attention_not_read"]["root"] == "switching it raised KeyError"
 
     class BadRestore(BadSwitch):
         name = "restore"
@@ -261,7 +260,7 @@ def test_attention_reader_failures_are_local():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         probe = _probe(lambda: None, [BadRestore()])
-    assert probe["attention_restore_failed"]["root"] == "attention reader restore: RuntimeError: lost owner"
+    assert probe["attention_restore_failed"]["root"] == "attention reader restore: RuntimeError"
 
     class Interrupted(BadSwitch):
         name = "interrupt"

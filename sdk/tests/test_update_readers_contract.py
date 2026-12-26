@@ -562,7 +562,7 @@ def test_a_reader_that_raises_leaves_training_running_and_is_named():
 
     records, _, _ = _run(lambda m: Plain(m.parameters()), steps=4, readers=lambda opt: {opt: broken})
     assert [r["step"] for r in records] == [0, 1, 2, 3] and len(calls) == 1
-    assert _said(records) == {"Plain": "its update reader raised KeyError: 'tq_rms'"}
+    assert _said(records) == {"Plain": "its update reader raised KeyError"}
     assert all("update_rms" not in r for r in records)
 
 

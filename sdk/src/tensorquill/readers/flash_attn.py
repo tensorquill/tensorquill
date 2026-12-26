@@ -5,6 +5,7 @@ import math
 import sys
 from typing import Any
 
+from . import _Refused
 from .huggingface import _flash_aliases
 
 _DENSE = {
@@ -46,9 +47,9 @@ class FlashAttentionReader:
         import torch
 
         if "varlen" in name:
-            raise ValueError("document boundaries require reading cumulative lengths")
+            raise _Refused(ValueError, "document boundaries require reading cumulative lengths")
         if "kvcache" in name:
-            raise ValueError("cached keys are unavailable")
+            raise _Refused(ValueError, "cached keys are unavailable")
         signature = inspect.signature(function, follow_wrapped=False)
         prefix = _DENSE[name] + " "
         forms = [_FA2, _FA2.replace("softcap ", "")]
@@ -57,29 +58,29 @@ class FlashAttentionReader:
         if name == "flash_attn_qkvpacked_func":
             forms.append(_FA3_PACKED)
         if not any(list(signature.parameters) == (prefix + form).split() for form in forms):
-            raise ValueError("unsupported signature")
+            raise _Refused(ValueError, "unsupported signature")
         bound = signature.bind(*args, **kwargs)
         bound.apply_defaults()
         given = bound.arguments
         for key in ("dropout_p", "softcap", "attention_chunk"):
             value = given.get(key, 0)
             if type(value) not in (float, int) or value != 0:
-                raise ValueError(f"unsupported {key}")
+                raise _Refused(ValueError, f"unsupported {key}")
         for key in ("alibi_slopes", "qv", "q_descale", "k_descale", "v_descale"):
             if given.get(key) is not None:
-                raise ValueError(f"unsupported {key}")
+                raise _Refused(ValueError, f"unsupported {key}")
         window = given["window_size"]
         if type(window) not in (tuple, list) or len(window) != 2 or any(type(x) is not int or x != -1 for x in window):
-            raise ValueError("unsupported window_size")
+            raise _Refused(ValueError, "unsupported window_size")
         scale = given["softmax_scale"]
         if scale is not None and (type(scale) not in (float, int) or not math.isfinite(scale)):
-            raise ValueError("softmax_scale is not a finite host number")
+            raise _Refused(ValueError, "softmax_scale is not a finite host number")
         for key in _DENSE[name].split():
             tensor = given[key]
             if (type(tensor) is not torch.Tensor or tensor.layout != torch.strided or tensor.is_nested
                     or tensor.is_meta or not tensor.is_floating_point() or not all(tensor.shape)
                     or tensor.ndim != (5 if "kv" in key else 4)):
-                raise ValueError(f"unsupported {key} layout")
+                raise _Refused(ValueError, f"unsupported {key} layout")
         if "qkv" in given:
             q, k, v = given["qkv"].unbind(2)
         elif "kv" in given:
@@ -89,11 +90,11 @@ class FlashAttentionReader:
             q, k, v = given["q"], given["k"], given["v"]
         if (q.shape[0] != k.shape[0] or q.shape[-1] != k.shape[-1] or k.shape[:3] != v.shape[:3]
                 or q.device != k.device or q.device != v.device or q.dtype != k.dtype or q.dtype != v.dtype):
-            raise ValueError("incompatible query, key or value")
+            raise _Refused(ValueError, "incompatible query, key or value")
         heads = given.get("num_heads_q")
         if q.shape[2] % k.shape[2] or (heads is not None and (type(heads) is not int or heads != q.shape[2])):
-            raise ValueError("incompatible heads")
+            raise _Refused(ValueError, "incompatible heads")
         causal = given["causal"]
         if type(causal) is not bool or (causal and q.shape[1] != k.shape[1]):
-            raise ValueError("ambiguous causal alignment")
+            raise _Refused(ValueError, "ambiguous causal alignment")
         return q.transpose(1, 2), k.transpose(1, 2), None, causal, scale

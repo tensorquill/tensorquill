@@ -366,7 +366,7 @@ def test_a_parameter_that_cannot_be_read_is_unread_and_never_in_params(world1, m
     observations = [r["replica"] for r in sink.records if "replica" in r]
     assert len(observations) == 2
     for obs in observations:
-        assert "2.weight" not in obs["params"] and "cannot read it here" in obs["unread"]["2.weight"]
+        assert "2.weight" not in obs["params"] and obs["unread"]["2.weight"] == "reading it raised RuntimeError"
         assert set(obs["params"]) == {"0.weight", "0.bias", "2.bias"}
     said = [str(w.message) for w in caught if "not observing the parameter '2.weight'" in str(w.message)]
     assert len(said) == 1  # once per parameter, not once per step

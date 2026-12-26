@@ -227,9 +227,9 @@ def test_a_probe_that_raises_part_way_leaves_only_its_error(world1) -> None:
         _train(model, 6)
     session.close()
     by_step = {r["step"]: r for r in sink.records}
-    assert by_step[2]["probe"] == {"error": "RuntimeError: planted part-way"}
+    assert by_step[2]["probe"] == {"error": "RuntimeError"}
     assert by_step[2]["replica_probe"] == {"v": 1, "launch": by_step[2]["replica"]["launch"], "group": [0],
-                                           "error": "RuntimeError: planted part-way"}
+                                           "error": "RuntimeError"}
     assert set(by_step[5]["replica_probe"]["blocks"]) == {"blocks.0", "blocks.1"}
 
 

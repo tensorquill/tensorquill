@@ -1294,7 +1294,11 @@ def _read_one(read: Any, keep_warning: bool = True) -> dict[str, Any]:
     """`read()` as an entry: its value, or why it could not be read. Never raises. With `keep_warning` a warning
     the read gives is kept beside the value (`catch_warnings`, which swaps the process's warning filters while it
     reads); without it the filters are left alone, so a warning is shown as any other, or under `-W error` read
-    as an error and recorded under `not_read`."""
+    as an error and recorded under `not_read`.
+
+    With `keep_warning` (the manifest's read at `init`) an error is kept with its message, which `_setup_value` cleans
+    with the rest of the manifest. Without it (a replica observation's read, on the training thread at a step's end)
+    an error is kept by its type's name alone: its message is never read there."""
     try:
         if not keep_warning:
             return _setting_value(read())
@@ -1307,13 +1311,11 @@ def _read_one(read: Any, keep_warning: bool = True) -> dict[str, Any]:
         return entry
     except _Missing as missing:
         message = str(missing)
+        return {"not_read": message} if keep_warning else {"not_read": _cut(sanitize_text(message), _ERROR_TEXT_MAX)}
     except Exception as error:  # noqa: BLE001  a read that raises is recorded, never raised
-        message = f"reading it raised {type(error).__name__}: {error}"
-    if keep_warning:
-        return {"not_read": message}
-    from .probe import _bounded_clean
-
-    return {"not_read": _cut(_bounded_clean(message), _ERROR_TEXT_MAX)}
+        if not keep_warning:
+            return {"not_read": f"reading it raised {type(error).__name__}"}
+        return {"not_read": f"reading it raised {type(error).__name__}: {error}"}
 
 
 def _tf32_from_fp32_precision(torch: Any, path: tuple[str, ...]) -> bool | None:
@@ -1385,7 +1387,7 @@ def observation_settings(device_name: Any = None) -> dict[str, Any]:
     whole process, so a warning the writer thread gave meanwhile would be lost. Cost: 10 attribute and environment
     reads and two calls: 8.0 microseconds a read, against 59 with the warnings kept (the median of 7 runs of 2,000
     reads, an Apple M1 Pro, PyTorch 2.15, Dec 1, 2026, load average 59 to 147 from other work), every `replica_every`
-    steps. Never raises."""
+    steps. Never raises. A read that raises is kept by the error's type's name alone, its message never read."""
     try:
         settings = dict(_read_numerical_settings(keep_warning=False)["settings"])
         torch = sys.modules.get("torch")
@@ -1397,10 +1399,7 @@ def observation_settings(device_name: Any = None) -> dict[str, Any]:
                                          else {"not_read": "the device was not named"})
         return settings
     except Exception as error:  # noqa: BLE001  nothing here may stop a run
-        from .probe import _bounded_clean
-
-        why = _bounded_clean(f"reading them raised {type(error).__name__}: {error}")
-        return {"not_read": {"not_read": _cut(why, _ERROR_TEXT_MAX)}}
+        return {"not_read": {"not_read": f"reading them raised {type(error).__name__}"}}
 
 
 def numerical_settings_block(*, counts: dict[str, int] | None = None) -> dict[str, Any]:

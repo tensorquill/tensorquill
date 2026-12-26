@@ -9,7 +9,6 @@ from typing import Any, Sequence
 import torch
 
 from ..distributed import unwrap_local
-from ..manifest import sanitize_text as _sanitize_text
 
 
 _MIXED = (
@@ -17,25 +16,6 @@ _MIXED = (
     "only this rank's shard of the buffer: main_grad mixes reduced gradients and this rank's own, so its norm is "
     "not the gradient's"
 )
-
-
-def _main_grad_error(error: Exception) -> str:
-    """Keep the original one-line reason without invoking user formatters or reading tensors, cleaned by the shared
-    cleaner (`manifest.sanitize_text`) before it is cut."""
-    kind = type(error).__name__
-    args = BaseException.args.__get__(error)
-    formatter = BaseException.__str__
-    if isinstance(error, OSError):
-        args += tuple(field.__get__(error) for field in (
-            OSError.errno, OSError.strerror, OSError.filename, OSError.filename2
-        ))
-        formatter = OSError.__str__
-    elif isinstance(error, KeyError):
-        formatter = KeyError.__str__
-    if not all(any(type(arg) is t for t in (str, bytes, int, float, bool, type(None))) for arg in args):
-        return kind
-    text = " ".join(_sanitize_text(f"{kind}: {formatter(error)}").split()).replace("; ", ", ")
-    return text if len(text) <= 200 else text[:199] + "…"
 
 
 def _refuse_mark(mark: Any) -> bool:
@@ -123,10 +103,12 @@ class MegatronGradientReader:
         self._shard_view = shard_view
 
     def read(self, parameter):
+        """Called on the training thread at each step's reading of the gradients: an error reading `main_grad` raises
+        is said by its type's name alone, its message never read."""
         try:
             main = getattr(parameter, "main_grad", None)
         except Exception as error:
-            return f"reading its main_grad raised {_main_grad_error(error)}"
+            return f"reading its main_grad raised {type(error).__name__}"
         if not isinstance(main, torch.Tensor):
             return None
         if not self._checked:

@@ -128,7 +128,7 @@ def test_a_parameter_whose_reading_raises_is_flagged_and_the_others_keep_their_v
     table, reasons = D._fingerprint_table(params, projection=True)
     assert torch.equal(table[[0, 2], :3], want[[0, 2]])
     assert table[1].tolist() == [0.0, 0.0, 0.0, float(D._RAISED)]
-    assert reasons[1] == "reading it raised RuntimeError: no memory for the float64 chunk"
+    assert reasons[1] == "reading it raised RuntimeError"
     assert D._unread_reason(D._RAISED) == "reading it raised an error"
 
 
@@ -210,9 +210,8 @@ def test_a_parameter_left_out_for_a_second_reason_is_said_again_in_that_reasons_
         session.close()
     assert [set(r["replica_spread"]) for r in sink.records] == [{"weight"}] * 6
     assert _replica_warnings(caught) == [
-        "TensorQuill is not comparing the parameter 'bias' across replicas: reading it raised RuntimeError: no "
-        "memory for the float64 chunk. It is left out of replica_spread, so the cross-GPU drift check does not "
-        "cover it.",
+        "TensorQuill is not comparing the parameter 'bias' across replicas: reading it raised RuntimeError. It is "
+        "left out of replica_spread, so the cross-GPU drift check does not cover it.",
         f"TensorQuill is not comparing the parameter 'bias' across replicas: on another replica in the group, "
         f"{META_WHY}. It is left out of replica_spread, so the cross-GPU drift check does not cover it.",
     ]

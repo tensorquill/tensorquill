@@ -292,7 +292,7 @@ def test_in_eager_mode_an_error_the_checks_do_not_foresee_is_caught_and_said(tmp
 
     records, problems = _train(tmp_path, Watched(lambda out: out.detach().as_subclass(Raises)), capture="full")
     assert len(records) == 3 and all("blocks.1" not in r["layers"] for r in records)
-    assert problems["blocks.1"] == ["reading its output raised RuntimeError: no operation on this tensor"]
+    assert problems["blocks.1"] == ["reading its output raised RuntimeError"]
 
 
 def test_a_training_forward_under_inference_mode_is_read(tmp_path):

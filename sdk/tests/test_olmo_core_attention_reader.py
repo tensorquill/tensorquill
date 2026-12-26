@@ -455,9 +455,8 @@ def test_a_backend_the_reader_does_not_switch_is_named_and_the_attention_kinds_s
     assert isinstance(attention.backend, OwnBackend)
 
 
-NOT_READ_CLASS = ("switching it raised RuntimeError: its backend is of the class OtherBackend, not one of OLMo-core's FlashAttention 2,"
-                  " 3 or 4 or Transformer Engine backends, whose causal calls the probe's PyTorch backend was written"
-                  " from")
+NOT_READ_CLASS = ("switching it raised RuntimeError: its backend is not one of OLMo-core's FlashAttention 2, 3 or 4 or"
+                  " Transformer Engine backends, whose causal calls the probe's PyTorch backend was written from")
 
 
 def test_a_backend_of_another_class_is_named_and_not_switched():

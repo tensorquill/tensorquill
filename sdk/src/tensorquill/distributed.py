@@ -295,7 +295,9 @@ def _fingerprint_table(
     each parameter's reason on this rank, or None.
 
     It never raises for a parameter, so a rank never leaves a collective the others enter: one
-    on `meta`, nested or sparse is not read, and one whose reading raises is flagged instead.
+    on `meta`, nested or sparse is not read, and one whose reading raises is flagged instead, its
+    reason the error's type's name alone (`reading it raised RuntimeError`): this runs on the
+    training thread at each observation and drift check, where no error's message is read.
     The shape depends only on how many parameters there are, never on which were read. A
     parameter's values are not looked at to decide, so a NaN weight is read, as before.
 
@@ -320,7 +322,6 @@ def _fingerprint_table(
         items = [(seed[i], empty if code else p) for i, (p, code) in enumerate(zip(local, codes))]
         table[:, :width].copy_(_rows(items, projection))
     except Exception:  # noqa: BLE001
-        said: dict[tuple[str, str], str] = {}
         for i, p in enumerate(local):
             if codes[i]:
                 continue
@@ -329,12 +330,7 @@ def _fingerprint_table(
             except Exception as error:  # noqa: BLE001
                 table[i, :width].zero_()
                 codes[i] = _RAISED
-                from .probe import _short_error_cleaned
-
-                key = (type(error).__name__, str(error))
-                if key not in said:
-                    said[key] = f"reading it raised {_short_error_cleaned(error)}"
-                reasons[i] = said[key]
+                reasons[i] = f"reading it raised {type(error).__name__}"
     for i, code in enumerate(codes):
         if code:
             table[i, width].fill_(float(code))
@@ -369,7 +365,8 @@ def _gather_problem(group: object, device: torch.device) -> str | None:
 
     A group that is not a `ProcessGroup` (a stand-in some tests and tools pass with their own
     `all_gather`) is not judged, and anything that cannot be read here leaves the gather as it
-    was."""
+    was. Asked on the training thread at each explicit drift check: the backend's error is named
+    by its type's name alone, its message never read."""
     alike = _alike_problem(group)
     if alike is not None or not isinstance(group, dist.ProcessGroup):
         return alike
@@ -382,10 +379,10 @@ def _gather_problem(group: object, device: torch.device) -> str | None:
             name = str(dist.get_backend(group))
         except Exception:  # noqa: BLE001
             name = "?"
-        text = " ".join(f"{type(error).__name__}: {error}".split())[:160]
         return (
             f"the replica group (backend {name!r}) has no backend for {device.type} tensors, where the session "
-            f"builds the check's table ({text}); under NCCL that is a session whose parameters are not on CUDA"
+            f"builds the check's table ({type(error).__name__}); under NCCL that is a session whose parameters are "
+            "not on CUDA"
         )
     return None
 
@@ -757,7 +754,8 @@ def _observation_table(
     when it was not read (or None), and each one's (shape, dtype name) as read, for the record and
     for `fold64_finish`. A parameter whose signature cannot be computed is not read either: its
     row gets the code of a raised read, so it is in the record's `unread`, never in `params`
-    without a signature. Never raises for a parameter."""
+    without a signature. Never raises for a parameter. Made on the training thread at each
+    observation: a read that raises is kept by the error's type's name alone."""
     local = [unwrap_local(p) for p in params]
     table, reasons = _fingerprint_table(local, projection=projection, device=device, seeds=seeds, excluded=excluded)
     width = table.shape[1] - 1
@@ -768,17 +766,11 @@ def _observation_table(
         if read:
             sums[read] = torch.stack([fold64_sum(local[i]).to(device) for i in read])
     except Exception:  # noqa: BLE001  one at a time
-        said: dict[tuple[str, str], str] = {}
         for i in read:
             try:
                 sums[i] = fold64_sum(local[i]).to(device)
             except Exception as error:  # noqa: BLE001
-                from .probe import _short_error_cleaned
-
-                key = (type(error).__name__, str(error))
-                if key not in said:
-                    said[key] = f"reading it raised {_short_error_cleaned(error)}"
-                reasons[i] = said[key]
+                reasons[i] = f"reading it raised {type(error).__name__}"
                 table[i, :width].zero_()
                 table[i, width].fill_(float(_RAISED))
     return table, sums, reasons, metas

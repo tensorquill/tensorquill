@@ -20,7 +20,9 @@ tensor on the parameter's device (measured, a 0 included), None (not updated on 
 rank's shard of no elements: nothing is said, and it is not taken as left out), or a string (not readable, with the
 reason). `value_refusal` holds the checks made on the host, from Python-side attributes only (no value is
 read, so no device sync). A value that is not finite or is below 0 is refused on the device by the session, with no
-sync (held by a test that needs CUDA), and said when the record is built.
+sync (held by a test that needs CUDA), and said when the record is built. An error that a reader, or the reading of
+the optimizer's state, raises is said by its type's name alone: it is caught on the training thread at the optimizer's
+step, where the error's message is never read, so no text of it is kept.
 
 The session (`capture.Session`) keeps a flag beside each staged value: `MEASURED`, `REFUSED_ON_DEVICE`, `STALE` (the
 tensor given on an earlier step, unwritten since) and `SHARED` (a parameter two optimizers stepped on one step, one of
@@ -56,7 +58,7 @@ from typing import Any, Callable, Iterable, Mapping, NamedTuple, Sequence
 
 import torch
 
-from .capture_stats import _LOW_PRECISION, _copy_rows, _short
+from .capture_stats import _LOW_PRECISION, _copy_rows
 from .distributed import unwrap_local
 
 PROVIDER_METHOD = "tensorquill_updates"
@@ -721,7 +723,7 @@ class UpdateTracker:
                 self._readers_off[optimizer] = True
             except TypeError:
                 pass
-            self._say_update(name, REASONS["raised"].format(error=_short(error)), "raised")
+            self._say_update(name, REASONS["raised"].format(error=type(error).__name__), "raised")
 
     @torch.no_grad()
     def read_step(
@@ -829,7 +831,7 @@ class UpdateTracker:
                 self._claim_rows(optimizer, [index for index, _ in found], False, buf)
             return True
         except Exception as error:  # noqa: BLE001
-            self._why.setdefault(name, f"reading its state failed ({_short(error)})")
+            self._why.setdefault(name, f"reading its state failed ({type(error).__name__})")
             try:
                 self._readable[optimizer] = self._why[name]
             except TypeError:
@@ -895,7 +897,7 @@ class UpdateTracker:
             if self._from_signal_handler(error):
                 raise
             self._readers_off[optimizer] = True
-            self._say_update(name, REASONS["raised"].format(error=_short(error)), "raised")
+            self._say_update(name, REASONS["raised"].format(error=type(error).__name__), "raised")
             return False
         if not isinstance(values, (Mapping, Iterable)) or isinstance(values, (str, bytes)):
             self._readers_off[optimizer] = True
@@ -909,7 +911,7 @@ class UpdateTracker:
             if self._from_signal_handler(error):
                 raise
             self._readers_off[optimizer] = True
-            self._say_update(name, REASONS["unreadable"].format(error=_short(error)), "unreadable")
+            self._say_update(name, REASONS["unreadable"].format(error=type(error).__name__), "unreadable")
             return False
 
     def _rows_of(self, optimizer: Any) -> tuple[int, ...]:

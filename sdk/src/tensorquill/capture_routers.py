@@ -35,7 +35,6 @@ from .capture_stats import (
     _first_tensor,
     _compiled_subclass,
     _Traced,
-    _short,
     _DTensor,
     _add_compiled,
     _entropy_update_compiled,
@@ -506,7 +505,8 @@ def _router_hook(
     into training: what cannot be counted refuses the router for the session (`problems`,
     said once by the session and written under `moe_refused`), first from types, layouts,
     devices and shapes alone, so the same under `torch.compile`, and in eager mode from any
-    exception left, which is caught. A forward that is not training (`_evaluating`) is left
+    exception left, which is caught and said by its type's name alone: the hook never reads an
+    error's message, so none is kept. A forward that is not training (`_evaluating`) is left
     out before anything is read, so an evaluation batch is neither counted nor refused.
 
     `entropy` (`token_entropy=True`, a router given with no `indices=`): the router's token entropy is
@@ -543,7 +543,7 @@ def _router_hook(
                 with torch.no_grad():
                     idx = spec.indices(_detached(output))
             except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
-                refuse(lambda: f"its indices= function raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
+                refuse(lambda: f"its indices= function raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
                 return
             wrong = _not_indices(idx, counts.device)
             if wrong is not None:
@@ -699,7 +699,7 @@ def _router_hook(
         try:
             count(args, output)
         except Exception as error:  # noqa: BLE001, F841 the lambda below reads it, and refuse calls that lambda at once
-            refuse(lambda: f"counting its output raised {_short(error)}")  # noqa: F821 refuse calls this lambda at once, inside the except
+            refuse(lambda: f"counting its output raised {type(error).__name__}")  # noqa: F821 refuse calls this lambda at once, inside the except
 
     hook.traced = traced  # type: ignore[attr-defined]
     return hook

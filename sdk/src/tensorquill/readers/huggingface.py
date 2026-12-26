@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Callable, Sequence
 
-from . import _RestoreFailed, _dataset_attr, _dataset_name, _dataset_text, _revision
+from . import _Refused, _RestoreFailed, _dataset_attr, _dataset_name, _dataset_text, _revision
 from ._routers import Entry, Layout, INDICES, LOGITS, LINEAR, _Absent, _int
 
 
@@ -196,7 +196,7 @@ def _set_attention(configs: list[tuple[Any, Any]], values: list[Any]) -> None:
         except Exception:  # noqa: BLE001  # still restore the other configs
             failed = True
     if failed:
-        raise RuntimeError("could not set the attention implementation")
+        raise _Refused(RuntimeError, "could not set the attention implementation")
 
 
 def _attention_config(config: Any) -> bool:
@@ -245,7 +245,7 @@ class HuggingFaceAttentionReader:
         before = [impl for _, impl in configs]
         during = ["sdpa" if type(v) is str and v in _FLASH_IMPLEMENTATIONS else v for v in before]
         if any(type(v) is not str and v is not None for v in before):
-            raise ValueError("unsupported attention implementation setting")
+            raise _Refused(ValueError, "unsupported attention implementation setting")
         try:
             _set_attention(configs, during)
         except BaseException as failure:

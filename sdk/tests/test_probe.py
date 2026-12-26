@@ -352,11 +352,11 @@ def test_a_failing_probe_keeps_the_step_and_records_the_error():
 
     sink = tensorquill.MemorySink()
     session = tensorquill.init(model, sink=sink, every=4, probe=flaky, probe_every=1)
-    with pytest.warns(RuntimeWarning, match="probe broke"):
+    with pytest.warns(RuntimeWarning, match="^TensorQuill probe failed and was skipped: RuntimeError$"):
         _train(model, session, 3, torch.randint(0, 32, (2, 6)))
     session.close()
     assert [r["step"] for r in sink.records] == [0, 1, 2]
-    assert sink.records[1]["probe"] == {"error": "RuntimeError: probe broke"}
+    assert sink.records[1]["probe"] == {"error": "RuntimeError"}
     assert "histograms" in sink.records[2]["probe"]
     assert model.training and not model.frozen.training
 

@@ -512,7 +512,7 @@ def test_a_read_that_fails_is_said_and_training_goes_on(monkeypatch):
     # Read on the first step, failed on the second, and that optimizer is not read again.
     assert ["update_rms" in r for r in records] == [True, False, False, False]
     said = records[0]["update_not_read"]["AdamW"]
-    assert said.startswith("reading its state failed (RuntimeError") and "out of memory, say" in said
+    assert said == "reading its state failed (RuntimeError)"
     assert tensorquill.build_evidence(records)["kind_checks"]["update_spike"]["value"] == "unavailable"
 
 

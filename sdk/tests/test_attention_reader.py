@@ -160,7 +160,7 @@ class _Refusing(KernelReader):
         return super().switch(module, unread)
 
 
-REFUSED = "switching it raised RuntimeError: this kernel takes no switch"
+REFUSED = "switching it raised RuntimeError"
 
 
 def _listed_in_every_reader(records: list[dict], tmp_path, entry: dict, value: str) -> None:
@@ -258,7 +258,7 @@ class _ModulesRaiseOnce(KernelReader):
         return super().modules(model)
 
 
-LIST_FAILED = "the attention reader {} failed: its modules() raised RuntimeError: planted in modules()"
+LIST_FAILED = "the attention reader {} failed: its modules() raised RuntimeError"
 
 
 def test_a_reader_that_cannot_list_its_modules_beside_a_block_read_natively_leaves_the_attention_kinds_unavailable(tmp_path):
@@ -282,7 +282,7 @@ def test_a_reader_that_failed_to_list_its_modules_at_one_probe_leaves_the_kinds_
 
     records = [{**r, "run_id": "attn"} for r in _train(Toy(), steps=3 * PROBE_EVERY, attention_readers=[_ModulesRaiseOnce()])]
     first, *later = _probes(records)
-    assert first["attention_reader_failed"] == {"_ModulesRaiseOnce": "its modules() raised RuntimeError: planted in modules()"}
+    assert first["attention_reader_failed"] == {"_ModulesRaiseOnce": "its modules() raised RuntimeError"}
     assert later and all(set(p["attention"]) == {"blocks.0", "blocks.1"} and "attention_reader_failed" not in p
                          for p in later)
     evidence = tensorquill.build_evidence(records)
@@ -325,8 +325,8 @@ def test_a_reader_that_cannot_list_its_modules_at_a_probe_that_raises_is_on_its_
         records = _train(Toy(), steps=3 * PROBE_EVERY, probe=probe, attention_readers=[_ModulesRaiseOnce()])
     records = [{**r, "run_id": "attn"} for r in records]
     first, *later = _probes(records)
-    assert first == {"error": "RuntimeError: planted after the forward",
-                     "attention_reader_failed": {"_ModulesRaiseOnce": "its modules() raised RuntimeError: planted in modules()"}}
+    assert first == {"error": "RuntimeError",
+                     "attention_reader_failed": {"_ModulesRaiseOnce": "its modules() raised RuntimeError"}}
     assert later and all("error" not in p and set(p["attention"]) == {"blocks.0", "blocks.1"}
                          and "attention_reader_failed" not in p for p in later)
     entry = {"check": "attention_not_read", "coverage": "partial", "kinds": list(ATTN_KINDS),
@@ -398,7 +398,7 @@ def test_after_a_restore_that_raises_the_modules_switched_before_it_are_still_pu
     reader.stuck = model.blocks[1].attn
     with pytest.warns(RuntimeWarning, match="put back"):
         records = _train(model, steps=PROBE_EVERY, attention_readers=[reader])
-    assert _probes(records)[0]["attention_restore_failed"] == {"blocks.1": "RuntimeError: planted in restore"}
+    assert _probes(records)[0]["attention_restore_failed"] == {"blocks.1": "RuntimeError"}
     assert model.blocks[0].attn.kernel is own
 
 
@@ -450,12 +450,11 @@ def test_a_reader_that_raises_listing_or_restoring_never_raises_into_training_an
     records = _train(Toy(), attention_readers=[_BrokenModules()])
     for probe in _probes(records):
         assert probe["attention"] == {} and "error" not in probe and "attention_not_read" not in probe
-        assert probe["attention_reader_failed"] == {"_BrokenModules": "its modules() raised RuntimeError: planted in modules()"}
+        assert probe["attention_reader_failed"] == {"_BrokenModules": "its modules() raised RuntimeError"}
     entry = next(e for e in tensorquill.build_evidence(records)["not_checked"] if e["check"] == "attention_not_read")
     assert entry == {"check": "attention_not_read", "coverage": "none", "kinds": list(ATTN_KINDS),
                      "readers": ["_BrokenModules"], "step": PROBE_EVERY - 1,
-                     "reason": "the attention reader _BrokenModules failed: its modules() raised RuntimeError: planted in"
-                               " modules()"}
+                     "reason": "the attention reader _BrokenModules failed: its modules() raised RuntimeError"}
 
     model = Toy()
     reader = _BrokenRestore()
@@ -463,7 +462,7 @@ def test_a_reader_that_raises_listing_or_restoring_never_raises_into_training_an
     own = model.blocks[1].attn.kernel
     records = _train(model, attention_readers=[reader])
     first = _probes(records)[0]
-    assert first["attention_restore_failed"] == {"blocks.0": "RuntimeError: planted in restore"}
+    assert first["attention_restore_failed"] == {"blocks.0": "RuntimeError"}
     assert set(first["attention"]) == {"blocks.0", "blocks.1"}
     assert model.blocks[1].attn.kernel is own
 
@@ -485,7 +484,7 @@ class _RestoreFailsOnce(KernelReader):
         return restore
 
 
-RESTORE_WHY = ("blocks.1 was not put back after the probe at step 1: its restore raised RuntimeError: planted in restore,"
+RESTORE_WHY = ("blocks.1 was not put back after the probe at step 1: its restore raised RuntimeError,"
                " so it may still hold what the attention reader switched it to")
 
 
@@ -496,11 +495,11 @@ def test_a_restore_that_raises_is_warned_once_and_the_module_is_listed_from_that
     with pytest.warns(RuntimeWarning) as warned:
         records = _train(model, steps=3 * PROBE_EVERY, attention_readers=[reader])
     said = [str(w.message) for w in warned if "put back" in str(w.message)]
-    assert said == ["TensorQuill's attention reader could not put back after the probe the module blocks.1 (RuntimeError:"
-                    " planted in restore): it may still hold what the reader switched it to, and the evidence lists it"
+    assert said == ["TensorQuill's attention reader could not put back after the probe the module blocks.1"
+                    " (RuntimeError): it may still hold what the reader switched it to, and the evidence lists it"
                     " under not_checked (attention_not_read) from this step on."]
     first, *later = _probes(records)
-    assert first["attention_restore_failed"] == {"blocks.1": "RuntimeError: planted in restore"}
+    assert first["attention_restore_failed"] == {"blocks.1": "RuntimeError"}
     assert later and all("attention_restore_failed" not in p and "attention_not_read" not in p for p in later)
     assert all(set(p["attention"]) == {"blocks.0", "blocks.1"} for p in later)
     _listed_in_every_reader(records, tmp_path, {
@@ -520,7 +519,7 @@ def test_a_restore_that_raises_after_a_probe_that_raised_is_listed_too():
     with pytest.warns(RuntimeWarning):
         records = _train(model, probe=probe, attention_readers=[reader])
     first = _probes(records)[0]
-    assert "error" in first and first["attention_restore_failed"] == {"blocks.1": "RuntimeError: planted in restore"}
+    assert "error" in first and first["attention_restore_failed"] == {"blocks.1": "RuntimeError"}
     entry = next(e for e in tensorquill.build_evidence(records)["not_checked"] if e["check"] == "attention_not_read")
     assert entry["modules"] == ["blocks.1"] and entry["reason"] == RESTORE_WHY and entry["step"] == PROBE_EVERY - 1
 
@@ -561,7 +560,7 @@ def test_a_note_or_a_reason_that_cannot_be_read_loses_no_probe_record_and_is_nam
     records = _train(Toy(), attention_readers=[_NoteRaises()])
     for probe in _probes(records):
         assert "error" not in probe and set(probe["attention"]) == {"blocks.0", "blocks.1"}
-        assert probe["attention_note_failed"] == {"_NoteRaises": "its note raised RuntimeError: planted in note"}
+        assert probe["attention_note_failed"] == {"_NoteRaises": "its note raised RuntimeError"}
         assert "attention_reader_failed" not in probe
         assert probe["attention_note"] == AttentionReader.note
     evidence = tensorquill.build_evidence(records)
@@ -577,7 +576,7 @@ def test_a_note_or_a_reason_that_cannot_be_read_loses_no_probe_record_and_is_nam
     for probe in _probes(_train(Toy(), attention_readers=[_UnreadingUnsayable()])):
         assert "error" not in probe and probe["attention"] == {}
         assert probe["attention_not_read"] == {
-            name: "it was not read, and its reader's reason could not be read as text: TypeError: planted in __str__"
+            name: "it was not read, and its reader's reason could not be read as text: TypeError"
             for name in ("blocks.0", "blocks.1")}
 
 

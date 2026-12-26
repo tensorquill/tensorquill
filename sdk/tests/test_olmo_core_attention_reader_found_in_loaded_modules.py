@@ -62,12 +62,12 @@ def _refused(module):
     return str(raised.value)
 
 
-def test_with_no_olmo_core_module_loaded_nothing_is_found_and_a_switch_names_the_backends_class(monkeypatch):
+def test_with_no_olmo_core_module_loaded_nothing_is_found_and_a_switch_refuses_the_backend(monkeypatch):
     monkeypatch.delitem(sys.modules, NAME, raising=False)
     _, _, flash = _backends()
     model = _model(flash)
     assert OlmoCoreAttentionReader().modules(model) == []
-    assert _refused(model[0]).startswith("its backend is of the class FlashAttention2Backend, not one of OLMo-core's")
+    assert _refused(model[0]).startswith("its backend is not one of OLMo-core's")
 
 
 @pytest.mark.parametrize("names", ["none", "no base", "no PyTorch backend", "blocked"])
@@ -83,7 +83,7 @@ def test_a_module_loaded_without_the_backend_classes_reads_as_no_olmo_core(monke
                                                        "FlashAttention2Backend": flash}}[names])
     model = _model(flash)
     assert OlmoCoreAttentionReader().modules(model) == []
-    assert _refused(model[0]).startswith("its backend is of the class FlashAttention2Backend, not one of OLMo-core's")
+    assert _refused(model[0]).startswith("its backend is not one of OLMo-core's")
 
 
 def test_an_olmo_core_without_the_flash_backends_is_found_and_refused_by_class(monkeypatch):
@@ -91,7 +91,7 @@ def test_an_olmo_core_without_the_flash_backends_is_found_and_refused_by_class(m
     _loaded(monkeypatch, AttentionBackend=base, TorchAttentionBackend=own_torch)
     model = _model(flash)
     assert OlmoCoreAttentionReader().modules(model) == [("0", model[0])]
-    assert _refused(model[0]).startswith("its backend is of the class FlashAttention2Backend, not one of OLMo-core's")
+    assert _refused(model[0]).startswith("its backend is not one of OLMo-core's")
 
 
 def test_with_the_module_loaded_its_flash_backend_is_switched_and_put_back(monkeypatch):

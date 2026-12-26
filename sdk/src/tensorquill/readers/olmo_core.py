@@ -22,6 +22,7 @@ import torch.nn.functional as F
 from ..capture_updates import UpdateReader
 from ..distributed import unwrap_local
 from ..probe import AttentionReader
+from . import _Refused
 
 _BACKEND_MODULE = "olmo_core.nn.attention.backend"
 _READ_BACKEND_NAMES = (
@@ -161,19 +162,20 @@ class OlmoCoreAttentionReader(AttentionReader):
         classes = _backend_classes()
         own = module._modules["backend"]
         if classes is None or not isinstance(own, classes[2]):
-            raise RuntimeError(f"its backend is of the class {type(own).__name__}, not one of OLMo-core's FlashAttention 2, 3 or 4 "
-                               "or Transformer Engine backends, whose causal calls the probe's PyTorch backend was "
-                               "written from")
+            raise _Refused(RuntimeError, "its backend is not one of OLMo-core's FlashAttention 2, 3 or 4 or Transformer "
+                           "Engine backends, whose causal calls the probe's PyTorch backend was written from")
         window = tuple(own.window_size)
         if window != (-1, -1) and (window[0] < 0 or window[1] != 0):
-            raise RuntimeError(f"its backend's window is {window}, which OLMo-core's attention does not build: the "
-                               "probe's PyTorch backend computes a window of (left, 0) keys around each query, or none")
+            shown = f"is {window}" if all(type(x) in (int, float) for x in window) else "is one"
+            raise _Refused(RuntimeError, f"its backend's window {shown}, which OLMo-core's attention does not build: "
+                           "the probe's PyTorch backend computes a window of (left, 0) keys around each query, or none")
         if getattr(own, "cp_enabled", False):
-            raise RuntimeError("its backend runs context parallelism, which the probe's PyTorch backend does not")
+            raise _Refused(RuntimeError, "its backend runs context parallelism, which the probe's PyTorch backend does "
+                           "not")
         if getattr(own, "dropout_p", 0.0):
-            raise RuntimeError(f"its backend's dropout_p is {own.dropout_p}, which OLMo-core's FlashAttention 2 backend "
-                               "passes to its kernel also in eval mode, and the probe's PyTorch backend applies no "
-                               "dropout")
+            shown = f"is {own.dropout_p}" if type(own.dropout_p) in (int, float) else "is not 0"
+            raise _Refused(RuntimeError, f"its backend's dropout_p {shown}, which OLMo-core's FlashAttention 2 backend "
+                           "passes to its kernel also in eval mode, and the probe's PyTorch backend applies no dropout")
         stand_in = _stand_in_class(classes[1])(own, unread)
         module.backend = stand_in
 
