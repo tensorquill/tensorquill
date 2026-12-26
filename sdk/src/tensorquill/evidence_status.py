@@ -189,10 +189,14 @@ def _not_read_shape(incident: Any) -> str | None:
     return None if kind else "an empty kind"
 
 
-def _incidents_not_read(shapes: list[str], rank: int | None, attempt: int | None) -> dict[str, Any]:
-    """The `not_checked` entry for the incidents of one rank's stored report that could not be read: how many and of
-    which shape (`_not_read_shape`), never a value of theirs, which is foreign data of unknown shape."""
-    where = f"rank {rank}'s stored report (attempt {attempt})"
+_STATUS_WHERE = "the run's progress status (watchdog.json)"
+
+
+def _incidents_not_read(shapes: list[str], where: str, **of: Any) -> dict[str, Any]:
+    """The `not_checked` entry for the incidents of one place that could not be read, `where` naming the place in words
+    (a rank's stored report, or the run's progress status, `_STATUS_WHERE`) and `of` the keys that name it in the entry
+    (a rank's `rank` and `attempt`; none for the run's): how many and of which shape (`_not_read_shape`), never a value
+    of theirs, which is foreign data of unknown shape."""
     if len(shapes) == 1:
         reason = (f"an incident of {where} could not be read ({shapes[0]}), so it is not listed and what it reports is"
                   " not checked")
@@ -200,7 +204,23 @@ def _incidents_not_read(shapes: list[str], rank: int | None, attempt: int | None
         said = ", ".join(f"{shapes.count(shape)} {words}" for shape, words in _NOT_READ_SHAPES.items() if shape in shapes)
         reason = (f"{len(shapes)} incidents of {where} could not be read ({said}), so they are not listed and what they"
                   " report is not checked")
-    return {"check": _INCIDENTS_NOT_READ_CHECK, "rank": rank, "attempt": attempt, "reason": reason}
+    return {"check": _INCIDENTS_NOT_READ_CHECK, **of, "reason": reason}
+
+
+def _status_incidents(status: Mapping[str, Any] | None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """The run's own incidents of the server's progress status, each a copy, and the `not_checked` entries for them:
+    its `incidents` list where it has one, else those `detect_watchdog_incidents` makes of it (none without a status).
+    An entry of that list that cannot be read (`_not_read_shape`), which no server writes (a damaged or hand-altered
+    `watchdog.json`), is not listed, and one `incidents_not_read` entry with no rank counts such entries, as
+    `read_server_report` does for a rank's stored report. A rank's evidence built from its report (`_report_evidence`)
+    holds that entry too, so the rank reads degraded; `combine_rank_evidence`, given the status, lists it once, for the
+    run, and under no rank."""
+    found = status.get("incidents") if status is not None else None
+    if not isinstance(found, list):
+        return _ev_liveness.detect_watchdog_incidents(status), []
+    not_read = [shape for i in found if (shape := _not_read_shape(i)) is not None]
+    return ([dict(i) for i in found if _not_read_shape(i) is None],
+            [_incidents_not_read(not_read, _STATUS_WHERE)] if not_read else [])
 
 
 def read_server_report(
@@ -304,8 +324,9 @@ def read_server_report(
     ]
     if not_read:
         listed = report.get("not_checked")
+        rank, attempt = _ev_records.rank_number(folder.resolve().name), _ev_records._whole_attempt(report["attempt"])
         report["not_checked"] = [*(listed if isinstance(listed, list) else ()), _incidents_not_read(
-            not_read, _ev_records.rank_number(folder.resolve().name), _ev_records._whole_attempt(report["attempt"]))]
+            not_read, f"rank {rank}'s stored report (attempt {attempt})", rank=rank, attempt=attempt)]
     found = [[i["kind"], i["step"], i["attempt"]] for i in report["incidents"] if isinstance(i, dict)
              and isinstance(i.get("kind"), str) and type(i.get("step")) is int and type(i.get("attempt")) is int]
     report["incidents"] = [i if _later_kind(i) else _ev_common._without_added_attempt(i) for i in report["incidents"]]
@@ -378,14 +399,12 @@ def _report_evidence(
     report = look["report"]
     record_incidents = [dict(incident) for incident in report["incidents"] if isinstance(incident, Mapping)]
     incidents = [i for i in record_incidents if i.get("kind") != "replica_drift"]
-    if status is not None and isinstance(status.get("incidents"), list):
-        stream_incidents = [dict(incident) for incident in status["incidents"]]
-    else:
-        stream_incidents = _ev_liveness.detect_watchdog_incidents(status)
+    stream_incidents, unread = _status_incidents(status)
     incidents.extend(stream_incidents)
     not_checked = [
-        dict(item) for item in report.get("not_checked") or ()
-        if isinstance(item, dict) and item.get("check") not in ("flight_recorder", "traincheck")
+        *(dict(item) for item in report.get("not_checked") or ()
+          if isinstance(item, dict) and item.get("check") not in ("flight_recorder", "traincheck")),
+        *unread,
     ]
 
     def newest_ts() -> float | None:

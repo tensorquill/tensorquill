@@ -821,19 +821,18 @@ def combine_rank_evidence(
     counted = sorted(per_rank)
     judged = [n for n in counted if n not in stopped]
     basis = judged or sorted(stopped)
-    stream = ((list(status["incidents"]) if isinstance(status.get("incidents"), list) else _ev_liveness.detect_watchdog_incidents(status))
-              if status is not None else [])
+    run_incidents, unread = _ev_status._status_incidents(status)
     looks = {n: {"report": {"incidents": [dict(i) for i in per_rank[n].get("incidents") or ()
                                           if isinstance(i, Mapping) and not (status is not None and i.get("kind") in _STATUS_INCIDENT_KINDS)]}}
              for n in counted}
     groups = _group_incidents(looks, counted, unknown_count=len(unknown), status=status)
     readings = {n: (memory or {}).get(n, per_rank[n].get("memory")) for n in judged}
-    run_incidents = [dict(i) for i in stream]
     imbalance = _ev_system.detect_memory_imbalance(readings)
     if imbalance is not None:
         run_incidents.append(imbalance)
     _ev_kinds.with_classes(run_incidents)
-    not_checked = [dict(item) for n in counted for item in per_rank[n].get("not_checked") or () if isinstance(item, Mapping)]
+    own = {n: [item for item in per_rank[n].get("not_checked") or () if item not in unread] for n in counted}
+    not_checked = [*unread, *(dict(item) for n in counted for item in own[n] if isinstance(item, Mapping))]
     steps = [s for n in basis if isinstance(s := per_rank[n].get("last_step"), int) and not isinstance(s, bool)]
     by_thresholds = _ev_thresholds._thresholds_by_rank({n: _ev_thresholds._judged_thresholds(per_rank[n]) for n in basis})
     differing = len(by_thresholds) > 1
@@ -868,8 +867,8 @@ def combine_rank_evidence(
         **({"expert_load": group} if (group := _ev_moe._group_load(
             {n: per_rank[n].get("expert_load") for n in judged}, set(counted) | set(unknown),
             (status or {}).get("world_size"))) else {}),
-        **({"not_checked_by_rank": unchecked} if (unchecked := _not_checked_by_rank(
-            {n: per_rank[n].get("not_checked") for n in counted})) else {}),
+        **({"not_checked_by_rank": unchecked} if (unchecked := _not_checked_by_rank(own)) else {}),
+        **({"not_checked": [dict(item) for item in unread]} if unread else {}),
         **({"watchdog": {**{k: status[k] for k in (
             "summary", "written_at_ms", "world_size", "pauses", "recommended_silent_seconds",
             "silent_floor_seconds", "critical_seconds",
@@ -1395,15 +1394,11 @@ def _all_ranks_evidence(
             entry["freshness"] = dict(look["freshness"])
         entries.append(entry)
 
-    if status is not None and isinstance(status.get("incidents"), list):
-        stream_incidents = [dict(i) for i in status["incidents"]]
-    else:
-        stream_incidents = _ev_liveness.detect_watchdog_incidents(status)
+    stream_incidents, not_checked = _ev_status._status_incidents(status)
     run_incidents = list(stream_incidents)
     imbalance = _ev_system.detect_memory_imbalance({n: looks[n]["report"].get("memory") for n in judged})
     if imbalance is not None:
         run_incidents.append(imbalance)
-    not_checked: list[dict[str, Any]] = []
 
     def newest_ts() -> float | None:
         newest = max(((look["stored"], n) for n, look in looks.items() if look.get("stored")), default=None)
