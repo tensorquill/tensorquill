@@ -153,7 +153,11 @@ class TensorQuillCallback(Callback):
       can still block, so calls that can flush (`step` and the closing calls) run inside OLMo-core's own
       `cuda_sync_debug_mode(0)`, also under `python -W error`.
     - **End.** A clean fit closes the session in `close`, which writes the end file; a fit that raises closes it in
-      `on_error` with the exception, so the end file says it raised.
+      `on_error` with the exception, so the end file says it raised. Not so when the last asynchronous checkpoint
+      write fails: OLMo-core 2.6.0 raises that error in its `post_train`, outside the handling that calls the
+      callbacks' `on_error` and `close`, so neither runs, the session is closed only by TensorQuill's close at the
+      interpreter's exit, and a caller that catches the error and goes on finds an end file that says the session
+      closed. The save that failed is on no record, and nothing says so.
     - **Never raises.** Every method keeps its own errors from training, also under `python -W error`: an error
       before capture starts (or a method this callback needs that OLMo-core's `Callback` lacks, in a version other
       than the one read) leaves capture off with one warning; one after stops capture (`Session.stop`) with one
@@ -243,6 +247,7 @@ class TensorQuillCallback(Callback):
         self._raised_at: int | None = None
         self._undo: list[Callable[[], None]] = []
         self._reports: list[tuple[Any, threading.Event]] = []
+        self._given_up: list[Any] = []
         self._skipped: set[int] = set()
         self._skipped_before: int | None = None
         self._attempted: Any = None
@@ -612,13 +617,17 @@ class TensorQuillCallback(Callback):
 
         OLMo-core reports a save or load to each of its callbacks in turn, on one thread; added under `n` names, this
         callback hears each report `n` times in a row there, and records the first of each `n` on that thread. Added
-        once, it records every report, the same folder loaded again included."""
+        once, it records every report, the same folder loaded again included. A save the callback stopped waiting for
+        at the close (`_await_reports`) has been said, and its report is not handed to the session."""
         if self._copies > 1:
             key = (threading.get_ident(), event)
             heard = self._reported.get(key, 0)
             self._reported[key] = heard + 1
             if heard % self._copies:
                 return
+        if event == "save" and path in self._given_up:
+            self._given_up.remove(path)
+            return
         try:
             step = self._save_step(path) if event == "save" else _saved_step(self.trainer, path)
             self.session.checkpoint_files(path, event=event, after_step=step, record_folder=self.record_folder)
@@ -786,19 +795,20 @@ class TensorQuillCallback(Callback):
         """Wait at the end of the fit for OLMo-core to report the asynchronous saves in `outstanding`, which it does on
         the save's thread and nothing in OLMo-core 2.6.0 waits for, under one bound for all of them
         (`_REPORT_SECONDS`): each this callback has heard of in time is on the records. When the bound passes first,
-        say so once, by the first not heard of, named by the step the records give a save (`_save_step`); for a folder
-        whose name holds no step, the session's newest step, which the session names such a save by when it takes one
-        late, since the step a save with no step in its name follows on the records is set only when its report
-        comes."""
+        say so once, naming every save not heard of by then by the step the records give a save (`_save_step`); for a
+        folder whose name holds no step, the session's newest step, since the step a save with no step in its name
+        follows on the records is set only when its report comes. Those saves are kept (`_given_up`), and a report of
+        one that comes later is not handed to the session, which would say it again."""
         deadline = time.monotonic() + _REPORT_SECONDS
-        for path, reported in outstanding:
-            if not reported.wait(max(0.0, deadline - time.monotonic())):
-                step = self._save_step(path)
-                warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training for "
-                            "OLMo-core to report its asynchronous checkpoint save of step "
-                            f"{self.session.next_step - 1 if step is None else step}; it is not on the records.",
-                            stacklevel=4)
-                return
+        missed = [path for path, reported in outstanding if not reported.wait(max(0.0, deadline - time.monotonic()))]
+        if missed:
+            self._given_up = missed
+            steps = list(dict.fromkeys(self.session.next_step - 1 if step is None else step
+                                       for step in map(self._save_step, missed)))
+            named = (f"save of step {steps[0]}; it is" if len(steps) == 1 else
+                     f"saves of steps {', '.join(map(str, steps[:-1]))} and {steps[-1]}; they are")
+            warn_safely(f"TensorQuill's OLMo-core callback waited {_REPORT_SECONDS:g} s at the end of training for "
+                        f"OLMo-core to report its asynchronous checkpoint {named} not on the records.", stacklevel=4)
 
     def _close(self, where: str, call: Callable[[], Any]) -> None:
         if self.session is not None:

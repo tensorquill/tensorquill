@@ -533,9 +533,7 @@ class _WriteFails(Callback):
 
 def _late(step, seconds="0.2"):
     return [f"TensorQuill's OLMo-core callback waited {seconds} s at the end of training for OLMo-core to report its "
-            f"asynchronous checkpoint save of step {step}; it is not on the records.",
-            f"TensorQuill: a checkpoint save after step {step} was handed over from another thread after close() began, "
-            "so it is not on the records."]
+            f"asynchronous checkpoint save of step {step}; it is not on the records."]
 
 
 @pytest.mark.parametrize("where", ["after", "after-during-the-wait", "before"])
@@ -546,8 +544,8 @@ def test_a_report_held_past_the_bound_is_said_only_when_tensorquill_has_not_take
     of it is held until the fit has ended. After TensorQuill's callback (a slow notifier or upload), which has taken
     the save before the fit ends, or takes it while closing, during its wait (OLMo-core's report held before it until
     then, `_HeldReport`): the save is on the records and nothing is said. Before it, past a bound of 0.2 s: the
-    callback says at the close that the save is not on the records, which is true, and the closed session says so
-    again when the report comes; both name step 24."""
+    callback says at the close that the save, of step 24, is not on the records, which is true, and the report that
+    comes later is not handed to the closed session, so nothing more is said."""
     import warnings
 
     if where != "after-during-the-wait":
@@ -592,8 +590,8 @@ def test_a_resumed_fit_with_an_offset_names_one_step_for_a_save_left_off_the_rec
     """A first fit numbered from step 101 (`start_step=101`, 100 past OLMo-core's numbering) saves updates 12 and
     24; a second resumes from update 24, numbered on from 125, and saves updates 27 and 30, asynchronous. The save of
     27 is on the records after step 127. OLMo-core's report of the save of 30 is held before TensorQuill's callback
-    past a bound of 0.2 s: the callback's sentence and the closed session's both name step 130, the step the records
-    give that save."""
+    past a bound of 0.2 s: the callback's sentence names step 130, the step the records give that save, and the
+    report that comes later is not handed to the closed session, so nothing more is said."""
     import warnings
 
     _fit(tmp_path, save_interval=12, start_step=101, every=4, record_folder=True).fit()

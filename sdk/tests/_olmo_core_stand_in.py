@@ -19,6 +19,7 @@ Modes:
   until-wait  the report of the save of the last update is held until TensorQuill's callback waits for it at close();
               where the callback has no such wait, until the fit has ended
   late        the report is held until the fit has ended, with the callback's bound set to 0.2 s
+  late-two    as late, with the report of the save of update 4 held too, so two saves are outstanding at the bound
   after       a callback after TensorQuill's in OLMo-core's order holds its report of the save of the last update
               until the fit has ended, which ends only once the report has reached it; the bound is set to 0.2 s
   after-wait  as after, with the report held before TensorQuill's callback until it waits at close(), as until-wait
@@ -151,7 +152,7 @@ class Trainer:
         def callback(done):
             try:
                 done.result()
-                if step == STEPS and MODE in ("until-wait", "late", "after-wait"):
+                if (step == STEPS and MODE in ("until-wait", "late", "after-wait")) or MODE == "late-two":
                     self.release.wait()
                 self._report(path)
             except BaseException as error:  # noqa: BLE001
@@ -241,7 +242,7 @@ def main():
             return wait(*args)
 
         ours._await_reports = waiting
-    if MODE in ("late", "after") and hasattr(integration, "_REPORT_SECONDS"):
+    if MODE in ("late", "late-two", "after") and hasattr(integration, "_REPORT_SECONDS"):
         integration._REPORT_SECONDS = 0.2
     raised_here, recording = [], "error" not in sys.warnoptions  # under -W error, warnings stay errors
     with warnings.catch_warnings(record=True) if recording else contextlib.nullcontext([]) as seen:
@@ -276,8 +277,11 @@ def main():
                 callback.close()
         trainer.release.set()
         trainer.ended.set()
-        if MODE in ("until-wait", "late", "after", "after-wait", "fails"):
+        if MODE in ("until-wait", "late", "late-two", "after", "after-wait", "fails"):
             trainer.reported.wait()
+        for thread in threading.enumerate() if MODE == "late-two" else ():
+            if thread.name.startswith("AsyncCheckpointExecutor"):
+                thread.join(60)
     rows = [json.loads(line) for line in (FOLDER / "stand-in.rank0.jsonl").read_text().splitlines()]
     steps = [r for r in rows if "step" in r and r.get("seq") is None]
     print(json.dumps({

@@ -344,8 +344,8 @@ def test_an_error_in_training_closes_the_session_with_the_outcome_on_the_record(
     follows (the kept decision of saves placed on a step's record); failing at the fifth, it is on a record.
     `after-the-close`: the save completes only once the fit has raised. The callback, closing on the error, waits for
     OLMo-core's report of it up to its bound (set to 0.2 s here), says that it waited and that the save is not on the
-    records, and closes the session; the report that comes after is refused by the closed session, which says so too.
-    The save is on no record, whatever step the error came at."""
+    records, and closes the session; the report that comes after is not handed to the closed session, so nothing
+    more is said. The save is on no record, whatever step the error came at."""
     trainer = _build(_configs(tmp_path))
     trainer.add_callback("tensorquill", TensorQuillCallback(run_id=RUN))
     spy, release = _SaveReported(), threading.Event()
@@ -366,9 +366,7 @@ def test_an_error_in_training_closes_the_session_with_the_outcome_on_the_record(
     if save == "after-the-close":
         assert said == [
             "TensorQuill's OLMo-core callback waited 0.2 s at the end of training for OLMo-core to report its "
-            "asynchronous checkpoint save of step 0; it is not on the records.",
-            "TensorQuill: a checkpoint save after step 0 was handed over from another thread after close() began, so "
-            "it is not on the records."]
+            "asynchronous checkpoint save of step 0; it is not on the records."]
     else:
         assert said == ([
             "TensorQuill: checkpoint saves recorded after the last step (after steps 0) were left out of the "

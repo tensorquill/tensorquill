@@ -581,7 +581,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--offsets", type=Path, metavar="DIR",
                         help="keep the offset files in DIR (made if missing) instead of beside the records files, "
                              "for a records folder that cannot be written; each is named by its file's name and a "
-                             "short hash of the file's full path")
+                             "short hash of the file's full path. A folder inside a server's store is refused")
     parser.add_argument("--jobs", type=int, default=1, metavar="N",
                         help=f"send the files of N ranks at once, each on its own connection (default: 1, one file "
                              f"after another; at most {MOST_JOBS}); one rank's files always go one after another")
@@ -618,6 +618,17 @@ def main(argv: list[str], *, out: Callable[[str], None] | None = None) -> int:
     if args.tls_ca is not None and not Path(args.tls_ca).is_file():
         parser.error(f"--tls-ca {args.tls_ca}: no such file")
     if args.offsets is not None:
+        from . import evidence_report as _ev_report
+
+        try:
+            place = _ev_report._resolved(args.offsets)
+            for folder in (place, *place.parents):
+                marker = _ev_report._store_marker(folder)
+                if marker:
+                    parser.error(f"--offsets {args.offsets}: it is inside a TensorQuill server store ({marker}); "
+                                 "keep the offset files in a folder outside the store")
+        except _ev_report._Refused as error:
+            parser.error(f"--offsets {args.offsets}: {error}")
         try:
             args.offsets.mkdir(parents=True, exist_ok=True)
             probe = Path(tempfile.mkstemp(prefix=".tensorquill-send-", dir=args.offsets)[1])

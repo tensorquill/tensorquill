@@ -116,3 +116,29 @@ def test_an_offsets_folder_that_cannot_be_made_is_a_usage_error(tmp_path):
     assert done.returncode == 2, done.stdout + done.stderr
     assert "--offsets" in done.stderr and "unrecognized" not in done.stderr
     assert "Traceback" not in done.stderr and done.stdout == ""
+
+
+def test_an_offsets_folder_inside_a_servers_store_is_refused_by_name_and_not_made(tmp_path):
+    """A server's store is told from its own files (`store.json` with `last-start.json` beside it at the root, a run
+    folder under `runs` holding a `rank=<N>` folder): an offsets folder at or below one is refused before anything is
+    made, by a sentence that names the folder; a folder of the same names outside a store is taken."""
+    path = records(tmp_path / "local" / "r.rank0.jsonl")
+    held = ("import sys, tensorquill.send as s; s._pyarrow_missing = lambda: 'held for the test'; "
+            "raise SystemExit(s.main(sys.argv[1:]))")
+    store = tmp_path / "store"
+    (store / "runs" / "r" / "rank=0").mkdir(parents=True)
+    for name in ("store.json", "last-start.json"):
+        (store / name).write_text("{}", encoding="utf-8")
+    for given, marker in ((store / "offsets", f"{store} holds store.json"),
+                          (store / "runs" / "r" / "new", f"{store / 'runs' / 'r'} holds rank=0")):
+        done = run(tmp_path, str(path), "--endpoint", "grpc://127.0.0.1:1", "--offsets", str(given), code=held)
+        assert done.returncode == 2, done.stdout + done.stderr
+        assert (f"--offsets {given}: it is inside a TensorQuill server store ({marker}); keep the offset files in a "
+                "folder outside the store") in " ".join(done.stderr.split()), done.stderr
+        assert "Traceback" not in done.stderr and done.stdout == "" and not given.exists()
+    plain = tmp_path / "plain"
+    (plain / "runs" / "r").mkdir(parents=True)
+    (plain / "store.json").write_text("{}", encoding="utf-8")
+    done = run(tmp_path, str(path), "--endpoint", "grpc://127.0.0.1:1", "--offsets", str(plain / "runs" / "r"),
+               code=held)
+    assert done.returncode == 2 and "held for the test" in done.stderr, done.stdout + done.stderr

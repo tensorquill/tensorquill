@@ -389,6 +389,47 @@ def test_a_manifest_that_raises_does_not_raise_out_of_checkpoint(monkeypatch, ev
         session.close()
 
 
+@pytest.mark.parametrize("errors", [False, True], ids=["warned", "w-error"])
+@pytest.mark.parametrize("event", ["save", "load"])
+def test_a_checkpoint_whose_note_cannot_be_made_is_said_once_and_left_off_whole(monkeypatch, caplog, event, errors):
+    """A note that fails while it is made (a device counter's clone that runs out of memory, here the manifest raising
+    as it would) is left off the records whole, and one RuntimeWarning says which checkpoint is not on them; under
+    warnings as errors the sentence is logged and nothing raises. The same steps with a note that can be made carry
+    it."""
+    import warnings
+
+    import tensorquill.capture as capture
+
+    said = f"TensorQuill could not note this checkpoint {event} (RuntimeError), so it is not on the records."
+
+    def run(patched):
+        if patched:
+            def raises(*args, **kwargs):
+                raise RuntimeError("out of memory")
+
+            monkeypatch.setattr(capture, "checkpoint_manifest", raises)
+            monkeypatch.setattr(capture, "load_manifest", raises)
+        model = nn.Linear(2, 2)
+        sink = MemorySink()
+        session = tensorquill.init(model, run_id="note-fails", sink=sink, every=1, auto_step=False,
+                                   heartbeat_seconds=None)
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("error" if errors else "always")
+            session.checkpoint({"model": model.state_dict()}, event=event)
+        model(torch.ones(1, 2)).sum().backward()
+        session.step()
+        session.close()
+        return sink, [str(w.message) for w in caught if issubclass(w.category, RuntimeWarning)]
+
+    sink, warned = run(False)
+    assert warned == [] and any(r.get("checkpoint") for r in sink.records)
+    caplog.set_level("WARNING", logger="tensorquill")
+    sink, warned = run(True)
+    assert all(not r.get("checkpoint") for r in sink.records)
+    assert warned == ([] if errors else [said])
+    assert [m for m in caplog.messages if m == said] == ([said] if errors else [])
+
+
 def test_a_tensors_number_is_dropped_when_it_is_freed():
     """The optimizer state's tensors are numbered while they live (a finalizer drops the entry), so a new tensor at a
     freed one's address is a new number and the map does not grow with every copy (round 5)."""

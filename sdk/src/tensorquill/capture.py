@@ -3597,7 +3597,9 @@ class Session:
                 manifest = (load_manifest(state, self._model, model_state=model_state,
                                           checkpoint_readers=readers) if event == "load"
                             else checkpoint_manifest(state, checkpoint_readers=readers))
-        except Exception:  # noqa: BLE001  nothing in the manifest may stop the training (lane H1, round 5)
+        except Exception as error:  # noqa: BLE001  nothing in the manifest may stop the training (lane H1, round 5)
+            _warn(f"TensorQuill could not note this checkpoint {event} ({type(error).__name__}), so it is not on the "
+                  "records.", stacklevel=2)
             return
         try:
             live = shares_live(state, self._model, self._live_optimizers())

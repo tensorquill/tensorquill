@@ -19,6 +19,8 @@ W3 = ("TensorQuill's OLMo-core callback waited 0.2 s at the end of training for 
       "checkpoint save of step 8; it is not on the records.")
 W1 = ("TensorQuill: a checkpoint save after step 8 was handed over from another thread after close() began, so it is "
       "not on the records.")
+W3_TWO = ("TensorQuill's OLMo-core callback waited 0.2 s at the end of training for OLMo-core to report its asynchronous "
+          "checkpoint saves of steps 4 and 8; they are not on the records.")
 
 
 def _stand_in(tmp_path, mode, *options):
@@ -46,12 +48,22 @@ def test_the_callback_waits_for_the_report_of_an_async_save_of_the_last_update_a
 
 def test_a_report_that_misses_the_callbacks_bound_is_said_and_refused_when_it_comes(tmp_path):
     """The report of the last save comes only after the fit has ended, past the callback's bound (set to 0.2 s): the
-    callback says it waited and the save is not on the records; when the report comes, the session refuses it and says
-    so. Each is said once and nothing raises."""
+    callback says it waited and the save is not on the records; when the report comes, the callback does not hand it
+    to the closed session, so the fact is said once, and nothing raises."""
     found, _, _ = _stand_in(tmp_path, "late")
     assert found["raised"] == [] and found["queued"] == 0
     assert [after for _, after in found["saves"]] == [4]
-    assert found["said"] == [W3, W1]
+    assert found["said"] == [W3]
+
+
+def test_every_save_outstanding_at_the_callbacks_bound_is_named_once_and_none_is_said_again(tmp_path):
+    """The reports of the saves of updates 4 and 8 both come only after the fit has ended, past the callback's bound
+    (set to 0.2 s): the callback's one sentence names both steps, neither save is on the records, and neither report
+    is handed to the closed session when it comes, so nothing more is said and nothing raises."""
+    found, _, _ = _stand_in(tmp_path, "late-two")
+    assert found["raised"] == [] and found["queued"] == 0
+    assert found["saves"] == [] and found["steps"] == list(range(1, 9))
+    assert found["said"] == [W3_TWO]
 
 
 @pytest.mark.parametrize("mode", ["after", "after-wait"])
@@ -98,11 +110,11 @@ def test_a_save_checkpoint_async_that_gives_no_future_or_raises_is_passed_throug
         assert found["raised"] == ["OSError('the save failed')"] and found["saves"] == []
 
 
-def test_under_python_w_error_both_sentences_are_logged_and_nothing_raises_on_either_thread(tmp_path):
+def test_under_python_w_error_the_callbacks_sentence_is_logged_once_and_nothing_raises_on_either_thread(tmp_path):
     """The run of the report that misses the bound under `python -W error`: the callback's sentence (on the training
-    thread) and the session's refusal (on the executor's thread) are each logged once on stderr, and nothing raises
-    on either thread."""
+    thread) is logged once on stderr, the report that comes later (on the executor's thread) is not handed to the
+    closed session, and nothing raises on either thread."""
     found, stderr, _ = _stand_in(tmp_path, "late", "-W", "error", "-W", "ignore:Failed to initialize NumPy")
     assert found["raised"] == [] and found["queued"] == 0 and found["said"] == []
     assert [after for _, after in found["saves"]] == [4]
-    assert stderr.count(W3) == 1 and stderr.count(W1) == 1, stderr[-3000:]
+    assert stderr.count(W3) == 1 and stderr.count(W1) == 0, stderr[-3000:]
