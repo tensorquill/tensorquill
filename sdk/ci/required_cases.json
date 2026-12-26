@@ -4809,8 +4809,7 @@
     "tests/test_framework_harnesses.py::test_zero2_fp16_skip_before_the_resume_leaves_resume_lr_unchecked",
     "tests/test_quantized_adamw_lora.py::test_an_adamw_from_outside_torch_keeps_update_size_unavailable",
     "tests/test_quantized_adamw_lora.py::test_the_reason_for_an_adamw_from_outside_torch_does_not_contradict_its_name",
-    "tests/test_reply_terminator_trl_collator.py::test_packed_targets_use_the_collator_input_lengths",
-    "tests/test_mcp_incident_followup.py::test_the_same_incident_from_a_plain_loop_and_from_lightning_is_followed_alike"
+    "tests/test_reply_terminator_trl_collator.py::test_packed_targets_use_the_collator_input_lengths"
   ],
   "olmo-core": [
     "tests/test_olmo_core_callback.py::test_olmo_core_records_match_the_plain_loop",

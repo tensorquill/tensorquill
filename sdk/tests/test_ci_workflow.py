@@ -82,6 +82,20 @@ def test_targeted_junit_check_uses_the_same_reviewed_cases_and_rejects_every_unl
             assert required[0] in proc.stdout and "other.py::test_new" in proc.stdout
 
 
+@pytest.mark.parametrize("name", ["frameworks", "olmo-core", "torchtitan"])
+def test_every_required_case_of_a_targeted_job_is_one_its_pytest_command_runs(name):
+    """A case the group requires and the job's command does not select is in no report, so the job fails on every
+    commit. The command names the case's file, the case itself, or its function with every parameter."""
+    import json
+    import shlex
+
+    command = next(line for line in job(name).splitlines() if "--junitxml=" in line)
+    named = {word for word in shlex.split(command) if word.startswith("tests/")}
+    required = json.loads((SDK / "ci/required_cases.json").read_text())[name]
+    unrun = [case for case in required if not {case, case.split("[", 1)[0], case.split("::", 1)[0]} & named]
+    assert not unrun, unrun
+
+
 def test_partition_rejects_duplicate_and_omitted_membership_even_with_same_totals(tmp_path):
     script = job("shards-check").split("      - name: Compare the shards' lists and runs")[1]
     script = textwrap.dedent(script.split("        run: |\n", 1)[1].split("      - name:")[0])
