@@ -36,8 +36,12 @@ def _calls() -> list[tuple[dict, dict]]:
 
 def _with_the_sdks_client(mode: str, cwd: Path) -> dict:
     """List the tools and call each of the fixture's calls through `mcp.Client` in `mode`, over a child
-    process's standard input and output. The texts are normalized as the fixture's are."""
+    process's standard input and output. The texts are normalized as the fixture's are. The client runs under
+    `anyio.run` in a thread of its own, where no event loop runs: the calling thread may hold one that an earlier
+    test left running, and `anyio.run` refuses to start beside it."""
     needs_mcp()
+    from concurrent.futures import ThreadPoolExecutor
+
     import anyio
     from mcp import Client, StdioServerParameters
     from mcp.shared.exceptions import MCPError
@@ -64,7 +68,8 @@ def _with_the_sdks_client(mode: str, cwd: Path) -> dict:
                 seen["unknown"] = {"code": error.error.code, "message": error.error.message}
         return seen
 
-    return anyio.run(session)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(anyio.run, session).result()
 
 
 def _check(seen: dict) -> None:
@@ -87,7 +92,18 @@ def test_the_sdks_client_in_its_default_mode_lists_the_six_tools_and_gets_each_a
 
 
 def test_a_client_of_the_2026_07_28_revision_only_lists_the_six_tools_and_gets_each_answer(tmp_path):
-    seen = _with_the_sdks_client("2026-07-28", tmp_path)
+    """Called from inside a running event loop of a thread of its own. Once a test in this pytest process has asked
+    for the pytest-playwright plugin's session Playwright (the page's browser tests and the six-surface tests do), an
+    event loop stays running in the main thread to the session's end, and `anyio.run` refuses to start there
+    ("Already running asyncio in this thread"); the client must answer in that state too."""
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    async def where_a_loop_runs() -> dict:
+        return _with_the_sdks_client("2026-07-28", tmp_path)
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        seen = pool.submit(lambda: asyncio.run(where_a_loop_runs())).result()
     assert seen["version"] == "2026-07-28"
     _check(seen)
 
